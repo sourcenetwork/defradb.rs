@@ -59,8 +59,8 @@ fn merge_block_from_metadata(
     })
 }
 
-async fn merge_error_result<B, T, H>(
-    coordinator: &SyncCoordinator<B, T>,
+async fn merge_error_result<H>(
+    coordinator: &SyncCoordinator,
     handler: &H,
     cid: Cid,
     doc_id: &str,
@@ -68,8 +68,6 @@ async fn merge_error_result<B, T, H>(
     error: H::Error,
 ) -> ReplicationResult
 where
-    B: Blockstore + 'static,
-    T: P2PTransport,
     H: MergeHandler + ?Sized + 'static,
 {
     let reason = error.to_string();
@@ -104,18 +102,14 @@ fn recovered_metadata_error(cid: Cid, details: impl Into<String>) -> Replication
 /// record; a forward that fails leaves the root unmarked, and so still owed
 /// to the next re-drive of it. Returns the failure's result, if the forward
 /// failed.
-async fn forward_merged<B, T>(
-    coordinator: &SyncCoordinator<B, T>,
+async fn forward_merged(
+    coordinator: &SyncCoordinator,
     cid: Cid,
     block_data: &[u8],
     doc_id: &str,
     collection_id: &str,
     creator: &str,
-) -> Option<ReplicationResult>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+) -> Option<ReplicationResult> {
     if collection_id.is_empty() {
         return None;
     }
@@ -141,29 +135,21 @@ where
 /// the root, and the root is not marked merged. The mark follows a durable
 /// forward, so such a root may have merged here, in this process or before a
 /// restart, without its forward. An unreadable merged bit counts as owed.
-async fn forward_owed<B, T>(coordinator: &SyncCoordinator<B, T>, cid: &Cid, reason: &str) -> bool
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+async fn forward_owed(coordinator: &SyncCoordinator, cid: &Cid, reason: &str) -> bool {
     MergeOutcome::skip_reason_is_applied(reason)
         && !matches!(coordinator.is_merged(cid).await, Ok(true))
 }
 
 /// Forward a root merged here, then mark it merged. Returns the failure's
 /// result, if either step failed.
-async fn forward_then_mark<B, T>(
-    coordinator: &SyncCoordinator<B, T>,
+async fn forward_then_mark(
+    coordinator: &SyncCoordinator,
     cid: Cid,
     block_data: &[u8],
     doc_id: &str,
     collection_id: &str,
     creator: &str,
-) -> Option<ReplicationResult>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+) -> Option<ReplicationResult> {
     if let Some(failure) =
         forward_merged(coordinator, cid, block_data, doc_id, collection_id, creator).await
     {
@@ -178,14 +164,10 @@ where
 }
 
 /// Handle a DagNeedsFetch event by initiating a block sync.
-pub(super) async fn handle_dag_needs_fetch<B, T>(
-    coordinator: &SyncCoordinator<B, T>,
+pub(super) async fn handle_dag_needs_fetch(
+    coordinator: &SyncCoordinator,
     request: DagFetchRequest,
-) -> ReplicationResult
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+) -> ReplicationResult {
     let DagFetchRequest {
         root_cid,
         missing,
@@ -249,7 +231,7 @@ where
             Some(&slot_peer),
             "pushlog_fetch_dag",
             async move {
-                let (end, sample) = crate::sync::coordinator::dag_fetcher::poll_fetch_dag(
+                let (end, sample) = crate::sync::coordinator::dag_fetcher::poll_fetch_dag_erased(
                     transport,
                     blockstore,
                     event_tx,
@@ -280,7 +262,9 @@ where
     let mut missing = missing;
     missing.truncate(SELECTIVE_FETCH_BATCH_SIZE);
     if let Ok(Some(data)) = blockstore.get(&root_cid).await {
-        if let Ok(walk) = find_all_missing_links(blockstore.as_ref(), &data, &diagnostics).await {
+        if let Ok(walk) =
+            find_all_missing_links(blockstore.inner().as_ref(), &data, &diagnostics).await
+        {
             if walk.is_empty() {
                 // Reuse the completed walk, including the normal clock fallback.
                 return match coordinator.manager().pending_walk_complete(&root_cid) {
@@ -389,16 +373,14 @@ where
 }
 
 /// Handle a BlockReceived event.
-pub(super) async fn handle_block_received<B, T, H>(
-    coordinator: &SyncCoordinator<B, T>,
+pub(super) async fn handle_block_received<H>(
+    coordinator: &SyncCoordinator,
     handler: &H,
     config: &ReplicationConfig,
     cid: Cid,
     metadata: BlockMetadata<'_>,
 ) -> ReplicationResult
 where
-    B: Blockstore + 'static,
-    T: P2PTransport,
     H: MergeHandler + ?Sized + 'static,
 {
     // Load block from blockstore
@@ -695,15 +677,11 @@ fn event_merge_cid(event: &SyncEvent) -> Option<Cid> {
     }
 }
 
-async fn skipped_if_already_merged<B, T>(
-    coordinator: &SyncCoordinator<B, T>,
+async fn skipped_if_already_merged(
+    coordinator: &SyncCoordinator,
     event: &SyncEvent,
     cid: Cid,
-) -> Option<ReplicationResult>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+) -> Option<ReplicationResult> {
     match coordinator.reconcile_merged_pending(&cid).await {
         Ok(false) => None,
         Ok(true) => match event {
@@ -784,15 +762,13 @@ fn event_to_merge_metadata(event: &SyncEvent) -> MergeEventMetadata {
 ///
 /// Loads block data from the blockstore, delegates batch merge to the handler,
 /// then batch-marks successful merges in a single transaction.
-pub(super) async fn process_merge_batch<B, T, H>(
-    coordinator: &SyncCoordinator<B, T>,
+pub(super) async fn process_merge_batch<H>(
+    coordinator: &SyncCoordinator,
     events: Vec<SyncEvent>,
     handler: &H,
     config: &ReplicationConfig,
 ) -> Vec<ReplicationResult>
 where
-    B: Blockstore + 'static,
-    T: P2PTransport,
     H: MergeHandler + ?Sized + 'static,
 {
     let mut merge_blocks = Vec::with_capacity(events.len());
@@ -1119,15 +1095,13 @@ where
 }
 
 /// Process a sync event and return the result.
-pub(super) async fn process_event<B, T, H>(
-    coordinator: &SyncCoordinator<B, T>,
+pub(super) async fn process_event<H>(
+    coordinator: &SyncCoordinator,
     event: SyncEvent,
     handler: &H,
     config: &ReplicationConfig,
 ) -> ReplicationResult
 where
-    B: Blockstore + 'static,
-    T: P2PTransport,
     H: MergeHandler + ?Sized + 'static,
 {
     match event {
@@ -1250,10 +1224,11 @@ fn sourceless_complete_dispatch(event: &SyncEvent) -> Option<Cid> {
 }
 
 /// Whether the root block and every block it links are stored.
-async fn dag_is_local<B>(blockstore: &B, root_cid: &Cid, diagnostics: &SyncDiagnostics) -> bool
-where
-    B: Blockstore,
-{
+async fn dag_is_local(
+    blockstore: &dyn Blockstore,
+    root_cid: &Cid,
+    diagnostics: &SyncDiagnostics,
+) -> bool {
     match blockstore.get(root_cid).await {
         Ok(Some(root_data)) => find_all_missing_links(blockstore, &root_data, diagnostics)
             .await
@@ -1292,15 +1267,13 @@ fn into_dag_ready(event: SyncEvent) -> SyncEvent {
 /// merge per CID comes from the exactly-once race on the block's applied key
 /// (`h/p/`) in the merge transaction, which a concurrent merge of the same
 /// block loses or finds already applied.
-pub(super) async fn process_one_event<B, T, H>(
-    coordinator: &SyncCoordinator<B, T>,
+pub(super) async fn process_one_event<H>(
+    coordinator: &SyncCoordinator,
     event: SyncEvent,
     handler: &H,
     config: &ReplicationConfig,
 ) -> ReplicationResult
 where
-    B: Blockstore + 'static,
-    T: P2PTransport,
     H: MergeHandler + ?Sized + 'static,
 {
     // Own the queued slot before reconciliation can return without merging.
@@ -1311,7 +1284,7 @@ where
         Some(root_cid) => {
             let owner = coordinator.pending_dag_merge_guard(root_cid);
             if dag_is_local(
-                coordinator.blockstore().as_ref(),
+                coordinator.blockstore().inner().as_ref(),
                 &root_cid,
                 &coordinator.manager().diagnostics(),
             )
@@ -1336,15 +1309,13 @@ where
     process_event(coordinator, event, handler, config).await
 }
 
-pub(super) async fn process_events_individually<B, T, H>(
-    coordinator: &SyncCoordinator<B, T>,
+pub(super) async fn process_events_individually<H>(
+    coordinator: &SyncCoordinator,
     events: Vec<SyncEvent>,
     handler: &H,
     config: &ReplicationConfig,
 ) -> Vec<ReplicationResult>
 where
-    B: Blockstore + 'static,
-    T: P2PTransport,
     H: MergeHandler + ?Sized + 'static,
 {
     let mut results = Vec::with_capacity(events.len());

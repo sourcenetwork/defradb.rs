@@ -558,8 +558,8 @@ fn the_first_section_must_be_the_root() {
 fn a_file_that_does_not_start_with_a_backup_header_is_not_a_backup() {
     // An older JSON backup, which is not zstd at all.
     match read_all(br#"{"name":"Book","docs":[]}"#) {
-        Err(Error::NotABackup) => {}
-        other => panic!("expected not-a-backup, got {other:?}"),
+        Err(Error::JsonBackup) => {}
+        other => panic!("expected a JSON backup refusal, got {other:?}"),
     }
 
     // An empty file.
@@ -631,7 +631,8 @@ fn a_foreign_file_before_its_header_is_not_a_backup() {
     }
 
     // A short JSON document compressed the way the zstd tool does, checksum
-    // included: its first byte reads as a length no frame holds.
+    // included: it decompresses to JSON, whose first non-whitespace bytes are
+    // not a CAR header, so it is not a backup.
     match read_all(&support::zstd_frame(br#"{"a":1}"#)) {
         Err(Error::NotABackup) => {}
         other => panic!("expected not-a-backup, got {other:?}"),
@@ -727,14 +728,30 @@ fn a_file_shorter_than_a_frame_header_is_not_a_backup() {
     // A file of one to three bytes never reaches a frame's magic, and saying
     // "truncated" would claim it was a backup cut short.
     for file in [
-        b"{}".as_slice(),
-        b"[]".as_slice(),
         b"abc".as_slice(),
         b" ".as_slice(),
+        b"  abc".as_slice(),
+        b"\x0c{\"a\":1}".as_slice(),
     ] {
         match read_all(file) {
             Err(Error::NotABackup) => {}
             other => panic!("{} bytes: expected not-a-backup, got {other:?}", file.len()),
+        }
+    }
+
+    // A JSON backup of a few bytes, or whitespace before it, is still JSON:
+    // its first non-whitespace byte is an object or array open.
+    for file in [
+        b"{}".as_slice(),
+        b"[]".as_slice(),
+        b" \t\r\n{\"a\":1}".as_slice(),
+    ] {
+        match read_all(file) {
+            Err(Error::JsonBackup) => {}
+            other => panic!(
+                "{} bytes: expected a JSON backup refusal, got {other:?}",
+                file.len()
+            ),
         }
     }
 
@@ -1217,7 +1234,7 @@ fn a_writer_refuses_a_record_payload_as_a_block() {
         other => panic!("expected the header record to be refused, got {other:?}"),
     }
     // A record of another kind goes to `record()`, not here.
-    let doc = Record::Doc(car::DocRecord::new(cid, cid, vec![cid]));
+    let doc = Record::Doc(car::DocRecord::new(cid, cid, vec![cid], None));
     let doc_bytes = doc.encode().expect("doc");
     let doc_cid = record_cid(&doc_bytes).expect("cid");
     assert!(matches!(
@@ -1587,7 +1604,7 @@ fn the_hold_counts_block_bytes_a_record_does_not_add() {
     // would add — which the documentation says is not counted.
     let payload = vec![9u8; 8192];
     let cid = record_cid(&payload).expect("cid");
-    let doc = Record::Doc(car::DocRecord::new(cid, cid, vec![cid]));
+    let doc = Record::Doc(car::DocRecord::new(cid, cid, vec![cid], None));
 
     let written = |records: &[Record]| {
         let mut writer = ArchiveWriter::new(WriterOptions {
@@ -2246,6 +2263,7 @@ fn a_record_the_readers_decoder_refuses_is_never_written() {
         record_cid(b"genesis").expect("cid"),
         record_cid(b"collection").expect("cid"),
         vec![record_cid(b"head").expect("cid")],
+        None,
     ));
     let mut writer = ArchiveWriter::new(WriterOptions::default()).expect("writer");
     writer.header(&header_record()).expect("header");

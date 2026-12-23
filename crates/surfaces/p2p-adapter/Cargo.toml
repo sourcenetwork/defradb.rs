@@ -8,55 +8,53 @@ license.workspace = true
 repository.workspace = true
 description = "DefraDB P2P adapters for HTTP-facing operations"
 
-[package.metadata.cargo-machete]
-ignored = ["hex", "serde"]
-
 [lib]
 bench = false
 
 [dependencies]
-acp = { path = "../../engine/acp" }
-blockstore = { path = "../../engine/blockstore" }
-db = { path = "../../database/db", default-features = false }
 defra-core = { path = "../../foundation/defra-core" }
-document = { path = "../../building-blocks/document" }
-events = { path = "../../foundation/events" }
-identity = { path = "../../building-blocks/identity" }
-lens = { path = "../../foundation/lens", default-features = false }
-p2p = { path = "../../database/p2p", default-features = false }
-kms = { path = "../../database/kms", optional = true }
 # The network runtime the peer runs on.
 edge = { path = "../../foundation/edge" }
-query = { path = "../../engine/query" }
-replication-filter = { path = "../../database/replication-filter" }
-schema = { path = "../../foundation/schema" }
-storage = { path = "../../engine/storage" }
+identity = { path = "../../building-blocks/identity" }
 workers = { path = "../../foundation/workers" }
 
 async-trait.workspace = true
-bytes.workspace = true
-chrono = { version = "0.4", features = ["serde"] }
-cid.workspace = true
-hex.workspace = true
 kovan.workspace = true
-regolith.workspace = true
-kovan-map.workspace = true
-kovan-queue.workspace = true
-futures.workspace = true
-futures-lite.workspace = true
-rapidhash.workspace = true
 serde.workspace = true
-serde_bytes.workspace = true
-serde_ipld_dagcbor.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
-web-time.workspace = true
 zeroize = "1"
-nuclei.workspace = true
+
+# Optional — enabled by `kms` / `pinc`.
+acp = { path = "../../engine/acp", optional = true }
+blockstore = { path = "../../engine/blockstore", optional = true }
+db = { path = "../../database/db", default-features = false, optional = true }
 # The transport the peer runs on.
 defra-pinc = { path = "../../database/pinc", optional = true }
+document = { path = "../../building-blocks/document", optional = true }
+events = { path = "../../foundation/events", optional = true }
+kms = { path = "../../database/kms", optional = true }
+lens = { path = "../../foundation/lens", default-features = false, optional = true }
+p2p = { path = "../../database/p2p", default-features = false, optional = true }
+query = { path = "../../engine/query", optional = true }
+replication-filter = { path = "../../database/replication-filter", optional = true }
+schema = { path = "../../foundation/schema", optional = true }
+storage = { path = "../../engine/storage", optional = true }
+
+bytes = { workspace = true, optional = true }
+chrono = { version = "0.4", features = ["serde"], optional = true }
+cid = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+futures-lite = { workspace = true, optional = true }
+kovan-map = { workspace = true, optional = true }
+kovan-queue = { workspace = true, optional = true }
+rapidhash = { workspace = true, optional = true }
+regolith = { workspace = true, optional = true }
+serde_bytes = { workspace = true, optional = true }
+serde_ipld_dagcbor = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+web-time = { workspace = true, optional = true }
 
 [dev-dependencies]
 db = { path = "../../database/db", default-features = false, features = ["machine-code"] }
@@ -65,17 +63,47 @@ crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
 data-encoding = "2"
+nuclei.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [features]
 default = ["native", "wasmtime-runtime", "pinc"]
-native = ["db/native"]
-wasmtime-runtime = ["db/wasmtime-runtime", "lens/wasmtime-runtime"]
+native = ["db?/native"]
+wasmtime-runtime = ["db?/wasmtime-runtime", "lens?/wasmtime-runtime"]
 # Encryption key distribution over the peer's raw topics, and the pubsub_rpc
 # services that come with it.
-kms = ["dep:kms", "p2p/kms"]
+kms = ["dep:kms", "dep:blockstore", "dep:p2p", "p2p/kms"]
 # The pinc peer: the transport, its adapter and its restore.
-pinc = ["native", "kms", "dep:defra-pinc"]
+pinc = [
+    "native",
+    "kms",
+    "dep:acp",
+    "dep:blockstore",
+    "dep:bytes",
+    "dep:chrono",
+    "dep:cid",
+    "dep:db",
+    "db/p2p",
+    "dep:defra-pinc",
+    "dep:document",
+    "dep:events",
+    "dep:futures",
+    "dep:futures-lite",
+    "dep:kovan-map",
+    "dep:kovan-queue",
+    "dep:lens",
+    "dep:query",
+    "dep:rapidhash",
+    "dep:regolith",
+    "dep:replication-filter",
+    "dep:schema",
+    "dep:serde_bytes",
+    "dep:serde_ipld_dagcbor",
+    "dep:sha2",
+    "dep:storage",
+    "dep:tracing",
+    "dep:web-time",
+]
 
 [lints]
 workspace = true

@@ -15,7 +15,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acp::DocumentACP as _;
-use defra_node::{DocumentPermission, ForeignHome};
+use defra_node::{DocumentPermission, ForeignHome, ForeignHomeTrust};
 use identity::Did;
 
 use super::actor::Actor;
@@ -55,8 +55,8 @@ impl Peer {
     }
 
     /// Where this peer's deployment is decided from by another account's
-    /// node: its consensus key, its genesis identity and its JSON-RPC
-    /// address.
+    /// node: its home's trust root (its genesis identity and committee of
+    /// epoch 0) and its JSON-RPC address.
     pub fn home(&self) -> ForeignHome {
         let trust = self
             .node
@@ -66,12 +66,13 @@ impl Peer {
             self.node.vera_acp().expect("vera.rs document ACP").as_ref(),
         )
         .expect("light client status");
+        assert_eq!(
+            status.delegation.and_then(|audience| audience.genesis_id),
+            Some(trust.home.genesis),
+            "a hosted deployment knows its genesis identity"
+        );
         ForeignHome {
-            consensus_key: trust.consensus_key.clone(),
-            genesis_id: status
-                .delegation
-                .and_then(|audience| audience.genesis_id)
-                .expect("a hosted deployment knows its genesis identity"),
+            trust: ForeignHomeTrust::from(&trust.home),
             rpc_address: format!("http://{}", self.rpc.expect("the peer serves JSON-RPC")),
         }
     }
@@ -314,39 +315,41 @@ impl Shared {
 #[test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 fn a_guests_change_merges_on_both_while_the_owners_home_grants_it_and_registers_nothing() {
-    workers::block_on(async {
-        let directory = tempfile::tempdir().unwrap();
-        let shared = Shared::new(directory.path(), (9461, 9462), None).await;
-        let (a, b, doc) = (&shared.a, &shared.b, &shared.doc);
-        assert!(
-            b.answer(&shared.guest.did, DocumentPermission::Update, doc)
-                .await
-        );
-        assert_eq!(b.owner_of(doc).await, Some(shared.owner.did.clone()));
+    super::on_large_stack(|| {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let shared = Shared::new(directory.path(), (9461, 9462), None).await;
+            let (a, b, doc) = (&shared.a, &shared.b, &shared.doc);
+            assert!(
+                b.answer(&shared.guest.did, DocumentPermission::Update, doc)
+                    .await
+            );
+            assert_eq!(b.owner_of(doc).await, Some(shared.owner.did.clone()));
 
-        b.write_while_unavailable(
-            shared.guest.signed(Peer::add_points(doc, 1)),
-            "update_Users",
-        )
-        .await;
-        assert_eq!(b.visible_points(&shared.guest.did, doc).await, 1);
-        eventually("the guest's change merges on the owner's node", || async {
-            a.points(&shared.owner.did, doc).await == Some(1)
+            b.write_while_unavailable(
+                shared.guest.signed(Peer::add_points(doc, 1)),
+                "update_Users",
+            )
+            .await;
+            assert_eq!(b.visible_points(&shared.guest.did, doc).await, 1);
+            eventually("the guest's change merges on the owner's node", || async {
+                a.points(&shared.owner.did, doc).await == Some(1)
+            })
+            .await;
+            assert_eq!(
+                a.commits(&shared.owner.did, doc).await,
+                b.commits(&shared.guest.did, doc).await,
+                "both nodes hold the same history"
+            );
+
+            assert!(
+                !b.registers_on_own_deployment(doc).await,
+                "the guest's deployment holds no registration of the owner's document"
+            );
+            shared.stop().await;
         })
-        .await;
-        assert_eq!(
-            a.commits(&shared.owner.did, doc).await,
-            b.commits(&shared.guest.did, doc).await,
-            "both nodes hold the same history"
-        );
-
-        assert!(
-            !b.registers_on_own_deployment(doc).await,
-            "the guest's deployment holds no registration of the owner's document"
-        );
-        shared.stop().await;
-    })
-    .unwrap();
+        .unwrap()
+    });
 }
 
 /// The guest's node reads a relationship on the owner's document from the
@@ -355,25 +358,27 @@ fn a_guests_change_merges_on_both_while_the_owners_home_grants_it_and_registers_
 #[test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 fn the_guests_node_reads_a_relationship_from_the_owners_home() {
-    workers::block_on(async {
-        let directory = tempfile::tempdir().unwrap();
-        let shared = Shared::new(directory.path(), (9471, 9472), None).await;
-        let (a, b, doc) = (&shared.a, &shared.b, &shared.doc);
-        let (owner, guest) = (&shared.owner.did, &shared.guest.did);
-        let stranger = Actor::new(63).did;
+    super::on_large_stack(|| {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let shared = Shared::new(directory.path(), (9471, 9472), None).await;
+            let (a, b, doc) = (&shared.a, &shared.b, &shared.doc);
+            let (owner, guest) = (&shared.owner.did, &shared.guest.did);
+            let stranger = Actor::new(63).did;
 
-        assert!(b.holds(owner, guest, "writer", doc).await);
-        assert!(!b.holds(owner, &stranger, "writer", doc).await);
+            assert!(b.holds(owner, guest, "writer", doc).await);
+            assert!(!b.holds(owner, &stranger, "writer", doc).await);
 
-        a.revoke(doc, "writer", guest).await;
-        eventually("the guest's node reads the revocation", || async {
-            !b.holds(owner, guest, "writer", doc).await
+            a.revoke(doc, "writer", guest).await;
+            eventually("the guest's node reads the revocation", || async {
+                !b.holds(owner, guest, "writer", doc).await
+            })
+            .await;
+            assert!(b.holds(owner, guest, "reader", doc).await);
+            shared.stop().await;
         })
-        .await;
-        assert!(b.holds(owner, guest, "reader", doc).await);
-        shared.stop().await;
-    })
-    .unwrap();
+        .unwrap()
+    });
 }
 
 /// A change the guest made on a third node, of the guest's deployment,
@@ -385,90 +390,94 @@ fn the_guests_node_reads_a_relationship_from_the_owners_home() {
 #[test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 fn a_revoked_guests_change_parks_on_both_and_a_new_grant_releases_it() {
-    workers::block_on(Box::pin(async {
-        let directory = tempfile::tempdir().unwrap();
-        let no_sweep = Duration::from_secs(3_600);
-        let shared = Shared::new(directory.path(), (9463, 9464), Some(no_sweep)).await;
-        let (a, b, doc) = (&shared.a, &shared.b, &shared.doc);
-        let (owner, guest) = (&shared.owner, &shared.guest);
-        let third = Actor::new(63);
-        let c = Peer::start_sharing_guest(&directory.path().join("c"), b, &third, a).await;
-        a.grant(doc, "reader", &third.did).await;
-        a.replicate_to(&c).await;
-        eventually("the owner's document reaches the third node", || async {
-            c.points(&guest.did, doc).await == Some(0)
-        })
-        .await;
-
-        a.part_from(&c).await;
-        let before = c.commits(&guest.did, doc).await;
-        c.write_while_unavailable(guest.signed(Peer::add_points(doc, 1)), "update_Users")
-            .await;
-        let mut change = c.commits_since(&guest.did, doc, &before).await;
-        assert_eq!(change.len(), 1, "one change: {change:?}");
-        let change = change.remove(0);
-
-        a.revoke(doc, "writer", &guest.did).await;
-        for peer in [a, b, &c] {
-            eventually("the revocation reaches the node", || async {
-                matches!(
-                    peer.may(&guest.did, DocumentPermission::Update, doc).await,
-                    Ok(false)
-                )
+    super::on_large_stack(|| {
+        workers::block_on(Box::pin(async {
+            let directory = tempfile::tempdir().unwrap();
+            let no_sweep = Duration::from_secs(3_600);
+            let shared = Shared::new(directory.path(), (9463, 9464), Some(no_sweep)).await;
+            let (a, b, doc) = (&shared.a, &shared.b, &shared.doc);
+            let (owner, guest) = (&shared.owner, &shared.guest);
+            let third = Actor::new(63);
+            let c = Peer::start_sharing_guest(&directory.path().join("c"), b, &third, a).await;
+            a.grant(doc, "reader", &third.did).await;
+            a.replicate_to(&c).await;
+            eventually("the owner's document reaches the third node", || async {
+                c.points(&guest.did, doc).await == Some(0)
             })
             .await;
-        }
-        a.rejoin(&c).await;
-        c.replicate_to(a).await;
-        c.replicate_to(b).await;
-        for (peer, reader) in [(a, owner), (b, owner)] {
-            eventually("the node holds the revoked guest's change", || async {
-                peer.holds_unapplied(&reader.did, doc, &change).await
-            })
-            .await;
-        }
-        eventually(
-            "the guest's node parks the change under the owner's policy",
-            || async { b.parked_under_policy() == 1 },
-        )
-        .await;
-        // Nothing reaches the guest's node again by replication: neither the
-        // owner's node, which merges the change once it grants, nor the
-        // third node may hand it over a second time.
-        a.part_from(b).await;
-        b.stop_pushing_to(a).await;
-        c.stop_pushing_to(b).await;
-        throughout(
-            "the revoked guest's change is applied on neither node",
-            Duration::from_secs(5),
-            || async {
-                a.visible_points(&owner.did, doc).await == 0
-                    && b.visible_points(&owner.did, doc).await == 0
-                    && b.parked_under_policy() == 1
-            },
-        )
-        .await;
 
-        let released = b.released_under_policy();
-        a.grant(doc, "writer", &guest.did).await;
-        eventually_within(
-            "the new grant lets the change in on both nodes",
-            Duration::from_secs(15),
-            || async {
-                a.points(&owner.did, doc).await == Some(1)
-                    && b.points(&owner.did, doc).await == Some(1)
-            },
-        )
-        .await;
-        assert_eq!(b.parked_under_policy(), 0);
-        assert!(
-            b.released_under_policy() > released,
-            "the owner's home's new state released the change on the guest's node"
-        );
-        c.stop().await;
-        shared.stop().await;
-    }))
-    .unwrap();
+            a.part_from(&c).await;
+            b.keep_apart(&c).await;
+            let before = c.commits(&guest.did, doc).await;
+            c.write_while_unavailable(guest.signed(Peer::add_points(doc, 1)), "update_Users")
+                .await;
+            let mut change = c.commits_since(&guest.did, doc, &before).await;
+            assert_eq!(change.len(), 1, "one change: {change:?}");
+            let change = change.remove(0);
+
+            a.revoke(doc, "writer", &guest.did).await;
+            for peer in [a, b, &c] {
+                eventually("the revocation reaches the node", || async {
+                    matches!(
+                        peer.may(&guest.did, DocumentPermission::Update, doc).await,
+                        Ok(false)
+                    )
+                })
+                .await;
+            }
+            a.rejoin(&c).await;
+            b.rejoin(&c).await;
+            c.replicate_to(a).await;
+            c.replicate_to(b).await;
+            for (peer, reader) in [(a, owner), (b, owner)] {
+                eventually("the node holds the revoked guest's change", || async {
+                    peer.holds_unapplied(&reader.did, doc, &change).await
+                })
+                .await;
+            }
+            eventually(
+                "the guest's node parks the change under the owner's policy",
+                || async { b.parked_under_policy() == 1 },
+            )
+            .await;
+            // Nothing reaches the guest's node again by replication: neither the
+            // owner's node, which merges the change once it grants, nor the
+            // third node may hand it over a second time.
+            a.part_from(b).await;
+            b.stop_pushing_to(a).await;
+            c.stop_pushing_to(b).await;
+            throughout(
+                "the revoked guest's change is applied on neither node",
+                Duration::from_secs(5),
+                || async {
+                    a.visible_points(&owner.did, doc).await == 0
+                        && b.visible_points(&owner.did, doc).await == 0
+                        && b.parked_under_policy() == 1
+                },
+            )
+            .await;
+
+            let released = b.released_under_policy();
+            a.grant(doc, "writer", &guest.did).await;
+            eventually_within(
+                "the new grant lets the change in on both nodes",
+                Duration::from_secs(15),
+                || async {
+                    a.points(&owner.did, doc).await == Some(1)
+                        && b.points(&owner.did, doc).await == Some(1)
+                },
+            )
+            .await;
+            assert_eq!(b.parked_under_policy(), 0);
+            assert!(
+                b.released_under_policy() > released,
+                "the owner's home's new state released the change on the guest's node"
+            );
+            c.stop().await;
+            shared.stop().await;
+        }))
+        .unwrap()
+    });
 }
 
 /// With the owner's node stopped, the guest's node answers from the newest
@@ -480,58 +489,60 @@ fn a_revoked_guests_change_parks_on_both_and_a_new_grant_releases_it() {
 #[test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 fn with_the_owners_home_away_the_guests_node_fails_retryably_and_never_denies() {
-    workers::block_on(async {
-        let directory = tempfile::tempdir().unwrap();
-        let Shared {
-            a, b, guest, doc, ..
-        } = Shared::new(directory.path(), (9465, 9466), None).await;
-        assert!(b.answer(&guest.did, DocumentPermission::Update, &doc).await);
-        let verified = b.home_revision_time();
-        a.stop().await;
-        let stopped = Instant::now();
+    super::on_large_stack(|| {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let Shared {
+                a, b, guest, doc, ..
+            } = Shared::new(directory.path(), (9465, 9466), None).await;
+            assert!(b.answer(&guest.did, DocumentPermission::Update, &doc).await);
+            let verified = b.home_revision_time();
+            a.stop().await;
+            let stopped = Instant::now();
 
-        let fresh_until = verified + FRESHNESS - SLACK;
-        let stale = stopped + FRESHNESS + SLACK;
-        loop {
-            match b.may(&guest.did, DocumentPermission::Update, &doc).await {
-                Err(error) if retryable(&error) && SystemTime::now() < fresh_until => {
-                    panic!("stopped answering from a revision still fresh: {error}")
+            let fresh_until = verified + FRESHNESS - SLACK;
+            let stale = stopped + FRESHNESS + SLACK;
+            loop {
+                match b.may(&guest.did, DocumentPermission::Update, &doc).await {
+                    Err(error) if retryable(&error) && SystemTime::now() < fresh_until => {
+                        panic!("stopped answering from a revision still fresh: {error}")
+                    }
+                    Err(error) if retryable(&error) => break,
+                    Ok(false) => panic!("an away home was read as a denial"),
+                    Ok(true) if Instant::now() < stale => pause().await,
+                    Ok(true) => panic!("answered past the freshness bound of an away home"),
+                    Err(error) => panic!("not the retryable failure: {error}"),
                 }
-                Err(error) if retryable(&error) => break,
-                Ok(false) => panic!("an away home was read as a denial"),
-                Ok(true) if Instant::now() < stale => pause().await,
-                Ok(true) => panic!("answered past the freshness bound of an away home"),
-                Err(error) => panic!("not the retryable failure: {error}"),
             }
-        }
-        throughout(
-            "past the freshness bound an away home is unavailable",
-            Duration::from_secs(5),
-            || async {
-                matches!(
-                    b.may(&guest.did, DocumentPermission::Update, &doc).await,
-                    Err(error) if retryable(&error)
-                )
-            },
-        )
-        .await;
-        let response = b
-            .node
-            .execute_request(guest.signed(Peer::add_points(&doc, 1)))
+            throughout(
+                "past the freshness bound an away home is unavailable",
+                Duration::from_secs(5),
+                || async {
+                    matches!(
+                        b.may(&guest.did, DocumentPermission::Update, &doc).await,
+                        Err(error) if retryable(&error)
+                    )
+                },
+            )
             .await;
-        assert!(
-            response.has_errors()
-                && response
-                    .errors
-                    .iter()
-                    .all(|error| transient(&error.message)),
-            "the guest's edit is refused retryably: {:?}",
-            response.errors
-        );
-        b.reads_with_the_home_away(&guest.did, &doc).await;
-        b.stop().await;
-    })
-    .unwrap();
+            let response = b
+                .node
+                .execute_request(guest.signed(Peer::add_points(&doc, 1)))
+                .await;
+            assert!(
+                response.has_errors()
+                    && response
+                        .errors
+                        .iter()
+                        .all(|error| transient(&error.message)),
+                "the guest's edit is refused retryably: {:?}",
+                response.errors
+            );
+            b.reads_with_the_home_away(&guest.did, &doc).await;
+            b.stop().await;
+        })
+        .unwrap()
+    });
 }
 
 /// A policy one deployment's node holds is never decided by another home:
@@ -540,59 +551,61 @@ fn with_the_owners_home_away_the_guests_node_fails_retryably_and_never_denies() 
 #[test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 fn a_policy_of_the_same_id_on_both_deployments_is_refused_in_either_order() {
-    workers::block_on(async {
-        let directory = tempfile::tempdir().unwrap();
-        let owner = Actor::new(64);
-        let guest = Actor::new(65);
-        let a = Peer::start_serving(&directory.path().join("a"), 9467, &owner).await;
-        let b = Peer::start_serving(&directory.path().join("b"), 9468, &guest).await;
-        let common = seed().id().expect("policy ID");
-        assert_eq!(
-            (a.policy.as_str(), b.policy.as_str()),
-            (common.as_str(), common.as_str())
-        );
+    super::on_large_stack(|| {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let owner = Actor::new(64);
+            let guest = Actor::new(65);
+            let a = Peer::start_serving(&directory.path().join("a"), 9467, &owner).await;
+            let b = Peer::start_serving(&directory.path().join("b"), 9468, &guest).await;
+            let common = seed().id().expect("policy ID");
+            assert_eq!(
+                (a.policy.as_str(), b.policy.as_str()),
+                (common.as_str(), common.as_str())
+            );
 
-        let refused = b
-            .node
-            .add_foreign_policy(&format!("0x{}", common.to_uppercase()), &a.home())
-            .await
-            .expect_err("a route to a policy the node's own deployment holds");
-        assert!(
-            refused.to_string().contains(&format!(
-                "policy {common} is held by this node's own deployment"
-            )),
-            "{refused}"
-        );
-        assert!(!b.node.remove_foreign_policy(&common), "nothing was routed");
+            let refused = b
+                .node
+                .add_foreign_policy(&format!("0x{}", common.to_uppercase()), &a.home())
+                .await
+                .expect_err("a route to a policy the node's own deployment holds");
+            assert!(
+                refused.to_string().contains(&format!(
+                    "policy {common} is held by this node's own deployment"
+                )),
+                "{refused}"
+            );
+            assert!(!b.node.remove_foreign_policy(&common), "nothing was routed");
 
-        let nonce = defra_node::PolicyNonce([9; 32]);
-        let mine =
-            vera::vera_rs::predict_policy_id(POLICY, nonce, guest.did.as_str()).expect("policy ID");
-        b.node
-            .add_foreign_policy(&mine, &a.home())
-            .await
-            .expect("a route to a policy the node's own deployment does not hold");
-        let as_guest = b.node.with_identity(guest.did.clone());
-        let refused = as_guest
-            .add_dac_policy(POLICY, Some(nonce))
-            .await
-            .expect_err("a policy of a routed ID on the node's own deployment");
-        assert!(
-            refused.to_string().contains(&format!(
-                "policy {mine} is decided by another deployment's home"
-            )),
-            "{refused}"
-        );
-        assert!(b.node.remove_foreign_policy(&mine));
-        assert_eq!(
-            as_guest
+            let nonce = defra_node::PolicyNonce([9; 32]);
+            let mine = vera::vera_rs::predict_policy_id(POLICY, nonce, guest.did.as_str())
+                .expect("policy ID");
+            b.node
+                .add_foreign_policy(&mine, &a.home())
+                .await
+                .expect("a route to a policy the node's own deployment does not hold");
+            let as_guest = b.node.with_identity(guest.did.clone());
+            let refused = as_guest
                 .add_dac_policy(POLICY, Some(nonce))
                 .await
-                .expect("the policy, once no longer routed"),
-            mine
-        );
-        b.stop().await;
-        a.stop().await;
-    })
-    .unwrap();
+                .expect_err("a policy of a routed ID on the node's own deployment");
+            assert!(
+                refused.to_string().contains(&format!(
+                    "policy {mine} is decided by another deployment's home"
+                )),
+                "{refused}"
+            );
+            assert!(b.node.remove_foreign_policy(&mine));
+            assert_eq!(
+                as_guest
+                    .add_dac_policy(POLICY, Some(nonce))
+                    .await
+                    .expect("the policy, once no longer routed"),
+                mine
+            );
+            b.stop().await;
+            a.stop().await;
+        })
+        .unwrap()
+    });
 }

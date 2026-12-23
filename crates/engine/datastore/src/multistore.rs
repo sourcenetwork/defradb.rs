@@ -12,8 +12,9 @@ use storage::corekv::{
 };
 use storage::namespace::Namespace;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GenesisReadAccess {
-    AddressedBy(&'static str),
+    AddressedBy(String),
     Public,
 }
 
@@ -879,6 +880,32 @@ impl RootView {
     /// Delete a key.
     pub async fn delete(&self, key: &[u8]) -> crate::Result<()> {
         (self.txn.root_delete_engine(key).await).map_err(crate::Error::Engine)
+    }
+}
+
+/// A prolly publication staged through the root view commits with the rest
+/// of its transaction (`Publication::stage`).
+impl storage::stores::prolly_nodes::ProllyTxn for RootView {
+    fn read<'txn>(
+        &'txn self,
+        key: &'txn [u8],
+    ) -> storage::stores::prolly_nodes::ProllyTxnFuture<'txn, Option<Bytes>> {
+        Box::pin(self.txn.root_get_engine(key))
+    }
+
+    fn write<'txn>(
+        &'txn mut self,
+        key: &'txn [u8],
+        value: &'txn [u8],
+    ) -> storage::stores::prolly_nodes::ProllyTxnFuture<'txn, ()> {
+        Box::pin(self.txn.root_set_engine(key, value))
+    }
+
+    fn remove<'txn>(
+        &'txn mut self,
+        key: &'txn [u8],
+    ) -> storage::stores::prolly_nodes::ProllyTxnFuture<'txn, ()> {
+        Box::pin(self.txn.root_delete_engine(key))
     }
 }
 

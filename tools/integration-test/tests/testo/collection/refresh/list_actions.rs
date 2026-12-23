@@ -206,6 +206,15 @@ fn patching_an_inactive_sibling_retires_the_active_refresh() {
                 patch: r#"[{"op":"add","path":"/UserView/Fields/-","value":{"Name":"note","Kind":"String"}}]"#.into(),
                 ..Default::default()
             }.into(),
+            GetCollections {
+                collection_name: Some("UserView".into()),
+                filtered: true,
+                common: Common {
+                    capture: captures([("running", "/collections/0/VersionID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }.into(),
             ListActions {
                 after_action: Some(ExpectedAction {
                     collection_id: VIEW.into(), action: 2, status: 1,
@@ -220,9 +229,16 @@ fn patching_an_inactive_sibling_retires_the_active_refresh() {
             ListActions {
                 before_release: vec![
                     // VIEW now names the inactive original, not the running refresh's version.
+                    // Activating a version derived from that inactive sibling retires the
+                    // running refresh for the displaced version.
                     PatchCollection {
-                        patch: json!([{"op":"add","path":format!("/{VIEW}/Fields/-"),
-                            "value":{"Name":"label","Kind":"String"}}]).to_string().into(),
+                        patch: Text::concat([
+                            Text::from(format!(
+                                r#"[{{"op":"add","path":"/{VIEW}/Fields/-","value":{{"Name":"label","Kind":"String"}}}},{{"op":"replace","path":"/{VIEW}/IsActive","value":true}},{{"op":"replace","path":"/"#
+                            )),
+                            Text::reference("running"),
+                            Text::from(r#"/IsActive","value":false}]"#),
+                        ]),
                         ..Default::default()
                     }.into(),
                     empty.clone().into(),
@@ -510,6 +526,7 @@ fn refresh_collection_list_action_lists_uncompleted_refresh() {
 
 #[test]
 #[mantra_macros::req_test("go.collection.refresh_actions")]
+#[mantra_macros::req_test("defra.view.atomic_materialization.actions")]
 fn refresh_collection_list_action_records_error_against_refresh_action() {
     TestCase {
         id: integration_test::scenario_id!(),

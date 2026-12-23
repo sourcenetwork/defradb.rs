@@ -24,6 +24,7 @@ pub(crate) struct IndexDocStream {
     show_deleted: bool,
     fetched: u64,
     exhausted: bool,
+    projection: Option<query::fetcher::FieldProjection>,
 }
 
 impl IndexDocStream {
@@ -106,6 +107,7 @@ impl IndexDocStream {
             show_deleted,
             fetched: 0,
             exhausted: false,
+            projection: None,
         })
     }
 }
@@ -148,11 +150,12 @@ impl DocStream for IndexDocStream {
             }
             let docs = self
                 .collection
-                .get_by_short_ids(
+                .get_by_short_ids_projected(
                     &self.datastore,
                     &self.systemstore,
                     &[entry.doc_short_id],
                     self.show_deleted,
+                    self.projection.as_deref(),
                 )
                 .await
                 .map_err(|e| QueryError::execution(e.to_string()))?;
@@ -162,6 +165,10 @@ impl DocStream for IndexDocStream {
         }
         self.exhausted = true;
         Ok(None)
+    }
+
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        self.projection = Some(projection);
     }
 
     fn index_fetches(&self) -> u64 {

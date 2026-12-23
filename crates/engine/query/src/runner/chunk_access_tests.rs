@@ -95,7 +95,7 @@ fn collections() -> Vec<CollectionVersion> {
 }
 
 /// A live article with one chunk of its text, read with `known` collections.
-fn runner(known: Vec<CollectionVersion>) -> (QueryRunner<Store>, String) {
+fn runner(known: Vec<CollectionVersion>) -> (QueryRunner, String) {
     let all = collections();
     let (articles, chunks) = (&all[0], &all[1]);
     let chunked = &articles.chunked_fields[0];
@@ -134,7 +134,7 @@ fn runner(known: Vec<CollectionVersion>) -> (QueryRunner<Store>, String) {
     (QueryRunner::new(store, known), chunk_id.to_string())
 }
 
-async fn shown(runner: &QueryRunner<Store>) -> (serde_json::Value, serde_json::Value) {
+async fn shown(runner: &QueryRunner) -> (serde_json::Value, serde_json::Value) {
     let mut found = Vec::new();
     for query in [
         format!("{{ {CHUNKS} {{ _docID }} }}"),
@@ -156,6 +156,26 @@ fn a_chunk_shows_when_its_parent_collection_resolves() {
         let (listed, arrivals) = shown(&runner).await;
         assert_eq!(listed, serde_json::json!([{ "_docID": chunk_id }]));
         assert_eq!(arrivals, serde_json::json!([{ "docID": chunk_id }]));
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_runner_given_other_cutters_starts_with_a_fresh_cut_cache() {
+    workers::block_on(async {
+        let (runner, _) = runner(collections());
+        shown(&runner).await;
+        let cached = runner.chunk_cut_stats();
+        assert!(cached.misses > 0, "{cached:?}");
+
+        let others = runner
+            .clone()
+            .with_cutters(chunk_split::split::Cutters::default());
+        assert_eq!(
+            others.chunk_cut_stats(),
+            crate::plan::ChunkCutStats::default(),
+            "a cut cached under the cutters the runner no longer has is dropped"
+        );
     })
     .unwrap()
 }

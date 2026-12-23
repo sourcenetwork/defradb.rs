@@ -148,8 +148,8 @@ pub struct NodeInitOptions {
     /// Comma-separated pinc hubs topics run through, each
     /// `<peer id>@<address>` with one address (`<ip>:<port>` for the hub's
     /// UDP socket, `tcp://`, `ws://` or `wss://` for a stream carrier), at
-    /// most four. Topic broadcasts and the KMS key exchange reach peers only
-    /// through a hub.
+    /// most four. With none, topic broadcasts and the KMS key exchange go
+    /// directly to connected peers.
     pub pinc_hubs: *const c_char,
     /// Comma-separated peer ids allowed to open an inbound connection. Empty
     /// admits every peer.
@@ -321,12 +321,14 @@ pub struct NodeInitOptions {
     pub vera_rpc_address: *const c_char,
     /// The deployment's consensus key in hex, which every Vera read is
     /// verified against. It must come from the deployment's operators, not
-    /// from the node being asked. Required for "vera" document ACP.
+    /// from the node being asked. Required for "vera" document ACP unless the
+    /// six `vera_home_` fields give a home's trust root instead.
     pub vera_consensus_key: *const c_char,
     /// The deployment's genesis block identifier, 32 bytes in hex (an `0x`
     /// prefix is allowed), from its operators. Null or empty refuses every
     /// term above 0, so verified reads fail once the deployment switches its
-    /// active device.
+    /// active device. Ignored when the `vera_home_` fields give a home's trust
+    /// root.
     pub vera_genesis_id: *const c_char,
     /// The deployment the node's Vera worker signs for, in decimal. Required
     /// for "vera" document ACP.
@@ -339,6 +341,65 @@ pub struct NodeInitOptions {
     /// `<vera_worker_dir>/keys`, unlocked by the `DEFRA_KEYRING_SECRET`
     /// environment variable.
     pub vera_worker_dir: *const c_char,
+    /// Comma-separated `Collection=field` pairs naming, per collection, the
+    /// field of a document's genesis that holds the DID the document grants
+    /// `reader`. The field must be declared `@immutable`, because the grant is
+    /// read from the document's genesis. For example
+    /// `"Notes=addressee,Records=reader"`; empty grants no genesis reader, and
+    /// any other malformed list is refused at startup.
+    ///
+    /// A node grants the reader when it first registers a replicated document
+    /// whose genesis names *its own* DID, so a document can carry its own
+    /// initial reader across the network. It never grants another node's DID,
+    /// and the creating node grants nothing: with the local document access
+    /// provider the grant happens on the receiving node, and only an external
+    /// provider, which cannot join the create's transaction, is owed the grant
+    /// from the create itself.
+    ///
+    /// The field name is configuration on every node, not data in the document:
+    /// the document carries the value, and each node that should grant the
+    /// reader has to know which field to read. A projector acts as the node's
+    /// identity, so the node needs an identity it keeps: set `identity_ptr`
+    /// (signing need not be enabled, and the identity's key may stay on the host
+    /// with a remote signer). Without one, default signing mints a new DID on
+    /// every start, which a document cannot name ahead of time.
+    ///
+    /// "Its own DID" is the node's identity when the document is merged:
+    /// after `defra_node_set_identity`, a document registered from then on
+    /// grants the new identity, and nobody once the identity is cleared. A
+    /// grant already made stays with the identity it was made to.
+    pub genesis_readers: *const c_char,
+    /// The directory store backups go into (`defra.backup.store`). Null or
+    /// empty leaves the node without store backups; a node whose store is in
+    /// memory has none either way.
+    pub backup_dir: *const c_char,
+    /// The genesis block identifier of a Vera home whose trust root the
+    /// `vera_home_` fields give, 32 bytes in hex (an `0x` prefix is allowed).
+    /// A home finalizes every block with its epoch-0 ML-DSA-65 committee,
+    /// which no consensus key verifies. Set all six `vera_home_` fields
+    /// together, or none; with them `vera_consensus_key` and `vera_genesis_id`
+    /// are ignored and reads are verified under the home's committees from
+    /// epoch 0.
+    pub vera_home_genesis: *const c_char,
+    /// The blocks in each epoch of the home's committee schedule, a positive
+    /// number in decimal.
+    pub vera_home_epoch_length: *const c_char,
+    /// The home's historical BLS group key, the encoding of a consensus
+    /// public key in hex (an `0x` prefix is allowed), as its genesis record
+    /// carries it. It signs nothing of a home.
+    pub vera_home_historical_key: *const c_char,
+    /// The commitment of the home's epoch-0 committee, 32 bytes in hex (an
+    /// `0x` prefix is allowed).
+    pub vera_home_activation_commitment: *const c_char,
+    /// The home's borsh-encoded epoch-0 committee, in hex (an `0x` prefix is
+    /// allowed), as its genesis record publishes it.
+    pub vera_home_committee: *const c_char,
+    /// The Ed25519 public key of the home's creator, 32 bytes in hex (an `0x`
+    /// prefix is allowed), which holds term 0.
+    pub vera_home_creator: *const c_char,
+    /// Maximum completion events handled at once by the event dispatcher.
+    /// Zero means use the default (16).
+    pub max_active_completions: usize,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -424,6 +485,15 @@ impl Default for NodeInitOptions {
             vera_genesis_id: ptr::null(),
             vera_deployment_id: ptr::null(),
             vera_worker_dir: ptr::null(),
+            genesis_readers: ptr::null(),
+            backup_dir: ptr::null(),
+            vera_home_genesis: ptr::null(),
+            vera_home_epoch_length: ptr::null(),
+            vera_home_historical_key: ptr::null(),
+            vera_home_activation_commitment: ptr::null(),
+            vera_home_committee: ptr::null(),
+            vera_home_creator: ptr::null(),
+            max_active_completions: 0,
         }
     }
 }

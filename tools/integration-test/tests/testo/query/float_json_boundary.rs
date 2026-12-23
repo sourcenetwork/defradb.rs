@@ -9,6 +9,58 @@ use integration_test::ClientType;
 use serde_json::json;
 
 #[test]
+#[mantra_macros::req_test("defra.query.aggregate.sum.signed_boundary")]
+fn top_level_sum_signed_boundary() {
+    check_top_level_sum_boundary(true);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.sum.signed_boundary")]
+fn top_level_sum_signed_boundary_volcano() {
+    check_top_level_sum_boundary(false);
+}
+
+fn check_top_level_sum_boundary(compiled_queries: bool) {
+    TestCase {
+        id: if compiled_queries {
+            "query.sum-boundary-compiled"
+        } else {
+            "query.sum-boundary-volcano"
+        },
+        actions: vec![
+            NewNode {
+                compiled_queries: Some(compiled_queries),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: "type Value { amount: Float integer: Int }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Value".into(),
+                doc_map: Some(json!({
+                    "amount": (1_u64 << 63) as f64, "integer": i64::MAX
+                })),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { f: SUM(Value: {field: amount}) i: SUM(Value: {field: integer}) }"
+                    .into(),
+                expected_data: json!({"f": m::number_text(&json!((1_u64 << 63) as f64).to_string()), "i": i64::MAX}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.query.float_json_boundary")]
 fn float_json_boundary_preserves_value_and_zero_sign() {
     check_float_json_boundary("query.float-json-boundary", true);

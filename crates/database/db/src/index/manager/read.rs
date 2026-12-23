@@ -7,7 +7,7 @@ use datastore::NamespaceView;
 use document::NormalValue;
 use lens::TransformStore;
 use schema::IndexDescription;
-use storage::corekv::{MaybeSend, Reader};
+use storage::corekv::Reader;
 use storage::index::{Bound, ExactMatchIterator, IndexOverlay, OverlayReader, RangeIterator};
 use storage::keys::{index_pending_log, index_position_key, IndexDataStoreKey};
 
@@ -147,10 +147,11 @@ impl IndexRead<'_> {
         self.index
     }
 
-    pub async fn get<R>(&self, txn: &R, values: &[NormalValue]) -> Result<ExactMatchIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    pub async fn get(
+        &self,
+        txn: &dyn Reader,
+        values: &[NormalValue],
+    ) -> Result<ExactMatchIterator> {
         match &self.overlay {
             Some(overlay) => {
                 self.index
@@ -161,10 +162,7 @@ impl IndexRead<'_> {
         }
     }
 
-    pub async fn scan<R>(&self, txn: &R, reverse: bool) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    pub async fn scan(&self, txn: &dyn Reader, reverse: bool) -> Result<RangeIterator> {
         match &self.overlay {
             Some(overlay) => {
                 self.index
@@ -175,15 +173,12 @@ impl IndexRead<'_> {
         }
     }
 
-    pub async fn scan_prefix<R>(
+    pub async fn scan_prefix(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         reverse: bool,
-    ) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> Result<RangeIterator> {
         if let Some(live) = self.live.as_deref() {
             return self.index.scan_prefix(live, prefix_values, reverse).await;
         }
@@ -197,17 +192,14 @@ impl IndexRead<'_> {
         }
     }
 
-    pub async fn scan_range<R>(
+    pub async fn scan_range(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         lower: Bound,
         upper: Bound,
         reverse: bool,
-    ) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> Result<RangeIterator> {
         if let Some(live) = self.live.as_deref() {
             return self
                 .index

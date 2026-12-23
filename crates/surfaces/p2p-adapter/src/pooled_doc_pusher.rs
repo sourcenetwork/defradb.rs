@@ -10,12 +10,11 @@ use std::sync::Arc;
 
 use crate::transport_doc_pusher::TransportDocPusher;
 use {
-    crate::{P2PError, P2PErrorExt as _, P2PResult},
+    crate::{P2PError, P2PResult},
     async_trait::async_trait,
     bytes::Bytes,
     cid::Cid,
     p2p::transport::PeerId,
-    std::future::Future,
 };
 
 /// `inner` as the P2P layer holds it: on `pool` when the database has one,
@@ -39,21 +38,19 @@ struct PooledDocPusher {
     pool: workers::Pool,
 }
 
-impl PooledDocPusher {
-    /// Runs `call` on `inner` on the least-loaded worker.
-    async fn on_pool<T, F, Fut>(&self, call: F) -> P2PResult<T>
-    where
-        F: OnPoolCallback<T, Fut> + Send + 'static,
-        Fut: Future<Output = P2PResult<T>> + 'static,
-        T: Send + 'static,
-    {
-        let inner = Arc::clone(&self.inner);
-        workers::run_on(Some(&self.pool), workers::Target::LeastLoaded, move || {
-            call(inner)
+fn pool_error(error: workers::Error) -> P2PError {
+    P2PError::internal(error.report("P2P storage call"))
+}
+
+macro_rules! run_on_pool {
+    ($self:expr, |$inner:ident| $body:expr) => {{
+        let $inner = Arc::clone(&$self.inner);
+        workers::run_on(Some(&$self.pool), workers::Target::LeastLoaded, move || {
+            $body
         })
         .await
-        .map_err(|error| P2PError::internal(error.report("P2P storage call")))?
-    }
+        .map_err(pool_error)?
+    }};
 }
 
 #[async_trait]
@@ -63,8 +60,9 @@ impl TransportDocPusher for PooledDocPusher {
         request: &crate::ReplicatorInstallRequest,
     ) -> P2PResult<crate::ReplicatorInstall> {
         let request = request.clone();
-        self.on_pool(move |inner| async move { inner.prepare_replicator_install(&request).await })
-            .await
+        run_on_pool!(self, |inner| async move {
+            inner.prepare_replicator_install(&request).await
+        })
     }
 
     async fn finish_replicator_install(
@@ -74,20 +72,21 @@ impl TransportDocPusher for PooledDocPusher {
         bus: Option<Arc<dyn events::Bus>>,
     ) -> P2PResult<()> {
         let plan = plan.clone();
-        self.on_pool(move |inner| async move {
+        run_on_pool!(self, |inner| async move {
             inner.finish_replicator_install(&plan, error, bus).await
         })
-        .await
     }
 
     async fn recover_replicator_installs(&self) -> P2PResult<()> {
-        self.on_pool(|inner| async move { inner.recover_replicator_installs().await })
-            .await
+        run_on_pool!(self, |inner| async move {
+            inner.recover_replicator_installs().await
+        })
     }
 
     async fn push_retry_marker_stats(&self) -> P2PResult<storage::stores::PushRetryMarkerStats> {
-        self.on_pool(|inner| async move { inner.push_retry_marker_stats().await })
-            .await
+        run_on_pool!(self, |inner| async move {
+            inner.push_retry_marker_stats().await
+        })
     }
 
     async fn push_retries_for_peer(
@@ -95,8 +94,9 @@ impl TransportDocPusher for PooledDocPusher {
         peer_id: &str,
     ) -> P2PResult<Option<crate::peer_details::PeerPushRetries>> {
         let peer_id = peer_id.to_owned();
-        self.on_pool(move |inner| async move { inner.push_retries_for_peer(&peer_id).await })
-            .await
+        run_on_pool!(self, |inner| async move {
+            inner.push_retries_for_peer(&peer_id).await
+        })
     }
 
     async fn replication_acknowledged(
@@ -110,12 +110,11 @@ impl TransportDocPusher for PooledDocPusher {
             collection_name.to_owned(),
             doc_ids.to_vec(),
         );
-        self.on_pool(move |inner| async move {
+        run_on_pool!(self, |inner| async move {
             inner
                 .replication_acknowledged(&peer_id, &collection_name, &doc_ids)
                 .await
         })
-        .await
     }
 
     async fn document_heads_acknowledged(
@@ -129,12 +128,11 @@ impl TransportDocPusher for PooledDocPusher {
             collection_name.to_owned(),
             doc_ids.to_vec(),
         );
-        self.on_pool(move |inner| async move {
+        run_on_pool!(self, |inner| async move {
             inner
                 .document_heads_acknowledged(&peer_id, &collection_name, &doc_ids)
                 .await
         })
-        .await
     }
 
     async fn push_existing_docs(
@@ -152,7 +150,7 @@ impl TransportDocPusher for PooledDocPusher {
             se_key.map(<[u8]>::to_vec),
             se_identity_pubkey.map(<[u8]>::to_vec),
         );
-        self.on_pool(move |inner| async move {
+        run_on_pool!(self, |inner| async move {
             inner
                 .push_existing_docs(
                     &peer_id,
@@ -164,7 +162,6 @@ impl TransportDocPusher for PooledDocPusher {
                 )
                 .await
         })
-        .await
     }
 
     async fn push_existing_docs_by_id(
@@ -173,20 +170,25 @@ impl TransportDocPusher for PooledDocPusher {
         docs: &[(String, String)],
         stop: &db::merge::SelectedPushStop,
     ) -> P2PResult<()> {
+        let inner = Arc::clone(&self.inner);
         let (peer_id, docs, worker_stop) = (peer_id.clone(), docs.to_vec(), stop.clone());
         // A started worker call runs to its end once this caller is gone; the
         // guard hands it this caller's drop so it schedules nothing more. A
         // returned worker call has finished, so the guard is disarmed then.
         let stop_on_drop = stop.stop_on_drop();
-        let result = self
-            .on_pool(move |inner| async move {
+        let result = workers::run_on(
+            Some(&self.pool),
+            workers::Target::LeastLoaded,
+            move || async move {
                 inner
                     .push_existing_docs_by_id(&peer_id, &docs, &worker_stop)
                     .await
-            })
-            .await;
+            },
+        )
+        .await
+        .map_err(pool_error);
         stop_on_drop.disarm();
-        result
+        result?
     }
 
     async fn retry_doc(
@@ -198,12 +200,11 @@ impl TransportDocPusher for PooledDocPusher {
     ) -> P2PResult<()> {
         let (peer_id, doc_id, collection_id) =
             (peer_id.clone(), doc_id.to_owned(), collection_id.to_owned());
-        self.on_pool(move |inner| async move {
+        run_on_pool!(self, |inner| async move {
             inner
                 .retry_doc(&peer_id, &doc_id, &collection_id, generation)
                 .await
         })
-        .await
     }
 
     async fn retry_collection_commit(
@@ -213,18 +214,18 @@ impl TransportDocPusher for PooledDocPusher {
         generation: u64,
     ) -> P2PResult<()> {
         let (peer_id, collection_id) = (peer_id.clone(), collection_id.to_owned());
-        self.on_pool(move |inner| async move {
+        run_on_pool!(self, |inner| async move {
             inner
                 .retry_collection_commit(&peer_id, &collection_id, generation)
                 .await
         })
-        .await
     }
 
     async fn load_document_head_blocks(&self, doc_id: &str) -> P2PResult<Vec<(Cid, Bytes)>> {
         let doc_id = doc_id.to_owned();
-        self.on_pool(move |inner| async move { inner.load_document_head_blocks(&doc_id).await })
-            .await
+        run_on_pool!(self, |inner| async move {
+            inner.load_document_head_blocks(&doc_id).await
+        })
     }
 
     async fn load_doc_creator_did(
@@ -233,10 +234,9 @@ impl TransportDocPusher for PooledDocPusher {
         doc_id: &str,
     ) -> P2PResult<Option<String>> {
         let (collection_name, doc_id) = (collection_name.to_owned(), doc_id.to_owned());
-        self.on_pool(move |inner| async move {
+        run_on_pool!(self, |inner| async move {
             inner.load_doc_creator_did(&collection_name, &doc_id).await
         })
-        .await
     }
 
     fn get_collection_id(&self, name: &str) -> Option<String> {
@@ -259,50 +259,51 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.validate_replication_filters(filters)
     }
 
-    async fn remove_persisted_collections(
-        &self,
-        peer_id: &str,
-        removed: &[String],
-    ) -> P2PResult<()> {
-        let (peer_id, removed) = (peer_id.to_owned(), removed.to_vec());
-        self.on_pool(move |inner| async move {
-            inner.remove_persisted_collections(&peer_id, &removed).await
-        })
-        .await
-    }
-
     async fn persist_replicator_info(&self, info: &p2p::ReplicatorInfo) -> P2PResult<()> {
         let info = info.clone();
-        self.on_pool(move |inner| async move { inner.persist_replicator_info(&info).await })
-            .await
+        run_on_pool!(self, |inner| async move {
+            inner.persist_replicator_info(&info).await
+        })
     }
 
-    async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()> {
-        let peer_id = peer_id.to_owned();
-        self.on_pool(move |inner| async move { inner.delete_persisted_replicator(&peer_id).await })
-            .await
+    async fn remove_persisted_replicator_collections(
+        &self,
+        peer_id: &str,
+        collections: &[String],
+    ) -> P2PResult<crate::PersistedReplicatorRemoval> {
+        let (peer_id, collections) = (peer_id.to_owned(), collections.to_vec());
+        run_on_pool!(self, |inner| async move {
+            inner
+                .remove_persisted_replicator_collections(&peer_id, &collections)
+                .await
+        })
     }
 
     async fn load_persisted_replicators(&self) -> P2PResult<Option<Vec<p2p::ReplicatorInfo>>> {
-        self.on_pool(|inner| async move { inner.load_persisted_replicators().await })
-            .await
+        run_on_pool!(self, |inner| async move {
+            inner.load_persisted_replicators().await
+        })
     }
 
     async fn persist_p2p_documents(&self, doc_ids: &[String]) -> P2PResult<()> {
         let doc_ids = doc_ids.to_vec();
-        self.on_pool(move |inner| async move { inner.persist_p2p_documents(&doc_ids).await })
-            .await
+        run_on_pool!(self, |inner| async move {
+            inner.persist_p2p_documents(&doc_ids).await
+        })
     }
 
     async fn load_p2p_documents(&self) -> P2PResult<Vec<String>> {
-        self.on_pool(|inner| async move { inner.load_p2p_documents().await })
-            .await
+        run_on_pool!(
+            self,
+            |inner| async move { inner.load_p2p_documents().await }
+        )
     }
 
     async fn persist_p2p_collections(&self, collections: &[String]) -> P2PResult<()> {
         let collections = collections.to_vec();
-        self.on_pool(move |inner| async move { inner.persist_p2p_collections(&collections).await })
-            .await
+        run_on_pool!(self, |inner| async move {
+            inner.persist_p2p_collections(&collections).await
+        })
     }
 
     fn validate_collection_exists(&self, name: &str) -> P2PResult<()> {
@@ -312,23 +313,6 @@ impl TransportDocPusher for PooledDocPusher {
     fn validate_branchable_collection(&self, collection_id: &str) -> P2PResult<()> {
         self.inner.validate_branchable_collection(collection_id)
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-trait OnPoolCallback<T, Fut>: FnOnce(Arc<dyn TransportDocPusher>) -> Fut
-where
-    Fut: Future<Output = P2PResult<T>> + 'static,
-    T: Send + 'static,
-{
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
-where
-    Fut: Future<Output = P2PResult<T>> + 'static,
-    T: Send + 'static,
-    CallbackImplementation: FnOnce(Arc<dyn TransportDocPusher>) -> Fut + ?Sized,
-{
 }
 
 #[cfg(test)]
@@ -382,11 +366,16 @@ mod tests {
         fn list_collections(&self) -> P2PResult<Vec<String>> {
             Ok(Vec::new())
         }
-        async fn remove_persisted_collections(&self, _: &str, _: &[String]) -> P2PResult<()> {
-            self.note()
-        }
-        async fn delete_persisted_replicator(&self, _: &str) -> P2PResult<()> {
-            self.note()
+        async fn remove_persisted_replicator_collections(
+            &self,
+            _: &str,
+            _: &[String],
+        ) -> P2PResult<crate::PersistedReplicatorRemoval> {
+            self.note().map(|()| crate::PersistedReplicatorRemoval {
+                incarnation: 0,
+                info: None,
+                removed: None,
+            })
         }
         async fn persist_p2p_documents(&self, _: &[String]) -> P2PResult<()> {
             self.note()

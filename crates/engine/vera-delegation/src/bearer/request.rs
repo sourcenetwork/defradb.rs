@@ -19,9 +19,12 @@ use vera_crypto::jwt::{DelegationScope, JwtClaims};
 use vera_crypto::operation::{OperationClaim, OperationId, DEFAULT_OPERATION_LEAD};
 
 use super::{base64url_encode, header, BearerError};
+#[cfg(feature = "policy-cmd")]
 use crate::command_digest::command_digest;
+use crate::did_spelling;
 use crate::signer::{admission, DelegationSigner};
-use crate::{did_spelling, PolicyCommand};
+#[cfg(feature = "policy-cmd")]
+use crate::PolicyCommand;
 
 /// The longest a delegation bound to one request lasts: as long as vera.rs
 /// keeps a request open, less the [`acp::CLOCK_SKEW_ALLOWANCE`]. vera.rs
@@ -34,8 +37,14 @@ pub const MAX_REQUEST_LIFETIME: Duration =
 /// The one request a delegation is bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestBinding {
-    /// The command's digest
-    /// ([`request_digest`](crate::request_digest)).
+    #[cfg_attr(
+        feature = "policy-cmd",
+        doc = "The command's digest ([`request_digest`](crate::request_digest))."
+    )]
+    #[cfg_attr(
+        not(feature = "policy-cmd"),
+        doc = "The command's digest (`request_digest`, available under `policy-cmd`)."
+    )]
     pub digest: [u8; 32],
     /// The genesis identity of the deployment the command is for, as the
     /// node reports it (`DelegationAudience::genesis_id`).
@@ -46,6 +55,7 @@ pub struct RequestBinding {
     pub nonce: [u8; 24],
 }
 
+#[cfg(feature = "policy-cmd")]
 impl RequestBinding {
     /// The binding to `command` on the deployment `audience` names, the
     /// audience a node reports (`LightClientStatus::delegation`), under
@@ -236,6 +246,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "policy-cmd")]
     #[test]
     fn a_binding_is_made_from_the_reported_audience_and_the_commands_digest() {
         let command = PolicyCommand {

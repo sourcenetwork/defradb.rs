@@ -22,7 +22,7 @@ struct Replica {
     peer: Arc<DB>,
     db: Arc<DB>,
     manager: IndexManager,
-    handler: DbMergeHandler<DefraBlockstore>,
+    handler: DbMergeHandler,
     id: DocID,
     short_id: u64,
 }

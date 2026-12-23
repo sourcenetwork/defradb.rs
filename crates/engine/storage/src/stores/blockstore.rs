@@ -90,19 +90,47 @@ pub fn marker_value(unix_secs: u64) -> [u8; 8] {
     unix_secs.to_be_bytes()
 }
 
-/// The fetch time a mark holds. A value that is not eight bytes (the single
-/// `0xff` byte older builds wrote) holds none, and the sweep leaves it.
+/// The tag after the time of a mark a block backup import wrote: the block
+/// is the import's to merge until a peer's merge takes it
+/// (`defra.backup.car.import.local`).
+const IMPORTED: u8 = 1;
+
+/// The mark of a block a block backup import stored at `unix_secs`. Being the
+/// to-merge mark itself, it goes when the block is marked merged or deleted.
+pub fn import_marker_value(unix_secs: u64) -> [u8; 9] {
+    let mut value = [IMPORTED; 9];
+    value[..8].copy_from_slice(&marker_value(unix_secs));
+    value
+}
+
+/// The fetch time a mark holds. A value that is neither eight bytes nor an
+/// import's mark (the single `0xff` byte older builds wrote) holds none, and
+/// the sweep leaves it.
 pub fn marker_time(value: &[u8]) -> Option<u64> {
-    <[u8; 8]>::try_from(value).ok().map(u64::from_be_bytes)
+    let time = match value {
+        [time @ .., IMPORTED] if time.len() == 8 => time,
+        time => time,
+    };
+    <[u8; 8]>::try_from(time).ok().map(u64::from_be_bytes)
+}
+
+/// Whether a mark is one a block backup import wrote.
+pub fn marker_imported(value: &[u8]) -> bool {
+    matches!(value, [time @ .., IMPORTED] if time.len() == 8)
+}
+
+/// The unix seconds now.
+pub fn now_unix() -> u64 {
+    use web_time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// A mark for a block fetched now.
 fn fresh_marker() -> [u8; 8] {
-    use web_time::{SystemTime, UNIX_EPOCH};
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    marker_value(now.as_secs())
+    marker_value(now_unix())
 }
 
 struct BlockWritesAttempt {
@@ -152,6 +180,12 @@ impl crate::corekv::private::Sealed for Blockstore {}
 impl Store for Blockstore {
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
+    }
+
+    /// Forwards the limit the wrapped store enforces, so a caller never takes a
+    /// value the backend refuses.
+    fn max_value_size(&self) -> Option<usize> {
+        self.store.max_value_size()
     }
 
     async fn allocate(&self, key: &[u8], count: u64) -> Result<std::ops::Range<u64>> {

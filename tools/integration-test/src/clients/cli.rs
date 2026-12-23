@@ -1,11 +1,18 @@
 use std::fmt::Debug;
+use std::io::Write;
 use std::process::{Command, Output};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tempfile::NamedTempFile;
 use testo::prelude::*;
 
 use crate::test_case::State;
+
+/// Above this many bytes, a payload argument is written to a temporary file
+/// and passed through the command's file flag instead of argv: Linux caps one
+/// argv entry at 128 KiB, which a large lens or document easily passes.
+const FILE_ARGUMENT_BYTES: usize = 64 * 1024;
 
 /// An action's body for the CLI client.
 pub trait CliRun {
@@ -132,14 +139,250 @@ impl State {
         let binary = crate::rust_binary();
         let rootdir = std::env::temp_dir().join("defra-cli-client-no-config");
         let address = url.trim_start_matches("http://");
+        let (args, _files) = prepare_arguments(args);
         Command::new(&binary)
             .arg("--rootdir")
             .arg(&rootdir)
             .args(["--url", address, "client"])
-            .args(args)
+            .args(&args)
             .output()
             .unwrap_or_else(|e| panic!("run {}: {e}", binary.display()))
     }
+}
+
+/// The index after the client's leading global options (`--tx`, `--identity`).
+fn command_start(args: &[&str]) -> usize {
+    let mut index = 0;
+    while index < args.len() {
+        match args[index] {
+            "--tx" | "--identity" => index = (index + 2).min(args.len()),
+            "--verbose" => index += 1,
+            arg if arg.starts_with("--tx=") || arg.starts_with("--identity=") => index += 1,
+            _ => break,
+        }
+    }
+    index
+}
+
+/// Rewrites `args` so any payload over [`FILE_ARGUMENT_BYTES`] is passed to
+/// the CLI through the file flag Go's CLI has for that command. The returned
+/// temporary files must outlive the command.
+fn prepare_arguments(args: &[&str]) -> (Vec<String>, Vec<NamedTempFile>) {
+    let start = command_start(args);
+    let mut out: Vec<String> = args[..start].iter().map(|arg| (*arg).to_owned()).collect();
+    let mut files = Vec::new();
+    let command = &args[start..];
+    match command {
+        ["lens", "set", rest @ ..] => {
+            out.extend(["lens".to_owned(), "set".to_owned()]);
+            rewrite_positionals(
+                &mut out,
+                &mut files,
+                rest,
+                &[None, None, Some("--file")],
+                &["-f", "--file"],
+            );
+        }
+        ["lens", "add", rest @ ..] => {
+            out.extend(["lens".to_owned(), "add".to_owned()]);
+            rewrite_positionals(
+                &mut out,
+                &mut files,
+                rest,
+                &[Some("--file")],
+                &["-f", "--file"],
+            );
+        }
+        ["collection", "patch", rest @ ..] => {
+            out.extend(["collection".to_owned(), "patch".to_owned()]);
+            rewrite_positionals(
+                &mut out,
+                &mut files,
+                rest,
+                &[Some("--patch-file"), Some("--lens-file")],
+                &["-p", "--patch-file", "-t", "--lens-file"],
+            );
+        }
+        ["collection", "add", rest @ ..] => {
+            out.extend(["collection".to_owned(), "add".to_owned()]);
+            rewrite_positionals(
+                &mut out,
+                &mut files,
+                rest,
+                &[Some("--file")],
+                &["-f", "--file"],
+            );
+        }
+        ["document", rest @ ..] => {
+            if let Some(add) = document_add_index(rest) {
+                out.push("document".to_owned());
+                out.extend(rest[..=add].iter().map(|arg| (*arg).to_owned()));
+                rewrite_positionals(
+                    &mut out,
+                    &mut files,
+                    &rest[add + 1..],
+                    &[Some("--file")],
+                    &["-f", "--file", "--collection-name", "--encrypt-fields"],
+                );
+            } else {
+                out.extend(command.iter().map(|arg| (*arg).to_owned()));
+            }
+        }
+        ["query", rest @ ..] => {
+            out.push("query".to_owned());
+            rewrite_positionals(
+                &mut out,
+                &mut files,
+                rest,
+                &[Some("--file")],
+                &["-f", "--file", "-o", "--operation", "-v", "--variables"],
+            );
+        }
+        ["acp", "document", "policy", "add", rest @ ..] => {
+            out.extend([
+                "acp".to_owned(),
+                "document".to_owned(),
+                "policy".to_owned(),
+                "add".to_owned(),
+            ]);
+            rewrite_positionals(
+                &mut out,
+                &mut files,
+                rest,
+                &[Some("--file")],
+                &["-f", "--file", "--nonce"],
+            );
+        }
+        ["view", "add", rest @ ..] => {
+            out.extend(["view".to_owned(), "add".to_owned()]);
+            rewrite_view_add(&mut out, &mut files, rest);
+        }
+        _ => out.extend(command.iter().map(|arg| (*arg).to_owned())),
+    }
+    (out, files)
+}
+
+/// Where `document add`'s subcommand sits, after any `--collection-name`.
+fn document_add_index(tokens: &[&str]) -> Option<usize> {
+    let mut index = 0;
+    while index < tokens.len() {
+        match tokens[index] {
+            "add" => return Some(index),
+            "--collection-name" => index += 2,
+            arg if arg.starts_with("--collection-name=") => index += 1,
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+/// Rewrites positional arguments to file flags where the command has one for
+/// that position. `value_options` are options that consume the next token.
+fn rewrite_positionals(
+    out: &mut Vec<String>,
+    files: &mut Vec<NamedTempFile>,
+    tokens: &[&str],
+    file_flags: &[Option<&str>],
+    value_options: &[&str],
+) {
+    let mut position = 0;
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = tokens[index];
+        if value_options.contains(&token) {
+            out.push(token.to_owned());
+            if let Some(value) = tokens.get(index + 1) {
+                out.push((*value).to_owned());
+                index += 1;
+            }
+            index += 1;
+            continue;
+        }
+        if token.starts_with('-') && token != "-" {
+            out.push(token.to_owned());
+            index += 1;
+            continue;
+        }
+        match file_flags.get(position).copied().flatten() {
+            Some(flag) if token.len() > FILE_ARGUMENT_BYTES => {
+                push_file(out, files, flag, token);
+            }
+            _ => out.push(token.to_owned()),
+        }
+        position += 1;
+        index += 1;
+    }
+}
+
+/// `view add` takes its query and SDL through `--query`/`--sdl`, whose file
+/// counterparts are `--query-file`/`--sdl-file`.
+fn rewrite_view_add(out: &mut Vec<String>, files: &mut Vec<NamedTempFile>, tokens: &[&str]) {
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = tokens[index];
+        match token {
+            "--query" | "--sdl" => {
+                let file_flag = if token == "--query" {
+                    "--query-file"
+                } else {
+                    "--sdl-file"
+                };
+                if let Some(value) = tokens.get(index + 1) {
+                    if value.len() > FILE_ARGUMENT_BYTES {
+                        push_file(out, files, file_flag, value);
+                    } else {
+                        out.push(token.to_owned());
+                        out.push((*value).to_owned());
+                    }
+                    index += 2;
+                } else {
+                    out.push(token.to_owned());
+                    index += 1;
+                }
+            }
+            "--query-file" | "--sdl-file" | "--lens-cid" => {
+                out.push(token.to_owned());
+                if let Some(value) = tokens.get(index + 1) {
+                    out.push((*value).to_owned());
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+            }
+            _ => {
+                out.push(token.to_owned());
+                index += 1;
+            }
+        }
+    }
+}
+
+/// Writes `value` to a temporary file and appends `flag path` to `out`, keeping
+/// the file open until the command finishes.
+fn push_file(out: &mut Vec<String>, files: &mut Vec<NamedTempFile>, flag: &str, value: &str) {
+    let mut file =
+        NamedTempFile::new().unwrap_or_else(|error| panic!("write a large CLI argument: {error}"));
+    file.write_all(value.as_bytes())
+        .unwrap_or_else(|error| panic!("write a large CLI argument: {error}"));
+    file.flush()
+        .unwrap_or_else(|error| panic!("write a large CLI argument: {error}"));
+    out.push(flag.to_owned());
+    out.push(file.path().to_string_lossy().into_owned());
+    files.push(file);
+}
+
+/// What `defradb <args>` printed, run with no node: a command that reads
+/// files on its own host, such as `backup verify`. As [`client_result`].
+pub(crate) fn defradb_offline(args: &[&str]) -> Result<Value, String> {
+    let binary = crate::rust_binary();
+    let rootdir = std::env::temp_dir().join("defra-cli-client-no-config");
+    let output = Command::new(&binary)
+        .arg("--rootdir")
+        .arg(&rootdir)
+        .args(args)
+        .output()
+        .map_err(|e| format!("run {}: {e}", binary.display()))?;
+    client_result(&output)
 }
 
 /// The GraphQL response `defra client query` printed, which it prints with
@@ -286,7 +529,43 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{client_result, query_result, server_message};
+    use super::{client_result, prepare_arguments, query_result, server_message};
+
+    #[test]
+    fn a_large_lens_configuration_is_passed_by_file_in_its_position() {
+        let large = format!("{{{}}}", "x".repeat(70 * 1024));
+        let args = ["--tx", "7", "lens", "set", "src", "dst", large.as_str()];
+        let (rewritten, files) = prepare_arguments(&args);
+        assert_eq!(rewritten.len(), 8);
+        assert_eq!(
+            rewritten[..6].join(" "),
+            "--tx 7 lens set src dst".to_string()
+        );
+        assert_eq!(rewritten[6], "--file");
+        assert_eq!(files.len(), 1);
+        let written = std::fs::read_to_string(files[0].path()).unwrap();
+        assert_eq!(written, large);
+    }
+
+    #[test]
+    fn small_arguments_are_left_in_place() {
+        let args = ["lens", "add", "{\"Lenses\":[]}"];
+        let (rewritten, files) = prepare_arguments(&args);
+        assert_eq!(rewritten.join(" "), args.join(" "));
+        assert!(files.is_empty());
+    }
+
+    #[test]
+    fn a_large_collection_patch_and_migration_use_their_file_flags() {
+        let large = "x".repeat(70 * 1024);
+        let args = ["collection", "patch", large.as_str(), large.as_str()];
+        let (rewritten, files) = prepare_arguments(&args);
+        assert_eq!(rewritten.len(), 6);
+        assert_eq!(rewritten[..2].join(" "), "collection patch");
+        assert_eq!(rewritten[2], "--patch-file");
+        assert_eq!(rewritten[4], "--lens-file");
+        assert_eq!(files.len(), 2);
+    }
 
     const REFUSED: &str = r#"{"errors": [{"message": "a"}, {"message": "b"}], "data": null}"#;
 

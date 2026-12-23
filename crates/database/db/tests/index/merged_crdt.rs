@@ -102,8 +102,12 @@ impl FieldCrdt for Tally {
         }
     }
 
-    fn decode(&self, field: &FieldDescription, data: &[u8]) -> Result<NormalValue, FieldCrdtError> {
-        ciborium::from_reader(data)
+    fn decode(
+        &self,
+        field: &FieldDescription,
+        mut data: &[u8],
+    ) -> Result<NormalValue, FieldCrdtError> {
+        ciborium::from_reader(&mut data)
             .map(NormalValue::Int)
             .map_err(|error| FieldCrdtError::Decode {
                 field: field.name.clone(),
@@ -274,7 +278,7 @@ async fn keys_under(db: &DB, prefix: Vec<u8>) -> usize {
 struct Node {
     db: Arc<DB>,
     blocks: Arc<DefraBlockstore>,
-    handler: DbMergeHandler<DefraBlockstore>,
+    handler: DbMergeHandler,
     index_id: u32,
 }
 
