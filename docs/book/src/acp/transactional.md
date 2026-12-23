@@ -686,8 +686,8 @@ relationship API. The local engine decides a relationship added through a
 relation `create` follows as a create under the object it names, in the same
 transaction: otherwise a book created under one author could be moved under
 another who never admitted its writer. This check does not cover a Vera
-deployment: Vera decides such a change by its own rules, and its 0.3.0 module
-asks only who manages the relation.
+deployment: Vera decides such a change by its own rules, and the revision this
+workspace pins (`a147f588`) asks only who manages the relation.
 
 A receiver sharing the creator's Vera deployment waits for the object's
 registration. A replicated genesis is registered with the relationships derived
