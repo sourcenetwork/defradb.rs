@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use rapidhash::{HashMapExt as _, RapidHashMap};
+use rapidhash::{HashMapExt as _, HashSetExt as _, RapidHashMap, RapidHashSet};
 
 use crate::bitset::BitSet;
 use crate::past::Pasts;
@@ -24,6 +24,9 @@ where
     revokes: RapidHashMap<Tuple<D>, Vec<usize>>,
     creates: RapidHashMap<D::Object, Vec<usize>>,
     bumps: RapidHashMap<D::Object, Vec<usize>>,
+    /// The objects some operation names other than as the object it
+    /// creates: a tuple's object or userset, a create's link.
+    named: RapidHashSet<D::Object>,
 }
 
 impl<D> Log<D>
@@ -56,6 +59,7 @@ where
             revokes: RapidHashMap::new(),
             creates: RapidHashMap::new(),
             bumps: RapidHashMap::new(),
+            named: RapidHashSet::new(),
         };
         for at in order {
             if let Some(op) = slots[at].take() {
@@ -95,6 +99,20 @@ where
 
     fn index_op(&mut self, at: usize) {
         let op = &self.ops[at];
+        match &op.action {
+            Action::Grant(tuple) | Action::Revoke(tuple) => {
+                self.named.insert(tuple.object.clone());
+                if let crate::Subject::Userset { object, .. } = &tuple.subject {
+                    self.named.insert(object.clone());
+                }
+            }
+            Action::Create(create) => {
+                for link in &create.links {
+                    self.named.insert(link.object.clone());
+                }
+            }
+            Action::Bump(_) => {}
+        }
         {
             match &op.action {
                 Action::Grant(tuple) => self
@@ -139,6 +157,17 @@ where
         &self.ops
     }
 
+    /// The operations in the causal past of `id`, when the log holds it.
+    pub fn past_of(&self, id: &D::OpId) -> Option<BTreeSet<D::OpId>> {
+        let at = self.position(id)?;
+        Some(
+            (0..at)
+                .filter(|&earlier| self.precedes(earlier, at))
+                .map(|earlier| self.ops[earlier].id.clone())
+                .collect(),
+        )
+    }
+
     pub(crate) fn op(&self, at: usize) -> &Operation<D> {
         &self.ops[at]
     }
@@ -173,6 +202,12 @@ where
 
     pub(crate) fn revokes_of(&self, tuple: &Tuple<D>) -> &[usize] {
         self.revokes.get(tuple).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether an operation names `object` other than as the object it
+    /// creates.
+    pub(crate) fn names(&self, object: &D::Object) -> bool {
+        self.named.contains(object)
     }
 
     pub(crate) fn creates_of(&self, object: &D::Object) -> &[usize] {

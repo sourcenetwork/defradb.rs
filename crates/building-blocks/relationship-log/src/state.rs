@@ -1,10 +1,10 @@
 //! A log kept with its judgement, grown one operation at a time.
 //!
 //! An operation that withdraws nothing (a grant, or the first create of an
-//! object) takes nothing from any operation already held: an operation's
-//! validity reads grants and creates in its own causal past, which a new
-//! operation is not in, and revocations and bumps anywhere, which a grant or
-//! a create is not. So the valid set of the log with it is the valid set
+//! object no operation names yet) takes nothing from any operation already
+//! held: an operation's validity reads grants and creates in its own causal
+//! past, which a new operation is not in, and revocations and bumps
+//! anywhere, which a grant or a create is not. So the valid set of the log with it is the valid set
 //! before, with the new operation judged against it: its intake in its own
 //! causal past, and its standing in the whole log with every other
 //! operation's validity known. A revocation or a bump its own causal past
@@ -246,8 +246,14 @@ where
     /// a create names to its creator, as the document's first block does.
     pub fn add(&mut self, op: Operation<D>, creator: Option<D::Actor>) -> Result<Added<D>> {
         let withdraws = matches!(&op.action, Action::Revoke(_) | Action::Bump(_));
+        // What an object is (its collection, owner and links) comes from its
+        // bound create wherever that is in the log, so a create of an object
+        // that is already created or already named changes what operations
+        // held before read of it.
         let again = match &op.action {
-            Action::Create(create) => !self.log.creates_of(&create.object).is_empty(),
+            Action::Create(create) => {
+                !self.log.creates_of(&create.object).is_empty() || self.log.names(&create.object)
+            }
             _ => false,
         };
         if let (Action::Create(create), Some(creator)) = (&op.action, creator) {
