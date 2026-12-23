@@ -328,6 +328,14 @@ impl IdentityDeleteArgs {
     }
 }
 
+/// Opens the keyring a token is minted from; a test supplies its own.
+pub(super) trait OpenKeyring: FnOnce() -> Result<Box<dyn keyring::Keyring>> {}
+
+impl<CallbackImplementation> OpenKeyring for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> Result<Box<dyn keyring::Keyring>>
+{
+}
+
 impl IdentityTokenArgs {
     pub fn execute(&self, config: Config) -> Result<()> {
         if self.token_lifetime > LONG_TOKEN_LIFETIME {
@@ -347,7 +355,7 @@ impl IdentityTokenArgs {
     /// test can supply its own keyring and backend.
     pub(super) fn token(
         &self,
-        open_keyring: impl FnOnce() -> Result<Box<dyn keyring::Keyring>>,
+        open_keyring: impl OpenKeyring,
         backend: crate::config::KeyringBackend,
     ) -> Result<String> {
         match self.name.as_deref() {
