@@ -51,7 +51,7 @@ impl BitSet {
         for word in &mut self.words[..full] {
             *word = u64::MAX;
         }
-        if n % 64 != 0 {
+        if !n.is_multiple_of(64) {
             self.words[full] |= u64::MAX >> (64 - n % 64);
         }
     }

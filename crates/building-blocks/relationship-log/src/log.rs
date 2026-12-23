@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use rapidhash::{HashMapExt as _, HashSetExt as _, RapidHashMap, RapidHashSet};
 
@@ -17,7 +18,8 @@ pub struct Log<D>
 where
     D: Domain,
 {
-    ops: Vec<Operation<D>>,
+    /// Shared, so a copy of the log copies pointers, not operations.
+    ops: Vec<Arc<Operation<D>>>,
     index: RapidHashMap<D::OpId, usize>,
     pasts: Pasts,
     grants: RapidHashMap<D::Object, RapidHashMap<String, Vec<usize>>>,
@@ -92,7 +94,7 @@ where
         }
         self.pasts.push(&parents);
         self.index.insert(op.id.clone(), at);
-        self.ops.push(op);
+        self.ops.push(Arc::new(op));
         self.index_op(at);
         Ok(at)
     }
@@ -153,8 +155,8 @@ where
         self.ops.is_empty()
     }
 
-    pub fn operations(&self) -> &[Operation<D>] {
-        &self.ops
+    pub fn operations(&self) -> impl ExactSizeIterator<Item = &Operation<D>> + '_ {
+        self.ops.iter().map(Arc::as_ref)
     }
 
     /// The operations in the causal past of `id`, when the log holds it.

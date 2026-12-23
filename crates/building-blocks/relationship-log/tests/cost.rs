@@ -202,7 +202,7 @@ fn cost_of_a_growing_log() {
     report("add revoke", &mut revoke);
 
     let t = Instant::now();
-    let ops: Vec<Operation<T>> = state.log().operations().to_vec();
+    let ops: Vec<Operation<T>> = state.log().operations().cloned().collect();
     let rebuilt =
         LogState::new(relationship_log::Log::new(ops).expect("log"), context()).expect("state");
     println!(
