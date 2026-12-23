@@ -16,8 +16,11 @@ cutter then cuts the text greedily into chunks of at most the cutter's max
 size, and a chunk's ID is the hash of the parent's DocID and the item ID of the
 chunk's first character. So the chunk list is a function of the merged text
 alone: two nodes holding the same text store the same chunk IDs in the same
-order, and an edit only changes the chunks it touches, since a chunk's ID names
-no writer, no write and no time.
+order, since a chunk's ID names no writer, no write and no time. An edit need
+not keep every later chunk: the chunks before the first changed character keep
+their IDs and text, while greedy cuts can move later boundaries, so the chunk
+holding the first changed character and the chunks after it may be re-cut, and
+a re-cut chunk gets the ID of its new first character.
 
 What this file proves:
 * `cut_deterministic` and `listOf_deterministic`: the same text and the same max
@@ -27,8 +30,11 @@ What this file proves:
 * `read_through_list`: joining the chunks in the order of the parent's stored
   chunk list gives back the parent's text — the round trip a read does.
 * `cut_bounded`: no chunk is longer than the cutter's max size.
-* `cut_no_mergeable_neighbours`: no two neighbouring chunks would fit in one
-  chunk, which is what packing greedily means.
+* `cut_no_mergeable_neighbours`: this model's cutter has no heading or segment
+  boundary and packs every character greedily, so no two neighbouring chunks
+  would fit in one chunk. The field's real cutter may keep a smaller chunk at
+  a heading or segment boundary, where neighbours fit together
+  (`defra.chunk.only.pack`).
 * `a_kept_list_loses_characters`: why the list is derived and never merged on
   its own. A node that holds the chunks of the merged text but keeps the list
   it wrote for an older text joins the wrong text. This is the `DeriveList`
@@ -82,8 +88,8 @@ def items (ids : List Nat) : Text :=
   ids.map (fun i => ⟨i, i⟩)
 
 /-- A chunk's ID: the parent's DocID and the item ID of the chunk's first
-character. No writer, no write and no time take part, so an edit elsewhere in
-the text cannot change it. -/
+character. No writer, no write and no time take part: the ID is the same on
+every node that starts a chunk at that character. -/
 def chunkId (parent : Nat) (c : Chunk) : ChunkId :=
   -- Read the item ID off the front of the chunk; a chunk never comes without one.
   match c with
@@ -340,7 +346,8 @@ theorem cut_bounded (maxChars : Nat) (hm : 1 ≤ maxChars) (t : Text) :
 /-- Neighbouring chunks, read from the end of the list, would not fit in one
 chunk. The packing walk finishes the chunks newest first, so this is the
 direction it checks; adding lengths is symmetric, so it is the same statement
-read from the front. -/
+read from the front. The walk places no heading or segment boundary; the
+field's cutter may, and then neighbours can fit together (`defra.chunk.only.pack`). -/
 def PackedFromEnd (n : Nat) : List Chunk → Prop
   -- No chunk, or one chunk: no neighbours to put together.
   | [] => True
@@ -348,9 +355,9 @@ def PackedFromEnd (n : Nat) : List Chunk → Prop
   -- Two neighbours: together they are longer than a chunk, and the rest hold too.
   | c₁ :: c₂ :: rest => n < c₁.length + c₂.length ∧ PackedFromEnd n (c₂ :: rest)
 
-/-- Promise (packing, stepping stone): the walk never leaves two neighbours that
-would fit in one chunk, because it fills a chunk to its max size before starting
-the next one. -/
+/-- Promise (packing, stepping stone): this walk, which places no heading or
+segment boundary, never leaves two neighbours that would fit in one chunk,
+because it fills a chunk to its max size before starting the next one. -/
 theorem packFrom_packed (n : Nat) (hn : 1 ≤ n) :
     -- For any characters still to cut, chunk being filled and finished chunks,
     ∀ (xs : Text) (cur : Chunk) (done : List Chunk),
@@ -443,8 +450,9 @@ theorem packFrom_packed (n : Nat) (hn : 1 ≤ n) :
           -- Both lengths are `n`, which is at least one.
           omega
 
-/-- Promise (packing): no two neighbouring chunks of a text would fit in one
-chunk, so a small chunk has been put together with its neighbour. -/
+/-- Promise (packing): in this model's greedy cut, which has no heading or
+segment boundary, no two neighbouring chunks of a text would fit in one chunk,
+so a small chunk has been put together with its neighbour. -/
 theorem cut_no_mergeable_neighbours (maxChars : Nat) (t : Text) :
     -- Every pair of neighbouring chunks of `t` is longer than the chunk size together.
     PackedFromEnd (max maxChars 1) (cut maxChars t).reverse := by

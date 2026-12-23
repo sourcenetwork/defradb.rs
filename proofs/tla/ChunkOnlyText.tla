@@ -17,13 +17,20 @@
 \* of the merged text alone. Two peers that hold the same text cut it in the
 \* same place, and a chunk's ID is the hash of the parent's DocID and the item
 \* ID of the chunk's first character. That ID names no peer, no write and no
-\* time, so a chunk keeps its ID when the text around it is edited: an edit
-\* changes only the chunks whose characters it changed, and the chunks after
-\* the edit keep their item IDs, hence their IDs.
+\* time, so chunks are named by where they start and not by who wrote them. An
+\* edit need not keep every later chunk: the chunks before the first changed
+\* character keep their IDs and text, while greedy cuts can move later
+\* boundaries, so the chunk holding the first changed character and the chunks
+\* after it may be re-cut, and a re-cut chunk gets the ID of its new first
+\* character.
 \*
 \* A chunk is cut when it would pass the cutter's max size, and a chunk too
 \* small to be worth having is put together with its neighbour: the cutter
 \* packs the text greedily, so no two neighbouring chunks would fit as one.
+\* The exception is a boundary the field's cutter places on purpose, a heading
+\* boundary or a segment boundary, where two neighbours may together fit in
+\* one chunk. This model's cutter places no such boundary, so the packing
+\* invariant below holds for it (`defra.chunk.only.pack`).
 \*
 \* The chunk list is derived, never merged on its own. This is the convergence
 \* rule. A peer writes its chunks and its list in the same transaction as the
@@ -43,7 +50,8 @@
 \*   - a chunk outlives its parent (INV_NoChunkWithoutParent);
 \*   - a peer stores a chunk its parent's list does not name (INV_NoStrayChunk);
 \*   - a chunk is longer than the cutter's max size (INV_ChunksBounded);
-\*   - two neighbouring chunks would fit in one chunk (INV_NoMergeableNeighbours).
+\*   - two neighbouring chunks would fit in one chunk, outside a boundary the
+\*     field's cutter places on purpose (INV_NoMergeableNeighbours).
 \*
 \* The seven guards, each with its own RED configuration:
 \*   KeepAllEdits  false -> a merge keeps only the winning edit's characters;
@@ -79,8 +87,13 @@
 \* here (Try two transactions for that: ParentChunks.tla's SameTxn).
 \* A chunk is never deleted by hand: ChunkCleanup.tla's deletes.
 \* A Text CRDT's tombstones, so no edit here deletes a character: TextCrdt.tla's.
-\* The overlap (a chunk repeating the sentence before it) is off (Overlap = 0):
-\* the packing invariants below are stated for text with no overlap.
+\* The overlap (a chunk repeating the sentence before it) is covered by
+\* `defra.chunk.only.read`: a read drops each chunk's overlap prefix before
+\* joining, and a chunk query keeps it. It is left out of this model because
+\* the model's chunks are their own text with no stored prefix, and the
+\* prefix does not touch the chunk list, the chunk IDs or the text merge this
+\* model checks. The overlap and its bounds are modeled in `ChunkSplit`
+\* (`Bounded.lean`, `Covers.lean`), with `Overlap = 0` here.
 \* Chunks here are small: four characters at most, two per chunk.
 \* Numbers and finite sets are all this model needs.
 EXTENDS Naturals, FiniteSets, Sequences
@@ -166,7 +179,9 @@ Drop(t, n) == IF n >= Len(t) THEN <<>> ELSE SubSeq(t, n + 1, Len(t))
 
 \* Cut the text `t` into chunks of at most `n` characters each, filling every
 \* chunk before starting the next: the cutter's greedy packing. Since it fills
-\* each chunk first, no two neighbouring chunks would fit in one.
+\* each chunk first, no two neighbouring chunks would fit in one. This cut
+\* places no heading or segment boundary; the field's cutter may, and then two
+\* neighbours can fit together (`defra.chunk.only.pack`).
 RECURSIVE Pack(_, _)
 Pack(t, n) ==
   IF t = <<>>                                       \* no characters left:
@@ -364,7 +379,8 @@ INV_ChunksBounded ==
     Len(d.text) <= MaxChars                                \* it fits in a chunk
 
 \* No two neighbouring chunks would fit in one chunk: a small chunk has been put
-\* together with its neighbour.
+\* together with its neighbour. This model's greedy cut has no heading or
+\* segment boundary, the exceptions `defra.chunk.only.pack` allows.
 INV_NoMergeableNeighbours ==
   \A p \in Peers : \A i \in 1..(Len(list[p]) - 1) :        \* for every pair of neighbours in the list,
     Len(DocText(p, list[p][i])) + Len(DocText(p, list[p][i + 1])) > MaxChars  \* together they are too long
