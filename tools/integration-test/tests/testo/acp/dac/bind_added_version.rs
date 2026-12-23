@@ -370,3 +370,92 @@ fn a_patch_cannot_add_an_active_version_naming_a_policy_the_node_does_not_hold()
     }
     .execute();
 }
+
+/// A synced version's `PolicyCID` is the binding its identity commits to.
+/// Removing or changing it in a patch is a policy mutation, so a version
+/// cannot have its binding stripped and be activated in the same patch to
+/// serve a governed collection with no policy.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_patch_cannot_remove_the_policy_cid_of_a_version() {
+    let actions = vec![
+        AddCollection {
+            sdl: r#"type Empty @governed(root: "empty-root") { name: String }"#.into(),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("Empty".into()),
+            common: Common {
+                capture: captures([("parent", "/collections/0/VersionID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        ReceiveCollectionVersion {
+            parent: Text::reference("parent"),
+            common: Common {
+                capture: captures([("next", "/versionID")]),
+                ..Default::default()
+            },
+        }
+        .into(),
+        // Stored inactive: it binds nothing, so the patch needs no grant.
+        PatchCollection {
+            patch: Text::concat([
+                Text::from(
+                    r#"[{"op":"copy","from":"/Empty","path":"/NewEmpty"},
+                    {"op":"replace","path":"/NewEmpty/VersionID","value":""#,
+                ),
+                Text::reference("next"),
+                Text::from(
+                    r#""},{"op":"replace","path":"/NewEmpty/IsActive","value":false},
+                    {"op":"add","path":"/NewEmpty/PolicyCID","value":"bafyreifakecid"}]"#,
+                ),
+            ]),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        PatchCollection {
+            patch: Text::concat([
+                Text::from(
+                    r#"[{"op":"replace","path":"/Empty/IsActive","value":false},
+                    {"op":"remove","path":"/"#,
+                ),
+                Text::reference("next"),
+                Text::from(r#"/PolicyCID"},{"op":"replace","path":"/"#),
+                Text::reference("next"),
+                Text::from(r#"/IsActive","value":true}]"#),
+            ]),
+            expected_error: Some("collection policy cannot be mutated".into()),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        // Refused whole: the collection is as it was.
+        GetCollections {
+            collection_name: Some("Empty".into()),
+            expected_data: json!({ "collections": [m::object(json!({
+                "VersionID": m::r("parent"),
+                "Name": "Empty",
+                "IsActive": true,
+            }))] }),
+            ..Default::default()
+        }
+        .into(),
+        PatchCollection {
+            patch: r#"[{"op":"add","path":"/Empty/Fields/-","value":{"Name":"extra","Kind":11}}]"#
+                .into(),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    TestCase {
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
