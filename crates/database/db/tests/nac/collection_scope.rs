@@ -3716,7 +3716,7 @@ fn a_document_created_while_a_binding_waits_to_publish_is_protected() {
             // The owner's write meets the window: it either waits for the
             // publication or is refused, and a document it does create is
             // registered under the policy.
-            let owner = acting(OWNER);
+            let owner = acting(OWNER).with_creator(Some(OWNER.to_owned()));
             let mutator = db::AutoCommitMutator::new(h.db.clone());
             let mut doc = document::Document::new(Arc::new(users.clone()));
             doc.set("name", "window").unwrap();

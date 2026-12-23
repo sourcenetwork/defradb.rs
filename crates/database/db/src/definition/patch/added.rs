@@ -113,7 +113,15 @@ async fn deactivate_other_versions(
         .with_validation(true);
     let mut iter = systemstore.iterator(opts).await?;
     let mut other_ids = Vec::new();
-    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+    loop {
+        let pair = match iter.next().await {
+            Ok(Some(pair)) => pair,
+            Ok(None) => break,
+            Err(error) => {
+                let _ = iter.close().await;
+                return Err(Error::Storage(error));
+            }
+        };
         let key = String::from_utf8_lossy(&pair.key);
         if let Some(other_id) = key.rsplit('/').next() {
             if other_id != version.version_id {
@@ -163,7 +171,15 @@ async fn release_other_names(
         .with_validation(true);
     let mut iter = systemstore.iterator(opts).await?;
     let mut stale = Vec::new();
-    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+    loop {
+        let pair = match iter.next().await {
+            Ok(Some(pair)) => pair,
+            Ok(None) => break,
+            Err(error) => {
+                let _ = iter.close().await;
+                return Err(Error::Storage(error));
+            }
+        };
         let Some(name) = pair.key.strip_prefix(prefix.as_slice()) else {
             continue;
         };

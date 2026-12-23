@@ -227,3 +227,65 @@ fn an_added_active_version_with_another_name_takes_the_collections_name() {
     }
     .execute();
 }
+
+/// A version that names its policy only by CID, a synced definition for a
+/// policy this node does not hold, serves the collection with no policy. A
+/// patch cannot activate it, as `SetActiveCollectionVersion` cannot, and the
+/// collection and its documents stay as they were.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_patch_cannot_activate_a_version_naming_a_policy_the_node_does_not_hold() {
+    let mut actions = setup();
+    actions.extend([
+        // Stored inactive: it binds nothing, so the patch needs no grant.
+        PatchCollection {
+            patch: Text::concat([
+                Text::from(
+                    r#"[{"op":"copy","from":"/Users","path":"/NewUsers"},
+                    {"op":"replace","path":"/NewUsers/VersionID","value":""#,
+                ),
+                Text::reference("next"),
+                Text::from(
+                    r#""},{"op":"replace","path":"/NewUsers/IsActive","value":false},
+                    {"op":"add","path":"/NewUsers/PolicyCID","value":"bafyreifakecid"}]"#,
+                ),
+            ]),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        PatchCollection {
+            patch: Text::concat([
+                Text::from(
+                    r#"[{"op":"replace","path":"/Users/IsActive","value":false},
+                    {"op":"add","path":"/Users/Fields/-","value":{"Name":"note","Kind":11}},
+                    {"op":"replace","path":"/"#,
+                ),
+                Text::reference("next"),
+                Text::from(r#"/IsActive","value":true}]"#),
+            ]),
+            expected_error: Some("which this node does not hold".into()),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        // Refused whole: the collection is as it was.
+        read(
+            3,
+            json!({ "Users": [{ "_docID": m::r("doc"), "name": "Alice" }] }),
+        )
+        .into(),
+        PatchCollection {
+            patch: r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"extra","Kind":11}}]"#
+                .into(),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}

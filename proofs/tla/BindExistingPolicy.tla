@@ -45,7 +45,9 @@
 \* (DB::register_binding): its caller is authorized and every retained document
 \* registered in the transaction that activates it.
 \*
-\* Rust: DB::store_new_version, DB::register_binding and
+\* Rust: DB::patch_collection_with_txn, activates_stored_version and
+\* refuse_unheld_policy in crates/database/db/src/definition/patch/mod.rs;
+\* DB::store_new_version, DB::register_binding and
 \* DB::register_retained_documents_for_binding
 \* in crates/database/db/src/definition/patch/store.rs;
 \* DB::effective_policy_for_version_in_txn in

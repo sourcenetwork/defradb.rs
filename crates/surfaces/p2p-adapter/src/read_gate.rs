@@ -80,25 +80,32 @@ impl DbBlockClassifier {
         doc_ids: Vec<String>,
     ) -> Option<BlockAcpMeta> {
         // Decided at the snapshot the block is read at, not by the collection
-        // cache, which holds a binding only once its commit has published.
+        // cache, which holds a binding only once its commit has published. A
+        // lookup that fails leaves the block unattributable: a block with no
+        // policy is served to anyone.
         let meta = async |collection: &schema::CollectionVersion, doc_ids| {
-            let policy = self
+            let policy = match self
                 .db
                 .effective_policy_for_version_in_txn(txn, collection)
                 .await
-                .ok()
-                .flatten();
-            BlockAcpMeta {
+            {
+                Ok(policy) => policy,
+                Err(error) => {
+                    tracing::warn!(collection = %collection.name, %error, "collection policy lookup failed");
+                    return None;
+                }
+            };
+            Some(BlockAcpMeta {
                 collection_id: collection.collection_id.clone(),
                 is_branchable: collection.is_branchable,
                 policy: policy
                     .as_ref()
                     .map(|p| (p.id.clone(), p.resource_name.clone())),
                 doc_ids,
-            }
+            })
         };
         if collection.chunk_of.is_none() {
-            return Some(meta(collection, doc_ids).await);
+            return meta(collection, doc_ids).await;
         }
         let parents =
             match db::chunk::access::history_parents(&self.db, txn, collection, &doc_ids).await {
@@ -123,7 +130,7 @@ impl DbBlockClassifier {
                 return None;
             }
         };
-        Some(meta(parent.schema(), parents).await)
+        meta(parent.schema(), parents).await
     }
 
     /// The block's owning docs and their shared collection. Ownership is only
@@ -277,7 +284,7 @@ mod tests {
     use query::DocMutator;
     use schema::CollectionVersion;
     use storage::corekv::Key as _;
-    use storage::keys::systemstore::CollectionNameKey;
+    use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
     use storage::RegolithStore;
 
     use super::{DbBlockClassifier, DbBlockReadGate};
@@ -634,6 +641,71 @@ mod tests {
         };
         let (committed, ()) = futures::join!(earlier.commit(), window);
         committed.unwrap();
+    }
+
+    /// A block whose collection policy cannot be read is unattributable, not
+    /// public: a block with no policy is served to anyone.
+    #[nuclei::test]
+    async fn a_failed_policy_lookup_leaves_a_retained_block_unattributable() {
+        let owner =
+            identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let context = defra_core::RequestContext::default().with_identity(Some(owner.to_string()));
+        db.add_collection(
+            &context,
+            r#"type User @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let collection = db.get_collection("User").unwrap().unwrap();
+        let mut document = Document::new(collection.schema_arc());
+        document.set("name", "Alice").unwrap();
+        let created = AutoCommitMutator::new(db.clone())
+            .create("User", document)
+            .await
+            .unwrap();
+        let bytes = created.commit_block.expect("created block bytes");
+        let cid = created.commit_cid.expect("created block CID");
+        let acp: Arc<dyn DocumentACP> = Arc::new(ZanzibarDocumentACP::new(Arc::new(
+            PersistentZanzibarStore::from_store(store),
+        )));
+        db.set_document_acp(acp);
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/User/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let classifier = DbBlockClassifier::new(db.clone());
+        assert!(matches!(
+            classifier.classify(&cid, &bytes).await,
+            BlockClass::Data(_)
+        ));
+
+        // One version row of the collection cannot be decoded.
+        let txn = db.new_txn(false).await.unwrap();
+        let systemstore = txn.systemstore().unwrap();
+        systemstore
+            .set(&CollectionKey::new("corrupt-version").bytes(), b"{")
+            .await
+            .unwrap();
+        systemstore
+            .set(
+                &CollectionVersionKey::new(collection.collection_id(), "corrupt-version").bytes(),
+                b"1",
+            )
+            .await
+            .unwrap();
+        drop(systemstore);
+        txn.commit().await.unwrap();
+
+        assert!(
+            matches!(classifier.classify(&cid, &bytes).await, BlockClass::Deny),
+            "a block whose policy cannot be read must not be served as public"
+        );
     }
 
     #[nuclei::test]
