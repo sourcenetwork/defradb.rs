@@ -604,7 +604,7 @@ async fn the_vector_index_stays_correct_across_many_writes_and_a_reload() {
 const SWEEP_SDL: &str = "type Track { title: String, e: [Float32!] @index(vector: {dimensions: 4, alg: HNSW}), f: [Float32!] @index(vector: {dimensions: 4, alg: HNSW}) }";
 
 /// The `(short id, index id)` pair a sweep walks for each index of `Track`.
-fn sweep_indexes(db: &Arc<DB<RegolithStore>>) -> Vec<(u32, u32)> {
+fn sweep_indexes(db: &Arc<DB>) -> Vec<(u32, u32)> {
     let collection = db.require_collection("Track").unwrap();
     let short_id = collection.resolved_root_id();
     collection
@@ -617,7 +617,7 @@ fn sweep_indexes(db: &Arc<DB<RegolithStore>>) -> Vec<(u32, u32)> {
 }
 
 /// One index's stored graph counters, read on a snapshot.
-async fn stored_meta(db: &Arc<DB<RegolithStore>>, (short_id, index_id): (u32, u32)) -> Meta {
+async fn stored_meta(db: &Arc<DB>, (short_id, index_id): (u32, u32)) -> Meta {
     let txn = db.new_txn(true).await.unwrap();
     let meta = {
         let mut view = txn.datastore().unwrap();
@@ -631,9 +631,7 @@ async fn stored_meta(db: &Arc<DB<RegolithStore>>, (short_id, index_id): (u32, u3
 /// The client's own runner over `db`, so writes take the path a page's
 /// mutation takes.
 #[allow(clippy::arc_with_non_send_sync)]
-fn page_runner(
-    db: &Arc<DB<RegolithStore>>,
-) -> QueryRunner<LensedAutoCommitFetcher<RegolithStore>, DbTransactionRegistry<RegolithStore>> {
+fn page_runner(db: &Arc<DB>) -> QueryRunner {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),

@@ -435,7 +435,7 @@ Creating a vector index on a `JSON` field containing numeric arrays of the decla
 
 - **Parents:** ["go.index.vector"]
 - **Scenarios:** ["vector::browser_refuses_a_vector_index_kind_it_cannot_run", "vector::a_stored_index_the_browser_cannot_run_still_loads_and_patches", "vector::the_vector_index_stays_correct_across_many_writes_and_a_reload", "vector::the_page_sweep_rebuilds_a_wasted_graph"]
-- **Scope:** "wasm tests, not testo: no testo client runs the published browser client, so these are exempt from testo and checked by crate tests in headless Firefox (`crates/surfaces/wasm/tests/vector.rs`)"
+- **Scope:** "wasm tests, not testo: no testo client runs the published browser client, so these are exempt from testo and checked by crate tests in headless Firefox (crates/surfaces/wasm/tests/vector.rs)"
 
 A browser collection declares vector indexes with `HNSW`, `DISKANN` or `FLAT`; declaring one with `IVF_PQ`, `IVF_FLAT` or `SSG` fails with `index '<name>': <ALG> cannot run in the browser, which trains it inside a write on the page's one worker; use 'hnsw' or 'flat' instead`. Native indexes keep every algorithm.
 
