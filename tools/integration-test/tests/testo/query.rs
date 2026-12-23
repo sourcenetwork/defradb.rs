@@ -52,6 +52,7 @@ mod bm25 {
 mod cyclic_fragments;
 mod exact_sum;
 mod export_directive;
+mod filtered_totals;
 mod float_json_boundary;
 mod general_join;
 mod mutation_introspection;
