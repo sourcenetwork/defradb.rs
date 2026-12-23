@@ -62,6 +62,8 @@ pub struct NodeSpec {
     pub max_merge_depth: Option<usize>,
     /// The model URL the node embeds with when an `@embedding` gives none.
     pub embedding_url: Option<String>,
+    /// The credential sent only to the node's trusted embedding endpoint.
+    pub embedding_api_key: Option<String>,
     pub accept_truncate: Option<bool>,
     pub expected_truncate_filters: Vec<serde_json::Value>,
     /// The node was configured through the Rust CLI's loader, from a
@@ -327,6 +329,7 @@ impl NodeSpec {
             || self.go_datastore
             || self.refused_reads.is_some()
             || self.embedding_url.is_some()
+            || self.embedding_api_key.is_some()
             || self.genesis_read_access.is_some()
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
@@ -786,6 +789,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         .with_store_profile(spec.store_profile);
     if let Some(url) = &spec.embedding_url {
         builder = builder.with_embedding_url(url.clone());
+    }
+    if let Some(key) = &spec.embedding_api_key {
+        builder = builder.with_embedding_api_key(key.clone());
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
