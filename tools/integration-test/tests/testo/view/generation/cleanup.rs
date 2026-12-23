@@ -54,6 +54,7 @@ fn refresh(txn: Option<usize>) -> Actions {
 
 #[test]
 #[mantra_macros::req_test("defra.view.gc.replaced_output")]
+#[mantra_macros::req_test("defra.storage_stats.view_output")]
 fn refreshes_leave_one_generation_of_rows() {
     let mut actions: Vec<Actions> = vec![AddCollection {
         sdl: "type Source { value: Int }".into(),
