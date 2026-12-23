@@ -673,6 +673,7 @@ pub(crate) fn build_plan(
         projection,
         retry_inputs,
         computing,
+        None,
     );
 
     if let Some(filter) = deferred_filter {
