@@ -6,9 +6,10 @@ use db::index::vector::engine::ann::VectorIndexEngine;
 use db::index::vector::engine::hnsw::Hnsw;
 use db::index::vector::index::LIVE_EPOCH;
 use db::index::vector::params::{Params, DEFAULT_M};
-use db::index::vector::store::{KvNodeStore, MemoryNodeStore, Meta, NodeId, VectorNodeStore};
+use db::index::vector::store::{KvNodeStore, MemoryNodeStore, Meta, Node, NodeId, VectorNodeStore};
 use db::{
-    AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB,
+    AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry, DocID, LensedAutoCommitFetcher,
+    DB,
 };
 use defra_core::vector::{dot, squared_euclidean, Metric, Tier};
 use defra_wasm::DefraClient;
@@ -559,6 +560,20 @@ async fn the_vector_index_stays_correct_across_many_writes_and_a_reload() {
             );
         }
 
+        assert_eq!(
+            found.len(),
+            k,
+            "a nearest-neighbour query must return a full k: got {found:?}"
+        );
+        let mut distinct = found.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            k,
+            "a nearest-neighbour query must return distinct titles: got {found:?}"
+        );
+
         // The graph is approximate, so recall is checked as the host's own
         // graph test checks it: at most one of `k` may differ.
         let overlap = found
@@ -626,6 +641,35 @@ async fn stored_meta(db: &Arc<DB>, (short_id, index_id): (u32, u32)) -> Meta {
     };
     let _ = txn.discard();
     meta
+}
+
+/// One index's stored node, read on a snapshot.
+async fn stored_node(db: &Arc<DB>, (short_id, index_id): (u32, u32), id: NodeId) -> Option<Node> {
+    let txn = db.new_txn(true).await.unwrap();
+    let node = {
+        let mut view = txn.datastore().unwrap();
+        let store = KvNodeStore::new(&mut view, short_id, index_id, LIVE_EPOCH);
+        store.get_node(id).await.unwrap()
+    };
+    let _ = txn.discard();
+    node
+}
+
+/// A Track document's local short ID, read on a snapshot.
+async fn track_doc_short_id(db: &Arc<DB>, doc_id: &str) -> u64 {
+    let doc_id: DocID = doc_id.parse().expect("a document ID");
+    let collection = db.require_collection("Track").unwrap();
+    let txn = db.new_txn(true).await.unwrap();
+    let short_id = {
+        let system = txn.systemstore().unwrap();
+        collection
+            .resolve_doc_short_id(&system, &doc_id)
+            .await
+            .unwrap()
+            .expect("a Track document short ID")
+    };
+    let _ = txn.discard();
+    short_id
 }
 
 /// The client's own runner over `db`, so writes take the path a page's
@@ -709,6 +753,8 @@ async fn the_page_sweep_rebuilds_a_wasted_graph() {
     // is visible: the sweep is bounded, and this is the boundary.
     let mut boundaries = 0;
     let mut wrote_mid_sweep = false;
+    let mut late_vector = None;
+    let mut late_doc_id = None;
     let mut polls = 0;
     loop {
         polls += 1;
@@ -732,7 +778,7 @@ async fn the_page_sweep_rebuilds_a_wasted_graph() {
                 let late = page_runner(&db)
                     .execute_mutation_with_identity_and_vars(
                         &format!(
-                            r#"mutation {{ add_Track(input: {{title: "late", e: {vector:?}, f: {vector:?}}}) {{ title }} }}"#
+                            r#"mutation {{ add_Track(input: {{title: "late", e: {vector:?}, f: {vector:?}}}) {{ _docID title }} }}"#
                         ),
                         None,
                         None,
@@ -740,6 +786,18 @@ async fn the_page_sweep_rebuilds_a_wasted_graph() {
                     .await
                     .expect("a write must land while the sweep is suspended");
                 assert!(late.get("add_Track").is_some(), "{late}");
+                let added = &late["add_Track"];
+                let row = added
+                    .as_array()
+                    .and_then(|rows| rows.first())
+                    .unwrap_or(added);
+                late_doc_id = Some(
+                    row["_docID"]
+                        .as_str()
+                        .expect("the late document's _docID")
+                        .to_string(),
+                );
+                late_vector = Some(vector);
                 wrote_mid_sweep = true;
             }
             // Let whatever the sweep is waiting on settle before polling again.
@@ -752,20 +810,37 @@ async fn the_page_sweep_rebuilds_a_wasted_graph() {
         "the sweep must come back Pending between indexes, not run in one poll"
     );
     assert!(wrote_mid_sweep, "the sweep must reach a slice boundary");
+    let late_vector = late_vector.expect("the mid-sweep write set its vector");
+    let late_doc_id = late_doc_id.expect("the mid-sweep write returned its document ID");
+    let late_short_id = track_doc_short_id(&db, &late_doc_id).await;
+    let expected_vector = Metric::Cosine.prepare(&late_vector);
 
     for index in &indexes {
         let meta = stored_meta(&db, *index).await;
-        // From 96 tombstones to none, with the live count held: the sweep
-        // dropped them, and nothing else writes `waste`.
+        // From 96 tombstones to none: the sweep dropped them, and nothing else
+        // writes `waste`.
         assert_eq!(
             meta.waste, 0,
             "the rebuilt graph carries no waste: {meta:?}"
         );
-        // 64 survivors, and the write that landed mid-sweep if this index's
-        // rebuild had not yet snapshotted the graph when it arrived.
+        // 64 survivors plus the committed late write, which landed at a slice
+        // boundary before either rebuild.
+        assert_eq!(
+            meta.live, 65,
+            "the rebuilt graph holds every live vector: {meta:?}"
+        );
+        let node = stored_node(&db, *index, NodeId(late_short_id))
+            .await
+            .expect("the late vector must be in the rebuilt graph");
+        assert!(!node.deleted, "the late vector must be live: {node:?}");
+        assert_eq!(node.vector.len(), expected_vector.len());
         assert!(
-            (64..=65).contains(&meta.live),
-            "the rebuilt graph holds the survivors: {meta:?}"
+            node.vector
+                .iter()
+                .zip(&expected_vector)
+                .all(|(got, want)| (*got - *want).abs() <= 1e-5),
+            "the rebuilt graph must retain the late vector: got {:?}, want {expected_vector:?}",
+            node.vector
         );
     }
 

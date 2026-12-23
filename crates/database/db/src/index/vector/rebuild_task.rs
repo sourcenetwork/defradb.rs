@@ -15,10 +15,15 @@ use schema::VectorAlgorithm;
 /// fires is anything but.
 pub const DEFAULT_VECTOR_INDEX_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Indexes one sweep opens between yields. A rebuild is a whole graph, so the
-/// slice is counted in indexes: one per slice is already more than a page can
-/// afford to miss, and holding fewer would never make progress.
-const SWEEP_SLICE: u32 = 1;
+/// Yields between indexes so the rest of the core can run. On wasm a worker
+/// wake is only a microtask, which never lets a timer, worker message or UI
+/// event run, so the page waits for the next browser task instead.
+async fn yield_between_indexes() {
+    #[cfg(target_arch = "wasm32")]
+    n0_future::time::sleep(n0_future::time::Duration::ZERO).await;
+    #[cfg(not(target_arch = "wasm32"))]
+    workers::yield_now().await;
+}
 
 /// Logs and counts a DiskANN merge that did not commit, and returns the
 /// reason it counted it under: `conflict` for a conflict with a concurrent
@@ -135,7 +140,6 @@ impl DB {
     /// rather than failing the sweep: one index's store trouble must not
     /// starve the others.
     pub async fn rebuild_due_vector_indexes(&self) -> crate::error::Result<()> {
-        let mut budget = workers::Budget::new(SWEEP_SLICE);
         for name in self.list_collections()? {
             let Some(collection) = self.get_collection(&name)? else {
                 continue;
@@ -144,9 +148,9 @@ impl DB {
                 let Some(vector) = desc.vector() else {
                     continue;
                 };
-                // Counted before the work, so every path through this index
+                // Done before the work, so every path through this index
                 // yields, including the ones that skip it.
-                budget.spend(1).await;
+                yield_between_indexes().await;
                 if !matches!(
                     vector.algorithm,
                     VectorAlgorithm::Hnsw | VectorAlgorithm::DiskAnn
