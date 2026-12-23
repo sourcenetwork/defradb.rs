@@ -340,6 +340,46 @@ fn a_link_keeps_the_other_relations_of_the_create() {
 }
 
 #[test]
+fn owning_the_document_opens_no_branch_of_the_create() {
+    run(async {
+        for create in [
+            "owner + author->publish",
+            "author->publish + owner",
+            "update + author->publish",
+        ] {
+            let library = Library::new(create).await;
+            library
+                .register("writer", "book", "dune", &[derived("author", "own")])
+                .await;
+            refusal(
+                library
+                    .link("writer", "author", object("author", "foreign"))
+                    .await,
+            );
+        }
+    });
+}
+
+#[test]
+fn a_union_over_two_relations_admits_through_either_as_a_create_does() {
+    run(async {
+        let library = Library::new("author->publish + shelf->fill").await;
+        library
+            .register(
+                "writer",
+                "book",
+                "dune",
+                &[derived("author", "own"), derived("shelf", "mine")],
+            )
+            .await;
+        assert!(library
+            .link("writer", "author", object("author", "foreign"))
+            .await
+            .unwrap());
+    });
+}
+
+#[test]
 fn a_relation_the_create_does_not_follow_is_free() {
     run(async {
         let gated = Library::new("author->publish").await;
