@@ -794,7 +794,7 @@ impl QueryRunner {
     }
 
     /// Convert a plan Doc to JSON for output.
-    pub(crate) fn doc_to_json(&self, doc: &Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
+    pub(crate) fn doc_to_json(&self, doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
         plan::doc_to_json(doc, mapping)
     }
 
