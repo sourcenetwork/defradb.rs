@@ -2,7 +2,7 @@
 //! collection, pushed as a new head is, so that `share` decides each push
 //! afresh (`defra.acp.exchange.reoffer`).
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use blockstore::Blockstore;
@@ -31,13 +31,14 @@ pub trait HeadOffer: MaybeSendSync {
     async fn offer(&self, head: OfferedHead) -> p2p::error::Result<()>;
 }
 
-/// [`HeadOffer`] through the node's `SyncCoordinator`.
+/// [`HeadOffer`] through the node's `SyncCoordinator`, held weakly: the
+/// database holds this, and the coordinator holds the database.
 pub struct SyncHeadOffer<B, T>
 where
     B: Blockstore + MaybeSendSync + 'static,
     T: P2PTransport + 'static,
 {
-    sync: Arc<SyncCoordinator<B, T>>,
+    sync: Weak<SyncCoordinator<B, T>>,
 }
 
 impl<B, T> SyncHeadOffer<B, T>
@@ -45,8 +46,10 @@ where
     B: Blockstore + MaybeSendSync + 'static,
     T: P2PTransport + 'static,
 {
-    pub fn new(sync: Arc<SyncCoordinator<B, T>>) -> Self {
-        Self { sync }
+    pub fn new(sync: &Arc<SyncCoordinator<B, T>>) -> Self {
+        Self {
+            sync: Arc::downgrade(sync),
+        }
     }
 }
 
@@ -58,14 +61,18 @@ where
     T: P2PTransport + 'static,
 {
     async fn offer(&self, head: OfferedHead) -> p2p::error::Result<()> {
-        self.sync
-            .push_to_replicators_with_creator(
-                &head.cid,
-                &head.block,
-                &head.doc_id,
-                &head.collection_id,
-                head.creator.as_deref(),
-            )
-            .await
+        let Some(sync) = self.sync.upgrade() else {
+            return Err(p2p::error::Error::DurableHeadMarker(
+                "P2P has stopped".to_owned(),
+            ));
+        };
+        sync.push_to_replicators_with_creator(
+            &head.cid,
+            &head.block,
+            &head.doc_id,
+            &head.collection_id,
+            head.creator.as_deref(),
+        )
+        .await
     }
 }
