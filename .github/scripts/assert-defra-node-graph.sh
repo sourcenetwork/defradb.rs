@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # Always one package: `-p defra-node`, `-p cli`, `-p db`, `-p ffi`,
-# `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
+# `-p defra-http`, `-p vera-delegation`, `-p defra-pinc` or `-p defra-wasm`. Workspace trees are forbidden.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 assert_present() {
@@ -84,18 +84,32 @@ assert_absent defra-http p2p --no-default-features
 assert_absent defra-node p2p --no-default-features --features native,http
 assert_absent defra-node p2p --no-default-features --features native,managed-p2p
 assert_absent defra-wasm p2p --target wasm32-unknown-unknown
-# Vera 0.3 pulls arkworks through vera-client's default `arkworks` feature
-# (enabled by vera-light-client and vera-node) and ring through vera-jsonrpc's
-# workspace jsonrpsee `ws-client`. Restore the absence checks on these trees
-# once sourcenetwork/vera.rs#451 lands and the Vera pin moves.
-assert_present defra-node ark-bls12-381
-assert_present defra-node ark-ff
-assert_present defra-node ark-bls12-381 --features embedded-vera
+# The native database and node can retain whole-store backup and merge
+# support without linking the portable CAR codec or its native compression.
+assert_absent db car --no-default-features --features native
+assert_absent db zstd-sys --no-default-features --features native
+assert_absent db age --no-default-features --features native
+assert_present db car
+assert_present db car --no-default-features --features native,car-backup
+assert_present db age --no-default-features --features native,car-backup
+assert_absent defra-node car --no-default-features --features native
+assert_absent defra-node zstd-sys --no-default-features --features native
+assert_present defra-node car
+assert_present defra-node car --no-default-features --features native,http
+assert_absent defra-http car --no-default-features
+assert_absent defra-http zstd-sys --no-default-features
+assert_present defra-http car
+assert_present ffi car --no-default-features --features native
+# Both clients verify BLS with blst. Arkworks signers are test-only.
+assert_absent defra-node ark-bls12-381
+assert_absent defra-node ark-ff
+assert_absent defra-node ark-bls12-381 --features embedded-vera
+assert_absent defra-node ark-ff --features embedded-vera
 # TLS runs on AWS-LC everywhere; rustls never enables its ring provider, and
 # default defra-node/cli/ffi graphs stay ring-free (postgres/pgwire still pulls
 # ring via x509-certificate).
 assert_absent defra-node ring
-assert_present defra-node ring --features embedded-vera
+assert_absent defra-node ring --features embedded-vera
 assert_absent defra-node ring --no-default-features --features native
 assert_absent defra-node ring --no-default-features --features native,http,p2p
 assert_absent cli ring
@@ -103,19 +117,27 @@ assert_absent ffi ring
 # Native full-text uses build-time stop words without bm25/default_tokenizer -> cached.
 assert_absent defra-node cached
 assert_absent cli cached
-# async-graphql stays on dynamic-schema only (no graphiql/handlebars/email-validator).
+# Native GraphQL introspection replaced async-graphql (#4511).
+assert_absent defra-node async-graphql
 assert_absent defra-node handlebars
 assert_absent defra-node fast_chemail
+assert_absent cli async-graphql
 assert_absent cli handlebars
 assert_absent cli fast_chemail
 # default cli uses tracing-subscriber's Targets filter without env-filter -> matchers
-# (`release-full` still pulls matchers transitively via vera -> commonware-runtime,
-# and regex-automata stays until async-graphql drops regex in #4525).
+# (`release-full` still pulls matchers transitively via vera -> commonware-runtime).
 assert_absent cli matchers
 # The library never pulls the process allocator (only binaries/benches do).
 assert_absent defra-node mimalloc
 # sha2 0.11 uses built-in Rust hardware intrinsics; no external sha2-asm crate.
 assert_absent defra-node sha2-asm
+# YAML parsing uses pure-Rust serde-saphyr; deprecated serde_yaml and C unsafe-libyaml stay out.
+assert_absent defra-node serde_yaml
+assert_absent defra-node unsafe-libyaml
+assert_absent cli serde_yaml
+assert_absent cli unsafe-libyaml
+assert_absent ffi serde_yaml
+assert_absent ffi unsafe-libyaml
 
 # Lean local-ACP + native host. No Vera, no Wasmtime, no transport. Its TLS
 # stack runs on AWS-LC, which offers the hybrid key exchange.
@@ -195,13 +217,21 @@ VERA_DELEGATION_FORBIDDEN=(
   commonware-runtime commonware-glue commonware-consensus commonware-p2p commonware-storage
   vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest
   ark-bls12-381 ark-ec ark-ff ark-serialize ark-poly jubjub borsh orbis-reporting imbl prost
+  serde_yaml unsafe-libyaml
 )
 for target in all x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
   assert_graph_free_of vera-delegation "$target" -- \
     "${VERA_DELEGATION_FORBIDDEN[@]}" \
-    vera-modules vera-identity alloy-sol-types alloy-primitives sourcenetwork-acp serde-saphyr
+    vera-modules vera-identity alloy-sol-types alloy-primitives sourcenetwork-acp
   assert_graph_free_of vera-delegation "$target" --features policy-cmd -- \
     "${VERA_DELEGATION_FORBIDDEN[@]}"
+done
+
+# The shipped browser keeps fetch; only the explicit lean build omits it.
+assert_present defra-wasm reqwest --target wasm32-unknown-unknown
+assert_present defra-wasm reqwest --target wasm32-unknown-unknown --no-default-features --features embedding-http
+for pkg in reqwest url idna; do
+  assert_absent defra-wasm "$pkg" --target wasm32-unknown-unknown --no-default-features
 done
 
 # Default cli uses vera-delegation only for caller_delegation / DelegationSigner;
@@ -211,7 +241,6 @@ assert_absent cli vera-identity
 assert_absent cli alloy-sol-types
 assert_absent cli alloy-primitives
 assert_absent cli sourcenetwork-acp
-assert_absent cli serde-saphyr
 assert_present cli vera-modules --features vera
 assert_present cli alloy-sol-types --features vera
 assert_present vera-delegation vera-modules --features policy-cmd

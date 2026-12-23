@@ -21,7 +21,9 @@ use crate::mutator::DocMutator;
 use crate::prepared::{PreparedInputMemo, PreparedInputRequest, PreparedMutations};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::sagax_bridge::remembered::RememberedQuery;
-use crate::txn::{txn_job, TransactionContext, TxnJob, TxnOutput, TxnTurn, WriteOutcome};
+use crate::txn::{
+    txn_job, with_selected_version, TransactionContext, TxnJob, TxnOutput, TxnTurn, WriteOutcome,
+};
 
 use super::executor::{check_nac_scoped, convert_variables};
 use super::nac_scope::{checks_for_operation, CheckScope, ScopedCheck};
@@ -297,35 +299,25 @@ impl QueryRunner {
                 )));
             }
         }
-        // The collection version the request works through is pinned for
-        // this turn only, and cleared before the turn ends, so a later request
-        // on the transaction sees the active version (proofs/tla/VersionPin.tla).
-        let turned = match self.pin_selected_version(turn, &request).await {
-            Ok(pinned) => {
-                let turned = match turn.context() {
-                    Ok(context) => {
-                        self.lent(
-                            context.as_ref(),
-                            parsed,
-                            request,
-                            variables,
-                            TurnInputs::Statement(inputs, request_time),
-                            delegation,
-                        )
-                        .await
-                    }
-                    Err(error) => Err(error),
-                }
-                .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
-                match pinned.then(|| turn.pin_collection(None)) {
-                    Some(Err(error)) => Turned::Done(QueryResponse::error(format!(
-                        "failed to clear the selected collection version: {error}"
-                    ))),
-                    _ => turned,
-                }
-            }
-            Err(refused) => Turned::Done(refused),
-        };
+        let context = request.context.clone();
+        let turned = with_selected_version(
+            turn,
+            context.collection_version(),
+            &self.collection_provider,
+            |txn, _| async move {
+                self.lent(
+                    txn.as_ref(),
+                    parsed,
+                    request,
+                    variables,
+                    TurnInputs::Statement(inputs, request_time),
+                    delegation,
+                )
+                .await
+            },
+        )
+        .await
+        .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
         if statement {
             let keep = matches!(&turned, Turned::Done(response) if response.errors.is_empty());
             if let Err(error) = turn.end_statement(keep) {
@@ -335,37 +327,6 @@ impl QueryRunner {
             }
         }
         turned
-    }
-
-    /// Pins the collection version `request` works through, if it names one,
-    /// for this turn, and says whether it pinned; the response that refuses
-    /// the request when the version cannot be found or pinned.
-    async fn pin_selected_version(
-        &self,
-        turn: &mut dyn TxnTurn,
-        request: &QueryRequest,
-    ) -> std::result::Result<bool, QueryResponse> {
-        let Some(version_id) = request.context.collection_version() else {
-            return Ok(false);
-        };
-        let provider = if turn.is_readonly() {
-            turn.context()
-                .map_err(|error| QueryResponse::error(error.to_string()))?
-                .collection_provider()
-                .unwrap_or_else(|| self.collection_provider.clone())
-        } else {
-            self.collection_provider.clone()
-        };
-        let version = provider
-            .get_collection_by_version_id(version_id)
-            .await
-            .map_err(|error| QueryResponse::error(error.to_string()))?
-            .ok_or_else(|| {
-                QueryResponse::error(format!("collection version '{version_id}' not found"))
-            })?;
-        turn.pin_collection(Some((*version).clone()))
-            .map_err(|error| QueryResponse::error(error.to_string()))?;
-        Ok(true)
     }
 
     /// The refusal node access control gives `actor` for `checks`, or `None`

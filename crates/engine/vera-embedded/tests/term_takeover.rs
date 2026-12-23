@@ -12,7 +12,6 @@
 //! `vera_node::EmbeddedNode`s driven here; the provider is the one a
 //! DefraDB node builds, over in-process transports.
 
-use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::{
@@ -158,13 +157,6 @@ fn timeout() -> Duration {
     AcpTuning::default().request_timeout
 }
 
-fn free_address() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-}
-
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -183,7 +175,10 @@ struct Paired {
 /// `keys`, which its genesis lists with each device's own voter key: a
 /// handover names a listed successor.
 fn pair(directories: [&Path; 2], record: &[u8], keys: [DeviceKey; 2]) -> [Paired; 2] {
-    let addresses = [free_address(), free_address()];
+    let addresses = [
+        edge::testing::reserved_loopback(),
+        edge::testing::reserved_loopback(),
+    ];
     std::array::from_fn(|this| {
         let other = 1 - this;
         let mut active = support::validating(directories[this], record, addresses[this]);

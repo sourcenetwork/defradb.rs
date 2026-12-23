@@ -9,10 +9,10 @@ use serde_json::Value as JsonValue;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::mapper::{Filter, Limit};
+use crate::mapper::{AggregateTarget, Filter, Limit};
 use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
 
-use super::NumericSourceMeta;
+use super::{select_target_items, NumericSourceMeta};
 
 /// Source metadata alias for AVG
 pub type AvgSourceMeta = NumericSourceMeta;
@@ -38,6 +38,7 @@ pub struct AverageNode {
     aggregate_filter: Option<Filter>,
     aggregate_limit: Option<Limit>,
     child_aggregate_source: Option<(usize, String)>,
+    child_target: Option<AggregateTarget>,
     exec_info: ExecInfo,
     sources: Vec<AvgSourceMeta>,
 }
@@ -63,6 +64,7 @@ impl AverageNode {
             aggregate_filter: None,
             aggregate_limit: None,
             child_aggregate_source: None,
+            child_target: None,
             exec_info: ExecInfo::default(),
             sources: Vec::new(),
         }
@@ -75,6 +77,11 @@ impl AverageNode {
 
     pub fn with_child_aggregate_source(mut self, group_index: usize, field_name: String) -> Self {
         self.child_aggregate_source = Some((group_index, field_name));
+        self
+    }
+
+    pub fn with_child_aggregate_target(mut self, target: AggregateTarget) -> Self {
+        self.child_target = Some(target);
         self
     }
 
@@ -245,7 +252,7 @@ impl PlanNode for AverageNode {
             let avg = if let Some(JsonValue::Array(items)) = doc.get(group_index) {
                 let mut sum = 0.0;
                 let mut count = 0usize;
-                for item in items {
+                let mut add = |item: &JsonValue| {
                     if let JsonValue::Object(obj) = item {
                         if let Some(val) = obj.get(field_name.as_str()) {
                             if let Some(f) = val.as_f64() {
@@ -253,6 +260,15 @@ impl PlanNode for AverageNode {
                                 count += 1;
                             }
                         }
+                    }
+                };
+                if let Some(ref target) = self.child_target {
+                    for item in select_target_items(items, target) {
+                        add(item);
+                    }
+                } else {
+                    for item in items {
+                        add(item);
                     }
                 }
                 if count == 0 {
@@ -263,7 +279,7 @@ impl PlanNode for AverageNode {
             } else {
                 0.0
             };
-            let mut new_doc = doc.deep_clone();
+            let mut new_doc = self.source.take_value();
             new_doc.set(self.aggregate_index, Self::avg_to_json(avg));
             self.current_doc = new_doc;
             return Ok(true);
@@ -297,7 +313,7 @@ impl PlanNode for AverageNode {
                 self.grouped_mode = true;
                 let group_avg = self.compute_average(group_docs);
 
-                let mut doc = self.source.value().deep_clone();
+                let mut doc = self.source.take_value();
                 doc.set(self.aggregate_index, Self::avg_to_json(group_avg));
                 self.current_doc = doc;
                 return Ok(true);
@@ -315,6 +331,10 @@ impl PlanNode for AverageNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

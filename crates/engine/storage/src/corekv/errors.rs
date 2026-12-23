@@ -93,6 +93,14 @@ pub enum Error {
     #[error(transparent)]
     StoreBackup(std::sync::Arc<super::StoreBackupFailure>),
 
+    /// A piece store operation was refused or failed (`defra.piece.layout`).
+    #[error(transparent)]
+    Piece(std::sync::Arc<super::PieceFailure>),
+
+    /// A Blob value range read was refused or failed (`defra.blob.range`).
+    #[error(transparent)]
+    Range(std::sync::Arc<super::RangeFailure>),
+
     /// A projection's actual actor cannot administer its required source edge.
     #[error(
         "source projection requires an authorized actor; use an explicit owner-authorized repair"
@@ -194,13 +202,11 @@ pub enum Error {
     Backend(String),
 
     /// The store folder holds a Badger datastore, which Go DefraDB writes
-    /// and regolith cannot read. Go's JSON backup cannot be imported here
-    /// (this node's backups are block backups), so the documents move by
-    /// replication: a Go replicator pushes every document of its collections
-    /// with the same blocks and CIDs. The receiving node needs the
-    /// collections before the documents arrive.
+    /// and regolith cannot read. Go's JSON backup can no longer be imported,
+    /// so the collections and documents move by converting the stopped Go
+    /// store into a block backup and importing that.
     #[error(
-        "the data directory '{0}' holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; start this node on an empty data directory (another --rootdir or datastore.path) with P2P on, add the same schema to it first, then replicate the documents to it from Go DefraDB on the old rootdir with Go's `defradb client p2p replicator add -c <collection> <this node's P2P address>`"
+        "the data directory '{0}' holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; stop the Go node, convert its root directory to a block backup with `defradb-convert <go-root> -o <file.car>`, start this node on an empty data directory (another --rootdir or datastore.path), and import that backup with `defradb client backup import <file.car>`"
     )]
     GoBadgerStore(String),
 

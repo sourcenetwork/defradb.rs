@@ -47,8 +47,10 @@ struct DefineIndexAttempt {
     fields: Vec<IndexedFieldDescription>,
     kind: IndexKind,
     context: Option<RequestContext>,
-    /// A backup's index restored on a generated chunk collection, which a user
-    /// may not add one to: the version the import restores carries it.
+    /// A backup's index restored: one the exporting node already held, which a
+    /// user's creation bound added since may not refuse, and on a generated
+    /// chunk collection, which a user may not add one to: the version the
+    /// import restores carries it.
     restore: bool,
 }
 
@@ -222,7 +224,7 @@ impl DB {
     /// [`Self::create_index_with_context`] for an import: an index a backup
     /// restores on a generated chunk collection, which a user's index creation
     /// refuses (`defra.backup.car.import.faithful`).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     pub(crate) async fn restore_index_with_context(
         self: &Arc<Self>,
         context: &RequestContext,
@@ -476,14 +478,16 @@ impl DB {
                 collection.schema().resolved_root_id(),
                 collection.schema(),
                 collection.crdts(),
-            )?;
+            )?
+            .over_collection(collection);
             let index = manager
-                .create_index_of_kind(
+                .create_index_of_kind_as(
                     &datastore,
                     collection_name,
                     creation.name.unwrap_or("").to_string(),
                     creation.fields,
                     creation.kind,
+                    restore,
                 )
                 .await?;
             let mut schema = collection.schema().clone();
@@ -684,5 +688,85 @@ impl RetryAttemptFn for EnsureIndexAttempt {
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(result) as RetryAttemptValue)
         })
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "car-backup"))]
+mod tests {
+    use std::sync::Arc;
+
+    use schema::{
+        DiskAnnParams, DistanceMetric, IndexKind, IndexedFieldDescription, VectorAlgorithm,
+        VectorIndexDescription,
+    };
+
+    use crate::DB;
+
+    /// 1,536 dimensions with `R` 1,024 and codes of 768 bytes: one insert stages
+    /// over a gigabyte, past what a merge can write.
+    fn over_bound() -> IndexKind {
+        IndexKind::Vector(VectorIndexDescription {
+            algorithm: VectorAlgorithm::DiskAnn,
+            metric: DistanceMetric::Cosine,
+            dimensions: 1_536,
+            hnsw: None,
+            ivfpq: None,
+            ivfflat: None,
+            ssg: None,
+            diskann: Some(DiskAnnParams {
+                r: 1_024,
+                m: 768,
+                ..Default::default()
+            }),
+            maintenance: Default::default(),
+            deferred: None,
+        })
+    }
+
+    fn fields() -> Vec<IndexedFieldDescription> {
+        vec![IndexedFieldDescription {
+            name: "embedding".into(),
+            descending: false,
+        }]
+    }
+
+    /// An index a backup restores was held by the node that exported it, and
+    /// one stored before the insert bound existed may exceed it and still take
+    /// writes, so the import may not refuse it as a creation would
+    /// (`defra.backup.car.import.faithful`).
+    #[test]
+    fn a_restore_does_not_judge_an_index_by_the_creation_bound() {
+        workers::block_on(async {
+            let db = Arc::new(DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
+            let context = defra_core::RequestContext::ambient();
+            db.add_collection(&context, "type Items { embedding: [Float32!] }")
+                .await
+                .unwrap();
+
+            let created = db
+                .create_index_with_context(
+                    &context,
+                    "Items",
+                    Some("created"),
+                    fields(),
+                    over_bound(),
+                )
+                .await;
+            assert!(
+                created.is_err_and(|error| error.to_string().contains("lower R or m")),
+                "a creation of an over-bound index was not refused"
+            );
+
+            db.restore_index_with_context(
+                &context,
+                "Items",
+                Some("restored"),
+                fields(),
+                over_bound(),
+            )
+            .await
+            .expect("the restore of an index the exporting node held");
+        })
+        .unwrap();
     }
 }

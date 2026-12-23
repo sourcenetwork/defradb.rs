@@ -5,6 +5,7 @@ mod common;
 
 mod acp_merge_handler;
 mod acp_protected_update;
+mod blob_pieces;
 #[cfg(feature = "p2p")]
 mod broadcast_chunk_filter;
 #[cfg(feature = "p2p")]
@@ -90,3 +91,6 @@ mod synced_binding_guard;
 mod synced_definition_cache;
 mod text_merge;
 mod update_journal;
+mod vector_codes_only;
+#[cfg(feature = "p2p")]
+mod version_identity;

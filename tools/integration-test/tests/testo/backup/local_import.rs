@@ -1104,7 +1104,7 @@ impl Action for LocalImportWrongIdentity {
             .unwrap()
             .unwrap();
         let encrypted = state
-            .block_on(db::backup::encrypt_all(&cipher, plaintext))
+            .block_on(db::backup::encrypt_all(None, &cipher, plaintext))
             .unwrap();
         std::fs::write(&backup, &encrypted).unwrap();
         let wrong = state.backups.key("wrong.txt", OTHER_IDENTITY).unwrap();
@@ -1171,5 +1171,61 @@ fn a_local_import_with_a_wrong_identity_writes_no_import_turn() {
     testo::action::execute::<State, LocalImportWrongIdentity, LocalImportWrongIdentity>(
         State::default(),
         &[ActionInstance::Sync(LocalImportWrongIdentity)],
+    );
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+struct LocalImportJsonBackup;
+
+impl Action for LocalImportJsonBackup {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let root = tempfile::tempdir().unwrap();
+        let destination = tempfile::tempdir_in(root.path()).unwrap();
+        let json = root.path().join("old-json-backup.json");
+        std::fs::write(&json, r#"{"User":[{"_docID":"bae-1","name":"Ada"}]}"#).unwrap();
+        let refused = local_import(
+            destination.path(),
+            &json,
+            &ImportRun {
+                development: true,
+                ..Default::default()
+            },
+        );
+        assert!(!refused.status.success(), "a JSON backup imported");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains(
+                "the file is a JSON backup, which this version no longer imports: convert a Go \
+                 DefraDB node's store with `defradb-convert <go-root> -o <file.car>` and import \
+                 the backup it writes"
+            ),
+            "{stderr}"
+        );
+        assert!(
+            collections(state, destination.path()).is_empty(),
+            "a refused JSON import wrote to the store"
+        );
+        for prefix in [
+            b"/backup/imported/".as_slice(),
+            b"/backup/created/",
+            b"/backup/relationships/",
+        ] {
+            assert!(
+                system_keys(state, destination.path(), prefix).is_empty(),
+                "a refused JSON import wrote backup content under {}",
+                String::from_utf8_lossy(prefix)
+            );
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.not_a_backup")]
+fn a_local_import_refuses_a_json_backup() {
+    testo::action::execute::<State, LocalImportJsonBackup, LocalImportJsonBackup>(
+        State::default(),
+        &[ActionInstance::Sync(LocalImportJsonBackup)],
     );
 }

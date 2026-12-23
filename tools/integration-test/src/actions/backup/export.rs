@@ -89,6 +89,8 @@ impl Op for ExportBackup {
         } else {
             keyed(state, self.identity.as_deref(), self.passphrase.as_deref())?
         };
+        let node = state.node_on(self.common.node())?;
+        let pool = node.database().pool().cloned();
         if !self.parents.is_empty() {
             let parents: Vec<PathBuf> = self
                 .parents
@@ -96,7 +98,11 @@ impl Op for ExportBackup {
                 .map(|name| state.backups.path(name, false))
                 .collect::<crate::Result<Vec<_>>>()?;
             let chain = state
-                .block_on(db::backup::read_chain(&parents, identities.as_ref()))
+                .block_on(db::backup::read_chain(
+                    &parents,
+                    identities.as_ref(),
+                    pool.as_ref(),
+                ))
                 .map_err(|e| Failure::operation(e.to_string()))?;
             options.parent = Some(chain);
         }
@@ -104,7 +110,6 @@ impl Op for ExportBackup {
         // An encrypted file carries the encryption blocks by default: its keys
         // are sealed by the file's own encryption (`defra.backup.car.encrypt`).
         options.include_keys |= cipher.is_some();
-        let node = state.node_on(self.common.node())?;
         let scope = state.scope_as(None, identity);
         let hold = match self.meanwhile.is_empty() {
             true => None,
@@ -146,7 +151,7 @@ impl Op for ExportBackup {
                 let mut file = std::fs::File::create(&path)
                     .map_err(|e| format!("failed to create file: {e}"))?;
                 let mut encrypted = match &cipher {
-                    Some(cipher) => Some(db::backup::encrypt(cipher).await?),
+                    Some(cipher) => Some(db::backup::encrypt(pool.as_ref(), cipher).await?),
                     None => None,
                 };
                 while let Some(chunk) = stream.next().await? {

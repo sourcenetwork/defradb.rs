@@ -31,7 +31,7 @@ use tracing::{debug, info, warn};
 use p2p::rt::oneshot;
 
 use super::addr::advertised;
-use super::config::PincAllowlistConfig;
+use super::config::{PincAllowlistConfig, PincEndpointConfig};
 use super::endpoint::{limits, NucleiIo};
 use super::hub_carrier::{accept_until, HubCarriers, Serves};
 use super::hub_members::{HubMembers, HubRefusals};
@@ -309,7 +309,10 @@ pub async fn spawn_hub(
                     .identity(identity)
                     .alpn(ALPN_MUX)
                     .local_addr(local)
-                    .limits(limits(pinc::Limits::default().connections))
+                    .limits(limits(
+                        pinc::Limits::default().connections,
+                        PincEndpointConfig::MAX_TOPICS,
+                    ))
                     .acp(members.clone())
                     .hub(),
                 Err(error) => {
@@ -398,20 +401,22 @@ async fn serve_hub<H, D>(
         false => Vec::new(),
     };
     let _ = ready.send(Ok((addr.ticket(), carriers)));
-    let runner = ep.clone();
-    // The hub's !Send endpoint lives on this pinned edge thread; its run
-    // loop, which also drives the relay role, stays on it too.
-    #[allow(clippy::disallowed_methods)]
-    let run = nuclei::spawn_local(async move {
-        if let Err(error) = runner.run().await {
-            warn!(%error, "pinc hub failed");
+    // Only run() drives relay I/O, including the shutdown grace period.
+    // Keep both futures scoped to the hub so joining it releases the socket.
+    let shutdown = async {
+        closing.closing().await;
+        if let Some(stats) = ep.relay_stats() {
+            info!(?stats, "pinc hub relay stopping");
         }
-    });
-    closing.closing().await;
-    if let Some(stats) = ep.relay_stats() {
-        info!(?stats, "pinc hub relay stopping");
+        ep.close().await;
+    };
+    nuclei::select! {
+        result = ep.run() => {
+            if let Err(error) = result {
+                warn!(%error, "pinc hub failed");
+            }
+        },
+        _ = shutdown => {}
     }
-    ep.close().await;
-    drop(run);
     debug!(relaying, "pinc hub stopped");
 }
