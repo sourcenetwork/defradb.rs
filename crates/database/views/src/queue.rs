@@ -75,6 +75,13 @@ impl Entry {
     }
 }
 
+/// What [`BuildQueue::enter`] decided, before it holds a [`Turn`].
+enum Decision {
+    Run(Arc<Ticket>),
+    FollowUp(Arc<Ticket>),
+    Join(Arc<Ticket>),
+}
+
 /// The builds of every view, keyed by the view's collection ID.
 #[derive(Default)]
 pub struct BuildQueue {
@@ -101,33 +108,41 @@ impl BuildQueue {
     /// Asks for a build of the view whose collection ID is `view`.
     pub fn enter(self: &Arc<Self>, view: &str) -> Entry {
         let slot = self.slot(view);
-        let mut entry = None;
+        // `rcu` reruns its closure when another writer swapped the slot first,
+        // so the closure records only the decision: a `Turn` built inside it
+        // would be dropped on a rerun, and its `end` would swap the same slot
+        // again, failing this attempt's swap forever.
+        let mut decision = None;
         slot.rcu(|current| {
             if let Some(follow_up) = &current.follow_up {
-                entry = Some(Entry::Join(follow_up.clone()));
+                decision = Some(Decision::Join(follow_up.clone()));
                 return current.clone();
             }
             let ticket = Ticket::new();
-            let turn = Turn {
-                queue: self.clone(),
-                view: view.to_owned(),
-                ticket: ticket.clone(),
-            };
             if current.running.is_none() {
-                entry = Some(Entry::Run(turn));
+                decision = Some(Decision::Run(ticket.clone()));
                 Slot {
                     running: Some(ticket),
                     follow_up: None,
                 }
             } else {
-                entry = Some(Entry::FollowUp(turn));
+                decision = Some(Decision::FollowUp(ticket.clone()));
                 Slot {
                     running: current.running.clone(),
                     follow_up: Some(ticket),
                 }
             }
         });
-        entry.expect("rcu ran its update at least once")
+        let turn = |ticket| Turn {
+            queue: self.clone(),
+            view: view.to_owned(),
+            ticket,
+        };
+        match decision.expect("rcu ran its update at least once") {
+            Decision::Join(ticket) => Entry::Join(ticket),
+            Decision::Run(ticket) => Entry::Run(turn(ticket)),
+            Decision::FollowUp(ticket) => Entry::FollowUp(turn(ticket)),
+        }
     }
 
     /// Ends the running build of the view `view` at once with `reason` when
@@ -158,6 +173,13 @@ impl BuildQueue {
         if let Some(ticket) = abandoned {
             ticket.finish(Err(reason.to_owned()));
         }
+    }
+
+    /// Whether a follow-up build of the view `view` is queued in this process.
+    pub fn has_follow_up(&self, view: &str) -> bool {
+        self.slots
+            .get(view)
+            .is_some_and(|slot| slot.peek(|current| current.follow_up.is_some()))
     }
 
     /// Whether a build of the view `view` runs or waits in this process.
