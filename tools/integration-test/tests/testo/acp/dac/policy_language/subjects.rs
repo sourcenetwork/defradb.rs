@@ -55,3 +55,12 @@ fn actor_individual_is_an_unknown_subject_type() {
         "unknown subject type 'actor:individual'",
     )]);
 }
+
+#[test]
+#[mantra_macros::req_test("defra.acp.policy_language.usersets_in_policy")]
+fn a_wildcard_in_types_is_an_unknown_subject_type() {
+    run(vec![refused(
+        &note("", "    - actor\n    - \"*\"\n"),
+        "unknown subject type '*'",
+    )]);
+}

@@ -53,7 +53,7 @@ The `create` of a resource's `collection` section is absent, `"*"`, or a union o
 
 - **Parents:** ["defra.acp.policy_language"]
 
-A relation's `types` name only `actor`, a resource of the same policy, or `<resource>-><relation>` with a resource and a relation, a permission or `owner` of the same policy, so every userset names an object whose relationships are in the same policy. Another type is refused with the reason `invalid policy: unknown subject type '<type>'`. `actor:individual` is not a type, and is refused the same way (`unknown subject type 'actor:individual'`): a relation that accepts `actor` accepts every actor, and whether it may be granted to all actors at once is not a property of the relation.
+A relation's `types` name only `actor`, a resource of the same policy, or `<resource>-><relation>` with a resource and a relation, a permission or `owner` of the same policy, so every userset names an object whose relationships are in the same policy. Another type is refused with the reason `invalid policy: unknown subject type '<type>'`. `actor:individual` is not a type, and is refused the same way (`unknown subject type 'actor:individual'`): a relation that accepts `actor` accepts every actor, and whether it may be granted to all actors at once is not a property of the relation. Nor is `"*"`: a relation does not accept any subject, so `"*"` in `types` is refused the same way (`unknown subject type '*'`), and every policy that is added can be judged by the relationship log.
 
 # `defra.acp.policy_language.weak_create`: The `weak_create` of a collection section
 
