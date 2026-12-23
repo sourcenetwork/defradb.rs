@@ -7,7 +7,9 @@ use schema::{CollectionVersion, FieldKind, ScalarKind};
 use serde_json::Value as JsonValue;
 
 use crate::error::Result;
-use crate::mapper::{AggregateTarget, AggregateType, Requestable, Select};
+use crate::mapper::{
+    AggregateTarget, AggregateType, Requestable, Select, CHUNK_CONTEXT_FIELD, CHUNK_PAGE_FIELD,
+};
 use crate::plan::aggregate::{Extreme, Extremum, SumTotal};
 
 use super::super::QueryRunner;
@@ -127,6 +129,12 @@ impl QueryRunner {
                             }
                             Requestable::FullTextSearch(fts) => {
                                 fields.insert(fts.output_name().to_string());
+                            }
+                            Requestable::ChunkContext(_) => {
+                                fields.insert(CHUNK_CONTEXT_FIELD.to_string());
+                            }
+                            Requestable::ChunkPage(_) => {
+                                fields.insert(CHUNK_PAGE_FIELD.to_string());
                             }
                         }
                     }

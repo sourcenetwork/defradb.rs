@@ -7,7 +7,7 @@ use schema::CollectionVersion;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
-use crate::mapper::{Requestable, Select};
+use crate::mapper::{Requestable, Select, CHUNK_CONTEXT_FIELD, CHUNK_PAGE_FIELD};
 
 use super::builder::Planner;
 
@@ -102,6 +102,16 @@ impl Planner {
                     let index = mapping.next_index();
                     mapping.add(index, "BM25");
                     mapping.add_render_key(index, fts.output_name());
+                }
+                Requestable::ChunkContext(_) => {
+                    let index = mapping.next_index();
+                    mapping.add(index, CHUNK_CONTEXT_FIELD);
+                    mapping.add_render_key(index, CHUNK_CONTEXT_FIELD);
+                }
+                Requestable::ChunkPage(_) => {
+                    let index = mapping.next_index();
+                    mapping.add(index, CHUNK_PAGE_FIELD);
+                    mapping.add_render_key(index, CHUNK_PAGE_FIELD);
                 }
             }
         }
@@ -208,6 +218,8 @@ impl Planner {
                 Requestable::Aggregate(_) => {}
                 Requestable::Similarity(_) => {}
                 Requestable::FullTextSearch(_) => {}
+                // A context or a page is read per row, and a group has none.
+                Requestable::ChunkContext(_) | Requestable::ChunkPage(_) => {}
             }
         }
 

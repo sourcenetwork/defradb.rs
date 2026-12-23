@@ -10,7 +10,9 @@ use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::fetcher::DocFetcher;
 use crate::limits::QueryLimits;
-use crate::mapper::{AggregateType, Filter, Requestable, Select};
+use crate::mapper::{
+    AggregateType, Filter, Requestable, Select, CHUNK_CONTEXT_FIELD, CHUNK_PAGE_FIELD,
+};
 use crate::plan::{
     AcpRead, AllDocsNode, ChildSelectMeta, GroupAlias, GroupByNode, LimitNode, OrderByNode,
     PermissionFilterNode, ScanNode, SelectNode,
@@ -97,6 +99,16 @@ pub(crate) fn build_mapping(
                 let index = mapping.next_index();
                 mapping.add(index, "BM25");
                 mapping.add_render_key(index, fts.output_name());
+            }
+            Requestable::ChunkContext(_) => {
+                let index = mapping.next_index();
+                mapping.add(index, CHUNK_CONTEXT_FIELD);
+                mapping.add_render_key(index, CHUNK_CONTEXT_FIELD);
+            }
+            Requestable::ChunkPage(_) => {
+                let index = mapping.next_index();
+                mapping.add(index, CHUNK_PAGE_FIELD);
+                mapping.add_render_key(index, CHUNK_PAGE_FIELD);
             }
         }
     }

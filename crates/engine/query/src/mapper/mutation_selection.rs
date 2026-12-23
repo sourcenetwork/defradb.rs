@@ -10,6 +10,8 @@ pub fn valid_unaliased_doc_id_selection(fields: &[Requestable]) -> bool {
         Requestable::Aggregate(field) => field.output_name() == "_docID",
         Requestable::Similarity(field) => field.output_name() == "_docID",
         Requestable::FullTextSearch(field) => field.output_name() == "_docID",
+        // A context or a page is a list of chunks, never the document ID.
+        Requestable::ChunkContext(_) | Requestable::ChunkPage(_) => false,
     })
 }
 /// Identify a mutation limited to one physical document. Delete execution drops
