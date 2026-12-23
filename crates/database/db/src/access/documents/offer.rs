@@ -101,7 +101,8 @@ where
                 .await?;
             for chunks_col in &chunks {
                 for chunk in
-                    crate::chunk::purge::doc_ids(&txn, chunks_col, &[doc_id.clone()]).await?
+                    crate::chunk::purge::doc_ids(&txn, chunks_col, std::slice::from_ref(&doc_id))
+                        .await?
                 {
                     let chunk = chunk.to_string();
                     let Some(chunk_ref) =
