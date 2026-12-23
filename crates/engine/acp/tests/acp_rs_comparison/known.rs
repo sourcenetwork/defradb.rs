@@ -19,22 +19,6 @@ pub struct Known {
 
 pub const KNOWN: &[Known] = &[
     Known {
-        key: "82bbd2a755c4",
-        policy: "`types: [actor, group->member, actor:individual]` on a finalizer; \
-                 policy_shape's authority test a_finalizer_through_an_owner_only_group_is_accepted",
-        defradb: Summary::Accepted,
-        acp: Summary::Refused,
-        question: "W2 `actor:individual`, no acp1.5 decision: acp reads it as an object of an \
-                   undeclared resource `actor:individual`, which zanzi's compile refuses",
-    },
-    Known {
-        key: "e1dc4cd8b6c4",
-        policy: "`types: [actor:individual]`; tests/individual_actor_relation.rs",
-        defradb: Summary::Accepted,
-        acp: Summary::Refused,
-        question: "W2 `actor:individual`, as 82bbd2a755c4",
-    },
-    Known {
         key: "850eca96547a",
         policy: "`spec: defra` with Go's `read` and `write` and no `update` or `delete`; \
                  built by db's defra_write_grants_read_after_record_roundtrip",

@@ -37,7 +37,7 @@ A new revision of a policy (`defra.acp.policy_store.publish_revision`) is checke
 A finality permission is `finalize`, the `create` of a resource's `collection` section, or a permission that a `create` arrow reads on the linked document's resource. An authority relation is a relation a finality permission reads (the relation an arrow follows to the linked document is not one: the new document's immutable field sets it). For each authority relation:
 
 - no relation lists it under `manages`, so only the object's owner grants and revokes it. Otherwise the policy is refused with `authority relation '<relation>' (read by <reader>) must not be managed by another relation, but '<manager>' manages it`;
-- its `types` name only `actor` (or `actor:individual`) and usersets `<resource>-><relation>` of a relation that no relation manages and whose `types` are actors only. Another type is refused with `authority relation '<relation>' (read by <reader>) must accept only actors and usersets of owner-only relations, but it accepts '<type>'`, and a userset of an unsuitable relation with `authority relation '<relation>' (read by <reader>) accepts '<type>', but '<target>' is managed by '<manager>'` or `... but '<target>' accepts subjects other than actors`.
+- its `types` name only `actor` and usersets `<resource>-><relation>` of a relation that no relation manages and whose `types` are actors only. Another type is refused with `authority relation '<relation>' (read by <reader>) must accept only actors and usersets of owner-only relations, but it accepts '<type>'`, and a userset of an unsuitable relation with `authority relation '<relation>' (read by <reader>) accepts '<type>', but '<target>' is managed by '<manager>'` or `... but '<target>' accepts subjects other than actors`.
 
 `<reader>` is `<resource>.finalize`, `the collection create of '<resource>'`, or `<resource>.<permission>, which the collection create of '<resource>' reads`. That a userset granted an authority relation names an object of the same owner whose create is final is a property of a grant, checked when the grant is received, not when the policy is added.
 
@@ -53,7 +53,7 @@ The `create` of a resource's `collection` section is absent, `"*"`, or a union o
 
 - **Parents:** ["defra.acp.policy_language"]
 
-A relation's `types` name only `actor`, `actor:individual`, a resource of the same policy, or `<resource>-><relation>` with a resource and a relation or permission of the same policy, so every userset names an object whose relationships are in the same policy. Another type is refused, as before, with the reason `invalid policy: unknown subject type '<type>'`.
+A relation's `types` name only `actor`, a resource of the same policy, or `<resource>-><relation>` with a resource and a relation, a permission or `owner` of the same policy, so every userset names an object whose relationships are in the same policy. Another type is refused with the reason `invalid policy: unknown subject type '<type>'`. `actor:individual` is not a type, and is refused the same way (`unknown subject type 'actor:individual'`): a relation that accepts `actor` accepts every actor, and whether it may be granted to all actors at once is not a property of the relation.
 
 # `defra.acp.policy_language.weak_create`: The `weak_create` of a collection section
 

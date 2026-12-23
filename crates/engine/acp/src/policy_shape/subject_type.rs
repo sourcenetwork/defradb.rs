@@ -5,7 +5,7 @@ use crate::policy_yaml::PolicyRelation;
 /// One subject shape a relation's `types` admits.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SubjectType {
-    /// `actor` or `actor:individual`.
+    /// `actor`.
     Actor,
     /// A bare resource: an object of it, followed by arrows.
     Object(String),
@@ -16,7 +16,7 @@ pub enum SubjectType {
 impl SubjectType {
     pub fn parse(text: &str) -> Self {
         let text = text.trim();
-        if text == "actor" || text == "actor:individual" {
+        if text == "actor" {
             return Self::Actor;
         }
         match text.split_once("->") {

@@ -46,3 +46,12 @@ fn a_relation_on_the_actor_resource_is_refused() {
         "the actor resource may not declare relations",
     )]);
 }
+
+#[test]
+#[mantra_macros::req_test("defra.acp.policy_language.usersets_in_policy")]
+fn actor_individual_is_an_unknown_subject_type() {
+    run(vec![refused(
+        &note("", "    - actor:individual\n"),
+        "unknown subject type 'actor:individual'",
+    )]);
+}

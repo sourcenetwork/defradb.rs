@@ -87,6 +87,7 @@ fn rejects_unknown_duplicate_and_ambiguous_schema() {
         POLICY.replace("name: file\n", "name: actor\n"),
         POLICY.replace("name: read\n", "name: owner\n"),
         POLICY.replace("team->member", "team->missing"),
+        POLICY.replace("[actor, team->member]", "[actor:individual]"),
         POLICY.replace("name: reader\n", "name: 'reader/bad'\n"),
         POLICY.replace(
             "types: [actor]\n",

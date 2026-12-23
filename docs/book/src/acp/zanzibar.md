@@ -44,9 +44,9 @@ permissions). The rules, as `crates/engine/acp/src/policy_yaml/` applies them:
   relation `rel` to the object it names and checks `perm` there. They have equal
   precedence and apply left to right; parentheses group. This is the grammar of
   acp_core's `PermissionExpr.g4`, the parser Go uses.
-- **Relation types.** `actor` admits any actor DID or the all-actors wildcard `*`,
-  `actor:individual` one DID only, a resource name an object of that resource (the target
-  of `rel->perm`), and `resource->relation` a userset.
+- **Relation types.** `actor` admits any actor DID or the all-actors wildcard `*`, a
+  resource name an object of that resource (the target of `rel->perm`), and
+  `resource->relation` a userset.
 - **What a collection needs.** `@policy(id, resource)` accepts a resource that has `read`,
   `update` and `delete` permissions (`go.acp.dac.link.accepted`,
   `go.acp.dac.link.bad-policy`). Whoever can update or delete a document can also read
@@ -126,10 +126,9 @@ A local ACP names a policy as Go's acp_core does: a SHA-256 of the policy's name
 resources, relations and permissions, hashed again with a counter
 (`policy_yaml::generate_policy_id`). The counter comes from the engine's `Db::allocate`
 (the same atomic allocator as short IDs, `PersistentZanzibarStore::next_policy_counter`),
-so two adds of one body get two IDs (`go.acp.dac.policy.ids`). A policy that uses
-`actor:individual` or a `create` rule, which acp_core cannot express, also hashes those
-(under `defra/individual-actor/v1` and `defra/parent-registration/v1`), so its ID is not
-one acp_core would compute. A policy body is content-checked: a different body under an
+so two adds of one body get two IDs (`go.acp.dac.policy.ids`). A policy with a `create`
+rule, which acp_core cannot express, also hashes it, so its ID is not one acp_core would
+compute. A policy body is content-checked: a different body under an
 existing ID is a typed error (`a different policy already exists under ID ...`), not a
 silent overwrite.
 

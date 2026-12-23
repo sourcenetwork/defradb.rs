@@ -38,9 +38,7 @@ fn a_finalizer_that_takes_an_object_is_refused() {
 #[test]
 #[mantra_macros::req_test("defra.acp.policy_language.authority")]
 fn a_finalizer_through_an_owner_only_group_is_accepted() {
-    accepted(&note_finalizer(
-        "    types: [actor, group->member, actor:individual]\n",
-    ));
+    accepted(&note_finalizer("    types: [actor, group->member]\n"));
 }
 
 #[test]
