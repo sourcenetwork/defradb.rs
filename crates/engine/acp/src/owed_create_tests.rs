@@ -140,7 +140,7 @@ impl DocumentACP for Chain {
     }
 
     async fn get_doc_owner(&self, _: &str, _: &str, doc: &str) -> Result<Option<Did>> {
-        Ok(self.owners.get(&doc.to_owned()).map(|did| did.clone()))
+        Ok(self.owners.get(&doc.to_owned()))
     }
 
     async fn check_doc_access(
