@@ -8,8 +8,11 @@
 //! it; jobs run on the pool's blocking threads when the database has a pool,
 //! never on a database worker; the cache keys derive from the store's at-rest key and are never
 //! printed; stopping the job task waits for the round a blocking thread still runs, and a round
-//! takes no job once the stop began.
+//! takes no job once the stop began; a gate the database was built with holds each round with a
+//! blocking thread, after the recovery drain, until the stop begins, so a test can hold one in
+//! flight across a shutdown; a browser has no such thread and runs every round at once.
 
+pub mod gate;
 mod job_task;
 mod sharing;
 
@@ -17,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+pub use gate::{CompiledQueryGate, CompiledQueryGateWait, QueryGateStop};
 pub use job_task::JobTask;
 use query::sagax_bridge::{CompiledQueryStats, SagaxConfig, SagaxRuntime};
 use regolith::sync::Notify;
@@ -64,12 +68,31 @@ pub struct CompiledQueryOptions {
     pub memory_bytes: Option<u64>,
     /// Whether the node may tell its peers the shapes it compiled and prepare those they tell.
     pub sharing: bool,
+    /// Holds each round after the recovery drain before it runs, on the blocking thread that runs
+    /// it; `None` runs every round at once. A browser's round has no blocking thread to hold.
+    pub query_gate: Option<Arc<dyn CompiledQueryGate>>,
+    /// How long a round waits at `query_gate`, in place of `QUERY_ROUND_WAIT`. The wait runs from when
+    /// the round reaches the gate, not from when a stop begins, so it must exceed the setup a test
+    /// does before it stops the node.
+    pub query_gate_wait: Option<std::time::Duration>,
 }
 
 impl CompiledQueryOptions {
     /// These options with sharing on or off.
     pub fn with_sharing(mut self, sharing: bool) -> Self {
         self.sharing = sharing;
+        self
+    }
+
+    /// These options with `query_gate` holding each round before it runs.
+    pub fn with_query_gate(mut self, query_gate: Arc<dyn CompiledQueryGate>) -> Self {
+        self.query_gate = Some(query_gate);
+        self
+    }
+
+    /// These options waiting `wait` at `query_gate`.
+    pub fn with_query_gate_wait(mut self, wait: std::time::Duration) -> Self {
+        self.query_gate_wait = Some(wait);
         self
     }
 
@@ -104,6 +127,8 @@ impl CompiledQueryOptions {
             at_rest_key,
             memory_bytes: embedded.then_some(EMBEDDED_MEMORY_BYTES),
             sharing: false,
+            query_gate: None,
+            query_gate_wait: None,
         }
     }
 }
@@ -115,6 +140,18 @@ impl std::fmt::Debug for CompiledQueryOptions {
             .field("cache_bytes", &self.cache_bytes)
             .field("memory_bytes", &self.memory_bytes)
             .field("sharing", &self.sharing)
+            .field(
+                "query_gate",
+                &format_args!(
+                    "{}",
+                    if self.query_gate.is_some() {
+                        "Some(..)"
+                    } else {
+                        "None"
+                    }
+                ),
+            )
+            .field("query_gate_wait", &self.query_gate_wait)
             .field(
                 "at_rest_key",
                 &format_args!(
@@ -192,7 +229,10 @@ impl CompiledQueries {
             }),
         );
         let rounds = Rounds::new();
-        while run_round(&runtime, &inbox, pool.as_ref(), &rounds)
+        let query_gate = options.query_gate;
+        let wait = options.query_gate_wait;
+        // The recovery drain is not gated: `start` awaits it, so a held round would hang the build.
+        while run_round(&runtime, &inbox, pool.as_ref(), &rounds, None, None)
             .await
             .map_err(Error::CompiledQueryRecovery)?
         {}
@@ -200,8 +240,17 @@ impl CompiledQueries {
         let task_runtime = runtime.clone();
         let task_wake = wake.clone();
         let task_rounds = rounds.clone();
+        let task_gate = query_gate.clone();
         let runner = spawn_background(database.pool(), "compiled-queries", move || {
-            run_jobs(task_runtime, task_inbox, task_wake, pool, task_rounds)
+            run_jobs(
+                task_runtime,
+                task_inbox,
+                task_wake,
+                pool,
+                task_rounds,
+                task_gate,
+                wait,
+            )
         });
         wake.notify_one();
         Ok(Self {
@@ -294,23 +343,40 @@ async fn run_round(
     inbox: &PeerInbox,
     pool: Option<&Pool>,
     rounds: &Arc<Rounds>,
+    gate: Option<&Arc<dyn CompiledQueryGate>>,
+    wait: Option<std::time::Duration>,
 ) -> workers::Result<bool> {
     match pool {
         Some(pool) => {
             let pass = rounds.pass().await;
             let round = inbox.clone();
             let stop = rounds.clone();
+            let gate = gate.cloned();
             pool.spawn_blocking(move || {
-                let more = round.round_until_stopped(&stop);
+                let more = past_gate(stop.as_ref(), gate.as_deref(), wait, || {
+                    round.round_until_stopped(&stop)
+                });
                 // The round holds the runtime, which holds the directory lock: it goes first.
                 drop(round);
                 drop(pass);
                 more
             })
             .await?
-            .await
+            .await?
         }
         None => {
+            if let Some(gate) = gate {
+                // The same wait as a blocking thread's, on this task rather than a thread. No stop:
+                // this round runs on the job task itself, which a stop ends rather than waits for,
+                // so `begun` can never fire here and a gate handed one could only be released by
+                // the wait. A gate nothing released in time is let go, so one stuck gate cannot end
+                // the job loop.
+                let limit = wait.unwrap_or(QUERY_ROUND_WAIT);
+                match workers::timeout(limit, gate.enter(None)).await {
+                    Ok(()) | Err(workers::Error::TimedOut) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             while runtime.run_job() {
                 workers::yield_now().await;
             }
@@ -318,10 +384,58 @@ async fn run_round(
             if more {
                 workers::yield_now().await;
             }
+            if let Some(gate) = gate {
+                gate.ran();
+            }
             Ok(more)
         }
     }
 }
+
+/// Runs `round` on the blocking thread this is called on, once the gate lets it through. The gate
+/// parks that thread, which is what the job task's stop waits for; without a gate the round runs at
+/// once.
+fn past_gate<T, R>(
+    stop: &Rounds,
+    gate: Option<&dyn CompiledQueryGate>,
+    wait: Option<std::time::Duration>,
+    round: R,
+) -> workers::Result<T>
+where
+    R: QueryRound<T>,
+{
+    // A browser has no blocking thread to park, so its round runs at once and the gate is not
+    // consulted at all: one told a round ran would be told of an `enter` it never saw.
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(gate) = gate {
+        // This is a blocking thread, not a database worker: the job task's stop waits for this
+        // round, so parking it keeps the round in flight until that stop begins.
+        let limit = wait.unwrap_or(QUERY_ROUND_WAIT);
+        // A gate nothing released in time is let go, not failed: the round runs anyway, so one
+        // stuck gate cannot end the job loop for the node's life.
+        match workers::block_on_timeout(gate.enter(Some(QueryGateStop::new(stop))), limit) {
+            Ok(()) | Err(workers::Error::TimedOut) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    #[cfg(target_family = "wasm")]
+    let _ = (stop, gate, wait);
+    let ran = round();
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(gate) = gate {
+        gate.ran();
+    }
+    Ok(ran)
+}
+
+/// How long a round waits at its gate when the options name no wait.
+const QUERY_ROUND_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Runs one round of compiled-query jobs. A named trait, not an `impl FnOnce`, as the code shape
+/// requires; [`workers::ValueFactory`] is the same shape.
+pub(super) trait QueryRound<T>: FnOnce() -> T {}
+
+impl<T, Round> QueryRound<T> for Round where Round: FnOnce() -> T + ?Sized {}
 
 /// Runs the runtime's jobs each time it is woken, then the plans peers told, one at a time and
 /// only once no local job waits; a wake that lands mid-drain is kept as a permit.
@@ -331,11 +445,22 @@ async fn run_jobs(
     wake: Arc<Notify>,
     pool: Option<Pool>,
     rounds: Arc<Rounds>,
+    gate: Option<Arc<dyn CompiledQueryGate>>,
+    wait: Option<std::time::Duration>,
 ) {
     loop {
         wake.notified().await;
         loop {
-            match run_round(&runtime, &inbox, pool.as_ref(), &rounds).await {
+            match run_round(
+                &runtime,
+                &inbox,
+                pool.as_ref(),
+                &rounds,
+                gate.as_ref(),
+                wait,
+            )
+            .await
+            {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(error) => {
@@ -344,5 +469,82 @@ async fn run_jobs(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use super::{past_gate, CompiledQueryGate, CompiledQueryGateWait, QueryGateStop};
+
+    /// A gate that records what its `ran` saw: whether the round's jobs had run by then.
+    struct OrderGate {
+        jobs: Arc<AtomicBool>,
+        entered: AtomicBool,
+        ran: AtomicBool,
+        ran_saw_jobs: AtomicBool,
+    }
+
+    impl OrderGate {
+        fn new(jobs: Arc<AtomicBool>) -> Self {
+            Self {
+                jobs,
+                entered: AtomicBool::new(false),
+                ran: AtomicBool::new(false),
+                ran_saw_jobs: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl CompiledQueryGate for OrderGate {
+        fn enter<'gate>(
+            &'gate self,
+            _stop: Option<QueryGateStop<'gate>>,
+        ) -> CompiledQueryGateWait<'gate> {
+            self.entered.store(true, Ordering::Release);
+            Box::pin(std::future::ready(()))
+        }
+
+        fn ran(&self) {
+            self.ran.store(true, Ordering::Release);
+            self.ran_saw_jobs
+                .store(self.jobs.load(Ordering::Acquire), Ordering::Release);
+        }
+    }
+
+    /// `ran` must fire after the round's jobs, not with the wait that lets it through: a gate whose
+    /// `ran` came first would report a round finished that had not run, and a stop that returned
+    /// before the round would look like it had waited. Ordering inside the blocking thread is
+    /// invisible from a whole node, so it is pinned here.
+    #[test]
+    fn a_gates_ran_fires_after_the_rounds_jobs() {
+        let rounds = super::Rounds::new();
+        let jobs = Arc::new(AtomicBool::new(false));
+        let gate = OrderGate::new(jobs.clone());
+        let jobs_ran = jobs.clone();
+
+        let outcome = past_gate(
+            &rounds,
+            Some(&gate as &dyn CompiledQueryGate),
+            None,
+            move || jobs_ran.store(true, Ordering::Release),
+        );
+
+        assert!(outcome.is_ok());
+        assert!(
+            gate.entered.load(Ordering::Acquire),
+            "the round must pass the gate"
+        );
+        assert!(jobs.load(Ordering::Acquire), "the round must run its jobs");
+        assert!(
+            gate.ran.load(Ordering::Acquire),
+            "the gate must be told the round ran"
+        );
+        assert!(
+            gate.ran_saw_jobs.load(Ordering::Acquire),
+            "`ran` fired before the round's jobs: it must come after them"
+        );
     }
 }

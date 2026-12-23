@@ -214,6 +214,11 @@ pub struct PermissionFilterNode {
     /// Documents the permission filter removed. Their reads are not reported.
     hidden_docs: u64,
     hidden_fields: u64,
+
+    /// The rows this check let through, when a routed scan below it fills a
+    /// page of rows that cleared the check rather than of candidates it
+    /// emitted. `None` when nothing below is routed.
+    accepted: Option<crate::planner::vector_routing::AcceptedRows>,
 }
 
 impl PermissionFilterNode {
@@ -260,6 +265,7 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            accepted: None,
         }
     }
 
@@ -309,6 +315,7 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            accepted: None,
         }
     }
 
@@ -337,12 +344,23 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            accepted: None,
         }
     }
 
     /// Also require the app read check, when there is one.
     pub fn with_app_check(mut self, app: Option<AppReadCheck>) -> Self {
         self.app = app;
+        self
+    }
+
+    /// Report the rows this check lets through to a routed scan below it, so
+    /// that scan fills a page of readable rows rather than of candidates.
+    pub fn with_accepted_rows(
+        mut self,
+        accepted: Option<crate::planner::vector_routing::AcceptedRows>,
+    ) -> Self {
+        self.accepted = accepted;
         self
     }
 
@@ -401,6 +419,19 @@ impl PermissionFilterNode {
         projection: Option<Arc<AcpRegistrationProjection>>,
         retry_inputs: Option<crate::prepared::PreparedInputMemo>,
     ) -> Box<dyn PlanNode> {
+        Self::wrap_with_accepted_rows(source, acp, app, projection, retry_inputs, None)
+    }
+
+    /// [`Self::wrap_with_projection_and_inputs`] reporting the rows it lets
+    /// through, for a routed scan below it whose page is counted in those.
+    pub fn wrap_with_accepted_rows(
+        source: Box<dyn PlanNode>,
+        acp: Option<AcpRead>,
+        app: Option<AppReadCheck>,
+        projection: Option<Arc<AcpRegistrationProjection>>,
+        retry_inputs: Option<crate::prepared::PreparedInputMemo>,
+        accepted: Option<crate::planner::vector_routing::AcceptedRows>,
+    ) -> Box<dyn PlanNode> {
         match (acp, app) {
             (Some(read), app) => Box::new(
                 Self::new(
@@ -415,10 +446,17 @@ impl PermissionFilterNode {
                 .with_strict_access(read.strict)
                 .with_app_check(app)
                 .with_projection(projection)
-                .with_retry_inputs(retry_inputs),
+                .with_retry_inputs(retry_inputs)
+                .with_accepted_rows(accepted),
             ),
-            (None, Some(app)) => Box::new(Self::app_only(source, app)),
-            (None, None) => source,
+            (None, Some(app)) => Box::new(Self::app_only(source, app).with_accepted_rows(accepted)),
+            (None, None) => {
+                debug_assert!(
+                    accepted.is_none(),
+                    "a routed scan's page is counted by no read check above it"
+                );
+                source
+            }
         }
     }
 
@@ -462,6 +500,9 @@ impl PlanNode for PermissionFilterNode {
         self.visible_fields = 0;
         self.hidden_docs = 0;
         self.hidden_fields = 0;
+        if let Some(accepted) = &self.accepted {
+            accepted.reset();
+        }
         self.source.init().await
     }
 
@@ -473,13 +514,14 @@ impl PlanNode for PermissionFilterNode {
         loop {
             while !self.source_exhausted
                 && self.pending.get_mut().len() < MAX_IN_FLIGHT_PERMISSION_CHECKS
+                && self.may_pull()
             {
                 if !self.source.next().await? {
                     self.source_exhausted = true;
                     break;
                 }
 
-                let doc = self.source.value().deep_clone();
+                let doc = self.source.take_value();
 
                 // Child join mappings may place `_docID` at a non-zero index.
                 let Some(doc_id) = self
@@ -502,8 +544,7 @@ impl PlanNode for PermissionFilterNode {
                 if let Some(Some(result)) = self.pending.get_mut().next().now_or_never() {
                     let (doc, allowed) = result?;
                     if allowed {
-                        self.record_visible(&doc);
-                        self.current_doc = doc;
+                        self.yield_allowed(doc);
                         return Ok(true);
                     }
                     self.record_hidden(&doc);
@@ -512,8 +553,7 @@ impl PlanNode for PermissionFilterNode {
 
             match self.pending.get_mut().next().await {
                 Some(Ok((doc, true))) => {
-                    self.record_visible(&doc);
-                    self.current_doc = doc;
+                    self.yield_allowed(doc);
                     return Ok(true);
                 }
                 Some(Ok((doc, false))) => {
@@ -528,6 +568,10 @@ impl PlanNode for PermissionFilterNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -546,6 +590,10 @@ impl PlanNode for PermissionFilterNode {
 
     // Rows this node drops would come out of a bounded scan's page, so the
     // scan may seek but must read until the cursor has its page.
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.source.set_parent_drain(draining);
+    }
+
     fn set_cursor_seek(&mut self, seek: CursorSeek) -> bool {
         self.source.set_cursor_seek(CursorSeek {
             fetch_limit: None,
@@ -567,8 +615,14 @@ impl PlanNode for PermissionFilterNode {
 
     fn explain_execute_inner(&self) -> serde_json::Value {
         let mut explanation = self.source.explain_execute();
-        if self.hidden_docs > 0 {
-            subtract_scan_metrics(&mut explanation, self.hidden_docs, self.hidden_fields);
+        if self.hidden_docs > 0 || self.accepted.is_some() {
+            subtract_scan_metrics(
+                &mut explanation,
+                self.hidden_docs,
+                self.hidden_fields,
+                self.visible_docs,
+                self.accepted.is_some(),
+            );
         }
         explanation
     }
@@ -581,15 +635,45 @@ impl PlanNode for PermissionFilterNode {
         info.iterations = info.iterations.saturating_sub(self.hidden_docs);
         info.docs_fetched = info.docs_fetched.saturating_sub(self.hidden_docs);
         info.fields_fetched = info.fields_fetched.saturating_sub(self.hidden_fields);
-        info.indexes_fetched = info.indexes_fetched.saturating_sub(self.hidden_docs);
+        info.indexes_fetched = if self.accepted.is_some() {
+            info.indexes_fetched.min(self.visible_docs)
+        } else {
+            info.indexes_fetched.saturating_sub(self.hidden_docs)
+        };
         info
     }
 }
 
 impl PermissionFilterNode {
-    fn record_visible(&mut self, doc: &Doc) {
+    /// Whether pulling one more source row can still fill the page below.
+    ///
+    /// Without a routed page every row this source emits counts, so pulling
+    /// until the window is full is what keeps the index search cheap. With one,
+    /// the page is `k` rows that cleared these checks: if the rows already in
+    /// flight would fill it even when every one of them passes, one more row is
+    /// past the page, and the scan below would widen or read the collection for
+    /// nothing. So that row is not pulled until a decision lands, and in
+    /// between the window still pipelines.
+    fn may_pull(&mut self) -> bool {
+        let Some(page) = &self.accepted else {
+            return true;
+        };
+        let Some(target) = page.target() else {
+            return true;
+        };
+        let pending = self.pending.get_mut().len();
+        pending == 0 || page.count() + pending < target
+    }
+
+    /// Hand `doc` up as this node's next row, counting it for a routed scan
+    /// below that fills its page with what got through.
+    fn yield_allowed(&mut self, doc: Doc) {
         self.visible_docs += 1;
         self.visible_fields += doc.stored_field_count as u64;
+        if let Some(accepted) = &self.accepted {
+            accepted.accept();
+        }
+        self.current_doc = doc;
     }
 
     fn record_hidden(&mut self, doc: &Doc) {
@@ -598,34 +682,135 @@ impl PermissionFilterNode {
     }
 }
 
-/// Remove the hidden rows' reads from the first scan's counters.
-fn subtract_scan_metrics(value: &mut serde_json::Value, docs: u64, fields: u64) -> bool {
-    match value {
-        serde_json::Value::Object(object) => {
-            if object
-                .get("scanNode")
-                .is_some_and(serde_json::Value::is_object)
-            {
-                subtract_count(object, "iterations", docs);
-                subtract_count(object, "filterMatches", docs);
-                let scan = object
-                    .get_mut("scanNode")
-                    .and_then(serde_json::Value::as_object_mut)
-                    .expect("the scan was checked above");
-                subtract_count(scan, "iterations", docs);
-                subtract_count(scan, "docFetches", docs);
-                subtract_count(scan, "fieldFetches", fields);
-                subtract_count(scan, "indexFetches", docs);
-                return true;
-            }
-            object
-                .values_mut()
-                .any(|child| subtract_scan_metrics(child, docs, fields))
+/// Remove the hidden rows' reads from the root scan's counters, so an explain
+/// tells nothing about documents the caller may not read.
+///
+/// The explain this walks is the select the filter wraps: its own counters, and
+/// under a relation join the join's, count every row the filter saw, hidden
+/// ones included, so they are reduced by the hidden rows too. The root scan
+/// sits in the select (no join) or under a join's `root`, and several joins
+/// repeat the shared root under every `parallelNode` entry, so each copy is
+/// redacted. The join's child side (`subType`) reads other collections and is
+/// left alone.
+///
+/// A routed scan reports every index entry it read across widened searches, so
+/// that count says how many candidates were hidden. For it, `indexFetches` is
+/// redacted the way `docFetches` is: it becomes the entries for the rows that
+/// survived, `visible`, leaving `indexFetches == docFetches` as an unprotected
+/// routed page reports. This holds even when no returned candidate was denied:
+/// a Flat search reads every indexed vector, so a raw count would still say how
+/// many documents are hidden beyond the page. An unrouted scan's `indexFetches`
+/// is one read per document, so the hidden rows are simply subtracted.
+fn subtract_scan_metrics(
+    value: &mut serde_json::Value,
+    docs: u64,
+    fields: u64,
+    visible: u64,
+    routed: bool,
+) -> bool {
+    Redaction {
+        docs,
+        fields,
+        visible,
+        routed,
+    }
+    .value(value, true)
+}
+
+/// What the filter hid, and how its explain reports the scan it wraps.
+struct Redaction {
+    docs: u64,
+    fields: u64,
+    visible: u64,
+    routed: bool,
+}
+
+impl Redaction {
+    /// Redact every root scan under `value`; whether it found one. `top` is
+    /// whether `value` is the explain the filter wraps itself, not something
+    /// below it.
+    fn value(&self, value: &mut serde_json::Value, top: bool) -> bool {
+        match value {
+            serde_json::Value::Object(object) => self.object(object, top),
+            // Every entry, not the first that has a scan: each parallel join
+            // holds its own copy of the shared root.
+            serde_json::Value::Array(items) => items
+                .iter_mut()
+                .fold(false, |found, item| self.value(item, top) | found),
+            _ => false,
         }
-        serde_json::Value::Array(items) => items
-            .iter_mut()
-            .any(|child| subtract_scan_metrics(child, docs, fields)),
-        _ => false,
+    }
+
+    fn object(&self, object: &mut serde_json::Map<String, serde_json::Value>, top: bool) -> bool {
+        if let Some(scan) = object
+            .get_mut("scanNode")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            self.scan(scan);
+            // A filter wrapping a bare scan reports the scan's counters in its
+            // own explain, so that explain gains them. Anything lower reports
+            // its own counters or none.
+            if top {
+                subtract_count(object, "iterations", self.docs);
+                subtract_count(object, "filterMatches", self.docs);
+            } else {
+                subtract_present_count(object, "iterations", self.docs);
+                subtract_present_count(object, "filterMatches", self.docs);
+            }
+            return true;
+        }
+        let mut found = false;
+        for (key, child) in object.iter_mut() {
+            // The child side reads other collections: its scans are not the
+            // root's, and the filter hid none of their rows.
+            if key != "subType" {
+                found |= self.value(child, false);
+            }
+        }
+        // A node on the way to the root scan (a select, a relation join of any
+        // kind, a wrapper) counts the rows the filter saw, hidden ones
+        // included. A counter it carries is reduced; one it does not carry
+        // stays absent. A sibling that leads to no root scan is not the root's
+        // and is left as it is.
+        if found {
+            subtract_present_count(object, "iterations", self.docs);
+            subtract_present_count(object, "filterMatches", self.docs);
+        }
+        found
+    }
+
+    fn scan(&self, scan: &mut serde_json::Map<String, serde_json::Value>) {
+        subtract_count(scan, "iterations", self.docs);
+        subtract_count(scan, "docFetches", self.docs);
+        subtract_count(scan, "fieldFetches", self.fields);
+        if self.routed {
+            // A routed scan reports the index entries for the rows that
+            // survived, even when every candidate was readable: a Flat search
+            // reads every indexed vector, so its raw count would reveal how
+            // many hidden documents sit beyond the page.
+            scan.insert(
+                "indexFetches".to_string(),
+                serde_json::json!(self.visible.min(
+                    scan.get("indexFetches")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0)
+                )),
+            );
+        } else {
+            subtract_count(scan, "indexFetches", self.docs);
+        }
+    }
+}
+
+/// [`subtract_count`] for a counter the object may not carry: absent stays
+/// absent.
+fn subtract_present_count(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    amount: u64,
+) {
+    if object.get(key).is_some_and(serde_json::Value::is_u64) {
+        subtract_count(object, key, amount);
     }
 }
 
@@ -1080,7 +1265,7 @@ mod tests {
             },
         });
 
-        assert!(subtract_scan_metrics(&mut explanation, 4, 5));
+        assert!(subtract_scan_metrics(&mut explanation, 4, 5, 1, false));
         assert_eq!(explanation["selectNode"]["filterMatches"], 1);
         assert_eq!(explanation["selectNode"]["scanNode"]["docFetches"], 1);
         assert_eq!(explanation["selectNode"]["scanNode"]["fieldFetches"], 2);
@@ -1090,6 +1275,233 @@ mod tests {
                 ["scanNode"]["docFetches"],
             2
         );
+    }
+
+    /// A routed scan reports every index entry it read across widened searches,
+    /// which would say how many candidates the reader may not see. Its
+    /// `indexFetches` is redacted to the rows that survived, like `docFetches`.
+    #[test]
+    fn a_routed_scan_reports_only_the_index_entries_of_visible_rows() {
+        let mut explanation = serde_json::json!({
+            "selectNode": {
+                "iterations": 6,
+                "filterMatches": 5,
+                "scanNode": {
+                    "iterations": 6,
+                    "docFetches": 5,
+                    "fieldFetches": 7,
+                    "indexFetches": 17,
+                },
+            },
+        });
+
+        // Four of five rows were hidden, so the visible page kept one.
+        assert!(subtract_scan_metrics(&mut explanation, 4, 5, 1, true));
+        assert_eq!(explanation["selectNode"]["filterMatches"], 1);
+        assert_eq!(explanation["selectNode"]["scanNode"]["docFetches"], 1);
+        assert_eq!(explanation["selectNode"]["scanNode"]["fieldFetches"], 2);
+        assert_eq!(
+            explanation["selectNode"]["scanNode"]["indexFetches"], 1,
+            "a routed scan reports the index entries of the rows that survived"
+        );
+    }
+
+    /// Even when every returned candidate was readable, a routed Flat search
+    /// reads every indexed vector: its raw index count would reveal how many
+    /// hidden documents exist beyond the page, so it is redacted too.
+    #[test]
+    fn a_routed_scan_redacts_index_entries_when_no_returned_row_was_hidden() {
+        let mut explanation = serde_json::json!({
+            "selectNode": {
+                "iterations": 3,
+                "filterMatches": 3,
+                "scanNode": {
+                    "iterations": 3,
+                    "docFetches": 3,
+                    "fieldFetches": 6,
+                    "indexFetches": 17,
+                },
+            },
+        });
+
+        assert!(subtract_scan_metrics(&mut explanation, 0, 0, 3, true));
+        assert_eq!(explanation["selectNode"]["filterMatches"], 3);
+        assert_eq!(explanation["selectNode"]["scanNode"]["docFetches"], 3);
+        assert_eq!(
+            explanation["selectNode"]["scanNode"]["indexFetches"], 3,
+            "a routed scan hides hidden vectors even when all its rows survived"
+        );
+    }
+
+    /// Under a relation join the object holding the root scan is the join's
+    /// `root`, not the select: the select's own counters, the join's and the
+    /// root scan's all count the hidden rows and are redacted together, and
+    /// `root` gains no counters of its own. The child side (`subType`) reads
+    /// other collections and is left alone.
+    #[test]
+    fn a_joined_execute_explain_redacts_the_select_the_join_and_the_root_scan() {
+        let mut explanation = serde_json::json!({
+            "selectNode": {
+                "iterations": 6,
+                "filterMatches": 5,
+                "typeIndexJoin": {
+                    "iterations": 6,
+                    "typeJoinMany": {
+                        "root": {
+                            "scanNode": {
+                                "iterations": 6,
+                                "docFetches": 5,
+                                "fieldFetches": 7,
+                                "indexFetches": 17,
+                            },
+                        },
+                        "subType": {
+                            "selectTopNode": {
+                                "selectNode": {
+                                    "iterations": 3,
+                                    "filterMatches": 2,
+                                    "scanNode": {
+                                        "iterations": 3,
+                                        "docFetches": 2,
+                                        "fieldFetches": 4,
+                                        "indexFetches": 2,
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+
+        // Four of five rows were hidden, so the visible page kept one.
+        assert!(subtract_scan_metrics(&mut explanation, 4, 5, 1, true));
+        let select = &explanation["selectNode"];
+        assert_eq!(select["iterations"], 2, "the select counts the hidden rows");
+        assert_eq!(select["filterMatches"], 1);
+        assert_eq!(select["typeIndexJoin"]["iterations"], 2);
+        let join = &select["typeIndexJoin"]["typeJoinMany"];
+        let root = join["root"].as_object().unwrap();
+        assert_eq!(
+            root.keys().collect::<Vec<_>>(),
+            ["scanNode"],
+            "the join root gains no counters of its own"
+        );
+        assert_eq!(root["scanNode"]["iterations"], 2);
+        assert_eq!(root["scanNode"]["docFetches"], 1);
+        assert_eq!(root["scanNode"]["fieldFetches"], 2);
+        assert_eq!(root["scanNode"]["indexFetches"], 1);
+        let child = &join["subType"]["selectTopNode"]["selectNode"];
+        assert_eq!(child["iterations"], 3);
+        assert_eq!(child["scanNode"]["docFetches"], 2);
+    }
+
+    /// Several joined relations share one root scan, which the execute explain
+    /// repeats under every `parallelNode` entry: each copy is redacted, not
+    /// only the first.
+    #[test]
+    fn every_parallel_join_root_copy_is_redacted() {
+        let join = || {
+            serde_json::json!({
+                "typeIndexJoin": {
+                    "iterations": 6,
+                    "typeJoinMany": {
+                        "root": {
+                            "scanNode": {
+                                "iterations": 6,
+                                "docFetches": 5,
+                                "fieldFetches": 7,
+                                "indexFetches": 17,
+                            },
+                        },
+                    },
+                },
+            })
+        };
+        let mut explanation = serde_json::json!({
+            "selectNode": {
+                "iterations": 6,
+                "filterMatches": 5,
+                "parallelNode": [join(), join()],
+            },
+        });
+
+        assert!(subtract_scan_metrics(&mut explanation, 4, 5, 1, true));
+        for copy in explanation["selectNode"]["parallelNode"]
+            .as_array()
+            .unwrap()
+        {
+            let scan = &copy["typeIndexJoin"]["typeJoinMany"]["root"]["scanNode"];
+            assert_eq!(scan["docFetches"], 1, "{copy}");
+            assert_eq!(scan["indexFetches"], 1, "{copy}");
+            assert_eq!(copy["typeIndexJoin"]["iterations"], 2, "{copy}");
+        }
+    }
+
+    /// A `_join` selection reads the root through a general join, which has no
+    /// counters of its own: the select above it is redacted like any other, and
+    /// the join, which carries none, gains none.
+    #[test]
+    fn a_general_join_explain_redacts_the_select_and_invents_no_counters() {
+        let mut explanation = serde_json::json!({
+            "selectNode": {
+                "iterations": 6,
+                "filterMatches": 5,
+                "generalJoin": {
+                    "scanNode": {
+                        "iterations": 6,
+                        "docFetches": 5,
+                        "fieldFetches": 7,
+                        "indexFetches": 17,
+                    },
+                },
+            },
+        });
+
+        assert!(subtract_scan_metrics(&mut explanation, 4, 5, 1, true));
+        let select = &explanation["selectNode"];
+        assert_eq!(select["iterations"], 2, "{explanation}");
+        assert_eq!(select["filterMatches"], 1, "{explanation}");
+        let join = select["generalJoin"].as_object().unwrap();
+        assert_eq!(
+            join.keys().collect::<Vec<_>>(),
+            ["scanNode"],
+            "the join carried no counters and gains none"
+        );
+        assert_eq!(join["scanNode"]["iterations"], 2);
+        assert_eq!(join["scanNode"]["docFetches"], 1);
+        assert_eq!(join["scanNode"]["indexFetches"], 1);
+    }
+
+    /// A node beside the root path that leads to no root scan is not the
+    /// root's: it is left whole, not half-redacted.
+    #[test]
+    fn a_sibling_off_the_root_path_is_left_alone() {
+        let orphan = serde_json::json!({
+            "iterations": 6,
+            "docFetches": 5,
+            "fieldFetches": 7,
+            "indexFetches": 5,
+        });
+        let mut explanation = serde_json::json!({
+            "selectNode": {
+                "iterations": 6,
+                "filterMatches": 5,
+                "generalJoin": {
+                    "scanNode": {
+                        "iterations": 6,
+                        "docFetches": 5,
+                        "fieldFetches": 7,
+                        "indexFetches": 17,
+                    },
+                },
+                "orphanNode": orphan.clone(),
+            },
+        });
+
+        assert!(subtract_scan_metrics(&mut explanation, 4, 5, 1, true));
+        assert_eq!(explanation["selectNode"]["iterations"], 2);
+        assert_eq!(explanation["selectNode"]["orphanNode"], orphan);
     }
 
     #[test]

@@ -279,7 +279,7 @@ impl PlanNode for AverageNode {
             } else {
                 0.0
             };
-            let mut new_doc = doc.deep_clone();
+            let mut new_doc = self.source.take_value();
             new_doc.set(self.aggregate_index, Self::avg_to_json(avg));
             self.current_doc = new_doc;
             return Ok(true);
@@ -313,7 +313,7 @@ impl PlanNode for AverageNode {
                 self.grouped_mode = true;
                 let group_avg = self.compute_average(group_docs);
 
-                let mut doc = self.source.value().deep_clone();
+                let mut doc = self.source.take_value();
                 doc.set(self.aggregate_index, Self::avg_to_json(group_avg));
                 self.current_doc = doc;
                 return Ok(true);
@@ -331,6 +331,10 @@ impl PlanNode for AverageNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
