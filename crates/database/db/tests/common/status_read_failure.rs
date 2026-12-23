@@ -1,4 +1,6 @@
-//! Fail action-outcome observation after a store reports an uncertain commit.
+//! Fail action-outcome observation after a store reports an uncertain commit:
+//! the next read of one key family (an action status or a view cleanup
+//! obligation) fails.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -9,6 +11,27 @@ use storage::corekv::{
     RetryAttempt, RetryAttemptError, RetryAttemptValue, RetryOptions, Store, Txn, Writer,
 };
 use storage::keys::systemstore::ActionStatusKey;
+
+/// The key family whose next read fails once a commit answers indeterminate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReadFamily {
+    /// The action status records (`s` + [`ActionStatusKey::prefix`]).
+    ActionStatus,
+    /// The standalone view cleanup obligations (`s/view-outcome/cleanup/`).
+    ViewCleanup,
+}
+
+impl ReadFamily {
+    fn holds(self, key: &[u8]) -> bool {
+        let Some(key) = key.strip_prefix(b"s") else {
+            return false;
+        };
+        match self {
+            Self::ActionStatus => key.starts_with(&ActionStatusKey::prefix()),
+            Self::ViewCleanup => key.starts_with(b"/view-outcome/cleanup/"),
+        }
+    }
+}
 
 #[derive(Default)]
 struct Fault {
@@ -24,6 +47,7 @@ where
 {
     inner: Arc<S>,
     fault: Arc<Fault>,
+    family: ReadFamily,
     fail_status_read: bool,
     fail_reconcile: bool,
 }
@@ -36,6 +60,7 @@ where
         Self {
             inner,
             fault: Arc::default(),
+            family: ReadFamily::ActionStatus,
             fail_status_read: true,
             fail_reconcile: false,
         }
@@ -45,6 +70,7 @@ where
         Self {
             inner,
             fault: Arc::default(),
+            family: ReadFamily::ActionStatus,
             fail_status_read: false,
             fail_reconcile: false,
         }
@@ -55,6 +81,11 @@ where
             fail_reconcile: true,
             ..Self::new(inner)
         }
+    }
+
+    /// Fails reads of `family` instead of the action status records.
+    pub fn failing_reads_of(self, family: ReadFamily) -> Self {
+        Self { family, ..self }
     }
 
     pub fn injected(&self) -> usize {
@@ -85,6 +116,7 @@ where
         Ok(Box::new(StatusReadTxn {
             inner: self.inner.new_txn(readonly).await?,
             fault: self.fault.clone(),
+            family: self.family,
         }))
     }
 
@@ -117,6 +149,7 @@ where
 struct StatusReadTxn {
     inner: Box<dyn Txn>,
     fault: Arc<Fault>,
+    family: ReadFamily,
 }
 
 impl Sealed for StatusReadTxn {}
@@ -124,11 +157,7 @@ impl Sealed for StatusReadTxn {}
 #[async_trait]
 impl Reader for StatusReadTxn {
     async fn get(&self, key: &[u8]) -> Result<Option<bytes::Bytes>> {
-        if key
-            .strip_prefix(b"s")
-            .is_some_and(|key| key.starts_with(&ActionStatusKey::prefix()))
-            && self.fault.armed.swap(false, Ordering::SeqCst)
-        {
+        if self.family.holds(key) && self.fault.armed.swap(false, Ordering::SeqCst) {
             self.fault.injected.fetch_add(1, Ordering::SeqCst);
             self.fault.reconcile_armed.store(true, Ordering::SeqCst);
             return Err(storage::Error::Other("the action state read failed".into()));
