@@ -606,6 +606,13 @@ Concurrent refreshes can evaluate different source snapshots. An older
 evaluation can still publish after a newer one, including when its cache write
 retries. Preserving source snapshot order at publication is follow-up work.
 
+# `defra.view.query_arguments`: Views retain and apply the arguments of their source query
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::query_arguments::view_top_level_arguments_are_stored_and_applied", "view::query_arguments::view_nested_relation_arguments_are_stored_and_applied", "view::query_arguments::view_aggregate_target_arguments_are_stored_and_applied", "view::query_arguments::view_query_order_and_limit_reach_a_lens", "view::query_arguments::view_relation_within_relation_keeps_its_nested_fields", "view::query_arguments::view_group_window_is_applied_once", "view::query_arguments::view_relation_limit_applies_through_a_to_one_relation", "view::query_arguments::view_nested_relation_arguments_reach_a_lens"]
+
+A view stores the source query's order, limit, offset, groupBy, filters, and nested selection arguments. Running the view applies them at every relation depth, including aggregate target filters, limits, offsets, ordering, and grouping. Source ordering reaches a lens in that order. Materialized views keep the same arguments after a refresh as on-demand views do, and a relation within a relation keeps all of its selected fields. A view added before its arguments were stored cannot recover arguments that were discarded as `null`; it must be removed and added again.
+
 # `defra.view.query.streaming_cache`: Query a materialized view a page at a time
 
 - **Scenarios:** ["view::simple::streaming_cache::materialized_view_filters_orders_and_limits_a_large_cache", "view::simple::streaming_cache::a_view_orders_by_a_field_it_does_not_return", "view::simple::streaming_cache::a_materialized_view_query_reads_its_cache_a_bounded_page_at_a_time", "view::simple::streaming_cache::a_corrupt_materialized_view_cache_row_fails_the_query"]
