@@ -593,6 +593,8 @@ impl SagaxRuntime {
     }
 
     /// Export a serialized [`PlanArtifact`] (wire bytes) by `plan_bytes` for PINC broadcast.
+    /// Returns `Ok(None)` for plans touching collections under an access policy
+    /// (`reqs/defra/node.md`).
     pub fn export_plan_artifact(
         &self,
         collection: &Arc<CollectionVersion>,
@@ -600,6 +602,12 @@ impl SagaxRuntime {
         include_bytecode: bool,
     ) -> Result<Option<Vec<u8>>> {
         self.binding(collection)?;
+        let spec = sagax::decode_plan(plan_bytes)
+            .map_err(|e| QueryError::execution(format!("plan export decode failed: {e}")))?;
+        let snap = self.bindings.load();
+        if sharing::plan_touches_policied_collection(&spec.root, &snap) {
+            return Ok(None);
+        }
         let _ = self.prepare_kept(plan_bytes);
         let _ = self.drain_all_jobs();
         let key = self.plan_key(plan_bytes);

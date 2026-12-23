@@ -98,10 +98,14 @@ fn expr_denies_without_non_owner_tuples(
         RelationExpression::TupleToUserset { tuple_relation, .. } => {
             tuple_relation != OWNER_RELATION
         }
-        RelationExpression::Union(arms) | RelationExpression::Intersection(arms) => {
-            arms.iter().all(|arm| {
-                expr_denies_without_non_owner_tuples(lookup, policy_id, resource, arm, visited)
-            })
+        RelationExpression::Union(arms) => arms.iter().all(|arm| {
+            expr_denies_without_non_owner_tuples(lookup, policy_id, resource, arm, visited)
+        }),
+        RelationExpression::Intersection(arms) => {
+            !arms.is_empty()
+                && arms.iter().all(|arm| {
+                    expr_denies_without_non_owner_tuples(lookup, policy_id, resource, arm, visited)
+                })
         }
         RelationExpression::FixedTargetUserset { .. } | RelationExpression::Difference { .. } => {
             false
@@ -192,7 +196,11 @@ pub(crate) struct ZanzibarReadSession {
     /// Reusable key/prefix scratch buffer pre-seeded with `/zanzibar/{policy}/rel/{resource}/`.
     key_buf: Vec<u8>,
     base_prefix_len: usize,
+    /// Snapshot-bound evaluator cache (only populated when `tx_store.is_some()`).
     check_session: Option<zanzibar::CheckSession>,
+    /// Parsed engine for non-transactional live-store fallbacks (creates a fresh
+    /// `CheckSession` per object so revocations are never masked by cross-row cache).
+    live_engine: Option<zanzibar::PermissionEngine>,
     fast_paths: Option<PolicyFastPaths>,
     policy_load_failed: bool,
     preloaded: Option<PreloadedVisibility>,
@@ -248,6 +256,7 @@ impl ZanzibarReadSession {
             key_buf,
             base_prefix_len,
             check_session: None,
+            live_engine: None,
             fast_paths: None,
             policy_load_failed: false,
             preloaded: None,
@@ -266,31 +275,84 @@ impl ZanzibarReadSession {
         {
             Ok(e) => e,
             Err(err) => {
-                // Memoize policy/resource load failure specifically (not transient
-                // per-object storage errors) so non-strict mode logs once instead of
-                // repeating per registered document.
-                self.policy_load_failed = true;
+                // Memoize only stable policy-definition failures (not transient storage
+                // or provider errors) so non-strict mode logs once instead of repeating
+                // per registered document while allowing transient failures to recover.
+                if matches!(
+                    err,
+                    crate::Error::PolicyNotFound(_)
+                        | crate::Error::ResourceNotFound(_)
+                        | crate::Error::InvalidPolicy(_)
+                        | crate::Error::InvalidExpression(_)
+                        | crate::Error::PolicyValidation(_)
+                        | crate::Error::PolicyYaml(_)
+                ) {
+                    self.policy_load_failed = true;
+                }
                 return Err(err);
             }
         };
-        let session = engine.session();
         let fp = PolicyFastPaths::analyze(
-            session.lookup(),
+            &engine.lookup,
             &self.scope.policy_id,
             &self.scope.resource_name,
         );
-        self.check_session = Some(session);
+        if self.tx_store.is_some() {
+            self.check_session = Some(engine.session());
+        } else {
+            self.live_engine = Some(engine);
+        }
         self.fast_paths = Some(fp);
         Ok(())
     }
 
+    async fn evaluate_with_engine(&mut self, object_id: &str) -> crate::Result<bool> {
+        let policy_id = self.scope.policy_id.clone();
+        let resource_name = self.scope.resource_name.clone();
+        let subject = self.subject.clone();
+        self.ensure_policy_loaded().await?;
+        if let Some(session) = self.check_session.as_mut() {
+            return session
+                .check_any(
+                    &policy_id,
+                    &resource_name,
+                    object_id,
+                    READ_RELATIONS,
+                    &subject,
+                )
+                .await
+                .map_err(crate::Error::from);
+        }
+        // Non-transactional fallback over a live mutable store: build a fresh
+        // CheckSession per object so concurrent revocations are never masked.
+        let mut fresh = self
+            .live_engine
+            .as_ref()
+            .expect("live engine initialized")
+            .session();
+        fresh
+            .check_any(
+                &policy_id,
+                &resource_name,
+                object_id,
+                READ_RELATIONS,
+                &subject,
+            )
+            .await
+            .map_err(crate::Error::from)
+    }
+
     async fn collection_allowed(&mut self) -> crate::Result<bool> {
-        if let Some(allowed) = self.branchable_collection_allowed {
-            return Ok(allowed);
+        if self.tx_store.is_some() {
+            if let Some(allowed) = self.branchable_collection_allowed {
+                return Ok(allowed);
+            }
         }
         let col_id = self.scope.collection_id.clone();
         let allowed = self.allows_object(&col_id).await?.unwrap_or(true);
-        self.branchable_collection_allowed = Some(allowed);
+        if self.tx_store.is_some() {
+            self.branchable_collection_allowed = Some(allowed);
+        }
         Ok(allowed)
     }
 
@@ -298,16 +360,36 @@ impl ZanzibarReadSession {
     /// Returns `Ok(None)` when the object is unregistered (public).
     async fn allows_object(&mut self, object_id: &str) -> crate::Result<Option<bool>> {
         if let Some(tx_store) = self.tx_store.clone() {
-            // 1. O(1) point `get_parts` owner check (zero iterators, zero allocations!)
-            // once the policy has been validated on the first registered document.
-            if let (Some(fp), Some(actor_hash)) = (&self.fast_paths, &self.actor_hash) {
-                if fp.owner_grants_read {
+            // 1. O(1) point owner check before any prefix scan: in read-write
+            // transactions this also avoids over-validating unrelated reader/updater
+            // tuples when the actor owns even the very first registered document.
+            let try_owner_point_check = self.actor_hash.is_some()
+                && self
+                    .fast_paths
+                    .as_ref()
+                    .is_none_or(|fp| fp.owner_grants_read);
+            if try_owner_point_check {
+                if let Some(actor_hash) = self.actor_hash.as_deref() {
                     self.key_buf.truncate(self.base_prefix_len);
                     self.key_buf.extend_from_slice(object_id.as_bytes());
                     self.key_buf.extend_from_slice(b"/owner/");
                     self.key_buf.extend_from_slice(actor_hash.as_bytes());
                     if tx_store.has_raw_key(&self.key_buf).await? {
-                        return Ok(Some(true));
+                        // The object is confirmed registered; lazily load the policy if
+                        // not yet validated so unregistered public docs never trigger it.
+                        if self.policy_load_failed && !self.scope.strict {
+                            return Ok(Some(false));
+                        }
+                        self.ensure_policy_loaded().await?;
+                        if self
+                            .fast_paths
+                            .as_ref()
+                            .expect("fast paths initialized")
+                            .owner_grants_read
+                        {
+                            return Ok(Some(true));
+                        }
+                        return Ok(Some(self.evaluate_with_engine(object_id).await?));
                     }
                 }
             }
@@ -376,23 +458,7 @@ impl ZanzibarReadSession {
             }
         }
 
-        let policy_id = self.scope.policy_id.clone();
-        let resource_name = self.scope.resource_name.clone();
-        let subject = self.subject.clone();
-        self.ensure_policy_loaded().await?;
-        let session = self
-            .check_session
-            .as_mut()
-            .expect("check session initialized");
-        let granted = session
-            .check_any(
-                &policy_id,
-                &resource_name,
-                object_id,
-                READ_RELATIONS,
-                &subject,
-            )
-            .await?;
+        let granted = self.evaluate_with_engine(object_id).await?;
         Ok(Some(granted))
     }
 
@@ -405,18 +471,7 @@ impl ZanzibarReadSession {
                 return Ok(true);
             }
             // Complex document (userset / arrow / difference): evaluate via PermissionEngine.
-            let policy_id = self.scope.policy_id.clone();
-            let resource_name = self.scope.resource_name.clone();
-            let subject = self.subject.clone();
-            self.ensure_policy_loaded().await?;
-            let session = self
-                .check_session
-                .as_mut()
-                .expect("check session initialized");
-            return session
-                .check_any(&policy_id, &resource_name, doc_id, READ_RELATIONS, &subject)
-                .await
-                .map_err(crate::Error::from);
+            return self.evaluate_with_engine(doc_id).await;
         }
         match self.allows_object(doc_id).await? {
             Some(allowed) => Ok(allowed),
@@ -556,5 +611,38 @@ impl ReadAccessSession for ZanzibarReadSession {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zanzibar::types::{Policy, Relation, Resource};
+
+    #[test]
+    fn empty_intersection_does_not_classify_as_unshared_deny() {
+        let policy = Policy::new("p1", "test").with_resource(
+            Resource::new("users")
+                .with_relation(Relation::direct(OWNER_RELATION))
+                .with_relation(Relation::computed(
+                    "read",
+                    RelationExpression::Intersection(vec![]),
+                ))
+                .with_relation(Relation::computed(
+                    "update",
+                    RelationExpression::computed_userset(OWNER_RELATION),
+                ))
+                .with_relation(Relation::computed(
+                    "delete",
+                    RelationExpression::computed_userset(OWNER_RELATION),
+                )),
+        );
+        let mut lookup = PolicyLookupTable::new();
+        lookup.add_policy(&policy);
+        let fp = PolicyFastPaths::analyze(&lookup, "p1", "users");
+        assert!(
+            !fp.unshared_denies_read,
+            "empty Intersection evaluates to true in Zanzibar and must not trigger unshared deny"
+        );
     }
 }
