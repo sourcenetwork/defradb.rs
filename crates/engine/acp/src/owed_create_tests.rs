@@ -154,6 +154,17 @@ impl DocumentACP for Chain {
     async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> Result<()> {
         Ok(())
     }
+
+    /// The node may send for everybody but carol.
+    fn owed_authority(&self, actor: &Did) -> Result<OwedAuthority> {
+        if *actor == did("carol") {
+            return Err(Error::OwedAuthorityUnavailable {
+                actor: actor.to_string(),
+                reason: "no key and no delegation".into(),
+            });
+        }
+        Ok(OwedAuthority::NodeKey)
+    }
 }
 
 fn did(name: &str) -> Did {
@@ -435,6 +446,7 @@ fn a_child_waits_while_its_parent_waits_for_authority() {
     workers::block_on(async {
         let library = Library::new();
         let mut parent = library.author("a", "other");
+        parent.creator = did("carol");
         parent.state = OwedState::AwaitingAuthority;
         parent.authority = None;
         library
