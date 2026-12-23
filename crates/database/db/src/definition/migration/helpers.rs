@@ -260,14 +260,14 @@ pub(crate) async fn cache_migrated_document(
     Ok(true)
 }
 
-/// The fields whose stored state is a function of their blocks: tagged
-/// (Json) and causal (Text) fields.
+/// Tagged, causal and proof registers need blocks to change their stored state.
 fn block_state_fields(collection: &Collection) -> impl Iterator<Item = &schema::FieldDescription> {
     collection.schema().fields.iter().filter(|field| {
-        collection
-            .crdts()
-            .field(field.crdt_type)
-            .is_some_and(|crdt| crdt.tagged().is_some() || crdt.causal().is_some())
+        (collection.schema().proof_history && field.crdt_type == schema::CType::LwwRegister)
+            || collection
+                .crdts()
+                .field(field.crdt_type)
+                .is_some_and(|crdt| crdt.tagged().is_some() || crdt.causal().is_some())
     })
 }
 
@@ -275,13 +275,19 @@ fn has_block_state_field(collection: &Collection) -> bool {
     block_state_fields(collection).next().is_some()
 }
 
-/// Whether `migrated` reads a tagged or causal field differently from
+/// Whether `migrated` reads a block-backed field differently from
 /// `stored`. Such a state only changes through blocks every peer merges (a
 /// peer's Text edit counts its positions in the text its blocks make), so the
 /// write-back leaves such a document at its old version: reads keep running
 /// the lens, and the next write carries the change in its block.
 fn changes_block_state(collection: &Collection, stored: &Document, migrated: &Document) -> bool {
-    block_state_fields(collection).any(|field| stored.get(&field.name) != migrated.get(&field.name))
+    block_state_fields(collection).any(|field| {
+        if field.crdt_type == schema::CType::LwwRegister {
+            !crate::collection::value::same_register_field(stored, migrated, &field.name)
+        } else {
+            stored.get(&field.name) != migrated.get(&field.name)
+        }
+    })
 }
 
 /// Persist a lazily migrated document and update its secondary indexes in the

@@ -7,12 +7,12 @@ use serde_json::json;
 fn a_proof_history_collection_writes_blake2s_commits() {
     TestCase::from_actions(vec![
         AddCollection {
-            sdl: "type Entry @proofHistory { title: String }".into(),
+            sdl: "type Entry @proofHistory { title: String note: String }".into(),
             ..Default::default()
         }
         .into(),
         Request {
-            request: r#"mutation { add_Entry(input: {title: "draft"}) { title } }"#.into(),
+            request: r#"mutation { add_Entry(input: {title: "draft", note: "keep"}) { title } }"#.into(),
             expected_data: json!({"add_Entry": [{"title": "draft"}]}),
             ..Default::default()
         }
@@ -27,6 +27,18 @@ fn a_proof_history_collection_writes_blake2s_commits() {
             request: r#"{ _commits(filter: {fieldName: {_eq: "_C"}}) { cid } }"#.into(),
             // DAG-CBOR CIDv1 with the BLAKE2s-256 multihash code and digest length.
             expected_data: json!({"_commits": [{"cid": m::substring("bafy6bzace")}]}),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"mutation { update_Entry(filter: {title: {_eq: "draft"}}, input: {title: "final"}) { title } }"#.into(),
+            expected_data: json!({"update_Entry": [{"title": "final"}]}),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "{ Entry { title note } }".into(),
+            expected_data: json!({"Entry": [{"title": "final", "note": "keep"}]}),
             ..Default::default()
         }
         .into(),

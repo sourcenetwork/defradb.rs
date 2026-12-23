@@ -5,6 +5,24 @@ pub(super) const CRATES: &str = "db, p2p";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Certified compaction",
+        name: "Preserved / Visible / Replaced",
+        axis: Tla,
+        anchor: "crates/database/db/src/collection/value.rs prepare_document_value; crates/database/db/src/definition/migration/helpers.rs changes_block_state",
+        model_ref: "MC_ProofPartCarry_{Green,Red_*}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/collection/proof_carry.rs proof_rewrite_preserves_the_part_until_a_fresh_winner",
+    },
+    Property {
+        family: "Certified compaction",
+        name: "carry / replace / missing / lens_visible",
+        axis: Lean,
+        anchor: "crates/database/db/src/collection/value.rs prepare_document_value; crates/database/db/src/definition/migration/helpers.rs changes_block_state",
+        model_ref: "ProofPartCarry (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/collection/proof_carry.rs proof_rewrite_preserves_the_part_until_a_fresh_winner",
+    },
+    Property {
+        family: "Certified compaction",
         name: "preimage_eq_iff / preimage_injective_on_sorted / separate_frame / separate_u64 (actual bytes, bounded u64 lengths, raw 32-byte root)",
         axis: Lean,
         anchor: "crates/database/db/src/block/compaction/checkpoint.rs checkpoint_digest",

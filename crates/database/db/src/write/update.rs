@@ -277,11 +277,12 @@ mod tests {
                 systemstore: &systemstore,
                 blockstore: &blockstore,
                 headstore: &headstore,
+                staged_downsamples: &[],
             };
             crate::docid::map::set_doc_id_mapping(&systemstore, root, 1, &id)
                 .await
                 .unwrap();
-            insert_computed_blocks(&blockstore, &headstore, &created, None)
+            insert_computed_blocks(&blockstore, &headstore, &created, None, None)
                 .await
                 .unwrap();
             collection

@@ -405,6 +405,24 @@ impl Collection {
             if value.is_nil() && crdt.replicates_ops() {
                 continue;
             }
+            let order = priorities.and_then(|values| values.get(&field.name));
+            // A projection is not a proof winner. Take the intact part before
+            // ordinary register comparisons can consume and reject it.
+            if self.def.proof_history && order.is_none() {
+                if let Some(old) = previous
+                    .as_mut()
+                    .and_then(|previous| previous.fields.remove(id))
+                {
+                    stored.fields.insert(*id, old);
+                    continue;
+                }
+                if value.is_nil() {
+                    continue;
+                }
+                return Err(Error::InvalidDocument(
+                    "proof field is missing its winner CID".into(),
+                ));
+            }
             // A structural put carries unwritten registers, including their
             // original priority and any pre-schema spelling. Without a write
             // set a clean field may still be a replacement (e.g. a lens).
@@ -432,22 +450,6 @@ impl Collection {
                 continue;
             }
             let priority = priority_of(field);
-            let order = priorities.and_then(|values| values.get(&field.name));
-            if self.def.proof_history && order.is_none() {
-                if let Some(old) = previous
-                    .as_ref()
-                    .and_then(|previous| previous.fields.get(id))
-                {
-                    stored.fields.insert(*id, old.clone());
-                    continue;
-                }
-                if value.is_nil() {
-                    continue;
-                }
-                return Err(Error::InvalidDocument(
-                    "proof field is missing its winner CID".into(),
-                ));
-            }
             stored.fields.insert(
                 *id,
                 field_value(&self.crdts, field, value, priority, order)?,
@@ -711,6 +713,10 @@ impl Collection {
         Ok(indexed)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/collection/proof_carry.rs"]
+mod proof_carry;
 
 #[cfg(test)]
 mod proof_history_tests {
