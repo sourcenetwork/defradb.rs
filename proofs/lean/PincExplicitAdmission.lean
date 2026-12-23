@@ -3,8 +3,8 @@ An explicit dial needs an application reply, not just an answered transport.
 A reply with the expected protocol version confirms that the remote reached
 its service handler. A malformed reply, a close before the reply or a deadline does not.
 Closing after that response is a disconnect, not a failed admission.
-A re-dial over a link already held probes it again; only a refusal closes that
-link, since a slow or garbled probe says nothing against traffic it carries.
+When a dial finds an existing link, only a refusal makes the local probe
+close it. The peer can still close the link independently.
 The TLA+ model checks when this result may become a connection event or success.
 Rust: crates/database/pinc/src/admission_probe.rs confirm_serving;
 crates/database/pinc/src/endpoint.rs Node::connection_checked (held-link branch).
@@ -50,14 +50,14 @@ theorem unsupported_version_does_not_confirm : confirms (.response false) = fals
   -- The version-check result is false.
   rfl
 
--- Decide whether a failed re-probe ends a link that was already held.
+-- Decide whether the local endpoint asks to close the link after a probe.
 def closesHeldLink : Probe → Bool
   -- The remote said no: the link is no longer admitted.
   | .refused => true
-  -- Anything else leaves the held link carrying its traffic.
+  -- No other outcome triggers a local close.
   | _ => false
 
--- Promise: a held link is closed only because the remote refused it.
+-- Promise: only a refusal makes the local probe close a held link.
 theorem held_link_closes_only_on_refusal (probe : Probe)
     (closes : closesHeldLink probe = true) : probe = .refused := by
   -- Every outcome but a refusal returns false.
