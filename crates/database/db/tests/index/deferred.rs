@@ -1071,6 +1071,22 @@ fn an_overlay_over_the_limit_falls_back_to_the_collection() {
             .run("query { Tallies(filter: {count: {_eq: 1}}) { name } }")
             .await;
         assert_eq!(rows["Tallies"].as_array().unwrap().len(), 1025);
+        assert_eq!(node.names("{count: {_eq: 1}}", "{count: ASC}").await.len(), 1025);
+        node.run("query @explain(type: predict) { Tallies(filter: {count: {_eq: 1}}) { name } }").await;
+        let compiled = QueryRunner::new(
+            LensedAutoCommitFetcher::new(Arc::clone(&node.db)),
+            vec![node.db.require_collection(COLLECTION).unwrap().schema().clone()],
+        ).with_default_sagax().unwrap();
+        for (request, expected) in [
+            ("query { Tallies(filter: {count: {_eq: 1}}) { name } }", 1025),
+            ("query { Tallies(order: {count: ASC}, limit: 1) { name } }", 1),
+        ] {
+            let response = compiled.execute(QueryRequest::new(request)).await;
+            assert!(response.errors.is_empty(), "{request}: {:?}", response.errors);
+            assert_eq!(response.data.unwrap()["Tallies"].as_array().unwrap().len(), expected);
+        }
+        let updated = node.run(r#"mutation { update_Tallies(filter: {count: {_eq: 1}}, input: {name: "z"}) { name } }"#).await;
+        assert_eq!(updated["update_Tallies"].as_array().unwrap().len(), 1025);
     })
     .unwrap();
 }

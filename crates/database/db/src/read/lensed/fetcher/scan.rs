@@ -30,7 +30,7 @@ impl LensedDocFetcher {
             collection.crdts(),
         )
         .map_err(|e| query::error::QueryError::execution(format!("index manager error: {}", e)))?;
-        let Some(index) = index_manager
+        let index = match index_manager
             .read_index(
                 &datastore,
                 &systemstore,
@@ -39,9 +39,10 @@ impl LensedDocFetcher {
                 &params.index_name,
             )
             .await
-            .map_err(|e| index_read_query_error(e, None))?
-        else {
-            return Ok(None);
+        {
+            Ok(Some(index)) => index,
+            Ok(None) | Err(crate::Error::DeferredIndexOverlayOutgrown { .. }) => return Ok(None),
+            Err(error) => return Err(index_read_query_error(error, None)),
         };
         let count = crate::read::index_count::count_index_scan(
             &index,

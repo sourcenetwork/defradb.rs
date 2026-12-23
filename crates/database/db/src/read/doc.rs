@@ -429,7 +429,7 @@ impl DocFetcher for DbDocFetcher {
     ) -> query::error::Result<Option<u64>> {
         let (collection, datastore, systemstore, index_manager) =
             get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
-        let Some(index) = index_manager
+        let index = match index_manager
             .read_index(
                 &datastore,
                 &systemstore,
@@ -438,9 +438,10 @@ impl DocFetcher for DbDocFetcher {
                 &params.index_name,
             )
             .await
-            .map_err(|e| index_read_query_error(e, None))?
-        else {
-            return Ok(None);
+        {
+            Ok(Some(index)) => index,
+            Ok(None) | Err(crate::Error::DeferredIndexOverlayOutgrown { .. }) => return Ok(None),
+            Err(error) => return Err(index_read_query_error(error, None)),
         };
         let count = crate::read::index_count::count_index_scan(
             &index,

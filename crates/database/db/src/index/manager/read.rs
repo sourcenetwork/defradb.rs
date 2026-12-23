@@ -56,8 +56,7 @@ impl IndexManager {
                 collection: collection.name().to_string(),
                 count: owed.len(),
                 limit: MAX_DEFERRED_OVERLAY_DOCS,
-            }
-            .into());
+            });
         }
         if owed.is_empty() {
             return Ok(Some(IndexRead {

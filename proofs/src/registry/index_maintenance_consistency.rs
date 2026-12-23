@@ -6,6 +6,24 @@ pub(super) const CRATES: &str = "db-index, db-merge";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Index-maintenance consistency",
+        name: "Exact: an oversized overlay falls back to a scan",
+        axis: Tla,
+        anchor: "crates/database/db/src/index/manager/read.rs read_index",
+        model_ref: "MC_OverlayFallback_{Green,Red_Error}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Index-maintenance consistency",
+        name: "IndexMaintenance.Overlay.exact",
+        axis: Lean,
+        anchor: "crates/database/db/src/index/manager/read.rs read_index",
+        model_ref: "IndexMaintenance.Overlay (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Index-maintenance consistency",
         name: "onDocumentUpdate_correct / _no_stale / _none_missing",
         axis: Lean,
         anchor: "crates/database/db (index) index maintenance",

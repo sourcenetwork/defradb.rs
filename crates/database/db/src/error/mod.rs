@@ -663,7 +663,9 @@ where
 {
     match error {
         Error::QueryBoundary(source) => source,
-        Error::DeferredIndexOverlayOutgrown { .. } => query::error::QueryError::IndexScanOutgrown,
+        Error::DeferredIndexOverlayOutgrown { collection, .. } => {
+            query::error::QueryError::IndexOwed(collection)
+        }
         Error::Storage(storage::Error::VectorPendingLimit(message))
         | Error::SeArtifactStorage(storage::Error::VectorPendingLimit(message))
         | Error::Datastore(datastore::Error::Storage(storage::Error::VectorPendingLimit(

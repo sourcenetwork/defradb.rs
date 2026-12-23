@@ -399,7 +399,7 @@ impl RawIndexStream {
         )
         .map_err(|e| QueryError::execution(format!("failed to create index manager: {e}")))?;
 
-        let index = index_manager
+        let index = match index_manager
             .read_index(
                 &datastore,
                 &systemstore,
@@ -408,14 +408,17 @@ impl RawIndexStream {
                 &params.index_name,
             )
             .await
-            .map_err(|e| QueryError::execution(e.to_string()))?
-            .ok_or_else(|| {
-                QueryError::execution(format!(
-                    "index '{}' not found on collection '{}'",
-                    params.index_name,
-                    collection.name()
-                ))
-            })?;
+        {
+            Err(crate::Error::DeferredIndexOverlayOutgrown { .. }) => return Ok(None),
+            result => result.map_err(|e| QueryError::execution(e.to_string()))?,
+        }
+        .ok_or_else(|| {
+            QueryError::execution(format!(
+                "index '{}' not found on collection '{}'",
+                params.index_name,
+                collection.name()
+            ))
+        })?;
 
         let is_composite = index.description().fields.len() > 1;
         let is_array = index.description().fields.iter().any(|f| {
@@ -570,7 +573,7 @@ impl RawIndexStream {
                         &self.params.index_name,
                     )
                     .await
-                    .map_err(|e| QueryError::execution(e.to_string()))?
+                    .map_err(|e| crate::error::index_read_query_error(e, None))?
                     .ok_or_else(|| {
                         QueryError::execution(format!(
                             "index '{}' not found on collection '{}'",
