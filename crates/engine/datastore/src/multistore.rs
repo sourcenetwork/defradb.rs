@@ -44,7 +44,13 @@ pub trait NodeAccessWrites: storage::corekv::MaybeSendSync {
 /// the queue first, so a savepoint's discard takes back exactly what was
 /// registered after it, and so does a drop, so a transaction that ends with
 /// its last view still runs the abort callbacks registered through views.
+/// The ID the next shared transaction takes.
+static NEXT_TXN_ID: AtomicU64 = AtomicU64::new(0);
+
 pub struct SharedTxn {
+    /// Names what this transaction holds among every transaction the
+    /// process opens: taken anew when a rollback takes writes back.
+    id: AtomicU64,
     /// `None` only once [`into_txn`](Self::into_txn) has taken it.
     txn: Option<Box<dyn Txn>>,
     queued: QueuedCallbacks,
@@ -84,6 +90,10 @@ impl SharedTxn {
         self.settle()?;
         let rolled_back = self.txn_mut()?.rollback_to_savepoint();
         self.count_catalog_write();
+        self.id.store(
+            NEXT_TXN_ID.fetch_add(1, Ordering::Relaxed),
+            Ordering::Release,
+        );
         // The rollback drops the version merge a rolled-back catalog write
         // buffered, so a write after it must buffer one again.
         self.schema_version_advanced.store(false, Ordering::Release);
@@ -213,6 +223,7 @@ impl SharedTxn {
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub fn new(txn: Box<dyn Txn>, crdts: storage::Crdts) -> Arc<Self> {
         Arc::new(Self {
+            id: AtomicU64::new(NEXT_TXN_ID.fetch_add(1, Ordering::Relaxed)),
             queued: QueuedCallbacks::new(txn.is_readonly()),
             txn: Some(txn),
             crdts,
@@ -678,11 +689,12 @@ impl NamespaceView {
         }
     }
 
-    /// The transaction this view is of, held weakly: two views are of one
-    /// transaction when their handles are [`std::sync::Weak::ptr_eq`], which
-    /// stays true only of that transaction while either handle lives.
-    pub fn transaction(&self) -> std::sync::Weak<SharedTxn> {
-        Arc::downgrade(&self.txn)
+    /// The ID of the transaction this view is of, as it stands: two views
+    /// read the same writes exactly when their IDs are equal. No other
+    /// transaction of the process ever takes it, and a rollback to a
+    /// savepoint, which takes writes back, gives the transaction a new one.
+    pub fn transaction_id(&self) -> u64 {
+        self.txn.id.load(Ordering::Acquire)
     }
 
     /// A handle to this view that does not keep the transaction in use, so
@@ -1092,6 +1104,46 @@ mod tests {
             shared_mut.set_savepoint().unwrap();
             shared_mut.rollback_to_savepoint().unwrap();
             assert_eq!(shared.catalog_writes(), 7);
+        })
+        .unwrap()
+    }
+
+    /// Views of one transaction share its ID and no other transaction has
+    /// it; a rollback to a savepoint takes writes back, and the ID with them.
+    #[test]
+    fn a_transaction_id_names_one_transaction_until_a_rollback() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let mut shared = SharedTxn::new(
+                store.new_txn(false).await.unwrap(),
+                storage::Crdts::default(),
+            );
+            let other = SharedTxn::new(
+                store.new_txn(false).await.unwrap(),
+                storage::Crdts::default(),
+            );
+            let system = NamespaceView::new(shared.clone(), Namespace::Systemstore);
+            let data = system.sibling(Namespace::Datastore);
+            let elsewhere = NamespaceView::new(other, Namespace::Systemstore);
+            let before = system.transaction_id();
+            assert_eq!(before, data.transaction_id());
+            assert_ne!(before, elsewhere.transaction_id());
+
+            drop((system, data));
+            let shared_mut = Arc::get_mut(&mut shared).unwrap();
+            shared_mut.set_savepoint().unwrap();
+            let kept = NamespaceView::new(shared.clone(), Namespace::Systemstore);
+            assert_eq!(
+                kept.transaction_id(),
+                before,
+                "a savepoint takes nothing back"
+            );
+            drop(kept);
+            let shared_mut = Arc::get_mut(&mut shared).unwrap();
+            shared_mut.rollback_to_savepoint().unwrap();
+            let after = NamespaceView::new(shared.clone(), Namespace::Systemstore);
+            assert_ne!(after.transaction_id(), before);
+            assert_ne!(after.transaction_id(), elsewhere.transaction_id());
         })
         .unwrap()
     }
