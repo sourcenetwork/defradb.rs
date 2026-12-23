@@ -170,4 +170,15 @@ mod tests {
         signer(1).sign(&mut message).unwrap();
         assert!(verify_signed(signer(2).peer_id(), &mut message).is_err());
     }
+
+    #[test]
+    #[mantra_macros::req_test("defra.view.sync.messages_signed")]
+    fn a_push_reply_counts_only_from_the_addressed_replicator() {
+        let replicator = signer(1);
+        let other = signer(2);
+        let mut reply = p2p::message::ViewPushReply::new(None);
+        other.sign(&mut reply).unwrap();
+        assert!(verify_signed(replicator.peer_id(), &mut reply).is_err());
+        verify_signed(other.peer_id(), &mut reply).unwrap();
+    }
 }
