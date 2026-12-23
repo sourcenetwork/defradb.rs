@@ -241,19 +241,43 @@ impl Session for Having {
             }
             Self::Grouped => {
                 for predicate in [
-                    "NULL NOT LIKE 'x'",
-                    "NULL NOT ILIKE 'x'",
-                    "'x' LIKE NULL",
-                    "'abc' LIKE 'a!%' ESCAPE '!'",
+                    "(NULL NOT LIKE 'x') IS NULL",
+                    "(NULL NOT ILIKE 'x') IS NULL",
+                    "('x' LIKE NULL) IS NULL",
+                    "('x' LIKE NULL ESCAPE '!!') IS NULL",
+                    "(NULL LIKE 'a!' ESCAPE '!') IS NULL",
+                    "'a%' LIKE 'a!%' ESCAPE '!'",
+                    "'abc' NOT LIKE 'a!%' ESCAPE '!'",
+                    "'A%' ILIKE 'a!%' ESCAPE '!'",
+                    r"'a%' LIKE 'a\%'",
+                    r"'a\bc' LIKE 'a\%' ESCAPE ''",
+                    "'abc' LIKE 'a_c'",
                 ] {
                     rows(
                         &mut client,
                         &format!("SELECT COUNT(*) FROM Samples HAVING {predicate}"),
-                        &[],
+                        &[&[Some("3")]],
                     )
                     .await?;
                 }
-                rows(&mut client, "SELECT COUNT(*) FROM Samples HAVING 'A%' ILIKE 'a!%' ESCAPE '!' AND 'abc' LIKE 'a_c'", &[&[Some("3")]]).await?;
+                for (predicate, message) in [
+                    ("'a' LIKE 'a' ESCAPE '!!'", "invalid escape string"),
+                    ("NULL LIKE 'a' ESCAPE '!!'", "invalid escape string"),
+                    ("NULL NOT ILIKE 'a' ESCAPE '!!'", "invalid escape string"),
+                    (
+                        "'ab' LIKE 'a!' ESCAPE '!'",
+                        "LIKE pattern must not end with escape character",
+                    ),
+                ] {
+                    let text = format!("SELECT COUNT(*) FROM Samples HAVING {predicate}");
+                    let response = query(&mut client, &text).await?;
+                    assert_eq!(
+                        response.error,
+                        Some(("22025".into(), message.into())),
+                        "{text}"
+                    );
+                    assert_eq!(response.kinds, b"EZ", "{text}");
+                }
                 rows(&mut client, "(SELECT age, COUNT(*) FROM Samples GROUP BY age HAVING COUNT(*)>0) ORDER BY age NULLS FIRST LIMIT 1 OFFSET 1", &[&[Some("10"),Some("2")]]).await?;
                 sql(&mut client, "CREATE TABLE Single (age INTEGER)").await?;
                 sql(&mut client, "INSERT INTO Single (age) VALUES (30)").await?;
@@ -305,6 +329,7 @@ fn implicit_groups_keep_expression_identity() {
 
 #[test]
 #[mantra_macros::req_test("defra.postgres.aggregate.having")]
+#[mantra_macros::req_test("defra.pg_compat.having.compound_predicates")]
 fn grouped_values_are_filtered_before_pagination() {
     testo::action::execute::<State, Having, Having>(
         State::default(),

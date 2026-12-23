@@ -92,6 +92,20 @@ def patternTruth (present negated matched : Bool) : Truth :=
 theorem missing_pattern (negated matched : Bool) :
     keeps (patternTruth false negated matched) = false := by
   rfl -- The missing input branch ignores the match result.
+-- Expression::evaluate in handler/having/expression.rs prepares the pattern first.
+-- None marks an error; unknown is SQL NULL, which is not an error.
+def checkedLike (pattern value : Bool) (escape : List Char) (result : Option Truth) : Option Truth :=
+  if !pattern then some .unknown -- A missing pattern needs no escape string.
+  else if escape.length > 1 then none -- pattern.rs escape_char rejects a second character.
+  else if !value then some .unknown -- Missing text never enters the matcher.
+  else result -- Only matching can report a dangling escape.
+-- A missing pattern bypasses every escape and match error.
+theorem absent_pattern (v : Bool) (e : List Char) (r : Option Truth) :
+    checkedLike false v e r = some .unknown := rfl -- The first guard decides.
+-- With a pattern but no text, precisely the invalid escapes still fail.
+theorem absent_text (e : List Char) (r : Option Truth) :
+    checkedLike true false e r = (if e.length > 1 then none else some .unknown) := by
+  simp [checkedLike] -- The matcher result cannot affect either branch.
 -- Parentheses do not start a new page. Offset precedes the limit.
 theorem combined_page : (([1, 2, 3] : List Nat).drop 1).take 2 = [2, 3] := by
   rfl -- Skip the first group and retain both remaining groups.

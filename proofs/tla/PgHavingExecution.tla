@@ -56,6 +56,20 @@ NullRejected == finished => NullLike = "unknown"
 PercentToken == IF Bug = "drop-escape" THEN "wildcard" ELSE "literal"
 \* A quoted percent cannot match the suffix of 'abc'.
 QuotedPercent == finished => PercentToken = "literal"
+\* Rust: crates/database/pg-compat/src/handler/having/expression.rs Expression::evaluate
+\* calls pattern.rs escape_char before matching. Model the two possible errors separately.
+LikeResult(hasPattern, hasValue, invalid, dangling) ==
+    IF ~hasPattern /\ Bug # "early-escape" THEN "unknown" \* No pattern to prepare.
+    ELSE IF ~hasValue /\ Bug = "late-escape" THEN "unknown" \* Bug: hide a bad escape.
+    ELSE IF invalid THEN "invalid" \* Preparing the pattern checks escape length.
+    ELSE IF ~hasValue /\ Bug # "early-match" THEN "unknown" \* No text to match.
+    ELSE IF dangling THEN "dangling" ELSE "matched" \* Matching reads the final character.
+\* A bad escape is visible with missing text but not with a missing pattern.
+EscapeOrder == finished =>
+    /\ LikeResult(FALSE, TRUE, TRUE, FALSE) = "unknown" \* NULL pattern skips preparation.
+    /\ LikeResult(TRUE, FALSE, TRUE, FALSE) = "invalid" \* NULL text cannot hide this error.
+    /\ LikeResult(TRUE, FALSE, FALSE, TRUE) = "unknown" \* NULL text skips matching.
+    /\ LikeResult(TRUE, TRUE, FALSE, TRUE) = "dangling" \* Present text reaches the matcher.
 \* Duplicate labels cannot redirect expression lookup to COUNT(*)'s slot.
 Identity == finished => identity = 1
 \* Nulls, distinctness and FILTER are three separate count decisions.

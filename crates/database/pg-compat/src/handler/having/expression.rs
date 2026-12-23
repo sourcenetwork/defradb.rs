@@ -173,7 +173,13 @@ impl Expression {
             } => {
                 let value = evaluate(value)?;
                 let pattern = evaluate(pattern)?;
-                if value.is_null() || pattern.is_null() {
+                // PostgreSQL evaluates like_escape(pattern, escape) before
+                // the strict LIKE operator checks its left operand.
+                if pattern.is_null() {
+                    return Ok(Value::Null);
+                }
+                let escape = super::pattern::escape_char(escape.as_deref())?;
+                if value.is_null() {
                     return Ok(Value::Null);
                 }
                 let pattern = pattern
@@ -182,8 +188,7 @@ impl Expression {
                 let value = value
                     .as_str()
                     .ok_or_else(|| pg_error("42804", "LIKE requires a string value".into()))?;
-                let matches =
-                    super::pattern::matches(value, pattern, escape.as_deref(), *case_insensitive)?;
+                let matches = super::pattern::matches(value, pattern, escape, *case_insensitive)?;
                 Ok((matches != *negated).into())
             }
             Self::Case(operand, cases, otherwise) => {

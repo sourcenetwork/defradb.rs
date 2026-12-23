@@ -2,17 +2,21 @@ use pgwire::error::PgWireResult;
 
 use super::super::pg_error;
 
-pub(super) fn matches(
-    value: &str,
-    pattern: &str,
-    escape: Option<&str>,
-    insensitive: bool,
-) -> PgWireResult<bool> {
+pub(super) fn escape_char(escape: Option<&str>) -> PgWireResult<Option<char>> {
     let mut escapes = escape.unwrap_or("\\").chars();
     let escape = escapes.next();
     if escapes.next().is_some() {
         return Err(pg_error("22025", "invalid escape string".into()));
     }
+    Ok(escape)
+}
+
+pub(super) fn matches(
+    value: &str,
+    pattern: &str,
+    escape: Option<char>,
+    insensitive: bool,
+) -> PgWireResult<bool> {
     let mut chars = pattern.chars();
     let mut tokens = Vec::with_capacity(pattern.len());
     while let Some(ch) = chars.next() {
