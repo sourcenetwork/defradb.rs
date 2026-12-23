@@ -1,7 +1,11 @@
 //! Messages whose signature is required: each is a DAG-CBOR map carrying its
 //! sender's peer ID under `SenderID`, its public key under `Pubkey`, and
 //! under `Signature` a signature by that key over the message's bytes written
-//! with the signature empty (`proofs/lean/ViewSyncMessages.lean` `Signer`).
+//! without the `Signature` key, left out of the map rather than written with
+//! empty bytes, as `PushLogRequest` and `DocSyncRequest` are signed
+//! (`proofs/lean/ViewSyncMessages.lean` `Signer`, `preimage`). Each message
+//! skips an empty signature when it is written, and reads a missing one as
+//! empty.
 //!
 //! Unlike `PushLogRequest`'s, the signature is never optional: a receiver
 //! takes one of these whose `Signature` is missing or empty, or does not
@@ -17,7 +21,8 @@ pub trait SignedMessage: Serialize + DeserializeOwned {
     fn sender_id(&self) -> &str;
     /// The sender's public key.
     fn pubkey(&self) -> &[u8];
-    /// The signature; empty while the message is being signed or checked.
+    /// The signature; empty, and so left out of the message's bytes, while
+    /// the message is being signed or checked.
     fn signature(&self) -> &[u8];
     /// Sets the three fields.
     fn set_signer(&mut self, sender_id: String, pubkey: Vec<u8>, signature: Vec<u8>);
@@ -42,8 +47,8 @@ where
     serde_ipld_dagcbor::from_slice(bytes).map_err(|error| Error::Codec(error.to_string()))
 }
 
-/// The bytes a signature covers: the message written with its signature
-/// empty.
+/// The bytes a signature covers: the message written without its
+/// `Signature` key.
 pub fn signing_bytes<M>(message: &mut M) -> Result<Vec<u8>>
 where
     M: SignedMessage,
