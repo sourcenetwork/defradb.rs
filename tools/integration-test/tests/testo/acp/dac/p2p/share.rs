@@ -7,7 +7,7 @@
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
     ConnectPeers, DeleteDACActorRelationship, GetRelationshipOperations, NewNode,
-    ObserveDocumentBlocks, Request, UpdateDoc, WaitForPeersEvents,
+    ObserveDocumentBlocks, Request, SyncCounters, UpdateDoc, Wait, WaitForPeersEvents,
 };
 use integration_test::m;
 use integration_test::scenario::identity::{node_did, NODE_IDENTITY_BASE};
@@ -100,6 +100,18 @@ fn eventually(common: Common) -> Common {
     Common {
         eventually: Some(Eventually {
             timeout_millis: Some(90_000),
+            interval_millis: Some(100),
+        }),
+        ..common
+    }
+}
+
+/// `common`, waited on for less than a refused push's second retry, 30 s
+/// after its first, would take.
+fn before_any_retry(common: Common) -> Common {
+    Common {
+        eventually: Some(Eventually {
+            timeout_millis: Some(15_000),
             interval_millis: Some(100),
         }),
         ..common
@@ -278,6 +290,27 @@ fn holders(node: &str, note: &str, read: &[&str], share: &[&str], decrypt: &[&st
     .into()
 }
 
+/// Whether `node` shows its copy of `note` as frozen.
+fn frozen(node: &str, note: &str, frozen: bool) -> Actions {
+    ObserveDocumentBlocks {
+        collection: "Notes".into(),
+        doc_id: Text::reference(note),
+        expected_data: m::object(json!({ "frozen": frozen })),
+        common: eventually(on(node)),
+    }
+    .into()
+}
+
+/// `node` keeps no retry marker for any document, waiting until it does not.
+fn no_retry_marker(node: &str) -> Actions {
+    SyncCounters {
+        at_most: [("push_retry_markers/document_markers".to_owned(), 0)].into(),
+        common: before_any_retry(on(node)),
+        ..Default::default()
+    }
+    .into()
+}
+
 fn run(actions: Vec<Actions>) {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -399,6 +432,80 @@ fn a_node_that_loses_read_and_keeps_share_converges() {
         write("n", "second"),
         reads(as_owner_on("relay"), &["second"]),
         reads(as_node("relay"), &[]),
+    ]);
+    run(actions);
+}
+
+/// A push refused for want of `share` leaves nothing to retry: the owner
+/// keeps no retry marker for a note it never shares with its replicator,
+/// while the note it shares arrives.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.share")]
+#[mantra_macros::req_test("defra.acp.exchange.reoffer")]
+fn a_replicator_that_never_gains_share_is_left_nothing_to_retry() {
+    let mut actions = nodes(&[OWNER, "other"], POLICY);
+    actions.extend([
+        connect("other", OWNER),
+        replicate(OWNER, "other"),
+        add_note("a", "a1"),
+        add_note("c", "c1"),
+        grant("c", "reader", "other"),
+        write("a", "a2"),
+        reads(as_owner_on("other"), &["c1"]),
+        no_retry_marker(OWNER),
+    ]);
+    run(actions);
+}
+
+/// The relay holds the note before its log holds the reader's grant, so it
+/// refuses to send the note on. The grant comes after the first retry a
+/// refused push used to get (on the next 2 s sweep); once it reaches the
+/// relay, the relay offers the note again and the reader reads it, without
+/// waiting for the next retry.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.reoffer")]
+#[mantra_macros::req_test("defra.acp.exchange.relay")]
+fn a_grant_that_reaches_the_sender_after_the_note_sends_it_on() {
+    let mut actions = nodes(&[OWNER, "relay", "reader"], RELAYED);
+    actions.extend([
+        add_note("n", "first"),
+        grant("n", "relay", "relay"),
+        connect("relay", OWNER),
+        connect("reader", "relay"),
+        replicate(OWNER, "relay"),
+        replicate("relay", "reader"),
+        reads(as_owner_on("relay"), &["first"]),
+        holds_operations("relay", 2),
+        reads(as_owner_on("reader"), &[]),
+        Wait {
+            millis: Some(4_000),
+            ..Default::default()
+        }
+        .into(),
+        grant("n", "reader", "reader"),
+        reads(before_any_retry(as_node("reader")), &["first"]),
+    ]);
+    run(actions);
+}
+
+/// Under a policy that does not name `share`, the reader's node shows its
+/// copy as frozen once its `reader` is revoked, and not before; the owner's
+/// node never does.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.frozen")]
+fn a_node_that_loses_share_sees_its_copy_frozen() {
+    let mut actions = nodes(&[OWNER, "reader"], POLICY);
+    actions.extend([
+        add_note("a", "a1"),
+        grant("a", "reader", "reader"),
+        connect("reader", OWNER),
+        replicate(OWNER, "reader"),
+        reads(as_node("reader"), &["a1"]),
+        frozen("reader", "a", false),
+        revoke("a", "reader", "reader"),
+        holds_operations("reader", 3),
+        frozen("reader", "a", true),
+        frozen(OWNER, "a", false),
     ]);
     run(actions);
 }
