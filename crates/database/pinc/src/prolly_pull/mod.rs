@@ -49,13 +49,66 @@ pub const MAX_PULL_REQUEST: usize = 64 * 1024;
 /// The most nodes one node request may ask for.
 pub const MAX_NODES_PER_REQUEST: usize = 1024;
 
-/// The node bytes one reply carries at most, unless its first node alone is
-/// larger.
+/// The node bytes one reply carries at most.
 pub const NODE_PAGE_BYTES: usize = 1024 * 1024;
 
-/// The largest reply an opener reads: a page, one node past it, and the
-/// signer's fields.
-pub const MAX_PULL_REPLY: usize = NODE_PAGE_BYTES + prolly::MAX_CHUNK_BYTES + 64 * 1024;
+/// The most encoded bytes one item of a pulled tree takes
+/// ([`prolly::Item::encoded_len`]). prolly caps no item, so this is the
+/// contract of the trees a [`TreeSource`] serves. The one served now, the
+/// view-level tree, holds 36-byte keys and, as values, a binary CID (at most
+/// 86 bytes for a `cid::Cid`) at a leaf or a 32-byte hash above it: at most
+/// 138 bytes an item.
+pub const MAX_PULL_ITEM_BYTES: usize = 4 * 1024;
+
+/// The largest node a pull carries. A chunk closes once its items reach
+/// [`prolly::MAX_CHUNK_BYTES`], so a node of items within
+/// [`MAX_PULL_ITEM_BYTES`] holds under that cap plus one last item, behind
+/// its level byte and item count. A responder refuses to send a larger node.
+pub const MAX_PULL_NODE_BYTES: usize = 9 + prolly::MAX_CHUNK_BYTES + MAX_PULL_ITEM_BYTES;
+
+const _: () = assert!(MAX_PULL_ITEM_BYTES <= prolly::MAX_CHUNK_BYTES);
+const _: () = assert!(MAX_PULL_NODE_BYTES <= NODE_PAGE_BYTES);
+
+/// What a reply carries besides its node bytes: each node's CID and the
+/// lengths around it (under 48 bytes a node, so under 48 KiB for
+/// [`MAX_NODES_PER_REQUEST`]), and the signer's fields.
+const REPLY_ENVELOPE_BYTES: usize = 64 * 1024;
+
+/// The largest reply to a request for tree nodes an opener reads: a page,
+/// which every node fits since [`MAX_PULL_NODE_BYTES`] is within
+/// [`NODE_PAGE_BYTES`], and its envelope.
+pub const MAX_PULL_REPLY: usize = NODE_PAGE_BYTES + REPLY_ENVELOPE_BYTES;
+
+/// The largest block a pull carries beside its tree
+/// ([`NodeSource::block`]): the message limit document sync works under,
+/// [`MAX_MESSAGE_SIZE`](super::services::MAX_MESSAGE_SIZE). A block that
+/// alone passes [`NODE_PAGE_BYTES`] goes in a reply of its own; a responder
+/// refuses to send a larger one.
+pub const MAX_PULL_BLOCK_BYTES: usize = super::services::MAX_MESSAGE_SIZE;
+
+/// The largest reply to a request for blocks an opener reads: one lone block
+/// of at most [`MAX_PULL_BLOCK_BYTES`], or a page within [`NODE_PAGE_BYTES`],
+/// and its envelope.
+pub const MAX_PULL_BLOCK_REPLY: usize = MAX_PULL_BLOCK_BYTES + REPLY_ENVELOPE_BYTES;
+
+const _: () = assert!(NODE_PAGE_BYTES <= MAX_PULL_BLOCK_BYTES);
+
+/// Refuses an entry a pull never sends: a tree node (a CID [`node_hash`]
+/// reads) past [`MAX_PULL_NODE_BYTES`], or a block past
+/// [`MAX_PULL_BLOCK_BYTES`].
+fn check_entry(cid: &Cid, len: usize) -> Result<()> {
+    let (what, cap) = match node_hash(cid) {
+        Some(_) => ("prolly tree node", MAX_PULL_NODE_BYTES),
+        None => ("block", MAX_PULL_BLOCK_BYTES),
+    };
+    if len > cap {
+        return Err(p2p::Error::Codec(format!(
+            "{what} {cid} is {len} bytes; a pull carries one of at most {cap} bytes"
+        ))
+        .into());
+    }
+    Ok(())
+}
 
 /// How long either side waits for the other's next message.
 pub const PULL_MESSAGE_DEADLINE: Duration = Duration::from_secs(30);
