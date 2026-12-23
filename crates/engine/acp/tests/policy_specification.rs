@@ -6,15 +6,22 @@ use acp::{
 };
 use identity::Did;
 
-const DEFINITION: &str = "name: files\nresources:\n  - name: file\n    relations:\n      - name: reader\n        types: [actor]\n      - name: writer\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader - writer\n      - name: write\n        expr: writer\n";
+const DEFINITION: &str = "name: files\nresources:\n  - name: file\n    relations:\n      - name: reader\n        types: [actor]\n      - name: writer\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader - writer\n      - name: update\n        expr: writer\n      - name: delete\n";
 
 #[test]
-fn defra_requires_read_and_write_permissions() {
-    for permission in ["read", "write"] {
-        let definition = format!(
-            "spec: defra\nname: files\nresources:\n  - name: file\n    permissions:\n      - name: {permission}\n"
+fn defra_requires_read_update_and_delete_permissions() {
+    for missing in ["read", "update", "delete"] {
+        let definition = format!("spec: defra\n{DEFINITION}").replace(
+            &format!("      - name: {missing}\n"),
+            "      - name: other\n",
         );
-        assert!(build_policy(&parse_policy_yaml(&definition).unwrap(), 1).is_err());
+        let error = build_policy(&parse_policy_yaml(&definition).unwrap(), 1).unwrap_err();
+        assert!(
+            error.to_string().contains(&format!(
+                "resource `file`: specification Defra requires the permission `{missing}`"
+            )),
+            "{error}"
+        );
         assert!(build_policy(
             &parse_policy_yaml(&definition.replace("spec: defra\n", "")).unwrap(),
             1
@@ -23,8 +30,10 @@ fn defra_requires_read_and_write_permissions() {
     }
 }
 
+/// `spec: defra` changes no permission: `update` implies `read` under every
+/// policy, and Go's `write` is not one of its permissions.
 #[test]
-fn defra_write_grants_read_after_record_roundtrip() {
+fn defra_changes_no_permission_after_record_roundtrip() {
     workers::block_on(async {
         let writer = Did::new("did:key:writer").unwrap();
         let stranger = Did::new("did:key:stranger").unwrap();
@@ -48,21 +57,16 @@ fn defra_write_grants_read_after_record_roundtrip() {
                 .unwrap();
             let mut engine = PermissionEngine::new(store);
             engine.add_policy(&policy);
-            assert!(engine
-                .check(&policy.id, "file", "report", "write", &writer)
-                .await
-                .unwrap());
-            assert_eq!(
-                engine
-                    .check(&policy.id, "file", "report", "read", &writer)
+            for permission in ["update", "read"] {
+                assert!(engine
+                    .check(&policy.id, "file", "report", permission, &writer)
                     .await
-                    .unwrap(),
-                spec != "none"
-            );
-            assert!(!engine
-                .check(&policy.id, "file", "report", "read", &stranger)
-                .await
-                .unwrap());
+                    .unwrap());
+                assert!(!engine
+                    .check(&policy.id, "file", "report", permission, &stranger)
+                    .await
+                    .unwrap());
+            }
         }
     })
     .unwrap()

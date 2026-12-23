@@ -17,21 +17,4 @@ pub struct Known {
     pub question: &'static str,
 }
 
-pub const KNOWN: &[Known] = &[
-    Known {
-        key: "850eca96547a",
-        policy: "`spec: defra` with Go's `read` and `write` and no `update` or `delete`; \
-                 built by db's defra_write_grants_read_after_record_roundtrip",
-        defradb: Summary::Accepted,
-        acp: Summary::Refused,
-        question: "W2 `spec: defra`, no acp1.5 decision: defradb.rs requires `read` and \
-                   `write`, acp's Specification::Defra `read`, `update` and `delete`",
-    },
-    Known {
-        key: "fb7046a24e7c",
-        policy: "as 850eca96547a, spelled `spec: DeFrA`",
-        defradb: Summary::Accepted,
-        acp: Summary::Refused,
-        question: "W2 `spec: defra`, as 850eca96547a",
-    },
-];
+pub const KNOWN: &[Known] = &[];

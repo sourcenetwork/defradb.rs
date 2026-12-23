@@ -25,8 +25,8 @@
 //!   by union, an empty expression grants the owner alone, and an expression
 //!   may not name the resource's own `owner` (``permission cannot reference
 //!   `owner` relation``); `parent->owner` is accepted
-//! - Under `spec: defra` every resource needs `read` and `write`, and `read`
-//!   is joined to `write`, so an empty `read` also grants the `write` holders
+//! - Under `spec: defra` every resource needs `read`, `update` and `delete`,
+//!   the permissions a collection's resource needs; it changes no permission
 //! - Expressions use `+` (union), `-` (difference), `&` (intersection) and
 //!   `relation->permission` (follow `relation` to the object it names and
 //!   check `permission` there), with equal precedence, left to right, and

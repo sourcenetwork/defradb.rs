@@ -67,11 +67,17 @@ A resource's `collection` section may carry `weak_create` beside `create`: who m
 
 A document resource may declare a `finalize` permission, a union of relations (`defra.acp.policy_language.plain_finality`) whose relations are authority relations (`defra.acp.policy_language.authority`). Without it, the document's owner is its only finalizer. A resource still declares `read`, `update` and `delete`, and no other permission is required. A permission named `create` or `weak_create` in a resource's `permissions` list is an ordinary permission: the creation permissions are those of the `collection` section.
 
+# `defra.acp.policy_language.spec_defra`: `spec: defra` asks every resource for the document permissions
+
+- **Parents:** ["defra.acp.policy_language"]
+
+A policy whose `spec` is `defra`, in any letter case, declares `read`, `update` and `delete` as permissions on every resource it has, the permissions a resource needs before a collection can be linked to it (`go.acp.dac.link.bad-policy`). A resource that lacks one is refused when the policy is added, or a revision of it is published, with ``resource `<resource>`: specification Defra requires the permission `<permission>` `` for the missing permission, and nothing is stored. A relation of that name does not count. `finalize`, `share` and `decrypt` stay optional under it (`defra.acp.policy_language.finalize`, `defra.acp.policy_language.share_decrypt`). The specification changes no permission: what each permission grants is the same as in the policy without it. Go's `spec: defra`, which asked for `read` and `write` and let `write` read, is gone: a policy with only `read` and `write` is refused for its missing `update`.
+
 # `defra.acp.policy_language.delete_owner_only`: `delete` carries no expression
 
 - **Parents:** ["defra.acp.policy_language"]
 
-Only a document's owner deletes it (`defra.acp.documents.delete_by_owner`), so a resource's `delete` permission grants nothing to anyone else. A resource that declares `delete` gives it no expression: the owner holds every permission (`defra.acp.policy_language.owner_holds_all`), and `owner` is reserved, in `delete` as in every other expression. Any expression, `owner` included, is refused when the policy is added, or a revision of it is published, with `the delete permission of resource '<resource>' must have no expression: only a document's owner deletes it (found "<expression>")`, and nothing is stored. A resource may leave `delete` out of its permissions as far as this check goes; linking a collection to the resource still needs it declared (`go.acp.dac.link.bad-policy`).
+Only a document's owner deletes it (`defra.acp.documents.delete_by_owner`), so a resource's `delete` permission grants nothing to anyone else. A resource that declares `delete` gives it no expression: the owner holds every permission (`defra.acp.policy_language.owner_holds_all`), and `owner` is reserved, in `delete` as in every other expression. Any expression, `owner` included, is refused when the policy is added, or a revision of it is published, with `the delete permission of resource '<resource>' must have no expression: only a document's owner deletes it (found "<expression>")`, and nothing is stored. `delete` is a required permission of a document resource: linking a collection to a resource that does not declare it is refused (`go.acp.dac.link.bad-policy`), and a `spec: defra` policy declares it on every resource (`defra.acp.policy_language.spec_defra`). A policy without that specification may leave it out of a resource no collection is linked to.
 
 # `defra.acp.policy_language.implied_read`: `update` and `finalize` imply `read`
 

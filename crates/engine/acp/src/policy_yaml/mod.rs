@@ -251,10 +251,10 @@ pub fn build_policy(parsed: &ParsedPolicy, counter: u64) -> crate::error::Result
     schema::validate(parsed)?;
     if parsed.spec == PolicySpecification::Defra {
         for resource in &parsed.resources {
-            for permission in ["read", "write"] {
+            for permission in crate::REQUIRED_DOCUMENT_PERMISSIONS {
                 if !resource.has_permission(permission) {
                     return Err(crate::error::Error::InvalidPolicy(format!(
-                        "Defra specification requires permission '{permission}' on resource '{}'",
+                        "resource `{}`: specification Defra requires the permission `{permission}`",
                         resource.name
                     )));
                 }
@@ -298,12 +298,6 @@ pub fn build_policy(parsed: &ParsedPolicy, counter: u64) -> crate::error::Result
                     user_expr,
                 ])
             };
-            if parsed.spec == PolicySpecification::Defra && perm.name == "read" {
-                expression = RelationExpression::Union(vec![
-                    expression,
-                    RelationExpression::computed_userset("write"),
-                ]);
-            }
             if perm.name == "read" {
                 for implied in crate::policy_shape::IMPLIED_BY_READ {
                     if res.has_permission(implied) {

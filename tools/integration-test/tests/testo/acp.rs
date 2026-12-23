@@ -99,6 +99,7 @@ mod dac {
         mod constraints;
         mod delete;
         mod permissions;
+        mod specification;
         mod subjects;
         mod weak_create;
     }
