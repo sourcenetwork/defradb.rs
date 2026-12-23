@@ -396,6 +396,8 @@ where
             shutdown: shutdown.clone(),
             dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::default()),
             filter_matcher: Arc::new(crate::replicator::EqOnlyFilterMatcher),
+            publish_document_topics: true,
+            broadcast_failure_gates: Arc::new(super::failure_gate::BroadcastFailureGates::new()),
         },
         manager: Arc::new(manager),
         access: Arc::new(SyncAccessState {

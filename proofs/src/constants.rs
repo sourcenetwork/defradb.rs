@@ -82,6 +82,30 @@ pub const CONSTANTS: &[Constant] = &[
         models: &[Scaled("proofs/tla/StreamLimit.tla", "Limit")],
     },
     Constant {
+        file: "crates/database/pinc/src/config.rs",
+        name: "MAX_TOPICS",
+        value: Count(4096),
+        models: &[Exact(
+            "proofs/lean/BroadcastTopics.lean",
+            "maxTopicsCeiling",
+        )],
+    },
+    Constant {
+        file: "crates/database/pinc/src/topics.rs",
+        name: "MAX_FANOUT",
+        value: Count(64),
+        models: &[Exact(
+            "proofs/lean/BroadcastTopics.lean",
+            "maxFanoutCeiling",
+        )],
+    },
+    Constant {
+        file: "crates/database/p2p/src/sync/coordinator/failure_gate.rs",
+        name: "BROADCAST_FAILURE_SUMMARY_WINDOW",
+        value: Secs(60),
+        models: &[Scaled("proofs/tla/BroadcastFailureGate.tla", "Window")],
+    },
+    Constant {
         file: PENDING,
         name: "PENDING_DAG_TTL",
         value: Secs(300),
