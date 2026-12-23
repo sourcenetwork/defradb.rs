@@ -183,26 +183,23 @@ pub async fn go_create_index(
         ));
     }
 
-    // Extract field names and validate
-    let field_names: Vec<String> = request.fields.iter().map(|f| f.name.clone()).collect();
-    for field in &field_names {
-        validate_identifier(field).map_err(|_| {
+    let fields: Vec<schema::IndexedFieldDescription> = request
+        .fields
+        .iter()
+        .map(|field| schema::IndexedFieldDescription {
+            name: field.name.clone(),
+            descending: field.descending,
+        })
+        .collect();
+    for field in &fields {
+        validate_identifier(&field.name).map_err(|_| {
             HttpError::BadRequest(format!(
                 "invalid field name '{}': must match [A-Za-z_][A-Za-z0-9_]*",
-                field
+                field.name
             ))
         })?;
     }
-
     if let Some(context) = txn_context(&identity, &headers)? {
-        let fields: Vec<schema::IndexedFieldDescription> = request
-            .fields
-            .iter()
-            .map(|field| schema::IndexedFieldDescription {
-                name: field.name.clone(),
-                descending: field.descending,
-            })
-            .collect();
         let kind = db::IndexManager::requested_kind(
             &fields,
             request.unique,
@@ -226,7 +223,7 @@ pub async fn go_create_index(
     let index = index_ops
         .create_index(
             &collection,
-            field_names,
+            fields,
             name.as_deref(),
             request.unique,
             request.vector,

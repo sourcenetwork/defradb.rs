@@ -174,6 +174,9 @@ pub enum Error {
     #[error("purge stopped the node without wiping it: {0}")]
     PurgeTeardown(String),
 
+    #[error("the node did not shut down cleanly: {0}")]
+    Shutdown(String),
+
     #[error("JSON serialization error: {0}")]
     JsonSerialization(#[from] serde_json::Error),
 
