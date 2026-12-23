@@ -40,6 +40,8 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["http"
 defra-pinc = { path = "../../crates/database/pinc", features = ["testing"] }
 # PushCommit's pinc peer sends PushLog requests over the production transport.
 p2p = { path = "../../crates/database/p2p" }
+# ManagePeerCollections names the operations a node relays to the one it manages.
+defra-p2p-adapter = { path = "../../crates/surfaces/p2p-adapter", default-features = false }
 pinc-crypto = { workspace = true }
 async-trait = { workspace = true }
 events = { path = "../../crates/foundation/events" }

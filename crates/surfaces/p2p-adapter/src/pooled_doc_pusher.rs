@@ -263,17 +263,6 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.validate_replication_filters(filters)
     }
 
-    async fn remove_persisted_collections(
-        &self,
-        peer_id: &str,
-        removed: &[String],
-    ) -> P2PResult<()> {
-        let (peer_id, removed) = (peer_id.to_owned(), removed.to_vec());
-        run_on_pool!(self, |inner| async move {
-            inner.remove_persisted_collections(&peer_id, &removed).await
-        })
-    }
-
     async fn persist_replicator_info(&self, info: &p2p::ReplicatorInfo) -> P2PResult<()> {
         let info = info.clone();
         run_on_pool!(self, |inner| async move {
@@ -281,10 +270,16 @@ impl TransportDocPusher for PooledDocPusher {
         })
     }
 
-    async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()> {
-        let peer_id = peer_id.to_owned();
+    async fn remove_persisted_replicator_collections(
+        &self,
+        peer_id: &str,
+        collections: &[String],
+    ) -> P2PResult<crate::PersistedReplicatorRemoval> {
+        let (peer_id, collections) = (peer_id.to_owned(), collections.to_vec());
         run_on_pool!(self, |inner| async move {
-            inner.delete_persisted_replicator(&peer_id).await
+            inner
+                .remove_persisted_replicator_collections(&peer_id, &collections)
+                .await
         })
     }
 
@@ -378,11 +373,16 @@ mod tests {
         fn list_collections(&self) -> P2PResult<Vec<String>> {
             Ok(Vec::new())
         }
-        async fn remove_persisted_collections(&self, _: &str, _: &[String]) -> P2PResult<()> {
-            self.note()
-        }
-        async fn delete_persisted_replicator(&self, _: &str) -> P2PResult<()> {
-            self.note()
+        async fn remove_persisted_replicator_collections(
+            &self,
+            _: &str,
+            _: &[String],
+        ) -> P2PResult<crate::PersistedReplicatorRemoval> {
+            self.note().map(|()| crate::PersistedReplicatorRemoval {
+                incarnation: 0,
+                info: None,
+                removed: None,
+            })
         }
         async fn persist_p2p_documents(&self, _: &[String]) -> P2PResult<()> {
             self.note()

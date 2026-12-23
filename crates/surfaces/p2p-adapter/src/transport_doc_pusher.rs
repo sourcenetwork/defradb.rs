@@ -16,6 +16,15 @@ fn retain_replicable_collections(db: &db::DB, collections: &mut Vec<String>) {
     });
 }
 
+/// The durable record and incarnation left by a replicator removal, plus the
+/// row the transaction deleted when the peer itself was removed.
+#[derive(Clone, Debug)]
+pub struct PersistedReplicatorRemoval {
+    pub incarnation: u64,
+    pub info: Option<p2p::ReplicatorInfo>,
+    pub removed: Option<p2p::ReplicatorInfo>,
+}
+
 /// Type-erased interface for transport-generic push operations.
 #[async_trait]
 pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
@@ -155,18 +164,19 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
         ))
     }
 
-    /// Drops `removed` from `peer_id`'s stored record, never adding a collection or a record.
-    async fn remove_persisted_collections(
-        &self,
-        peer_id: &str,
-        removed: &[String],
-    ) -> P2PResult<()>;
-
     async fn persist_replicator_info(&self, _info: &p2p::ReplicatorInfo) -> P2PResult<()> {
         Ok(())
     }
 
-    async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()>;
+    /// Remove `collections` from `peer_id`'s stored record (all of it when
+    /// `collections` is empty) in the transaction that reads it, and return the
+    /// record left, the row it deleted, and the incarnation that owns them, for
+    /// the live apply and cleanup.
+    async fn remove_persisted_replicator_collections(
+        &self,
+        peer_id: &str,
+        collections: &[String],
+    ) -> P2PResult<PersistedReplicatorRemoval>;
 
     async fn load_persisted_replicators(&self) -> P2PResult<Option<Vec<p2p::ReplicatorInfo>>> {
         Ok(None)
@@ -613,20 +623,6 @@ impl TransportDocPusher for DbTransportDocPusher {
         Ok(())
     }
 
-    async fn remove_persisted_collections(
-        &self,
-        peer_id: &str,
-        removed: &[String],
-    ) -> P2PResult<()> {
-        crate::replicator_persist::narrow(
-            &self.db.peerstore(),
-            self.db.options().retry_options(),
-            peer_id,
-            removed,
-        )
-        .await
-    }
-
     async fn persist_replicator_info(&self, info: &p2p::ReplicatorInfo) -> P2PResult<()> {
         let peer_id = info.peer_id_str();
         let peerstore = self.db.peerstore();
@@ -643,10 +639,40 @@ impl TransportDocPusher for DbTransportDocPusher {
             })
     }
 
-    async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()> {
+    async fn remove_persisted_replicator_collections(
+        &self,
+        peer_id: &str,
+        collections: &[String],
+    ) -> P2PResult<PersistedReplicatorRemoval> {
         let peerstore = self.db.peerstore();
-        peerstore.delete_replicator(peer_id).await.map_err(|error| {
-            P2PError::persistence(format!("failed to delete persisted replicator: {error}"))
+        let removed = collections.to_vec();
+        let removal = peerstore
+            .remove_replicator_collections(
+                peer_id,
+                removed.is_empty(),
+                crate::replicator_persist::removal_rewrite(removed),
+            )
+            .await
+            .map_err(|error| {
+                P2PError::persistence(format!("failed to remove replicator collections: {error}"))
+            })?;
+        let decode = |bytes: bytes::Bytes| {
+            p2p::ReplicatorInfo::from_bytes(&bytes).map_err(|error| {
+                P2PError::persistence(format!("failed to decode persisted replicator: {error}"))
+            })
+        };
+        let info = removal.bytes.map(decode).transpose()?;
+        let removed = removal.removed.and_then(|bytes| match decode(bytes) {
+            Ok(info) => Some(info),
+            Err(error) => {
+                tracing::warn!(%peer_id, %error, "the deleted replicator row could not be decoded");
+                None
+            }
+        });
+        Ok(PersistedReplicatorRemoval {
+            incarnation: removal.incarnation,
+            info,
+            removed,
         })
     }
 

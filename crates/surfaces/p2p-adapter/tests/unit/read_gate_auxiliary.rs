@@ -21,7 +21,7 @@ fn context(encrypted: bool) -> RequestContext {
             key_type: SigningKeyType::Ed25519,
             private_key_bytes: key.raw_owned(),
             public_key_bytes: public.raw_owned(),
-            public_key_hex: hex::encode(public.raw()),
+            public_key_hex: public.to_hex_string(),
             remote_signer: None,
             signing_authorization: None,
         }))

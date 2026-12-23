@@ -19,7 +19,6 @@ impl crate::database::DB {
         migration: Option<lens::LensConfig>,
     ) -> Result<StoredVersion> {
         let VersionWriteOptions {
-            is_active_explicitly_set,
             policy_bound,
             lens_store,
         } = options;
@@ -345,13 +344,6 @@ impl crate::database::DB {
                     ));
                 }
             }
-        }
-
-        // Go compatibility: respect explicit IsActive=false in the patch, otherwise default to true.
-        // When IsActive was explicitly set to false in the patch, preserve it.
-        // When the new version is inactive, keep the old version active.
-        if !is_active_explicitly_set {
-            new_schema.is_active = true;
         }
 
         let pending_binding = if policy_bound && new_schema.is_active {
@@ -871,7 +863,6 @@ pub(crate) struct StoredVersion {
 
 /// The patch-controlled choices a new collection version is stored with.
 pub(crate) struct VersionWriteOptions {
-    pub(crate) is_active_explicitly_set: bool,
     pub(crate) policy_bound: bool,
     /// Where a lens registered beforehand is read from: the database's
     /// store, or inside a transaction the transaction's own, which also
