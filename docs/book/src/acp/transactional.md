@@ -664,13 +664,19 @@ type Book @governed(root: "library") @policy(id: "POLICY_ID", resource: "book") 
 At create the node derives `book:<docID>#author@author:<_authorID>` from the
 bound field and registers the document with it. Vera checks `create` over the
 stored relationships plus the derived ones and stores the owner and the derived
-relationships in one execution. The local engine accepts the section and gates
-nothing with it. Under Vera a create without an identity in a gated collection
-is refused before anything is written. The registration runs after the commit:
-until Vera holds it the document is hidden from everyone, and a registration Vera
-refuses is final, its document stays unregistered and hidden, its creator
-included. After creation the bound relation is discretionary: the owner may
-change it through the relationship API like any other.
+relationships in one execution. The local engine decides `create` over the
+derived relationships in the transaction that registers the document. Under Vera
+a create without an identity in a gated collection is refused before anything is
+written. The registration runs after the commit: until Vera holds it the
+document is hidden from everyone, and a registration Vera refuses is final, its
+document stays unregistered and hidden, its creator included.
+
+After creation the owner may still change the bound relation through the
+relationship API. The local engine decides a relationship added through a
+relation `create` follows as a create under the object it names, in the same
+transaction: otherwise a book created under one author could be moved under
+another who never admitted its writer. Vera decides such a change by its own
+rules, which ask only who manages the relation.
 
 A receiver sharing the creator's Vera deployment waits for the object's
 registration. A replicated genesis is registered with the relationships derived
