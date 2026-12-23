@@ -1067,6 +1067,35 @@ fn an_overlay_over_the_limit_falls_back_to_the_collection() {
                 .unwrap();
         }
 
+        // Both the overlay and a collection scan return the same rows. Check
+        // that the index actually declined the read before testing the retry.
+        {
+            let collection = node.db.require_collection(COLLECTION).unwrap();
+            let manager = db::index::IndexManager::from_collection(
+                collection.resolved_root_id(),
+                collection.schema(),
+                &crdt::Crdts::default(),
+            )
+            .unwrap();
+            let txn = node.db.new_txn(true).await.unwrap();
+            let read = manager
+                .read_index(
+                    &txn.datastore().unwrap(),
+                    &txn.systemstore().unwrap(),
+                    None,
+                    &collection,
+                    "by_count",
+                )
+                .await;
+            assert!(matches!(
+                read,
+                Err(db::Error::DeferredIndexOverlayOutgrown {
+                    count: 1025,
+                    limit: 1024,
+                    ..
+                })
+            ));
+        }
         let rows = node
             .run("query { Tallies(filter: {count: {_eq: 1}}) { name } }")
             .await;
