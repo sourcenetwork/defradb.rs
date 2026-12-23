@@ -382,4 +382,5 @@ pub struct DiskAnnConfig {
     pub m: Option<u32>,
     pub sample_bytes: Option<u32>,
     pub resident_codes: Option<bool>,
+    pub codes_only: Option<bool>,
 }
