@@ -3,11 +3,13 @@
 //! client.
 
 use integration_test::actions::{
-    Actions, AddCollection, ArmCommitFault, CallPeer, Close, CommitFault, DisableNAC, NewNode,
-    PeerOperation, ReEnableNAC, Request, Start, TxnBegin, TxnCommit,
+    Actions, AddCollection, AddDACPolicy, AddDoc, ArmCommitFault, CallPeer, Close, CommitFault,
+    DisableNAC, NewNode, PeerOperation, PeerStream, ReEnableNAC, ReadPeerStream, Request, Start,
+    SubscribePeer, TxnBegin, TxnCommit,
 };
+use integration_test::m;
 use integration_test::scenario::identity::NODE_IDENTITY_BASE;
-use integration_test::scenario::Common;
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
@@ -506,7 +508,10 @@ fn a_commit_a_full_disk_stops_keeps_its_code() {
                     expected_refusal: json!({
                         "status": 507,
                         "code": "STORAGE_FULL",
-                        "outcome": "indeterminate",
+                        // This commit's own write failed: indeterminate. A
+                        // write before it did, and the store refused the
+                        // commit before it wrote anything: aborted.
+                        "outcome": ["indeterminate", "aborted"],
                     }),
                     ..in_txn(PeerOperation::Commit)
                 },
@@ -609,6 +614,275 @@ fn a_node_in_vera_mode_takes_no_unsigned_write_from_a_peer() {
                  identity",
             ),
             request(Some(STRANGER), READ, users(&[])),
+        ],
+    ]);
+}
+
+/// Opens `stream` on the target as `identity`, kept as `name`.
+fn open(identity: Option<u64>, name: &str, stream: PeerStream) -> SubscribePeer {
+    SubscribePeer {
+        target: "target".into(),
+        name: name.into(),
+        stream,
+        common: on("caller", identity),
+        ..Default::default()
+    }
+}
+
+fn subscribe(identity: Option<u64>, name: &str) -> Actions {
+    let query = "subscription { Users { name } }".to_owned();
+    open(identity, name, PeerStream::Subscription(query)).into()
+}
+
+/// Reads `items` of the stream `name`, in order.
+fn read(name: &str, items: Vec<Value>) -> Actions {
+    ReadPeerStream {
+        name: name.into(),
+        count: items.len(),
+        expected_data: json!({ "items": items, "complete": false }),
+        common: on("caller", None),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn write_user(name: &str) -> Actions {
+    Request {
+        request: format!(r#"mutation {{ add_Users(input: [{{ name: "{name}" }}]) {{ name }} }}"#)
+            .into(),
+        common: on("target", None),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn result(name: &str) -> Value {
+    json!({ "data": { "Users": [{ "name": name }] } })
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.subscription")]
+fn a_subscription_delivers_each_change_in_commit_order_with_the_content_of_http() {
+    run(vec![
+        nodes(true),
+        vec![
+            add_users(None),
+            subscribe(Some(STRANGER), "users"),
+            write_user("Ada"),
+            write_user("Grace"),
+            write_user("Edsger"),
+            read(
+                "users",
+                vec![result("Ada"), result("Grace"), result("Edsger")],
+            ),
+            write_user("Barbara"),
+            read("users", vec![result("Barbara")]),
+        ],
+    ]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.subscription")]
+fn the_event_stream_delivers_updates_and_nothing_a_filter_leaves_out() {
+    let update = json!({
+        "name": "update",
+        "data": {
+            "doc_id": m::doc_id(),
+            "cid": m::cid(),
+            "collection_id": m::nonempty_string(),
+            "block": m::nonempty_string(),
+        },
+    });
+    run(vec![
+        nodes(true),
+        vec![
+            add_users(None),
+            open(None, "events", PeerStream::Events(Some("update".into()))).into(),
+            write_user("Ada"),
+            read("events", vec![update]),
+            refused_open(
+                None,
+                PeerStream::Events(Some("nope".into())),
+                "unsupported event filter: nope",
+            ),
+        ],
+    ]);
+}
+
+fn refused_open(identity: Option<u64>, stream: PeerStream, error: &str) -> Actions {
+    SubscribePeer {
+        expected_error: Some(error.into()),
+        ..open(identity, "refused", stream)
+    }
+    .into()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.subscription.authorization")]
+fn a_subscription_is_refused_while_access_control_is_off() {
+    let mut steps = vec![add_users(None)];
+    for identity in [None, Some(STRANGER), Some(OWNER)] {
+        steps.push(refused_open(
+            identity,
+            PeerStream::Subscription("subscription { Users { name } }".into()),
+            NAC_OFF,
+        ));
+        steps.push(refused_open(identity, PeerStream::Events(None), NAC_OFF));
+    }
+    run(vec![nodes(false), steps]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.subscription.authorization")]
+fn a_subscription_ends_when_access_control_is_disabled() {
+    run(vec![
+        nodes(false),
+        enable_nac(),
+        vec![
+            add_users(Some(OWNER)),
+            subscribe(Some(OWNER), "users"),
+            open(Some(OWNER), "events", PeerStream::Events(None)).into(),
+            DisableNAC {
+                common: on("target", Some(OWNER)),
+                ..Default::default()
+            }
+            .into(),
+            // No document changed: the end is the news of NAC alone.
+            ReadPeerStream {
+                name: "users".into(),
+                until_end: true,
+                expected_error: Some(NAC_OFF.into()),
+                common: on("caller", None),
+                ..Default::default()
+            }
+            .into(),
+            ReadPeerStream {
+                name: "events".into(),
+                until_end: true,
+                expected_error: Some(NAC_OFF.into()),
+                common: on("caller", None),
+                ..Default::default()
+            }
+            .into(),
+            refused_open(Some(OWNER), PeerStream::Events(None), NAC_OFF),
+        ],
+    ]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.subscription.authorization")]
+fn a_reader_without_access_to_a_document_gets_nothing_about_it() {
+    const POLICY: &str = r#"
+description: a test policy which marks a collection in a database as a resource
+name: test
+resources:
+- name: users
+  permissions:
+  - name: delete
+  - name: read
+    expr: reader
+  - name: update
+  relations:
+  - manages:
+    - reader
+    name: admin
+    types:
+    - actor
+  - name: reader
+    types:
+    - actor
+"#;
+    const AUTHOR: u64 = 1;
+    let user = |name: &str, author: u64, id: &str| -> Actions {
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": name })),
+            common: Common {
+                retry: true,
+                capture: captures([(id, "/docID")]),
+                ..on("target", Some(author))
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    run(vec![
+        nodes(true),
+        vec![
+            AddDACPolicy {
+                policy: POLICY.into(),
+                expected_data: json!({ "policyID": m::nonempty_string() }),
+                common: Common {
+                    capture: captures([("policy0", "/policyID")]),
+                    ..on("target", Some(AUTHOR))
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: Text::concat([
+                    Text::from(r#"type Users @policy(id: ""#),
+                    Text::reference("policy0"),
+                    Text::from(r#"", resource: "users") { name: String }"#),
+                ]),
+                common: on("target", None),
+                ..Default::default()
+            }
+            .into(),
+            subscribe(Some(STRANGER), "users"),
+            open(
+                Some(STRANGER),
+                "events",
+                PeerStream::Events(Some("update".into())),
+            )
+            .into(),
+            // The reader may not see the first; its own comes after it, so a
+            // leak would come first.
+            user("Hidden", AUTHOR, "hidden"),
+            user("Mine", STRANGER, "mine"),
+            read("users", vec![result("Mine")]),
+            ReadPeerStream {
+                name: "events".into(),
+                count: 1,
+                expected_data: json!({
+                    "items": [{ "name": "update", "data": {
+                        "doc_id": m::r("mine"),
+                        "cid": m::cid(),
+                        "collection_id": m::nonempty_string(),
+                        "block": m::nonempty_string(),
+                    } }],
+                    "complete": false,
+                }),
+                common: on("caller", None),
+                ..Default::default()
+            }
+            .into(),
+        ],
+    ]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.limits")]
+fn a_peer_holds_sixteen_streams_and_can_still_call() {
+    let events = |n: usize| -> Actions {
+        open(None, &format!("events {n}"), PeerStream::Events(None)).into()
+    };
+    run(vec![
+        nodes(true),
+        (0..16).map(events).collect(),
+        vec![
+            add_users(None),
+            refused_open(
+                None,
+                PeerStream::Events(None),
+                " is busy: too many open requests",
+            ),
+            request(None, READ, users(&[])),
+            SubscribePeer {
+                common: on("other", None),
+                ..open(None, "of the other peer", PeerStream::Events(None))
+            }
+            .into(),
         ],
     ]);
 }

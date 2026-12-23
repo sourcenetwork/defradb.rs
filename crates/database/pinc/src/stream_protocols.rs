@@ -40,13 +40,15 @@ pub const RPC_MAX_MESSAGE: usize = 16 * 1024 * 1024;
 pub enum DefraProtocol {
     /// Operations of the node API with one answer.
     Rpc,
+    /// Operations of the node API that answer with a stream of items.
+    RpcStream,
 }
 
 impl DefraProtocol {
     /// The most streams all peers together may hold open at once.
     const fn max_streams(self) -> usize {
         match self {
-            Self::Rpc => 1024,
+            Self::Rpc | Self::RpcStream => 1024,
         }
     }
 
@@ -58,6 +60,13 @@ impl DefraProtocol {
                 StreamProtocol::new(b"/defra/rpc/0.1", Priority::Sync, RPC_MAX_MESSAGE, deadline)
                     .with_max_streams_per_peer(32)
             }
+            Self::RpcStream => StreamProtocol::new(
+                b"/defra/rpc-stream/0.1",
+                Priority::Sync,
+                RPC_MAX_MESSAGE,
+                deadline,
+            )
+            .with_max_streams_per_peer(16),
         }
     }
 }
@@ -587,6 +596,50 @@ mod tests {
         assert!(calls.acquire_stream(&peer(99)).is_none());
         drop(again);
         assert!(calls.acquire_stream(&peer(99)).is_some());
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.limits")]
+    fn streams_are_bounded_apart_from_calls() {
+        let table = StreamProtocols::new(
+            Vec::new(),
+            [DefraProtocol::Rpc, DefraProtocol::RpcStream]
+                .into_iter()
+                .map(|protocol| DefraRegistration {
+                    protocol,
+                    deadline: MAX_STREAM_DEADLINE,
+                    handler: Arc::new(Nothing),
+                })
+                .collect(),
+        )
+        .unwrap();
+        let streams = table.get(b"/defra/rpc-stream/0.1").unwrap();
+        assert_eq!(streams.protocol.max_message, RPC_MAX_MESSAGE);
+        assert_eq!(streams.protocol.priority, Priority::Sync);
+        assert_eq!(streams.protocol.deadline, MAX_STREAM_DEADLINE);
+        let calls = table.get(b"/defra/rpc/0.1").unwrap();
+        let peer = |n: usize| PeerId::new(format!("peer{n}"));
+
+        let mut held: Vec<_> = (0..1024)
+            .map(|n| streams.acquire_stream(&peer(n / 16)).unwrap())
+            .collect();
+        assert!(streams.acquire_stream(&peer(64)).is_none(), "1024 in all");
+        held.pop();
+        held.push(streams.acquire_stream(&peer(64)).unwrap());
+        assert!(
+            calls.acquire_stream(&peer(0)).is_some(),
+            "full streams leave the calls their places"
+        );
+        held.clear();
+        let own: Vec<_> = (0..16)
+            .map(|_| streams.acquire_stream(&peer(7)).unwrap())
+            .collect();
+        assert!(streams.acquire_stream(&peer(7)).is_none());
+        assert!(
+            calls.acquire_stream(&peer(7)).is_some(),
+            "calls count apart"
+        );
+        drop(own);
     }
 
     #[test]

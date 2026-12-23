@@ -12,7 +12,9 @@
 //! the outcome ([`Binding::hand_over`]), runs the commit's hooks, and says
 //! when they finished ([`HooksRunning::done`]); a commit with hooks holds the
 //! stream back until then. Dropping either handle unfinished hands over
-//! what it holds, so an owner that is cancelled never stalls the stream.
+//! what it holds, so an owner that is cancelled never stalls the stream. One
+//! cancelled while its commit is still in flight leaves a task that drains
+//! once the outcome is in: on a quiet store nobody else would.
 //!
 //! One thread at a time drains: whoever takes the one `Drainer` out of its
 //! queue, and nobody waits for it. It applies the queued messages in order
@@ -36,7 +38,7 @@ use std::sync::atomic::{self, AtomicU64};
 use std::sync::Arc;
 
 use rapidhash::fast::RapidHashMap;
-use regolith::sync::SegQueue;
+use regolith::sync::{Event as Signal, SegQueue};
 use regolith::Transaction;
 use telemetry::StorageEvent;
 
@@ -94,13 +96,21 @@ impl EventOrder {
     ) -> Binding {
         let token = self.next_token.fetch_add(1, atomic::Ordering::Relaxed);
         self.life.push(Life::Begin(token));
-        let life = Arc::clone(&self.life);
-        txn.on_commit(move |receipt| life.push(Life::Committed(token, receipt.seq())));
-        let life = Arc::clone(&self.life);
-        txn.on_abort(move |_| life.push(Life::Aborted(token)));
+        let ended = Arc::new(Signal::new());
+        let (life, signal) = (Arc::clone(&self.life), Arc::clone(&ended));
+        txn.on_commit(move |receipt| {
+            life.push(Life::Committed(token, receipt.seq()));
+            signal.set();
+        });
+        let (life, signal) = (Arc::clone(&self.life), Arc::clone(&ended));
+        txn.on_abort(move |_| {
+            life.push(Life::Aborted(token));
+            signal.set();
+        });
         Binding {
             order: Arc::clone(self),
             token,
+            ended,
             events: Some(events),
             hooks,
         }
@@ -145,6 +155,8 @@ impl EventOrder {
 pub(super) struct Binding {
     order: Arc<EventOrder>,
     token: u64,
+    /// Set once regolith queued the commit's outcome.
+    ended: Arc<Signal>,
     events: Option<Vec<Event>>,
     hooks: bool,
 }
@@ -180,7 +192,29 @@ impl Drop for Binding {
                 &"the commit's owner was cancelled before its hooks ran",
             );
         }
+        // Read first: an outcome queued before the hand-over is drained by it.
+        let in_flight = !self.ended.is_set();
         self.order.hand_over(self.token, events, false);
+        if in_flight {
+            drain_once_ended(Arc::clone(&self.order), Arc::clone(&self.ended));
+        }
+    }
+}
+
+/// Drains `order` once the commit `ended` stands for has its outcome, for an
+/// owner that is gone. regolith's callback cannot: it must not run the events.
+fn drain_once_ended(order: Arc<EventOrder>, ended: Arc<Signal>) {
+    let run = async move {
+        ended.wait().await;
+        order.drain();
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let spawned = workers::spawn_detached(None, "storage::abandoned_commit", move || run);
+    // The browser's one worker is the page's thread, and events are not `Send`.
+    #[cfg(target_arch = "wasm32")]
+    let spawned = workers::spawn_local(run).map(drop);
+    if let Err(error) = spawned {
+        tracing::error!(%error, "a cancelled commit's events wait for the store's next commit");
     }
 }
 
@@ -289,6 +323,7 @@ impl Drainer {
                 slot.position = Some(position);
                 self.completed = self.completed.max(position);
                 self.complete(token);
+                self.forget(token);
             }
             Life::Aborted(token) => {
                 let slot = self.slots.entry(token).or_default();
@@ -550,6 +585,53 @@ mod tests {
         txn.commit().unwrap();
         drop(binding);
         assert_eq!(fixture.out(), vec![1]);
+    }
+
+    /// Nothing else commits: only what the cancelled owner left behind can
+    /// send its event.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.subscription.authorization")]
+    fn an_owner_cancelled_while_its_commit_is_in_flight_still_sends_its_events() {
+        use crate::corekv::{OnCommit, Store};
+
+        crate::backends::test_suite::on_workers(|| async {
+            let directory = tempfile::tempdir().unwrap();
+            let store = crate::backends::RegolithStore::open(directory.path()).unwrap();
+            let sent = Arc::new(Signal::new());
+            let mut txn = store.new_txn(false).await.unwrap();
+            txn.set(b"a", b"v").await.unwrap();
+            let event = Arc::clone(&sent);
+            txn.on_commit(OnCommit::Ordered(Box::new(move || event.set())))
+                .unwrap();
+            let mut commit = txn.commit();
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(commit.as_mut().poll(&mut context).is_pending());
+            drop(commit);
+            assert!(!sent.is_set(), "the commit was still in flight");
+            workers::timeout(std::time::Duration::from_secs(20), sent.wait())
+                .await
+                .expect("the event never went out");
+        });
+    }
+
+    #[test]
+    fn an_owner_cancelled_before_its_commit_lands_leaves_no_slot_behind() {
+        let fixture = Fixture::new();
+        let (txn, binding) = fixture.bound(b"a", 1, false);
+        drop(binding);
+        txn.commit().unwrap();
+        fixture.order.drain();
+        // The task the owner left may hold the drainer for a moment.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let drainer = loop {
+            match fixture.order.drainer.pop() {
+                Some(drainer) => break drainer,
+                None => assert!(std::time::Instant::now() < deadline, "nobody drained"),
+            }
+            std::thread::yield_now();
+        };
+        assert_eq!(fixture.out(), vec![1]);
+        assert!(drainer.slots.is_empty() && drainer.ready.is_empty());
     }
 
     #[test]

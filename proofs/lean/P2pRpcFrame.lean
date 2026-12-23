@@ -23,11 +23,14 @@ value as given.
 
 Rust anchors: `crates/surfaces/p2p-adapter/src/rpc/frame.rs` `Call`, `Reply`,
 `Failure`, `write`, `read`; `crates/surfaces/p2p-adapter/src/rpc/serve.rs`
-`write_result` (a result in pieces) and `client.rs` `RpcClient::call` (put back
-together). The first frame of a stream is written by
+`write_result` (a result in pieces) and
+`crates/surfaces/p2p-adapter/src/rpc/client.rs` `RpcClient::call` (put back together); `crates/surfaces/p2p-adapter/src/rpc/stream/serve.rs` `deliver` and
+`write_item` (the replies of a stream, an item in pieces) and
+`crates/surfaces/p2p-adapter/src/rpc/stream/client.rs` `RpcSubscription::next`
+(put back together). The first frame of a stream is written by
 `crates/database/pinc/src/wire.rs` `length_prefix` and read, under the same cap,
-by `crates/database/pinc/src/serve.rs` `admit`. The messages to sign with, of a
-subscription and of an upload are specified here before their code (#3705).
+by `crates/database/pinc/src/serve.rs` `admit`. The messages to sign with, of an
+upload are specified here before their code.
 -/
 
 namespace P2pRpcFrame

@@ -13,3 +13,4 @@ mod required;
 mod tests;
 
 mod transaction_scope;
+mod watch;

@@ -261,7 +261,7 @@ impl EdgeGrants {
     }
 
     /// Withdraw the snapshot: checks read storage until the next refresh.
-    fn withdraw(&self) {
+    pub(super) fn withdraw(&self) {
         let generation = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         self.publish(generation, None);
     }
@@ -387,6 +387,7 @@ impl NacManager {
             config: self.config.clone(),
             transaction_store_bound: self.transaction_store_bound,
             edge: Arc::clone(&self.edge),
+            watch: None,
         };
         OnCommit::Async(make_async_callback(move || async move {
             manager.refresh_edge().await

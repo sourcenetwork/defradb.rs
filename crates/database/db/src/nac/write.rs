@@ -157,6 +157,7 @@ fn build_attempt_manager(
         config,
         transaction_store_bound,
         edge: Arc::new(super::edge::EdgeGrants::new()),
+        watch: None,
     })
 }
 
@@ -177,19 +178,45 @@ impl NacManager {
         F: NacWrite<Fut> + MaybeSendSync + 'static,
         Fut: Future<Output = crate::Result<T>> + MaybeSend + 'static,
     {
+        self.in_write_and(op, |_: &T| None).await
+    }
+
+    /// [`Self::in_write`], telling listeners what `news` makes of the value
+    /// that commits: whether node access control went off, or `None` for no
+    /// news. It is told as the commit lands, before the reload, so neither a
+    /// failed reload nor a caller that drops the write loses it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) async fn in_write_and<T, F, Fut, News>(
+        &self,
+        op: F,
+        news: News,
+    ) -> crate::Result<Option<T>>
+    where
+        T: MaybeSend + 'static,
+        F: NacWrite<Fut> + MaybeSendSync + 'static,
+        News: NacNews<T> + MaybeSendSync + 'static,
+        Fut: Future<Output = crate::Result<T>> + MaybeSend + 'static,
+    {
         let config = self.config.clone();
         let transaction_store_bound = self.transaction_store_bound;
         let op = Arc::new(op);
+        let (telling, news) = (self.news(), Arc::new(news));
+        let owed = (telling.clone(), Arc::clone(&news));
         // The attempt runs over a store of its own, with a policy snapshot of
         // its own: a body this try writes is not published to the shared
         // snapshot until the commit succeeds (the reload below), so an
         // aborted attempt leaves the shared cache as it was.
         let attempt = move |store: Arc<dyn acp::ZanzibarStore>| {
-            let manager = build_attempt_manager(store, config.clone(), transaction_store_bound);
+            let (telling, news) = owed.clone();
+            let manager =
+                build_attempt_manager(Arc::clone(&store), config.clone(), transaction_store_bound);
             let op = Arc::clone(&op);
             async move {
                 manager.nac.load().await.map_err(acp_error)?;
                 let value = op(Arc::clone(&manager)).await?;
+                if let Some(went_off) = news(&value) {
+                    telling.owe(store.as_ref(), went_off).await?;
+                }
                 let (status, owner) = read_committed_meta(&manager).await;
                 Ok::<_, crate::Error>((value, status, owner))
             }
@@ -200,6 +227,9 @@ impl NacManager {
             .transact::<Committed<T>, crate::Error, _, _>(self.config.attempts(), attempt)
             .await;
         let (value, meta) = split_committed(outcome);
+        if let Some(went_off) = value.as_ref().and_then(|value| news(value)) {
+            telling.tell(went_off);
+        }
         self.finish_in_write(guard, meta).await?;
         Ok(value)
     }
@@ -250,10 +280,25 @@ impl NacManager {
     /// No wasm store runs NAC's tries (`ZanzibarStore::transact` keeps its
     /// default there), so the caller always writes through its own scope.
     #[cfg(target_arch = "wasm32")]
-    pub(super) async fn in_write<T, F, Fut>(&self, _op: F) -> crate::Result<Option<T>>
+    pub(super) async fn in_write<T, F, Fut>(&self, op: F) -> crate::Result<Option<T>>
     where
         T: MaybeSend + 'static,
         F: NacWrite<Fut> + MaybeSendSync + 'static,
+        Fut: Future<Output = crate::Result<T>> + MaybeSend + 'static,
+    {
+        self.in_write_and(op, |_| None).await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) async fn in_write_and<T, F, Fut, News>(
+        &self,
+        _op: F,
+        _news: News,
+    ) -> crate::Result<Option<T>>
+    where
+        T: MaybeSend + 'static,
+        F: NacWrite<Fut> + MaybeSendSync + 'static,
+        News: NacNews<T> + MaybeSendSync + 'static,
         Fut: Future<Output = crate::Result<T>> + MaybeSend + 'static,
     {
         Ok(None)
@@ -466,3 +511,9 @@ where
 pub(super) trait NacWrite<Output>: Fn(Arc<NacManager>) -> Output {}
 
 impl<Write, Output> NacWrite<Output> for Write where Write: Fn(Arc<NacManager>) -> Output + ?Sized {}
+
+/// What the value a write commits says to listeners: whether node access
+/// control went off, or `None` for no news.
+pub(super) trait NacNews<Value>: Fn(&Value) -> Option<bool> {}
+
+impl<News, Value> NacNews<Value> for News where News: Fn(&Value) -> Option<bool> + ?Sized {}

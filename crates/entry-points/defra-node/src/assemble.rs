@@ -728,6 +728,7 @@ where
                 )),
                 local_peer_id: setup.local_peer_id.clone(),
                 signed_writes_only: remote_acp,
+                query_limits,
             })
             .await;
         // Only now, with NAC wired and the node able to serve them, does the

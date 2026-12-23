@@ -22,7 +22,7 @@
 \* it is queued, one schedule the FIFO queues the code drains allow; a
 \* dispatch may also run at any point, which allows more than the code
 \* does), a panicking event (caught and reported, the stream goes on), and
-\* liveness.
+\* liveness (EventDrain.tla has that of a cancelled owner).
 \* Rust owners: crates/engine/storage/src/backends/regolith/event_order.rs
 \* (EventOrder::bind, Binding::hand_over, HooksRunning::done,
 \* Drainer::apply_life, Drainer::apply_work, Drainer::complete,

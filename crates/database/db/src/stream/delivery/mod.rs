@@ -8,14 +8,21 @@
 //! sends `Complete` at once. [`graphql`](fn@graphql) delivers a GraphQL
 //! subscription and [`events`](fn@events) the node's event bus.
 
+mod collections;
 mod event_bus;
+mod event_filter;
 mod graphql;
+mod visibility;
 
+use acp::nac::NodePermission;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::executor::{QueryRequest, QueryResponse};
 
+pub use collections::{subscription_collection_id, DeliveryCollections};
 pub use event_bus::events;
+pub use event_filter::{event_filter, EventFilter, UnsupportedEvent};
 pub use graphql::{graphql, refused_open, SubscriptionRequest};
+pub use visibility::DocumentVisibility;
 
 /// One frame of a delivery stream.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +57,20 @@ pub trait EventVisibility {
         collection_id: &'call str,
         doc_id: &'call str,
     ) -> MaybeBoxFuture<'call, bool>;
+
+    /// Whether the subscriber holds `permission` for the event now. A surface
+    /// that fixes its answer at open can keep that answer here.
+    fn can_observe_node<'call>(
+        &'call self,
+        _permission: NodePermission,
+    ) -> MaybeBoxFuture<'call, bool> {
+        Box::pin(async { true })
+    }
+
+    /// Whether a replicator report keeps its details now.
+    fn replicator_details_visible<'call>(&'call self) -> MaybeBoxFuture<'call, bool> {
+        Box::pin(async { false })
+    }
 }
 
 #[cfg(test)]

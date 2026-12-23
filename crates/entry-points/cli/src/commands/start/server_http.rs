@@ -30,7 +30,7 @@ pub(super) struct HttpServerArgs<'a> {
 }
 
 /// The GraphQL parsing and filter evaluation limits `config` sets.
-fn query_limits(config: &Config) -> query::QueryLimits {
+pub(super) fn query_limits(config: &Config) -> query::QueryLimits {
     query::QueryLimits {
         max_query_depth: config.api.query_max_depth,
         max_query_width: config.api.query_max_width,
