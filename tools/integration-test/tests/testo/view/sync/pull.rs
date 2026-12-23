@@ -322,7 +322,8 @@ fn a_peer_serving_no_definition_of_the_view_pulls_nothing() {
 /// db0 truncates `UserView`, so the view is not eligible there: db0 answers
 /// a pull of it saying that it serves no definition of the view, and db1's
 /// `SyncDocuments`, with no other peer to ask, times out having pulled
-/// nothing.
+/// nothing. db1 keeps the output its switch brought, without db0's `Zed`
+/// (`defra.view.sync.pull.absence`).
 #[test]
 #[mantra_macros::req_test("defra.view.sync.eligibility.ineligible")]
 #[mantra_macros::req_test("defra.view.sync.pull.answer_definition")]
@@ -342,7 +343,7 @@ fn a_node_on_which_the_view_is_not_eligible_answers_no_pull_of_it() {
             ..Default::default()
         }
         .into(),
-        served("db1", &[]),
+        served("db1", &["Fred", "John"]),
     ]);
     run(actions);
 }
