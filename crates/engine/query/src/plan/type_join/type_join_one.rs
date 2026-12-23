@@ -1301,6 +1301,10 @@ impl PlanNode for TypeJoinOne {
         Some(self.parent_plan.as_ref())
     }
 
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.parent_plan.set_parent_drain(draining);
+    }
+
     fn document_map(&self) -> &DocumentMapping {
         &self.document_mapping
     }

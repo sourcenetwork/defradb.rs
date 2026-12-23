@@ -450,6 +450,12 @@ impl IndexManager {
                 fields.len()
             )));
         }
+        if fields[0].descending {
+            return Err(Error::Other(format!(
+                "vector index cannot have a direction. Field: {}",
+                fields[0].name
+            )));
+        }
         Ok(IndexKind::Vector(vector.normalized()))
     }
 

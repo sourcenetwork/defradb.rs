@@ -4,28 +4,109 @@ use std::sync::Arc;
 use prolly::{Hash, Node};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
-use super::{node_error, node_key, read_node, read_roots, ROOTS_KEY};
+use super::{
+    node_error, node_key, read_node, read_roots, Pending, ProllyTxn, ORDER_KEY, ROOTS_KEY,
+};
 use crate::corekv::{Result, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryTxn};
 
-pub(super) struct PublishNodes {
-    pub(super) writes: Arc<RapidHashMap<Hash, Vec<u8>>>,
+/// One publication of a store's complete live root set, with the pending
+/// nodes those roots need, taken by [`super::ProllyNodes::publication`].
+///
+/// [`Self::stage`] writes it into a transaction; the caller's commit
+/// publishes it, and [`super::ProllyNodes::published`] then drops the nodes it
+/// carried from the pending set. Cloning it is cheap: it shares the pending
+/// nodes as they were when it was taken.
+#[derive(Clone)]
+pub struct Publication {
+    pub(super) writes: Arc<RapidHashMap<Hash, Pending>>,
     pub(super) roots: Vec<Hash>,
+    /// The put generation it carries: every pending node put at or before it.
+    pub(super) taken: u64,
+    /// The handle that took it: [`super::ProllyNodes`]'s `owner`.
+    pub(super) owner: u128,
 }
 
-impl RetryAttemptFn for PublishNodes {
+impl RetryAttemptFn for Publication {
     fn run<'txn>(&'txn mut self, txn: &'txn mut dyn RetryTxn) -> RetryAttemptFuture<'txn> {
         Box::pin(async move {
-            let previous = read_roots(txn).await?;
-            self.write_reachable(txn, previous).await?;
-            let encoded: Vec<_> = self.roots.iter().flat_map(|root| root.0).collect();
-            txn.set(ROOTS_KEY, &encoded).await?;
+            self.stage(txn).await?;
             Ok(Box::new(()) as RetryAttemptValue)
         })
     }
 }
 
-impl PublishNodes {
-    async fn write_reachable(&self, txn: &mut dyn RetryTxn, previous: Vec<Hash>) -> Result<()> {
+impl Publication {
+    /// Stages the publication in `txn`: reads the live root list (validated,
+    /// so a publication that commits first runs the attempt again), writes
+    /// the pending nodes the roots reach and any stored node no previous
+    /// root proves live, and replaces the root list. Call it once in every
+    /// attempt of the transaction that publishes the roots; each attempt
+    /// stages the same writes. A root naming a node neither pending nor
+    /// stored fails with [`prolly::Error::MissingNode`].
+    ///
+    /// The root list is stored with the owner and put generation of the
+    /// publication that wrote it; both are read validated in the same
+    /// transaction. A publication taken earlier than the stored one, by the
+    /// same handle,
+    /// would put back roots the newer one replaced, and a reclaim would then
+    /// delete the nodes only the newer roots name: staging it fails with
+    /// "stale publication", and a transaction that retries stages it again
+    /// against the list that beat it and fails the same way. Publications
+    /// from a different handle replace the list as they commit.
+    pub async fn stage<T>(&self, txn: &mut T) -> Result<()>
+    where
+        T: ProllyTxn + ?Sized,
+    {
+        self.refuse_stale(&*txn).await?;
+        let previous = read_roots(&*txn).await?;
+        self.write_reachable(txn, previous).await?;
+        let encoded: Vec<_> = self.roots.iter().flat_map(|root| root.0).collect();
+        txn.write(ROOTS_KEY, &encoded).await?;
+        txn.write(ORDER_KEY, &self.order_value()).await
+    }
+
+    /// The bytes stored under `ORDER_KEY`: the handle, then the put
+    /// generation, each biggest byte first (`proofs/lean/PublicationOrder.lean`).
+    fn order_value(&self) -> Vec<u8> {
+        let mut order = Vec::with_capacity(ORDER_LEN);
+        order.extend_from_slice(&self.owner.to_be_bytes());
+        order.extend_from_slice(&self.taken.to_be_bytes());
+        order
+    }
+
+    /// Fails when the stored roots were written by a later publication of the
+    /// same handle.
+    async fn refuse_stale<T>(&self, txn: &T) -> Result<()>
+    where
+        T: ProllyTxn + ?Sized,
+    {
+        let Some(stored) = txn.read(ORDER_KEY).await? else {
+            return Ok(());
+        };
+        let (owner, taken) = stored
+            .split_at_checked(size_of::<u128>())
+            .and_then(|(owner, taken)| {
+                Some((
+                    u128::from_be_bytes(owner.try_into().ok()?),
+                    u64::from_be_bytes(taken.try_into().ok()?),
+                ))
+            })
+            .ok_or_else(|| {
+                crate::corekv::Error::Other("the stored publication order is malformed".into())
+            })?;
+        if owner == self.owner && taken > self.taken {
+            return Err(crate::corekv::Error::Other(format!(
+                "stale publication: publication {taken} of the same handle committed the root list after this one (publication {}) was taken",
+                self.taken
+            )));
+        }
+        Ok(())
+    }
+
+    async fn write_reachable<T>(&self, txn: &mut T, previous: Vec<Hash>) -> Result<()>
+    where
+        T: ProllyTxn + ?Sized,
+    {
         let mut previous = PreviousTree {
             roots: previous,
             decoded: RapidHashMap::new(),
@@ -45,22 +126,22 @@ impl PublishNodes {
                 continue;
             }
             if let Some((level, upper)) = &position {
-                if previous.contains(txn, hash, *level, upper).await? {
+                if previous.contains(&*txn, hash, *level, upper).await? {
                     continue;
                 }
             }
 
             let stored;
-            let bytes = if let Some(bytes) = self.writes.get(&hash) {
-                bytes.as_slice()
+            let bytes = if let Some(pending) = self.writes.get(&hash) {
+                pending.bytes.as_slice()
             } else {
-                stored = read_node(txn, hash).await?;
+                stored = read_node(&*txn, hash).await?;
                 &stored
             };
             let node = Node::decode(bytes).map_err(node_error)?;
             if position.is_none()
                 && previous
-                    .contains(txn, hash, node.level, node.last_key())
+                    .contains(&*txn, hash, node.level, node.last_key())
                     .await?
             {
                 continue;
@@ -77,11 +158,14 @@ impl PublishNodes {
 
             // Without a live path, reclaim can delete these bytes before we
             // commit. Stage them again, even if we just read them from storage.
-            txn.set(&node_key(&hash), bytes).await?;
+            txn.write(&node_key(&hash), bytes).await?;
         }
         Ok(())
     }
 }
+
+/// The bytes of a stored publication order: the owner, then the put generation.
+const ORDER_LEN: usize = size_of::<u128>() + size_of::<u64>();
 
 struct Candidate {
     hash: Hash,
@@ -94,13 +178,16 @@ struct PreviousTree {
 }
 
 impl PreviousTree {
-    async fn contains(
+    async fn contains<T>(
         &mut self,
-        txn: &dyn RetryTxn,
+        txn: &T,
         target: Hash,
         target_level: u8,
         upper: &[u8],
-    ) -> Result<bool> {
+    ) -> Result<bool>
+    where
+        T: ProllyTxn + ?Sized,
+    {
         for &root in &self.roots {
             let mut hash = root;
             let mut parent_level = None;
