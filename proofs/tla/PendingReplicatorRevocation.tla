@@ -65,8 +65,13 @@ Restore == /\ ~restored /\ restored' = TRUE
 \* A missing remote answer ends the attempt before the answer is fetched.
 Prepare == /\ phase = "need" /\ ~prepared /\ prepared' = TRUE /\ phase' = "queued"
            /\ UNCHANGED <<registered, generation, observed, trust, bad, restored, queuedTrust, lost, remoteInside>>
+\* collection.rs process_collection_delta_merge must receive the linked document's request.
+\* A broken collection walk parks the link instead of asking for its missing answer.
+Swallow == /\ Mode = "Swallow" /\ phase = "need"
+           /\ phase' = "parked" \* The caller no longer knows which answer to fetch.
+           /\ UNCHANGED <<registered, generation, observed, trust, bad, restored, queuedTrust, prepared, lost, remoteInside>>
 \* These are all interleavings between the peer and the merge transaction.
-Next == Restore \/ Prepare \/ Queue \/ Revoke \/ Read \/ Commit \/ Retry \/ Redrive
+Next == Restore \/ Prepare \/ Queue \/ Revoke \/ Read \/ Commit \/ Retry \/ Redrive \/ Swallow
 \* Waiting for admission or a remote input changes no durable state.
 Spec == Init /\ [][Next]_vars
 \* No durable commit uses a grant removed before that commit.
@@ -75,4 +80,6 @@ INV_NoRevokedBypass == ~bad
 INV_RetainedGrant == ~lost
 \* No attempt fetches a remote fallback while it holds its mutation snapshot.
 INV_InputBeforeAttempt == ~remoteInside
+\* A parked document has an actual fallback decision, not an unanswered request.
+INV_FallbackAnswered == phase = "parked" => prepared
 =============================================================================

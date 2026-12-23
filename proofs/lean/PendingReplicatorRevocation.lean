@@ -20,4 +20,15 @@ def publishes (valid admitted : Bool) : Bool := valid && admitted
 -- A revoked grant detected by commit validation cannot leak a durable merge.
 theorem conflict_publishes_nothing (admitted : Bool) : publishes false admitted = false := by
   cases admitted <;> rfl
+-- collection.rs passes the same grant request through every enclosing parent.
+def forward {α : Type} : Nat → Except α Unit → Except α Unit
+  | 0, result => result -- The caller receives the result at the root.
+  | depth + 1, .error request => forward depth (.error request) -- Keep the exact request.
+  | _ + 1, .ok () => .ok () -- A successful link needs no input.
+-- No number of enclosing collections can turn a missing input into success.
+theorem linked_request_reaches_caller {α : Type} (depth : Nat) (request : α) :
+    forward depth (.error request) = .error request := by
+  induction depth with
+  | zero => rfl -- The root already has the request.
+  | succ _ ih => exact ih -- Each parent preserves it.
 end PendingReplicatorRevocation

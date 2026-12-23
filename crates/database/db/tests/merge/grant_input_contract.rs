@@ -41,6 +41,10 @@ fn a_fallback_miss_ends_the_attempt_without_calling_the_remote_hook() {
             .prepare_grant_fallback(&collection, "doc", &metadata, false)
             .await
             .unwrap_err();
+        assert!(
+            missing.needs_merge_input(),
+            "collection walks must return the request"
+        );
         let MergeError::NeedsGrantInput(request) = missing else {
             panic!("expected a typed input request");
         };
