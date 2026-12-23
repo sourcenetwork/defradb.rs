@@ -442,6 +442,12 @@ impl From<crate::sync_query::Error> for Error {
         match error {
             crate::sync_query::Error::Storage(source) => Self::Storage(source),
             crate::sync_query::Error::Datastore(source) => Self::from(source),
+            crate::sync_query::Error::Owed(crate::owed::Error::Storage(source)) => {
+                Self::Storage(source)
+            }
+            crate::sync_query::Error::Owed(crate::owed::Error::Datastore(source)) => {
+                Self::from(source)
+            }
             source => Self::SyncQuery(source),
         }
     }
