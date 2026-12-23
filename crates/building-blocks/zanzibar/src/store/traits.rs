@@ -21,6 +21,13 @@ pub trait ZanzibarStore: MaybeSendSync {
         false
     }
 
+    /// The store itself, for a host that reads from it what this crate's
+    /// engine does not (a view another evaluator reads). `None` unless the
+    /// store opts in.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     /// Open one snapshot for a complete standalone authorization operation.
     /// A store already bound to a caller's transaction returns `None`.
     async fn begin_scope(&self, _readonly: bool) -> Result<Option<Box<dyn ZanzibarScope>>> {

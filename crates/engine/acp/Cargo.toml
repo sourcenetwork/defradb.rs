@@ -42,6 +42,8 @@ workers = { path = "../../foundation/workers" }
 sha2 = { workspace = true, features = ["asm"] }
 
 [dev-dependencies]
+# The random logs of the log's differential test, for the query path's own.
+relationship-log = { workspace = true, features = ["testing"] }
 # The YAML fixtures of tests/cross_impl_tests.rs.
 serde_yaml = "0.9"
 bytes = { workspace = true }

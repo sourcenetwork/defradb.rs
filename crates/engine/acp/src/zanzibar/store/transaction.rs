@@ -32,9 +32,35 @@ impl TransactionZanzibarStore {
         }
     }
 
+    /// The namespace this store reads and writes.
+    pub(crate) fn namespace(&self) -> &NamespaceView {
+        &self.view
+    }
+
+    /// Whether this store's reads take part in its transaction's commit
+    /// validation.
+    pub(crate) fn validated(&self) -> bool {
+        self.validated
+    }
+
+    /// The collection `object_id` of `resource` is in, for an object of a
+    /// log-backed policy's view.
+    pub(crate) async fn object_collection(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+    ) -> Result<Option<String>> {
+        let home = Self::home_key(policy_id, resource, object_id);
+        Ok(self
+            .get_value(home.as_bytes())
+            .await?
+            .map(|collection| String::from_utf8_lossy(collection.as_ref()).into_owned()))
+    }
+
     /// Read a point value. Unlike `get_parts` with named parts, an unvalidated
     /// read cannot make the transaction conflict.
-    async fn get_value(&self, key: &[u8]) -> Result<Option<impl AsRef<[u8]>>> {
+    pub(crate) async fn get_value(&self, key: &[u8]) -> Result<Option<impl AsRef<[u8]>>> {
         let value = if self.validated {
             self.view.get(key).await
         } else {
@@ -122,6 +148,10 @@ impl TransactionZanzibarStore {
 impl ZanzibarStore for TransactionZanzibarStore {
     fn supports_transactions(&self) -> bool {
         true
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
     }
 
     async fn object_revision(

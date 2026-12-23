@@ -1,16 +1,21 @@
 //! The view of a policy's relationship log, as the store keeps it: the tuples
 //! of the valid set under the same keys the permission engine reads, the
 //! collection each object of the log belongs to, and the revision each
-//! collection is on. Whoever judges the log rewrites the view to what the log
-//! says; the engine only reads it.
+//! collection is on; and the same grants as acp.rs's evaluator reads them,
+//! with the model each collection's objects are checked under
+//! ([`crate::acp_view`]). Whoever judges the log rewrites the view to what
+//! the log says; the engines only read it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use acp_rs::domain::Object;
 
 use storage::corekv::IterOptions;
 use zanzibar::error::{Error, Result};
 use zanzibar::types::{Policy, Relationship};
 
 use super::TransactionZanzibarStore;
+use crate::acp_view::{self, ModelChoice};
 
 /// One policy's view, keyed so two views compare entry by entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,12 +29,45 @@ pub struct ViewEntries {
     homes: BTreeMap<(String, String), String>,
     /// Collection ID to the CID of the revision in force for it.
     in_force: BTreeMap<String, String>,
+    /// The keys of the grants acp.rs's evaluator reads.
+    grants: BTreeSet<Vec<u8>>,
+    /// Collection ID to the model its objects are checked under, encoded.
+    models: BTreeMap<String, Vec<u8>>,
 }
 
 impl ViewEntries {
+    /// A tuple of the valid set, or an object's owner.
     pub fn tuple(&mut self, policy_id: &str, relationship: Relationship) {
+        self.put(policy_id, relationship, false);
+    }
+
+    /// A link a counting create carries: `relationship`'s subject is the
+    /// linked object, with an empty relation.
+    pub fn link(&mut self, policy_id: &str, relationship: Relationship) {
+        self.put(policy_id, relationship, true);
+    }
+
+    fn put(&mut self, policy_id: &str, relationship: Relationship, link: bool) {
+        if let Some(subject) = acp_view::subject(&relationship.subject, link) {
+            let grant = acp_rs::domain::Relationship::new(
+                Object::new(
+                    relationship.resource.as_str(),
+                    relationship.object_id.as_str(),
+                ),
+                relationship.relation.as_str(),
+                subject,
+            );
+            self.grants.insert(acp_view::grant_key(policy_id, &grant));
+        }
         let key = TransactionZanzibarStore::relationship_key(policy_id, &relationship);
         self.tuples.insert(key, relationship);
+    }
+
+    /// The model the objects of `collection` are checked under.
+    pub fn model(&mut self, collection: &str, choice: &ModelChoice) -> Result<()> {
+        self.models
+            .insert(collection.to_owned(), serde_json::to_vec(choice)?);
+        Ok(())
     }
 
     pub fn home(&mut self, resource: &str, object: &str, collection: &str) {
@@ -65,9 +103,18 @@ impl TransactionZanzibarStore {
     /// Every entry under `prefix`, read without validation: the view is
     /// rewritten only by a judge whose own reads decide it.
     async fn entries(&self, prefix: String) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.entries_of(prefix.into_bytes(), false).await
+    }
+
+    async fn entries_of(
+        &self,
+        prefix: Vec<u8>,
+        keys_only: bool,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         let options = IterOptions::new()
             .with_validation(false)
-            .with_prefix(prefix.into_bytes());
+            .with_keys_only(keys_only)
+            .with_prefix(prefix);
         let mut iter = self.view.iterator(options).await.map_err(failed)?;
         let mut entries = Vec::new();
         while let Some(kv) = iter.next().await.map_err(failed)? {
@@ -96,6 +143,17 @@ impl TransactionZanzibarStore {
             view.in_force(
                 &String::from_utf8_lossy(&key[in_force.len()..]),
                 &String::from_utf8_lossy(&value),
+            );
+        }
+        let grants = acp_view::grants_prefix(policy_id);
+        for (key, _) in self.entries_of(grants, true).await? {
+            view.grants.insert(key);
+        }
+        let models = acp_view::models_prefix(policy_id);
+        for (key, value) in self.entries(models.clone()).await? {
+            view.models.insert(
+                String::from_utf8_lossy(&key[models.len()..]).into_owned(),
+                value,
             );
         }
         Ok(view)
@@ -157,7 +215,55 @@ impl TransactionZanzibarStore {
                     .map_err(failed)?;
             }
         }
+        for key in stored.grants.difference(&wanted.grants) {
+            self.view.delete(key).await.map_err(failed)?;
+        }
+        for key in wanted.grants.difference(&stored.grants) {
+            self.view.set(key, &[]).await.map_err(failed)?;
+        }
+        for collection in stored.models.keys() {
+            if !wanted.models.contains_key(collection) {
+                let key = acp_view::model_key(policy_id, collection);
+                self.view.delete(key.as_bytes()).await.map_err(failed)?;
+            }
+        }
+        for (collection, choice) in &wanted.models {
+            if stored.models.get(collection) != Some(choice) {
+                let key = acp_view::model_key(policy_id, collection);
+                self.view
+                    .set(key.as_bytes(), choice)
+                    .await
+                    .map_err(failed)?;
+            }
+        }
         Ok(())
+    }
+
+    /// Whether the text of `revision` of `policy_id` is kept for acp.rs's
+    /// evaluator.
+    pub async fn has_revision_text(&self, policy_id: &str, revision: &str) -> Result<bool> {
+        let key = acp_view::text_key(policy_id, revision);
+        Ok(self
+            .view
+            .get_parts(key.as_bytes(), &[])
+            .await
+            .map_err(failed)?
+            .is_some())
+    }
+
+    /// Keep `text` as the policy text of `revision`, written blind as
+    /// [`Self::keep_revision_policy`] is.
+    pub async fn keep_revision_text(
+        &self,
+        policy_id: &str,
+        revision: &str,
+        text: &str,
+    ) -> Result<()> {
+        let key = acp_view::text_key(policy_id, revision);
+        self.view
+            .set(key.as_bytes(), text.as_bytes())
+            .await
+            .map_err(failed)
     }
 
     /// The policy body of the revision in force for `collection_id`, when

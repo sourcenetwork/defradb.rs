@@ -101,6 +101,11 @@ pub enum Error {
     #[error(transparent)]
     PolicyText(#[from] Box<crate::policy_text::PolicyRefusal>),
 
+    /// acp.rs's evaluator found no answer to a document check
+    /// ([`crate::acp_view`]): a limit, or a view it cannot read.
+    #[error("document access check: {0}")]
+    Evaluation(#[from] acp_rs::eval::EvalError<std::convert::Infallible>),
+
     /// Enabling NAC that is temporarily disabled: only an authorized
     /// re-enable turns it back on.
     #[error("node acp is temporarily disabled; re-enable it instead")]

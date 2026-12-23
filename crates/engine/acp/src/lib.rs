@@ -24,6 +24,7 @@
 //! DefraDB's texts. [`policy_yaml`] builds the zanzibar policy the tuple
 //! view is evaluated under.
 
+pub mod acp_view;
 mod auth_error;
 pub mod create_decision;
 mod dac;

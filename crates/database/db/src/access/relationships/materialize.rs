@@ -73,8 +73,50 @@ pub(super) fn in_force_of(judgement: &super::judge::Judgement) -> BTreeMap<Strin
 /// The revision in force for each collection: the furthest of its start and
 /// what its counting bumps name.
 fn in_force(judgement: &Judged<'_>) -> BTreeMap<String, Cid> {
+    let chain = judgement.lookup.policy.chain.in_force();
+    positions(judgement)
+        .into_iter()
+        .filter_map(|(id, position)| Some((id, *chain.get(position)?)))
+        .collect()
+}
+
+/// What the objects of each collection are checked under: the collection's
+/// own resource under its revision in force, every other resource with
+/// collections under the furthest revision in force among them.
+fn model_choices(
+    lookup: &PolicyLookup,
+    positions: &BTreeMap<String, usize>,
+) -> BTreeMap<String, acp::acp_view::ModelChoice> {
+    let chain = lookup.policy.chain.in_force();
+    let mut furthest: BTreeMap<&str, usize> = BTreeMap::new();
+    for (id, position) in positions {
+        if let Some(collection) = lookup.collections.get(id) {
+            let entry = furthest.entry(collection.resource.as_str()).or_default();
+            *entry = (*entry).max(*position);
+        }
+    }
+    let resources: BTreeMap<String, String> = furthest
+        .into_iter()
+        .filter_map(|(resource, position)| {
+            Some((resource.to_owned(), chain.get(position)?.to_string()))
+        })
+        .collect();
+    positions
+        .iter()
+        .filter_map(|(id, position)| {
+            let base = chain.get(*position)?.to_string();
+            let mut resources = resources.clone();
+            if let Some(collection) = lookup.collections.get(id) {
+                resources.insert(collection.resource.clone(), base.clone());
+            }
+            Some((id.clone(), acp::acp_view::ModelChoice { base, resources }))
+        })
+        .collect()
+}
+
+/// The position on the chain in force of the revision each collection is on.
+fn positions(judgement: &Judged<'_>) -> BTreeMap<String, usize> {
     let lookup = judgement.lookup;
-    let chain: Vec<Cid> = lookup.policy.chain.in_force().to_vec();
     let mut positions: BTreeMap<String, usize> = lookup
         .collections
         .iter()
@@ -96,9 +138,6 @@ fn in_force(judgement: &Judged<'_>) -> BTreeMap<String, Cid> {
         *position = (*position).max(*target);
     }
     positions
-        .into_iter()
-        .filter_map(|(id, position)| Some((id, *chain.get(position)?)))
-        .collect()
 }
 
 fn subject(policy_id: &str, did: &str) -> Result<Subject> {
@@ -176,7 +215,7 @@ pub(super) async fn materialize_one(
                     ),
                 );
                 for link in &create.links {
-                    wanted.tuple(
+                    wanted.link(
                         policy_id,
                         Relationship::new(
                             resource.clone(),
@@ -291,7 +330,7 @@ pub(super) async fn materialize_withdrawal(
             );
         }
         for link in &create.links {
-            side.tuple(
+            side.link(
                 policy_id,
                 Relationship::new(
                     resource.clone(),
@@ -395,7 +434,7 @@ pub(super) async fn materialize(
             continue;
         };
         for link in &create.links {
-            wanted.tuple(
+            wanted.link(
                 policy_id,
                 Relationship::new(
                     resource.clone(),
@@ -414,11 +453,35 @@ pub(super) async fn materialize(
     for (id, collection) in &lookup.collections {
         wanted.home(&collection.resource, id, id);
     }
+    let positions = positions(judgement);
     let in_force = in_force(judgement);
+    for (collection, choice) in model_choices(lookup, &positions) {
+        wanted
+            .model(&collection, &choice)
+            .map_err(|e| failed(e.to_string()))?;
+    }
     let view = TransactionZanzibarStore::new(stores.acpstore.clone());
     for (collection, revision) in &in_force {
         let text = revision.to_string();
         wanted.in_force(collection, &text);
+        let definition = || -> Result<&str> {
+            Ok(&lookup
+                .policy
+                .revisions
+                .get(revision)
+                .ok_or_else(|| failed(format!("revision {revision} is not held")))?
+                .body
+                .definition)
+        };
+        if !view
+            .has_revision_text(policy_id, &text)
+            .await
+            .map_err(|e| failed(e.to_string()))?
+        {
+            view.keep_revision_text(policy_id, &text, definition()?)
+                .await
+                .map_err(|e| failed(e.to_string()))?;
+        }
         if view
             .has_revision_policy(policy_id, &text)
             .await
@@ -426,14 +489,7 @@ pub(super) async fn materialize(
         {
             continue;
         }
-        let definition = &lookup
-            .policy
-            .revisions
-            .get(revision)
-            .ok_or_else(|| failed(format!("revision {revision} is not held")))?
-            .body
-            .definition;
-        let policy = engine_policy(policy_id, definition).map_err(failed)?;
+        let policy = engine_policy(policy_id, definition()?).map_err(failed)?;
         view.keep_revision_policy(&policy, &text)
             .await
             .map_err(|e| failed(e.to_string()))?;
