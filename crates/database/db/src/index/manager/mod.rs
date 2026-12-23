@@ -543,7 +543,7 @@ impl IndexManager {
         }
 
         if let IndexKind::Vector(vector) = &kind {
-            let mut errs = if restore {
+            let errs = if restore {
                 vector.restore_errors(&name)
             } else {
                 let mut errs = vector.creation_errors(&name);
