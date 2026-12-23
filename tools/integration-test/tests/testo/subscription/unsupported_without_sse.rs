@@ -175,7 +175,7 @@ fn an_embedded_only_view_interface_is_no_subscription_root() {
             .into(),
             AddView {
                 query: "Author { name books { name } }".into(),
-                sdl: "type AuthorView @materialized(if: false) { name: String books: [BookView] } interface BookView { name: String }"
+                sdl: "type AuthorView @storage(mode: OnDemand) { name: String books: [BookView] } interface BookView { name: String }"
                     .into(),
                 ..Default::default()
             }
