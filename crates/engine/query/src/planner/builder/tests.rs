@@ -607,6 +607,59 @@ fn test_plan_result_uses_index_method() {
 }
 
 #[test]
+fn ordered_page_uses_the_matching_suffix_in_both_catalog_orders() {
+    let mut collections = crate::parse_sdl(
+        "type Event { tenant: String room: String author: String state: String seq: Int key: String }",
+    )
+    .unwrap();
+    let events = &mut collections[0];
+    let scoped = |name| {
+        IndexDescription::new(name)
+            .with_field("tenant", false)
+            .with_field("room", false)
+            .with_field("author", false)
+    };
+    events.indexes = vec![
+        scoped("jobs")
+            .with_field("state", false)
+            .with_field("key", false),
+        scoped("timeline")
+            .with_field("seq", false)
+            .with_field("key", false),
+    ];
+    for _ in 0..2 {
+        let planner = Planner::new(vec![events.clone()]);
+        let runtime = crate::sagax_bridge::SagaxRuntime::new(Default::default()).unwrap();
+        for (field, direction, expected) in [
+            ("seq", "DESC", "timeline"),
+            ("seq", "ASC", "timeline"),
+            ("state", "ASC", "jobs"),
+        ] {
+            let query = format!(
+                r#"{{ Event(filter: {{tenant: {{_eq: "n"}}, room: {{_eq: "s"}}, author: {{_eq: "r"}}}}, order: [{{{field}: {direction}}}, {{key: {direction}}}], limit: 10) {{ key }} }}"#
+            );
+            let select = &crate::query_parse::parse_query(&query).unwrap()[0];
+            let (scan, ordered) = planner.try_select_index(select, events).unwrap();
+            assert_eq!(scan.index_name, expected);
+            assert!(ordered);
+            let lowered = crate::sagax_bridge::lower::lower_select(
+                select,
+                planner.collection("Event").unwrap(),
+                &runtime,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(lowered.index_scan.unwrap().params.index_name, expected);
+            assert!(
+                matches!(scan.scan_type, IndexScanType::PrefixScan { reverse, .. } if reverse == (direction == "DESC"))
+            );
+        }
+        events.indexes.reverse();
+    }
+}
+
+#[test]
 fn test_active_cursor_filter_and_order_keeps_filter_index() {
     let planner = Planner::new(vec![make_test_collection_with_filter_and_order_indexes()]);
     let collection = planner.collection("Users").unwrap();

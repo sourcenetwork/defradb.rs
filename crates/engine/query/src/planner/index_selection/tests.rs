@@ -769,6 +769,51 @@ fn test_select_best_index_with_partial_estimates_uses_shape() {
 }
 
 #[test]
+fn ordered_sibling_cannot_displace_a_cheaper_scan_or_retarget_a_cursor() {
+    let mut collections =
+        crate::parse_sdl("type Event { room: String seq: Int state: String }").unwrap();
+    let collection = &mut collections[0];
+    collection.indexes = vec![
+        IndexDescription::new("jobs")
+            .with_field("room", false)
+            .with_field("state", false),
+        IndexDescription::new("timeline")
+            .with_field("room", false)
+            .with_field("seq", false),
+    ];
+    let mut selects = crate::query_parse::parse_query(
+        r#"{ Event(filter: {room: {_eq: null}}, order: {seq: ASC}, limit: 10) { seq } }"#,
+    )
+    .unwrap();
+    let select = &mut selects[0];
+    let tied = estimates(&[("jobs", 1024), ("timeline", 1024)]);
+    let fewer = estimates(&[("jobs", 2), ("timeline", 3)]);
+    let winner = |select: &crate::mapper::Select, costs: &IndexEstimates| {
+        prefer_ordered_sibling(select, collection, costs)
+            .unwrap()
+            .name
+            .as_str()
+    };
+    assert_eq!(winner(select, &tied), "timeline");
+    assert_eq!(winner(select, &fewer), "jobs");
+    assert_eq!(winner(select, &estimates(&[("jobs", 2)])), "jobs");
+    select.is_cursor = true;
+    assert_eq!(winner(select, &tied), "jobs");
+    select.is_cursor = false;
+    select.order_by = None;
+    assert_eq!(winner(select, &tied), "jobs");
+
+    // Neither a grouped page nor a full scan shares an equality-bounded page.
+    for query in [
+        r#"{ Event(filter: {room: {_eq: null}}, groupBy: [seq], order: {seq: ASC}) { seq } }"#,
+        r#"{ Event(filter: {room: {_ne: "x"}}, order: [{room: ASC}, {seq: ASC}]) { seq } }"#,
+    ] {
+        let parsed = crate::query_parse::parse_query(query).unwrap();
+        assert_eq!(winner(&parsed[0], &tied), "jobs");
+    }
+}
+
+#[test]
 fn ordering_skips_only_equality_fixed_index_fields() {
     let index = composite_index(&["node", "session", "sequence", "key"]);
     for (filter, order, expected) in [
