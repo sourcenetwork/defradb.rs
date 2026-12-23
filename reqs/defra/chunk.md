@@ -4,6 +4,36 @@
 
 A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses. A String field may use the default LWW register or the Text CRDT; a Text CRDT field's chunks are rebuilt from the text its merged blocks produce.
 
+# `defra.chunk.cutter`: The cutter interface
+
+- **Parents:** ["defra.chunk"]
+
+A cutter is a way of cutting a chunked field's text: it has a name, a version, and a `cut` that returns the chunks a text cuts into. A `@chunk` field records the name of the cutter that cuts it, and every path that cuts or checks a field's chunks asks for that cutter rather than cutting by itself. The built-in text cutter is the default provider and cuts exactly as the text was cut before the interface existed.
+
+# `defra.chunk.cutter.interface`: A cutter has a name, a required version and one way of cutting
+
+- **Parents:** ["defra.chunk.cutter"]
+- **Scenarios:** ["chunk::declare_cutter::chunk_cuts_the_text_it_names", "chunk_cutter::a_field_cuts_with_the_cutter_the_node_registers", "chunk_cutter::a_node_without_the_cutter_refuses_the_definition", "chunk_cutter::a_cutter_registered_twice_fails_the_build", "cutter::the_cutter_a_definition_names_is_the_text_one", "cutter::the_text_cutter_reports_the_definitions_version"]
+- **Scope:** "the cutter's own name and version are crate-test matters: `cutter::` is `chunk-split`'s test binary, which no testo client reaches, and the testo test `chunk::declare_cutter::` checks that a node cuts with the cutter its definition names, not what that cutter reports about itself; a testo client builds its node itself and so cannot register a cutter, which is what the `chunk_cutter::` tests of `defra-node` do"
+
+A cutter reports the name a field definition writes for it and the version of its rules, and cuts a text into the chunks' `start`, `end`, `text` and `hash`. Both are required of every cutter: there is no unnamed and no unversioned cutter. A node cuts with the cutters it is built with: the built-in `text` and the cutters a provider registered on its builder under the name a definition writes. So a provider outside the node adds one, by registering it, with no change to the node. A definition naming a cutter the node was not built with is refused, and the refusal lists the names the node has. Two nodes cut a text alike only on the same name and version.
+
+# `defra.chunk.cutter.default`: The text cutter is the default provider and cuts as before
+
+- **Parents:** ["defra.chunk.cutter"]
+- **Scenarios:** ["cutter::the_text_cutter_cuts_where_the_splitter_cuts", "db::chunk::config::a_parsed_field_cuts_with_the_text_cutter", "chunk::cutter_default::a_field_that_names_no_cutter_cuts_as_text_did_before"]
+- **Scope:** "the `cutter::` and `db::` checks are crate tests, not testo: the first is `chunk-split`'s test binary and the second `db`'s, and each compares cutters in memory, which no testo client does; the testo test `chunk::cutter_default::` reads the chunks an unnamed field's text was cut into, which is what a client sees"
+
+A field that names no cutter cuts with the built-in text cutter, whose name is `text`, and whose version is the splitter version the field records. It gives the chunks the text was cut into before cutters were named: for the same text and settings, the same `start`, `end`, `text`, `hash`, chunk IDs and chunk count, so a chunk written before the interface existed is found again after it.
+
+# `defra.chunk.cutter.identity`: The cutter is part of the definition, and naming none changes nothing
+
+- **Parents:** ["defra.chunk.cutter"]
+- **Scenarios:** ["ipld::tests::the_default_cutter_leaves_the_delta_bytes_unchanged", "ipld::tests::the_cutter_changes_the_delta_bytes", "ipld::tests::an_explicit_default_cutter_decodes", "chunk_validation_tests::the_cutter_is_part_of_the_identity", "chunk_validation_tests::the_stored_record_omits_the_default_cutter", "chunk_validation_tests::changing_the_cutter_is_refused", "db::merge::chunk_definition_guard::a_patch_that_changes_the_cutter_is_rejected", "db::chunk::sync::tests::a_write_to_a_field_whose_cutter_this_node_lacks_is_refused", "chunk::declare_unknown_cutter::chunk_is_refused_with_a_cutter_this_node_lacks"]
+- **Scope:** "the encoding, definition and merge checks are crate tests, not testo: `ipld::tests::` are `defra-core`'s unit tests, `chunk_validation_tests::` is `schema`'s test binary and `db::merge::chunk_definition_guard::` and `db::chunk::sync::tests::` are `db`'s, and each builds the definition's bytes, identity or patch by hand, or a peer's definition, which no testo client does; the refusal a client sees when it declares such a cutter is the testo test `chunk::declare_unknown_cutter::`"
+
+A field's `@chunk` definition records the cutter that cuts it, beside its `maxChars`, `overlap` and splitter version. The default `text` is left out of the stored definition, so a definition written before cutters were named reads back as the text cutter with the same bytes, the same collection ID and the same chunks; only another cutter is written out, and it changes both the definition's bytes and its ID, since another cutter cuts other chunks. A patch that names another cutter fails with an error containing `Changed: the @chunk cutter`: a field's cutter and splitter version cannot change, so another cutter is a new field or a new collection. A definition naming a cutter this node does not provide is refused when its chunks are cut or checked: a local declaration is refused as `defra.chunk.declare.unknown_cutter` says, and a definition received from a peer is kept as written and its text writes and merges fail until the node provides that cutter.
+
 # `defra.chunk.declare`: Declaring a chunked field
 
 - **Parents:** ["defra.chunk"]
@@ -50,7 +80,7 @@ Adding `type Note { _x: String @chunk }` creates the collection `Note___x_chunk`
 - **Parents:** ["defra.chunk.declare"]
 - **Scenarios:** ["chunk::declare_unknown_argument::chunk_is_refused_with_an_unknown_argument"]
 
-Adding `type Note { body: String @chunk(size: 100) }` fails with `@chunk has no argument size. It takes maxChars and overlap. Field: Note.body`. Nothing is stored: `type Note { body: String }` can be added afterwards.
+Adding `type Note { body: String @chunk(size: 100) }` fails with `@chunk has no argument size. It takes maxChars, overlap and cutter. Field: Note.body`. Nothing is stored: `type Note { body: String }` can be added afterwards.
 
 # `defra.chunk.declare.repeated_argument`: `@chunk` refuses an argument given twice
 
@@ -58,6 +88,20 @@ Adding `type Note { body: String @chunk(size: 100) }` fails with `@chunk has no 
 - **Scenarios:** ["chunk::declare_repeated_argument::chunk_is_refused_with_an_argument_given_twice"]
 
 Adding `type Note { body: String @chunk(maxChars: 64, maxChars: 10) }` fails with `@chunk has maxChars twice. Field: Note.body`. Nothing is stored: `type Note { body: String }` can be added afterwards.
+
+# `defra.chunk.declare.cutter`: `@chunk` cuts with the cutter it names
+
+- **Parents:** ["defra.chunk.declare"]
+- **Scenarios:** ["chunk::declare_cutter::chunk_cuts_the_text_it_names"]
+
+`@chunk` takes a `cutter` naming how the field's text is cut, and a field that names none cuts with `text`. Adding `type Note { body: String @chunk(cutter: "text") }` and then a `Note` whose `body` is `Some text.` gives the collection `Note__body_chunk` and one chunk whose `text` is `Some text.`, the same chunks the unnamed cutter gives.
+
+# `defra.chunk.declare.unknown_cutter`: `@chunk` refuses a cutter it cannot cut with
+
+- **Parents:** ["defra.chunk.declare"]
+- **Scenarios:** ["chunk::declare_unknown_cutter::chunk_is_refused_with_a_cutter_this_node_lacks", "chunk::declare_unknown_cutter::chunk_is_refused_with_a_cutter_that_is_not_a_string"]
+
+Adding `type Note { body: String @chunk(cutter: "scenes") }` fails with `@chunk cutter 'scenes' is not provided by this node, which provides 'text'. Upgrade the node to write or check these chunks. Field: Note.body`. Adding `type Note { body: String @chunk(cutter: 5) }` fails with `@chunk cutter must be a string. Field: Note.body`. Nothing is stored either way: `type Note { body: String }` can be added afterwards.
 
 # `defra.chunk.declare.once`: `@chunk` may appear once on a field
 
@@ -378,9 +422,12 @@ Two nodes that sign their blocks share an unprotected article. While disconnecte
 # `defra.chunk.replicate.protected`: A peer's chunk of a protected parent merges only from a signer who may update the parent
 
 - **Parents:** ["defra.chunk.replicate"]
-- **Scenarios:** ["chunk::replicate_protected::a_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent", "chunk::replicate_protected::an_encrypted_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent", "chunk::replicate_protected::a_chunk_that_arrives_before_its_parent_merges_when_the_parent_arrives", "chunk::replicate_protected::an_encrypted_protected_chunk_merges_after_its_parent"]
+- **Scenarios:** ["chunk::replicate_protected::a_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent", "chunk::replicate_protected::an_encrypted_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent", "chunk::replicate_protected::a_chunk_waits_for_its_parent_to_commit", "chunk::replicate_protected::an_encrypted_protected_chunk_merges_after_its_parent", "db::merge::chunk_protected_vector::a_vector_only_peer_update_needs_the_parent_update_permission", "db::merge::chunk_protected_vector::an_unsigned_peer_vector_update_is_refused"]
+- **Scope:** "a database test: no client can write a chunk's vector, so none can send a later update from a chosen signer"
 
-A chunk of a parent under a policy is an update of that parent. The writer signs the chunks of a protected parent, and a peer builds none of them itself: they come from the writer, and a document sync of the parent sends them with it. A merge stores a peer's new chunk of a protected parent only once the parent has arrived (until then it is skipped with `the chunk's parent has not arrived` and merged again when the parent arrives), and only when the chunk's signer may update the parent there; otherwise the chunk is refused for good with `chunk rejected: its signer may not update its parent: signer <did> lacks update permission on protected document <parent docID>`, or `signer unsigned lacks ...` for an unsigned chunk. A node started with signing disabled is an intentional exception: its protected chunks are unsigned and peers refuse them because they name no signer who may update the parent. Protected chunk replication requires signing to be enabled. An encrypted chunk needs its parent first, because the KMS authorizes its decryption key through the parent; once the parent is present, the chunk's decrypted source ID resolves the parent and the signer check is the same. Alice's article on `db0`, synced to `db1`, shows Alice the same chunks there when `db1`'s host has opted the collection into genesis read access, so `db1` registers Alice as the replicated document's owner (`defra.acp.local_incoming_genesis`); a replica of a collection nobody opted in is public on the peer, and no identity there manages its relationships. When Bob, whom only `db1` lets update the article, rewrites it there and `db0` syncs the article and Bob's chunk documents, `db0` keeps Alice's text and chunks and holds no `_commits` of Bob's chunks.
+A chunk of a parent under a policy is an update of that parent. The writer signs the chunks of a protected parent, and a peer builds none of them itself: they come from the writer, and a document sync of the parent sends them with it. A merge stores a peer's new chunk of a protected parent only once the parent has arrived (until then it is skipped with `the chunk's parent has not arrived` and merged again when the parent arrives), and only when the chunk's signer may update the parent there; otherwise the chunk is refused for good with `chunk rejected: its signer may not update its parent: signer <did> lacks update permission on protected document <parent docID>`, or `signer unsigned lacks ...` for an unsigned chunk. The same check runs on every later update of a chunk, including the vector-only updates that carry a chunk's embedding, not only on the chunk's first block: a later update from a signer who may not update the parent is refused for good with the same message and changes nothing, while one from a signer who may update the parent is merged. A node started with signing disabled is an intentional exception: its protected chunks are unsigned and peers refuse them because they name no signer who may update the parent. Protected chunk replication requires signing to be enabled. An encrypted chunk needs its parent first, because the KMS authorizes its decryption key through the parent; once the parent is present, the chunk's decrypted source ID resolves the parent and the signer check is the same. Alice's article on `db0`, synced to `db1`, shows Alice the same chunks there when `db1`'s host has opted the collection into genesis read access, so `db1` registers Alice as the replicated document's owner (`defra.acp.local_incoming_genesis`); a replica of a collection nobody opted in is public on the peer, and no identity there manages its relationships. When Bob, whom only `db1` lets update the article, rewrites it there and `db0` syncs the article and Bob's chunk documents, `db0` keeps Alice's text and chunks and holds no `_commits` of Bob's chunks.
+
+When a receiver syncs a protected article's chunks first, it can hold their blocks without showing them to queries. Staging the same signed article in a local transaction and then discarding it leaves the article and chunks absent from queries outside the transaction. Syncing the article from its author then exposes the author's exact article and chunk commits without another chunk-only sync.
 
 # `defra.chunk.replicate.encrypted`: Encrypting peers that write the same text show each chunk once
 
@@ -442,14 +489,14 @@ Adding a replicator for `Article__body_chunk` with a filter fails with `a replic
 
 - **Parents:** ["defra.chunk"]
 
-A backup holds the parent's text. It holds the chunks only when they carry vectors (`defra.chunk.embed.backup`), so a restore doesn't embed them again.
+A block backup (`defra.backup.car`) holds a collection's chunk collection along with it, with the chunks' vectors, as blocks like any other document's.
 
-# `defra.chunk.backup.round_trip`: A backup round trip rebuilds the chunks
+# `defra.chunk.backup.export`: A backup brings the chunk collection along
 
 - **Parents:** ["defra.chunk.backup"]
-- **Scenarios:** ["chunk::backup_round_trip::a_backup_round_trip_rebuilds_the_chunks"]
+- **Scenarios:** ["chunk::backup_export::a_backup_of_an_article_brings_its_chunk_collection"]
 
-Exporting a database with one article gives exactly `{"Article":[{"_docID":"<id>","_docIDNew":"<id>","body":"<text>","title":"t"}]}`: no chunk collection. Importing that content into an empty node with the same schema gives exactly the same chunks. Their `sourceCID` is the new node's own `body` commit, since the backup holds no chunk.
+Exporting only `Article`, which has a `@chunk` field, gives a backup that also holds `Article__body_chunk` with every chunk document: an article cut into five chunks gives one `Article` document and five `Article__body_chunk` documents.
 
 # `defra.chunk.access`: Access to chunks follows the parent
 
@@ -744,16 +791,9 @@ An `@embedding` always names a model, so a node with none set up is one whose UR
 # `defra.chunk.embed.backup`: A backup keeps the chunk vectors
 
 - **Parents:** ["defra.chunk.embed"]
-- **Scenarios:** ["chunk::embed_backup::importing_a_backup_keeps_the_chunk_vectors", "chunk::embed_backup::importing_an_edited_articles_backup_keeps_its_chunk_ids"]
+- **Scenarios:** ["chunk::embed_backup::a_backup_of_an_article_holds_its_chunks", "chunk::embed_backup::importing_an_articles_backup_brings_its_chunk_vectors_without_the_model"]
 
-A backup of `Article` also holds `Article__body_chunk`: each current chunk's `_sourceID`, `sourceCID` and `text` once, with its `body_v`, or without one while the chunk still waits for it. Importing it into a second node while that node's model answers every request with 500 succeeds and asks the model for nothing, and the second node's embedding status shows `pending: 0`. Every chunk there holds the vector and `sourceCID` from the backup, under the same `_docID` it has on the first node, also when the body was changed away and back before the export, so its chunks name the commit that changed it back.
-
-# `defra.chunk.embed.backup_reembeds`: A backup without chunk vectors embeds the chunks again
-
-- **Parents:** ["defra.chunk.embed"]
-- **Scenarios:** ["chunk::embed_backup::importing_a_backup_without_vectors_embeds_the_chunks_again", "chunk::embed_backup::importing_a_backup_without_vectors_while_the_model_fails_owes_them", "chunk::embed_backup::importing_a_backup_taken_while_chunks_waited_embeds_them"]
-
-Importing a backup whose `Article` has a body and which holds no `Article__body_chunk` asks the node's model for each chunk once, and every chunk holds its vector. While the model answers with 500, the import succeeds, the node has the `Article` and its chunks without vectors, and the embedding status of `Article__body_chunk` becomes `pending` and `failing` equal to the number of chunks. Once the model answers, every chunk holds its vector. A backup exported while some chunks still waited for their vectors holds those chunks without `body_v`; importing it asks the importing node's model for exactly those chunks, once each, and every chunk keeps its `_docID`.
+A block backup of `Article` also holds `Article__body_chunk`: every chunk document of the article with its whole history, `body_v` included, so the vectors come back with the blocks and an import needs no model: imported while the node's model fails, the article and every chunk's vector are there.
 
 # `defra.chunk.embed.encrypted`: An encrypted article's chunks get their vectors
 
@@ -835,8 +875,8 @@ While the model holds back its answers, an article with three paragraphs is adde
 # `defra.chunk.embed.deferred.truncated`: Truncating, purging or deleting the collection leaves nothing owed
 
 - **Parents:** ["defra.chunk.embed.deferred"]
-- **Scenarios:** ["db::chunk::embed_deferred::a_truncated_parents_notes_drain_without_the_model", "db::chunk::embed_deferred::a_purged_articles_notes_drain_without_the_model", "db::chunk::embed_deferred::a_deleted_collections_notes_drain_without_the_model", "db::chunk::embed_deferred::however_a_collection_is_deleted_its_notes_go", "db::chunk::embed_deferred::the_task_drops_the_notes_of_a_collection_deleted_in_any_way", "db::chunk::embed_deferred::notes_of_the_transaction_that_deletes_the_collection_go", "db::chunk::embed_deferred::a_collection_that_comes_back_keeps_its_new_notes"]
-- **Scope:** "a database test: it reads the notes in the store, which no client can see"
+- **Scenarios:** ["chunk::embed_deferred::truncating_an_article_while_its_chunks_wait_leaves_nothing_owed", "chunk::embed_deferred::purging_an_article_while_its_chunks_wait_leaves_nothing_owed", "chunk::embed_deferred::deleting_a_collection_while_its_chunks_wait_leaves_nothing_owed", "db::chunk::embed_deferred::a_truncated_parents_notes_drain_without_the_model", "db::chunk::embed_deferred::a_purged_articles_notes_drain_without_the_model", "db::chunk::embed_deferred::a_deleted_collections_notes_drain_without_the_model", "db::chunk::embed_deferred::however_a_collection_is_deleted_its_notes_go", "db::chunk::embed_deferred::the_task_drops_the_notes_of_a_collection_deleted_in_any_way", "db::chunk::embed_deferred::notes_of_the_transaction_that_deletes_the_collection_go", "db::chunk::embed_deferred::a_collection_that_comes_back_keeps_its_new_notes"]
+- **Scope:** "the testo tests cover what a client sees (the status, and that the model is asked only for what is still owed); the database tests cover the notes in the store and the deletes no testo action reaches"
 
 Truncating `Article`, or purging an article, while the chunks wait leaves the embedding status at `pending: 0`, and the next pass drops their records without asking the model. Deleting the collection drops the records the same way, however it is deleted: by name, by version, by a patch, or in an explicit transaction, also when that transaction itself wrote and purged the article whose chunks are owed. A collection that still has a version keeps its records.
 
@@ -932,10 +972,10 @@ While a model hangs, a deferred index still moves the entries it owes, and while
 # `defra.chunk.embed.deferred.kept`: A write owes the chunks it keeps that have no vector
 
 - **Parents:** ["defra.chunk.embed.deferred"]
-- **Scenarios:** ["chunk::embed_kept::an_edit_owes_the_vectors_of_the_chunks_it_keeps", "chunk::embed_kept::an_edit_in_a_transaction_owes_the_vectors_of_the_chunks_it_keeps", "chunk::embed_kept::a_merge_owes_the_chunks_it_keeps_nothing", "db::merge::chunk_kept::an_update_owes_the_lone_chunk_it_reuses", "db::merge::chunk_kept::an_update_owes_every_copy_it_keeps", "db::merge::chunk_kept::an_update_owes_a_kept_chunk_that_holds_its_vector_nothing", "db::merge::chunk_kept::a_create_owes_the_chunks_that_arrived_before_it", "db::merge::chunk_kept::a_backup_import_owes_the_chunks_that_arrived_before_it", "db::merge::chunk_kept::an_update_in_a_transaction_owes_the_chunk_it_reuses", "db::chunk::embed_deferred::a_chunk_owed_twice_is_embedded_once"]
+- **Scenarios:** ["chunk::embed_kept::an_edit_owes_the_vectors_of_the_chunks_it_keeps", "chunk::embed_kept::an_edit_in_a_transaction_owes_the_vectors_of_the_chunks_it_keeps", "chunk::embed_kept::a_merge_owes_the_chunks_it_keeps_nothing", "db::merge::chunk_kept::an_update_owes_the_lone_chunk_it_reuses", "db::merge::chunk_kept::an_update_owes_every_copy_it_keeps", "db::merge::chunk_kept::an_update_owes_a_kept_chunk_that_holds_its_vector_nothing", "db::merge::chunk_kept::a_create_owes_the_chunks_that_arrived_before_it", "db::merge::chunk_kept::an_update_in_a_transaction_owes_the_chunk_it_reuses", "db::chunk::embed_deferred::a_chunk_owed_twice_is_embedded_once"]
 - **Scope:** "the database tests deliver one chunk before its article, or two copies of one, which no client can order"
 
-A node holds an article's chunks from a peer that never sent their vectors. When a write of that node sets the article's text, the node owes a vector to every chunk the text keeps that has none, as it does to those it makes: an update, a create of the same article and a backup import, inside and outside an explicit transaction, whether the text has one copy of the chunk here or several, and whether or not the commit the chunk names has arrived. A kept chunk that holds its vector is owed nothing, and one owed already is embedded once. A merge owes nothing.
+A node holds an article's chunks from a peer that never sent their vectors. When a write of that node sets the article's text, the node owes a vector to every chunk the text keeps that has none, as it does to those it makes: an update, a create of the same article, inside and outside an explicit transaction, whether the text has one copy of the chunk here or several, and whether or not the commit the chunk names has arrived. A kept chunk that holds its vector is owed nothing, and one owed already is embedded once. A merge owes nothing.
 
 # `defra.chunk.embed.deferred.peer_vector`: A peer's delta that is no vector is refused
 

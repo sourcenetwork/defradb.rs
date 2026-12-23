@@ -42,6 +42,11 @@ impl Network {
     where
         F: Future<Output = ()> + MaybeSend + 'static,
     {
+        self.spawn_boxed(Box::pin(future));
+    }
+
+    #[inline(never)]
+    pub(crate) fn spawn_boxed(&self, future: MaybeBoxFuture<'static, ()>) {
         drop(self.edge.spawn(future));
     }
 
@@ -62,11 +67,27 @@ impl Network {
         F: Future + MaybeSend + 'static,
         F::Output: MaybeSend + 'static,
     {
-        let (done, output) = regolith::sync::unbounded();
-        self.spawn(async move {
-            let _ = done.try_send(future.await);
-        });
-        Box::pin(async move { output.recv_async().await })
+        let (done, output) = run_channel();
+        self.spawn_boxed(Box::pin(async move {
+            send_run_output(done, RunOutput::new(future.await));
+        }));
+        Box::pin(async move { recv_run_output(output).await.and_then(RunOutput::downcast) })
+    }
+
+    /// Runs `future` on the edge when called on a pool worker, or in place
+    /// otherwise. Non-generic counterpart of [`Self::hand_off`] for unit work.
+    #[inline(never)]
+    pub(crate) async fn hand_off_unit(&self, future: MaybeBoxFuture<'static, ()>) -> Option<()> {
+        if self.crossing().is_some() {
+            let (done, output) = crate::rt::oneshot::channel();
+            self.spawn_boxed(Box::pin(async move {
+                future.await;
+                let _ = done.send(());
+            }));
+            return output.await.ok();
+        }
+        future.await;
+        Some(())
     }
 
     /// Completes after `duration`, on the edge's clock.
@@ -111,6 +132,48 @@ impl Network {
         // loop network work needs: nothing to cross.
         None
     }
+}
+
+/// A named wrapper around the erased output so the oneshot's `T: 'static`
+/// bound holds under `Send` checks when awaiting `crate::rt::oneshot::Receiver`.
+#[cfg(not(target_arch = "wasm32"))]
+struct RunOutput(Box<dyn std::any::Any + Send>);
+
+#[cfg(target_arch = "wasm32")]
+struct RunOutput(Box<dyn std::any::Any>);
+
+impl RunOutput {
+    fn new<T>(value: T) -> Self
+    where
+        T: MaybeSend + 'static,
+    {
+        Self(Box::new(value))
+    }
+
+    fn downcast<T>(self) -> Option<T>
+    where
+        T: 'static,
+    {
+        self.0.downcast::<T>().ok().map(|value| *value)
+    }
+}
+
+#[inline(never)]
+fn run_channel() -> (
+    crate::rt::oneshot::Sender<RunOutput>,
+    crate::rt::oneshot::Receiver<RunOutput>,
+) {
+    crate::rt::oneshot::channel()
+}
+
+#[inline(never)]
+fn send_run_output(done: crate::rt::oneshot::Sender<RunOutput>, value: RunOutput) {
+    let _ = done.send(value);
+}
+
+#[inline(never)]
+async fn recv_run_output(output: crate::rt::oneshot::Receiver<RunOutput>) -> Option<RunOutput> {
+    output.await.ok()
 }
 
 impl std::fmt::Debug for Network {

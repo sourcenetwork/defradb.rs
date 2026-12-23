@@ -21,10 +21,18 @@ pub(super) fn indexes_field(collection: &Collection, field: &str) -> bool {
             .any(|index| index.field_name == field)
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
+    /// The DID this node holds a replicated document as, when a genesis asks
+    /// whether the address it names is this node.
+    ///
+    /// The projector's DID at first, which the node gives it even when the
+    /// node's key lives with a remote signer and it therefore keeps no raw
+    /// identity for `DB::node_did`; after the host changes the node's
+    /// identity, that identity's DID, or none once it is cleared.
+    fn receiver_did(&self) -> Option<identity::Did> {
+        self.db.genesis_receiver()
+    }
+
     pub(crate) async fn process_linked_field_blocks(
         &self,
         datastore: &mut NamespaceView,
@@ -98,18 +106,26 @@ where
             let link_name = &dag_link.name;
             let link_cid = &dag_link.link;
 
-            let linked_block_data = match self.blockstore.get(link_cid).await {
-                Ok(Some(data)) => data,
-                Ok(None) => {
-                    return Err(MergeError::Storage(format!(
-                        "Linked block {} not found in blockstore",
-                        link_cid
-                    )));
-                }
-                Err(e) => return Err(MergeError::Storage(e.to_string())),
+            // A collection block that judged this link hands its bytes on, so
+            // the merge reads exactly what was judged.
+            let linked_block_data = match self.judged_field_blocks.get(link_cid).cloned() {
+                Some(data) => data,
+                None => match self.blockstore.get(link_cid).await {
+                    Ok(Some(data)) => data,
+                    Ok(None) => {
+                        return Err(MergeError::Storage(format!(
+                            "Linked block {} not found in blockstore",
+                            link_cid
+                        )));
+                    }
+                    Err(e) => return Err(MergeError::Storage(e.to_string())),
+                },
             };
             let linked_block = Block::from_dag_cbor(&linked_block_data)
                 .map_err(|e| MergeError::BlockDecode(e.to_string()))?;
+            if linked_block.delta.priority() == u64::MAX {
+                return Err(MergeError::UnadvanceablePriority);
+            }
             crate::replication_filter::add_field_values(&mut filtered_fields, &linked_block);
             state.owned_field_cids.push(*link_cid);
             state.linked_signature_cids.extend(linked_block.signature);
@@ -177,7 +193,7 @@ where
                                         .filter(|_| immutable_fields.contains(field))
                                         .map(|data| &data[..])
                                 },
-                                self.db.node_did().as_ref(),
+                                self.receiver_did().as_ref(),
                             )
                         } else {
                             None
@@ -215,7 +231,9 @@ where
         // The embedder's filter decides before anything of the commit is
         // stored. A refusal is final, so the head is not merged again. A
         // branchable collection's head commits many documents at once, so
-        // its documents are not filtered one by one.
+        // its documents are not filtered one by one. A restored commit is
+        // not replication, and the filter drops none of it
+        // (`defra.backup.car.import.local`).
         let branchable = context
             .collection
             .as_ref()
@@ -225,7 +243,7 @@ where
             .options()
             .replication_filter
             .as_ref()
-            .filter(|_| !branchable)
+            .filter(|_| !branchable && !context.metadata.is_restore)
         {
             let found;
             let collection = match context.collection.as_ref() {
@@ -413,9 +431,24 @@ where
         }
         let data = delta.data;
         let preserves_prior = !data.is_empty()
-            && ciborium::from_reader::<NormalValue, _>(data)
-                .map(|incoming| incoming == *prior)
-                .unwrap_or(false);
+            && match baseline.collection().field_by_name(field_name) {
+                // A reload may use another variant (e.g. RFC3339 text for
+                // DateTime). Compare the same declared vote as the merge.
+                Some(field) if field.crdt_type == CType::LwwRegister => {
+                    use crdt::FieldCrdt;
+                    let register = crdt::field::LwwField;
+                    register.block_state(field, 0, data).is_ok_and(|incoming| {
+                        register
+                            .state(field, 0, prior)
+                            .is_ok_and(|old| old.value == incoming.value)
+                    })
+                }
+                _ => {
+                    let mut data = data;
+                    ciborium::from_reader::<NormalValue, _>(&mut data)
+                        .is_ok_and(|incoming| incoming == *prior)
+                }
+            };
         if !preserves_prior {
             return Err(MergeError::ImmutableFieldChanged(format!(
                 "immutable field '{field_name}' cannot be changed"
@@ -477,7 +510,10 @@ where
                     {
                         return Err(error)
                     }
-                    Err(MergeError::Storage(_))
+                    Err(error) if context.metadata.is_restore => {
+                        return Err(restore_decrypt_failure(error, context.doc_id_str));
+                    }
+                    Err(MergeError::Storage(_) | MergeError::EncryptionBlockNotFound(_))
                         if matches!(
                             context.mode,
                             super::composite::CompositeMergeMode::History
@@ -501,5 +537,42 @@ where
         Ok(EffectiveLinkedDelta::Delta(Box::new(
             effective_linked_delta,
         )))
+    }
+}
+
+/// Why a restore stops on a field it cannot decrypt. A restore has every key
+/// the backup holds stored before the heads that need it merge, and fetches
+/// none: a key the node does not hold is one the backup did not deliver in
+/// time, and the restore stops on it instead of skipping the field
+/// (`defra.backup.car.import.missing_key`). Any other failure, a key that
+/// does not decrypt or a store that cannot be read, keeps its own text.
+fn restore_decrypt_failure(error: MergeError, doc_id: &str) -> MergeError {
+    match error {
+        MergeError::EncryptionBlockNotFound(_) => MergeError::RestoreKeyMissing {
+            doc_id: doc_id.to_owned(),
+        },
+        error => error,
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[test]
+    fn a_restore_reports_only_a_key_the_node_does_not_hold_as_missing() {
+        let cid = defra_core::block::generate_cid_from_bytes(b"a key").unwrap();
+        assert!(matches!(
+            restore_decrypt_failure(MergeError::EncryptionBlockNotFound(cid), "bae-1"),
+            MergeError::RestoreKeyMissing { doc_id } if doc_id == "bae-1"
+        ));
+        for error in [
+            MergeError::MergeFailed("Decryption failed: aead::Error".into()),
+            MergeError::Storage("the store is closed".into()),
+            MergeError::BlockDecode("Failed to decode encryption block".into()),
+        ] {
+            let text = error.to_string();
+            assert_eq!(restore_decrypt_failure(error, "bae-1").to_string(), text);
+        }
     }
 }

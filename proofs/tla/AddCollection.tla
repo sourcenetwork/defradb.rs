@@ -28,7 +28,7 @@
 \*   create_collections_atomic       the all-or-nothing create: one transaction,
 \*     stage_new_collections in it, then one commit (collection/ops/create.rs)
 \*   crates/database/db/src/txn/registry/schemas.rs DbTransactionRegistry::add_collection  the same checks inside a transaction
-\*   crates/database/db/src/txn/registry/views.rs add_view_in_txn  an AddView's view collections in a
+\*   crates/database/db/src/txn/registry/views.rs add_view_collections  an AddView's view collections in a
 \*     transaction: nac (add-view) in it, then all or none, by its savepoint
 \* DB::add_collection owns errors; add_collection_checked keeps this same sequence.
 EXTENDS Naturals, FiniteSets

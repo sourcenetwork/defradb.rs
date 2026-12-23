@@ -1,7 +1,6 @@
 //! Collection listing, activation and deletion inside a transaction.
 
 use super::*;
-use crate::collection::ops::version::remaining_schema_head;
 use rapidhash::HashSetExt;
 use storage::corekv::OnCommit;
 
@@ -176,7 +175,8 @@ impl DbTransactionRegistry {
                             })
                         })))?;
                         Ok(target)
-                    }.await;
+                    }
+                    .await;
                     owned.end_operation_statement(result.is_ok())?;
                     if result.is_ok() {
                         caches.invalidate();
@@ -187,10 +187,7 @@ impl DbTransactionRegistry {
                 let data = {
                     let systemstore = txn.systemstore()?;
                     let key = storage::keys::systemstore::CollectionKey::new(version_id);
-                    systemstore
-                        .get(&key.bytes())
-                        .await
-                        .map_err(Error::from)?
+                    systemstore.get(&key.bytes()).await.map_err(Error::from)?
                 };
                 let Some(data) = data else {
                     db.check_node_access_in_txn(
@@ -231,25 +228,22 @@ impl DbTransactionRegistry {
                 // The exact CollectionKey read above is a commit dependency. Document
                 // writes read that same key, so a concurrent schema change conflicts.
 
-                if was_active && !is_active && target.is_materialized {
-                    let datastore = txn.datastore()?;
-                    let prefix = if target.query.is_some() {
-                        storage::keys::datastore::ViewCacheKey::collection_prefix(target.root_id)
-                    } else {
-                        format!("/d/{}/", target.collection_id).into_bytes()
-                    };
-                    let mut docs = datastore
-                        .iterator(IterOptions::new().with_prefix(prefix))
-                        .await
-                        .map_err(Error::from)?;
-                    let has_data = docs.next().await.map_err(Error::Storage)?.is_some();
-                    docs.close().await.map_err(Error::Storage)?;
-                    if has_data {
-                        return Err(Error::InvalidPatch(
-                            "cannot delete a collection that has documents, first delete the documents and then delete the version"
-                                .to_string(),
-                        ));
-                    }
+                let registered_name = if was_active {
+                    Some(
+                        crate::collection::ops::registered_name_for_collection(
+                            &systemstore,
+                            &target.collection_id,
+                        )
+                        .await?
+                        .unwrap_or_else(|| target.name.clone()),
+                    )
+                } else {
+                    None
+                };
+
+                if was_active && !is_active {
+                    db.ensure_collection_empty(txn, &target).await?;
+                    crate::database::action::retire_view_refresh(&systemstore, &target).await?;
                 }
 
                 target.is_active = is_active;
@@ -266,19 +260,20 @@ impl DbTransactionRegistry {
                     .await
                     .map_err(Error::from)?;
 
-                let name_key = storage::keys::systemstore::CollectionNameKey::new(&target.name);
-                if was_active {
+                if let Some(registered_name) = &registered_name {
+                    let name_key =
+                        storage::keys::systemstore::CollectionNameKey::new(registered_name);
                     systemstore.delete(&name_key.bytes()).await?;
-                    txn.uncache_collection(&target.name);
+                    txn.forget_collection(registered_name, &target.collection_id);
                 }
                 drop(systemstore);
 
                 if was_active {
-                    let name = target.name.clone();
+                    let collection_id = target.collection_id.clone();
                     txn.on_commit(OnCommit::Ordered(Box::new(move || {
                         db.collections.rcu(|old| {
                             let mut cache = old.clone();
-                            cache.remove(&name);
+                            cache.remove_id(&collection_id);
                             cache
                         });
                     })))?;
@@ -351,11 +346,9 @@ impl DbTransactionRegistry {
                 // collection whose new version survives. Any write under the
                 // prefix can abort the delete, which its caller may retry.
                 let mut iter = systemstore
-                    .iterator(
-                        IterOptions::new()
-                            .with_validation(true)
-                            .with_prefix(storage::keys::systemstore::CollectionKey::collection_prefix()),
-                    )
+                    .iterator(IterOptions::new().with_validation(true).with_prefix(
+                        storage::keys::systemstore::CollectionKey::collection_prefix(),
+                    ))
                     .await
                     .map_err(Error::from)?;
                 let pairs = iter.collect_all().await.map_err(Error::Storage)?;
@@ -367,11 +360,12 @@ impl DbTransactionRegistry {
 
                 let mut versions = Vec::new();
                 for pair in pairs {
-                    let mut version: schema::CollectionVersion = serde_json::from_slice(&pair.value)
-                        .map_err(|error| {
+                    let mut version: schema::CollectionVersion =
+                        serde_json::from_slice(&pair.value).map_err(|error| {
                             Error::collection_schema_json("failed to deserialize collection", error)
                         })?;
-                    crate::collection::populate_collection_root_id(&systemstore, &mut version).await?;
+                    crate::collection::populate_collection_root_id(&systemstore, &mut version)
+                        .await?;
                     versions.push(version);
                 }
 
@@ -380,7 +374,9 @@ impl DbTransactionRegistry {
                 let mut missing_target: Option<String> = None;
                 for target in &targets {
                     let selected: Option<Vec<&schema::CollectionVersion>> = if let Some(version) =
-                        versions.iter().find(|version| version.version_id == *target)
+                        versions
+                            .iter()
+                            .find(|version| version.version_id == *target)
                     {
                         Some(vec![version])
                     } else {
@@ -403,13 +399,19 @@ impl DbTransactionRegistry {
                     let target_cid = selected
                         .as_ref()
                         .and_then(|s| s.first())
-                        .filter(|v| !v.is_placeholder && !v.collection_id.is_empty())
-                        .map(|v| v.collection_id.clone());
-                    if checked_collections.insert(target_cid.clone()) {
+                        .filter(|v| !v.collection_id.is_empty())
+                        .filter(|v| {
+                            !v.is_placeholder
+                                || versions.iter().any(|real| {
+                                    !real.is_placeholder && real.collection_id == v.collection_id
+                                })
+                        })
+                        .map(|v| v.collection_id.as_str());
+                    if checked_collections.insert(target_cid) {
                         db.check_collection_or_node_access_in_txn(
                             &request,
                             txn.acpstore()?,
-                            target_cid.as_deref(),
+                            target_cid,
                             acp::nac::NodePermission::CollectionPatch,
                         )
                         .await?;
@@ -428,204 +430,17 @@ impl DbTransactionRegistry {
                     return Err(Error::CollectionNotFound(missing));
                 }
 
-                for version in &versions {
-                    if deleting.contains(&version.version_id) {
-                        continue;
-                    }
-                    if version
-                        .previous_version
-                        .as_ref()
-                        .is_some_and(|previous| deleting.contains(&previous.source_collection_id))
-                    {
-                        return Err(Error::InvalidPatch(
-                            "cannot delete a version that is used by a newer version, first delete the new version"
-                                .to_string(),
-                        ));
-                    }
-                }
-
-                let removed_collection_ids: rapidhash::RapidHashSet<String> = versions
-                    .iter()
-                    .filter(|version| deleting.contains(&version.version_id))
-                    .filter(|version| {
-                        versions.iter().all(|other| {
-                            other.collection_id != version.collection_id
-                                || deleting.contains(&other.version_id)
-                        })
-                    })
-                    .map(|version| version.collection_id.clone())
-                    .collect();
-                if versions.iter().any(|version| {
-                    !deleting.contains(&version.version_id)
-                        && version.fields.iter().any(|field| {
-                            field
-                                .kind
-                                .relation_collection_id()
-                                .is_some_and(|id| removed_collection_ids.contains(id))
-                        })
-                }) {
-                    return Err(Error::InvalidPatch(
-                        "cannot remove a collection while another field references it".to_string(),
-                    ));
-                }
-                crate::chunk::user_writes::ensure_removed_with_parent(&versions, |version| {
-                    deleting.contains(&version.version_id)
-                })?;
-
-                // Deletion writes every selected CollectionKey and active name key;
-                // document writers read those same keys before staging their writes.
-
-                let datastore = txn.datastore()?;
-                for version in versions
-                    .iter()
-                    .filter(|version| deleting.contains(&version.version_id))
-                {
-                    if version.is_active && version.is_materialized {
-                        let prefix = if version.query.is_some() {
-                            storage::keys::datastore::ViewCacheKey::collection_prefix(version.root_id)
-                        } else {
-                            format!("/d/{}/", version.collection_id).into_bytes()
-                        };
-                        let mut docs = datastore
-                            .iterator(IterOptions::new().with_prefix(prefix))
-                            .await
-                            .map_err(Error::from)?;
-                        let has_data = docs.next().await.map_err(Error::Storage)?.is_some();
-                        docs.close().await.map_err(Error::Storage)?;
-                        if has_data {
-                            return Err(Error::InvalidPatch(
-                                "cannot delete a collection that has documents, first delete the documents and then delete the version"
-                                    .to_string(),
-                            ));
-                        }
-                    }
-                }
-                drop(datastore);
-
-                let mut removed_names = rapidhash::RapidHashSet::new();
-                for version in versions
-                    .iter()
-                    .filter(|version| deleting.contains(&version.version_id))
-                {
-                    systemstore
-                        .delete(
-                            &storage::keys::systemstore::CollectionKey::new(&version.version_id).bytes(),
-                        )
-                        .await
-                        .map_err(Error::from)?;
-                    systemstore
-                        .delete(
-                            &storage::keys::systemstore::CollectionVersionKey::new(
-                                &version.collection_id,
-                                &version.version_id,
-                            )
-                            .bytes(),
-                        )
-                        .await
-                        .map_err(Error::from)?;
-                    if version.is_active {
-                        systemstore
-                            .delete(
-                                &storage::keys::systemstore::CollectionNameKey::new(&version.name).bytes(),
-                            )
-                            .await
-                            .map_err(Error::from)?;
-                        removed_names.insert(version.name.clone());
-                        txn.uncache_collection(&version.name);
-                    }
-                }
                 drop(systemstore);
-
-                if versions
-                    .iter()
-                    .any(|version| version.is_generated() && deleting.contains(&version.version_id))
-                {
-                    crate::chunk::embed::gone::ask_on_commit(txn, &db.remote_owed.requests)?;
-                }
-
-                let blockstore = txn.blockstore()?;
-                for version in versions
-                    .iter()
-                    .filter(|version| deleting.contains(&version.version_id))
-                {
-                    if let Ok(cid) = cid::Cid::try_from(version.version_id.as_str()) {
-                        blockstore
-                            .delete(&cid.to_bytes())
-                            .await
-                            .map_err(Error::from)?;
-                    }
-                    for field in &version.fields {
-                        if let Ok(cid) = cid::Cid::try_from(field.id.as_str()) {
-                            blockstore
-                                .delete(&cid.to_bytes())
-                                .await
-                                .map_err(Error::from)?;
-                        }
-                    }
-                }
-                drop(blockstore);
-
-                let deleting_versions: rapidhash::RapidHashSet<&str> =
-                    deleting.iter().map(String::as_str).collect();
-                let deleting_collection_ids: rapidhash::RapidHashSet<&str> = versions
-                    .iter()
-                    .filter(|version| deleting.contains(&version.version_id))
-                    .map(|version| version.collection_id.as_str())
-                    .collect();
-                for collection_id in deleting_collection_ids {
-                    let current_head = txn
-                        .schema_head(collection_id)
-                        .map(|(heads, _)| heads.clone())
-                        .or_else(|| {
-                            db.schema_heads
-                                .get(collection_id)
-                                .map(|(heads, _)| heads.clone())
-                        });
-                    let (_, remaining_head) = remaining_schema_head(
-                        &versions,
-                        collection_id,
-                        &deleting_versions,
-                        current_head.as_deref(),
-                    );
-                    if let Some((cid, height)) = remaining_head {
-                        txn.stage_schema_head(collection_id, cid, height);
-                        let schema_heads = std::sync::Arc::clone(&db.schema_heads);
-                        let head_collection_id = collection_id.to_owned();
-                        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-                            schema_heads.insert(head_collection_id, (vec![cid], height));
-                        })))?;
-                    } else {
-                        txn.clear_schema_head(collection_id);
-                        let schema_heads = std::sync::Arc::clone(&db.schema_heads);
-                        let head_collection_id = collection_id.to_owned();
-                        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-                            schema_heads.remove(&head_collection_id);
-                        })))?;
-                    }
-                }
-
-                // Every relation on a collection that loses its last version
-                // goes with it, in this transaction, once for the batch.
-                if !removed_collection_ids.is_empty() {
-                    let ids: Vec<String> = removed_collection_ids.iter().cloned().collect();
-                    db.clear_collection_relations_in_txn(txn.acpstore()?, &ids)
-                        .await?;
-                }
-
-                let db = db.clone();
-                txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                        db.collections.rcu(|old| {
-                            let mut cache = old.clone();
-                            for name in &removed_names {
-                                cache.remove(name);
-                            }
-                            cache
-                        });
-                        for collection_id in &removed_collection_ids {
-                            db.forbid_collection_id(collection_id);
-                        }
-                    })))?;
-
+                // Use the same removal set and validated row scans as a patch
+                // or autocommit deletion, including generated chunk collections.
+                db.delete_selected_versions(
+                    txn,
+                    &request,
+                    deleting.into_iter().collect(),
+                    &versions,
+                    &[],
+                )
+                .await?;
                 finish_statement(owned, Ok(()))
             })
         })

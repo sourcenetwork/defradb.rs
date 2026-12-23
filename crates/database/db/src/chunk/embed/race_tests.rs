@@ -239,7 +239,7 @@ async fn writes_after(db: &DB, commits: bool) -> usize {
         true => txn.commit().await.unwrap(),
         false => drop(txn),
     }
-    kind.pace(short_id).writes()
+    kind.pace(short_id, None).writes()
 }
 
 /// A node that never runs a transaction again has only the next page to shrink.

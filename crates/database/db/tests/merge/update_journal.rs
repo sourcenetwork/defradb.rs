@@ -16,15 +16,19 @@ use query::fetcher::{DocFetcher, DocumentReader, DocumentUpdateOptions, Document
 
 use super::merge_handler_tests::{create_doc_locally, make_handler_with_schema_and_bus};
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 /// The first page of the `Users` journal, read by anyone.
 pub(super) async fn journal(db: &Arc<DB>) -> DocumentUpdatePage {
+    journal_for(db, "Users").await
+}
+
+pub(super) async fn journal_for(db: &Arc<DB>, collection: &str) -> DocumentUpdatePage {
     let acp = acp::LocalDocumentACP::new(Arc::new(acp::MemoryAcpStore::new()));
     db::LensedAutoCommitFetcher::new(db.clone())
         .get_document_updates(
             &DocumentUpdateOptions {
-                collection: "Users".into(),
+                collection: collection.into(),
                 after: 0,
                 limit: 10,
             },

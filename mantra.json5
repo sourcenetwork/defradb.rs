@@ -10,9 +10,10 @@
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
             // Testo covers an unrelated update and backfill lookup. The DB
             // fixture compares the live index with a collection rebuild.
-            { path: "crates/database/db/tests/read/", source: "content", pattern: "index_string_timestamp.rs" },
-            // Testo sees the counter's value; the database lifecycle fixture
-            // also checks that cleanup keeps the exact original pending keys.
+            // Mantra matches the whole path, not just the file name.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "*/index_string_timestamp.rs" },
+            // Deferred index fixtures check pending keys on cleanup and
+            // legacy whole-key position records during a drain or rebuild.
             { path: "crates/database/db/src/index/deferred/", source: "content", pattern: "*.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
@@ -22,16 +23,36 @@
             // step, the direct mutation API), which only a testo client's
             // GraphQL request reaches end to end.
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "scoped_fetcher_install_tests.rs" },
+            // The transaction test pins an inactive writer during definition deletion.
+            { path: "crates/database/db/src/txn/", source: "content", pattern: "catalog.rs" },
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
+            // External ACP view cleanup tests exercise provider races that no
+            // testo client can order across the provider and transaction.
+            { path: "crates/database/db/tests/access/", source: "content", pattern: "*.rs" },
             // The worker pool's blocking-thread regressions: the pool's stop
             // is awaited under a deadline and a latch, which no testo client
             // configures (a node's shutdown is one caller of it).
             { path: "crates/foundation/workers/", source: "content", pattern: "*.rs" },
+            // DB fixtures control encoded priorities, history pages and dependency commits.
+            { path: "crates/database/db/tests/block/", source: "content", pattern: "*/builder_write_priority_tests.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_history_control.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_block_links.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_embedding_switch.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/dispatch_retry.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/batch_retry.rs" },
             // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
             // The embedded node's tests are already covered by crates/engine/vera-embedded/.
             { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },
+            // Testo cannot install pre-limit JSON histories or inject a
+            // prepared operation into a native create.
+            { path: "crates/database/db/src/read/", source: "content", pattern: "*/versioned_replay_tests.rs" },
+            { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/document_parts.rs" },
+            { path: "crates/database/db/tests/index/", source: "content", pattern: "*/legacy_json.rs" },
+            { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
+            { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
             // BLS is refused by three verifiers no integration client speaks:
             // a Postgres cleartext password, a pinc peer-identity challenge,
             // and a P2P management actor token.

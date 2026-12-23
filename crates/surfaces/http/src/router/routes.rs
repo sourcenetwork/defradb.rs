@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::{
     extract::DefaultBodyLimit,
     routing::{delete, get, patch, post, MethodRouter},
-    Router,
+    Extension, Router,
 };
 
 use edge::Edge;
@@ -47,17 +47,26 @@ pub fn create_router_with_state(state: AppState) -> Router {
 /// the whole router. Callers are responsible for clamping these against that
 /// global limit -- a route-level cap overrides the global one rather than
 /// intersecting with it, so a looser value here would raise the effective cap.
+///
+/// A backup import streams its body, so no body limit applies to it: its
+/// cap counts the bytes it reads instead, the global limit does not bound
+/// it, and the request timeout bounds the wait for each piece of it. A chain
+/// export's body is spooled the same way and counted against the same cap.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BodyLimits {
     pub schema: Option<usize>,
-    pub backup_import: Option<usize>,
+    pub backup_import: handlers::backup::ImportLimits,
 }
 
 impl BodyLimits {
     pub(crate) fn unlimited() -> Self {
         Self {
             schema: None,
-            backup_import: None,
+            backup_import: handlers::backup::ImportLimits {
+                size: None,
+                idle: None,
+                full_export: None,
+            },
         }
     }
 }
@@ -215,10 +224,16 @@ pub(crate) fn create_router_with_state_and_body_limits(
 
     // Backup routes (POST for both to match Go DefraDB)
     let backup_routes = Router::new()
-        .route("/export", post(handlers::backup::export))
+        // A chain export's body is spooled to a temporary file, never held
+        // whole, and counted against the node's backup cap as an import is
+        // (`defra.backup.car.incremental`, `defra.backup.car.import.size`).
+        .route(
+            "/export",
+            post(handlers::backup::export).layer(Extension(limits.backup_import)),
+        )
         .route(
             "/import",
-            capped(post(handlers::backup::import), limits.backup_import),
+            post(handlers::backup::import).layer(Extension(limits.backup_import)),
         );
 
     // Block routes
@@ -328,6 +343,14 @@ pub(crate) fn create_router_with_state_and_body_limits(
         // Utility endpoints (Go-compatible)
         .route("/purge", post(handlers::utility::purge))
         .route("/storage/stats", get(handlers::storage_stats::get))
+        .route(
+            "/storage/backups",
+            post(handlers::storage_backups::create).get(handlers::storage_backups::list),
+        )
+        .route(
+            "/storage/backups/purge",
+            post(handlers::storage_backups::purge),
+        )
         .route("/node/options", get(handlers::utility::get_node_options))
         .route("/node/identity", get(handlers::utility::get_node_identity))
         .with_state(state);

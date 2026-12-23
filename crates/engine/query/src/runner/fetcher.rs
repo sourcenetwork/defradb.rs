@@ -315,6 +315,19 @@ impl DocFetcher for FetcherWrapper {
         self.indexes && self.get_fetcher().supports_index_queries()
     }
 
+    async fn index_candidate_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+    ) -> Result<Option<Vec<u64>>> {
+        if !self.indexes {
+            return Ok(None);
+        }
+        self.get_fetcher()
+            .index_candidate_short_ids(collection_name, params)
+            .await
+    }
+
     async fn estimate_index_scan(
         &self,
         collection_name: &str,
@@ -432,14 +445,15 @@ impl DocFetcher for FetcherWrapper {
             .await
     }
 
-    async fn search_fulltext_scored(
+    async fn search_fulltext_scored_within(
         &self,
         collection_name: &str,
         field_name: &str,
         query: &str,
+        candidates: Option<&[u64]>,
     ) -> Result<RapidHashMap<String, f64>> {
         self.get_fetcher()
-            .search_fulltext_scored(collection_name, field_name, query)
+            .search_fulltext_scored_within(collection_name, field_name, query, candidates)
             .await
             .map_err(|error| match error {
                 QueryError::FullTextIndexNotReady { .. } => error,
@@ -463,6 +477,23 @@ impl DocFetcher for FetcherWrapper {
                         "fetcher error during view cache retrieval for collection {collection_id}"
                     ),
                     e,
+                )
+            })
+    }
+
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> Result<Option<Box<dyn crate::fetcher::ViewCacheStream>>> {
+        self.get_fetcher()
+            .open_view_cache_stream(collection_id)
+            .await
+            .map_err(|error| {
+                planner_read_error(
+                    format!(
+                        "fetcher error during view cache retrieval for collection {collection_id}"
+                    ),
+                    error,
                 )
             })
     }

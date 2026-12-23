@@ -9,6 +9,7 @@ mod embed_deferred;
 mod embed_error;
 mod embed_page;
 mod embedding;
+#[cfg(feature = "p2p")]
 mod follow;
 mod guard;
 mod id;

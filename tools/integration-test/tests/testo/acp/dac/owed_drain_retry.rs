@@ -87,6 +87,7 @@ fn pair() -> [Paired; 2] {
 
 fn deployment_config() -> EmbeddedVeraDeployment {
     EmbeddedVeraDeployment {
+        sealed_bulletin: false,
         chain_id: 9_472,
         threshold: 1,
         operator_keys: vec![ACCOUNT_KEY.to_owned()],
@@ -97,6 +98,69 @@ fn deployment_config() -> EmbeddedVeraDeployment {
         policies: Vec::new(),
         devices: Vec::new(),
     }
+}
+
+/// The genesis record of a home whose devices are `devices`, each a
+/// transport key and the directory of the DefraDB node that runs it; the
+/// first created it. Every device votes under an ML-DSA-65 key it generated
+/// in its own Vera directory, and gets the record there.
+fn deal(devices: &[(&DeviceKey, &Path)]) -> Vec<u8> {
+    use commonware_codec::Encode as _;
+    use vera_genesis::{HomeVoter, ValidatorConfig, VeraGenesis};
+
+    let deployment = deployment_config();
+    let creator = devices[0].0.public_key();
+    let (epoch_info, _) =
+        vera_node::trusted_setup(deployment.chain_id, [creator.clone()]).expect("sharing");
+    let genesis = VeraGenesis {
+        chain_id: deployment.chain_id,
+        operators: Some(
+            serde_json::from_value(serde_json::json!({
+                "threshold": deployment.threshold,
+                "keys": deployment.operator_keys,
+            }))
+            .expect("operators"),
+        ),
+        timestamp: deployment.created,
+        devices: devices
+            .iter()
+            .map(|(key, _)| hex::encode(key.public_key().encode()))
+            .collect(),
+        sealed_bulletin: deployment.sealed_bulletin,
+        hybrid_command_keys: Vec::new(),
+        validator_transport: None,
+        home_voters: devices
+            .iter()
+            .map(|(key, directory)| HomeVoter {
+                device: hex::encode(key.public_key().encode()),
+                mldsa65_public_key: hex::encode(
+                    vera_node::device_voter_key(&directory.join("vera"))
+                        .expect("voter key")
+                        .public_key(),
+                ),
+            })
+            .collect(),
+        validators: vec![ValidatorConfig {
+            address: format!("{:?}", vera_node::validator_address(&creator)),
+            consensus_pubkey: hex::encode(creator.encode()),
+            p2p_address: "127.0.0.1:0".into(),
+        }],
+        policies: Vec::new(),
+        placed_policies: Vec::new(),
+        node_demerits: Vec::new(),
+        epoch_info: Some(vera_node::epoch_info_hex(&epoch_info)),
+        blocks_per_epoch: 32,
+        simplex: vera_domain::SimplexParameters {
+            stall_timeout_ms: vera_node::SOLO_STALL_TIMEOUT_MS,
+            ..Default::default()
+        },
+        timestamp_step_secs: Some(u64::MAX),
+    };
+    let record = serde_json::to_vec_pretty(&genesis).expect("record");
+    for (_, directory) in devices {
+        std::fs::write(directory.join("vera").join("solo-genesis.json"), &record).expect("record");
+    }
+    record
 }
 
 fn certify(change: TermChange) -> TermCertificate {
@@ -117,6 +181,7 @@ async fn start_device(
     );
     Node::builder()
         .with_embedded_vera(EmbeddedVeraConfig {
+            transport: Default::default(),
             data_dir: directory.join("vera"),
             deployment: deployment_config(),
             device,
@@ -124,7 +189,7 @@ async fn start_device(
             dialable: None,
             start_deadline: PATIENCE,
             stop_deadline: Duration::from_secs(30),
-            actor: EmbeddedVeraActor::Secp256k1Key(vec![actor; 32]),
+            actor: EmbeddedVeraActor::Secp256k1Key(vec![actor; 32].into()),
             rpc_listen: None,
             worker_dir: directory.join("worker"),
             keyring,
@@ -217,16 +282,17 @@ impl Action for TakeoverTransientRetryScenario {
         state.block_on(async {
             let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
             let [laptop_device, phone_device] = pair();
-            let deployment = deployment_config()
-                .deal(laptop_device.listen)
-                .expect("deployment");
+            let deployment = deal(&[
+                (&laptop_device.key, directories[0].path()),
+                (&phone_device.key, directories[1].path()),
+            ]);
 
             let laptop = start_device(
                 directories[0].path(),
                 7,
                 laptop_device.listen,
                 EmbeddedVeraDevice::Active {
-                    deployment: Box::new(deployment.clone()),
+                    record: Some(deployment.clone()),
                     switching: laptop_device.switching(),
                 },
             )
@@ -236,7 +302,7 @@ impl Action for TakeoverTransientRetryScenario {
                 8,
                 phone_device.listen,
                 EmbeddedVeraDevice::Backup {
-                    record: deployment.record().to_vec(),
+                    record: deployment.clone(),
                     active: laptop_device.listen,
                     switching: phone_device.switching(),
                 },
@@ -293,7 +359,7 @@ impl Action for TakeoverTransientRetryScenario {
             let change = until_settled(|| phone_vera.takeover_change()).await;
             phone_vera.fail_submissions(true);
             phone
-                .take_over_embedded_vera(deployment.keys().clone(), certify(change))
+                .take_over_embedded_vera(certify(change))
                 .await
                 .expect("take over");
 

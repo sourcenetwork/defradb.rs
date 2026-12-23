@@ -21,20 +21,42 @@ async function scope(eventName: string, labels: string[] = []) {
       },
     },
     { rest: { git: { getCommit: async () => ({ data: { tree: { sha: "tree" } } }) } } },
-    { setOutput: (name: string, value: string) => { outputs[name] = value; } },
+    { info: () => {}, setOutput: (name: string, value: string) => { outputs[name] = value; } },
   );
   return outputs;
 }
 
-test("a lean pull request runs separate plain and secondary-index lanes", async () => {
-  const outputs = await scope("pull_request");
+test("a ci:full pull request runs separate plain and secondary-index lanes", async () => {
+  const outputs = await scope("pull_request", ["ci:full"]);
   expect(JSON.parse(outputs.testo_matrix).include).toEqual([
     { client: "in-process", defra_client: "in-process", multipliers: "", shard: 1 },
     { client: "in-process-secondary-index", defra_client: "in-process", multipliers: "secondary-index", shard: 1 },
+    { client: "rust-http", defra_client: "rust-http", multipliers: "", shard: 1 },
+    { client: "go-http", defra_client: "go-http", multipliers: "", shard: 1 },
+    { client: "cli", defra_client: "cli", multipliers: "", shard: 1 },
+    { client: "legacy", defra_client: "legacy", multipliers: "", shard: 1 },
   ]);
-  expect(outputs.testo_clients).toBe("in-process,in-process-secondary-index");
   expect(outputs.full).toBe("true");
-  expect(outputs.heavy).toBe("false");
+  expect(outputs.heavy).toBe("true");
+});
+
+test("a single pull request starts no testo job, though its matrix is named", async () => {
+  const outputs = await scope("pull_request");
+  expect(outputs.full).toBe("false");
+  // The matrix keeps an entry so GitHub can expand it; the job's `if` is false.
+  expect(JSON.parse(outputs.testo_matrix).include.map((row: any) => row.client)).toEqual([
+    "in-process", "in-process-secondary-index",
+  ]);
+});
+
+test("ci:fast on a single pull request leaves testo to the queue", async () => {
+  const outputs = await scope("pull_request", ["ci:fast"]);
+  expect(outputs.fast).toBe("true");
+  expect(outputs.full).toBe("false");
+  expect(outputs.testo).toBe("false");
+  expect(JSON.parse(outputs.testo_matrix).include.map((row: any) => row.client)).toEqual([
+    "in-process", "in-process-secondary-index",
+  ]);
 });
 
 test("adding other clients leaves the indexed lane in-process", async () => {
@@ -86,7 +108,7 @@ test("a failure in the indexed baseline still fails the plain report", async () 
     await Bun.write(join(dir, "in-process.txt"), "");
     await Bun.write(join(dir, "in-process-secondary-index.txt"), `testo ${scenario} #3046\n`);
 
-    const { include } = JSON.parse((await scope("pull_request")).testo_matrix);
+    const { include } = JSON.parse((await scope("pull_request", ["ci:wasm"])).testo_matrix);
     for (const { client, multipliers } of include) {
       const out = join(dir, `${client}.json`);
       const result = Bun.spawnSync([

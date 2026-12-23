@@ -2,15 +2,10 @@ use serde_json::Value as JsonValue;
 
 use crate::mapper::{Requestable, Select};
 use crate::query_parse::ExplainType;
-use crate::txn::TransactionRegistry;
 
-use super::super::{DocFetcher, QueryRunner};
+use super::super::QueryRunner;
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Check if a select represents a top-level aggregate query (e.g., _avg, _count, _sum).
     ///
     /// Top-level aggregates are queries like `_count(Author)` where the aggregate function

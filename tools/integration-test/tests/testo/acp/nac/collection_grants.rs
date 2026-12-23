@@ -5,6 +5,8 @@
 //! client, HTTP (`POST/DELETE /api/v0/acp/collection/relationship`) and the
 //! CLI (`defradb client acp collection relationship add|delete`).
 
+mod replacement;
+
 use integration_test::actions::{
     Actions, AddCollection, AddNACActorRelationship, AddNACCollectionRelationship, Close,
     CorruptCollectionDefinition, DeleteNACCollectionRelationship, DisableNAC, PatchCollection,

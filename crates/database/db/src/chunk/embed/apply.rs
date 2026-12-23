@@ -1,17 +1,20 @@
 //! Writing a page's vectors back, in one transaction that may run again.
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use datastore::BasicTxn;
+use rapidhash::RapidHashMap;
 use rapidhash::RapidHashSet;
 use storage::keys::chunk_embed_log;
 
 use super::error::{Error, Result};
 use super::pace::halved;
 use super::plan::{Plan, Waiting};
-use super::update::{build, chunk_failure, Built};
+use super::update::{build, chunk_failure, Built, Unbuilt};
 use crate::collection::loader::load_collection_from_systemstore;
 use crate::collection::Collection;
+use crate::event::emission::FollowedParent;
 use crate::index::IndexManager;
 use crate::owed::Worked;
 
@@ -50,17 +53,25 @@ pub(super) async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<Erro
         moved: plan.done.clone(),
         ..Worked::default()
     };
+    // Sorted, so the notes carried back, and the failures reported, come in
+    // the same order on every run.
     let mut failed: Vec<u64> = Vec::new();
-    for (item, why) in &plan.failed {
+    for item in plan.failed.keys() {
         if !plan.waiting.contains_key(item) {
-            worked.failed.push((*item, Error::Chunk(why.clone())));
             failed.push(*item);
         }
+    }
+    failed.sort_unstable();
+    for &item in &failed {
+        let why = &plan.failed[&item];
+        worked.failed.push((item, Error::Chunk(why.clone())));
     }
     // Each run that lost writes half as many (`proofs/tla/EmbedRace.tla`).
     let mut left = halved(plan.writes, plan.runs.fetch_add(1, Ordering::Relaxed));
     let mut untried = plan.untried.clone();
     let untried_before: RapidHashSet<u64> = untried.iter().copied().collect();
+    // The parents, as the transaction that writes their chunks sees them.
+    let mut parents: RapidHashMap<String, FollowedParent> = RapidHashMap::default();
     for &item in &plan.order {
         if untried_before.contains(&item) {
             continue;
@@ -78,7 +89,16 @@ pub(super) async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<Erro
             }
             (false, _) => {
                 left -= 1;
-                write(txn, &collection, &index_manager, plan, item, waiting).await?
+                write(
+                    txn,
+                    &collection,
+                    &index_manager,
+                    plan,
+                    &mut parents,
+                    item,
+                    waiting,
+                )
+                .await?
             }
         };
         match written.or_else(|| plan.failed.get(&item).cloned()) {
@@ -114,6 +134,7 @@ async fn write(
     collection: &Collection,
     index_manager: &IndexManager,
     plan: &Plan,
+    parents: &mut RapidHashMap<String, FollowedParent>,
     item: u64,
     waiting: &Waiting,
 ) -> Result<Option<String>> {
@@ -131,9 +152,19 @@ async fn write(
         match built {
             Built::Nothing => Ok(()),
             Built::Update(update) => {
-                let parent = plan.parents.get(&waiting.parent);
+                if !parents.contains_key(&waiting.parent) {
+                    if let Some(followed) = followed(txn, collection, &waiting.parent).await? {
+                        parents.insert(waiting.parent.clone(), followed);
+                    }
+                }
                 update
-                    .write(txn, collection, index_manager, &plan.host, parent)
+                    .write(
+                        txn,
+                        collection,
+                        index_manager,
+                        &plan.host,
+                        parents.get(&waiting.parent),
+                    )
                     .await
             }
         }
@@ -150,4 +181,48 @@ async fn write(
             Ok(Some(why))
         }
     }
+}
+
+/// The chunk's parent as a filtered replicator matches it, read in the
+/// transaction that writes the vector, not when the page was planned.
+async fn followed(
+    txn: &BasicTxn,
+    chunks: &Collection,
+    parent: &str,
+) -> std::result::Result<Option<FollowedParent>, Unbuilt> {
+    let Some(source) = &chunks.schema().chunk_of else {
+        return Ok(None);
+    };
+    let systemstore = txn.systemstore();
+    let Some(collection) =
+        load_collection_from_systemstore(&systemstore, &source.collection).await?
+    else {
+        return Ok(None);
+    };
+    if collection
+        .schema()
+        .chunked_field(&source.field_name)
+        .is_none()
+    {
+        return Ok(None);
+    }
+    // The parent decides no write here, so an edit to it must not abort the vector.
+    let document = match document::DocID::from_string(parent) {
+        Ok(id) => match collection.resolve_doc_identity(&systemstore, &id).await? {
+            Some((doc_short_id, _)) => {
+                collection
+                    .read_stored_hint(&txn.datastore(), doc_short_id)
+                    .await?
+            }
+            None => None,
+        },
+        Err(_) => None,
+    };
+    Ok(Some(FollowedParent {
+        collection_id: collection.collection_id().to_string(),
+        document: document
+            .as_ref()
+            .and_then(crate::chunk::sync::json)
+            .map(Arc::new),
+    }))
 }

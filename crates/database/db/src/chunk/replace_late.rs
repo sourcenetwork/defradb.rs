@@ -6,12 +6,16 @@
 //! — preparing the new vector outside any regolith transaction via
 //! `PreparedInputMemo` — without storing the superseded-generation chunk.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::sync::Arc;
+
+use blockstore::Blockstore as _;
 
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::Block;
+use defra_core::cid_encoding::CidText;
 use defra_core::merge::{BlockMetadata, MergeOutcome};
 use defra_core::RequestContext;
 use document::{DocID, NormalValue};
@@ -127,10 +131,7 @@ enum LateChunkRead {
     Encrypted,
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Replaces a late old-generation chunk create block on arrival under the
     /// active embedding generation, committing the active-generation chunk and
     /// marking the old-generation composite CID merged without storing it.
@@ -808,6 +809,9 @@ where
             };
             let field_block = Block::from_dag_cbor(&bytes)
                 .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
+            if field_block.delta.priority() == u64::MAX {
+                return Err(MergeError::UnadvanceablePriority);
+            }
             if field_block.encryption.is_some() {
                 return Ok(LateChunkRead::Encrypted);
             }
@@ -829,7 +833,8 @@ where
                     field_delta.field_name
                 )));
             }
-            let value = ciborium::from_reader::<NormalValue, _>(field_delta.data)
+            let mut data = field_delta.data;
+            let value = ciborium::from_reader::<NormalValue, _>(&mut data)
                 .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
             let NormalValue::String(s) = value else {
                 return Err(MergeError::ChunkRejected(format!(
@@ -886,15 +891,15 @@ where
         }
 
         // Nearest first, then by CID, so two peers rebuild the same replacement.
-        let mut frontier: VecDeque<(Cid, usize)> = block
+        let mut frontier: BinaryHeap<Reverse<(usize, CidText, Cid)>> = block
             .heads
             .iter()
             .flatten()
-            .map(|previous| (*previous, 0usize))
+            .map(|previous| Reverse((0usize, CidText::new(previous), *previous)))
             .collect();
         let mut visited: RapidHashSet<Cid> = RapidHashSet::default();
         let mut slice = workers::Budget::new(16);
-        while let Some((previous, depth)) = frontier.pop_front() {
+        while let Some(Reverse((depth, _, previous))) = frontier.pop() {
             if !visited.insert(previous) {
                 continue;
             }
@@ -923,15 +928,8 @@ where
                     .heads
                     .iter()
                     .flatten()
-                    .map(|head| (*head, depth + 1)),
+                    .map(|head| Reverse((depth + 1, CidText::new(head), *head))),
             );
-            let mut pending: Vec<(Cid, usize)> = frontier.drain(..).collect();
-            pending.sort_by(|left, right| {
-                left.1
-                    .cmp(&right.1)
-                    .then(left.0.to_string().cmp(&right.0.to_string()))
-            });
-            frontier.extend(pending);
         }
         Ok(links)
     }
@@ -1059,6 +1057,107 @@ async fn load_followed_parent(
     }))
 }
 
+/// Wire-compatible view of a persisted `p2p::ReplicatorInfo` JSON record for
+/// checking which collections a replicator is subscribed to without depending
+/// on the `p2p` crate.
+#[derive(serde::Deserialize)]
+struct StoredReplicatorCollections {
+    #[serde(rename = "ID")]
+    _id: String,
+    #[serde(rename = "Addresses", default, deserialize_with = "null_as_empty_vec")]
+    _addresses: Vec<String>,
+    #[serde(
+        rename = "CollectionIDs",
+        default,
+        deserialize_with = "null_as_empty_vec"
+    )]
+    collections: Vec<String>,
+    #[serde(
+        rename = "Status",
+        default,
+        deserialize_with = "deserialize_replicator_status"
+    )]
+    _status: u8,
+    #[serde(rename = "LastStatusChange", default)]
+    _last_status_change: chrono::DateTime<chrono::Utc>,
+    #[serde(rename = "Filters", default)]
+    _filters: std::collections::BTreeMap<String, StoredReplicationFilter>,
+    #[serde(rename = "ChunkSources", default)]
+    _chunk_sources: std::collections::BTreeMap<String, String>,
+}
+
+struct StoredReplicationFilter;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredReplicationFilterTagged {
+    Predicate(serde_json::Map<String, serde_json::Value>),
+    Acp {
+        #[serde(rename = "relation")]
+        _relation: String,
+    },
+}
+
+#[derive(serde::Deserialize)]
+struct StoredLegacyFilter {
+    #[serde(rename = "Field")]
+    _field: String,
+    #[serde(rename = "Value")]
+    _value: serde_json::Value,
+}
+
+impl<'de> serde::Deserialize<'de> for StoredReplicationFilter {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value
+            .as_object()
+            .is_some_and(|object| object.contains_key("Field"))
+        {
+            let _: StoredLegacyFilter =
+                serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        } else {
+            let tagged: StoredReplicationFilterTagged =
+                serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+            match tagged {
+                StoredReplicationFilterTagged::Predicate(conditions) => drop(conditions),
+                StoredReplicationFilterTagged::Acp { _relation } => drop(_relation),
+            }
+        }
+        Ok(Self)
+    }
+}
+
+fn deserialize_replicator_status<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize as _;
+    let status = u8::deserialize(deserializer)?;
+    match status {
+        0 | 1 => Ok(status),
+        other => Err(serde::de::Error::custom(format!(
+            "unknown ReplicatorStatus byte: {other}"
+        ))),
+    }
+}
+
+fn null_as_empty_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize as _;
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn decode_replicator_collections(bytes: &[u8]) -> Option<Vec<String>> {
+    serde_json::from_slice::<StoredReplicatorCollections>(bytes)
+        .ok()
+        .map(|record| record.collections)
+}
+
 /// Returns every replicator peer ID subscribed to `collection_id` in `peerstore`.
 async fn subscribed_replicator_peers(
     peerstore: &NamespaceView,
@@ -1079,12 +1178,10 @@ async fn subscribed_replicator_peers(
         let Some(rep_key) = ReplicatorKey::from_bytes(&pair.key) else {
             continue;
         };
-        let Ok(rep_info) = p2p::ReplicatorInfo::from_bytes(&pair.value) else {
+        let Some(collections) = decode_replicator_collections(&pair.value) else {
             continue;
         };
-        if !rep_info.collections.is_empty()
-            && !rep_info.collections.iter().any(|id| id == collection_id)
-        {
+        if !collections.is_empty() && !collections.iter().any(|id| id == collection_id) {
             continue;
         }
         peers.push(rep_key.replicator_id().to_owned());
@@ -1218,19 +1315,19 @@ mod tests {
         )
     }
 
-    fn handler() -> DbMergeHandler<DefraBlockstore> {
+    fn handler() -> (DbMergeHandler, Arc<DefraBlockstore>) {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let blocks = Arc::new(DefraBlockstore::new(db.store().clone(), false));
-        DbMergeHandler::new(db, blocks)
+        (DbMergeHandler::new(db, blocks.clone()), blocks)
     }
 
     /// A vector-only later block is judged by the chunk it heads, not refused.
     #[test]
     fn a_vector_only_late_revision_inherits_the_identity_of_the_chunk_it_heads() {
         workers::block_on(async {
-            let handler = handler();
-            let (create_cid, own_links) = create_revision(&handler.blockstore).await;
-            let block = vector_only_revision(&handler.blockstore, create_cid).await;
+            let (handler, blockstore) = handler();
+            let (create_cid, own_links) = create_revision(&blockstore).await;
+            let block = vector_only_revision(&blockstore, create_cid).await;
 
             let fields = match handler.read_late_chunk_fields(&block).await.unwrap() {
                 LateChunkRead::Plain(fields) => fields,
@@ -1262,13 +1359,9 @@ mod tests {
     #[test]
     fn a_late_revision_that_restates_a_field_keeps_its_own_value() {
         workers::block_on(async {
-            let handler = handler();
-            let (create_cid, _) = create_revision(&handler.blockstore).await;
-            let text = put(
-                &handler.blockstore,
-                &string_field(CHUNK_TEXT_FIELD, "rewritten"),
-            )
-            .await;
+            let (handler, blockstore) = handler();
+            let (create_cid, _) = create_revision(&blockstore).await;
+            let text = put(&blockstore, &string_field(CHUNK_TEXT_FIELD, "rewritten")).await;
             let block = Block::new(
                 CrdtDelta::Composite(defra_core::block::CompositeDeltaPayload {
                     collection_version_id: "version".into(),
@@ -1289,3 +1382,7 @@ mod tests {
         .unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/chunk/replace_late_replicator.rs"]
+mod replicator_record_tests;

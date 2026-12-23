@@ -12,7 +12,7 @@ use storage::keys::chunk_embed_log;
 use super::error::{Error, Result};
 use crate::collection::Collection;
 use crate::database::DB;
-use crate::event::emission::{FollowedParent, TxnBroadcaster};
+use crate::event::emission::TxnBroadcaster;
 use crate::index::vector::engine::diskann::CodeCaches;
 use crate::merge::governance::LocalCommitRelease;
 use crate::owed::{first_page, Page, PageSize, Planned, Requests, Worked};
@@ -31,6 +31,9 @@ const YIELD_EVERY: u32 = 256;
 pub(crate) struct Plan {
     pub(crate) name: String,
     pub(crate) short_id: u32,
+    /// The embedding generation the page's chunks belong to, which is what a
+    /// pace measures: a switch keeps the short ID but changes this.
+    pub(crate) generation: Option<String>,
     pub(crate) first: u64,
     pub(crate) through: u64,
     /// Whether more may be owed behind the page.
@@ -52,8 +55,6 @@ pub(crate) struct Plan {
     pub(crate) runs: AtomicU32,
     /// Why the chunks that got no vector got none.
     pub(crate) failed: RapidHashMap<u64, String>,
-    /// The parents, by docID, as a filtered replicator decides their chunks.
-    pub(crate) parents: RapidHashMap<String, FollowedParent>,
     pub(crate) host: Host,
 }
 
@@ -122,6 +123,7 @@ impl Plan {
         Self {
             name: name.to_string(),
             short_id,
+            generation: None,
             first: 0,
             through: 0,
             full: false,
@@ -134,7 +136,6 @@ impl Plan {
             writes: MOST,
             runs: AtomicU32::new(0),
             failed: RapidHashMap::default(),
-            parents: RapidHashMap::default(),
             host,
         }
     }
@@ -168,6 +169,7 @@ pub(super) fn test_plan(order: &[u64], retried: &[u64]) -> Plan {
     Plan {
         name: "Article__body_chunk".into(),
         short_id: 1,
+        generation: None,
         first: 0,
         through: 0,
         full: false,
@@ -180,7 +182,6 @@ pub(super) fn test_plan(order: &[u64], retried: &[u64]) -> Plan {
         writes: MOST,
         runs: AtomicU32::new(0),
         failed: RapidHashMap::default(),
-        parents: RapidHashMap::default(),
         host: Host::default(),
     }
 }
@@ -221,6 +222,7 @@ async fn read(
         return Ok(None);
     };
     let mut plan = Plan::new(name, short_id, Host::of(db)?);
+    plan.generation = collection.schema().embedding_generation.clone();
     plan.first = *first;
     plan.full = entries.len() >= size;
     let mut seen = RapidHashSet::default();
@@ -245,7 +247,7 @@ async fn read(
             .map(|chunk| without_vector(collection, chunk));
         match (chunk, missing) {
             (Some(chunk), Some(missing)) if !missing.is_empty() => {
-                owes(db, snapshot, collection, &mut plan, item, &chunk, &missing).await?;
+                owes(db, collection, &mut plan, item, &chunk, &missing).await?;
                 // Only a chunk the plan waits for is asked, so only it can be retried.
                 if page.retried.contains(&item) && plan.waiting.contains_key(&item) {
                     plan.retried.insert(item);
@@ -277,7 +279,6 @@ pub(super) fn without_vector<'a>(
 
 async fn owes(
     db: &DB,
-    snapshot: &DbTxn,
     collection: &Collection,
     plan: &mut Plan,
     item: u64,
@@ -313,39 +314,7 @@ async fn owes(
         .and_then(NormalValue::as_str)
         .unwrap_or_default()
         .to_string();
-    if !plan.parents.contains_key(&parent) {
-        if let Some(followed) = followed(db, snapshot, collection, &parent).await? {
-            plan.parents.insert(parent.clone(), followed);
-        }
-    }
     plan.waiting.insert(item, Waiting { parent, vectors });
     plan.order.push(item);
     Ok(())
-}
-
-/// The chunk's parent as a filtered replicator matches it.
-async fn followed(
-    db: &DB,
-    snapshot: &DbTxn,
-    chunks: &Collection,
-    parent: &str,
-) -> Result<Option<FollowedParent>> {
-    let Some(collection) = crate::chunk::access::parent_collection(db, chunks.schema())? else {
-        return Ok(None);
-    };
-    let document = match document::DocID::from_string(parent) {
-        Ok(id) => {
-            collection
-                .get_by_doc_id(&snapshot.datastore()?, &snapshot.systemstore()?, &id)
-                .await?
-        }
-        Err(_) => None,
-    };
-    Ok(Some(FollowedParent {
-        collection_id: collection.collection_id().to_string(),
-        document: document
-            .as_ref()
-            .and_then(crate::chunk::sync::json)
-            .map(Arc::new),
-    }))
 }

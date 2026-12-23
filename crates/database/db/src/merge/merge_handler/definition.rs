@@ -1,10 +1,7 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Process a CollectionDefinition delta - register synced collection schema in systemstore.
     ///
     /// When a peer receives collection definition blocks via block sync, this method
@@ -125,7 +122,22 @@ where
                         .map(ToString::to_string)
                         .find(|head| prev_fields.iter().any(|field| field.id == *head))
                         .unwrap_or_else(|| field_cid.to_string());
-                    let replaced = prev_fields.iter().find(|field| field.id == field_id);
+                    // A field the previous version held with no ID — a primary
+                    // self-reference the parser leaves out — has no block for
+                    // a head to name, so its patch writes a block with no
+                    // heads. That block's ID is its own CID, and the field it
+                    // supersedes is the unnamed one of the same name: without
+                    // it the block's omitted kind and relation would default
+                    // to `Scalar(None)` and overwrite the self-reference.
+                    let replaced = prev_fields
+                        .iter()
+                        .find(|field| field.id == field_id)
+                        .or_else(|| {
+                            let name = field_payload.name.as_deref()?;
+                            prev_fields
+                                .iter()
+                                .find(|field| field.id.is_empty() && field.name == name)
+                        });
                     let field_desc =
                         self.field_definition_to_description(field_payload, &field_id, replaced)?;
                     changed_fields.push(field_desc);
@@ -148,6 +160,17 @@ where
         let mut fields = prev_fields;
         for field in changed_fields {
             if let Some(existing) = fields.iter_mut().find(|existing| existing.id == field.id) {
+                *existing = field;
+            } else if let Some(existing) = fields
+                .iter_mut()
+                .find(|existing| existing.id.is_empty() && existing.name == field.name)
+            {
+                // A field no block ever stated holds no ID: a primary
+                // self-reference inside a set, whose block the parser leaves
+                // out, is one. A patch numbers such a field and writes it a
+                // block, and that block is the same field, so it takes the
+                // place the version already gives it rather than being
+                // dropped for a name it shares.
                 *existing = field;
             } else if !fields.iter().any(|existing| existing.name == field.name) {
                 fields.push(field);
@@ -374,12 +397,11 @@ where
             if let Some(error) = self.chunk_parent_error(&systemstore, &schema).await? {
                 return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
             }
-            schema.root_id = crate::collection::ensure_persisted_collection_short_id(
-                &systemstore,
-                &collection_id,
-            )
-            .await
-            .map_err(MergeError::Database)?;
+            schema.root_id = self
+                .db
+                .ensure_persisted_collection_short_id(&systemstore, &collection_id)
+                .await
+                .map_err(MergeError::Database)?;
 
             crate::collection::parts::prepare(self.db.store().as_ref(), &systemstore, &schema)
                 .await

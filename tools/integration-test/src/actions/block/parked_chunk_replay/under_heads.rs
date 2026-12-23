@@ -14,7 +14,7 @@ use super::{install_custom_vector_fixture, records, vector, SDL};
 struct Node {
     database: Arc<db::DB>,
     blocks: Arc<DefraBlockstore>,
-    handler: DbMergeHandler<DefraBlockstore>,
+    handler: DbMergeHandler,
 }
 
 impl Node {

@@ -24,7 +24,7 @@ pub use kind::KIND;
 pub use status::EmbeddingStatus;
 
 pub(crate) use kept::owe_kept;
-pub(crate) use kind::{kind, target};
+pub(crate) use kind::{kind, target, Paces};
 
 use query::error::{QueryError, Result};
 

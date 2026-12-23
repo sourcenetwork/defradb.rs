@@ -20,4 +20,4 @@ pub(crate) use cleanup::{past_entries, remove_page};
 pub use kind::KIND;
 pub(crate) use kind::{kind, target};
 pub(crate) use mode::kept_in_other_mode;
-pub(crate) use record::{decode_record, encode_record, Frame};
+pub(crate) use record::{encode_record, Frame};

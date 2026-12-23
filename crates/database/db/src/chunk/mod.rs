@@ -6,13 +6,14 @@
 
 pub use chunk_split::{hash, split};
 
-pub use config::chunk_config;
+pub use config::{chunk_config, chunk_cutter};
 pub use owner::ChunkOwner;
 pub use user_writes::ensure_admin_changeable;
 
 pub mod access;
 mod config;
 pub mod embed;
+#[cfg(feature = "p2p")]
 pub(crate) mod follow;
 pub mod guard;
 pub mod id;

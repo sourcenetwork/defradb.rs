@@ -33,6 +33,9 @@
 \*   - TakeSecondFirst: the merge guard lets another node's first block of a
 \*     stored chunk carry another vector. Without it each node refuses the other's
 \*     block and keeps its own vector (MC_ChunkFirstBlocks_Red_RefuseSecondFirst).
+\*     The guard has no first-block parameter: it permits any later block to
+\*     change a vector, so it permits a second first block's too, and the FALSE
+\*     mode models the older guard that refused every change to a stored chunk.
 \*   - Register: the vector's register keeps the greater value. Without it the
 \*     block that arrived last wins, so each node ends on the other's vector
 \*     (MC_ChunkFirstBlocks_Red_LastWins).

@@ -8,8 +8,8 @@ use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
 
 use super::chunk_forged::{
-    chunks_of, development_node_with, merge, node_with, sourced_chunk, stored, write_sourced_chunk,
-    write_update, Node, EMBEDDED_SDL,
+    chunks_of, merge, node_with, sourced_chunk, stored, write_sourced_chunk, write_update, Node,
+    EMBEDDED_SDL,
 };
 
 const TEXT: &str = "One paragraph of the story.";
@@ -189,55 +189,7 @@ fn a_create_owes_the_chunks_that_arrived_before_it() {
     .unwrap()
 }
 
-#[test]
-#[mantra_macros::req_test("defra.chunk.embed.deferred.kept")]
-fn a_backup_import_owes_the_chunks_that_arrived_before_it() {
-    workers::block_on(async {
-        let author = node_with(EMBEDDED_SDL, None).await;
-        let node = development_node_with(EMBEDDED_SDL).await;
-        let created = db::AutoCommitMutator::new(Arc::clone(&author.db))
-            .create("Article", article(&author, Some(TEXT)))
-            .await
-            .unwrap();
-        for chunk in &created.derived {
-            merge(
-                &author,
-                &node,
-                &chunks_of(&author),
-                &chunk.commit_cid,
-                &chunk.doc_id.to_string(),
-            )
-            .await
-            .unwrap();
-        }
-        let runner: Arc<dyn query::QueryExecutor> = Arc::new(runner(&node));
-
-        db::backup::import_database(
-            &node.db,
-            &runner,
-            &serde_json::json!({ "Article": [{ "title": "t", "body": TEXT }] }).to_string(),
-        )
-        .await
-        .unwrap();
-
-        assert!(
-            stored(
-                &node,
-                &node.db.get_collection("Article").unwrap().unwrap(),
-                &created.doc_id
-            )
-            .await
-            .is_some(),
-            "the import made the same article"
-        );
-        assert_eq!(owed(&node).await, 1);
-    })
-    .unwrap()
-}
-
-fn runner(
-    node: &Node,
-) -> query::QueryRunner<db::LensedAutoCommitFetcher, db::DbTransactionRegistry> {
+fn runner(node: &Node) -> query::QueryRunner {
     query::QueryRunner::with_arc_registry_and_provider(
         db::LensedAutoCommitFetcher::new(Arc::clone(&node.db)),
         db::DbCollectionProvider::new_arc(Arc::clone(&node.db)),

@@ -41,7 +41,7 @@ fn sdl(name: &str) -> String {
 
 struct Node {
     db: Arc<DB>,
-    nac: Arc<NacManager<PersistentZanzibarStore>>,
+    nac: Arc<NacManager>,
 }
 
 async fn node(config: NacConfig) -> Node {

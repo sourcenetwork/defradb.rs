@@ -22,15 +22,17 @@ pub(crate) struct Plan {
     full: bool,
 }
 
-/// Asks the next pass for what the collection deleted in `txn` owes.
-pub(crate) fn ask_on_commit(
-    txn: &crate::txn::DbTxn,
+/// Asks the next pass for what the collection deleted in `systemstore` owes.
+pub(crate) async fn ask_on_commit(
+    systemstore: &NamespaceView,
     requests: &Requests,
 ) -> crate::error::Result<()> {
     let requests = requests.clone();
-    txn.on_commit(storage::corekv::OnCommit::Sync(Box::new(move || {
-        requests.request(super::kind::GONE)
-    })))?;
+    systemstore
+        .on_commit(storage::corekv::OnCommit::Sync(Box::new(move || {
+            requests.request(super::kind::GONE)
+        })))
+        .await?;
     Ok(())
 }
 
