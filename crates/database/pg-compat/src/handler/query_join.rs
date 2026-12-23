@@ -22,6 +22,7 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use serde_json::Value;
 use tracing::debug;
 
+use crate::bridge::expr::Filter;
 use crate::bridge::join::{JoinClause, JoinItem, JoinPlan};
 use crate::bridge::JoinType;
 
@@ -135,13 +136,15 @@ impl DefraQueryHandler {
                         KeyPredicate::Empty => {
                             // Let the backend validate predicates even when
                             // this input cannot contribute any rows.
-                            let filter = format!("{}: {{_in: []}}", join.right.field);
-                            scratch.debit(filter.capacity())?;
-                            predicates.push(filter);
+                            predicates.push(Filter::Compare(
+                                &join.right.field,
+                                "_in",
+                                Box::new(Filter::List(Vec::new())),
+                            ));
                         }
                         KeyPredicate::In(predicate) => {
                             scratch.debit(predicate.capacity())?;
-                            predicates.push(predicate);
+                            predicates.push(Filter::Raw(predicate.into()));
                         }
                         KeyPredicate::Scan => {}
                     }
@@ -208,48 +211,52 @@ impl DefraQueryHandler {
     }
 }
 
-/// Size the whole request before copying any predicate. Write directly
-/// into its final buffer so large WHERE clauses need no temporary join.
+// Measure escaped literals with the same writer that emits the request.
+impl io::Write for Budget {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.debit(bytes.len())
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Charge the whole request before allocating its only text buffer.
 fn join_request(
     table: &str,
-    filters: &[impl AsRef<str>],
+    filters: &[Filter<'_>],
     fields: &str,
     mut scratch: Budget,
 ) -> PgWireResult<String> {
+    let available = scratch.0;
+    write_request(&mut scratch, table, filters, fields).map_err(|_| Budget::exceeded())?;
+    let mut request = Vec::with_capacity(available - scratch.0);
+    write_request(&mut request, table, filters, fields).expect("writing to a Vec cannot fail");
+    Ok(String::from_utf8(request).expect("GraphQL is UTF-8"))
+}
+
+fn write_request(
+    out: &mut impl io::Write,
+    table: &str,
+    filters: &[Filter<'_>],
+    fields: &str,
+) -> io::Result<()> {
     let (prefix, suffix) = match filters.len() {
         0 => ("", ""),
         1 => ("(filter: {", "})"),
         _ => ("(filter: {_and: [{", "}]})"),
     };
-    let separator = "}, {";
-    let fixed = "query { ".len()
-        + table.len()
-        + prefix.len()
-        + suffix.len()
-        + " { ".len()
-        + fields.len()
-        + " } }".len();
-    let available = scratch.0;
-    scratch.debit(fixed)?;
-    scratch.debit(filters.len().saturating_sub(1) * separator.len())?;
-    for filter in filters {
-        scratch.debit(filter.as_ref().len())?;
-    }
-    let mut request = String::with_capacity(available - scratch.0);
-    request.push_str("query { ");
-    request.push_str(table);
-    request.push_str(prefix);
+    write!(out, "query {{ {table}{prefix}")?;
     for (i, filter) in filters.iter().enumerate() {
         if i != 0 {
-            request.push_str(separator);
+            out.write_all(b"}, {")?;
         }
-        request.push_str(filter.as_ref());
+        filter.write(out)?;
     }
-    request.push_str(suffix);
-    request.push_str(" { ");
-    request.push_str(fields);
-    request.push_str(" } }");
-    Ok(request)
+    write!(out, "{suffix} {{ {fields} }} }}")
 }
 
 fn build_field_list(plan: &JoinPlan, table: usize, group: Option<&GroupedJoin<'_>>) -> String {
@@ -1164,8 +1171,18 @@ mod walk_tests {
         .collect();
         let mut plan = plan(&sql);
         let bound = BoundJoin::bind(&mut plan, &schemas).unwrap();
-        assert_eq!(bound.filters[0], [r#"active: {_eq: "false"}"#]);
-        assert_eq!(bound.filters[1], ["active: {_eq: false}"]);
+        let rendered: Vec<_> = bound
+            .filters
+            .iter()
+            .map(|slot| slot.iter().map(Filter::render).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(
+            rendered,
+            [
+                vec![r#"active: {_eq: "false"}"#],
+                vec!["active: {_eq: false}"]
+            ]
+        );
         assert_eq!(bound.plan.tables[0], "users");
         let join = &bound.plan.joins[0];
         assert_eq!(bound.plan.qualifiers[join.left.slot()], "a");

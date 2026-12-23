@@ -20,7 +20,8 @@ pub struct PullTarget {
     /// the serving one when it holds the answer's definition, else the one
     /// being built.
     pub compare: u64,
-    /// Every live generation of the answer's definition, `compare` first.
+    /// The generations of the answer's definition that take other nodes'
+    /// versions, `compare` first.
     pub generations: Vec<u64>,
 }
 

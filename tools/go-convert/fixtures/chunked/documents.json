@@ -1,0 +1,509 @@
+[
+  {
+    "request": "query { Secret(showDeleted: true) { _docID _deleted value } }",
+    "data": {
+      "Secret": [
+        {
+          "_deleted": false,
+          "_docID": "bae-41b052dc-d94e-5421-b4cb-8e9fcf1095d4",
+          "value": "hidden"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { Secret { _docID } }",
+    "data": {
+      "Secret": [
+        {
+          "_docID": "bae-41b052dc-d94e-5421-b4cb-8e9fcf1095d4"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-41b052dc-d94e-5421-b4cb-8e9fcf1095d4\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreidbqnhvhj5qkidp6vsfmlcvlexgvoinbjdamf73onomtug6x73fx4",
+          "docID": "bae-41b052dc-d94e-5421-b4cb-8e9fcf1095d4",
+          "fieldName": "value",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreibhk5nwkqwxrydclyntv6jgpf2c6zoxgnljh44tnjc4lzx72sz5iy",
+          "docID": "bae-41b052dc-d94e-5421-b4cb-8e9fcf1095d4",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreidbqnhvhj5qkidp6vsfmlcvlexgvoinbjdamf73onomtug6x73fx4",
+              "fieldName": "value"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { User(showDeleted: true) { _docID _deleted age name } }",
+    "data": {
+      "User": [
+        {
+          "_deleted": false,
+          "_docID": "bae-c98c1b50-c2f3-56a9-93da-b08f3135bec3",
+          "age": 38,
+          "name": "Ada"
+        },
+        {
+          "_deleted": false,
+          "_docID": "bae-92e5c0cf-b178-512d-a46c-f3ad030281ae",
+          "age": 45,
+          "name": "Grace"
+        },
+        {
+          "_deleted": false,
+          "_docID": "bae-c0ef2016-b578-5af2-b60f-742483abbf62",
+          "age": 86,
+          "name": "Hopper"
+        },
+        {
+          "_deleted": true,
+          "_docID": "bae-d7c2b19a-8fc5-591f-9eef-70b77db7f6c9",
+          "age": 1,
+          "name": "Gone"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { User { _docID } }",
+    "data": {
+      "User": [
+        {
+          "_docID": "bae-c98c1b50-c2f3-56a9-93da-b08f3135bec3"
+        },
+        {
+          "_docID": "bae-92e5c0cf-b178-512d-a46c-f3ad030281ae"
+        },
+        {
+          "_docID": "bae-c0ef2016-b578-5af2-b60f-742483abbf62"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-c98c1b50-c2f3-56a9-93da-b08f3135bec3\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreibppk7indi7xudzyth6eevhayanc67dxukyyjzaqae5dmsmilldsq",
+          "docID": "bae-c98c1b50-c2f3-56a9-93da-b08f3135bec3",
+          "fieldName": "age",
+          "height": 3,
+          "links": []
+        },
+        {
+          "cid": "bafyreianwsahtweczlkpa7n63nohapprgd6ggzt2fv26wzoelcickx3ajq",
+          "docID": "bae-c98c1b50-c2f3-56a9-93da-b08f3135bec3",
+          "fieldName": "age",
+          "height": 2,
+          "links": []
+        },
+        {
+          "cid": "bafyreidzuqzbn7wwndjc53txvxjumetdndjzso6xcg4cck6yk5ubkizfca",
+          "docID": "bae-c98c1b50-c2f3-56a9-93da-b08f3135bec3",
+          "fieldName": "age",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreiagy3gkz5oanezbsrfmqn52hfokfveuif4afb5kyxra3nnguwxyti",
+          "docID": "bae-c98c1b50-c2f3-56a9-93da-b08f3135bec3",
+          "fieldName": "name",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreifaikkfwkybxof3nan2ij42noub3zfsubhbachq3yfqelddshodoq",
+          "docID": "bae-c98c1b50-c2f3-56a9-93da-b08f3135bec3",
+          "fieldName": "_C",
+          "height": 3,
+          "links": [
+            {
+              "cid": "bafyreibppk7indi7xudzyth6eevhayanc67dxukyyjzaqae5dmsmilldsq",
+              "fieldName": "age"
+            }
+          ]
+        },
+        {
+          "cid": "bafyreid4lc2l6vdqisezslwhy23vdp5slhzpkjc7q5hrzpe3h25vorj3aq",
+          "docID": "bae-c98c1b50-c2f3-56a9-93da-b08f3135bec3",
+          "fieldName": "_C",
+          "height": 2,
+          "links": [
+            {
+              "cid": "bafyreianwsahtweczlkpa7n63nohapprgd6ggzt2fv26wzoelcickx3ajq",
+              "fieldName": "age"
+            }
+          ]
+        },
+        {
+          "cid": "bafyreicoe7prmb45tkmcwc6ge4nxtjddrofguguyz2tx3ronqikcrf736q",
+          "docID": "bae-c98c1b50-c2f3-56a9-93da-b08f3135bec3",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreiagy3gkz5oanezbsrfmqn52hfokfveuif4afb5kyxra3nnguwxyti",
+              "fieldName": "name"
+            },
+            {
+              "cid": "bafyreidzuqzbn7wwndjc53txvxjumetdndjzso6xcg4cck6yk5ubkizfca",
+              "fieldName": "age"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-92e5c0cf-b178-512d-a46c-f3ad030281ae\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreiahtmgoqyynzmwckmvrt5gyfel3durf4gnqmieev4zzokzg2avlsm",
+          "docID": "bae-92e5c0cf-b178-512d-a46c-f3ad030281ae",
+          "fieldName": "age",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreiaogoyod6mbnksscssgzelqwoeocfxirv5wp445ptt5jmjbiv4ziu",
+          "docID": "bae-92e5c0cf-b178-512d-a46c-f3ad030281ae",
+          "fieldName": "name",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreih76ps77wjat76xppifkcfgipjxue3zjinzv7d27mg466dv5vnfgm",
+          "docID": "bae-92e5c0cf-b178-512d-a46c-f3ad030281ae",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreiahtmgoqyynzmwckmvrt5gyfel3durf4gnqmieev4zzokzg2avlsm",
+              "fieldName": "age"
+            },
+            {
+              "cid": "bafyreiaogoyod6mbnksscssgzelqwoeocfxirv5wp445ptt5jmjbiv4ziu",
+              "fieldName": "name"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-c0ef2016-b578-5af2-b60f-742483abbf62\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreigtq2hchxgaapg7yb3bww24gty6wnunbyebtcf2qp6cczdzpuxuya",
+          "docID": "bae-c0ef2016-b578-5af2-b60f-742483abbf62",
+          "fieldName": "age",
+          "height": 2,
+          "links": []
+        },
+        {
+          "cid": "bafyreigbpngtgceyeeecusrv73r4kxejqkzkgz57ip7f745bhkaasrfyve",
+          "docID": "bae-c0ef2016-b578-5af2-b60f-742483abbf62",
+          "fieldName": "age",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreic4o4tw6fao3b22f4aad6nqem7pcjdabnu44wmztoqna5hzrwfqjm",
+          "docID": "bae-c0ef2016-b578-5af2-b60f-742483abbf62",
+          "fieldName": "name",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreianbzuj5d2j3odfpdrkrrwrq5kmcxnogpwlfr55mvuwnnwb5gra3u",
+          "docID": "bae-c0ef2016-b578-5af2-b60f-742483abbf62",
+          "fieldName": "_C",
+          "height": 2,
+          "links": [
+            {
+              "cid": "bafyreigtq2hchxgaapg7yb3bww24gty6wnunbyebtcf2qp6cczdzpuxuya",
+              "fieldName": "age"
+            }
+          ]
+        },
+        {
+          "cid": "bafyreifiisl2muqpgm7zasnf7ocopzll6jpziw5narx6qvncuvuotcltdu",
+          "docID": "bae-c0ef2016-b578-5af2-b60f-742483abbf62",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreic4o4tw6fao3b22f4aad6nqem7pcjdabnu44wmztoqna5hzrwfqjm",
+              "fieldName": "name"
+            },
+            {
+              "cid": "bafyreigbpngtgceyeeecusrv73r4kxejqkzkgz57ip7f745bhkaasrfyve",
+              "fieldName": "age"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-d7c2b19a-8fc5-591f-9eef-70b77db7f6c9\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreic4e54gjuwdjbc6qrowcgpptyfnrsldmpemtuxmfcg7umvftap7k4",
+          "docID": "bae-d7c2b19a-8fc5-591f-9eef-70b77db7f6c9",
+          "fieldName": "age",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreichqubllybpibj3gnk2enmk3dfkwz7iqyfge63vinsbdrz4zyswzq",
+          "docID": "bae-d7c2b19a-8fc5-591f-9eef-70b77db7f6c9",
+          "fieldName": "name",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreig6ldakmsyp3sh3naj6frfgi54yy2lb4qxkb5s27yiqmuupdvy7ty",
+          "docID": "bae-d7c2b19a-8fc5-591f-9eef-70b77db7f6c9",
+          "fieldName": "_C",
+          "height": 2,
+          "links": []
+        },
+        {
+          "cid": "bafyreid7xwqxwlnc66bsdabnmpwikl6gaubkrthkag7dtsfrkjbbizkrgy",
+          "docID": "bae-d7c2b19a-8fc5-591f-9eef-70b77db7f6c9",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreic4e54gjuwdjbc6qrowcgpptyfnrsldmpemtuxmfcg7umvftap7k4",
+              "fieldName": "age"
+            },
+            {
+              "cid": "bafyreichqubllybpibj3gnk2enmk3dfkwz7iqyfge63vinsbdrz4zyswzq",
+              "fieldName": "name"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { Book(showDeleted: true) { _docID _deleted title } }",
+    "data": {
+      "Book": [
+        {
+          "_deleted": false,
+          "_docID": "bae-9b8c4eab-173a-52eb-bebe-e1f26b18bd74",
+          "title": "Dune Messiah"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { Book { _docID } }",
+    "data": {
+      "Book": [
+        {
+          "_docID": "bae-9b8c4eab-173a-52eb-bebe-e1f26b18bd74"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-9b8c4eab-173a-52eb-bebe-e1f26b18bd74\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreigi3i2hsnswbsef2mrg3s4sz4d7m3xuv7k6lvkvuyd2rl5qf6545y",
+          "docID": "bae-9b8c4eab-173a-52eb-bebe-e1f26b18bd74",
+          "fieldName": "title",
+          "height": 2,
+          "links": []
+        },
+        {
+          "cid": "bafyreibegvlcaypva6wv4klomuay2jhq3kcqp35vxmcp5jhl6jcirig7qe",
+          "docID": "bae-9b8c4eab-173a-52eb-bebe-e1f26b18bd74",
+          "fieldName": "title",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreias36hdy4wttkdxj7en7c5fbrtuhtebjogz2f5yrwyf6xdotfxfl4",
+          "docID": "bae-9b8c4eab-173a-52eb-bebe-e1f26b18bd74",
+          "fieldName": "_C",
+          "height": 2,
+          "links": [
+            {
+              "cid": "bafyreigi3i2hsnswbsef2mrg3s4sz4d7m3xuv7k6lvkvuyd2rl5qf6545y",
+              "fieldName": "title"
+            }
+          ]
+        },
+        {
+          "cid": "bafyreibeiwa6elm4b47atljlr5tg2htustvi5dlobbfjznhh5krlfpcjz4",
+          "docID": "bae-9b8c4eab-173a-52eb-bebe-e1f26b18bd74",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreibegvlcaypva6wv4klomuay2jhq3kcqp35vxmcp5jhl6jcirig7qe",
+              "fieldName": "title"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { Item(showDeleted: true) { _docID _deleted qty sku } }",
+    "data": {
+      "Item": [
+        {
+          "_deleted": false,
+          "_docID": "bae-9aad1913-9a13-5950-823d-5b37b878d542",
+          "qty": 3,
+          "sku": "A-1"
+        },
+        {
+          "_deleted": false,
+          "_docID": "bae-de9444f9-4175-5025-8a47-0b11a5c87598",
+          "qty": 5,
+          "sku": "B-2"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { Item { _docID } }",
+    "data": {
+      "Item": [
+        {
+          "_docID": "bae-9aad1913-9a13-5950-823d-5b37b878d542"
+        },
+        {
+          "_docID": "bae-de9444f9-4175-5025-8a47-0b11a5c87598"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-9aad1913-9a13-5950-823d-5b37b878d542\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreiba64qydoieps4ef5mm5cdwqmhp64rravwmjho2wnq4uj3cbminq4",
+          "docID": "bae-9aad1913-9a13-5950-823d-5b37b878d542",
+          "fieldName": "qty",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreibftdqinkb2qn2ybhcupfmoqgaebsfvkz7eznes5qt4b5y3p5haiu",
+          "docID": "bae-9aad1913-9a13-5950-823d-5b37b878d542",
+          "fieldName": "sku",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreidwsm2zmuuzq5nduielmrmvltt46il4vf6jtzils5t4cmjjkgl2ia",
+          "docID": "bae-9aad1913-9a13-5950-823d-5b37b878d542",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreiba64qydoieps4ef5mm5cdwqmhp64rravwmjho2wnq4uj3cbminq4",
+              "fieldName": "qty"
+            },
+            {
+              "cid": "bafyreibftdqinkb2qn2ybhcupfmoqgaebsfvkz7eznes5qt4b5y3p5haiu",
+              "fieldName": "sku"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-de9444f9-4175-5025-8a47-0b11a5c87598\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreigehzqemucdo6l2cecfsno2sc6vcs7cw56wzy22xg4ctwulakksym",
+          "docID": "bae-de9444f9-4175-5025-8a47-0b11a5c87598",
+          "fieldName": "qty",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreigibich4h42mdj763ad5flithzbvtlhw6d7z7fda5dffden3gyluu",
+          "docID": "bae-de9444f9-4175-5025-8a47-0b11a5c87598",
+          "fieldName": "sku",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreidnhl6p3cncrwci5xiuy32wicgdgqd6cvvvq6ui23uxlt4a4fyifi",
+          "docID": "bae-de9444f9-4175-5025-8a47-0b11a5c87598",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreigehzqemucdo6l2cecfsno2sc6vcs7cw56wzy22xg4ctwulakksym",
+              "fieldName": "qty"
+            },
+            {
+              "cid": "bafyreigibich4h42mdj763ad5flithzbvtlhw6d7z7fda5dffden3gyluu",
+              "fieldName": "sku"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(filter: {fieldName: {_eq: null}}) { cid height links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreiekyl3jwhss3elds3d5tfp5kivf5o535vwtsiuj57n73oaitbbzba",
+          "height": 2,
+          "links": [
+            {
+              "cid": "bafyreias36hdy4wttkdxj7en7c5fbrtuhtebjogz2f5yrwyf6xdotfxfl4",
+              "fieldName": "_C"
+            }
+          ]
+        },
+        {
+          "cid": "bafyreieo54nw3ezyglg4qzlewjn7tv45evk7agpbgnnbgwskt4ns55kwz4",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreibeiwa6elm4b47atljlr5tg2htustvi5dlobbfjznhh5krlfpcjz4",
+              "fieldName": "_C"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

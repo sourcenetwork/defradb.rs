@@ -102,13 +102,10 @@ impl crate::database::DB {
                 && old_schema.view_storage.is_stored()
                 && !new_schema.view_storage.is_stored()
             {
-                views::generation::abandon_build(
-                    &txn.headstore()?,
-                    &txn.datastore()?,
-                    new_schema.root_id,
-                    true,
-                )
-                .await?;
+                views::generation::abandon_build(&txn.headstore()?, new_schema.root_id, true)
+                    .await?;
+                self.sweep_view_generations_on_commit(&txn.datastore()?)
+                    .await?;
             }
             // Between the two stored variants only the view-level tree
             // changes: kept and edited, or built per pull.
@@ -147,6 +144,7 @@ impl crate::database::DB {
             )
             .await?;
         }
+        let lens_collection = has_transform(&new_schema).then(|| new_schema.collection_id.clone());
         if new_schema.is_active || old_schema.is_active {
             let cached_collection = match new_schema.is_active {
                 true => Some(
@@ -177,6 +175,18 @@ impl crate::database::DB {
                             cache.remove_id(&new_schema.collection_id);
                         }
                     }
+                    cache
+                });
+            })))?;
+        }
+        if let Some(collection_id) = lens_collection {
+            // The cached version may be another one: a transform anywhere in
+            // the history puts a lens in it.
+            let collections = std::sync::Arc::clone(&self.collections);
+            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    cache.note_lens(&collection_id);
                     cache
                 });
             })))?;

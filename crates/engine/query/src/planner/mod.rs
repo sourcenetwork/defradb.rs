@@ -23,6 +23,7 @@ mod mapping;
 mod traits;
 pub mod vector_routing;
 mod view_builder;
+mod view_source;
 
 pub use crate::doc::{Doc, DocFields, DocStatus};
 pub use builder::{PlanResult, Planner};

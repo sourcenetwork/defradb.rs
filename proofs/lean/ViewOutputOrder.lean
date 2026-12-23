@@ -51,9 +51,20 @@ The Rust this models. Existing: `crates/engine/query/src/plan/orderby.rs`
 (`OrderByNode::compare_docs_static`), and
 `crates/engine/query/src/plan/type_join/type_join_many/children.rs`
 (`order_children`, and `scan_children_of`, which today can stop at the limit
-before `order_children` runs). Planned: for a view's query, the docID key
-appended in both sorts, and no scan stopping at a limit unless it already
-delivers the full order (#3647). `crates/engine/query/src/plan/lens_node.rs`
+before `order_children` runs). For a view's query,
+`crates/engine/query/src/planner/view_source.rs` (`Planner::view_source_select`,
+`break_ties`) appends the docID key to the top-level order, to each related
+list's order and to each relation aggregate target's order, or orders by docID
+alone where there is no order, so both sorts compare the full order. A scan
+stops at a limit only when its index delivers that full order: an index
+orders a list only when it covers every sort key
+(`crates/engine/query/src/planner/index_selection/conditions.rs`,
+`can_be_ordered_by_index`), and none of the user's indexes covers the docID
+key after them. A nested `limit` and `offset`, and an aggregate target's, are
+applied to the sorted list (`page`) by
+`crates/engine/query/src/plan/view_rows.rs` (`ViewRowsNode`), through the
+query runner's `apply_relation_limits` and `compute_relation_aggregates`.
+`crates/engine/query/src/plan/lens_node.rs`
 (`LensNode`) already reads its source plan's documents in the order that plan
 gives them. The model assumes the existing field comparison is a total
 preorder, as `compare_values` intends.

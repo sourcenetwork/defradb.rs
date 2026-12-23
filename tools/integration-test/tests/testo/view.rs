@@ -13,6 +13,7 @@ mod one_to_one {
 }
 mod generation {
     mod activation;
+    mod cleanup;
     mod follow_up;
     mod truncate;
 }
@@ -39,6 +40,7 @@ mod simple {
     mod read_order;
     mod refresh_atomic;
     mod simple;
+    mod stored_query;
     mod streaming_cache;
     mod transform_cid_presence;
     mod transform_restart;

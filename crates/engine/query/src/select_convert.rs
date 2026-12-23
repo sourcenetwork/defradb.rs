@@ -1,137 +1,164 @@
-/// Convert a Rust `Select` into a Go-compatible `request.Select` JSON object.
-///
-/// Go's `request.Select` uses PascalCase keys and `immutable.Option[T]` which
-/// serializes as `null` when empty or the bare value when present.
-pub fn select_to_go_json(select: &crate::Select) -> serde_json::Value {
-    let fields: Vec<serde_json::Value> = select
-        .fields
-        .iter()
-        .map(|f| match f {
-            crate::mapper::Requestable::Field(field) => {
-                let mut m = serde_json::Map::new();
-                m.insert("Name".into(), serde_json::Value::String(field.name.clone()));
-                m.insert(
-                    "Alias".into(),
-                    field
-                        .alias
-                        .as_ref()
-                        .map(|a| serde_json::Value::String(a.clone()))
-                        .unwrap_or(serde_json::Value::Null),
-                );
-                serde_json::Value::Object(m)
-            }
-            crate::mapper::Requestable::Select(sub) => select_to_go_json(sub),
-            crate::mapper::Requestable::Similarity(_) => serde_json::Value::Null,
-            crate::mapper::Requestable::FullTextSearch(_) => serde_json::Value::Null,
-            crate::mapper::Requestable::Aggregate(agg) => {
-                let mut m = serde_json::Map::new();
-                m.insert(
-                    "Name".into(),
-                    serde_json::Value::String(agg.aggregate_type.as_str().to_string()),
-                );
-                m.insert(
-                    "Alias".into(),
-                    agg.alias
-                        .as_ref()
-                        .map(|a| serde_json::Value::String(a.clone()))
-                        .unwrap_or(serde_json::Value::Null),
-                );
-                let targets: Vec<serde_json::Value> = agg
-                    .targets
-                    .iter()
-                    .map(|t| {
-                        let mut tm = serde_json::Map::new();
-                        tm.insert(
-                            "HostName".into(),
-                            serde_json::Value::String(t.host_name.clone()),
-                        );
-                        tm.insert(
-                            "ChildName".into(),
-                            t.field_name
-                                .as_ref()
-                                .map(|n| serde_json::Value::String(n.clone()))
-                                .unwrap_or(serde_json::Value::Null),
-                        );
-                        tm.insert("Filter".into(), serde_json::Value::Null);
-                        tm.insert("Limit".into(), serde_json::Value::Null);
-                        tm.insert("Offset".into(), serde_json::Value::Null);
-                        tm.insert("OrderBy".into(), serde_json::Value::Null);
-                        serde_json::Value::Object(tm)
-                    })
-                    .collect();
-                m.insert("Targets".into(), serde_json::Value::Array(targets));
-                serde_json::Value::Object(m)
-            }
-        })
-        .collect();
+//! A Rust `Select` as Go's `request.Select` JSON, the form a view definition
+//! stores its query in (`defra.view.stored_query`).
+//!
+//! Go's `request.Select` uses PascalCase keys and `immutable.Option[T]`,
+//! which serializes as `null` when empty or the bare value when present.
+//! `schema::query_select_json_bytes` writes the keys in Go's field order.
 
-    let mut m = serde_json::Map::new();
+use serde_json::{Map, Value};
+
+use crate::mapper::{
+    Aggregate, AggregateTarget, Filter, GroupBy, Limit, OrderBy, OrderDirection, Requestable,
+    Select,
+};
+
+/// Convert a Rust `Select` into a Go-compatible `request.Select` JSON object,
+/// every clause of every nested selection and aggregate target included.
+pub fn select_to_go_json(select: &Select) -> Value {
+    let fields: Vec<Value> = select.fields.iter().map(requestable_json).collect();
+
+    let mut m = Map::new();
+    m.insert("Name".into(), Value::String(select.collection_name.clone()));
+    m.insert("Alias".into(), optional_string(select.field.alias.as_ref()));
+    m.insert("Fields".into(), Value::Array(fields));
+    m.insert("Limit".into(), limit_json(select.limit.as_ref()));
+    m.insert("Offset".into(), offset_json(select.limit.as_ref()));
+    m.insert("OrderBy".into(), order_json(select.order_by.as_ref()));
+    m.insert("Filter".into(), filter_json(select.filter.as_ref()));
+    m.insert("DocIDs".into(), strings_json(select.doc_ids.as_deref()));
+    m.insert("CIDs".into(), strings_json(select.cid.as_deref()));
+    m.insert("GroupBy".into(), group_json(select.group_by.as_ref()));
+    m.insert("ShowDeleted".into(), Value::Bool(select.show_deleted));
+    m.insert("IsEncrypted".into(), Value::Bool(select.is_encrypted));
+    Value::Object(m)
+}
+
+fn requestable_json(requestable: &Requestable) -> Value {
+    match requestable {
+        Requestable::Field(field) => {
+            let mut m = Map::new();
+            m.insert("Name".into(), Value::String(field.name.clone()));
+            m.insert("Alias".into(), optional_string(field.alias.as_ref()));
+            Value::Object(m)
+        }
+        Requestable::Select(sub) => select_to_go_json(sub),
+        Requestable::Similarity(_) | Requestable::FullTextSearch(_) => Value::Null,
+        Requestable::Aggregate(aggregate) => aggregate_json(aggregate),
+    }
+}
+
+fn aggregate_json(aggregate: &Aggregate) -> Value {
+    let mut m = Map::new();
     m.insert(
         "Name".into(),
-        serde_json::Value::String(select.collection_name.clone()),
+        Value::String(aggregate.aggregate_type.as_str().to_string()),
     );
-    m.insert(
-        "Alias".into(),
-        select
-            .field
-            .alias
-            .as_ref()
-            .map(|a| serde_json::Value::String(a.clone()))
-            .unwrap_or(serde_json::Value::Null),
-    );
-    m.insert("Fields".into(), serde_json::Value::Array(fields));
-    m.insert(
-        "Limit".into(),
-        select
-            .limit
-            .as_ref()
-            .and_then(|l| l.limit)
-            .map(|v| serde_json::Value::Number(v.into()))
-            .unwrap_or(serde_json::Value::Null),
-    );
-    m.insert(
-        "Offset".into(),
-        select
-            .limit
-            .as_ref()
-            .map(|l| {
-                if l.offset > 0 {
-                    serde_json::Value::Number(l.offset.into())
-                } else {
-                    serde_json::Value::Null
-                }
-            })
-            .unwrap_or(serde_json::Value::Null),
-    );
-    m.insert("OrderBy".into(), serde_json::Value::Null);
-    m.insert(
-        "Filter".into(),
-        select
-            .filter
-            .as_ref()
-            .map(|f| {
-                let conditions: serde_json::Map<String, serde_json::Value> = f
-                    .conditions()
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                let mut filter_obj = serde_json::Map::new();
-                filter_obj.insert("Conditions".into(), serde_json::Value::Object(conditions));
-                serde_json::Value::Object(filter_obj)
-            })
-            .unwrap_or(serde_json::Value::Null),
-    );
-    m.insert("DocIDs".into(), serde_json::Value::Null);
-    m.insert("CIDs".into(), serde_json::Value::Null);
-    m.insert("GroupBy".into(), serde_json::Value::Null);
-    m.insert(
-        "ShowDeleted".into(),
-        serde_json::Value::Bool(select.show_deleted),
-    );
-    m.insert(
-        "IsEncrypted".into(),
-        serde_json::Value::Bool(select.is_encrypted),
-    );
+    m.insert("Alias".into(), optional_string(aggregate.alias.as_ref()));
+    let targets = aggregate.targets.iter().map(target_json).collect();
+    m.insert("Targets".into(), Value::Array(targets));
+    Value::Object(m)
+}
 
-    serde_json::Value::Object(m)
+/// Go parses a target written as an object (`COUNT(books: {})`), the only
+/// form an aggregate takes, with `ChildName` set, empty when no `field` is
+/// given.
+fn target_json(target: &AggregateTarget) -> Value {
+    let mut m = Map::new();
+    m.insert("Limit".into(), limit_json(target.limit.as_ref()));
+    m.insert("Offset".into(), offset_json(target.limit.as_ref()));
+    m.insert("OrderBy".into(), order_json(target.order.as_ref()));
+    m.insert("Filter".into(), filter_json(target.filter.as_ref()));
+    m.insert("GroupBy".into(), group_json(target.group_by.as_ref()));
+    m.insert("HostName".into(), Value::String(target.host_name.clone()));
+    m.insert(
+        "ChildName".into(),
+        Value::String(target.field_name.clone().unwrap_or_default()),
+    );
+    Value::Object(m)
+}
+
+fn optional_string(value: Option<&String>) -> Value {
+    value.map_or(Value::Null, |value| Value::String(value.clone()))
+}
+
+fn strings_json(values: Option<&[String]>) -> Value {
+    values.map_or(Value::Null, |values| {
+        Value::Array(values.iter().cloned().map(Value::String).collect())
+    })
+}
+
+fn limit_json(limit: Option<&Limit>) -> Value {
+    limit
+        .and_then(|limit| limit.limit)
+        .map_or(Value::Null, |limit| Value::Number(limit.into()))
+}
+
+/// The parser keeps no difference between `offset: 0` and no offset.
+fn offset_json(limit: Option<&Limit>) -> Value {
+    limit
+        .map(|limit| limit.offset)
+        .filter(|offset| *offset > 0)
+        .map_or(Value::Null, |offset| Value::Number(offset.into()))
+}
+
+/// Go's `OrderBy`: each condition's field path, then its direction. An inline
+/// array's order (`order: ASC`) names no field, which Go writes as `null`.
+fn order_json(order: Option<&OrderBy>) -> Value {
+    let Some(order) = order else {
+        return Value::Null;
+    };
+    let conditions = order
+        .conditions
+        .iter()
+        .map(|condition| {
+            let unnamed = condition.fields.iter().all(String::is_empty);
+            let fields = if unnamed {
+                Value::Null
+            } else {
+                Value::Array(
+                    condition
+                        .fields
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                )
+            };
+            let direction = match condition.direction {
+                OrderDirection::Asc => "ASC",
+                OrderDirection::Desc => "DESC",
+            };
+            let mut m = Map::new();
+            m.insert("Fields".into(), fields);
+            m.insert("Direction".into(), Value::String(direction.into()));
+            Value::Object(m)
+        })
+        .collect();
+    let mut m = Map::new();
+    m.insert("Conditions".into(), Value::Array(conditions));
+    Value::Object(m)
+}
+
+fn filter_json(filter: Option<&Filter>) -> Value {
+    let Some(filter) = filter else {
+        return Value::Null;
+    };
+    let mut m = Map::new();
+    m.insert(
+        "Conditions".into(),
+        Value::Object(filter.conditions().clone()),
+    );
+    Value::Object(m)
+}
+
+fn group_json(group: Option<&GroupBy>) -> Value {
+    let Some(group) = group else {
+        return Value::Null;
+    };
+    let mut m = Map::new();
+    m.insert(
+        "Fields".into(),
+        Value::Array(group.fields.iter().cloned().map(Value::String).collect()),
+    );
+    Value::Object(m)
 }

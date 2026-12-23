@@ -112,7 +112,8 @@ impl PincTransport {
         .await
     }
 
-    /// How many of this node's publishes never reached its hubs.
+    /// The publishes of this node that failed where no caller heard of it
+    /// (hub or direct), were refused, or were retried.
     pub fn publish_stats(&self) -> PublishStats {
         self.publishes.snapshot()
     }

@@ -170,7 +170,7 @@ impl QueryRunner {
         // Post-process relation-based aggregates
         // For aggregates like _count(books: {}), compute the value from joined data
         let relation_aggregate_start = Instant::now();
-        let results = self.compute_relation_aggregates(
+        let results = Self::compute_relation_aggregates(
             results,
             select,
             &aggregate_internal_keys,
@@ -280,7 +280,7 @@ impl QueryRunner {
     /// the filter can evaluate on rendered JSON. This causes the relation field to
     /// appear in output even though the user didn't request it. This function
     /// retains only the fields explicitly listed in each nested Select.
-    fn clean_filter_only_relation_fields(
+    pub(crate) fn clean_filter_only_relation_fields(
         mut results: Vec<JsonValue>,
         select: &Select,
     ) -> Vec<JsonValue> {

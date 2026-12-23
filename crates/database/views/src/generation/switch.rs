@@ -6,7 +6,7 @@
 
 use datastore::NamespaceView;
 
-use super::build::{delete_generation_rows, start_build, still_building};
+use super::build::{start_build, still_building};
 use super::record::{read_record, write_record, Generation, GenerationRecord};
 use crate::error::{Error, Result};
 use crate::role::ViewRole;
@@ -36,7 +36,6 @@ impl SwitchStart {
 /// is replaced, as [`start_build`] replaces it.
 pub async fn start_switch(
     headstore: &NamespaceView,
-    datastore: &NamespaceView,
     view: u32,
     generation: Generation,
 ) -> Result<SwitchStart> {
@@ -49,7 +48,6 @@ pub async fn start_switch(
     let id = generation.id;
     start_build(
         headstore,
-        datastore,
         view,
         Generation {
             role: ViewRole::ViewOnly,
@@ -85,12 +83,12 @@ pub fn switch_abandoned(record: &GenerationRecord, name: &str, generation: u64) 
 
 /// Completes the switch filling `generation` of the view `view`: in one
 /// write of `h/vg/`, read with a validated get, the generation becomes the
-/// served one, the truncated mark clears, and the generation served before
-/// is removed. Returns `false`, writing nothing, when the switch no longer
-/// runs: an activation, a refresh or a truncate replaced it first.
+/// served one and the truncated mark clears. The generation served before is
+/// left to the sweep, which the caller asks for on commit. Returns `false`,
+/// writing nothing, when the switch no longer runs: an activation, a refresh
+/// or a truncate replaced it first.
 pub async fn complete_switch(
     headstore: &NamespaceView,
-    datastore: &NamespaceView,
     view: u32,
     generation: u64,
 ) -> Result<bool> {
@@ -98,12 +96,9 @@ pub async fn complete_switch(
     if running_switch(&record).is_none_or(|running| running.id != generation) {
         return Ok(false);
     }
-    let replaced = std::mem::replace(&mut record.serving, record.building.take());
+    record.serving = record.building.take();
     record.truncated = false;
     record.truncated_on_demand = false;
     write_record(headstore, view, &record).await?;
-    if let Some(replaced) = replaced.filter(|replaced| replaced.id != generation) {
-        delete_generation_rows(headstore, datastore, view, replaced.id).await?;
-    }
     Ok(true)
 }
