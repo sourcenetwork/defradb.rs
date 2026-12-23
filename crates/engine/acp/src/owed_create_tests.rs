@@ -675,10 +675,11 @@ fn objects_that_name_each_other_stay_owed() {
 }
 
 #[test]
-fn an_owner_creates_under_its_owed_object_while_the_provider_is_away() {
+fn what_the_records_admit_is_admitted_while_the_provider_is_away() {
     workers::block_on(async {
         let library = Library::new();
         library.record(&[library.author("a", "run")]).await;
+        library.stage("alice", "a", OwedOp::Add).await;
         let txn = datastore::BasicTxn::new(library.store.as_ref(), 0, false)
             .await
             .unwrap();
@@ -688,6 +689,8 @@ fn an_owner_creates_under_its_owed_object_while_the_provider_is_away() {
             ("alice", "author->publish + author->run", true),
             // What only the provider can tell stays unknown.
             ("director", PUBLISH, false),
+            // A grant admits, whatever the provider would say.
+            ("bob", PUBLISH, true),
         ] {
             let mut asked = 0;
             let answer = OwedCreate::new(&view, &library.gate, &library.policy, &did(actor))
@@ -705,7 +708,7 @@ fn an_owner_creates_under_its_owed_object_while_the_provider_is_away() {
                 "{actor}: {answer:?}"
             );
             assert_eq!(answer.is_err(), !admitted, "{actor}");
-            assert_eq!(asked > 0, !admitted, "{actor}");
+            assert_eq!(asked > 0, actor != "alice", "{actor}");
         }
     })
     .unwrap();

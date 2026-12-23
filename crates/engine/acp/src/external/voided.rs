@@ -33,6 +33,7 @@ use crate::error::{Error, Result};
 use crate::outbox::{NewOwedChange, OwedAuthority, OwedOp, OwedTuple, StagedCount};
 use crate::owed_create::{CreateBasis, MAX_DEPTH};
 use crate::pending::{PendingRegistration, PendingRegistrations};
+use crate::replica::ReplicaMarkers;
 
 /// A confirmed submission whose effect the deployment no longer holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +126,7 @@ impl OweAgain for ExternalDocumentAcp {
         let view = txn.acpstore();
         view.set_scans_validated(true);
         let registrations = PendingRegistrations::new(&view);
+        let markers = ReplicaMarkers::new(&view);
         let changes = self.owed_changes(&view, StagedCount::new());
         let mut staged = 0u64;
         // Tuples this call owes again, and tuples that already owed a later
@@ -160,12 +162,19 @@ impl OweAgain for ExternalDocumentAcp {
                     // gates creates passed `create`, which only an arrow over
                     // a derived relationship admits, so it carries some: it
                     // is owed again hidden, as it was first.
-                    let pending =
+                    let mut pending =
                         PendingRegistration::new(creator.clone(), policy_id, resource, object)
                             .with_relationships(relationships.clone())
                             .gated(!relationships.is_empty())
                             .after(after)
                             .with_authority(Ok(authority.clone()), *request_bound);
+                    // Made as this node for a peer's document, as the marker
+                    // of its unfinished unit says, it is so again.
+                    let registrant = self.provider.canonical_actor(creator);
+                    let marker = markers.get(policy_id, resource, object).await?;
+                    pending.replica_of = marker
+                        .filter(|marker| marker.registrant.as_ref() == Some(&registrant))
+                        .map(|marker| marker.creator);
                     registrations.record(&pending).await?;
                 }
                 VoidedEffect::Change(change) => {
