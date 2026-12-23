@@ -154,7 +154,7 @@ Fairness == /\ WF_vars(Deliver) /\ WF_vars(Apply) /\ WF_vars(Check)
 \* The whole behaviour.
 Spec == Init /\ [][Next]_vars /\ Fairness
 
-\* M never may list a head whose writes it has not applied.
+\* M may never list a head whose writes it has not applied.
 INV_ListedOnlyIfApplied == \A h \in ready : h <= upTo
 
 \* Without PreserveHistory, W keeps the sets of at most two of the group's versions.
