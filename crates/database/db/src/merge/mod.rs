@@ -4,6 +4,7 @@ pub mod acp_merge_handler;
 pub mod broadcast_mutator;
 pub mod carry;
 pub mod governance;
+pub mod head_offer;
 pub mod head_provider;
 pub mod merge_handler;
 #[cfg(not(target_arch = "wasm32"))]
@@ -30,6 +31,7 @@ pub use acp_merge_handler::{AcpMergeError, AcpMergeHandler};
 pub use broadcast_mutator::{
     pooled_se_repusher, BroadcastMutator, BroadcastSeOptions, SeArtifactRepusher,
 };
+pub use head_offer::{HeadOffer, OfferedHead, SyncHeadOffer};
 pub use head_provider::DbHeadProvider;
 pub use merge_handler::{DbMergeHandler, MergeError, DEFAULT_MAX_MERGE_DEPTH};
 #[cfg(not(target_arch = "wasm32"))]

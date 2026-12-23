@@ -357,6 +357,9 @@ where
     /// Who the node's pushes, replays and retries may send a document to:
     /// the serve gate its P2P peer binds. Set once at startup.
     send_gate: regolith::sync::OnceCell<Arc<p2p::access::LateBoundServeAcp>>,
+    /// Where a change in the log offers a document's heads again to the
+    /// replicators of its collection. Set once P2P starts.
+    head_offer: regolith::sync::OnceCell<Arc<dyn crate::merge::HeadOffer>>,
     /// Owning handle to the KMS durable blockstore. The KMS adapter
     /// (`DbEncBlockStore`) references this weakly to avoid the
     /// DB→KMS→`KeyStore`→adapter→blockstore→store Arc cycle that would pin the
@@ -463,6 +466,7 @@ where
             remote_inputs: Default::default(),
             network: regolith::sync::OnceCell::new(),
             send_gate: regolith::sync::OnceCell::new(),
+            head_offer: regolith::sync::OnceCell::new(),
             kms_blockstore: regolith::sync::OnceCell::new(),
             nac_manager: regolith::sync::OnceCell::new(),
             node_access_writes: regolith::sync::OnceCell::new(),
@@ -544,6 +548,7 @@ where
             remote_inputs: Default::default(),
             network: regolith::sync::OnceCell::new(),
             send_gate: regolith::sync::OnceCell::new(),
+            head_offer: regolith::sync::OnceCell::new(),
             kms_blockstore: regolith::sync::OnceCell::new(),
             nac_manager: regolith::sync::OnceCell::new(),
             node_access_writes: regolith::sync::OnceCell::new(),
@@ -729,6 +734,20 @@ where
     /// The serve gate bound by [`Self::set_send_gate`].
     pub fn send_gate(&self) -> Option<Arc<p2p::access::LateBoundServeAcp>> {
         self.send_gate.get().cloned()
+    }
+
+    /// Bind where a change in the log offers documents again
+    /// (`defra.acp.exchange.reoffer`). First call wins. The judgements kept
+    /// owed until P2P started are asked to run now.
+    pub fn set_head_offer(&self, offer: Arc<dyn crate::merge::HeadOffer>) {
+        if self.head_offer.set(offer).is_ok() {
+            crate::access::documents::owed::ask_all(self);
+        }
+    }
+
+    /// The sink bound by [`Self::set_head_offer`].
+    pub(crate) fn head_offer(&self) -> Option<Arc<dyn crate::merge::HeadOffer>> {
+        self.head_offer.get().cloned()
     }
 
     /// Install the KMS service. First call wins (OnceCell); subsequent calls

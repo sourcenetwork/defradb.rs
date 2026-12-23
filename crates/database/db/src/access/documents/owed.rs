@@ -107,6 +107,25 @@ pub(crate) async fn owe_judgement(
     Ok(())
 }
 
+/// Ask the drain to visit every collection with a policy now.
+pub(crate) fn ask_all<S>(db: &DB<S>)
+where
+    S: Store,
+{
+    let Ok(names) = db.list_collections() else {
+        return;
+    };
+    for name in names {
+        if let Ok(Some(collection)) = db.get_collection(&name) {
+            if collection.schema().policy.is_some() {
+                db.owed
+                    .requests
+                    .request(target(collection.resolved_root_id()));
+            }
+        }
+    }
+}
+
 pub(crate) fn kind<S>() -> Box<dyn Drive<S>>
 where
     S: Store + 'static,
@@ -131,6 +150,9 @@ pub(crate) struct Plan {
     bus: Option<std::sync::Arc<dyn events::Bus>>,
     /// Where a judgement that releases what waits on a document reports it.
     release: Option<Release>,
+    /// The documents whose offer to the replicators did not go out: judged,
+    /// and owed again.
+    unoffered: RapidHashSet<u64>,
 }
 
 impl<S> Kind<S> for DocumentJudgement
@@ -196,7 +218,24 @@ where
             se_key: db.se_key().map(|key| zeroize::Zeroizing::new(key.to_vec())),
             bus: db.event_bus().cloned(),
             release: db.local_commit_release().cloned(),
+            unoffered: RapidHashSet::default(),
         }))
+    }
+
+    /// Offers each document of the page again to its replicators, before the
+    /// judgement that owes it counts as done (`defra.acp.exchange.reoffer`).
+    async fn prepare(&self, db: &DB<S>, mut plan: Plan) -> Result<Plan> {
+        let docs: Vec<u64> = plan
+            .docs
+            .iter()
+            .copied()
+            .filter(|doc| !plan.skip.contains(doc))
+            .collect();
+        plan.unoffered = super::offer::offer_again(db, &plan.name, &docs)
+            .await
+            .into_iter()
+            .collect();
+        Ok(plan)
     }
 
     fn apply<'t>(
@@ -264,6 +303,10 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
                     &judged.after,
                 )
                 .await?;
+            }
+            if plan.unoffered.contains(&doc) {
+                carry.push(doc);
+                continue;
             }
             worked.moved.push(doc);
         }

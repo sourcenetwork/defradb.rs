@@ -139,6 +139,7 @@ where
         max_merge_depth,
     ));
     merge_handler_inner.set_redriven_merge_sink(Arc::new(SyncRedrivenSink::new(sync.clone())));
+    db.set_head_offer(Arc::new(crate::merge::SyncHeadOffer::new(sync.clone())));
     merge_handler_inner.install_local_commit_release();
     let merge_handler = Arc::new(create_acp_merge_handler(merge_handler_inner.clone()));
     let bus = db.event_bus().cloned();

@@ -19,6 +19,7 @@ mod explain;
 mod finalize;
 mod judge;
 mod keys;
+mod offer;
 pub(crate) mod owed;
 mod rebuild;
 mod record;
