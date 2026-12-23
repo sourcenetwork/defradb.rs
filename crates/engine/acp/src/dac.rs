@@ -129,6 +129,13 @@ pub trait DocumentACP: MaybeSendSync {
         doc_id: &str,
     ) -> Result<bool>;
 
+    /// Whether every object of `policy_id` is registered once the node knows
+    /// it, as under a relationship log: an unregistered object is then one
+    /// the node does not know yet, which nobody reads, not a public one.
+    async fn logs_objects(&self, _policy_id: &str) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Get the current owner of a registered document, if available.
     ///
     /// This is used by replication paths that need to preserve the document's

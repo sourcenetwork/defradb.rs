@@ -156,6 +156,15 @@ where
             .is_some())
     }
 
+    async fn logs_objects(&self, policy_id: &str) -> Result<bool> {
+        if let Some(scope) = self.store.begin_scope(true).await? {
+            let result = scope.store().logs_objects(policy_id).await?;
+            scope.commit().await?;
+            return Ok(result);
+        }
+        Ok(self.store.logs_objects(policy_id).await?)
+    }
+
     async fn get_doc_owner(
         &self,
         policy_id: &str,

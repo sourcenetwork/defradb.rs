@@ -5,9 +5,8 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
-    DeleteDACActorRelationship, DeleteDoc, GenesisReadAccessSpec, NewNode, ObserveDocumentBlocks,
-    PurgeDocs, Request, Restart, TxnBegin, TxnCommit, VerifyBlockSignature, WaitForPeersEvents,
-    WaitForSync,
+    DeleteDACActorRelationship, DeleteDoc, GenesisReadAccessSpec, NewNode, PurgeDocs, Request,
+    Restart, TxnBegin, TxnCommit, VerifyBlockSignature, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually, Text};
@@ -376,6 +375,7 @@ fn on_node(node: &str, seed: u64) -> Common {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.deleted_history.hidden")]
+#[mantra_macros::req_test("defra.acp.documents.unknown_unread")]
 fn a_deleted_documents_history_stays_hidden_after_peer_replication() {
     let mut actions: Vec<Actions> = vec![
         NewNode {
@@ -552,21 +552,22 @@ fn a_deleted_documents_history_stays_hidden_after_peer_replication() {
             ..Default::default()
         }
         .into(),
-        // The deleted head can be stored before it merges (it waits for the
-        // policy operations it pins): the checks below are of a delete that
-        // landed, both blocks judged on the replica.
-        ObserveDocumentBlocks {
-            collection: "Users".into(),
-            doc_id: Text::reference("doc"),
-            expected_data: m::object(json!({ "blocks": m::length(2) })),
-            common: Common {
-                eventually: Some(Eventually::default()),
-                ..on_node("db1", OWNER)
-            },
+        // The deleted head can be stored before it merges, while it waits
+        // for the policy operations it pins and the replica's log does not
+        // know the document yet: the checks hold then as after it lands.
+        Request {
+            request: commits_query(""),
+            expected_data: json!({ "_commits": [] }),
+            common: on_node("db1", FOREIGN),
+            ..Default::default()
         }
         .into(),
         Request {
-            request: commits_query(""),
+            request: Text::concat([
+                Text::from(r#"query { _commits(cid: ""#),
+                Text::reference("deletedHead"),
+                Text::from(r#"", showVoid: true) { cid } }"#),
+            ]),
             expected_data: json!({ "_commits": [] }),
             common: on_node("db1", FOREIGN),
             ..Default::default()

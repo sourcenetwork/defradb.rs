@@ -84,6 +84,13 @@ A stamp a node writes, by `finalize` or as a local authority, is announced once 
 
 `_commits` of a document under a policy leaves out every block whose data does not count (and the field blocks it links), except a stamp that counts. A block that counts again comes back. With `showVoid: true` those blocks are kept, and each commit's `void` field says whether it counts (`true` for one that does not); the commits of a document the caller may not read stay hidden either way. Without `showVoid`, `void` is null.
 
+# `defra.acp.documents.unknown_unread`: A document the log does not know yet is nobody's to read
+
+- **Parents:** ["defra.acp.documents"]
+- **Scenarios:** ["acp::dac::deleted_history::a_deleted_documents_history_stays_hidden_after_peer_replication"]
+
+Under a policy every document has an owner once the node's log holds its create, so a document the node holds blocks of but whose create its log does not hold yet (its blocks wait for the operations they pin) is not public: every read check treats it as one the caller may not read. Verifying one of its blocks' signatures fails with `missing permission` for every caller but one with the NAC `bypass-dac` privilege, and `_commits` by one of its blocks' CIDs, `showVoid` or not, returns no commit. Once the create is held the document's own rules decide (`defra.acp.deleted_history.hidden`). A node whose relationships are not a log keeps the rule that an unregistered document is public.
+
 # `defra.acp.documents.auto_finalize`: A node can stamp as a local authority
 
 - **Parents:** ["defra.acp.documents"]

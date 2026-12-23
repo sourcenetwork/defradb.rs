@@ -142,6 +142,24 @@ impl ZanzibarStore for TransactionZanzibarStore {
             .map(|revision| String::from_utf8_lossy(revision.as_ref()).into_owned()))
     }
 
+    /// A log's view names the revision in force for each collection of the
+    /// policy; no other store writes one.
+    async fn logs_objects(&self, policy_id: &str) -> Result<bool> {
+        let iter_opts = IterOptions::new()
+            .with_validation(self.validated)
+            .with_prefix(Self::in_force_prefix(policy_id).into_bytes());
+        let mut iter = self
+            .view
+            .iterator(iter_opts)
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        Ok(iter
+            .next()
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?
+            .is_some())
+    }
+
     async fn revision_policy(&self, policy_id: &str, revision: &str) -> Result<Option<Policy>> {
         let key = Self::revision_key(policy_id, revision);
         match self.view.get_parts(key.as_bytes(), &[]).await {

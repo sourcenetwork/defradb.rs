@@ -59,6 +59,14 @@ pub trait ZanzibarStore: MaybeSendSync {
         Ok(None)
     }
 
+    /// Whether the store's tuples of `policy_id` are a view of a relationship
+    /// log, which registers every object once the log creates it: an object
+    /// it does not register is then one the log does not know yet, not a
+    /// public one.
+    async fn logs_objects(&self, _policy_id: &str) -> Result<bool> {
+        Ok(false)
+    }
+
     /// The policy body of revision `revision` of `policy_id`, under the
     /// policy's ID, as [`Self::object_revision`] names it.
     async fn revision_policy(&self, _policy_id: &str, _revision: &str) -> Result<Option<Policy>> {

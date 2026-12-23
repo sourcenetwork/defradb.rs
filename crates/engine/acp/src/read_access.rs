@@ -44,9 +44,10 @@ impl ObjectAccessChecker for DirectChecker<'_> {
             .is_doc_registered(policy_id, resource_name, object_id)
             .await?
         {
+            let unknown = self.acp.logs_objects(policy_id).await?;
             return Ok(DocAccess {
-                has_access: true,
-                explicit: false,
+                has_access: !unknown,
+                explicit: unknown,
             });
         }
 
