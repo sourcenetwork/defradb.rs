@@ -3,8 +3,9 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddView, RefreshViews, Request, StorageStats, TxnBegin,
-    TxnCommit, Wait,
+    TxnCommit,
 };
+use integration_test::scenario::{Common, Eventually};
 use integration_test::test_case::TestCase;
 use integration_test::{m, ClientType};
 use serde_json::{json, Value};
@@ -24,25 +25,23 @@ fn view_rows(rows: u64) -> Value {
     }))
 }
 
+/// Reads the storage report until `Output` holds `rows` stored rows: the
+/// build `AddView` starts and the sweep a refresh asks for both run after
+/// their commit.
 fn stats(rows: u64) -> Actions {
     StorageStats {
         expected_data: view_rows(rows),
+        common: Common {
+            eventually: Some(Eventually {
+                timeout_millis: Some(30_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
         ..Default::default()
     }
     .into()
 }
-
-/// Gives the sweep a refresh asked for time to run. An exported scenario
-/// polls only queries, and storage is not one.
-fn settle() -> Actions {
-    Wait {
-        millis: Some(SWEEP_MILLIS),
-        ..Default::default()
-    }
-    .into()
-}
-
-const SWEEP_MILLIS: u64 = 1000;
 
 fn refresh(txn: Option<usize>) -> Actions {
     RefreshViews {
@@ -55,6 +54,7 @@ fn refresh(txn: Option<usize>) -> Actions {
 
 #[test]
 #[mantra_macros::req_test("defra.view.gc.replaced_output")]
+#[mantra_macros::req_test("defra.storage_stats.view_output")]
 fn refreshes_leave_one_generation_of_rows() {
     let mut actions: Vec<Actions> = vec![AddCollection {
         sdl: "type Source { value: Int }".into(),
@@ -89,7 +89,6 @@ fn refreshes_leave_one_generation_of_rows() {
             ..Default::default()
         }
         .into(),
-        settle(),
         stats(3),
         AddDoc {
             collection: "Source".into(),
@@ -98,7 +97,6 @@ fn refreshes_leave_one_generation_of_rows() {
         }
         .into(),
         refresh(None),
-        settle(),
         stats(4),
         Request {
             request: "query { Output(order: {value: ASC}) { value } }".into(),
