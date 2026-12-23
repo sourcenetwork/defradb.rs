@@ -271,11 +271,10 @@ impl ExternalDocumentAcp {
             });
             let mut stalled = vec![owed.clone()];
             let settled = matches!(outcomes[*index], Some(Ok(())));
-            let refused = create_refused;
             rest.drain(..=stop);
             // What names a registration that stays owed waits for it, and
             // what names that waits as well.
-            if !settled && !refused {
+            if !settled && !create_refused {
                 rest.retain(|(index, owed)| {
                     let waits = owed.gated
                         && owed
