@@ -536,6 +536,8 @@ impl DocumentACP for ZanzibarDocumentACP {
             rel.validate(&policy)?;
         }
 
+        self.check_link(requestor, &policy, &rel).await?;
+
         let has = self
             .store
             .has_relationship(policy_id, collection_id, doc_id, relation, &rel.subject)

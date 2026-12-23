@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use acp::nac::NodeACP;
 use acp::policy_yaml::{build_policy, parse_policy_yaml};
 use acp::{
     DerivedRelationship, DocumentACP, DocumentPermission, Error, Identity, PersistentZanzibarStore,
@@ -58,6 +59,7 @@ resources:
 
 struct Library {
     store: Arc<RegolithStore>,
+    persistent: Arc<PersistentZanzibarStore>,
     acp: ZanzibarDocumentACP,
     policy: String,
 }
@@ -89,7 +91,8 @@ impl Library {
         persistent.store_policy(&policy).await.unwrap();
         let library = Self {
             store,
-            acp: ZanzibarDocumentACP::new(persistent),
+            acp: ZanzibarDocumentACP::new(persistent.clone()),
+            persistent,
             policy: policy.id,
         };
         for (owner, resource, id) in [
@@ -410,5 +413,49 @@ fn a_link_is_decided_in_its_transaction() {
             "a revocation that commits first aborts the link it would refuse"
         );
         assert!(!library.stranger_reads().await);
+    });
+}
+
+#[test]
+fn a_node_administrator_is_held_to_the_same_rule() {
+    run(async {
+        let library = Library::new("author->publish").await;
+        library
+            .register("writer", "book", "dune", &[derived("author", "own")])
+            .await;
+        let admin = did("admin");
+        NodeACP::new(library.persistent.clone())
+            .enable(&admin)
+            .await
+            .unwrap();
+        let change = |id: &'static str| {
+            let (library, admin) = (&library, &admin);
+            async move {
+                let txn = BasicTxn::new(library.store.as_ref(), 1, false)
+                    .await
+                    .unwrap();
+                let changed = library
+                    .acp
+                    .change_node_admin_relationship(
+                        txn.acpstore(),
+                        admin,
+                        object("author", id),
+                        &library.policy,
+                        "book",
+                        "dune",
+                        "author",
+                        false,
+                    )
+                    .await;
+                txn.commit().await.unwrap();
+                changed
+            }
+        };
+        refusal(change("foreign").await);
+        library
+            .grant("stranger", "author", "foreign", "publisher", "admin")
+            .await;
+        assert!(change("foreign").await.unwrap());
+        assert!(library.stranger_reads().await);
     });
 }

@@ -42,6 +42,15 @@ pub fn create_checks(create: &str, derived: &[DerivedRelationship]) -> Result<Ve
     Ok(checks)
 }
 
+/// The relations `create` follows through an arrow, each once: those whose
+/// relationships file a document under another object.
+pub fn followed_relations(create: &str) -> Result<Vec<String>> {
+    let expression = parse(create)?;
+    let mut relations = Vec::new();
+    follow(&expression, &mut relations);
+    Ok(relations)
+}
+
 /// Whether `create` admits, given each check's answer in `answers`. A check
 /// without an answer does not hold.
 pub fn admits(
@@ -147,6 +156,27 @@ fn collect(
         RelationExpression::Difference { base, subtract } => {
             collect(base, derived, out);
             collect(subtract, derived, out);
+        }
+        // `_this` and names of the document's own resource follow nothing.
+        _ => {}
+    }
+}
+
+fn follow(expression: &RelationExpression, out: &mut Vec<String>) {
+    match expression {
+        RelationExpression::TupleToUserset { tuple_relation, .. } => {
+            if !out.contains(tuple_relation) {
+                out.push(tuple_relation.clone());
+            }
+        }
+        RelationExpression::Union(parts) | RelationExpression::Intersection(parts) => {
+            for part in parts {
+                follow(part, out);
+            }
+        }
+        RelationExpression::Difference { base, subtract } => {
+            follow(base, out);
+            follow(subtract, out);
         }
         // `_this` and names of the document's own resource follow nothing.
         _ => {}
