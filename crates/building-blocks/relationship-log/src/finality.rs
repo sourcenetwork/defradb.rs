@@ -23,7 +23,7 @@ where
         well_formed: BitSet::new(len),
         finals: BitSet::new(len),
     };
-    for &at in facts.log.topological() {
+    for at in 0..facts.log.len() {
         decide(facts, &mut tier, at)?;
     }
     Ok(tier)

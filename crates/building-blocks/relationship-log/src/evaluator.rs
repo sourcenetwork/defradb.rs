@@ -40,7 +40,7 @@ where
             finality,
             intake: vec![None; log.len()],
         };
-        for &at in log.topological() {
+        for at in 0..log.len() {
             core.intake[at] = Some(core.judge_intake(log, context, at)?);
         }
         Ok(core)
@@ -156,7 +156,7 @@ where
                 .position(head)
                 .ok_or_else(|| Error::UnknownHead(format!("{head:?}")))?;
             members.insert(at);
-            members.union_with(self.log.past(at));
+            self.log.add_past(at, &mut members);
         }
         Ok(members)
     }

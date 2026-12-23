@@ -8,8 +8,12 @@
 //! before, with the new operation judged against it: its intake in its own
 //! causal past, and its standing in the whole log with every other
 //! operation's validity known. A revocation or a bump its own causal past
-//! authorizes, or a create that changes an object's binding, is judged again
-//! from the start; one its past refuses is never valid and withdraws nothing.
+//! authorizes changes no operation's finality or intake, each a function of
+//! the operation's own causal past, which it is not in: only the whole log's
+//! valid set is judged again. A create that changes an object's binding
+//! changes what earlier operations read of that object, so all of it is
+//! judged again. A withdrawal its past refuses is never valid and withdraws
+//! nothing.
 
 use crate::bitset::BitSet;
 use crate::evaluator::{Core, Evaluator};
@@ -27,6 +31,11 @@ where
 {
     /// The log was judged again from the start: anything may have changed.
     Again,
+    /// A withdrawal its own causal past authorizes: the whole log's valid
+    /// set was judged again, every other operation's intake and finality
+    /// staying as they were. `changed` are the operations whose validity it
+    /// changed, the withdrawal itself among them when it counts.
+    Withdrew { changed: Vec<D::OpId> },
     /// Only the new operation was judged.
     One {
         /// Authorized in its own causal past.
@@ -111,6 +120,11 @@ where
         creates
     }
 
+    /// How many creates of `object` the log holds, by anyone.
+    pub fn create_count(&self, object: &D::Object) -> usize {
+        self.log.creates_of(object).len()
+    }
+
     pub fn holds(&self, id: &D::OpId) -> bool {
         self.log.position(id).is_some()
     }
@@ -120,6 +134,30 @@ where
         self.log
             .position(id)
             .is_some_and(|at| self.valid.contains(at))
+    }
+
+    /// Whether the whole log gives `tuple`: a valid grant of it that no
+    /// valid revocation it had not seen cancels.
+    pub fn gives(&self, tuple: &Tuple<D>) -> bool {
+        self.log
+            .grants_on(&tuple.object, &tuple.relation)
+            .iter()
+            .any(|&grant| {
+                self.valid.contains(grant)
+                    && matches!(&self.log.op(grant).action, Action::Grant(given) if given == tuple)
+                    && !self.log.revokes_of(tuple).iter().any(|&revoke| {
+                        self.valid.contains(revoke) && !self.log.precedes(revoke, grant)
+                    })
+            })
+    }
+
+    /// The owner of `object` when a create of it counts in the whole log.
+    pub fn counted_owner(&self, object: &D::Object) -> Option<D::Actor> {
+        self.log
+            .creates_of(object)
+            .iter()
+            .find(|&&create| self.valid.contains(create))
+            .map(|&create| self.log.op(create).author.clone())
     }
 
     /// Whether the operation is not authorized in its own causal past.
@@ -229,8 +267,14 @@ where
         // A withdrawal its own past does not authorize is never valid, so it
         // withdraws nothing: only an admitted one is judged from the start.
         if withdraws && admitted {
-            self.judge_again()?;
-            return Ok(Added::Again);
+            let valid = Evaluator::borrowed(&self.log, &self.context, &self.core)
+                .valid_in(&all(self.log.len()))?;
+            let before = std::mem::replace(&mut self.valid, valid);
+            let changed = (0..self.log.len())
+                .filter(|&op| before.contains(op) != self.valid.contains(op))
+                .map(|op| self.log.op(op).id.clone())
+                .collect();
+            return Ok(Added::Withdrew { changed });
         }
         let all = all(self.log.len());
         let judged = self.core.judged(&self.log, &self.context);
@@ -263,9 +307,9 @@ where
     D: Domain,
 {
     fn judge_again(&mut self) -> Result<()> {
-        let log = std::mem::replace(&mut self.log, Log::new(Vec::new())?);
-        let context = std::mem::replace(&mut self.context, Context::new(Vec::new()));
-        *self = Self::new(log, context)?;
+        self.core = Core::new(&self.log, &self.context)?;
+        self.valid = Evaluator::borrowed(&self.log, &self.context, &self.core)
+            .valid_in(&all(self.log.len()))?;
         Ok(())
     }
 }

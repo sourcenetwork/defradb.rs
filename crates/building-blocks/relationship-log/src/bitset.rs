@@ -44,11 +44,23 @@ impl BitSet {
             .is_some_and(|word| word & (1 << (index % 64)) != 0)
     }
 
-    pub(crate) fn union_with(&mut self, other: &BitSet) {
-        if other.words.len() > self.words.len() {
-            self.words.resize(other.words.len(), 0);
+    /// Add every index below `n`.
+    pub(crate) fn fill_below(&mut self, n: usize) {
+        self.grow(n);
+        let full = n / 64;
+        for word in &mut self.words[..full] {
+            *word = u64::MAX;
         }
-        for (word, theirs) in self.words.iter_mut().zip(&other.words) {
+        if n % 64 != 0 {
+            self.words[full] |= u64::MAX >> (64 - n % 64);
+        }
+    }
+
+    /// Add the members `words` holds, its first word standing for the
+    /// indices from `64 * offset`.
+    pub(crate) fn or_words(&mut self, offset: usize, words: &[u64]) {
+        self.grow((offset + words.len()) * 64);
+        for (word, theirs) in self.words[offset..].iter_mut().zip(words) {
             *word |= theirs;
         }
     }

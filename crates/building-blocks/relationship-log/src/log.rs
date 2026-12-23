@@ -3,12 +3,15 @@ use std::collections::BTreeSet;
 use rapidhash::{HashMapExt as _, RapidHashMap};
 
 use crate::bitset::BitSet;
+use crate::past::Pasts;
 use crate::{Action, Create, Domain, Error, Operation, Result, Tuple};
 
 /// A set of operations, causally closed, indexed for evaluation.
 ///
-/// Operations are numbered in the order of their IDs, so nothing derived from
-/// a log depends on the order they were given in.
+/// Operations are numbered in a causal order, each after its parents: built
+/// at once, the ready operation with the lowest ID comes first; grown, each
+/// comes after every operation held. Nothing derived from a log depends on
+/// the numbering.
 #[derive(Clone, Debug)]
 pub struct Log<D>
 where
@@ -16,8 +19,7 @@ where
 {
     ops: Vec<Operation<D>>,
     index: RapidHashMap<D::OpId, usize>,
-    past: Vec<BitSet>,
-    topo: Vec<usize>,
+    pasts: Pasts,
     grants: RapidHashMap<D::Object, RapidHashMap<String, Vec<usize>>>,
     revokes: RapidHashMap<Tuple<D>, Vec<usize>>,
     creates: RapidHashMap<D::Object, Vec<usize>>,
@@ -44,27 +46,22 @@ where
             }
         }
         let parents = parent_indices(&ops, &index)?;
-        let topo = topological(&ops, &parents)?;
-        let mut past: Vec<BitSet> = (0..ops.len()).map(|_| BitSet::new(ops.len())).collect();
-        for &at in &topo {
-            let mut mine = BitSet::new(ops.len());
-            for &parent in &parents[at] {
-                mine.insert(parent);
-                mine.union_with(&past[parent]);
-            }
-            past[at] = mine;
-        }
+        let order = topological(&ops, &parents)?;
+        let mut slots: Vec<Option<Operation<D>>> = ops.into_iter().map(Some).collect();
         let mut log = Self {
-            ops,
-            index,
-            past,
-            topo,
+            ops: Vec::with_capacity(slots.len()),
+            index: RapidHashMap::with_capacity(slots.len()),
+            pasts: Pasts::default(),
             grants: RapidHashMap::new(),
             revokes: RapidHashMap::new(),
             creates: RapidHashMap::new(),
             bumps: RapidHashMap::new(),
         };
-        log.build_indexes();
+        for at in order {
+            if let Some(op) = slots[at].take() {
+                log.extend(op)?;
+            }
+        }
         Ok(log)
     }
 
@@ -77,7 +74,7 @@ where
             return Err(Error::DuplicateOperation(format!("{:?}", op.id)));
         }
         let at = self.ops.len();
-        let mut mine = BitSet::new(at + 1);
+        let mut parents = Vec::with_capacity(op.parents.len());
         for parent in &op.parents {
             let parent = self
                 .index
@@ -87,21 +84,13 @@ where
                     op: format!("{:?}", op.id),
                     parent: format!("{parent:?}"),
                 })?;
-            mine.insert(parent);
-            mine.union_with(&self.past[parent]);
+            parents.push(parent);
         }
+        self.pasts.push(&parents);
         self.index.insert(op.id.clone(), at);
         self.ops.push(op);
-        self.past.push(mine);
-        self.topo.push(at);
         self.index_op(at);
         Ok(at)
-    }
-
-    fn build_indexes(&mut self) {
-        for at in 0..self.ops.len() {
-            self.index_op(at);
-        }
     }
 
     fn index_op(&mut self, at: usize) {
@@ -132,7 +121,8 @@ where
 
     /// Every operation in the causal past of `at`, and `at`.
     pub(crate) fn closure(&self, at: usize) -> BitSet {
-        let mut mine = self.past[at].clone();
+        let mut mine = BitSet::new(self.ops.len());
+        self.pasts.union_into(at, &mut mine);
         mine.insert(at);
         mine
     }
@@ -159,16 +149,12 @@ where
 
     /// Whether `earlier` is in the causal past of `later`.
     pub(crate) fn precedes(&self, earlier: usize, later: usize) -> bool {
-        self.past[later].contains(earlier)
+        self.pasts.contains(later, earlier)
     }
 
-    pub(crate) fn past(&self, at: usize) -> &BitSet {
-        &self.past[at]
-    }
-
-    /// Every operation, each after its parents.
-    pub(crate) fn topological(&self) -> &[usize] {
-        &self.topo
+    /// Add the causal past of `at` to `set`.
+    pub(crate) fn add_past(&self, at: usize, set: &mut BitSet) {
+        self.pasts.union_into(at, set);
     }
 
     pub(crate) fn create(&self, at: usize) -> Option<&Create<D>> {

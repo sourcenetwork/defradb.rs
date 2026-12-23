@@ -14,7 +14,8 @@
 //! its policy revision by a bump.
 //!
 //! The result is a function of the set of operations alone: operations are
-//! numbered in the order of their IDs and every result is an ordered set.
+//! numbered in a causal order that no result depends on, and every result is
+//! an ordered set.
 //!
 //! [`Chain`] is the fork rule that picks the revisions in force, and a
 //! collection's versions in force, from those a node holds.
@@ -35,6 +36,7 @@ mod facts;
 mod finality;
 mod log;
 mod operation;
+mod past;
 mod permission_expr;
 mod reach;
 mod revision;

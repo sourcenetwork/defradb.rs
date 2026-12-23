@@ -21,7 +21,7 @@ proptest! {
         for op in &case.ops {
             let id = op.id.clone();
             match grown.add(op.clone(), None).expect("added") {
-                Added::Again => {}
+                Added::Again | Added::Withdrew { .. } => {}
                 Added::One { admitted, valid, is_final, .. } => {
                     prop_assert_eq!(admitted, !grown.refused(&id));
                     prop_assert_eq!(valid, grown.valid(&id));

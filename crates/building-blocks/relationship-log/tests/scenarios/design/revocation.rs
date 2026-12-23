@@ -158,5 +158,11 @@ fn a_refused_revocation_is_taken_in_alone_and_withdraws_nothing() {
             None,
         )
         .unwrap();
-    assert_eq!(admitted, Added::Again, "the owner's revocation withdraws");
+    assert_eq!(
+        admitted,
+        Added::Withdrew {
+            changed: vec!["R1".to_owned()]
+        },
+        "the owner's revocation withdraws, and counts"
+    );
 }
