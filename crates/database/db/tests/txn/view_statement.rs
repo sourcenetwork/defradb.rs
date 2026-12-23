@@ -781,3 +781,105 @@ fn refreshes_during_a_build_share_one_follow_up() {
     })
     .unwrap();
 }
+
+/// Adds `Users` and a stored view of it, then deletes `Users`, so the next
+/// refresh of the view starts a switch: this node no longer holds the
+/// source, so it is a view-only peer for the view
+/// (`defra.view.sync.view_only.role`). Returns the view once its switch is
+/// listed, `IN_PROGRESS` and waiting for a peer.
+async fn start_a_switch(db: &Arc<DB>) -> schema::CollectionVersion {
+    let context = RequestContext::ambient();
+    let registry = DbTransactionRegistry::new(db.clone());
+    db.add_collection(&context, "type Users { name: String }")
+        .await
+        .unwrap();
+    let view = registry
+        .add_view(
+            &context,
+            "Users { name }",
+            "type UserView @storage(mode: Materialized) { name: String }",
+            None,
+            Default::default(),
+        )
+        .await
+        .unwrap()
+        .remove(0);
+    db.delete_collection("Users").await.unwrap();
+    let _ = db.refresh_views(CollectionSelector::all()).await;
+    assert_switch_running(db, &view).await;
+    view
+}
+
+/// The view's only action is its switch: `IN_PROGRESS`, waiting for a peer,
+/// with nothing pending.
+async fn assert_switch_running(db: &Arc<DB>, view: &schema::CollectionVersion) {
+    let actions = db.list_actions().await.unwrap();
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0].collection_id, view.collection_id, "{actions:?}");
+    assert_eq!(actions[0].status, ActionStatus::IN_PROGRESS, "{actions:?}");
+    assert_eq!(
+        actions[0].reason,
+        views::switch_status::waiting_for_peer(&view.version_id),
+        "{actions:?}"
+    );
+    assert_eq!(actions[0].pending, Some(0), "{actions:?}");
+}
+
+/// A refresh of a view whose switch runs, and whose registration fails,
+/// leaves the switch's action as it was: the switch still runs, so its
+/// action is not marked `ERRORED` with the refresh's error.
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.actions.registration_failure")]
+fn a_failed_registration_leaves_a_running_switch_listed() {
+    workers::block_on(async {
+        let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = FailingWriteStore::in_memory(Arc::new(|_: &[u8], _: Option<&[u8]>| Ok(())))
+            .with_allocation_hook(refuse_batches(failures.clone(), None));
+        let db = Arc::new(DB::new(store).unwrap());
+        let view = start_a_switch(&db).await;
+
+        failures.store(1, Ordering::SeqCst);
+        let error = db
+            .refresh_views(CollectionSelector::all())
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("batch allocation refused"),
+            "{error}"
+        );
+        assert_switch_running(&db, &view).await;
+    })
+    .unwrap();
+}
+
+/// A restart finds the switch's action, which names its definition and that
+/// no batch owns, as it finds a committed build that never started; the
+/// switch resumes through its own generation, so its action is still the
+/// switch's, waiting for a peer, and no rebuild replaces it.
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.restart")]
+fn a_restart_leaves_a_running_switch_listed() {
+    let disk = tempfile::tempdir().unwrap();
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::open(disk.path()).unwrap());
+        let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
+        let view = start_a_switch(&db).await;
+        drop(db);
+        store.close().await.unwrap();
+        drop(store);
+
+        let reopened = Arc::new(
+            DB::open_from_arc(Arc::new(RegolithStore::open(disk.path()).unwrap()))
+                .await
+                .unwrap(),
+        );
+        reopened.resume_view_actions().await.unwrap();
+        reopened.start_owed_view_builds();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while std::time::Instant::now() < deadline {
+            workers::yield_now().await;
+        }
+        assert_switch_running(&reopened, &view).await;
+    })
+    .unwrap();
+}
