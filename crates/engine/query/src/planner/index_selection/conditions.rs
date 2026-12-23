@@ -461,6 +461,14 @@ pub(crate) fn prefer_ordered_sibling<'a>(
         || select.group_by.is_some()
         || best.fields.len() < 2
         || collection.indexes.len() < 2
+        || order.conditions.iter().any(|condition| {
+            condition.fields.first().is_some_and(|name| {
+                collection
+                    .fields
+                    .iter()
+                    .any(|field| field.name == *name && field.kind.is_array())
+            })
+        })
         || can_be_ordered_by_filtered_index(order, best, filter).0
     {
         return Some(best);

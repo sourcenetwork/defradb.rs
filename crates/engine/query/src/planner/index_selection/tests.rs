@@ -816,6 +816,30 @@ fn ordered_sibling_cannot_displace_a_cheaper_scan_or_retarget_a_cursor() {
         let parsed = crate::query_parse::parse_query(query).unwrap();
         assert_eq!(winner(&parsed[0], &tied), "jobs");
     }
+
+    // Scalar-array indexes store one entry per element rather than whole-array order.
+    let mut array_collections =
+        crate::parse_sdl("type Item { room: String state: String scores: [Int] }").unwrap();
+    let items = &mut array_collections[0];
+    items.indexes = vec![
+        IndexDescription::new("jobs")
+            .with_field("room", false)
+            .with_field("state", false),
+        IndexDescription::new("by_scores")
+            .with_field("room", false)
+            .with_field("scores", false),
+    ];
+    let array_query = crate::query_parse::parse_query(
+        r#"{ Item(filter: {room: {_eq: "a"}}, order: {scores: ASC}, limit: 1) { scores } }"#,
+    )
+    .unwrap();
+    let array_tied = estimates(&[("jobs", 1024), ("by_scores", 1024)]);
+    assert_eq!(
+        prefer_ordered_sibling(&array_query[0], items, &array_tied)
+            .unwrap()
+            .name,
+        "jobs"
+    );
 }
 
 #[test]
