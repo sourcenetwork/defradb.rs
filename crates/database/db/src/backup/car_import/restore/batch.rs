@@ -386,7 +386,7 @@ impl Restore {
         }
         let metadata = BlockMetadata::restore(&owner.doc_id, &owner.collection_id, &self.creator);
         let outcome = self
-            .handler_for(owner.created)
+            .handler
             .handle_block(&block.cid, &block.block_data, metadata)
             .await;
         if is_deferred(&outcome) {
@@ -487,10 +487,7 @@ impl Restore {
             return Ok(());
         }
         let metadata = BlockMetadata::restore(&head.doc_id, &head.collection_id, &head.creator);
-        let outcome = self
-            .handler_for(head.created)
-            .handle_block(&head.cid, &bytes, metadata)
-            .await;
+        let outcome = self.handler.handle_block(&head.cid, &bytes, metadata).await;
         if is_deferred(&outcome) {
             self.deferred.push(head);
             return Ok(());
@@ -528,16 +525,32 @@ impl Restore {
                 // caller: this import cannot then claim the document or mark
                 // its DocID, and merges it as a document the node already
                 // holds.
-                if span.created {
-                    let header = self
-                        .header
-                        .ok_or(BackupError::Archive(car::Error::NotABackup))
-                        .map_err(|error| fail(error.into()))?;
-                    if !record::has_genesis_mark(&self.database, &header, genesis, &self.caller)
+                let header = self
+                    .header
+                    .ok_or(BackupError::Archive(car::Error::NotABackup))
+                    .map_err(|error| fail(error.into()))?;
+                if span.created
+                    && !record::has_genesis_mark(&self.database, &header, genesis, &self.caller)
                         .await
                         .map_err(fail)?
-                    {
-                        span.created = false;
+                {
+                    span.created = false;
+                }
+                // A document this import does not create may be one another
+                // caller's import of the file or its chain did, cut off before
+                // it marked the DocID: a relationship on it is forged, not one
+                // on a document the node held
+                // (`defra.backup.car.import.access_control`).
+                if !span.created {
+                    for marked_by in std::iter::once(&header).chain(&self.chain_headers) {
+                        let mark = record::genesis_mark(marked_by, genesis);
+                        if record::held_by_other(&self.database, &mark, &self.caller)
+                            .await
+                            .map_err(fail)?
+                        {
+                            self.foreign.insert(doc_id.clone());
+                            break;
+                        }
                     }
                 }
                 doc_id
@@ -619,6 +632,16 @@ impl Restore {
                     verified_creator: None,
                 },
                 created: span.created,
+                // Only a created document's single head shares: its merge
+                // writes a document no other writer holds yet, so a shared
+                // transaction of many such heads seldom conflicts. A held
+                // document's merge rewrites state the node's own writes and
+                // peers' merges touch while the import runs, and one conflict
+                // undoes the whole shared transaction and merges every head
+                // of it again alone. Both run the same handler with the same
+                // checks, so this is speed, not what merges: a restore into a
+                // node that holds none of the backup is the bulk case
+                // sharing serves (`proofs/tla/BackupRestoreBatch.tla`).
                 shared: span.created && span.genesis.is_some() && first_of_span,
                 place,
             });

@@ -54,8 +54,8 @@ pub use car_export::{
 pub use car_import::GatherCallback;
 #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
 pub use car_import::{
-    import_backup, import_backup_as, prepare_import, BackupUpload, ImportRun, PendingImport,
-    UPLOAD_FRAMES,
+    import_backup, import_backup_as, prepare_import, BackupUpload, ImportReport, ImportRun,
+    PendingImport, SkippedRelationship, UPLOAD_FRAMES,
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
 pub use crypt::{

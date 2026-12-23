@@ -11,10 +11,13 @@
 //! (`proofs/tla/BackupRestoreResume.tla`).
 
 mod record;
+mod report;
 mod restore;
 mod run;
 mod state;
 mod upload;
+
+pub use report::{ImportReport, SkippedRelationship};
 
 use std::sync::Arc;
 

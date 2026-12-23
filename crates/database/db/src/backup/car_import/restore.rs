@@ -47,8 +47,6 @@
 
 use std::sync::Arc;
 
-use identity::Identity as _;
-
 use blockstore::{Blockstore, DefraBlockstore};
 use car::record::{LensState, PolicyState, RelationshipState, StateRecord, VersionState};
 use car::{ArchiveReader, BackupKind, Event, HeaderRecord, ReaderOptions, Record};
@@ -61,9 +59,10 @@ use storage::corekv::Key as _;
 use storage::keys::blockstore::{BlockstoreKey, ToMergeIndexKey};
 use storage::stores::blockstore::{import_marker_value, marker_imported, marker_time, now_unix};
 
+use super::report::ImportReport;
+use super::state::Restored;
 use super::{record, state};
 use crate::backup::{BackupError, ChainError};
-use crate::merge::acp_merge_handler::AcpCompositeMergeHook;
 use crate::merge::{DbMergeHandler, MergeError};
 use crate::DB;
 
@@ -110,9 +109,12 @@ struct Span {
     genesis: Option<Cid>,
     heads: Vec<Cid>,
     /// The document is one this backup created on the node, in this run or
-    /// an earlier one: it is merged as the backup says. A document the node
-    /// held before is merged as a peer's change would be
-    /// (`defra.backup.car.import.populated`).
+    /// an earlier one: it writes its created marks, and its single head may
+    /// share a merge transaction with its neighbours' ([`batch`]). Whether
+    /// its relationships are restored is the store's to decide, by those
+    /// marks (`state::store_relationships`). One the node held before merges
+    /// through the same handler, judged by no document access control
+    /// (`defra.backup.car.import.admin`).
     created: bool,
     /// Where the span is in the file, before every later span.
     place: u64,
@@ -160,12 +162,11 @@ pub(super) struct Restore {
     blockstore: Arc<DefraBlockstore>,
     /// Stores blocks as merged: the lens blocks.
     plain: DefraBlockstore,
-    /// A handler of the restore's own, with no peer, key service or
-    /// re-drive, for what this backup creates.
+    /// A handler of the restore's own, with no peer, key service, re-drive
+    /// or document access control check, for every document and collection:
+    /// node access control alone decides an import
+    /// (`defra.backup.car.import.admin`).
     handler: DbMergeHandler,
-    /// The same with a peer's access checks, for documents the node held
-    /// before the import.
-    judged: DbMergeHandler,
     /// The caller, whose `backup-import` permission each write transaction
     /// checks again.
     caller: RequestContext,
@@ -194,9 +195,18 @@ pub(super) struct Restore {
     /// The headers of the chain's files before this one: the documents they
     /// created are this chain's too (`defra.backup.car.import.access_control`).
     chain_headers: Vec<Cid>,
-    /// This file's relationships, every one it holds: what its import records,
-    /// and what its child revokes the rest of.
+    /// This file's relationships the import stored, on what its imports
+    /// created: what its import records, and what its child revokes the rest
+    /// of.
     held_relationships: Vec<RelationshipState>,
+    /// What the import tells its caller once it is recorded.
+    report: ImportReport,
+    /// The DocIDs of this file's documents whose genesis another caller's
+    /// import of the file or its chain marked created: a relationship on one
+    /// is forged as far as this caller goes, though that import was cut off
+    /// before it marked the DocID (`defra.backup.car.import.access_control`).
+    /// Only such documents, so as many as the file names at most.
+    foreign: RapidHashSet<String>,
     /// The relationships this file's import removes, moved with the completion
     /// that records it (`defra.backup.car.format.state`).
     revocations: Vec<(String, zanzibar::types::Relationship)>,
@@ -269,13 +279,6 @@ impl Restore {
         // (`defra.backup.car.import`): a `backup-import` revoked mid-import
         // commits no document after it.
         let caller = Arc::new(caller.clone());
-        let judged = DbMergeHandler::new_with_max_merge_depth(
-            Arc::clone(database),
-            Arc::clone(&blockstore),
-            database.options().max_merge_depth(),
-        )
-        .with_import_caller(Arc::clone(&caller));
-        judged.set_composite_merge_hook(peer_checks(database));
         Ok(Self {
             handler: DbMergeHandler::new_with_max_merge_depth(
                 Arc::clone(database),
@@ -283,7 +286,6 @@ impl Restore {
                 database.options().max_merge_depth(),
             )
             .with_import_caller(Arc::clone(&caller)),
-            judged,
             caller: (*caller).clone(),
             context: state::node_context(database, &caller),
             local_acp: state::local_acp(database),
@@ -327,6 +329,8 @@ impl Restore {
             chain_relationships: Vec::new(),
             chain_headers: Vec::new(),
             held_relationships: Vec::new(),
+            report: ImportReport::default(),
+            foreign: RapidHashSet::new(),
             revocations: Vec::new(),
         })
     }
@@ -352,8 +356,9 @@ impl Restore {
         Ok(())
     }
 
-    /// Restores the end of the file and records the import.
-    pub(super) async fn end(mut self) -> crate::Result<()> {
+    /// Restores the end of the file and records the import: its report. A
+    /// backup the node had recorded applies nothing, so it skips nothing.
+    pub(super) async fn end(mut self) -> crate::Result<ImportReport> {
         self.reader.end();
         if let Err(error) = self.drain().await {
             return Err(self.stopped(error).await);
@@ -363,7 +368,7 @@ impl Restore {
             return Err(self.stopped(truncated).await);
         };
         if self.recorded.is_some() {
-            return Ok(());
+            return Ok(ImportReport::default());
         }
         let revocations = std::mem::take(&mut self.revocations);
         record::record(
@@ -371,17 +376,19 @@ impl Restore {
             &self.database,
             header,
             trailer,
+            &self.chain_headers,
             &self.held_relationships,
             &revocations,
         )
-        .await
+        .await?;
+        Ok(self.report)
     }
 
     /// Stops an upload its sender aborted: settles the documents whose
-    /// records ended, records nothing, and ends the import.
-    pub(super) async fn abort(mut self) -> crate::Result<()> {
+    /// records ended, records nothing, and ends the import with its error.
+    pub(super) async fn abort(mut self) -> crate::Error {
         self.settle_pending().await;
-        Err(BackupError::ImportStopped.into())
+        BackupError::ImportStopped.into()
     }
 
     /// Settle the documents whose records ended before the import stopped, as
@@ -830,7 +837,7 @@ impl Restore {
             return Ok(());
         }
         let metadata = BlockMetadata::restore(&owner.doc_id, &owner.collection_id, &self.creator);
-        merge(self.handler_for(owner.created), &head, bytes, metadata).await?;
+        merge(&self.handler, &head, bytes, metadata).await?;
         self.settle(vec![head], !owner.doc_id.is_empty()).await?;
         if owner.created {
             self.publish_created(&owner.doc_id)?;
@@ -907,13 +914,6 @@ impl Restore {
                 })
             })
             .await
-    }
-
-    fn handler_for(&self, created: bool) -> &DbMergeHandler {
-        match created {
-            true => &self.handler,
-            false => &self.judged,
-        }
     }
 
     /// Writes what is held, in one transaction that checks the caller may
@@ -1007,7 +1007,10 @@ impl Restore {
         // A relationship is its five fields: one carried is the chain's, so a
         // file writing the complete set again revokes nothing, and an indexed
         // key, not a scan of the held set, finds it
-        // (`defra.backup.car.format.state`).
+        // (`defra.backup.car.format.state`). One on what no import of this
+        // caller's still marks created, a document purged and added again
+        // among them, is the node's own: the completion leaves it
+        // (`record::record`).
         let held: RapidHashSet<RelationshipKey<'_>> = self
             .held_relationships
             .iter()
@@ -1033,39 +1036,31 @@ impl Restore {
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
         let relationships = std::mem::take(&mut self.relationships);
-        self.held_relationships
-            .extend(relationships.iter().cloned());
         // A relationship's document is one this file created or a file of the
         // chain before it: an incremental writes the complete relationship set
         // again and no entry for an unchanged document, so the chain's earlier
         // files are what mark those documents created
         // (`defra.backup.car.import.access_control`).
-        state::store_relationships(
+        let restored = state::store_relationships(
             &self.caller,
             &self.database,
             header,
             &self.chain_headers,
             &self.branchable,
-            relationships,
+            &self.foreign,
+            &relationships,
         )
-        .await
+        .await?;
+        for (relationship, restored) in relationships.into_iter().zip(restored) {
+            match restored {
+                Restored::Stored => self.held_relationships.push(relationship),
+                // Neither is recorded as one the import added: the node's own.
+                Restored::Accepted => {}
+                Restored::Skipped => self.report.skip(&relationship),
+            }
+        }
+        Ok(())
     }
-}
-
-/// The checks a peer's merge makes on a document the node holds: its
-/// signer's permission to change a protected document.
-fn peer_checks(database: &Arc<DB>) -> Arc<AcpCompositeMergeHook> {
-    let identity = database
-        .node_identity()
-        .and_then(|identity| identity.did().ok().map(acp::Identity::from));
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    // Strict access stays off, so no replica is planned and every frame is
-    // a gate: a restore registers nothing with a remote provider.
-    let hook = Arc::new(AcpCompositeMergeHook::new(identity));
-    if let Some(provider) = database.document_acp() {
-        hook.set_document_acp(Arc::clone(provider));
-    }
-    hook
 }
 
 /// Whether the head `bytes` is a field's: a document's head set names its

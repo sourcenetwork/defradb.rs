@@ -13,9 +13,13 @@
 //! DocID once it is known, and the collection when it is activated. All
 //! anonymous callers share the empty value, and a document's created mark is
 //! written once: a different caller neither claims nor overwrites it. A
-//! relationship is restored only on an object so marked for the same caller
-//! (`defra.backup.car.import.access_control`), and a run by that caller
-//! after one cut short still knows what the first run created.
+//! relationship is restored only on an object so marked for the same caller,
+//! refuses the import on one marked for another, and is accepted or skipped,
+//! never written, on one no import marked
+//! (`defra.backup.car.import.access_control`); a run by that caller after one
+//! cut short still knows what the first run created. Only the relationships
+//! it restored are recorded as the backup's, so a later file's revocations
+//! never reach the node's own.
 
 use std::sync::Arc;
 
@@ -192,12 +196,18 @@ async fn has(database: &Arc<DB>, key: Vec<u8>) -> crate::Result<bool> {
 }
 
 /// Records the backup `header` and `trailer` name as imported whole, while
-/// `caller` may still import.
+/// `caller` may still import, and applies `revocations`: each only while its
+/// document or collection still carries this caller's created mark under
+/// `header` or a file of `chain`, read in the same transaction. A purge clears
+/// those marks, so a relationship the node granted on a document it purged
+/// and added again is the node's own, and no file of the chain removes it
+/// (`defra.backup.car.format.state`).
 pub(super) async fn record(
     caller: &RequestContext,
     database: &Arc<DB>,
     header: Cid,
     trailer: Cid,
+    chain: &[Cid],
     relationships: &[RelationshipState],
     revocations: &[(String, zanzibar::types::Relationship)],
 ) -> crate::Result<()> {
@@ -208,11 +218,18 @@ pub(super) async fn record(
     // its trailer but before its end removes nothing and records nothing
     // (`defra.backup.car.format.state`).
     let revocations = Arc::new(revocations.to_vec());
+    // The mark keys an object may be under: this file's, or a chain file's.
+    let headers: Arc<Vec<Cid>> = Arc::new(
+        std::iter::once(header)
+            .chain(chain.iter().copied())
+            .collect(),
+    );
     let (caller, checking) = (caller.clone(), Arc::clone(database));
     database
         .transact_db(move |txn| {
             let relationships = Arc::clone(&relationships);
             let revocations = Arc::clone(&revocations);
+            let headers = Arc::clone(&headers);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
                 crate::backup::allowed_in(&caller, &checking, txn).await?;
@@ -231,7 +248,22 @@ pub(super) async fn record(
                     systemstore.set(key.as_bytes(), &bytes).await?;
                 }
                 let store = acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
+                let caller_value = caller_value(&caller);
                 for (policy_id, relationship) in revocations.iter() {
+                    // A collection's object is its collection ID, a
+                    // document's its DocID.
+                    let collection = Cid::try_from(relationship.object_id.as_str()).is_ok();
+                    let marked = super::state::mark(
+                        &systemstore,
+                        &headers,
+                        collection,
+                        &relationship.object_id,
+                        &caller_value,
+                    )
+                    .await?;
+                    if !matches!(marked, super::state::Mark::Ours) {
+                        continue;
+                    }
                     store
                         .delete_relationship(policy_id, relationship)
                         .await

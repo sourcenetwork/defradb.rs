@@ -106,7 +106,7 @@ pub(crate) async fn import(
                 break;
             }
         };
-        outcome = restore_as(
+        let restored = restore_as(
             &database,
             &caller,
             &backup,
@@ -115,10 +115,20 @@ pub(crate) async fn import(
             chain,
         )
         .await;
-        if outcome.is_err() {
-            break;
+        match restored {
+            Ok(report) => {
+                println!("Backup imported from: {}", file.display());
+                // The relationships it skipped on what no import of the file
+                // or its chain created
+                // (`defra.backup.car.import.access_control`); nothing when
+                // none.
+                print!("{report}");
+            }
+            Err(error) => {
+                outcome = Err(error);
+                break;
+            }
         }
-        println!("Backup imported from: {}", file.display());
     }
     let closed = database.close().await.map_err(Error::LocalImport);
     if let Err(error) = &closed {
@@ -178,7 +188,8 @@ async fn open(
 }
 
 /// The file `backup` restored as the identity `did` names, if any: document
-/// ACP and NAC were set, and the caller decided, before it was opened.
+/// ACP and NAC were set, and the caller decided, before it was opened. The
+/// answer is the recorded import's report.
 async fn restore_as(
     database: &Arc<db::DB>,
     did: &Option<identity::Did>,
@@ -186,7 +197,7 @@ async fn restore_as(
     file: &Path,
     identities: Option<&db::backup::Identities>,
     chain: bool,
-) -> Result<()> {
+) -> Result<db::backup::ImportReport> {
     let context = RequestContext::default().with_identity(did.as_ref().map(ToString::to_string));
     restore(&context, database, backup, file, identities, chain).await
 }
@@ -363,7 +374,7 @@ fn store_refusal(path: &Path, error: storage::Error) -> Error {
 }
 
 /// Pushes the open file `backup` at `file` into an import the identity acting
-/// in `context` may start, and waits for it to finish.
+/// in `context` may start, and waits for it to finish: its report.
 async fn restore(
     context: &RequestContext,
     database: &Arc<db::DB>,
@@ -371,7 +382,7 @@ async fn restore(
     file: &Path,
     identities: Option<&db::backup::Identities>,
     chain: bool,
-) -> Result<()> {
+) -> Result<db::backup::ImportReport> {
     let (read, head) = backup
         .read_at_owned(Vec::with_capacity(db::backup::AGE_MAGIC.len()), 0)
         .await;
@@ -431,8 +442,7 @@ async fn restore(
             }
         },
     }
-    upload.finish().await.map_err(Error::LocalImport)?;
-    Ok(())
+    upload.finish().await.map_err(Error::LocalImport)
 }
 
 #[cfg(test)]

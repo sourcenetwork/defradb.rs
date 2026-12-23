@@ -6,6 +6,7 @@ use crate::actions::DeleteNACActorRelationship;
 use crate::clients::{CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
+use db::backup::{ImportReport, SkippedRelationship};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use testo::prelude::*;
@@ -15,7 +16,9 @@ use testo::prelude::*;
 const PIECE: usize = 1 << 20;
 
 /// The `backup.import` op: a block backup the test kept under `file`
-/// imported into the node, answered with `{}`.
+/// imported into the node, answered with the import's report: `{}`, or the
+/// relationships it skipped (`defra.backup.car.import.access_control`), a
+/// chain's files' added together.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportBackup {
@@ -111,14 +114,13 @@ impl Op for ImportBackup {
                 for chunk in chunks {
                     upload.push(chunk.to_vec()).await?;
                 }
-                upload.finish().await?;
-                Ok::<(), Box<dyn std::error::Error>>(())
+                Ok::<_, Box<dyn std::error::Error>>(upload.finish().await?)
             })
         });
         self.whole(
             imported
-                .map(|()| json!({}))
-                .map_err(|e| Failure::operation(e.to_string())),
+                .map_err(|e| Failure::operation(e.to_string()))
+                .and_then(|report| answer(&report)),
         )
     }
 }
@@ -133,7 +135,7 @@ impl Action for ImportBackup {
 
 impl ImportBackup {
     /// The chain's files imported in order, each into the node, answered with
-    /// `{}`.
+    /// their reports added together.
     fn run_chain(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let paths = self
@@ -147,18 +149,19 @@ impl ImportBackup {
             let keys = identities(state, self.identity.as_deref(), self.passphrase.as_deref())
                 .map_err(|e| e.to_string())?;
             let chain = paths.len() > 1;
+            let mut report = ImportReport::default();
             for path in &paths {
                 let bytes = plain(path, keys.clone(), chain).map_err(|e| e.to_string())?;
                 let mut upload = scope.scoped(&node).import_backup().await?;
                 upload.push(bytes).await?;
-                upload.finish().await?;
+                report.extend(upload.finish().await?);
             }
-            Ok::<(), Box<dyn std::error::Error>>(())
+            Ok::<_, Box<dyn std::error::Error>>(report)
         });
         self.whole(
             outcome
-                .map(|()| json!({}))
-                .map_err(|e| Failure::operation(e.to_string())),
+                .map_err(|e| Failure::operation(e.to_string()))
+                .and_then(|report| answer(&report)),
         )
     }
 
@@ -250,13 +253,14 @@ impl HttpRun for ImportBackup {
                     let keys = keys.clone();
                     // A chain may mix encryption (`defra.backup.car.encrypt`).
                     let chain = paths.len() > 1;
+                    let mut report = ImportReport::default();
                     for path in &paths {
-                        client.backup_import(path, keys.clone(), chain).await?;
+                        report.extend(client.backup_import(path, keys.clone(), chain).await?);
                     }
-                    Ok::<(), cli::Error>(())
+                    Ok::<_, cli::Error>(report)
                 })?
-                .map(|()| json!({}))
-                .map_err(|e| Failure::operation(e.to_string()));
+                .map_err(|e| Failure::operation(e.to_string()))
+                .and_then(|report| answer(&report));
             action.whole(outcome)
         });
     }
@@ -295,9 +299,57 @@ impl CliRun for ImportBackup {
             action.whole(
                 state
                     .defra_client_as_harness(action.common.node(), None, identity, &args)
-                    .map(|_| json!({}))
-                    .map_err(Failure::operation),
+                    .map_err(Failure::operation)
+                    .and_then(|printed| answer(&printed_report(&printed))),
             )
         });
     }
+}
+
+/// The answer for `report`: `{}` when the import skipped nothing.
+fn answer(report: &ImportReport) -> crate::Result<Value> {
+    serde_json::to_value(report)
+        .map_err(|e| Failure::operation(format!("the import's report does not serialize: {e}")))
+}
+
+/// The report the CLI printed: a `Skipped <count> relationship(s) …` line,
+/// then one `  policy=… resource=… object=… relation=… subject=…` line for
+/// each skipped relationship (`defra.backup.car.import.access_control`); a
+/// chain's files' reports added together. The count is the printed one and
+/// the relationships the printed lines, so a count that disagrees with its
+/// lines fails the comparison with the expected report.
+fn printed_report(printed: &Value) -> ImportReport {
+    let mut report = ImportReport::default();
+    let Value::String(text) = printed else {
+        return report;
+    };
+    for line in text.lines() {
+        if let Some(count) = line
+            .strip_prefix("Skipped ")
+            .and_then(|rest| rest.split_whitespace().next())
+        {
+            report.skipped += count
+                .parse::<usize>()
+                .unwrap_or_else(|error| panic!("unreadable skipped count in {line:?}: {error}"));
+            continue;
+        }
+        let line = line.trim_start();
+        if !line.starts_with("policy=") {
+            continue;
+        }
+        let field = |name: &str| {
+            line.split_whitespace()
+                .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        report.skipped_relationships.push(SkippedRelationship {
+            policy: field("policy"),
+            resource: field("resource"),
+            object: field("object"),
+            relation: field("relation"),
+            subject: field("subject"),
+        });
+    }
+    report
 }

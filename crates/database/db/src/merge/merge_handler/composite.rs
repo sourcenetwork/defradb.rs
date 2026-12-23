@@ -1567,13 +1567,14 @@ fn after_replica_genesis() -> MergeOutcome {
 }
 
 /// Refuses, in a restore, a head whose ancestry resolves to another document
-/// than the one its backup record names: whether the head is merged as the
-/// backup says or checked as a peer's change follows from the record's
-/// document, so a record naming a document the import creates must not
-/// carry a head of one the node held before, and a collection record, which
-/// names no document, carries no document's head at all
-/// (`defra.backup.car.import.populated`). Every composite of a restored
-/// head's history is written under the head's document, so each is checked.
+/// than the one its backup record names: whether the import counts the
+/// head's document as one it created, and restores relationships on it,
+/// follows from the record's document, so a record naming a document the
+/// import creates must not carry a head of one the node held before, and a
+/// collection record, which names no document, carries no document's head
+/// at all (`defra.backup.car.import.populated`). Every composite of a
+/// restored head's history is written under the head's document, so each is
+/// checked.
 fn restore_owns(
     metadata: &BlockMetadata<'_>,
     resolved: &str,

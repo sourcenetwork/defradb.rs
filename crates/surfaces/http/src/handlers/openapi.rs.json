@@ -1502,7 +1502,53 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/success"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "skipped": {
+                      "description": "How many relationships the import skipped; absent when none.",
+                      "type": "integer"
+                    },
+                    "skippedRelationships": {
+                      "description": "Each relationship the import skipped, in the file's order; absent when none.",
+                      "items": {
+                        "properties": {
+                          "object": {
+                            "description": "A DocID, or a `@branchable` collection's ID.",
+                            "type": "string"
+                          },
+                          "policy": {
+                            "type": "string"
+                          },
+                          "relation": {
+                            "type": "string"
+                          },
+                          "resource": {
+                            "type": "string"
+                          },
+                          "subject": {
+                            "description": "An identity's DID, or `*`.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "policy",
+                          "resource",
+                          "object",
+                          "relation",
+                          "subject"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The import is recorded. The body is its report: `{}`, or the relationships the backup holds on documents and collections no import of the file or its chain created that the import skipped, since the node does not hold them as they stand (`defra.backup.car.import.access_control`)."
           },
           "400": {
             "$ref": "#/components/responses/rust_error"

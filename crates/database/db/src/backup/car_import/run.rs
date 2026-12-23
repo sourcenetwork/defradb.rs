@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use defra_core::RequestContext;
 
+use super::report::ImportReport;
 use super::restore::Restore;
 use super::upload::{Input, Upload};
 use crate::backup::allowed_in;
@@ -11,7 +12,8 @@ use crate::backup::BackupError;
 use crate::DB;
 
 /// Runs the import as the identity acting in `context`, reading the file from
-/// `input`, and tells the caller how it ended.
+/// `input`, and tells the caller how it ended: with the recorded import's
+/// report, or the error that stopped it.
 pub(super) async fn run(context: &RequestContext, database: &Arc<DB>, input: Input) {
     let outcome = import(context, database, &input).await;
     if let Err(error) = &outcome {
@@ -20,7 +22,11 @@ pub(super) async fn run(context: &RequestContext, database: &Arc<DB>, input: Inp
     input.end(outcome);
 }
 
-async fn import(context: &RequestContext, database: &Arc<DB>, input: &Input) -> crate::Result<()> {
+async fn import(
+    context: &RequestContext,
+    database: &Arc<DB>,
+    input: &Input,
+) -> crate::Result<ImportReport> {
     allowed(context, database).await?;
     // Held to the end, so the orphan sweep keeps what this run stores.
     let turn = crate::backup::ImportTurn::take(database).await?;
@@ -37,7 +43,7 @@ async fn feed_upload(
     context: &RequestContext,
     database: &Arc<DB>,
     input: &Input,
-) -> crate::Result<()> {
+) -> crate::Result<ImportReport> {
     let mut restore = Restore::new(context, database)?;
     loop {
         match input.next().await {
@@ -47,7 +53,7 @@ async fn feed_upload(
                 let stopped = BackupError::ImportStopped.into();
                 return Err(restore.stopped(stopped).await);
             }
-            Some(Upload::Abort) => return restore.abort().await,
+            Some(Upload::Abort) => return Err(restore.abort().await),
             None => {
                 // A caller that dropped its upload before the end still gets
                 // what its whole records held: settling them is the same as a

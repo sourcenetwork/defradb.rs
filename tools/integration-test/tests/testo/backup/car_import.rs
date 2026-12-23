@@ -7,12 +7,12 @@ use integration_test::actions::shared::{
 };
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddView, BlocksAbsent,
-    Close, ConfigureMigration, ConnectPeers, DamageBackup, DeleteDACActorRelationship, DeleteDoc,
-    ExportBackup, GetCollections, GetNodeIdentity, ImportBackup, NewIndex, NewNode,
-    PatchCollection, PurgeDocs, Request, Start, SyncDocs, UpdateDoc, WaitForBlocks,
+    Close, ConfigureMigration, ConnectPeers, DamageBackup, DeleteDoc, ExportBackup, GetCollections,
+    ImportBackup, NewIndex, NewNode, PatchCollection, PurgeDocs, Request, Start, SyncDocs,
+    UpdateDoc, WaitForBlocks,
 };
 use integration_test::m;
-use integration_test::scenario::{captures, Common, Eventually, Text};
+use integration_test::scenario::{captures, identity, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
@@ -1246,29 +1246,142 @@ fn an_import_restores_a_writers_update_to_a_document_it_creates() {
     run(actions);
 }
 
-/// A node that holds the document refuses an update its signer may not make
-/// there, as it refuses a peer's.
+/// An import merges an update to a document the node holds though the
+/// update's signer may not update the document there: document access
+/// control judges no block of a backup. The backup is the export as it is,
+/// relationships and all: the owner's relationship, which db1 holds as it
+/// stands, is accepted, and the writer's, which db1 does not hold, is
+/// skipped and reported, and the import is recorded, so an incremental on
+/// top of it imports. The owner reads each update; the writer, with no
+/// relationship on db1, still reads nothing.
 #[test]
+#[mantra_macros::req_test("defra.backup.car.import.admin")]
 #[mantra_macros::req_test("defra.backup.car.import.populated")]
-fn an_import_checks_updates_to_a_document_the_node_holds_as_a_peers() {
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_import_merges_an_update_to_a_held_document_its_signer_may_not_make() {
     let mut actions = a_document_a_writer_updated_on_db0();
-    actions.extend([
-        node("db1"),
-        import("db1", "first"),
-        refused(
-            "db1",
-            "second",
-            "lacks update permission on protected document",
-        ),
+    // Signed commits, so the update names its signer: the writer's key in
+    // process, db0's node key over HTTP and the CLI. Neither may update the
+    // document on db1.
+    actions[0] = NewNode {
+        enable_signing: true,
+        common: on("db0"),
+        ..Default::default()
+    }
+    .into();
+    let users = |seed: u64, expected_data: Value| -> Actions {
         Request {
             request: "query { Users { name } }".into(),
-            expected_data: json!({ "Users": [{ "name": "Shahzad" }] }),
-            common: as_seed("db1", 1),
+            expected_data,
+            common: as_seed("db1", seed),
+            ..Default::default()
+        }
+        .into()
+    };
+    // The writer's relationship, the one db1 does not hold.
+    let skipped = |file: &str| -> Actions {
+        ImportBackup {
+            file: file.into(),
+            expected_data: json!({
+                "skipped": 1,
+                "skippedRelationships": [{
+                    "policy": m::r("policy"),
+                    "resource": "users",
+                    "object": m::r("doc"),
+                    "relation": "writer",
+                    "subject": identity::did(2),
+                }],
+            }),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into()
+    };
+    actions.extend([
+        UpdateDoc {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            doc_map: json!({ "name": "Shahzad Lone Jr" }),
+            common: as_seed("db0", 2),
+            ..Default::default()
+        }
+        .into(),
+        ExportBackup {
+            file: "third".into(),
+            parents: vec!["second".into()],
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        import("db1", "first"),
+        skipped("second"),
+        users(1, json!({ "Users": [{ "name": "Shahzad Lone" }] })),
+        users(2, json!({ "Users": [] })),
+        skipped("third"),
+        users(1, json!({ "Users": [{ "name": "Shahzad Lone Jr" }] })),
+        users(2, json!({ "Users": [] })),
+    ]);
+    run(actions);
+}
+
+/// An import merges an update to a document the node holds with no
+/// registration in its document access control.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.admin")]
+fn an_import_merges_an_update_to_a_held_document_with_no_registration() {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    // Added with no identity, unsigned, the document is registered to
+    // nobody.
+    let mut doc = on("db0");
+    doc.capture = captures([("doc", "/docID")]);
+    run(vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: WRITERS.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Shahzad" })),
+            common: doc,
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "first"),
+        UpdateDoc {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            doc_map: json!({ "name": "Shahzad Lone" }),
+            common: as_seed("db0", 2),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "second"),
+        node("db1"),
+        import("db1", "first"),
+        import("db1", "second"),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [{ "name": "Shahzad Lone" }] }),
+            common: as_seed("db1", 2),
             ..Default::default()
         }
         .into(),
     ]);
-    run(actions);
 }
 
 /// Two document records naming the same head the file has not delivered yet
@@ -1314,11 +1427,13 @@ fn an_import_refuses_two_records_naming_the_same_unheld_head() {
 }
 
 /// A relationship on a collection the node already served before the import
-/// is refused, even when the caller may import and the backup names them as
-/// its owner: the import created no such collection to restore ownership onto.
+/// writes nothing, even when the caller may import and the backup names them
+/// as its owner: the import created no such collection to restore ownership
+/// onto, and the node does not hold that relationship, so it is skipped and
+/// reported, and the import is recorded.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.access_control")]
-fn an_import_refuses_a_collection_relationship_on_a_collection_it_did_not_create() {
+fn an_import_skips_a_collection_relationship_on_a_collection_the_node_held() {
     let mut policy = as_seed("db0", 1);
     policy.capture = captures([("policy", "/policyID")]);
     let mut users = on("db0");
@@ -1429,18 +1544,22 @@ fn an_import_refuses_a_collection_relationship_on_a_collection_it_did_not_create
         }
         .into(),
         ImportBackup {
-            expected_error: Some(Text::concat([
-                Text::from("backup relationship names collection "),
-                Text::reference("users"),
-                Text::from(", which this import did not create"),
-            ])),
-            whole_error: true,
+            expected_data: json!({
+                "skipped": 1,
+                "skippedRelationships": [{
+                    "policy": m::r("policy"),
+                    "resource": "users",
+                    "object": m::r("users"),
+                    "relation": "owner",
+                    "subject": identity::did(2),
+                }],
+            }),
             common: as_seed("db1", 2),
             ..Default::default()
         }
         .into(),
-        // The refused import gave seed 2 no ownership: it still cannot share
-        // the collection.
+        // The import gave seed 2 no ownership: it still cannot share the
+        // collection.
         AddDACActorRelationship {
             target_identity_seed: Some(3),
             collection: "Users".into(),
@@ -1577,14 +1696,25 @@ fn an_import_refuses_relationships_another_caller_created_on_a_cut_off_run() {
     run(actions);
 }
 
-/// A relationship on a document the backup did not create is refused: a
-/// file cannot grant access to the node's own documents.
+/// A relationship on a document no import of the file or its chain created
+/// writes nothing: a file cannot grant access to a document it did not
+/// create. Both relationships, renamed onto a document db1 does not hold,
+/// are skipped and reported.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.access_control")]
-fn an_import_refuses_a_relationship_on_a_document_it_did_not_create() {
+fn an_import_skips_a_relationship_on_a_document_it_did_not_create() {
     let mut actions = a_private_document_on_db0();
     let mut other = as_seed("db0", 1);
     other.capture = captures([("other", "/docID")]);
+    let relationship = |relation: &str, seed: u64| -> Value {
+        json!({
+            "policy": m::r("policy"),
+            "resource": "users",
+            "object": m::r("other"),
+            "relation": relation,
+            "subject": identity::did(seed),
+        })
+    };
     actions.extend([
         AddDoc {
             collection: "Users".into(),
@@ -1599,14 +1729,18 @@ fn an_import_refuses_a_relationship_on_a_document_it_did_not_create() {
         }
         .into(),
         node("db1"),
-        refused_whole(
-            "db1",
-            Text::concat([
-                Text::from("backup relationship names document "),
-                Text::reference("other"),
-                Text::from(", which this import did not create"),
-            ]),
-        ),
+        ImportBackup {
+            expected_data: json!({
+                "skipped": 2,
+                "skippedRelationships": m::unordered(json!([
+                    relationship("owner", 1),
+                    relationship("reader", 2),
+                ])),
+            }),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
     ]);
     run(actions);
 }
@@ -2622,79 +2756,6 @@ fn a_peer_brings_an_update_a_refused_import_held() {
             json!({ "User": [{ "name": "Ada L" }] }),
         ),
     ]);
-}
-
-/// A run applies nothing of a head the node merged: an update an earlier run
-/// merged is not judged again, though its writer lost the right to make it
-/// since.
-#[test]
-#[mantra_macros::req_test("defra.backup.car.import.resume")]
-fn an_import_run_again_does_not_judge_again_an_update_it_merged() {
-    let foreign = "which this import did not create";
-    let mut actions = a_document_a_writer_updated_on_db0();
-    // Signed commits, so db1 judges the update by its signer: the writer's
-    // key in process, db0's node key over HTTP and the CLI. Both are given
-    // the writer relation on db1, and both lose it.
-    actions[0] = NewNode {
-        enable_signing: true,
-        common: on("db0"),
-        ..Default::default()
-    }
-    .into();
-    let mut signer = on("db0");
-    signer.capture = captures([("signer", "/identity/DID")]);
-    let grant = |seed: Option<u64>, actor: Option<Text>| -> Actions {
-        AddDACActorRelationship {
-            target_identity_seed: seed,
-            target_actor: actor,
-            collection: "Users".into(),
-            doc_id: Text::reference("doc"),
-            relation: "writer".into(),
-            expected_data: json!({ "existedAlready": false }),
-            common: as_seed("db1", 1),
-            ..Default::default()
-        }
-        .into()
-    };
-    let revoke = |seed: Option<u64>, actor: Option<Text>| -> Actions {
-        DeleteDACActorRelationship {
-            target_identity_seed: seed,
-            target_actor: actor,
-            collection: "Users".into(),
-            doc_id: Text::reference("doc"),
-            relation: "writer".into(),
-            expected_data: json!({ "recordFound": true }),
-            common: as_seed("db1", 1),
-            ..Default::default()
-        }
-        .into()
-    };
-    actions.extend([
-        GetNodeIdentity {
-            expected_data: json!({ "identity": m::nonempty() }),
-            common: signer,
-            ..Default::default()
-        }
-        .into(),
-        node("db1"),
-        import("db1", "first"),
-        grant(Some(2), None),
-        grant(None, Some(Text::reference("signer"))),
-        // The update merges; the relationships after it name a document
-        // `first` created.
-        refused("db1", "second", foreign),
-        revoke(Some(2), None),
-        revoke(None, Some(Text::reference("signer"))),
-        refused("db1", "second", foreign),
-        Request {
-            request: "query { Users { name } }".into(),
-            expected_data: json!({ "Users": [{ "name": "Shahzad Lone" }] }),
-            common: as_seed("db1", 1),
-            ..Default::default()
-        }
-        .into(),
-    ]);
-    run(actions);
 }
 
 /// A lens with 60,000 arguments besides its own, `k0: 0`, `k1: 0` and so on,

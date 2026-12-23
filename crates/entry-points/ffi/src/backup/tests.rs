@@ -909,3 +909,123 @@ fn an_encrypted_import_that_fails_midstream_settles_completed_documents() {
     );
     close(target);
 }
+
+/// The document policy of [`an_import_reports_a_relationship_it_skips`].
+const VIEWER_POLICY: &str = r#"
+name: Viewer Policy
+resources:
+  - name: users
+    relations:
+      - name: viewer
+      - name: editor
+      - name: remover
+    permissions:
+      - name: read
+        expr: viewer
+      - name: update
+        expr: editor
+      - name: delete
+        expr: remover
+"#;
+
+/// An import answers the relationships it skips as its value, the JSON HTTP
+/// answers: a viewer granted on the exporting node, on a document the node
+/// already held under the same owner, is skipped and the reader still reads
+/// nothing there, while the owner it holds as it stands is accepted.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_import_reports_a_relationship_it_skips() {
+    let identity = || {
+        let result = unsafe { defra_identity_new(ptr::null()) };
+        assert_eq!(result.status, 0);
+        result.identity_ptr
+    };
+    let (owner, reader) = (identity(), identity());
+    // The same policy, collection and document on each node: one exports,
+    // the other already holds the document before it imports.
+    let populated = |node| {
+        let policy = cstr(VIEWER_POLICY);
+        let added =
+            ok_json(unsafe { crate::acp::defra_acp_dac_policy_add(node, owner, policy.as_ptr()) });
+        let policy_id = added["PolicyID"].as_str().unwrap().to_string();
+        let sdl = cstr(&format!(
+            r#"type User @policy(id: "{policy_id}", resource: "users") {{ name: String }}"#
+        ));
+        ok(unsafe { crate::collection::defra_collection_add(node, sdl.as_ptr(), owner) });
+        let created = query_as(
+            node,
+            r#"mutation { add_User(input: {name: "Alice"}) { _docID } }"#,
+            owner,
+        );
+        let doc_id = created["data"]["add_User"][0]["_docID"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        (policy_id, doc_id)
+    };
+    let reader_did = ok(crate::identities::defra_identity_did(reader));
+
+    let source = development_node();
+    let (policy_id, doc_id) = populated(source);
+    let (collection, doc, relation, actor) = (
+        cstr("User"),
+        cstr(&doc_id),
+        cstr("viewer"),
+        cstr(&reader_did),
+    );
+    ok(unsafe {
+        crate::acp::defra_acp_dac_relationship_add(
+            source,
+            owner,
+            collection.as_ptr(),
+            doc.as_ptr(),
+            relation.as_ptr(),
+            actor.as_ptr(),
+        )
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("backup.car");
+    let path = cstr(&file.to_string_lossy());
+    ok(unsafe {
+        defra_backup_export(
+            source,
+            path.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+        )
+    });
+    close(source);
+
+    let target = development_node();
+    assert_eq!(populated(target), (policy_id.clone(), doc_id.clone()));
+    assert_eq!(
+        ok_json(unsafe { defra_backup_import(target, path.as_ptr(), ptr::null(), ptr::null(), 0) }),
+        serde_json::json!({
+            "skipped": 1,
+            "skippedRelationships": [{
+                "policy": policy_id,
+                "resource": "users",
+                "object": doc_id,
+                "relation": "viewer",
+                "subject": reader_did,
+            }],
+        })
+    );
+    assert_eq!(
+        query_as(target, "{ User { name } }", reader)["data"]["User"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        query_as(target, "{ User { name } }", owner)["data"]["User"],
+        serde_json::json!([{"name": "Alice"}])
+    );
+    close(target);
+    defra_identity_free(owner);
+    defra_identity_free(reader);
+}
