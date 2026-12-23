@@ -4,6 +4,7 @@
 //! queued already, so however many requests arrive, the view is rebuilt at
 //! most once more, from sources read after every one of them was made.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use rapidhash::fast::RandomState;
@@ -16,6 +17,8 @@ pub struct Ticket {
     /// The definition (version ID) and refresh generation the build
     /// registered under, once it has.
     fence: OnceCell<(String, u64)>,
+    /// How many requests joined this build after it was queued.
+    joins: AtomicUsize,
 }
 
 impl Ticket {
@@ -24,6 +27,7 @@ impl Ticket {
             done: Event::new(),
             outcome: OnceCell::new(),
             fence: OnceCell::new(),
+            joins: AtomicUsize::new(0),
         })
     }
 
@@ -139,7 +143,10 @@ impl BuildQueue {
             ticket,
         };
         match decision.expect("rcu ran its update at least once") {
-            Decision::Join(ticket) => Entry::Join(ticket),
+            Decision::Join(ticket) => {
+                ticket.joins.fetch_add(1, Ordering::SeqCst);
+                Entry::Join(ticket)
+            }
             Decision::Run(ticket) => Entry::Run(turn(ticket)),
             Decision::FollowUp(ticket) => Entry::FollowUp(turn(ticket)),
         }
@@ -177,9 +184,20 @@ impl BuildQueue {
 
     /// Whether a follow-up build of the view `view` is queued in this process.
     pub fn has_follow_up(&self, view: &str) -> bool {
-        self.slots
-            .get(view)
-            .is_some_and(|slot| slot.peek(|current| current.follow_up.is_some()))
+        self.follow_up_joins(view).is_some()
+    }
+
+    /// How many requests joined the follow-up build of the view `view`
+    /// queued in this process, or `None` when none is queued.
+    pub fn follow_up_joins(&self, view: &str) -> Option<usize> {
+        self.slots.get(view).and_then(|slot| {
+            slot.peek(|current| {
+                current
+                    .follow_up
+                    .as_ref()
+                    .map(|queued| queued.joins.load(Ordering::SeqCst))
+            })
+        })
     }
 
     /// Whether a build of the view `view` runs or waits in this process.
