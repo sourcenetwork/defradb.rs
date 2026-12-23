@@ -14,12 +14,11 @@ use p2p::message::{
     VIEW_PUSH_INLINE_BUDGET,
 };
 use p2p::rt::mpsc;
-use p2p::sync::receive_gate::ArrivalRefusal;
 use p2p::transport::PeerId;
 use p2p::{DefraTopic, P2PTransport};
 
 use super::receiver::{receive_broadcast, ViewPushReceiver};
-use super::refusals::{RefusedPush, ViewPushRefusals};
+use super::refusals::{refusal_reason, RefusedPush, ViewPushRefusals};
 use super::{view_push_protocol, MAX_VIEW_PUSH_REPLY, VIEW_PUSH_DEADLINE};
 use crate::{P2PError, P2PResult};
 
@@ -237,10 +236,7 @@ impl ViewPusher {
         let mut reply: ViewPushReply =
             decode_signed(&bytes).map_err(|error| P2PError::transport(error.to_string()))?;
         verify_signed(peer, &mut reply).map_err(|error| P2PError::transport(error.to_string()))?;
-        Ok(reply.refusal.map(|reason| {
-            ArrivalRefusal::from_reply(&reason)
-                .map_or(reason, |refusal| refusal.message().to_owned())
-        }))
+        Ok(reply.refusal.map(|reason| refusal_reason(peer, &reason)))
     }
 
     fn signed(&self, mut push: ViewPush) -> P2PResult<Vec<u8>> {
