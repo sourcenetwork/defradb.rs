@@ -63,6 +63,9 @@ Validating == {"named", "late"}
 Rooted == {"book", "deed"}
 \* The collections whose local definition carries an access-control policy.
 \* The nodes differ on "deed": a policy is part of a version, not the ID.
+\* This is the held policy, the field ACP gates read. A version holding only
+\* the policy CID is not policied and stays judged by the validator, in Rust
+\* and here.
 Policied(n) == CASE n = "named" -> {"deed"}
                 [] OTHER -> {}
 \* The collections a node claimed by name when it was built.

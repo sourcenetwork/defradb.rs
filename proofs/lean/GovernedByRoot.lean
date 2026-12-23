@@ -27,8 +27,9 @@ DbMergeHandler::is_governed and DbMergeHandler::judge_governed.
 namespace GovernedByRoot
 
 -- What the decision reads of a collection: its name, its governance root
--- when its definition declares one, and whether it carries an access-control
--- policy.
+-- when its definition declares one, and whether its definition holds an
+-- access-control policy. A version holding only the policy CID is not
+-- policied and takes the root arm, as in Rust and the TLA+ model.
 structure Collection where
   name : String
   root : Option String

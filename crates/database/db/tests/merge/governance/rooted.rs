@@ -247,16 +247,92 @@ fn a_rooted_collection_with_a_policy_is_not_judged_unless_claimed() {
 }
 
 /// A definition can be rebuilt with the policy CID its version ID binds before
-/// the policy itself is held. That version still carries a policy definition,
-/// so it must keep the ACP path rather than going to the merge validator.
+/// the policy itself is held. No ACP gate treats that version as protected,
+/// since they read the held policy, so its declared root keeps it judged.
 #[test]
-fn a_rooted_collection_with_only_a_policy_cid_is_not_judged() {
+fn a_rooted_collection_with_only_a_policy_cid_is_judged() {
     let validator = Counting::giving(MergeVerdict::reject("no"));
     let governance = claiming_nothing().with_validator(validator);
     let mut collection = crate::common::schema::parsed(LEDGER_SDL);
     collection.policy_cid = Some("policy-cid".to_string());
 
-    assert!(!governance.governs(&collection));
+    assert!(governance.governs(&collection));
+}
+
+/// A local patch can put only the policy CID on a rooted collection. Access
+/// control does not act on that field, so the collection stays judged.
+#[test]
+fn a_local_policy_cid_patch_keeps_a_rooted_collection_judged() {
+    workers::block_on(async {
+        let validator = Counting::giving(MergeVerdict::reject("no"));
+        let node = node_judging_with(&validator).await;
+        let writer = signer();
+        define(&node, LEDGER_SDL).await;
+
+        node.db
+            .patch_collection(
+                &defra_core::RequestContext::default(),
+                r#"[{"op":"add","path":"/Ledger/PolicyCID","value":"cid-x"}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let entry = genesis(&node.target("Ledger"), "entry", "x", &writer);
+        assert_eq!(
+            entry.merge(&node, &writer.did).await,
+            MergeOutcome::rejected("no")
+        );
+        assert_eq!(validator.asked(), 1);
+        assert!(node.doc_ids("Ledger").await.is_empty());
+    })
+    .unwrap()
+}
+
+/// A peer's definition patch can rebuild a rooted collection with only the
+/// policy CID. The version is not policied for access control, so its
+/// composites stay judged rather than merging unjudged.
+#[test]
+fn a_peer_policy_cid_patch_keeps_a_rooted_collection_judged() {
+    use defra_core::block::CollectionDefinitionDeltaPayload;
+    workers::block_on(async {
+        let validator = Counting::giving(MergeVerdict::reject("no"));
+        let node = node_judging_with(&validator).await;
+        let writer = signer();
+        define(&node, LEDGER_SDL).await;
+        let rooted = node.target("Ledger");
+        let head: Cid = rooted.version_id.parse().unwrap();
+
+        let payload = CollectionDefinitionDeltaPayload::new(1).with_policy_cid(head);
+        let block = Block::new(
+            CrdtDelta::CollectionDefinition(Box::new(payload)),
+            vec![head],
+            vec![],
+        );
+        let cid = block.generate_cid().unwrap();
+        let bytes = block.to_dag_cbor().unwrap();
+        node.blockstore.put(&cid, &bytes).await.unwrap();
+        assert_eq!(
+            node.handler
+                .handle_block(
+                    &cid,
+                    &bytes,
+                    BlockMetadata::normal("", "", "peer-did", Some("peer"), false),
+                )
+                .await
+                .unwrap(),
+            MergeOutcome::Merged
+        );
+
+        let entry = genesis(&rooted, "entry", "x", &writer);
+        assert_eq!(
+            entry.merge(&node, &writer.did).await,
+            MergeOutcome::rejected("no")
+        );
+        assert_eq!(validator.asked(), 1);
+        assert!(node.doc_ids("Ledger").await.is_empty());
+    })
+    .unwrap()
 }
 
 /// A policy is part of a collection version, not its collection ID. Two nodes

@@ -101,10 +101,14 @@ pub trait MergeValidator: MaybeSendSync {
 /// declares no root of its own, so it is governed only when claimed by name.
 /// A collection that carries `@policy` cannot have both: claimed by name it
 /// is judged and loses the ACP merge hook steps above; not claimed it keeps
-/// them and its declared root is not honoured. A policy belongs to a collection
-/// version, not its collection ID, so two nodes can hold different versions of
-/// one collection. They agree only when their local definitions agree on
-/// `@policy`; a policy difference can route the same composite differently.
+/// them and its declared root is not honoured. The `@policy` test reads the
+/// held policy, the field the ACP gates read. A version rebuilt with only the
+/// policy's CID, before the policy itself is held, is therefore not policied:
+/// access control does nothing for it, and its declared root keeps it judged
+/// by the validator. A policy belongs to a collection version, not its
+/// collection ID, so two nodes can hold different versions of one collection.
+/// They agree only when their local definitions agree on `@policy`; a policy
+/// difference can route the same composite differently.
 #[derive(Clone, Default)]
 pub struct MergeGovernance {
     collections: RapidHashSet<String>,
@@ -129,13 +133,15 @@ impl MergeGovernance {
 
     /// Whether the validator decides `collection`'s replicated composites:
     /// its name was claimed, or a validator is installed and it declares a
-    /// governance root and carries neither a held `@policy` nor its CID.
+    /// governance root and carries no `@policy`. The decision reads the held
+    /// policy, the field the ACP gates read: a version rebuilt with only a
+    /// policy CID stays judged here until a local definition holds the policy,
+    /// since access control does nothing without it.
     pub fn governs(&self, collection: &CollectionVersion) -> bool {
         self.collections.contains(&collection.name)
             || (self.validator.is_some()
                 && collection.governance_root.is_some()
-                && collection.policy.is_none()
-                && collection.policy_cid.is_none())
+                && collection.policy.is_none())
     }
 
     pub fn validator(&self) -> Option<&Arc<dyn MergeValidator>> {
