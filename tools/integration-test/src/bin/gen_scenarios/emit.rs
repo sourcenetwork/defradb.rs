@@ -548,7 +548,7 @@ pub fn test_fn(
             literal::string(reason)
         ));
     }
-    if let Some(reason) = deviation {
+    for reason in deviation {
         out.push_str(&format!("        // Deviates from Go: {reason}\n"));
     }
     out.push_str("        ..Default::default()\n    }\n    .execute();\n}\n");

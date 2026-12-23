@@ -28,6 +28,10 @@ enum Edit {
     /// Every `query.benchmarkIndex` step expects the indexed query to beat the
     /// base one by `factor` rather than Go's factor.
     BenchmarkFactor { factor: u64 },
+    /// Every `dac.addPolicy` step's policy names `share` and `decrypt` on each
+    /// resource that names `read`, with `read`'s expression
+    /// (`super::required_permissions`).
+    RequiredPermissions,
 }
 
 const BRANCHABLE: &[Edit] = &[
@@ -97,28 +101,44 @@ const ENTRIES: &[(&str, &[Edit], &str)] = &[
     ),
 ];
 
-/// Deviations of every scenario that runs a step of the op, whatever its ID.
-const BY_OP: &[(&str, &[Edit], &str)] =
-    &[("query.benchmarkIndex", INDEX_SPEEDUP, INDEX_SPEEDUP_REASON)];
+const REQUIRED_PERMISSIONS: &[Edit] = &[Edit::RequiredPermissions];
 
-/// Applies the deviation of scenario `id`, or of an op its `steps` run, to
-/// `steps`, the corpus steps in wire form, and returns its reason; `None`, and
-/// `steps` untouched, when there is none.
-pub fn apply(id: &str, steps: &mut [Value]) -> Option<&'static str> {
-    let (_, edits, reason) = ENTRIES
+const REQUIRED_PERMISSIONS_REASON: &str = "DefraDB requires `share` and `decrypt` of a document \
+     resource, which Go does not have; each resource that names `read` names both with `read`'s \
+     expression, which keeps what the policy meant.";
+
+/// Deviations of every scenario that runs a step of the op, whatever its ID.
+const BY_OP: &[(&str, &[Edit], &str)] = &[
+    ("query.benchmarkIndex", INDEX_SPEEDUP, INDEX_SPEEDUP_REASON),
+    (
+        "dac.addPolicy",
+        REQUIRED_PERMISSIONS,
+        REQUIRED_PERMISSIONS_REASON,
+    ),
+];
+
+/// Applies the deviation of scenario `id`, then that of every op its `steps`
+/// run, to `steps`, the corpus steps in wire form, and returns the reason of
+/// each that changed them; none, and `steps` untouched, when there is none.
+pub fn apply(id: &str, steps: &mut [Value]) -> Vec<&'static str> {
+    let by_id = ENTRIES.iter().filter(|(entry, _, _)| *entry == id);
+    let by_op: Vec<_> = BY_OP
         .iter()
-        .find(|(entry, _, _)| *entry == id)
-        .or_else(|| {
-            BY_OP
-                .iter()
-                .find(|(op, _, _)| steps.iter().any(|step| has_op(step, op)))
-        })?;
-    for edit in *edits {
-        for step in steps.iter_mut() {
-            edit_step(edit, step);
+        .filter(|(op, _, _)| steps.iter().any(|step| has_op(step, op)))
+        .collect();
+    let mut reasons = Vec::new();
+    for (_, edits, reason) in by_id.chain(by_op) {
+        let before = steps.to_vec();
+        for edit in *edits {
+            for step in steps.iter_mut() {
+                edit_step(edit, step);
+            }
+        }
+        if steps != before.as_slice() {
+            reasons.push(*reason);
         }
     }
-    Some(reason)
+    reasons
 }
 
 fn has_op(step: &Value, op: &str) -> bool {
@@ -133,6 +153,14 @@ fn edit_step(edit: &Edit, step: &mut Value) {
     if let Edit::BenchmarkFactor { factor } = edit {
         if has_op(step, "query.benchmarkIndex") {
             benchmark_factor(step, *factor);
+        }
+        return;
+    }
+    if let Edit::RequiredPermissions = edit {
+        if has_op(step, "dac.addPolicy") {
+            if let Some(Value::String(policy)) = step.pointer_mut("/args/policy") {
+                *policy = super::required_permissions::add(policy);
+            }
         }
         return;
     }
@@ -225,18 +253,15 @@ fn benchmark_factor(value: &mut Value, factor: u64) {
 pub fn steps(
     id: &str,
     steps: &[integration_test::export::WireStep],
-) -> (
-    Vec<integration_test::export::WireStep>,
-    Option<&'static str>,
-) {
+) -> (Vec<integration_test::export::WireStep>, Vec<&'static str>) {
     let mut wire: Vec<Value> = steps
         .iter()
         .map(|step| serde_json::to_value(step).expect("a step serializes"))
         .collect();
-    let reason = apply(id, &mut wire);
+    let reasons = apply(id, &mut wire);
     let steps = wire
         .into_iter()
         .map(|step| serde_json::from_value(step).expect("an edited step parses"))
         .collect();
-    (steps, reason)
+    (steps, reasons)
 }

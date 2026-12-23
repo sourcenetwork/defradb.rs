@@ -24,6 +24,7 @@ mod multiplier_excludes;
 mod names;
 mod not_applying;
 mod parallel;
+mod required_permissions;
 mod text;
 mod tree;
 
