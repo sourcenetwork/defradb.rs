@@ -276,3 +276,16 @@ fn a_version_past_the_inline_budget_is_fetched_and_served_whole() {
     actions.push(comes_to_serve("db2", &[large.as_str()]));
     run(integration_test::scenario_id!(), LARGE_CLIENTS, actions);
 }
+
+/// A version whose one item, of 5 MiB, passes the old 4 MiB group reply
+/// limit: db2 fetches it alone, in a page of its own, and serves it.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.pull.large_items")]
+fn a_pushed_item_of_five_mib_is_fetched_alone_and_served() {
+    let large = "L".repeat(5 * 1024 * 1024);
+    let mut actions = setup();
+    actions.push(rename("db0", "john", &large));
+    actions.extend(refresh("db0"));
+    actions.push(comes_to_serve("db2", &[large.as_str()]));
+    run(integration_test::scenario_id!(), LARGE_CLIENTS, actions);
+}
