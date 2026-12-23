@@ -6,8 +6,10 @@ use std::marker::PhantomData;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::mapper::{Filter, Limit};
+use crate::mapper::{AggregateTarget, Filter, GroupBy, Limit};
 use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
+
+use super::select_target_items;
 
 /// Source metadata for aggregates that operate on numeric fields.
 /// Used by SUM, MAX, MIN, AVG.
@@ -51,8 +53,14 @@ pub trait AggregateOp: Send + Sync + 'static {
     /// Accumulate a value from a document field
     fn accumulate(acc: &mut Self::Accumulator, value: Option<&JsonValue>);
 
-    /// Accumulate from a child aggregate JSON array
-    fn accumulate_from_group(acc: &mut Self::Accumulator, items: &[JsonValue], field_name: &str);
+    /// Accumulate from a child aggregate JSON array.
+    fn accumulate_from_group<'a, I>(
+        acc: &mut Self::Accumulator,
+        items: I,
+        field_name: &str,
+        group_by: Option<&GroupBy>,
+    ) where
+        I: IntoIterator<Item = &'a JsonValue>;
 
     /// Finalize the accumulator into a JSON result
     fn finalize(acc: &Self::Accumulator) -> JsonValue;
@@ -102,6 +110,8 @@ where
     aggregate_limit: Option<Limit>,
     /// If set, operate in "child aggregate" mode: read values from _group JSON array
     child_aggregate_source: Option<(usize, String)>,
+    /// Relation target arguments applied to a child JSON array before aggregation.
+    child_target: Option<AggregateTarget>,
     /// Execution statistics
     exec_info: ExecInfo,
     /// Source metadata for explain output
@@ -135,6 +145,7 @@ where
             aggregate_filter: None,
             aggregate_limit: None,
             child_aggregate_source: None,
+            child_target: None,
             exec_info: ExecInfo::default(),
             sources: Vec::new(),
             _op: PhantomData,
@@ -159,6 +170,11 @@ where
 
     pub fn with_child_aggregate_source(mut self, group_index: usize, field_name: String) -> Self {
         self.child_aggregate_source = Some((group_index, field_name));
+        self
+    }
+
+    pub fn with_child_aggregate_target(mut self, target: AggregateTarget) -> Self {
+        self.child_target = Some(target);
         self
     }
 
@@ -248,7 +264,16 @@ where
             let doc = self.source.value();
             let mut acc = Op::init_accumulator_as(self.float);
             if let Some(JsonValue::Array(items)) = doc.get(group_index) {
-                Op::accumulate_from_group(&mut acc, items, field_name);
+                if let Some(ref target) = self.child_target {
+                    Op::accumulate_from_group(
+                        &mut acc,
+                        select_target_items(items, target),
+                        field_name,
+                        target.group_by.as_ref(),
+                    );
+                } else {
+                    Op::accumulate_from_group(&mut acc, items.iter(), field_name, None);
+                }
             }
             let mut new_doc = self.source.take_value();
             new_doc.set(self.aggregate_index, Op::finalize(&acc));
