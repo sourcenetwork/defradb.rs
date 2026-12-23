@@ -3,10 +3,11 @@
 //! to its creator there; a create of it by anyone else is refused.
 
 use datastore::NamespaceView;
-use query::prepared::{PreparedInputKind, PreparedInputMemo, PreparedInputRequest};
+use query::prepared::{PreparedInputMemo, PreparedInputRequest};
 use storage::corekv::Store;
 
 use super::body::{ActionBody, CreateBody, LinkBody};
+use super::chain;
 use super::error::{RelationshipError, Result};
 use super::prepare::unsigned;
 use super::record::record;
@@ -29,41 +30,6 @@ pub(crate) enum CreateOutcome {
     NeedsInput(PreparedInputRequest),
 }
 
-/// The parents a create's attempts all name: the heads its first attempt
-/// read, kept in the request's memo, so the signatures asked for in one
-/// attempt are the ones the next attempt uses.
-async fn parents(
-    stores: &Stores,
-    create: &DocumentCreate<'_>,
-    memo: Option<&PreparedInputMemo>,
-    attested: bool,
-) -> Result<Vec<cid::Cid>> {
-    let Some(memo) = memo else {
-        return store::writing_heads(stores, create.policy_id, attested).await;
-    };
-    let request = PreparedInputRequest::new(
-        PreparedInputKind::Allocation,
-        format!(
-            "acp.relationship.parents\0{}\0{}",
-            create.policy_id, create.doc_id
-        )
-        .into_bytes(),
-    );
-    let encoded = match memo.get(&request) {
-        Some(encoded) => encoded,
-        None => {
-            let heads = store::writing_heads(stores, create.policy_id, attested).await?;
-            let text: Vec<String> = heads.iter().map(ToString::to_string).collect();
-            memo.insert(request, text.join(",").into_bytes())
-        }
-    };
-    Ok(String::from_utf8_lossy(&encoded)
-        .split(',')
-        .filter(|text| !text.is_empty())
-        .filter_map(|text| text.parse().ok())
-        .collect())
-}
-
 impl<S> DB<S>
 where
     S: Store + 'static,
@@ -71,7 +37,10 @@ where
     /// Record `create` in the transaction of `systemstore`, made in `context`:
     /// bind the document to its creator, record the create operation and
     /// judge the log. Refused when the log does not count the create. With a
-    /// memo the operation's signatures are prepared outside the transaction.
+    /// memo the operation is signed outside the transaction, chained after the
+    /// operation the request wrote before it; without one it is signed here,
+    /// on the heads the transaction holds, its own earlier operations among
+    /// them.
     pub(crate) async fn record_create(
         &self,
         context: &defra_core::RequestContext,
@@ -105,14 +74,28 @@ where
             .relationship_signer(context)
             .map_err(|_| RelationshipError::NoSigner(create.creator.to_owned()))?;
         let attested = signer.did() != create.creator;
-        let parents = parents(&stores, &create, memo, attested).await?;
-        let unsigned = unsigned(create.policy_id, create.creator, action, parents)?;
         let prepared = match memo {
-            Some(memo) => match unsigned.sign_prepared(&signer, memo)? {
-                Ok(prepared) => prepared,
-                Err(request) => return Ok(CreateOutcome::NeedsInput(request)),
-            },
-            None => unsigned.sign(&signer)?,
+            Some(memo) => {
+                let request = chain::request(
+                    &stores,
+                    memo,
+                    create.policy_id,
+                    create.creator,
+                    create.doc_id,
+                    action,
+                    &signer,
+                    attested,
+                )
+                .await?;
+                match memo.get_or_want(&request) {
+                    Some(answer) => chain::prepared(&answer, create.creator)?,
+                    None => return Ok(CreateOutcome::NeedsInput(request)),
+                }
+            }
+            None => {
+                let parents = store::writing_heads(&stores, create.policy_id, attested).await?;
+                unsigned(create.policy_id, create.creator, action, parents)?.sign(&signer)?
+            }
         };
         let node = self.node_did().map(|did| did.to_string());
         let recorded = record(

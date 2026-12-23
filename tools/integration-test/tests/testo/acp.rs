@@ -50,6 +50,7 @@ mod dac {
         mod local_gate;
         mod not_encrypted;
         mod policy_section;
+        mod request_chain;
     }
     mod delete_with_index;
     mod deleted_history;

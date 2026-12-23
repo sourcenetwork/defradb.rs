@@ -307,24 +307,29 @@ where
                 blockstore: &blockstore,
                 headstore: &headstore,
             };
+            // A document whose inputs are missing does not stop the pass: the
+            // ones after it ask for theirs too, so one wave answers them all.
+            let mut misses = query::prepared::FirstMiss::default();
             let mut created = Vec::with_capacity(attempt.docs.len());
             for (doc, computed) in &attempt.docs {
-                created.push(
-                    pipeline::persist(
-                        &self.db,
-                        &stores,
-                        &attempt.collection_name,
-                        &collection,
-                        &index_manager,
-                        doc,
-                        computed,
-                        &attempt.context,
-                        attempt.prepared_inputs.as_ref(),
-                    )
-                    .await?,
+                created.extend(
+                    misses.keep(
+                        pipeline::persist(
+                            &self.db,
+                            &stores,
+                            &attempt.collection_name,
+                            &collection,
+                            &index_manager,
+                            doc,
+                            computed,
+                            &attempt.context,
+                            attempt.prepared_inputs.as_ref(),
+                        )
+                        .await,
+                    )?,
                 );
             }
-            Ok(created)
+            misses.finish(created)
         }
         .await;
 

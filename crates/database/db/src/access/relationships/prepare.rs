@@ -5,18 +5,18 @@
 //! between is one it had not seen, which the rules handle as any concurrency.
 //!
 //! Where the operation is only known inside a transaction (a document's
-//! create), its signatures are asked for as prepared inputs: the attempt
-//! ends, the request signs them outside, and the next attempt finds them.
+//! create), it is asked for as a prepared input and signed outside, in the
+//! chain of the request's operations (`chain`).
 
 use cid::Cid;
-use query::prepared::{PreparedInputMemo, PreparedInputRequest};
+use defra_core::block::Signature;
 
 use super::body::{
     body_cid, ActionBody, BlockBody, OperationBlock, OperationBody, OperationDocument,
 };
 use super::error::{RelationshipError, Result};
 use super::intake::OperationBlocks;
-use crate::access::signed::{signature_request, SignedError, Signer};
+use crate::access::signed::{SignedError, Signer};
 
 /// An operation ready to record.
 #[derive(Clone, Debug)]
@@ -78,35 +78,27 @@ impl Unsigned {
         self.finish(document, block)
     }
 
-    /// Sign both bodies with the signatures `memo` holds for them, when it
-    /// holds both; otherwise the request for one that is missing, both being
-    /// wanted, for the request to answer outside its transaction.
-    pub(crate) fn sign_prepared(
-        self,
-        signer: &Signer,
-        memo: &PreparedInputMemo,
-    ) -> Result<std::result::Result<Prepared, PreparedInputRequest>> {
-        let request = |bytes: Vec<u8>| -> Result<PreparedInputRequest> {
-            signature_request(signer, bytes).map_err(|e| self.failed(e))
-        };
-        let document_request =
-            request(OperationDocument::signed_bytes(&self.document).map_err(|e| self.failed(e))?)?;
-        let block_request =
-            request(OperationBlock::signed_bytes(&self.block).map_err(|e| self.failed(e))?)?;
-        let document_value = memo.get_or_want(&document_request);
-        let block_value = memo.get_or_want(&block_request);
-        let (Some(document_value), Some(block_value)) = (document_value, block_value) else {
-            return Ok(Err(document_request));
-        };
+    /// The bytes each signature covers: the operation document's, then the
+    /// collection block's.
+    pub(crate) fn signed_bytes(&self) -> Result<(Vec<u8>, Vec<u8>)> {
+        Ok((
+            OperationDocument::signed_bytes(&self.document).map_err(|e| self.failed(e))?,
+            OperationBlock::signed_bytes(&self.block).map_err(|e| self.failed(e))?,
+        ))
+    }
+
+    /// Both bodies with the signatures made over [`Self::signed_bytes`]
+    /// outside the transaction.
+    pub(crate) fn with_signatures(self, document: Signature, block: Signature) -> Result<Prepared> {
         let document = OperationDocument {
             body: self.document.clone(),
-            signature: signer.signature(document_value.to_vec()),
+            signature: document,
         };
         let block = OperationBlock {
             body: self.block.clone(),
-            signature: signer.signature(block_value.to_vec()),
+            signature: block,
         };
-        self.finish(document, block).map(Ok)
+        self.finish(document, block)
     }
 
     fn finish(&self, document: OperationDocument, block: OperationBlock) -> Result<Prepared> {

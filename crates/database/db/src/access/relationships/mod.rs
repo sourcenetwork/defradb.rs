@@ -16,6 +16,7 @@ mod api;
 mod body;
 mod bump;
 mod cache;
+mod chain;
 mod create;
 mod created;
 mod error;
@@ -42,6 +43,7 @@ pub use held::HeldOperation;
 pub use intake::OperationBlocks;
 
 pub(crate) use cache::Cached;
+pub(crate) use chain::Wave;
 pub(crate) use create::{CreateOutcome, DocumentCreate};
 pub use created::FirstBlock;
 pub(crate) use created::{

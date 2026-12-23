@@ -84,6 +84,11 @@ pub enum RelationshipError {
     #[error("an operation must be signed, but the node holds no key for {0} and has no identity of its own")]
     NoSigner(String),
 
+    /// A request asked for an operation of its chain in a form this node
+    /// cannot answer.
+    #[error("a chained relationship operation cannot be signed: {0}")]
+    Chain(String),
+
     /// The log or its context could not be evaluated.
     #[error("the relationship log of policy {policy_id} cannot be judged: {reason}")]
     Judge { policy_id: String, reason: String },

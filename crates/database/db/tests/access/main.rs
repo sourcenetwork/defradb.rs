@@ -20,5 +20,6 @@ mod policy_store;
 mod regrant;
 mod relationships;
 mod relationships_cost;
+mod request_chain;
 mod revoked_finalizer;
 mod share;

@@ -113,6 +113,10 @@ pub enum PreparedInputKind {
     /// preparation chose the write's documents under the other one. Never
     /// held in the memo: the request is prepared again under it.
     DacBypass,
+    /// A signed operation of a policy's relationship log, chained after the
+    /// operation the request wrote before it: a wave signs its operations in
+    /// chain order.
+    RelationshipOperation,
 }
 
 /// Exact-request memo shared by all attempts of one logical request.

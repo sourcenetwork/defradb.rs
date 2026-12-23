@@ -337,6 +337,14 @@ where
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
             Ok(std::sync::Arc::from(response))
         }
+        query::prepared::PreparedInputKind::RelationshipOperation => {
+            resolve_operations(db, context, &[request])
+                .await?
+                .pop()
+                .ok_or_else(|| {
+                    query::error::QueryError::execution("a relationship operation went unsigned")
+                })
+        }
         query::prepared::PreparedInputKind::NodePermission => {
             let (identity, collection_id, permission): (String, Option<String>, String) =
                 serde_json::from_slice(request.exact_request()).map_err(|_| {
@@ -418,23 +426,30 @@ where
                     None => {
                         found != PreparedInputKind::Signature
                             && found != PreparedInputKind::Embedding
+                            && found != PreparedInputKind::RelationshipOperation
                     }
                 }
             })
             .collect()
     };
-    let (signatures, embeddings, others) = (
+    let (signatures, embeddings, operations, others) = (
         of_kind(Some(PreparedInputKind::Signature)),
         of_kind(Some(PreparedInputKind::Embedding)),
+        of_kind(Some(PreparedInputKind::RelationshipOperation)),
         of_kind(None),
     );
     let picked = |indices: &[usize]| -> Vec<&query::prepared::PreparedInputRequest> {
         indices.iter().map(|index| &requests[*index]).collect()
     };
-    let (signature_requests, embedding_requests) = (picked(&signatures), picked(&embeddings));
-    let (signed, embedded, fetched) = futures::future::try_join3(
+    let (signature_requests, embedding_requests, operation_requests) = (
+        picked(&signatures),
+        picked(&embeddings),
+        picked(&operations),
+    );
+    let (signed, embedded, chained, fetched) = futures::future::try_join4(
         resolve_signatures(db, context, &signature_requests),
         resolve_embeddings(db, &embedding_requests),
+        resolve_operations(db, context, &operation_requests),
         futures::future::try_join_all(
             others
                 .iter()
@@ -446,8 +461,15 @@ where
     for (index, answer) in signatures
         .into_iter()
         .chain(embeddings)
+        .chain(operations)
         .chain(others)
-        .zip(signed.into_iter().chain(embedded).chain(fetched))
+        .zip(
+            signed
+                .into_iter()
+                .chain(embedded)
+                .chain(chained)
+                .chain(fetched),
+        )
     {
         answers[index] = Some(answer);
     }
@@ -459,6 +481,47 @@ where
             })
         })
         .collect()
+}
+
+/// The relationship operations of a wave, signed a step of their chains at
+/// a time: every operation whose predecessor is signed, with one signature
+/// call for the step, so a wave of N chained operations costs N steps.
+async fn resolve_operations<S>(
+    db: &DB<S>,
+    context: &defra_core::RequestContext,
+    requests: &[&query::prepared::PreparedInputRequest],
+) -> query::error::Result<Vec<Arc<[u8]>>>
+where
+    S: Store + 'static,
+{
+    if requests.is_empty() {
+        return Ok(Vec::new());
+    }
+    let failed = |error: crate::access::relationships::RelationshipError| {
+        query::error::QueryError::execution(error.to_string())
+    };
+    let mut wave = crate::access::relationships::Wave::new(requests).map_err(failed)?;
+    loop {
+        let ready = wave.ready().map_err(failed)?;
+        if ready.is_empty() {
+            break;
+        }
+        let asked: Vec<&query::prepared::PreparedInputRequest> = ready
+            .iter()
+            .flat_map(|ready| ready.signature_requests().iter())
+            .collect();
+        let values = resolve_signatures(db, context, &asked).await?;
+        let mut values = values.into_iter();
+        for ready in ready {
+            let (Some(document), Some(block)) = (values.next(), values.next()) else {
+                return Err(query::error::QueryError::execution(
+                    "a relationship operation's signature went unanswered",
+                ));
+            };
+            wave.sign(ready, &document, &block).map_err(failed)?;
+        }
+    }
+    wave.answers().map_err(failed)
 }
 
 /// Every remote signature of a wave through the database's signature
