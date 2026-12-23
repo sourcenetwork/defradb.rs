@@ -246,7 +246,7 @@ fn a_dropped_close_leaves_another_to_finish_it() {
         "the write committed"
     );
     assert!(db.is_closed());
-    let refused = workers::block_on(db.store().new_txn(false));
+    let refused = workers::block_on(db.store().new_txn(false)).unwrap();
     assert!(refused.is_err(), "the store was left open");
 }
 
