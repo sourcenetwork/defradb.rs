@@ -4,8 +4,12 @@ use std::time::Duration;
 
 use acp_light_client::TransportError;
 use inputs::Jitter;
+use regolith::sync::{Event, Mutex};
 
-use super::{verified, verified_within, Pace, ATTEMPTS, BUSY, BUSY_PATIENCE, BUSY_PAUSE};
+use super::{
+    initial_state_with, verified, verified_within, Pace, Startup, ATTEMPTS, BUSY, BUSY_PATIENCE,
+    BUSY_PAUSE, STARTUP_PAUSE_CAP,
+};
 
 /// More than the late answers below take to give way.
 const PATIENT: Duration = Duration::from_secs(10);
@@ -550,4 +554,176 @@ fn reconcile_overtaken_root_uses_head_when_already_caught_up_and_handles_terms()
     };
     super::reconcile_overtaken_root(&voided, 92, r_old, 100, Some(0));
     assert_eq!(*voided.invalidated_with.borrow(), vec![r_found]);
+}
+
+/// A startup script: the stream waits on `stream_gate`, each challenge up to
+/// `refusals` fails at once, the next waits on `success_gate`, and sleeps
+/// record the drawn pause without waiting. Seeded jitter makes the draws
+/// repeatable.
+struct ScriptedStartup {
+    stream_ok: bool,
+    refusals: usize,
+    stream_gate: Event,
+    success_gate: Event,
+    succeeded: Event,
+    challenges: std::sync::atomic::AtomicUsize,
+    pauses: Mutex<Vec<Duration>>,
+    jitter: Jitter,
+}
+
+impl ScriptedStartup {
+    fn new(seed: u64, refusals: usize, stream_ok: bool) -> Self {
+        Self {
+            stream_ok,
+            refusals,
+            stream_gate: Event::new(),
+            success_gate: Event::new(),
+            succeeded: Event::new(),
+            challenges: std::sync::atomic::AtomicUsize::new(0),
+            pauses: Mutex::new(Vec::new()),
+            jitter: Jitter::new(seed),
+        }
+    }
+
+    fn challenges(&self) -> usize {
+        self.challenges.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn pauses(&self) -> Vec<Duration> {
+        self.pauses.try_lock().expect("uncontended").clone()
+    }
+}
+
+impl Startup for ScriptedStartup {
+    async fn wait_for_height(&self, _deadline: Duration) -> Result<(), String> {
+        self.stream_gate.wait().await;
+        if self.stream_ok {
+            Ok(())
+        } else {
+            Err("timeout waiting for height 1 (current: 0)".into())
+        }
+    }
+
+    async fn refresh_local_home(&self) -> Result<(), String> {
+        let challenge = self
+            .challenges
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        if challenge <= self.refusals {
+            return Err("head evidence is not ready".into());
+        }
+        self.success_gate.wait().await;
+        self.succeeded.set();
+        Ok(())
+    }
+
+    async fn sleep(&self, pause: Duration) {
+        self.pauses.try_lock().expect("uncontended").push(pause);
+    }
+
+    fn pause(&self, full: Duration) -> Duration {
+        self.jitter.pause(full)
+    }
+}
+
+/// The pauses the backoff draws for `refusals` consecutive failures and the
+/// full pause each was drawn from.
+fn expected_pauses(seed: u64, refusals: usize) -> Vec<(Duration, Duration)> {
+    let jitter = Jitter::new(seed);
+    let mut full = BUSY_PAUSE;
+    let mut expected = Vec::new();
+    for _ in 0..refusals {
+        expected.push((jitter.pause(full), full));
+        full = (full * 2).min(STARTUP_PAUSE_CAP);
+    }
+    expected
+}
+
+/// A missed startup challenge is asked again after a jittered, doubling pause
+/// capped at two seconds, and the local witness ends the startup once it
+/// answers, while the header stream is still silent.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_idle_home")]
+async fn missed_startup_challenges_back_off_and_the_local_witness_ends_the_race() {
+    const REFUSALS: usize = 6;
+    let seed = 7;
+    let script = ScriptedStartup::new(seed, REFUSALS, false);
+    let mut startup = Box::pin(initial_state_with(&script, true, Duration::from_secs(5)));
+    // One poll runs the refused challenges and sleeps synchronously, then
+    // stops at the gate holding the answering challenge; a stream-only
+    // startup stays pending on its own gate.
+    assert!(
+        futures::poll!(startup.as_mut()).is_pending(),
+        "the startup waits for the answering challenge"
+    );
+    assert_eq!(script.challenges(), REFUSALS + 1);
+    let expected = expected_pauses(seed, REFUSALS);
+    assert_eq!(
+        script.pauses(),
+        expected.iter().map(|(drawn, _)| *drawn).collect::<Vec<_>>()
+    );
+    let fulls: Vec<Duration> = expected.into_iter().map(|(_, full)| full).collect();
+    assert_eq!(
+        fulls,
+        vec![
+            Duration::from_millis(333),
+            Duration::from_millis(666),
+            Duration::from_millis(1332),
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        ],
+        "the backoff doubles and stops at two seconds"
+    );
+    assert!(!script.succeeded.is_set());
+
+    script.success_gate.set();
+    startup
+        .await
+        .expect("the witness establishes the initial state");
+    assert!(script.succeeded.is_set());
+}
+
+/// The header stream ends the startup when its first header arrives while a
+/// local challenge is still waiting, and the witness is dropped with the
+/// race.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_idle_home")]
+async fn a_stream_header_ends_the_startup_race_while_the_witness_waits() {
+    let script = ScriptedStartup::new(11, 1, true);
+    let mut startup = Box::pin(initial_state_with(&script, true, Duration::from_secs(5)));
+    assert!(futures::poll!(startup.as_mut()).is_pending());
+    assert_eq!(
+        script.challenges(),
+        2,
+        "one refusal, then the waiting challenge"
+    );
+    assert_eq!(script.pauses().len(), 1);
+
+    script.stream_gate.set();
+    startup.await.expect("the stream's header");
+    assert!(
+        !script.succeeded.is_set(),
+        "the witness waiting on its second challenge was dropped with the race"
+    );
+}
+
+/// Without a followed home schedule the startup waits on the stream alone:
+/// the witness is never asked, and the stream's timeout is the startup error.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_idle_home")]
+async fn a_non_followed_startup_waits_for_the_stream_alone() {
+    let script = ScriptedStartup::new(13, 1, false);
+    script.stream_gate.set();
+    let error = initial_state_with(&script, false, Duration::from_secs(5))
+        .await
+        .expect_err("the stream timed out");
+    assert!(
+        error
+            .to_string()
+            .contains("initial verified state: timeout waiting for height 1"),
+        "{error}"
+    );
+    assert_eq!(script.challenges(), 0);
+    assert!(script.pauses().is_empty());
 }

@@ -40,6 +40,7 @@ pub(super) const COMMIT_DOC_ID_ARG: &str = "\nAn optional docID parameter for th
 pub(super) const COMMIT_FILTER_ARG: &str = "Filter results based on specified conditions.";
 pub(super) const COMMIT_HEIGHT: &str = "\nHeight represents the location of the commit in the DAG. All commits (collection, composite,\n and field level) on add will have a height of '1', each subsequent local update\n will increment this by one for the new commits.\n";
 pub(super) const COMMIT_SIGNATURE: &str = "\nThe signature of the commit, if one exists. This is used to verify the integrity\n of the commit and the data it contains.\n";
+pub(super) const COMMIT_STATUS: &str = "\nThe document status a composite commit records: ACTIVE when a create or an update\n wrote it, DELETED when a delete wrote it. Null for field and collection commits,\n which carry no document status.\n";
 pub(super) const COMMITS_FIELD_NAME_FILTER: &str = "Filter operators for commit fieldName.";
 pub(super) const EQ_OPERATOR: &str =
     "\nThe equality operator - if the target matches the value the check will pass.\n";

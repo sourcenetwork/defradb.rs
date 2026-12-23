@@ -8,10 +8,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Query fragment nesting bound",
         name: "reach_le / walk_eq / walk_none_iff — the fragment walk never calls itself deeper than max_fragment_nesting and refuses exactly the fragment chains that do not fit the remaining depth",
         axis: Lean,
-        anchor: "crates/engine/query/src/query_parse/limits.rs FragmentPath::check_nesting; crates/engine/query/src/query_parse/cursor.rs parse_cursor_wrapper, parse_page_info_selection, collect_fields; crates/engine/query/src/subscription.rs collect_root_fields",
+        anchor: "crates/engine/query/src/query_parse/limits.rs FragmentPath::check_nesting; crates/engine/query/src/query_parse/cursor.rs parse_cursor_wrapper, parse_page_info_selection, collect_fields; crates/engine/query/src/subscription/root_fields.rs collect_root_fields",
         model_ref: "FragmentNesting.reach_le / walk_eq / walk_none_iff / off_by_one_accepts_too_deep",
         tiers: &[Contract],
-        bound_by: "crates/engine/query/tests/fragment_stack.rs a_long_fragment_chain_is_refused_on_a_small_stack, a_chain_at_the_default_limit_still_parses; crates/engine/query/src/query_parse/cursor.rs cursor_fragment_nesting_uses_the_active_path",
+        bound_by: "crates/engine/query/tests/integration/fragment_stack.rs a_long_fragment_chain_is_refused_on_a_small_stack, a_chain_at_the_default_limit_still_parses; crates/engine/query/src/query_parse/cursor.rs cursor_fragment_nesting_uses_the_active_path",
     },
     Property {
         family: "Query fragment nesting bound",

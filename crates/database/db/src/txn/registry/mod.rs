@@ -31,7 +31,7 @@ use crate::collection::Collection;
 use crate::database::DB;
 use crate::error::{Error, Result};
 use crate::txn::fence::CommitFences;
-use crate::txn::owner::{Owners, TxnId, Unavailable};
+use crate::txn::owner::{Owners, PreparedRun, TxnId, Unavailable};
 
 mod blocks;
 mod cleanup;
@@ -355,45 +355,74 @@ impl DbTransactionRegistry {
     /// Runs `work` on transaction `txn_id`, on the worker that owns it, after
     /// every request for it that arrived earlier, for the request `context`
     /// serves.
-    async fn in_txn<T, W>(&self, context: &RequestContext, txn_id: &str, work: W) -> Result<T>
+    fn in_txn<'registry, T, W>(
+        &'registry self,
+        context: &RequestContext,
+        txn_id: &'registry str,
+        work: W,
+    ) -> impl std::future::Future<Output = Result<T>> + use<'registry, T, W>
     where
         T: MaybeSend + 'static,
         W: InTxnCallback<T> + MaybeSend + 'static,
     {
-        self.in_txn_for(context, context, txn_id, work).await
+        self.in_txn_for(context, context, txn_id, work)
     }
 
     /// [`Self::in_txn`] where `owner` admits the turn and `context` is the
     /// caller whose access the work checks.
-    async fn in_txn_for<T, W>(
-        &self,
+    fn in_txn_for<'registry, T, W>(
+        &'registry self,
         owner: &RequestContext,
         context: &RequestContext,
-        txn_id: &str,
+        txn_id: &'registry str,
         work: W,
-    ) -> Result<T>
+    ) -> impl std::future::Future<Output = Result<T>> + use<'registry, T, W>
     where
         T: MaybeSend + 'static,
         W: InTxnCallback<T> + MaybeSend + 'static,
     {
-        let not_found = || Error::TransactionNotFound(txn_id.to_string());
-        let id = TxnId::parse(txn_id).ok_or_else(not_found)?;
-        let scope = context.clone();
-        let ran = self
+        let prepared = self
+            .parse_in_txn_target(owner, txn_id)
+            .map(|(owners, id, caller)| {
+                let scope = context.clone();
+                owners.prepare_run_async_after(
+                    id,
+                    &caller,
+                    async move |owned: &mut OwnedTxn| scope.mirror(work(owned)).await,
+                    OwnedTxn::after_request,
+                )
+            });
+        self.await_in_txn(txn_id, prepared)
+    }
+
+    fn parse_in_txn_target(
+        &self,
+        owner: &RequestContext,
+        txn_id: &str,
+    ) -> Result<(&Owners<OwnedTxn, Caller>, TxnId, Caller)> {
+        let id =
+            TxnId::parse(txn_id).ok_or_else(|| Error::TransactionNotFound(txn_id.to_string()))?;
+        let owners = self
             .owners()
-            .map_err(|error| Error::Other(error.to_string()))?
-            .run(id, &self.caller(owner), move |owned| {
-                Box::pin(async move {
-                    let result = scope.mirror(work(owned)).await;
-                    owned.after_request();
-                    result
-                })
-            })
-            .await;
-        match ran {
+            .map_err(|error| Error::Other(error.to_string()))?;
+        Ok((owners, id, self.caller(owner)))
+    }
+
+    async fn await_in_txn<T>(
+        &self,
+        txn_id: &str,
+        prepared: Result<Option<PreparedRun<OwnedTxn, Caller, Result<T>>>>,
+    ) -> Result<T>
+    where
+        T: MaybeSend + 'static,
+    {
+        let prepared = prepared?;
+        let owners = self
+            .owners()
+            .map_err(|error| Error::Other(error.to_string()))?;
+        match owners.run_prepared(prepared).await {
             Ok(result) => result,
-            Err(Unavailable::NotFound) => Err(not_found()),
-            Err(error) => Err(Error::Other(error.to_string())),
+            Err(error) => Err(map_in_txn_unavailable(txn_id, error)),
         }
     }
 }
@@ -410,6 +439,14 @@ fn finish_statement<T>(owned: &mut OwnedTxn, outcome: Result<T>) -> Result<T> {
 /// Who began a transaction, and so may use it: the request's identity, or
 /// nobody for every request of an [`TxnOwnership::Embedder`] registry.
 type Caller = Option<String>;
+
+/// Maps an owner-layer error from an internal `in_txn` call into a `db::Error`.
+fn map_in_txn_unavailable(txn_id: &str, error: Unavailable) -> Error {
+    match error {
+        Unavailable::NotFound => Error::TransactionNotFound(txn_id.to_string()),
+        other => Error::Other(other.to_string()),
+    }
+}
 
 /// A registry error, as the query layer reports it.
 fn unavailable(error: Unavailable, handle: &query::txn::TransactionHandle) -> query::QueryError {

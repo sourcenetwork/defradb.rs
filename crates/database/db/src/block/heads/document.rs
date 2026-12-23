@@ -69,22 +69,27 @@ pub fn set_key(doc_short_id: u64) -> Vec<u8> {
 }
 
 /// The document's head set: one point read, never validated.
-pub async fn load<R>(reader: &R, doc_short_id: u64) -> crate::Result<Set>
-where
-    R: Reader + ?Sized,
-{
+pub async fn load(reader: &dyn Reader, doc_short_id: u64) -> crate::Result<Set> {
     read_set(reader, &set_key(doc_short_id))
         .await
         .map_err(crate::Error::from)
 }
 
-/// Merge a write into the document's set. One per set per transaction.
+/// Merge a write into the document's set, and note the document for every
+/// sync query of its collection (`note`; `None` only where the collection is
+/// unknown, or where the write moves heads between layouts without changing
+/// them). One per set per transaction.
 pub async fn commit(
     writer: &datastore::NamespaceView,
     doc_short_id: u64,
     write: &Write,
+    note: Option<crate::sync_query::NoteTo<'_>>,
 ) -> crate::Result<()> {
-    merge_set(writer, &set_key(doc_short_id), write).await
+    merge_set(writer, &set_key(doc_short_id), write).await?;
+    match note {
+        Some(to) => crate::sync_query::note(writer, to, doc_short_id).await,
+        None => Ok(()),
+    }
 }
 
 /// The key of a head's publication guard in the earlier layout, which the
@@ -177,10 +182,10 @@ async fn was_published(
 /// The live heads of the documents `options` names, as head keys with their
 /// priority as the value: one document's set is one point read, and a prefix
 /// that names no single document walks the sets, one at a time.
-pub async fn iterator<R>(reader: &R, options: IterOptions) -> crate::Result<Box<dyn Iterator>>
-where
-    R: Reader + ?Sized,
-{
+pub async fn iterator(
+    reader: &dyn Reader,
+    options: IterOptions,
+) -> crate::Result<Box<dyn Iterator>> {
     let prefix = options
         .prefix()
         .filter(|prefix| prefix.starts_with(HEADS))

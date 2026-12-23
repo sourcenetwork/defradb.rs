@@ -30,9 +30,9 @@
 \* announcement with room runs on one lane task, never a task of its own.
 \*
 \* Code it models:
-\*   crates/database/p2p/src/sync/coordinator/mod.rs  spawn_non_authoritative_broadcast_task  (wait for room, deadline)
+\*   crates/database/p2p/src/sync/coordinator/mod.rs  spawn_non_authoritative_broadcast_task, spawn_non_authoritative_broadcast_task_boxed  (wait for room, deadline)
 \*   crates/database/p2p/src/sync/coordinator/broadcast_room.rs  BroadcastRoom::reserve  (the pending set's byte budget)
-\*   crates/database/p2p/src/sync/coordinator/broadcast_room.rs  BroadcastRoom::run, lane  (the one lane task)
+\*   crates/database/p2p/src/sync/coordinator/broadcast_room.rs  BroadcastRoom::run, Work, lane  (the one lane task, holding the room permit on Work)
 \*   crates/database/p2p/src/sync/coordinator/broadcast.rs  broadcast_local_update_with_creator  (the slot after the window)
 \*   crates/database/p2p/src/sync/coordinator/mod.rs  publish_slot, acquire_non_authoritative_broadcast_slot  (the publish slots)
 \*   crates/database/db/src/merge/broadcast_mutator/broadcast.rs  spawn_gossip_or_report, broadcast_with_creator  (the reports)

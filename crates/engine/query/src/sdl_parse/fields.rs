@@ -25,6 +25,7 @@ use super::helpers::{
     parse_governed_directive, parse_graphql_type, parse_policy_directive,
 };
 use super::parser::{CompositeIndex, ParsedField, ParsedTypeDirectives, SdlParser};
+use super::pieces::parse_pieces_directive;
 use super::warnings::{DirectiveLocation, ParseWarning};
 
 /// `@retention(maxDepth: N)`: how many commit heights of each document's
@@ -71,10 +72,13 @@ impl<'a> SdlParser<'a> {
         for directive in directives {
             let name = directive.name.as_str();
 
-            // Check arguments for all known directives upfront. `@index` and
-            // `@chunk` are excluded: they validate their own, and refuse an
-            // unknown one outright, so a warning here would only precede the error.
-            if !matches!(name, "index" | "chunk") && KNOWN_FIELD_DIRECTIVES.contains(&name) {
+            // Check arguments for all known directives upfront. `@index`,
+            // `@chunk` and `@pieces` are excluded: they validate their own, and
+            // refuse an unknown one outright, so a warning here would only
+            // precede the error.
+            if !matches!(name, "index" | "chunk" | "pieces")
+                && KNOWN_FIELD_DIRECTIVES.contains(&name)
+            {
                 self.check_directive_arguments(directive, &type_name, Some(field_name));
             }
 
@@ -133,7 +137,16 @@ impl<'a> SdlParser<'a> {
                             "@chunk can only be used once on a field. Field: {owner}"
                         )));
                     }
-                    result.chunk = Some(parse_chunk_directive(directive, &owner)?);
+                    result.chunk = Some(parse_chunk_directive(directive, &owner, &self.cutters)?);
+                }
+                "pieces" => {
+                    let owner = format!("{type_name}.{field_name}");
+                    if result.pieces.is_some() {
+                        return Err(QueryError::parse(format!(
+                            "@pieces can only be used once on a field. Field: {owner}"
+                        )));
+                    }
+                    result.pieces = Some(parse_pieces_directive(directive, &owner)?);
                 }
                 "embedding" => {
                     let provider = get_directive_string(directive, "provider").unwrap_or_default();
@@ -189,6 +202,17 @@ impl<'a> SdlParser<'a> {
                     });
                 }
             }
+        }
+
+        // `@pieces` states how a `Blob` is cut into pieces, so it has nothing
+        // to say about another kind.
+        if result.pieces.is_some() && field_type != "Blob" {
+            return Err(QueryError::parse(
+                schema::PieceSettingsError::NotBlob {
+                    field: format!("{type_name}.{field_name}"),
+                }
+                .to_string(),
+            ));
         }
 
         Ok(result)
@@ -818,6 +842,15 @@ impl<'a> SdlParser<'a> {
                                     )));
                                 };
                                 block.resident_codes = Some(*resident);
+                                continue;
+                            }
+                            "codesOnly" => {
+                                let SchemaValue::Boolean(codes_only) = value else {
+                                    return Err(QueryError::parse(format!(
+                                        "@index vector {member} codesOnly must be a boolean"
+                                    )));
+                                };
+                                block.codes_only = Some(*codes_only);
                                 continue;
                             }
                             "R" => &mut block.r,

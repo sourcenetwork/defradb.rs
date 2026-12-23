@@ -86,7 +86,7 @@ fn chunk_count(text: &str) -> u64 {
     split(&text.replace("\\n", "\n"), &CONFIG).len() as u64
 }
 
-pub(super) type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
+pub(super) type Runner = QueryRunner;
 
 pub(super) async fn setup(sdl: &str) -> (Arc<db::DB>, Runner) {
     let (db, _bus) = make_test_db_with_bus().await;

@@ -2,9 +2,13 @@
 //! (`proofs/tla/ForeignPolicy.tla`).
 //!
 //! It holds a light client of that deployment and nothing else: no worker,
-//! no actor and no key. Every answer is a proof verified under the
-//! deployment's consensus key and its genesis identity, which the node is
-//! given with the policy and never takes from the home itself. It reads and
+//! no actor and no key. Every answer is a proof verified under the home's
+//! ML-DSA-65 committee schedule ([`crate::vera_rs::ForeignHomeTrust`]): its
+//! committee of epoch 0,
+//! anchored at its genesis identity, which the node is given with the policy
+//! and never takes from the home itself, and each later committee, admitted
+//! from the home's committee evidence only when the one before it certified
+//! it (`proofs/tla/ForeignHomeTrust.tla`). It reads and
 //! never writes: what changes the policy's state is made on the owner's
 //! home, so every command is refused here.
 //!
@@ -33,11 +37,13 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use acp_light_client::{AcpLightClient, AcpTransport, FreshnessPolicy, SyncState};
+use acp_light_client::{
+    AcpLightClient, AcpTransport, FollowedSchedule, FreshnessPolicy, SyncState,
+};
 use alloy_primitives::B256;
 use async_trait::async_trait;
 use defra_core::thread_bounds::MaybeSendSync;
-use vera_domain::ConsensusPublicKey;
+use vera_domain::Mldsa65TransitionTrust;
 use vera_modules::acp::types::PolicyRecord;
 
 use super::lineage::{Lineage, Proven, Revision};
@@ -95,7 +101,6 @@ struct OwnerKey {
 pub struct ForeignProvider {
     light_client: Arc<AcpLightClient>,
     lineage: Arc<Lineage>,
-    trusted: ConsensusPublicKey,
     genesis_id: [u8; 32],
     freshness: FreshnessPolicy,
     owners: inputs::Cache<OwnerKey, Option<String>>,
@@ -107,27 +112,25 @@ pub struct ForeignProvider {
 }
 
 impl ForeignProvider {
-    /// A provider of the deployment whose consensus key is
-    /// `trusted_consensus_key` and whose genesis block is `genesis_id`,
-    /// reached through `acp`. Nothing is asked of the home here: one that is
-    /// away when it is added is read once it answers. Its light client and
-    /// observer run on `edge`, and `listener` hears of every new state root.
+    /// A provider of the home whose committee schedule `schedule` starts,
+    /// reached through `acp`. Nothing is asked of the home here: one that
+    /// is away when it is added is read once it answers. Its light client
+    /// and observer run on `edge`, and `listener` hears of every new state
+    /// root.
     pub async fn connect(
         acp: Arc<dyn AcpTransport>,
-        trusted_consensus_key: &str,
-        genesis_id: [u8; 32],
+        schedule: Mldsa65TransitionTrust,
         listener: Arc<dyn HomeStateListener>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
-        let trusted = super::trusted_key(trusted_consensus_key)?;
-        let key = trusted_consensus_key.to_owned();
-        let lineage = Arc::new(Lineage::new(Arc::clone(&acp), trusted, genesis_id));
+        let genesis_id = schedule.genesis().0 .0;
+        let schedule = Arc::new(FollowedSchedule::new(schedule, Arc::clone(&acp)));
+        let lineage = Arc::new(Lineage::new(Arc::clone(&acp), genesis_id));
         let freshness = FreshnessPolicy::default();
         let light_client = edge::compat(async move {
-            AcpLightClient::for_deployment(
+            AcpLightClient::with_followed_schedule(
                 acp,
-                &key,
-                B256::from(genesis_id),
+                schedule,
                 super::ROOT_BOUND_CACHE_STALENESS,
                 freshness,
             )
@@ -141,7 +144,6 @@ impl ForeignProvider {
             observer::Observed {
                 light_client: light_client.clone(),
                 lineage: Arc::clone(&lineage),
-                trusted,
                 genesis_id,
                 served: served.clone(),
                 last_invalidation_height: Arc::clone(&last_invalidation_height),
@@ -151,7 +153,6 @@ impl ForeignProvider {
         Ok(Self {
             light_client,
             lineage,
-            trusted,
             genesis_id,
             freshness,
             owners: inputs::Cache::new(OWNER_CACHE_BYTES, None),
@@ -182,7 +183,7 @@ impl ForeignProvider {
             .fresh_state()
             .map_err(away)?;
         if served == UNCHECKED {
-            match genesis::read(self.light_client.proof_client(), &self.trusted).await {
+            match genesis::read(self.light_client.proof_client()).await {
                 Ok(id) if id == self.genesis_id => {
                     mark_matching(&self.served);
                 }

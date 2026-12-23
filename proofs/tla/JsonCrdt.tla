@@ -91,14 +91,14 @@
 \*   Settled       json.rs settle_earlier: the shape a block's ops have once
 \*                 block_ops has settled them; Settle = FALSE is the RED that
 \*                 skips it
-\*   Anchored      json.rs write_data (landed, mismatch): where a write's ops
+\*   Anchored      json.rs write_data (landing_mismatch, mismatch): where a write's ops
 \*                 do not land as it reads, it rewrites that subtree whole,
 \*                 so a delete below a map that only sets below hold writes
 \*                 {} there too; Anchor = FALSE is the RED that skips it
 \*   ApplyOps      json.rs apply_ops: what the writer reads its ops as, in
 \*                 order; ReadAs names the two REDs the property test
 \*                 a_path_edit_write_lands_as_it_reads found
-\*                 (crates/building-blocks/crdt/tests/json_field.rs);
+\*                 (crates/building-blocks/crdt/tests/integration/json_field.rs);
 \*                 "deleteMakesParent" is the bug that lost a set of {} after
 \*                 a delete below it in one write, pinned by
 \*                 a_delete_through_a_missing_path_leaves_a_later_set_in_the_write

@@ -20,7 +20,7 @@ path = "tests/vera/main.rs"
 
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-commonware-codec = "=2026.10.0"
+commonware-codec.workspace = true
 defra-harness = { path = "../defra-harness" }
 crypto = { path = "../../crates/foundation/crypto" }
 document = { path = "../../crates/building-blocks/document" }
@@ -35,11 +35,14 @@ futures.workspace = true
 paste = "1.0"
 ctor = "1.0"
 chrono = { version = "0.4" }
-defra-node = { path = "../../crates/entry-points/defra-node", features = ["http", "p2p"] }
+defra-node = { path = "../../crates/entry-points/defra-node", features = ["http", "p2p", "pinc-hub"] }
 # Embedder stream protocols: the testo actions register and open them on pinc nodes.
 defra-pinc = { path = "../../crates/database/pinc", features = ["testing"] }
 # PushCommit's pinc peer sends PushLog requests over the production transport.
 p2p = { path = "../../crates/database/p2p" }
+# ManagePeerCollections names the operations a node relays to the one it manages.
+defra-p2p-adapter = { path = "../../crates/surfaces/p2p-adapter", default-features = false }
+pinc-crypto = { workspace = true }
 async-trait = { workspace = true }
 events = { path = "../../crates/foundation/events" }
 async-channel = "2"
@@ -57,13 +60,18 @@ defra-version = { path = "../../crates/foundation/defra-version" }
 # The client-signed create action builds its graph and runs its conversation.
 crdt = { path = "../../crates/building-blocks/crdt" }
 # The explicit-transaction commit refusal hook ArmCommitFault registers.
-db = { path = "../../crates/database/db", default-features = false, features = ["testing"] }
+db = { path = "../../crates/database/db", default-features = false, features = ["testing", "car-backup"] }
+# The backup.read action reads a backup file as any tool would, and
+# backup.damage writes one again with its blocks moved.
+car = { path = "../../crates/building-blocks/car" }
+serde_ipld_dagcbor.workspace = true
 serde.workspace = true
+bytes.workspace = true
 tempfile = "3.17"
-# Reads whether a scenario's config.yaml names a store, which the loaded config cannot tell.
-serde_yaml = "0.9"
 thiserror.workspace = true
 workers = { path = "../../crates/foundation/workers" }
+# The background-failure counter a failed DiskANN merge bumps.
+telemetry = { path = "../../crates/building-blocks/telemetry" }
 testo = { git = "https://github.com/sourcenetwork/testo.rs", rev = "dc53fa515d5c39511845407dcd42a7650c07f66c" }
 kovan.workspace = true
 kovan-channel.workspace = true
@@ -81,7 +89,7 @@ identity = { path = "../../crates/building-blocks/identity", features = ["testin
 # The Vera node a remote-DAC scenario's nodes share, its tuning, the keyring
 # each node's worker signs with, and the delegation audience a client
 # identity signs its Vera delegation for.
-vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node"] }
+vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 vera = { path = "../../crates/engine/vera" }
 vera-delegation = { path = "../../crates/engine/vera-delegation" }
 keyring = { path = "../../crates/foundation/keyring" }
@@ -111,11 +119,14 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["embed
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a4880b4b285bd5d41294448d3b1a9599b6097f8" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+# The genesis record of a home that lists several devices' voter keys.
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
 mantra-macros = "0.9"
-vera-client = { version = "0.2.1", default-features = false }
-vera-domain = "0.2.1"
-vera-modules = "0.2.1"
+vera-client = { version = "0.3.0", default-features = false }
+vera-domain = "0.3.0"
+vera-modules = "0.3.0"
 alloy-sol-types.workspace = true
 libc = "0.2"
 serial_test = "4"

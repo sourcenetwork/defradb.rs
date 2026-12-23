@@ -251,6 +251,11 @@ impl crate::database::DB {
             // does not trip the create duplicate check.
             crate::docid::map::delete_doc_id_mappings(&systemstore, doc_short_id).await?;
         }
+        let note = crate::sync_query::NoteTo {
+            collection_root_id: collection.resolved_root_id(),
+            requests: txn.owed_requests(),
+        };
+        crate::sync_query::note_many(&headstore, note, doc_short_ids).await?;
         Ok(())
     }
 
@@ -282,6 +287,38 @@ impl crate::database::DB {
             })
         })
         .await
+    }
+
+    /// Notes, for the collection's sync queries, the documents created after
+    /// the truncate collected its short IDs: the prefix delete below removes
+    /// their values too, and no other write of theirs says so.
+    async fn note_created_during_truncate(txn: &DbTxn, collection: &Collection) -> Result<()> {
+        use storage::keys::doc_id_index::decode_doc_short_id;
+
+        let datastore = txn.datastore()?;
+        let headstore = txn.headstore()?;
+        let prefix = collection.collection_key_prefix();
+        let mut iter = datastore
+            .iterator(IterOptions::new().with_prefix(prefix.clone()))
+            .await
+            .map_err(Error::from)?;
+        let mut last = None;
+        let mut created = Vec::new();
+        while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+            if let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix.len()..]) {
+                if last != Some(doc_short_id) {
+                    created.push(doc_short_id);
+                    last = Some(doc_short_id);
+                }
+            }
+        }
+        iter.close().await.map_err(Error::Storage)?;
+        let note = crate::sync_query::NoteTo {
+            collection_root_id: collection.resolved_root_id(),
+            requests: txn.owed_requests(),
+        };
+        crate::sync_query::note_many(&headstore, note, &created).await?;
+        Ok(())
     }
 
     async fn truncate_metadata_in(txn: &DbTxn, collection: &Collection) -> Result<()> {
@@ -400,6 +437,7 @@ impl crate::database::DB {
 
         crate::block::cleanup::delete_owned_dag(&blockstore, &systemstore, &block_cids, "").await?;
 
+        Self::note_created_during_truncate(txn, collection).await?;
         for prefix in ["/d/", "/del/", "/v/"] {
             delete_prefix(&datastore, format!("{prefix}{collection_id}/").into_bytes()).await?;
         }

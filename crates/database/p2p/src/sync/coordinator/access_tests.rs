@@ -3,6 +3,12 @@
 //! Verifies that DocSync and BranchableSync handlers enforce access checks
 //! in Controlled mode before processing requests.
 
+/// The test transport and a coordinator over it, for other modules' tests.
+pub(crate) mod testing {
+    pub(crate) use super::coordinator;
+    pub(crate) use super::NoopTransport;
+}
+
 #[path = "../../../tests/unit/arrival_refusal.rs"]
 mod arrival_refusal;
 
@@ -37,14 +43,16 @@ use crate::message::{
     DocSyncRequest, PushLogBroadcast, PushLogReply, PushLogRequest,
 };
 use crate::sync::broadcaster::Broadcaster;
-use crate::sync::collection_store::MemoryCollectionStorage;
+use crate::sync::collection_store::{MemoryCollectionStorage, P2PCollectionStore};
 use crate::sync::head_provider::{DocumentHeadProvider, NoOpHeadProvider};
 use crate::sync::manager::{SyncConfig, SyncEvent, SyncManager};
 use crate::sync::peer_state::PeerStateTracker;
 use crate::sync::rate_limiter::PeerRateLimiter;
 use crate::sync::SyncShutdownHandle;
 use crate::topics::{DefraTopic, DOC_SYNC_TOPIC};
-use crate::transport::{MessageId, P2PTransport, PeerAddr, PeerId, TransportEvent};
+use crate::transport::{
+    DynResponseToken, MessageId, P2PTransport, PeerAddr, PeerId, TransportEvent,
+};
 use crate::PeerIdentityResolver;
 use crate::QueryId;
 use crate::{ReplicationFilter, ReplicationFilters, ReplicatorInfo};
@@ -190,10 +198,7 @@ fn create_test_coordinator(
     access_mode: AccessMode,
     replicators: Arc<ReplicatorRegistry>,
     peer_state: Arc<PeerStateTracker>,
-) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
-    crate::sync::SyncEventReceiver,
-) {
+) -> (SyncCoordinator, crate::sync::SyncEventReceiver) {
     create_test_coordinator_with_rate_limiter(
         access_mode,
         replicators,
@@ -207,10 +212,7 @@ fn create_test_coordinator_with_rate_limiter(
     replicators: Arc<ReplicatorRegistry>,
     peer_state: Arc<PeerStateTracker>,
     rate_limiter: Arc<PeerRateLimiter>,
-) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
-    crate::sync::SyncEventReceiver,
-) {
+) -> (SyncCoordinator, crate::sync::SyncEventReceiver) {
     create_test_coordinator_with_options(
         access_mode,
         replicators,
@@ -225,10 +227,7 @@ fn create_test_coordinator_with_sync_config(
     replicators: Arc<ReplicatorRegistry>,
     peer_state: Arc<PeerStateTracker>,
     sync_config: SyncConfig,
-) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
-    crate::sync::SyncEventReceiver,
-) {
+) -> (SyncCoordinator, crate::sync::SyncEventReceiver) {
     create_test_coordinator_with_options(
         access_mode,
         replicators,
@@ -244,10 +243,7 @@ fn create_test_coordinator_with_options(
     peer_state: Arc<PeerStateTracker>,
     rate_limiter: Arc<PeerRateLimiter>,
     sync_config: SyncConfig,
-) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
-    crate::sync::SyncEventReceiver,
-) {
+) -> (SyncCoordinator, crate::sync::SyncEventReceiver) {
     // Most limiter tests exercise one path at a time; share the injected
     // limiter across gossip and request intake so either path sees it.
     let request_rate_limiter = rate_limiter.clone();
@@ -267,10 +263,7 @@ fn create_test_coordinator_with_split_limiters(
     peer_state: Arc<PeerStateTracker>,
     rate_limiter: Arc<PeerRateLimiter>,
     request_rate_limiter: Arc<PeerRateLimiter>,
-) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
-    crate::sync::SyncEventReceiver,
-) {
+) -> (SyncCoordinator, crate::sync::SyncEventReceiver) {
     create_test_coordinator_full(
         access_mode,
         replicators,
@@ -288,10 +281,7 @@ fn create_test_coordinator_full(
     rate_limiter: Arc<PeerRateLimiter>,
     request_rate_limiter: Arc<PeerRateLimiter>,
     sync_config: SyncConfig,
-) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
-    crate::sync::SyncEventReceiver,
-) {
+) -> (SyncCoordinator, crate::sync::SyncEventReceiver) {
     let transport = NoopTransport::new();
     let local_peer_id = transport.local_peer_id().to_string();
     let broadcaster = Broadcaster::new(transport.clone());
@@ -325,17 +315,14 @@ where
     peer_state: Arc<PeerStateTracker>,
     transport: NoopTransport,
     local_peer_id: String,
-    broadcaster: Broadcaster<NoopTransport>,
+    broadcaster: Broadcaster,
     blockstore: Arc<B>,
     rate_limiter: Arc<PeerRateLimiter>,
 }
 
 fn create_test_coordinator_with_blockstore<B>(
     params: TestCoordinatorParams<B>,
-) -> (
-    SyncCoordinator<B, NoopTransport>,
-    crate::sync::SyncEventReceiver,
-)
+) -> (SyncCoordinator, crate::sync::SyncEventReceiver)
 where
     B: Blockstore + 'static,
 {
@@ -345,10 +332,7 @@ where
 fn create_test_coordinator_with_blockstore_and_head_provider<B>(
     params: TestCoordinatorParams<B>,
     head_provider: Arc<dyn DocumentHeadProvider>,
-) -> (
-    SyncCoordinator<B, NoopTransport>,
-    crate::sync::SyncEventReceiver,
-)
+) -> (SyncCoordinator, crate::sync::SyncEventReceiver)
 where
     B: Blockstore + 'static,
 {
@@ -367,6 +351,7 @@ where
 
     let (manager, events) = SyncManager::new(blockstore, peer_state.clone(), sync_config);
 
+    let transport = crate::transport::DynTransport::from_transport(transport);
     let authorizer = Arc::new(RuntimeAuthorizer::new(
         transport.clone(),
         Arc::clone(&peer_state),
@@ -409,8 +394,8 @@ where
             dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::default()),
             filter_matcher: Arc::new(crate::replicator::EqOnlyFilterMatcher),
         },
-        manager,
-        access: SyncAccessState {
+        manager: Arc::new(manager),
+        access: Arc::new(SyncAccessState {
             peer_state,
             local_peer_id,
             access_mode,
@@ -420,7 +405,8 @@ where
                 rapidhash::fast::RandomState::default(),
             )),
             gossip_unfollowed_dropped: std::sync::atomic::AtomicU64::new(0),
-        },
+            parked_hints: super::parked_hints::ParkedHeadHints::default(),
+        }),
         subscriptions: SyncSubscriptionState {
             collections: super::subscriptions::CollectionSubscriptions::new(
                 Arc::new(MemoryCollectionStorage::default()),
@@ -429,14 +415,18 @@ where
             ),
             head_provider,
         },
-        doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable::default(),
+        doc_sync_requests: Arc::new(
+            crate::sync::doc_sync_continuation::DocSyncRequestTable::default(),
+        ),
         authorizer,
         classifier: Arc::new(crate::access::DefaultBlockClassifier),
         serve_acp: Arc::new(crate::access::LateBoundServeAcp::new()),
-        rooted_authorization: crate::sync::car_authorization::RootedAuthorizationProgress::new(),
-        document_acp: regolith::sync::OnceCell::new(),
+        rooted_authorization: Arc::new(
+            crate::sync::car_authorization::RootedAuthorizationProgress::new(),
+        ),
+        document_acp: super::new_document_acp_cell(),
         #[cfg(feature = "kms")]
-        kms_transport: regolith::sync::OnceCell::new(),
+        kms_transport: Arc::new(regolith::sync::OnceCell::new()),
     };
 
     (coordinator, events)
@@ -687,8 +677,57 @@ impl Blockstore for ConflictOnceBlockstore {
     }
 }
 
+/// Holds one transport call until a test releases it, so another replicator
+/// change can run while it waits. By default every call is held; a hook made
+/// with [`CallHook::holding_call`] holds only the call at that index.
+#[derive(Clone, Default)]
+pub(crate) struct CallHook {
+    arrived: Arc<AtomicBool>,
+    released: Arc<AtomicBool>,
+    calls: Arc<AtomicUsize>,
+    only_call: Option<usize>,
+}
+
+impl CallHook {
+    /// Hold only the call at `index`, counting from 0; the others pass.
+    pub(crate) fn holding_call(index: usize) -> Self {
+        Self {
+            only_call: Some(index),
+            ..Self::default()
+        }
+    }
+
+    /// Announce the call and wait for the release, in bounded steps so a test
+    /// that forgets to release fails its own timeout rather than hanging.
+    pub(crate) async fn arrive_and_wait(&self) {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.only_call.is_some_and(|only| only != call) {
+            return;
+        }
+        self.arrived.store(true, Ordering::SeqCst);
+        while !self.released.load(Ordering::SeqCst) {
+            crate::rt::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// Wait, bounded, until a call reached the hook.
+    pub(crate) async fn wait_until_arrived(&self) -> bool {
+        for _ in 0..5_000 {
+            if self.arrived.load(Ordering::SeqCst) {
+                return true;
+            }
+            crate::rt::time::sleep(Duration::from_millis(1)).await;
+        }
+        false
+    }
+
+    pub(crate) fn release(&self) {
+        self.released.store(true, Ordering::SeqCst);
+    }
+}
+
 #[derive(Clone)]
-pub(super) struct NoopTransport {
+pub(crate) struct NoopTransport {
     peer_id: PeerId,
     pubkey: Vec<u8>,
     replicators: Arc<Atom<rapidhash::RapidHashMap<String, Vec<String>>>>,
@@ -712,6 +751,17 @@ pub(super) struct NoopTransport {
     /// Whether `publish_raw` never completes, like a host whose command queue
     /// does not drain.
     pub(super) raw_publish_stalls: Arc<AtomicBool>,
+    /// The live topics, so a test can see a subscribe or unsubscribe land.
+    subscribed: Arc<Atom<Vec<DefraTopic>>>,
+    /// Holds `subscribe` calls, so a replicator change can run while one waits.
+    subscribe_hook: Option<Arc<CallHook>>,
+    /// Holds `unsubscribe` calls before their topic is dropped.
+    unsubscribe_hook: Option<Arc<CallHook>>,
+    /// Holds `list_replicators` after it read the registry, before it answers.
+    list_replicators_hook: Option<Arc<CallHook>>,
+    /// The newest generation each peer's live record was applied at, so a
+    /// fenced snapshot can be refused as stale.
+    replicator_generations: Arc<Atom<rapidhash::RapidHashMap<String, u64>>>,
     /// Whether a publish finds a subscriber; open unless a test closes it.
     publish_open: Arc<AtomicBool>,
     /// The topics every publish that found a subscriber went to.
@@ -730,8 +780,28 @@ where
     });
 }
 
+/// A coordinator over an in-memory store, for the ordering tests of other
+/// modules.
+#[cfg(test)]
+pub(crate) async fn coordinator(transport: NoopTransport) -> SyncCoordinator {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store.clone(), true));
+    let collection_store = Arc::new(P2PCollectionStore::new(store));
+    let (coordinator, _events) = SyncCoordinator::with_collection_store(
+        transport,
+        blockstore,
+        crate::network::test_network(),
+        SyncConfig::default(),
+        AccessMode::Controlled,
+        collection_store,
+    )
+    .await
+    .unwrap();
+    coordinator
+}
+
 impl NoopTransport {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             peer_id: PeerId::new("local-peer".to_string()),
             pubkey: vec![1, 2, 3],
@@ -749,6 +819,11 @@ impl NoopTransport {
             raw_published: Arc::new(Atom::new(Vec::new())),
             raw_publish_attempted: Arc::new(regolith::sync::Notify::new()),
             raw_publish_stalls: Arc::new(AtomicBool::new(false)),
+            subscribed: Arc::new(Atom::new(Vec::new())),
+            subscribe_hook: None,
+            unsubscribe_hook: None,
+            list_replicators_hook: None,
+            replicator_generations: Arc::new(Atom::new(rapidhash::RapidHashMap::new())),
             publish_open: Arc::new(AtomicBool::new(true)),
             published: Arc::new(Atom::new(Vec::new())),
         }
@@ -782,6 +857,60 @@ impl NoopTransport {
     /// The topics publishes reached, in order.
     pub(super) fn published(&self) -> Vec<DefraTopic> {
         self.published.load_clone()
+    }
+
+    /// Hold every `subscribe` after its topic is recorded, until the hook is
+    /// released.
+    pub(crate) fn hold_subscribes(self) -> (Self, Arc<CallHook>) {
+        let hook = Arc::new(CallHook::default());
+        (
+            Self {
+                subscribe_hook: Some(Arc::clone(&hook)),
+                ..self
+            },
+            hook,
+        )
+    }
+
+    /// Hold `unsubscribe` before it drops its topic, until the hook is
+    /// released.
+    pub(crate) fn hold_unsubscribes(self) -> (Self, Arc<CallHook>) {
+        let hook = Arc::new(CallHook::default());
+        (
+            Self {
+                unsubscribe_hook: Some(Arc::clone(&hook)),
+                ..self
+            },
+            hook,
+        )
+    }
+
+    /// Hold the `list_replicators` call at `index` after it read the registry,
+    /// until the hook is released.
+    pub(crate) fn hold_list_replicators_call(self, index: usize) -> (Self, Arc<CallHook>) {
+        let hook = Arc::new(CallHook::holding_call(index));
+        (
+            Self {
+                list_replicators_hook: Some(Arc::clone(&hook)),
+                ..self
+            },
+            hook,
+        )
+    }
+
+    /// The topics currently subscribed.
+    pub(crate) fn subscribed_topic_strings(&self) -> Vec<String> {
+        self.subscribed
+            .load_clone()
+            .iter()
+            .map(DefraTopic::topic_string)
+            .collect()
+    }
+
+    /// Drop every topic without a call, as a join that failed leaves the
+    /// transport holding none while the subscription stays desired.
+    pub(crate) fn forget_topics(&self) {
+        self.subscribed.store(Vec::new());
     }
 
     fn set_connected_peers(&self, peers: Vec<PeerId>) {
@@ -867,12 +996,34 @@ impl P2PTransport for NoopTransport {
         Ok(Vec::new())
     }
 
-    async fn subscribe(&self, _topic: DefraTopic) -> crate::Result<bool> {
+    async fn subscribe(&self, topic: DefraTopic) -> crate::Result<bool> {
+        self.subscribed.rcu(|topics| {
+            let mut next = topics.clone();
+            if !next.contains(&topic) {
+                next.push(topic.clone());
+            }
+            next
+        });
+        if let Some(hook) = &self.subscribe_hook {
+            hook.arrive_and_wait().await;
+        }
         Ok(true)
     }
 
-    async fn unsubscribe(&self, _topic: DefraTopic) -> crate::Result<bool> {
-        Ok(true)
+    async fn unsubscribe(&self, topic: DefraTopic) -> crate::Result<bool> {
+        if let Some(hook) = &self.unsubscribe_hook {
+            hook.arrive_and_wait().await;
+        }
+        // Whether the topic was subscribed, as pinc answers. Assigned, not
+        // accumulated: a lost CAS runs the closure again.
+        let mut was_subscribed = false;
+        self.subscribed.rcu(|topics| {
+            was_subscribed = topics.contains(&topic);
+            let mut next = topics.clone();
+            next.retain(|live| live != &topic);
+            next
+        });
+        Ok(was_subscribed)
     }
 
     async fn publish(
@@ -1013,6 +1164,53 @@ impl P2PTransport for NoopTransport {
         Ok(())
     }
 
+    async fn set_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        _removal: Option<Vec<String>>,
+    ) -> crate::Result<Option<ReplicatorInfo>> {
+        // A snapshot older than the newest applied is refused, as a live
+        // registry does.
+        if self
+            .replicator_generations
+            .peek(|generations| generations.get(peer_id.as_str()).copied())
+            .is_some_and(|applied| applied > generation)
+        {
+            return Ok(None);
+        }
+        self.replicator_generations.rcu(|generations| {
+            let mut next = generations.clone();
+            next.insert(peer_id.to_string(), generation);
+            next
+        });
+        match info {
+            Some(info) => {
+                self.replicators.rcu(|replicators| {
+                    let mut next = replicators.clone();
+                    next.insert(peer_id.to_string(), info.collections.clone());
+                    next
+                });
+                self.replicator_filters.rcu(|filters| {
+                    let mut next = filters.clone();
+                    next.insert(peer_id.to_string(), info.filters.clone());
+                    next
+                });
+            }
+            None => {
+                self.replicators.rcu(|replicators| {
+                    let mut next = replicators.clone();
+                    next.remove(peer_id.as_str());
+                    next
+                });
+            }
+        }
+        // This double keeps collections apart from the coordinator's registry,
+        // so the coordinator's own update is the one that displaces a record.
+        Ok(None)
+    }
+
     async fn delete_replicator(&self, peer_id: &PeerId) -> crate::Result<()> {
         self.replicators.rcu(|replicators| {
             let mut next = replicators.clone();
@@ -1029,7 +1227,7 @@ impl P2PTransport for NoopTransport {
 
     async fn list_replicators(&self) -> crate::Result<Vec<ReplicatorInfo>> {
         let filters = self.replicator_filters.peek(|filters| filters.clone());
-        Ok(self.replicators.peek(|replicators| {
+        let replicators: Vec<ReplicatorInfo> = self.replicators.peek(|replicators| {
             replicators
                 .iter()
                 .map(|(peer_id, collections)| {
@@ -1041,7 +1239,11 @@ impl P2PTransport for NoopTransport {
                     )
                 })
                 .collect()
-        }))
+        });
+        if let Some(hook) = &self.list_replicators_hook {
+            hook.arrive_and_wait().await;
+        }
+        Ok(replicators)
     }
 
     async fn get_replicator(&self, peer_id: &PeerId) -> crate::Result<Option<ReplicatorInfo>> {
@@ -1088,23 +1290,30 @@ impl P2PTransport for NoopTransport {
     }
 }
 
-fn doc_sync_event(peer_id: PeerId) -> TransportEvent<usize> {
+fn test_transport(coordinator: &SyncCoordinator) -> &NoopTransport {
+    coordinator
+        .transport()
+        .downcast_ref::<NoopTransport>()
+        .expect("test coordinator uses NoopTransport")
+}
+
+fn doc_sync_event(peer_id: PeerId) -> TransportEvent {
     doc_sync_event_with_ids(peer_id, vec!["doc1".to_string()])
 }
 
-fn doc_sync_event_with_ids(peer_id: PeerId, doc_ids: Vec<String>) -> TransportEvent<usize> {
+fn doc_sync_event_with_ids(peer_id: PeerId, doc_ids: Vec<String>) -> TransportEvent {
     TransportEvent::DocSyncRequest {
         peer_id,
         request: DocSyncRequest::new(doc_ids),
-        token: Some(0),
+        token: Some(DynResponseToken::new(0_usize)),
     }
 }
 
-fn branchable_sync_event(peer_id: PeerId, collection_id: &str) -> TransportEvent<usize> {
+fn branchable_sync_event(peer_id: PeerId, collection_id: &str) -> TransportEvent {
     TransportEvent::BranchableSyncRequest {
         peer_id,
         request: BranchableSyncRequest::new(collection_id.to_string()),
-        token: Some(0),
+        token: Some(DynResponseToken::new(0_usize)),
     }
 }
 
@@ -1112,7 +1321,7 @@ fn branchable_sync_reply_event(
     peer_id: PeerId,
     collection_id: &str,
     heads: Vec<Cid>,
-) -> TransportEvent<usize> {
+) -> TransportEvent {
     TransportEvent::BranchableSyncReply {
         peer_id,
         reply: BranchableSyncReply::success(
@@ -1178,7 +1387,7 @@ fn collection_commit_request(collection_id: &str) -> PushLogRequest {
     )
 }
 
-fn collection_commit_gossip_event(peer_id: PeerId, collection_id: &str) -> TransportEvent<usize> {
+fn collection_commit_gossip_event(peer_id: PeerId, collection_id: &str) -> TransportEvent {
     let mut message = PushLogBroadcast::from_request(&collection_commit_request(collection_id));
     message.authenticate_source_peer(peer_id.to_string());
     message.authenticate_origin_peer(peer_id.to_string());
@@ -1190,23 +1399,19 @@ fn collection_commit_gossip_event(peer_id: PeerId, collection_id: &str) -> Trans
     }
 }
 
-fn pushlog_event(peer_id: PeerId, collection_id: &str) -> TransportEvent<usize> {
+fn pushlog_event(peer_id: PeerId, collection_id: &str) -> TransportEvent {
     TransportEvent::PushLogRequest {
         peer_id,
         request: pushlog_request(collection_id),
-        token: 0,
+        token: DynResponseToken::new(0_usize),
     }
 }
 
-fn gossip_event(peer_id: PeerId, collection_id: &str) -> TransportEvent<usize> {
+fn gossip_event(peer_id: PeerId, collection_id: &str) -> TransportEvent {
     gossip_event_on_topic(peer_id, collection_id, collection_id)
 }
 
-fn gossip_event_on_topic(
-    peer_id: PeerId,
-    topic: &str,
-    collection_id: &str,
-) -> TransportEvent<usize> {
+fn gossip_event_on_topic(peer_id: PeerId, topic: &str, collection_id: &str) -> TransportEvent {
     let mut message = PushLogBroadcast::from_request(&pushlog_request(collection_id));
     message.authenticate_source_peer(peer_id.to_string());
     message.authenticate_origin_peer(peer_id.to_string());
@@ -1218,11 +1423,11 @@ fn gossip_event_on_topic(
     }
 }
 
-fn car_fetch_event(peer_id: PeerId, root_cid: Cid) -> TransportEvent<usize> {
+fn car_fetch_event(peer_id: PeerId, root_cid: Cid) -> TransportEvent {
     TransportEvent::CarFetchRequest {
         peer_id,
         request: CarFetchRequest::full_dag(root_cid),
-        token: Some(0),
+        token: Some(DynResponseToken::new(0_usize)),
     }
 }
 
@@ -1230,11 +1435,11 @@ fn selective_car_fetch_event(
     peer_id: PeerId,
     root_cid: Cid,
     wanted_cids: Vec<Cid>,
-) -> TransportEvent<usize> {
+) -> TransportEvent {
     TransportEvent::CarFetchRequest {
         peer_id,
         request: CarFetchRequest::selective_blocks(root_cid, wanted_cids),
-        token: Some(0),
+        token: Some(DynResponseToken::new(0_usize)),
     }
 }
 
@@ -1242,11 +1447,11 @@ fn selective_dag_car_fetch_event(
     peer_id: PeerId,
     root_cid: Cid,
     wanted_cids: Vec<Cid>,
-) -> TransportEvent<usize> {
+) -> TransportEvent {
     TransportEvent::CarFetchRequest {
         peer_id,
         request: CarFetchRequest::selective_dag(root_cid, wanted_cids),
-        token: Some(0),
+        token: Some(DynResponseToken::new(0_usize)),
     }
 }
 
@@ -1269,11 +1474,11 @@ fn two_stream_event(
     peer_id: PeerId,
     collection_id: &str,
     is_explicit_replicator: bool,
-) -> TransportEvent<usize> {
+) -> TransportEvent {
     TransportEvent::TwoStreamRequest {
         peer_id,
         request: pushlog_request(collection_id),
-        token: Some(0),
+        token: Some(DynResponseToken::new(0_usize)),
         is_explicit_replicator,
         explicit_replay_authorization: None,
     }
@@ -1290,11 +1495,7 @@ async fn recv_block_received(
 
 /// Test coordinators do not spawn the production receiver retry clock. Drive
 /// its single-owner boundary explicitly for a locally complete PushLog head.
-async fn dispatch_complete_pending<B, T>(coordinator: &SyncCoordinator<B, T>)
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+async fn dispatch_complete_pending(coordinator: &SyncCoordinator) {
     let roots = coordinator.manager().pending_dag_cids();
     assert_eq!(roots.len(), 1, "expected one durable merge obligation");
     let root = roots[0];
@@ -1308,14 +1509,10 @@ where
         .expect("receiver clock dispatch should succeed"));
 }
 
-async fn recv_complete_pushlog<B, T>(
-    coordinator: &SyncCoordinator<B, T>,
+async fn recv_complete_pushlog(
+    coordinator: &SyncCoordinator,
     events: &mut crate::sync::SyncEventReceiver,
-) -> SyncEvent
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+) -> SyncEvent {
     dispatch_complete_pending(coordinator).await;
     recv_block_received(events).await
 }
@@ -2729,7 +2926,7 @@ async fn two_stream_doc_sync_pages_followers_at_the_wire_limit() {
             .handle_transport_event(TransportEvent::DocSyncRequest {
                 peer_id: peer_id.clone(),
                 request: request.clone(),
-                token: Some(page),
+                token: Some(DynResponseToken::new(page)),
             })
             .await
             .unwrap();
@@ -3502,7 +3699,7 @@ async fn gossip_document_topic_accepted_when_collection_subscribed() {
     assert_eq!(unfollowed_dropped(&coordinator).await, 0);
 }
 
-async fn unfollowed_dropped(coordinator: &SyncCoordinator<TestBlockstore, NoopTransport>) -> u64 {
+async fn unfollowed_dropped(coordinator: &SyncCoordinator) -> u64 {
     coordinator
         .sync_status()
         .await
@@ -4054,7 +4251,7 @@ async fn concurrent_same_cid_pushlog_and_car_have_one_storage_owner() {
                 .handle_transport_event(TransportEvent::PushLogRequest {
                     peer_id: peer,
                     request,
-                    token: 0,
+                    token: DynResponseToken::new(0_usize),
                 })
                 .await
         })
@@ -4177,14 +4374,14 @@ async fn pushlog_request_at_pending_capacity_replies_at_capacity_nack() {
             ..SyncConfig::default()
         },
     );
-    let transport = coordinator.runtime.transport.clone();
+    let transport = test_transport(&coordinator).clone();
     let peer = random_peer_id();
 
     coordinator
         .handle_transport_event(TransportEvent::PushLogRequest {
             peer_id: peer.clone(),
             request: pushlog_request_with_missing_link("collection1", "docA"),
-            token: 0,
+            token: DynResponseToken::new(0_usize),
         })
         .await
         .unwrap();
@@ -4198,7 +4395,7 @@ async fn pushlog_request_at_pending_capacity_replies_at_capacity_nack() {
         .handle_transport_event(TransportEvent::PushLogRequest {
             peer_id: peer.clone(),
             request: pushlog_request_with_missing_link("collection1", "docB"),
-            token: 0,
+            token: DynResponseToken::new(0_usize),
         })
         .await;
     assert!(
@@ -4228,14 +4425,14 @@ async fn two_stream_at_pending_capacity_replies_at_capacity_nack() {
             ..SyncConfig::default()
         },
     );
-    let transport = coordinator.runtime.transport.clone();
+    let transport = test_transport(&coordinator).clone();
     let peer = random_peer_id();
 
     coordinator
         .handle_transport_event(TransportEvent::TwoStreamRequest {
             peer_id: peer.clone(),
             request: pushlog_request_with_missing_link("collection1", "docA"),
-            token: Some(0),
+            token: Some(DynResponseToken::new(0_usize)),
             is_explicit_replicator: false,
             explicit_replay_authorization: None,
         })
@@ -4251,7 +4448,7 @@ async fn two_stream_at_pending_capacity_replies_at_capacity_nack() {
         .handle_transport_event(TransportEvent::TwoStreamRequest {
             peer_id: peer.clone(),
             request: pushlog_request_with_missing_link("collection1", "docB"),
-            token: Some(0),
+            token: Some(DynResponseToken::new(0_usize)),
             is_explicit_replicator: false,
             explicit_replay_authorization: None,
         })
@@ -4278,11 +4475,15 @@ async fn two_stream_reply_goes_on_the_request_stream() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());
     let (coordinator, _events) = create_test_coordinator(AccessMode::Open, replicators, peer_state);
-    let transport = coordinator.runtime.transport.clone();
+    let transport = test_transport(&coordinator).clone();
     let peer = random_peer_id();
 
     coordinator
-        .send_two_stream_reply(&peer, PushLogReply::success("message-1"), Some(7))
+        .send_two_stream_reply(
+            &peer,
+            PushLogReply::success("message-1"),
+            Some(DynResponseToken::new(7_usize)),
+        )
         .await;
 
     assert_eq!(transport.pushlog_response_tokens(), vec![7]);
@@ -4294,7 +4495,7 @@ async fn two_stream_reply_without_a_stream_is_not_sent() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());
     let (coordinator, _events) = create_test_coordinator(AccessMode::Open, replicators, peer_state);
-    let transport = coordinator.runtime.transport.clone();
+    let transport = test_transport(&coordinator).clone();
     let peer = random_peer_id();
 
     coordinator
@@ -4315,7 +4516,7 @@ async fn pushlog_request_rate_limited_replies_backpressure_nack() {
         peer_state,
         always_limited_rate_limiter(),
     );
-    let transport = coordinator.runtime.transport.clone();
+    let transport = test_transport(&coordinator).clone();
     let peer = random_peer_id();
 
     let result = coordinator
@@ -4349,15 +4550,13 @@ async fn pushlog_rate_limit_carries_retry_after_when_supported() {
         .handle_transport_event(TransportEvent::TwoStreamRequest {
             peer_id: random_peer_id(),
             request,
-            token: Some(0),
+            token: Some(DynResponseToken::new(0_usize)),
             is_explicit_replicator: true,
             explicit_replay_authorization: None,
         })
         .await
         .expect_err("rate limited");
-    let reply = coordinator
-        .runtime
-        .transport
+    let reply = test_transport(&coordinator)
         .two_stream_replies()
         .pop()
         .unwrap();
@@ -4374,7 +4573,7 @@ async fn saturated_request_worker_replies_with_actionable_capacity_nack() {
     let peer_state = Arc::new(PeerStateTracker::new());
     let (coordinator, mut events) =
         create_test_coordinator(AccessMode::Open, replicators, peer_state);
-    let transport = coordinator.runtime.transport.clone();
+    let transport = test_transport(&coordinator).clone();
     let peer = random_peer_id();
 
     let result = coordinator
@@ -4411,7 +4610,7 @@ async fn two_stream_rate_limited_replies_backpressure_nack() {
         peer_state,
         always_limited_rate_limiter(),
     );
-    let transport = coordinator.runtime.transport.clone();
+    let transport = test_transport(&coordinator).clone();
     let peer = random_peer_id();
 
     let result = coordinator
@@ -4443,7 +4642,7 @@ async fn doc_sync_rate_limited_replies_backpressure_nack() {
         peer_state,
         always_limited_rate_limiter(),
     );
-    let transport = coordinator.runtime.transport.clone();
+    let transport = test_transport(&coordinator).clone();
     let peer = random_peer_id();
 
     let result = coordinator
@@ -4472,7 +4671,7 @@ async fn branchable_sync_rate_limited_replies_backpressure_nack() {
         peer_state,
         always_limited_rate_limiter(),
     );
-    let transport = coordinator.runtime.transport.clone();
+    let transport = test_transport(&coordinator).clone();
     let peer = random_peer_id();
 
     let result = coordinator
@@ -4504,7 +4703,7 @@ async fn car_fetch_rate_limited_replies_busy() {
         peer_state,
         always_limited_rate_limiter(),
     );
-    let transport = coordinator.runtime.transport.clone();
+    let transport = test_transport(&coordinator).clone();
     let peer = random_peer_id();
 
     let result = coordinator
@@ -4545,7 +4744,7 @@ async fn car_fetch_shed_at_capacity_replies_busy() {
         .await;
 
     assert!(result.is_err(), "saturated work must not be admitted");
-    assert_busy_reply_for(&coordinator.runtime.transport, root);
+    assert_busy_reply_for(test_transport(&coordinator), root);
 }
 
 #[nuclei::test(threads = 0)]
@@ -4607,7 +4806,7 @@ async fn fan_in_pushes_keep_pending_depth_bounded_and_account_every_reply() {
             ..SyncConfig::default()
         },
     );
-    let transport = coordinator.runtime.transport.clone();
+    let transport = test_transport(&coordinator).clone();
 
     for pusher in 0..FAN_IN_PUSHERS {
         let peer = random_peer_id();
@@ -4619,7 +4818,7 @@ async fn fan_in_pushes_keep_pending_depth_bounded_and_account_every_reply() {
                         "collection1",
                         &format!("p{pusher}-d{doc}"),
                     ),
-                    token: Some(0),
+                    token: Some(DynResponseToken::new(0_usize)),
                     is_explicit_replicator: false,
                     explicit_replay_authorization: None,
                 })
@@ -4801,6 +5000,7 @@ async fn request_intake_uses_paced_limiter_separate_from_gossip_ladder() {
 }
 
 #[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.net.sync.quarantine.status")]
 async fn sync_status_surfaces_quarantine_counters() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());
@@ -4829,10 +5029,7 @@ async fn live_connection_allows_pull_before_lifecycle_notification_without_grant
     let unknown = random_peer_id();
     let (coordinator, _) =
         create_test_coordinator(AccessMode::Controlled, replicators, Arc::clone(&peer_state));
-    coordinator
-        .runtime
-        .transport
-        .set_connected_peers(vec![peer.clone()]);
+    test_transport(&coordinator).set_connected_peers(vec![peer.clone()]);
     assert!(!peer_state.is_connected(peer.as_str()));
     assert!(coordinator
         .check_access_str(peer.as_str(), "collection1")
@@ -4847,10 +5044,7 @@ async fn live_connection_allows_pull_before_lifecycle_notification_without_grant
         .check_access_str(unknown.as_str(), "collection1")
         .await
         .is_err());
-    coordinator
-        .runtime
-        .transport
-        .set_connected_peers(Vec::new());
+    test_transport(&coordinator).set_connected_peers(Vec::new());
     assert!(coordinator
         .check_access_str(peer.as_str(), "collection1")
         .await
@@ -5035,7 +5229,7 @@ async fn a_two_stream_push_the_gate_refuses_stores_nothing() {
         .handle_transport_event(TransportEvent::TwoStreamRequest {
             peer_id: random_peer_id(),
             request,
-            token: Some(0),
+            token: Some(DynResponseToken::new(0_usize)),
             is_explicit_replicator: true,
             explicit_replay_authorization: None,
         })

@@ -50,11 +50,7 @@ impl AccessHooks {
         });
     }
 
-    pub(crate) fn apply<F, R>(&self, runner: query::QueryRunner<F, R>) -> query::QueryRunner<F, R>
-    where
-        F: query::runner::DocFetcher + 'static,
-        R: query::txn::TransactionRegistry,
-    {
+    pub(crate) fn apply(&self, runner: query::QueryRunner) -> query::QueryRunner {
         let runner = match &self.read {
             Some(validator) => runner.with_read_validator(validator.clone()),
             None => runner,

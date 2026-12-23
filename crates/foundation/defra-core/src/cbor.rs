@@ -7,6 +7,10 @@
 //!
 //! This is not the dag-cbor stack. `serde_ipld_dagcbor` carries docID/CID parity
 //! and is entirely separate; nothing here touches it.
+//!
+//! Direct `ciborium::from_reader` slice decodes across the workspace pass
+//! `&mut &[u8]` (matching [`from_slice`]) so `ciborium` monomorphizes one
+//! in-memory reader type.
 
 use serde::{de::DeserializeOwned, Serialize};
 
@@ -39,11 +43,10 @@ pub fn from_slice<T>(bytes: &[u8]) -> crate::Result<T>
 where
     T: DeserializeOwned,
 {
-    let mut cursor = std::io::Cursor::new(bytes);
-    let value =
-        ciborium::from_reader(&mut cursor).map_err(|e| Error::Deserialize(e.to_string()))?;
-    let consumed = cursor.position() as usize;
-    if consumed != bytes.len() {
+    let mut rest = bytes;
+    let value = ciborium::from_reader(&mut rest).map_err(|e| Error::Deserialize(e.to_string()))?;
+    if !rest.is_empty() {
+        let consumed = bytes.len() - rest.len();
         return Err(Error::Deserialize(format!(
             "trailing data after CBOR item: consumed {consumed} of {} bytes",
             bytes.len()
@@ -85,8 +88,9 @@ mod tests {
         bytes.extend_from_slice(b"junk");
         let err = from_slice::<String>(&bytes).unwrap_err();
         assert!(
-            err.to_string().contains("trailing data"),
-            "expected a trailing-data error, got {err}"
+            err.to_string()
+                .contains("trailing data after CBOR item: consumed 3 of 7 bytes"),
+            "expected a trailing-data error with exact byte counts, got {err}"
         );
 
         // The exact shape that regressed a p2p test: valid CBOR prefix, garbage after.

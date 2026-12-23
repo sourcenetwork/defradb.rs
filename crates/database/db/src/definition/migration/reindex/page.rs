@@ -38,6 +38,8 @@ pub(super) enum Step {
     },
     /// The last page committed and cleared the owed record.
     Done { materialized: usize },
+    /// The failed rebuild now covers the format change; settlement retries it.
+    Deferred,
     /// A later schema change owes the collection a newer reindex, which its
     /// own settle runs.
     Superseded,
@@ -49,7 +51,9 @@ pub(super) struct ReindexPage {
     /// Whether this page records the owed reindex itself, for a rebuild
     /// asked for directly while none was owed.
     pub(super) owe: bool,
-    /// The indexes the reindex this page records rebuilds; `None` for all.
+    /// On the first page, the scope of a new reindex (`None` for all), or
+    /// indexes to add to a failed one and leave for settlement. Subsequent
+    /// pages read their scope from the owed record.
     pub(super) indexes: Option<Vec<u32>>,
     /// A fence taken after the clear committed, for a walk that has none.
     pub(super) fence: Option<u64>,
@@ -100,7 +104,13 @@ impl ReindexPage {
             (self.indexes.clone(), self.persist_migrations)
         } else {
             match owed::owed_under(systemstore, collection_id, self.token).await? {
-                Some(owed) => {
+                Some(mut owed) => {
+                    if let Some(indexes) = &self.indexes {
+                        owed.include_format_rebuild(indexes);
+                        owed::write_owed(systemstore, &self.collections, collection_id, &owed)
+                            .await?;
+                        return Ok(Step::Deferred);
+                    }
                     let resumed = (owed.indexes.clone(), owed.persists_migrations);
                     owed::retry_failed(systemstore, &self.collections, collection_id, owed).await?;
                     resumed
@@ -112,6 +122,7 @@ impl ReindexPage {
             systemstore,
             self.collection.name(),
             &self.collection,
+            true,
         )
         .await?;
         let indexes: Vec<_> = collection
@@ -125,7 +136,8 @@ impl ReindexPage {
             collection.schema(),
             &indexes,
             collection.crdts(),
-        )?;
+        )?
+        .over_collection(&collection);
         let mut deferred: Vec<u32> = indexes
             .iter()
             .filter(|index| manager.is_deferred(index, collection.schema()))

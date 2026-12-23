@@ -53,10 +53,10 @@ async fn stored_value(blockstore: &NamespaceView, cid: &Cid) -> Result<Option<No
     };
     let block = Block::from_dag_cbor(&bytes)
         .map_err(|error| Error::Other(format!("a head block does not decode: {error}")))?;
-    Ok(block
-        .delta
-        .field()
-        .and_then(|delta| ciborium::from_reader(delta.data).ok()))
+    Ok(block.delta.field().and_then(|delta| {
+        let mut data = delta.data;
+        ciborium::from_reader(&mut data).ok()
+    }))
 }
 
 /// Whether the commit `source` of `parent` has merged here. `merging` is
@@ -80,23 +80,4 @@ pub(crate) fn set_source(doc: &mut Document, source: &Cid) -> Result<()> {
         NormalValue::String(source.to_string()),
     )
     .map_err(|error| Error::Other(format!("chunk document: {error}")))
-}
-
-/// The memo entry through which a backup import hands a chunk its `sourceCID`.
-pub(crate) fn imported_source_request(
-    chunks_col: u32,
-    parent: &str,
-    hash: &str,
-) -> query::prepared::PreparedInputRequest {
-    query::prepared::PreparedInputRequest::new(
-        query::prepared::PreparedInputKind::Allocation,
-        [
-            b"chunk-source-v1".as_slice(),
-            &chunks_col.to_be_bytes(),
-            parent.as_bytes(),
-            b"/",
-            hash.as_bytes(),
-        ]
-        .concat(),
-    )
 }

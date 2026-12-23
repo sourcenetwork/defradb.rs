@@ -157,6 +157,27 @@ fn redirects_are_followed_and_change_the_method_as_the_status_says() {
 }
 
 #[test]
+fn an_authenticated_endpoint_can_disable_redirects() {
+    edge::testing::edge()
+        .block_on(async {
+            let address = support::start(None).await;
+            let client = Client::builder(edge::testing::edge())
+                .no_proxy()
+                .no_redirect()
+                .build()
+                .unwrap();
+            let response = client
+                .post(url(address, "/redirect/307"))
+                .body("payload")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        })
+        .unwrap();
+}
+
+#[test]
 fn credentials_follow_a_redirect_only_to_the_same_origin() {
     edge::testing::edge()
         .block_on(async {
@@ -202,6 +223,49 @@ fn a_body_streams_in_pieces() {
             }
 
             assert_eq!(received, 64 * 1024);
+        })
+        .unwrap();
+}
+
+/// A streamed body arrives whole, whether its length is declared or it is
+/// sent chunked; it cannot be copied to send again, and a redirect that
+/// would resend it is handed back rather than followed.
+#[test]
+fn a_streamed_request_body_is_sent_once() {
+    edge::testing::edge()
+        .block_on(async {
+            let address = support::start(None).await;
+            let pieces = || {
+                futures::stream::iter([
+                    Ok::<_, io::Error>(Bytes::from_static(b"first ")),
+                    Ok(Bytes::from_static(b"second")),
+                ])
+            };
+
+            let chunked = plain().post(url(address, "/echo")).body_stream(pieces());
+            assert!(chunked.try_clone().is_none());
+            let echoed = chunked.send().await.unwrap().text().await.unwrap();
+            assert_eq!(echoed, "first second");
+
+            let declared = plain()
+                .post(url(address, "/echo"))
+                .header("content-length", "12")
+                .body_stream(pieces())
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert_eq!(declared, "first second");
+
+            let redirected = plain()
+                .post(url(address, "/redirect/307?to=/echo"))
+                .body_stream(pieces())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(redirected.status(), StatusCode::TEMPORARY_REDIRECT);
         })
         .unwrap();
 }

@@ -1,6 +1,6 @@
 pub(crate) mod auth;
 mod cascade;
-mod catalog;
+pub(crate) mod catalog;
 mod execute;
 mod protocol;
 mod query_aggregate;
@@ -24,10 +24,15 @@ use crate::bridge::MutationKind;
 use crate::encode;
 use crate::metadata::DdlMetadata;
 
+pub(crate) use cascade::CascadeChildError;
 pub use protocol::DefraHandlerFactory;
 use protocol::DefraQueryParser;
 
 const TXN_ID_KEY: &str = "txn_id";
+
+fn session_context(caller: Option<&Caller>) -> defra_core::RequestContext {
+    request_context(caller.map(|c| &c.did), None, caller.map(|c| c.expires_at))
+}
 
 /// Trait for creating DefraDB schemas from SQL DDL.
 #[async_trait::async_trait]
@@ -46,6 +51,7 @@ pub struct DefraQueryHandler {
     parser: Arc<DefraQueryParser>,
     schema_manager: Option<Arc<dyn SchemaManager>>,
     ddl_metadata: Atom<DdlMetadata>,
+    pub(super) join_memory_bytes: usize,
     #[cfg(test)]
     join_visits: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -65,6 +71,7 @@ impl DefraQueryHandler {
             parser,
             schema_manager,
             ddl_metadata: Atom::new(DdlMetadata::default()),
+            join_memory_bytes: crate::DEFAULT_JOIN_MEMORY_BYTES,
             #[cfg(test)]
             join_visits: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -72,37 +79,89 @@ impl DefraQueryHandler {
         }
     }
 
+    fn check_session<C>(&self, client: &mut C) -> PgWireResult<()>
+    where
+        C: ClientInfo,
+    {
+        // A FATAL expiry ends the session and abandons its transaction
+        // before either Describe or Execute can inspect the snapshot.
+        auth::ensure_session_live(client).inspect_err(|_| self.abandon_open_txn(client))
+    }
+
     async fn execute_graphql(
         &self,
+        graphql: impl Into<String>,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<query::QueryResponse> {
+        self.execute_request(QueryRequest::new(graphql), txn_id, caller)
+            .await
+    }
+
+    async fn execute_on(
+        executor: &dyn QueryExecutor,
         graphql: &str,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
-        let mut request = QueryRequest::new(graphql);
+        let request = Self::session_request(QueryRequest::new(graphql), caller);
+        Self::execute_request_on(executor, request, txn_id).await
+    }
+
+    async fn execute_request(
+        &self,
+        request: QueryRequest,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<query::QueryResponse> {
+        let request = Self::session_request(request, caller);
+        Self::execute_request_on(self.executor.as_ref(), request, txn_id).await
+    }
+
+    fn session_request(mut request: QueryRequest, caller: Option<&Caller>) -> QueryRequest {
         if let Some(caller) = caller {
             // The statement acts as the session's caller, and only before its
             // login token's exp: the runner refuses it at dispatch after that.
             request = request
                 .with_identity(Some(caller.did.clone()))
-                .with_context(request_context(
-                    Some(&caller.did),
-                    None,
-                    Some(caller.expires_at),
-                ));
+                .with_context(session_context(Some(caller)));
         }
+        request
+    }
+
+    async fn execute_request_on(
+        executor: &dyn QueryExecutor,
+        request: QueryRequest,
+        txn_id: Option<&str>,
+    ) -> PgWireResult<query::QueryResponse> {
         match txn_id {
             Some(id) => {
                 let handle: TransactionHandle = id
                     .parse()
                     .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
-                Ok(self.executor.execute_in_txn(request, &handle).await)
+                Ok(executor.execute_in_txn(request, &handle).await)
             }
-            None => Ok(self.executor.execute(request).await),
+            None => Ok(executor.execute(request).await),
         }
     }
 }
 
 // -- Core query/mutation handlers --
+
+// A failed guard commit abandons the handle, unlike a direct QueryExecutor call.
+fn commit_error(error: query::QueryError) -> PgWireError {
+    pg_error(
+        "XX000",
+        format!("transaction closed after failed commit: {error}"),
+    )
+}
+
+struct Mutation<'a> {
+    graphql: &'a str,
+    name: &'a str,
+    /// None when the GraphQL selection is only for internal row counting.
+    returning: Option<(Arc<schema::CollectionVersion>, &'a str)>,
+}
 
 impl DefraQueryHandler {
     async fn handle_query_single(
@@ -151,47 +210,70 @@ impl DefraQueryHandler {
 
     async fn handle_mutation_single(
         &self,
-        graphql: &str,
-        table_name: &str,
-        mutation_name: &str,
+        mutation: Mutation<'_>,
         kind: MutationKind,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        debug!(graphql, "Translated to GraphQL mutation");
+        debug!(graphql = mutation.graphql, "Translated to GraphQL mutation");
 
-        let response = self.execute_graphql(graphql, txn_id, caller).await?;
+        let mut request = QueryRequest::new(mutation.graphql);
+        if let MutationKind::Delete { selector, .. } = &kind {
+            request.variables = selector.variables();
+        }
+        let response = self.execute_request(request, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(pg_error("XX000", format_errors(&response.errors)));
         }
 
-        let data = match &response.data {
-            Some(d) => d,
-            None => return Ok(execution_tag(&kind, 0)),
+        let docs = response
+            .data
+            .as_ref()
+            .and_then(|data| data.get(mutation.name))
+            .and_then(|docs| docs.as_array())
+            .map_or(&[][..], Vec::as_slice);
+
+        Self::encode_mutation_result(mutation.returning, kind, docs, docs.len())
+    }
+
+    async fn returning_collection<'a>(
+        &self,
+        table_name: &str,
+        returning: Option<&'a str>,
+    ) -> PgWireResult<Option<(Arc<schema::CollectionVersion>, &'a str)>> {
+        let Some(fields) = returning else {
+            return Ok(None);
         };
+        let collection = self
+            .collections
+            .get_collection(table_name)
+            .await
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?
+            .ok_or_else(|| {
+                pg_error("42P01", format!("relation \"{table_name}\" does not exist"))
+            })?;
+        Ok(Some((collection, fields)))
+    }
 
-        let docs = match data.get(mutation_name) {
-            Some(serde_json::Value::Array(arr)) => arr,
-            _ => return Ok(execution_tag(&kind, 0)),
-        };
-
-        let row_count = docs.len();
-
-        let fields_str = extract_fields_from_graphql(graphql);
-        let has_returning = fields_str != "_docID";
-
-        if has_returning {
-            let collection = self
-                .collections
-                .get_collection(table_name)
-                .await
-                .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-
-            if let Some(col) = collection {
-                let requested = encode::extract_requested_fields(&fields_str);
-                return encode::encode_response(docs, &col, &requested);
+    fn encode_mutation_result(
+        returning: Option<(Arc<schema::CollectionVersion>, &str)>,
+        kind: MutationKind,
+        docs: &[serde_json::Value],
+        row_count: usize,
+    ) -> PgWireResult<Response> {
+        if let Some((col, fields_str)) = returning {
+            let requested = encode::extract_requested_fields(fields_str);
+            let mut response = encode::encode_response(docs, &col, &requested)?;
+            if let Response::Query(rows) = &mut response {
+                // pgwire appends the number of DataRows to this prefix.
+                rows.set_command_tag(match kind {
+                    MutationKind::Insert => "INSERT 0",
+                    MutationKind::Update => "UPDATE",
+                    MutationKind::Delete { .. } => "DELETE",
+                });
             }
+            return Ok(response);
         }
 
         Ok(execution_tag(&kind, row_count))
@@ -210,7 +292,10 @@ impl DefraQueryHandler {
 
         let handle = self
             .executor
-            .begin_txn(false)
+            .begin_txn_as(
+                &session_context(auth::session_caller(client).as_ref()),
+                false,
+            )
             .await
             .map_err(|e| pg_error("XX000", e.to_string()))?;
 
@@ -234,12 +319,15 @@ impl DefraQueryHandler {
             .parse()
             .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
 
-        self.executor
-            .commit_txn(&handle)
-            .await
-            .map_err(|e| pg_error("XX000", e.to_string()))?;
-
+        let owner = session_context(auth::session_caller(client).as_ref());
         client.metadata_mut().remove(TXN_ID_KEY);
+        // The guard finalizes or abandons the handle even on failure. Report
+        // errors outside the block so the next statement can start afresh.
+        client.set_transaction_status(pgwire::messages::response::TransactionStatus::Idle);
+        query::TransactionGuard::adopt(self.executor.as_ref(), owner, handle)
+            .commit()
+            .await
+            .map_err(commit_error)?;
 
         Ok(Response::TransactionEnd(Tag::new("COMMIT")))
     }
@@ -257,12 +345,13 @@ impl DefraQueryHandler {
             .parse()
             .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
 
-        self.executor
-            .discard_txn(&handle)
+        let owner = session_context(auth::session_caller(client).as_ref());
+        client.metadata_mut().remove(TXN_ID_KEY);
+        client.set_transaction_status(pgwire::messages::response::TransactionStatus::Idle);
+        query::TransactionGuard::adopt(self.executor.as_ref(), owner, handle)
+            .discard()
             .await
             .map_err(|e| pg_error("XX000", e.to_string()))?;
-
-        client.metadata_mut().remove(TXN_ID_KEY);
 
         Ok(Response::TransactionEnd(Tag::new("ROLLBACK")))
     }
@@ -288,9 +377,21 @@ fn execution_tag(kind: &MutationKind, row_count: usize) -> Response {
     let tag = match kind {
         MutationKind::Insert => Tag::new("INSERT").with_oid(0).with_rows(row_count),
         MutationKind::Update => Tag::new("UPDATE").with_rows(row_count),
-        MutationKind::Delete => Tag::new("DELETE").with_rows(row_count),
+        MutationKind::Delete { .. } => Tag::new("DELETE").with_rows(row_count),
     };
     Response::Execution(tag)
+}
+
+fn translation_error(err: crate::error::PgCompatError) -> PgWireError {
+    let code = match err {
+        crate::error::PgCompatError::DuplicateAlias(_) => "42712",
+        crate::error::PgCompatError::MissingFromEntry(_)
+        | crate::error::PgCompatError::MissingRelation(_) => "42P01",
+        crate::error::PgCompatError::AmbiguousColumn(_) => "42702",
+        crate::error::PgCompatError::UnsupportedSetOperand => "0A000",
+        _ => "42601",
+    };
+    pg_error(code, err.to_string())
 }
 
 fn pg_error(code: &str, message: String) -> PgWireError {
@@ -329,37 +430,6 @@ fn extract_fields_from_graphql(gql: &str) -> String {
         return fields.to_string();
     }
     String::new()
-}
-
-/// Extract 'table_name'::regclass from SQL (for PK queries).
-fn extract_regclass_table(sql: &str) -> Option<String> {
-    let lower = sql.to_lowercase();
-    let idx = lower.find("::regclass")?;
-    let before = &sql[..idx];
-    let quote_end = before.rfind('\'')?;
-    let before_quote = &before[..quote_end];
-    let quote_start = before_quote.rfind('\'')?;
-    Some(before[quote_start + 1..quote_end].to_string())
-}
-
-/// Extract (field, value) from a GraphQL filter pattern like `filter: {field: {_eq: "value"}}`.
-fn extract_filter_from_graphql(gql: &str) -> (String, String) {
-    static RE_STR: regolith::sync::Lazy<regex::Regex> = regolith::sync::Lazy::new(|| {
-        regex::Regex::new(r#"filter:\s*\{(\w+):\s*\{_eq:\s*"([^"]*)"\}\}"#)
-            .expect("valid regex literal")
-    });
-    static RE_NUM: regolith::sync::Lazy<regex::Regex> = regolith::sync::Lazy::new(|| {
-        regex::Regex::new(r#"filter:\s*\{(\w+):\s*\{_eq:\s*(\d+)\}\}"#)
-            .expect("valid regex literal")
-    });
-
-    if let Some(caps) = RE_STR.captures(gql) {
-        return (caps[1].to_string(), caps[2].to_string());
-    }
-    if let Some(caps) = RE_NUM.captures(gql) {
-        return (caps[1].to_string(), caps[2].to_string());
-    }
-    (String::new(), String::new())
 }
 
 #[cfg(test)]
