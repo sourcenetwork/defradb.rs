@@ -90,8 +90,8 @@ including both deny/disconnect orderings. Rust anchors:
 
 Explicit admission (`PincExplicitAdmission`) proves that only a supported
 application response confirms remote service; elapsed time and an unsupported
-version do not. A held link closes only on explicit refusal, not on a timeout
-or a response. Rust anchors: `confirm_serving` in `crates/database/pinc/src/admission_probe.rs`
+version do not. Only an explicit refusal makes the local probe close a held
+link. Rust anchors: `confirm_serving` in `crates/database/pinc/src/admission_probe.rs`
 and `Node::connection_checked` in `crates/database/pinc/src/endpoint.rs`.
 
 `#print axioms` status checked with Lean 4.18:
