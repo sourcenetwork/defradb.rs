@@ -342,6 +342,38 @@ fn searchable_encryption_and_cached_views_resolve_collections() {
     .unwrap()
 }
 
+#[test]
+fn view_position_keys_count_as_their_views_indexes() {
+    workers::block_on(async {
+        use storage::keys::ViewPositionKey;
+
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        stats_schema(txn.as_mut(), 7, vec![]).await;
+        let positions = stats_entries(
+            txn.as_mut(),
+            vec![
+                ViewPositionKey::new(7, 1, [1; 32], 0).bytes(),
+                ViewPositionKey::new(7, 2, [2; 32], ViewPositionKey::EMPTY_GROUP_INDEX).bytes(),
+            ],
+        )
+        .await;
+        let unknown = stats_entries(
+            txn.as_mut(),
+            vec![ViewPositionKey::new(999, 1, [3; 32], 0).bytes()],
+        )
+        .await;
+        txn.commit().await.unwrap();
+        let txn = store.new_txn(true).await.unwrap();
+        let stats = storage_stats::collect(txn.as_ref(), false).await.unwrap();
+        let view = &stats.collections["col-7"];
+        assert_eq!(view.datastore, positions);
+        assert_eq!(view.datastore_by_kind["indexes"], positions);
+        assert_eq!(stats.unattributed_datastore, unknown);
+    })
+    .unwrap()
+}
+
 fn files(path: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
     let mut result = BTreeMap::new();
     for entry in std::fs::read_dir(path).unwrap() {
