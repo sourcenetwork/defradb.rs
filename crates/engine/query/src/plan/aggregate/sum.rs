@@ -221,7 +221,14 @@ impl AggregateOp for SumOp {
     }
 
     /// Every number in the group, exactly: a group of `Int`s sums as an `Int`.
-    fn accumulate_from_group(acc: &mut Self::Accumulator, items: &[JsonValue], field_name: &str) {
+    fn accumulate_from_group<'a, I>(
+        acc: &mut Self::Accumulator,
+        items: I,
+        field_name: &str,
+        _group_by: Option<&crate::mapper::GroupBy>,
+    ) where
+        I: IntoIterator<Item = &'a JsonValue>,
+    {
         for item in items {
             Self::accumulate(acc, item.get(field_name));
         }
