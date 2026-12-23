@@ -1189,7 +1189,7 @@ impl QueryRunner {
             let mut result_doc_ids = Vec::new();
 
             while plan.next().await.map_err(map_doc_not_found)? {
-                let doc = plan.value();
+                let doc = plan.take_value();
                 if let Some(doc_id) = doc.doc_id() {
                     result_doc_ids.push(doc_id.to_string());
                 }
