@@ -3,7 +3,7 @@
 //!
 //! A write never touches a tree. It reads its collection's registrations in
 //! its own transaction and notes each document it changes in every query's
-//! log ([`note`]). The owed-work drain applies the notes in pages: it reads
+//! log (`note`). The owed-work drain applies the notes in pages: it reads
 //! each noted document as it is now, edits the tree outside any transaction,
 //! then commits the new root with the member index and the log's truncation.
 //! A new query first backfills the documents that existed when it was
