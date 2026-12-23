@@ -235,22 +235,60 @@ fn case(seed: u64) -> Case {
     let mut groups: Vec<String> = Vec::new();
     let mut creators: BTreeMap<String, String> = BTreeMap::new();
     let mut creates: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // A request that creates several documents writes a chain: its first
+    // create on the heads, each later one on the create before it, by one
+    // author, often linking to a document the request created just before.
+    let mut request_left = 0usize;
+    let mut request_author = OWNER.to_owned();
     for n in 0..count {
         let id = format!("op{n:02}");
+        let chained = request_left > 0 && !ops.is_empty();
+        if chained {
+            request_left -= 1;
+        } else if rng.chance(12) {
+            request_left = 1 + rng.below(4);
+            request_author = (*rng.pick(&ACTORS[..3])).to_owned();
+        }
+        let in_request = chained || request_left > 0;
         let parents: Vec<String> = match rng.below(10) {
+            _ if chained => vec![ops
+                .last()
+                .expect("a request's create follows one")
+                .id
+                .clone()],
             0..=6 => heads.clone(),
             7 | 8 => heads.iter().filter(|_| rng.chance(50)).cloned().collect(),
             _ if !ops.is_empty() => vec![rng.pick(&ops).id.clone()],
             _ => Vec::new(),
         };
-        let author = if rng.chance(55) {
+        let author = if in_request {
+            request_author.clone()
+        } else if rng.chance(55) {
             OWNER.to_owned()
         } else {
             (*rng.pick(&ACTORS[1..3])).to_owned()
         };
         let mut objects: Vec<String> = docs.clone();
         objects.extend(groups.iter().cloned());
-        let action = match rng.below(20) {
+        let shape = if in_request { 0 } else { rng.below(20) };
+        let action = match shape {
+            0 if in_request => {
+                let object = format!("d{}", docs.len());
+                let links = match docs.last() {
+                    Some(last) if rng.chance(60) => vec![Link {
+                        relation: "parent".to_owned(),
+                        object: last.clone(),
+                    }],
+                    _ => Vec::new(),
+                };
+                creators.insert(object.clone(), author.clone());
+                docs.push(object.clone());
+                Action::Create(Create {
+                    object,
+                    collection: DOCS.to_owned(),
+                    links,
+                })
+            }
             0..=4 => {
                 let object = format!("d{}", docs.len());
                 let links = if !docs.is_empty() && rng.chance(40) {
@@ -315,6 +353,7 @@ fn case(seed: u64) -> Case {
             _ => grant_or_revoke(&mut rng, &objects, &groups),
         };
         let author = match &action {
+            Action::Create(_) if in_request => author,
             Action::Create(create) if rng.chance(85) => {
                 creators.get(&create.object).cloned().unwrap_or(author)
             }
