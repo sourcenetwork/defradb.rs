@@ -65,11 +65,20 @@ pub(crate) struct SharingCounters {
 }
 
 impl SagaxRuntime {
-    /// Tell `sink` the shape of every plan this node compiles after running it itself.
+    /// Tell `sink` the shape of every plan this node compiles after running it itself,
+    /// excluding plans that touch collections under an access policy (`reqs/defra/node.md`).
     pub fn set_share_sink(&self, sink: ShareSink) {
         let counters = Arc::clone(&self.sharing);
+        let bindings = Arc::clone(&self.bindings);
         self.disseminator.set_hook(Arc::new(move |event| {
             if !should_share(event.kind, event.exec_count) {
+                return;
+            }
+            let snap = bindings.load();
+            let Ok(spec) = sagax::decode_plan(&event.artifact.plan_bytes) else {
+                return;
+            };
+            if plan_touches_policied_collection(&spec.root, &snap) {
                 return;
             }
             let taken = encode_shared_plan(&event.artifact.plan_bytes).is_some_and(|m| sink(m));
@@ -82,6 +91,14 @@ impl SagaxRuntime {
     /// Prepare and queue the compile of a plan a peer told, unless this node has it already.
     /// Runs no job: the compile is a background job of the runtime.
     pub fn accept_peer_plan(&self, plan_bytes: &[u8]) -> Result<bool> {
+        let spec = sagax::decode_plan(plan_bytes)
+            .map_err(|e| QueryError::execution(format!("shared plan refused: {e}")))?;
+        let snap = self.bindings.load();
+        if !peer_plan_respects_policies(&spec.root, None, &snap) {
+            return Err(QueryError::execution(
+                "shared plan refused: policied collection scan missing valid AccessGate",
+            ));
+        }
         let key = self.plan_key(plan_bytes);
         if self.engine.export_plan_by_key(&key, false).is_some() {
             return Ok(false);
@@ -117,5 +134,259 @@ impl SagaxRuntime {
     /// Count one shape this node compiled that did not reach its peers.
     pub fn count_unsent(&self) {
         self.sharing.unsent.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Returns `true` if any scan/lookup in `node` references a collection under an access policy.
+/// Used to prevent outbound P2P dissemination of query shapes over policied collections
+/// (`reqs/defra/node.md`), while still allowing local compilation via `AccessGate`.
+fn plan_touches_policied_collection(
+    node: &sagax::PlanNode,
+    bindings: &super::binding::Bindings,
+) -> bool {
+    use sagax::PlanNode;
+    match node {
+        PlanNode::Scan { collection, .. }
+        | PlanNode::IndexScan { collection, .. }
+        | PlanNode::KeyLookup { collection, .. } => bindings
+            .by_id(*collection)
+            .is_none_or(|b| b.collection.policy.is_some() || b.collection.policy_cid.is_some()),
+        PlanNode::AccessGate { .. } => true,
+        PlanNode::Filter { input, .. }
+        | PlanNode::Project { input, .. }
+        | PlanNode::Limit { input, .. }
+        | PlanNode::Sort { input, .. }
+        | PlanNode::TopK { input, .. }
+        | PlanNode::Aggregate { input, .. }
+        | PlanNode::Unnest { input, .. }
+        | PlanNode::Distinct { input, .. }
+        | PlanNode::HostStep { input, .. }
+        | PlanNode::Sink { input, .. } => plan_touches_policied_collection(input, bindings),
+        PlanNode::LookupJoin {
+            left,
+            right_collection,
+            ..
+        } => {
+            bindings
+                .by_id(*right_collection)
+                .is_none_or(|b| b.collection.policy.is_some() || b.collection.policy_cid.is_some())
+                || plan_touches_policied_collection(left, bindings)
+        }
+        PlanNode::HashJoin { left, right, .. }
+        | PlanNode::SetOp { left, right, .. }
+        | PlanNode::RankFusion { left, right, .. } => {
+            plan_touches_policied_collection(left, bindings)
+                || plan_touches_policied_collection(right, bindings)
+        }
+        PlanNode::NestJoin { parent, child, .. } => {
+            plan_touches_policied_collection(parent, bindings)
+                || plan_touches_policied_collection(child, bindings)
+        }
+        PlanNode::HostSource { .. } | PlanNode::KeptInput { .. } => false,
+    }
+}
+
+/// Every scan over a policied collection in a peer-supplied plan must sit directly
+/// beneath a [`sagax::PlanNode::AccessGate`] (with at most pure row-preserving
+/// [`sagax::PlanNode::Filter`] stages in between), carrying `include_meta = true`
+/// and gating on the scan's `_version` (`short_id`) metadata column (`projection.len() + 2`).
+pub(super) fn peer_plan_respects_policies(
+    node: &sagax::PlanNode,
+    gate_id_col: Option<u16>,
+    bindings: &super::binding::Bindings,
+) -> bool {
+    use sagax::PlanNode;
+    match node {
+        PlanNode::Scan {
+            collection,
+            projection,
+            include_meta,
+            ..
+        } => {
+            let Some(binding) = bindings.by_id(*collection) else {
+                return false;
+            };
+            if binding.collection.policy.is_none() {
+                return true;
+            }
+            let expected_id_col = u16::try_from(projection.len().saturating_add(2)).ok();
+            *include_meta && gate_id_col.is_some() && gate_id_col == expected_id_col
+        }
+        PlanNode::IndexScan { collection, .. } | PlanNode::KeyLookup { collection, .. } => {
+            bindings
+                .by_id(*collection)
+                .is_some_and(|b| b.collection.policy.is_none())
+        }
+        PlanNode::AccessGate { input, id_col } => {
+            peer_plan_respects_policies(input, Some(*id_col), bindings)
+        }
+        // Only row-preserving `Filter` stages preserve column indices and may sit
+        // between a policied `Scan` and its `AccessGate`.
+        PlanNode::Filter { input, .. } => peer_plan_respects_policies(input, gate_id_col, bindings),
+        // Any blocking, projecting, or cardinality-changing operator resets the gate:
+        // placing `AccessGate` above `Aggregate`/`Limit`/`Project`/joins cannot protect
+        // a policied scan below it.
+        PlanNode::Project { input, .. }
+        | PlanNode::Limit { input, .. }
+        | PlanNode::Sort { input, .. }
+        | PlanNode::TopK { input, .. }
+        | PlanNode::Aggregate { input, .. }
+        | PlanNode::Unnest { input, .. }
+        | PlanNode::Distinct { input, .. }
+        | PlanNode::HostStep { input, .. }
+        | PlanNode::Sink { input, .. } => peer_plan_respects_policies(input, None, bindings),
+        PlanNode::LookupJoin {
+            left,
+            right_collection,
+            ..
+        } => {
+            let right_ok = bindings
+                .by_id(*right_collection)
+                .is_some_and(|b| b.collection.policy.is_none());
+            right_ok && peer_plan_respects_policies(left, None, bindings)
+        }
+        PlanNode::HashJoin { left, right, .. }
+        | PlanNode::SetOp { left, right, .. }
+        | PlanNode::RankFusion { left, right, .. } => {
+            peer_plan_respects_policies(left, None, bindings)
+                && peer_plan_respects_policies(right, None, bindings)
+        }
+        PlanNode::NestJoin { parent, child, .. } => {
+            peer_plan_respects_policies(parent, None, bindings)
+                && peer_plan_respects_policies(child, None, bindings)
+        }
+        PlanNode::HostSource { .. } | PlanNode::KeptInput { .. } => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use schema::{CollectionVersion, FieldDescription, FieldKind, PolicyDescription};
+
+    use crate::sagax_bridge::{SagaxConfig, SagaxRuntime};
+
+    fn policied_collection() -> Arc<CollectionVersion> {
+        let mut col = CollectionVersion::new(
+            "User",
+            "v1",
+            "col1",
+            vec![
+                FieldDescription::new("1", "_docID", FieldKind::doc_id(), schema::CType::None),
+                FieldDescription::new("2", "age", FieldKind::int(), schema::CType::LwwRegister),
+            ],
+        );
+        col.policy = Some(PolicyDescription::new("pol1", "users"));
+        Arc::new(col)
+    }
+
+    #[test]
+    fn accept_peer_plan_rejects_access_gate_bypass_shapes() {
+        let rt = SagaxRuntime::new(SagaxConfig::default()).unwrap();
+        let col = policied_collection();
+        let binding = rt.binding(&col).unwrap();
+        let (age_fid, _) = binding.field("age").unwrap();
+
+        let encode = |spec: &sagax::PlanSpec| {
+            let mut out = Vec::new();
+            sagax::encode_plan(spec, &mut out).unwrap();
+            out
+        };
+
+        // 1. Valid: AccessGate directly over Scan(include_meta=true, id_col = proj.len() + 2 = 3).
+        let valid = encode(&sagax::PlanSpec {
+            param_types: vec![],
+            root: sagax::PlanNode::AccessGate {
+                input: Box::new(sagax::PlanNode::Scan {
+                    collection: binding.id,
+                    projection: vec![age_fid],
+                    reverse: false,
+                    include_meta: true,
+                }),
+                id_col: 3,
+            },
+        });
+        assert!(rt.accept_peer_plan(&valid).is_ok());
+
+        // 2. Bypass: Scan without AccessGate must be refused.
+        let ungated = encode(&sagax::PlanSpec {
+            param_types: vec![],
+            root: sagax::PlanNode::Scan {
+                collection: binding.id,
+                projection: vec![age_fid],
+                reverse: false,
+                include_meta: true,
+            },
+        });
+        assert!(rt.accept_peer_plan(&ungated).is_err());
+
+        // 3. Bypass: AccessGate with spoofed `id_col = 0` (user field instead of `_version`).
+        let spoofed = encode(&sagax::PlanSpec {
+            param_types: vec![],
+            root: sagax::PlanNode::AccessGate {
+                input: Box::new(sagax::PlanNode::Scan {
+                    collection: binding.id,
+                    projection: vec![age_fid],
+                    reverse: false,
+                    include_meta: true,
+                }),
+                id_col: 0,
+            },
+        });
+        assert!(rt.accept_peer_plan(&spoofed).is_err());
+
+        // 4. Bypass: AccessGate placed ABOVE Limit.
+        let above_limit = encode(&sagax::PlanSpec {
+            param_types: vec![sagax::DataType::Int64, sagax::DataType::Int64],
+            root: sagax::PlanNode::AccessGate {
+                input: Box::new(sagax::PlanNode::Limit {
+                    input: Box::new(sagax::PlanNode::Scan {
+                        collection: binding.id,
+                        projection: vec![age_fid],
+                        reverse: false,
+                        include_meta: true,
+                    }),
+                    limit_param: 0,
+                    offset_param: 1,
+                }),
+                id_col: 3,
+            },
+        });
+        assert!(rt.accept_peer_plan(&above_limit).is_err());
+
+        // 5. Bypass: AccessGate placed ABOVE Aggregate.
+        let above_agg = encode(&sagax::PlanSpec {
+            param_types: vec![],
+            root: sagax::PlanNode::AccessGate {
+                input: Box::new(sagax::PlanNode::Aggregate {
+                    input: Box::new(sagax::PlanNode::Scan {
+                        collection: binding.id,
+                        projection: vec![age_fid],
+                        reverse: false,
+                        include_meta: true,
+                    }),
+                    group_by: vec![],
+                    aggs: vec![sagax::AggSpec {
+                        kind: sagax::AggregateKind::Count,
+                        expr: None,
+                        filter: None,
+                    }],
+                    keep_group_members: false,
+                }),
+                id_col: 0,
+            },
+        });
+        assert!(rt.accept_peer_plan(&above_agg).is_err());
+
+        // 6. `import_plan_artifact` must enforce the same policy gate as `accept_peer_plan`.
+        let bad_artifact = sagax::PlanArtifact::build(
+            rt.plan_key(&ungated),
+            ungated,
+            None,
+            None,
+            None,
+        );
+        assert!(rt.import_plan_artifact(&col, &bad_artifact.encode()).is_err());
     }
 }

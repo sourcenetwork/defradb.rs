@@ -24,7 +24,7 @@ pub mod types;
 
 pub use did::Did;
 pub use engine::{
-    EvaluationStep, EvaluationTrace, PermissionCheckRequest, PermissionEngine,
+    CheckSession, EvaluationStep, EvaluationTrace, PermissionCheckRequest, PermissionEngine,
     PermissionExplanation, StepResult,
 };
 pub use error::{Error, Result};

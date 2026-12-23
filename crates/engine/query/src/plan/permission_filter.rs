@@ -22,7 +22,7 @@ use crate::txn::AcpRegistrationProjection;
 
 // Keep enough remote checks moving to hide latency without letting one query
 // exhaust the ACP provider's connection pool.
-pub(super) const MAX_IN_FLIGHT_PERMISSION_CHECKS: usize = 16;
+pub(crate) const MAX_IN_FLIGHT_PERMISSION_CHECKS: usize = 16;
 
 type PermissionCheck = MaybeBoxFuture<'static, Result<(Doc, bool)>>;
 

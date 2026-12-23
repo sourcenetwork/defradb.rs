@@ -145,6 +145,19 @@ pub trait DocumentACP: MaybeSendSync {
         self.bind_transaction(view)
     }
 
+    /// Open a per-query bitmask [`crate::ReadAccessSession`] bound to `scope`
+    /// and (for local transactional backends) the scan's `acpstore` snapshot.
+    ///
+    /// Returning `None` uses [`crate::read_access::DirectReadSession`], which
+    /// delegates through `bind_read_transaction` and `DirectChecker`.
+    fn open_read_session(
+        &self,
+        _scope: &crate::ReadAccessScope,
+        _acpstore: Option<datastore::NamespaceView>,
+    ) -> Option<Box<dyn crate::ReadAccessSession>> {
+        None
+    }
+
     /// Whether this provider has a transaction stage the relationship
     /// changes it makes as owed ([`transaction_outbox`](Self::transaction_outbox)
     /// gives a place for them), rather than applying them in it or not at all.
