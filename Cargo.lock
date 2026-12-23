@@ -7933,6 +7933,7 @@ dependencies = [
  "kovan-queue",
  "lens",
  "mantra-macros",
+ "pieces",
  "proptest",
  "query",
  "rapidhash",

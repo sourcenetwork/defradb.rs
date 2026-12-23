@@ -39,8 +39,7 @@ pub(crate) async fn cut_blobs(
         let (id, root) = cut(db, field.pieces.as_ref(), &bytes).await?;
         let cut = BlobValue::with_body(id, BlobBody::Pieces(root))
             .map_err(|error| query::error::QueryError::execution(format!("cut blob: {error}")))?;
-        doc.set(field.name.clone(), NormalValue::Blob(cut))
-            .map_err(|error| query::error::QueryError::execution(format!("cut blob: {error}")))?;
+        doc.set(field.name.clone(), NormalValue::Blob(cut))?;
     }
     Ok(())
 }
@@ -52,14 +51,14 @@ async fn cut(
     bytes: &[u8],
 ) -> query::error::Result<(pieces::ValueId, pieces::ListRoot)> {
     let sizes = sizes(settings)?;
-    let mut writer = PieceWriter::with_sizes(sizes, Vec::new())
-        .map_err(|error| query::error::QueryError::execution(format!("cut blob: {error}")))?;
+    let mut writer =
+        PieceWriter::with_sizes(sizes, Vec::new()).map_err(query::error::QueryError::BlobCut)?;
     writer
         .write(bytes)
-        .map_err(|error| query::error::QueryError::execution(format!("cut blob: {error}")))?;
+        .map_err(query::error::QueryError::BlobCut)?;
     let (id, _, list, pieces) = writer
         .finish_with_sink()
-        .map_err(|error| query::error::QueryError::execution(format!("cut blob: {error}")))?;
+        .map_err(query::error::QueryError::BlobCut)?;
     for piece in &pieces {
         db.piece_store()
             .put(piece.bytes())
@@ -82,5 +81,5 @@ fn sizes(settings: Option<&PieceSettings>) -> query::error::Result<PieceSizes> {
         settings.avg_bytes(),
         settings.max_bytes(),
     )
-    .map_err(|error| query::error::QueryError::execution(format!("cut blob: {error}")))
+    .map_err(query::error::QueryError::BlobCut)
 }

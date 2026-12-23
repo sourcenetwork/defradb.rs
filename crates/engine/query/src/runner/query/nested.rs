@@ -128,8 +128,14 @@ impl QueryRunner {
                 }
 
                 let doc_render_start = Instant::now();
-                let mut json =
-                    self.doc_to_json_with_refusals(plan.take_value(), &mapping, refusals)?;
+                let mut json = self
+                    .doc_to_json_with_refusals_resolved(
+                        plan.take_value(),
+                        &mapping,
+                        fetcher,
+                        refusals,
+                    )
+                    .await?;
                 profile.doc_render_elapsed += doc_render_start.elapsed();
 
                 // Strip ordering-only fields from nested objects.

@@ -89,6 +89,15 @@ pub enum PieceError {
         /// What the bytes failed to read as.
         cause: pieces::Error,
     },
+    /// A CID that does not name a piece list.
+    #[error("CID {0} does not address a piece list")]
+    NotList(String),
+    /// No list is stored under the root a value names.
+    #[error("piece list {root} is not stored")]
+    MissingList {
+        /// The root the list was looked up by.
+        root: ListRoot,
+    },
     /// The bytes stored under a list key are a list whose root is another.
     #[error("piece list named {expected} holds a list whose root is {actual}")]
     ListRoot {
@@ -193,6 +202,18 @@ impl PieceStore {
             .into());
         }
         Ok(Some(list))
+    }
+
+    /// The storage failure for a `pieces` root CID that names no piece list.
+    pub fn not_list_error(cid: &cid::Cid) -> crate::Error {
+        PieceError::NotList(cid.to_string()).into()
+    }
+
+    /// The list `root` names, refused when it is not stored.
+    pub async fn require_list(&self, root: ListRoot) -> crate::Result<PieceList> {
+        self.get_list(root)
+            .await?
+            .ok_or_else(|| PieceError::MissingList { root }.into())
     }
 
     /// Stores `bytes` under their BLAKE3 hash and returns it.

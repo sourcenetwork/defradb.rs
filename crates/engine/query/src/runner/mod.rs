@@ -787,19 +787,27 @@ impl QueryRunner {
         Ok(map)
     }
 
-    /// Convert a plan Doc to JSON for output.
-    pub(crate) fn doc_to_json(&self, doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
-        plan::doc_to_json(doc, mapping)
-    }
-
-    /// Convert a plan Doc to JSON, keeping what a Blob refusal leaves answerable.
-    pub(crate) fn doc_to_json_with_refusals(
+    /// Read the Blob pieces an answered row selects, then render it.
+    pub(crate) async fn doc_to_json_with_refusals_resolved(
         &self,
-        doc: Doc,
+        mut doc: Doc,
         mapping: &DocumentMapping,
+        fetcher: &dyn DocFetcher,
         refusals: &mut Vec<crate::error::QueryError>,
     ) -> Result<JsonValue> {
+        crate::document::resolve_blob_pieces(&mut doc, mapping, fetcher).await?;
         plan::doc_to_json_with_refusals(doc, mapping, refusals)
+    }
+
+    /// Read the Blob pieces an answered row selects, then render it.
+    pub(crate) async fn doc_to_json_resolved(
+        &self,
+        mut doc: Doc,
+        mapping: &DocumentMapping,
+        fetcher: &dyn DocFetcher,
+    ) -> Result<JsonValue> {
+        crate::document::resolve_blob_pieces(&mut doc, mapping, fetcher).await?;
+        plan::doc_to_json(doc, mapping)
     }
 
     /// Execute an introspection query (__schema, __type).

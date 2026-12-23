@@ -1193,7 +1193,9 @@ impl QueryRunner {
                 if let Some(doc_id) = doc.doc_id() {
                     result_doc_ids.push(doc_id.to_string());
                 }
-                let json = self.doc_to_json(doc, &mapping)?;
+                let json = self
+                    .doc_to_json_resolved(doc, &mapping, fetcher.as_ref())
+                    .await?;
                 results.push(json);
             }
 

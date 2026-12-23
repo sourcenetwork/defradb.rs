@@ -21,6 +21,15 @@ impl PreparationFetcher<'_> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for PreparationFetcher<'_> {
+    async fn blob_bytes(
+        &self,
+        root: defra_core::ListRoot,
+        offset: u64,
+        len: u64,
+    ) -> std::result::Result<Vec<u8>, storage::Error> {
+        self.base.blob_bytes(root, offset, len).await
+    }
+
     async fn get_all(&self, collection: &str) -> Result<Vec<Document>> {
         let mut docs = self.base.get_all(collection).await?;
         for (name, id, projected) in self.documents {
