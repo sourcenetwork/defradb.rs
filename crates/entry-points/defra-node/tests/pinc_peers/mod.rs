@@ -65,6 +65,25 @@ pub async fn listen_addr(node: &Node) -> Result<String> {
     }
 }
 
+/// Keep `a` and `b` apart: each disconnects the other, so no session between
+/// the two comes up, peer exchange included, until one of them connects to the
+/// other again. Nodes with no hub publish to every peer they hold a session
+/// with, so a test whose nodes must not hear each other keeps them apart.
+pub async fn keep_apart(a: &Node, b: &Node) -> Result<()> {
+    let (addr_a, addr_b) = (listen_addr(a).await?, listen_addr(b).await?);
+    a.p2p_system()
+        .expect("p2p")
+        .ops()
+        .disconnect_peer(&addr_b)
+        .await?;
+    b.p2p_system()
+        .expect("p2p")
+        .ops()
+        .disconnect_peer(&addr_a)
+        .await?;
+    Ok(())
+}
+
 /// Connect `from` to `to` and return `to`'s peer ID.
 pub async fn connect(from: &Node, to: &Node) -> Result<String> {
     let from = from.p2p_system().expect("p2p");

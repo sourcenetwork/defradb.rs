@@ -229,7 +229,7 @@ pub enum TransportConfig {
 }
 
 /// The pinc transport's configuration: direct connections, and topics through
-/// the hubs it names.
+/// the hubs it names or directly over those connections when it names none.
 #[cfg(feature = "p2p")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PincConfig {
@@ -258,7 +258,7 @@ pub struct PincConfig {
     pub block_sync_timeout: std::time::Duration,
     /// The pinc hubs topics run through, as `<peer id>@<udp address>`, or
     /// with one stream carrier address (`tcp://`, `ws://`, `wss://`). With
-    /// none, gossip and the KMS key exchange reach no one.
+    /// none, gossip and the KMS key exchange go directly to connected peers.
     pub hubs: Vec<String>,
     /// The certificate the node trusts besides the system's roots when it
     /// dials a `wss://` hub carrier, as a PEM path.
@@ -282,6 +282,31 @@ pub struct PincConfig {
     pub load_persisted_collections: bool,
     /// Sync limits and the replicator retry ladder.
     pub sync: SyncTuning,
+    /// Where each replicator add and removal waits between its durable write
+    /// and its live apply; a test holds one change there.
+    pub replicator_change_gate: Option<ReplicatorChangeGateHandle>,
+}
+
+/// An embedder's [`defra_p2p_adapter::ReplicatorChangeGate`], compared by
+/// identity.
+#[cfg(feature = "p2p")]
+#[derive(Clone)]
+pub struct ReplicatorChangeGateHandle(pub Arc<dyn defra_p2p_adapter::ReplicatorChangeGate>);
+
+#[cfg(feature = "p2p")]
+impl std::fmt::Debug for ReplicatorChangeGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReplicatorChangeGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "p2p")]
+impl PartialEq for ReplicatorChangeGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 #[cfg(feature = "p2p")]
@@ -303,6 +328,7 @@ impl Default for PincConfig {
             max_merge_depth: db::merge::DEFAULT_MAX_MERGE_DEPTH,
             load_persisted_collections: true,
             sync: SyncTuning::default(),
+            replicator_change_gate: None,
         }
     }
 }
@@ -456,6 +482,8 @@ pub struct NodeConfig {
     pub max_txn_retries: Option<u32>,
     /// Interval for the deferred index and owed reindex maintenance sweep.
     pub deferred_index_sweep: Option<Duration>,
+    /// Interval for the vector index rebuild and merge sweep; zero disables it.
+    pub vector_index_sweep: Option<Duration>,
     /// Bytes per block chunk; `None` keeps the database default.
     pub chunk_size: Option<usize>,
     /// Bytes vector indexes may keep in memory between searches, across
@@ -483,6 +511,8 @@ pub struct NodeConfig {
     pub compiled_query_cache_bytes: Option<u64>,
     /// Telling peers the query shapes compiled and preparing theirs; `None` keeps it on.
     pub compiled_query_sharing: Option<bool>,
+    /// The gate every compiled-query round passes before it runs.
+    pub compiled_query_gate: Option<CompiledQueryGateHandle>,
     /// The embedder's check on replicated documents; `None` keeps them all.
     pub replication_filter: Option<ReplicationFilterHandle>,
     /// The gate index backfills pass before each batch; `None` holds none.
@@ -618,6 +648,24 @@ impl std::fmt::Debug for ReplicationFilterHandle {
 }
 
 impl PartialEq for ReplicationFilterHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// A [`db::compiled_queries::CompiledQueryGate`] the node was built with, compared by identity.
+#[derive(Clone)]
+pub struct CompiledQueryGateHandle(pub Arc<dyn db::compiled_queries::CompiledQueryGate>);
+
+impl std::fmt::Debug for CompiledQueryGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CompiledQueryGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CompiledQueryGateHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

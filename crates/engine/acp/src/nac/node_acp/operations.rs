@@ -18,6 +18,11 @@ fn revoke_attempts() -> u32 {
     storage::corekv::engine_retry_options(storage::corekv::DEFAULT_MAX_TXN_RETRIES).max_attempts
 }
 
+/// The outcomes of checking `permissions` while NAC is not enabled.
+fn all_granted(permissions: &[NodePermission]) -> Vec<Result<bool>> {
+    permissions.iter().map(|_| Ok(true)).collect()
+}
+
 /// Who a node relationship change names.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ChangeSubject<'a> {
@@ -130,6 +135,19 @@ impl NodeACP {
         identity: &Did,
         permissions: &[NodePermission],
     ) -> Vec<Result<bool>> {
+        self.check_in_order_while_enabled(identity, permissions)
+            .await
+            .unwrap_or_else(|| all_granted(permissions))
+    }
+
+    /// [`Self::check_in_order`] while NAC is enabled, `None` while it is not.
+    /// One read of the status answers both, so a status change during the call
+    /// never reads as a grant.
+    pub async fn check_in_order_while_enabled(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> Option<Vec<Result<bool>>> {
         self.check_resource_in_order(NODE_RESOURCE_NAME, NODE_OBJECT_ID, identity, permissions)
             .await
     }
@@ -155,17 +173,19 @@ impl NodeACP {
             permissions,
         )
         .await
+        .unwrap_or_else(|| all_granted(permissions))
     }
 
+    /// `None` when NAC is not enabled.
     async fn check_resource_in_order(
         &self,
         resource: &str,
         object_id: &str,
         identity: &Did,
         permissions: &[NodePermission],
-    ) -> Vec<Result<bool>> {
+    ) -> Option<Vec<Result<bool>>> {
         if *self.status.load() != NacStatus::Enabled {
-            return permissions.iter().map(|_| Ok(true)).collect();
+            return None;
         }
         let outcomes = self
             .engine
@@ -178,16 +198,18 @@ impl NodeACP {
                 identity,
             )
             .await;
-        permissions
-            .iter()
-            .zip(outcomes)
-            .map(|(&permission, outcome)| {
-                if let Ok(granted) = outcome {
-                    audit(identity, permission, granted);
-                }
-                outcome.map_err(Into::into)
-            })
-            .collect()
+        Some(
+            permissions
+                .iter()
+                .zip(outcomes)
+                .map(|(&permission, outcome)| {
+                    if let Ok(granted) = outcome {
+                        audit(identity, permission, granted);
+                    }
+                    outcome.map_err(Into::into)
+                })
+                .collect(),
+        )
     }
 
     /// Whether `identity` holds any one of `permissions` on the node, in one

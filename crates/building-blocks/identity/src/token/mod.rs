@@ -26,20 +26,41 @@ use serde::Serialize;
 
 use crate::did::Did;
 use crate::error::Error;
+use crate::key_resolver::{is_key_reference, key_reference};
 use crate::key_type::IdentityKeyType;
-use crate::{FullIdentity, Result};
+use crate::{ConfiguredKeys, FullIdentity, KeyResolver, Result};
 
 /// Default clock skew tolerance in seconds.
 /// This allows for minor time differences between token issuer and verifier.
 pub const DEFAULT_CLOCK_SKEW_SECONDS: u64 = 60;
 
 pub use claims::IdentityClaims;
-use decoding::{decode_and_verify, parse_algorithm};
+use decoding::{
+    decode_claims, decode_public_key, decode_public_key_from_claims, parse_header,
+    verify_with_public_key,
+};
 use encoding::{
-    encode_raw, encode_secp256k1, encode_secp256r1, BLS_AUG_V1_ALG, ED25519_ML_DSA_65_ALG,
-    EDDSA_ALG, ES256K_ALG, ES256_ALG, ML_DSA_65_ALG,
+    encode_raw, encode_raw_key_reference, encode_secp256k1, encode_secp256r1, BLS_AUG_V1_ALG,
+    ED25519_ML_DSA_65_ALG, EDDSA_ALG, ES256K_ALG, ES256_ALG, ML_DSA_65_ALG,
 };
 pub use identity::TokenIdentity;
+
+const KEY_REFERENCE_VERSION: u64 = 2;
+
+pub(crate) fn uses_key_reference(token: &str) -> bool {
+    decoding::header_names_key_reference(token)
+}
+
+/// The representation a bearer token uses for its signing key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TokenFormat {
+    /// An ML-DSA-65 token names its key with a compact protected `kid`; other
+    /// key types keep their self-contained representation.
+    #[default]
+    KeyReference,
+    /// Every key type carries its public key in `sub` and its DID in `iss`.
+    FullKey,
+}
 
 /// Generates a new JWT bearer token for the given identity.
 ///
@@ -63,39 +84,53 @@ pub fn new_token<I>(
 where
     I: FullIdentity,
 {
+    new_token_with_format(
+        identity,
+        duration,
+        audience,
+        authorized_account,
+        TokenFormat::KeyReference,
+    )
+}
+
+/// Generates a new JWT bearer token in the requested key representation.
+pub fn new_token_with_format<I>(
+    identity: &I,
+    duration: Duration,
+    audience: Option<String>,
+    authorized_account: Option<String>,
+    format: TokenFormat,
+) -> Result<Vec<u8>>
+where
+    I: FullIdentity,
+{
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| Error::TokenEncoding(format!("system time error: {}", e)))?;
 
-    let exp = now + duration;
     let pub_key = identity.pub_key();
-    let did = identity.did()?;
     let key_type = pub_key.key_type();
-
     let identity_key_type = IdentityKeyType::try_from(key_type)?;
-
+    let compact = compact_ml_dsa(format, key_type);
     let claims = IdentityClaims {
-        sub: pub_key.to_hex_string(),
-        iss: did.to_string(),
-        exp: exp.as_secs(),
+        sub: if compact {
+            String::new()
+        } else {
+            pub_key.to_hex_string()
+        },
+        iss: if compact {
+            String::new()
+        } else {
+            identity.did()?.to_string()
+        },
+        exp: (now + duration).as_secs(),
         nbf: now.as_secs(),
         iat: now.as_secs(),
         aud: audience.map(|a| vec![a]),
         authorized_account,
         key_type: identity_key_type.to_string(),
     };
-
-    let token = match key_type {
-        KeyType::Ed25519 => encode_raw(EDDSA_ALG, &claims, identity)?,
-        KeyType::MlDsa65 => encode_raw(ML_DSA_65_ALG, &claims, identity)?,
-        KeyType::Ed25519MlDsa65 => encode_raw(ED25519_ML_DSA_65_ALG, &claims, identity)?,
-        KeyType::Secp256k1 => encode_secp256k1(&claims, identity)?,
-        KeyType::Secp256r1 => encode_secp256r1(&claims, identity)?,
-        KeyType::Bls12381 => return Err(Error::UnsupportedKeyType(key_type)),
-        _ => return Err(Error::UnsupportedKeyType(key_type)),
-    };
-
-    Ok(token.into_bytes())
+    encode_token(identity, &claims, format)
 }
 
 /// Generates a new JWT bearer token with additional flattened custom claims.
@@ -125,17 +160,23 @@ where
         .duration_since(UNIX_EPOCH)
         .map_err(|e| Error::TokenEncoding(format!("system time error: {}", e)))?;
 
-    let exp = now + duration;
     let pub_key = identity.pub_key();
-    let did = identity.did()?;
     let key_type = pub_key.key_type();
-
     let identity_key_type = IdentityKeyType::try_from(key_type)?;
-
+    let format = TokenFormat::KeyReference;
+    let compact = compact_ml_dsa(format, key_type);
     let standard_claims = IdentityClaims {
-        sub: pub_key.to_hex_string(),
-        iss: did.to_string(),
-        exp: exp.as_secs(),
+        sub: if compact {
+            String::new()
+        } else {
+            pub_key.to_hex_string()
+        },
+        iss: if compact {
+            String::new()
+        } else {
+            identity.did()?.to_string()
+        },
+        exp: (now + duration).as_secs(),
         nbf: now.as_secs(),
         iat: now.as_secs(),
         aud: audience.map(|a| vec![a]),
@@ -148,16 +189,39 @@ where
         custom: custom_claims,
     };
 
+    encode_token(identity, &claims, format)
+}
+
+fn compact_ml_dsa(format: TokenFormat, key_type: KeyType) -> bool {
+    format == TokenFormat::KeyReference && key_type == KeyType::MlDsa65
+}
+
+fn encode_token<I, T>(identity: &I, claims: &T, format: TokenFormat) -> Result<Vec<u8>>
+where
+    I: FullIdentity,
+    T: Serialize,
+{
+    let key_type = identity.pub_key().key_type();
+    let identity_key_type = IdentityKeyType::try_from(key_type)?;
     let token = match key_type {
-        KeyType::Ed25519 => encode_raw(EDDSA_ALG, &claims, identity)?,
-        KeyType::MlDsa65 => encode_raw(ML_DSA_65_ALG, &claims, identity)?,
-        KeyType::Ed25519MlDsa65 => encode_raw(ED25519_ML_DSA_65_ALG, &claims, identity)?,
-        KeyType::Secp256k1 => encode_secp256k1(&claims, identity)?,
-        KeyType::Secp256r1 => encode_secp256r1(&claims, identity)?,
+        KeyType::Ed25519 => encode_raw(EDDSA_ALG, claims, identity)?,
+        KeyType::MlDsa65 if compact_ml_dsa(format, key_type) => {
+            let key_reference = key_reference(identity_key_type, identity.pub_key().raw());
+            encode_raw_key_reference(
+                ML_DSA_65_ALG,
+                &key_reference,
+                KEY_REFERENCE_VERSION,
+                claims,
+                identity,
+            )?
+        }
+        KeyType::MlDsa65 => encode_raw(ML_DSA_65_ALG, claims, identity)?,
+        KeyType::Ed25519MlDsa65 => encode_raw(ED25519_ML_DSA_65_ALG, claims, identity)?,
+        KeyType::Secp256k1 => encode_secp256k1(claims, identity)?,
+        KeyType::Secp256r1 => encode_secp256r1(claims, identity)?,
         KeyType::Bls12381 => return Err(Error::UnsupportedKeyType(key_type)),
         _ => return Err(Error::UnsupportedKeyType(key_type)),
     };
-
     Ok(token.into_bytes())
 }
 
@@ -199,11 +263,21 @@ where
 /// * The key type is unsupported
 /// * The public key cannot be reconstructed from the sub claim
 pub fn from_token(data: &[u8]) -> Result<TokenIdentity> {
+    from_token_with_resolver(data, &ConfiguredKeys)
+}
+
+/// Extracts an identity from a JWT bearer token using `resolver` for compact
+/// key references. Legacy self-contained tokens need no resolver.
+pub fn from_token_with_resolver<R>(data: &[u8], resolver: &R) -> Result<TokenIdentity>
+where
+    R: KeyResolver + ?Sized,
+{
     let token_str = std::str::from_utf8(data)
         .map_err(|e| Error::TokenDecoding(format!("invalid UTF-8: {}", e)))?;
 
-    // ES256K isn't in jsonwebtoken's Algorithm enum, so we parse manually
-    let header_alg = parse_algorithm(token_str)?;
+    // ES256K isn't in jsonwebtoken's Algorithm enum, so we parse manually.
+    let header = parse_header(token_str)?;
+    let header_alg = header.alg;
 
     let verification_key_type = match header_alg.as_str() {
         EDDSA_ALG => KeyType::Ed25519,
@@ -220,7 +294,7 @@ pub fn from_token(data: &[u8]) -> Result<TokenIdentity> {
         }
     };
 
-    let (claims, public_key) = decode_and_verify(token_str, verification_key_type)?;
+    let claims = decode_claims(token_str)?;
     let key_type: IdentityKeyType = claims.key_type.parse()?;
 
     let expected_alg = match key_type {
@@ -238,21 +312,78 @@ pub fn from_token(data: &[u8]) -> Result<TokenIdentity> {
         )));
     }
 
+    let compact = match header.version {
+        None => false,
+        Some(KEY_REFERENCE_VERSION) => true,
+        Some(version) => {
+            return Err(Error::TokenDecoding(format!(
+                "unsupported token format version: {}",
+                version
+            )))
+        }
+    };
+
+    let public_key = if compact {
+        if key_type != IdentityKeyType::MlDsa65 {
+            return Err(Error::InvalidClaimValue {
+                claim: "key_type".to_string(),
+                reason: "key-reference tokens are only defined for ML-DSA-65".to_string(),
+            });
+        }
+        if !claims.sub.is_empty() || !claims.iss.is_empty() {
+            return Err(Error::InvalidClaimValue {
+                claim: "sub".to_string(),
+                reason: "key-reference tokens omit sub and iss".to_string(),
+            });
+        }
+        let key_reference = header.key_reference.ok_or_else(|| {
+            Error::TokenDecoding("key-reference token is missing its kid header".to_string())
+        })?;
+        if !is_key_reference(&key_reference) {
+            return Err(Error::TokenDecoding("invalid key reference".to_string()));
+        }
+        let resolved = resolver
+            .resolve(&key_reference)
+            .ok_or_else(|| Error::TokenDecoding("unknown key reference".to_string()))?;
+        if resolved.key_type != key_type {
+            return Err(Error::InvalidClaimValue {
+                claim: "kid".to_string(),
+                reason: "resolved key type does not match key_type claim".to_string(),
+            });
+        }
+        // A resolver is a trait any caller can implement; the key it returns is
+        // bound to the signed kid here rather than trusted.
+        if crate::key_reference(resolved.key_type, &resolved.public_key) != key_reference {
+            return Err(Error::TokenDecoding(
+                "resolved key does not match key reference".to_string(),
+            ));
+        }
+        let public_key = decode_public_key(&resolved.public_key, verification_key_type)?;
+        verify_with_public_key(token_str, public_key.as_ref(), verification_key_type)?;
+        public_key
+    } else {
+        let public_key = decode_public_key_from_claims(&claims, verification_key_type)?;
+        verify_with_public_key(token_str, public_key.as_ref(), verification_key_type)?;
+        public_key
+    };
+
     let did_string = public_key.did().map_err(|e| Error::InvalidClaimValue {
         claim: "sub".to_string(),
         reason: format!("failed to derive DID: {}", e),
     })?;
     let did = Did::new_unchecked(did_string);
 
-    let did_str = did.to_string();
-    if claims.iss != did_str {
-        return Err(Error::InvalidClaimValue {
-            claim: "iss".to_string(),
-            reason: format!(
-                "issuer '{}' does not match DID derived from public key '{}'",
-                claims.iss, did_str
-            ),
-        });
+    if !compact {
+        let did_str = did.to_string();
+        if claims.iss != did_str {
+            return Err(Error::InvalidClaimValue {
+                claim: "iss".to_string(),
+                reason: format!(
+                    "issuer '{}' does not match DID derived from public key '{}'",
+                    claims.iss, did_str
+                ),
+            });
+        }
     }
 
     Ok(TokenIdentity {

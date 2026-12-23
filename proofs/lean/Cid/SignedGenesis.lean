@@ -17,10 +17,8 @@ the one its creator computed. Each path derives the committed ID from the
 genesis it holds, and this file proves, for the node, client-signed, peer and
 backup-import paths, which check makes that genesis the creator's; a RED
 theorem beside each shows the ID moving once the check is gone. A backup
-import is the peer rule with the CID the backup names: the RED beside it is
-the JSON import it replaced, which created each document again and so gave it
-a new ID whenever another key signed it. The one exception is the
-store-upgrade re-key, which moves a legacy document whose stored ID
+import is the peer rule with the CID the backup names. The one exception is
+the store-upgrade re-key, which moves a legacy document whose stored ID
 is not its genesis's ID to that ID, keeping the old one as an alias. A lens
 migration rewrites field values and never a genesis, so it is no path here.
 It also proves that both kinds of signature reach
@@ -161,41 +159,6 @@ def precommitId (w : World) (k : Key) (n : Nonce) (version : Nat)
     (fields : List FieldBlock) : DocId :=
   -- `derive_doc_id(genesis_cid)`.
   w.docIdOf (w.addrC (genesis w k n version fields))
-
-/-! ## RED: an import that creates each document again -/
-
--- The JSON import that the block backup replaced created each document again
--- on the importing node, with that node's key and nonce, so it built a new
--- genesis.
-def recreatedId (w : World) (k' : Key) (n' : Nonce) (version : Nat)
-    (fields : List FieldBlock) : DocId :=
-  -- A fresh create: its own precomputed ID.
-  precommitId w k' n' version fields
-
--- RED: an import that creates the document again keeps the ID only when the
--- importing node's signature is the creator's; with injective addresses, a
--- different composite signature gives a different ID.
-theorem recreating_import_moves_id (w : World)
-    (hC : Injective w.addrC) (hId : Injective w.docIdOf) (hS : Injective w.addrS)
-    (k k' : Key) (n n' : Nonce) (version : Nat) (fields : List FieldBlock)
-    (hk : k ≠ k') :
-    recreatedId w k' n' version fields ≠ precommitId w k n version fields := by
-  -- Suppose the two IDs were equal.
-  intro heq
-  -- Equal IDs mean equal genesis addresses.
-  have haddr := hId _ _ heq
-  -- Equal addresses mean equal genesis blocks.
-  have hblock := hC _ _ haddr
-  -- Equal blocks have equal signature addresses.
-  have hsig := congrArg Composite.sig hblock
-  -- Unfold the two signatures.
-  simp only [genesis] at hsig
-  -- Equal `some` values: equal signature addresses.
-  have hsa := Option.some.inj hsig
-  -- Equal signature addresses mean equal signature blocks.
-  have hsb := hS _ _ hsa
-  -- So their keys are equal, which contradicts `k ≠ k'`.
-  exact hk (congrArg SigBlock.key hsb).symm
 
 /-! ## Both kinds of signature reach the ID -/
 
