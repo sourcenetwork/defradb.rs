@@ -51,7 +51,13 @@ allow = [
     "OpenSSL",
     "CDLA-Permissive-2.0",
 ]
-exceptions = []
+# acp.rs (DefraDB's policy engine, acp1.5 decision 51) is BUSL-1.1; only
+# its packages may carry that license.
+exceptions = [
+    { allow = ["BUSL-1.1"], crate = "sourcenetwork-acp" },
+    { allow = ["BUSL-1.1"], crate = "sourcenetwork-acp-log" },
+    { allow = ["BUSL-1.1"], crate = "sourcenetwork-zanzi" },
+]
 
 [bans]
 multiple-versions = "warn"
@@ -135,4 +141,4 @@ skip-tree = []
 unknown-registry = "warn"
 unknown-git = "warn"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = ["https://github.com/sourcenetwork/acp"]
