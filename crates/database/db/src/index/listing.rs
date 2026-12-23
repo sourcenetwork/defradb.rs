@@ -24,7 +24,9 @@ pub fn index_listing(
                 .get(&index.id)
                 .cloned()
                 .unwrap_or_else(|| completed(version, index.id));
-            (index.clone(), execution)
+            // A legacy index stored without a DiskANN block runs with 100:
+            // list the block it runs with, not the empty one.
+            (index.clone().with_diskann_resolved(), execution)
         })
         .collect();
     listed.extend(version.fulltext_indexes.iter().map(|fulltext| {

@@ -428,6 +428,50 @@ fn a_kept_diskann_index_is_not_judged_by_the_creation_bound() {
     .unwrap()
 }
 
+/// A legacy index stored at 100 that exceeds today's insert bound is kept by
+/// an SDL that omits `lBuild`: the collection matches by value, and the kept
+/// index is recognised so it is not judged again by today's creation bound.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_kept_legacy_diskann_index_is_not_judged_by_the_creation_bound() {
+    use storage::corekv::Key;
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = node_with_an_index_older_than_the_creation_bound(dir.path()).await;
+        // The stored index was created while `lBuild` defaulted to 100.
+        let stored = db
+            .get_collection("Items")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .clone();
+        let mut definition = serde_json::to_value(&stored).unwrap();
+        definition["Indexes"][0]["KindDescription"]["DISKANN"]["LBuild"] = 100.into();
+        let txn = db.new_txn(false).await.unwrap();
+        txn.systemstore()
+            .unwrap()
+            .set(
+                &storage::keys::systemstore::CollectionKey::new(&stored.version_id).bytes(),
+                &serde_json::to_vec(&definition).unwrap(),
+            )
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        db.close().await.unwrap();
+        drop(db);
+        let db = Arc::new(DB::new(RegolithStore::open(dir.path()).unwrap()).unwrap());
+        db.load_collections().await.unwrap();
+
+        let ctx = RequestContext::default();
+        let kept = db
+            .add_collection_with(&ctx, OVER_BOUND, IfExists::KeepSame)
+            .await
+            .unwrap_or_else(|error| panic!("the kept legacy index was judged again: {error}"));
+        assert_eq!(kept.len(), 1);
+    })
+    .unwrap()
+}
+
 /// What an add creates is judged, kept collections or not: a new collection
 /// beside the kept one, and a change to the index of the kept one.
 #[test]

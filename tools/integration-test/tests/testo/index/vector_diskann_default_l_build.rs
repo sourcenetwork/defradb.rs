@@ -191,3 +191,33 @@ fn a_diskann_index_repeated_with_its_defaults_spelled_out_is_refused() {
     }
     .execute();
 }
+
+/// A collection stored while `lBuild` defaulted to 100 held 100 in both its
+/// DiskANN indexes, even the one its SDL omitted `lBuild` for. Applying an SDL
+/// that spells 100 for the first and omits it for the second keeps it: the
+/// legacy allowance is per index, not applied to the whole collection.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_collection_with_two_diskann_indexes_is_kept_by_a_partly_legacy_sdl() {
+    let both_spelled = "type Item { a: [Float32!] @index(vector: {dimensions: 4, diskann: {metric: COSINE, lBuild: 100}}) b: [Float32!] @index(vector: {dimensions: 4, diskann: {metric: COSINE, lBuild: 100}}) }";
+    let partly_omitted = "type Item { a: [Float32!] @index(vector: {dimensions: 4, diskann: {metric: COSINE, lBuild: 100}}) b: [Float32!] @index(vector: {dimensions: 4, diskann: {metric: COSINE}}) }";
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: both_spelled.into(),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: partly_omitted.into(),
+                if_missing: true,
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(CLIENTS),
+        ..Default::default()
+    }
+    .execute();
+}

@@ -189,6 +189,78 @@ fn keep_same_does_not_read_a_stored_64_as_100() {
     .unwrap()
 }
 
+/// A collection created while `lBuild` defaulted to 100 with two DiskANN
+/// indexes, one spelling out `lBuild: 100` and one omitting it (both stored
+/// 100, omitted), is kept by that same SDL: the allowance is per index.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn keep_same_keeps_a_collection_with_two_legacy_diskann_indexes() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let options = || DbOptions::new().with_development(true);
+        let first = Arc::new(
+            DB::open_from_arc_with_options(store.clone(), options())
+                .await
+                .unwrap(),
+        );
+        let spelled = "type Item { a: [Float32!] @index(vector: {dimensions: 4, diskann: {metric: COSINE, lBuild: 100}}) b: [Float32!] @index(vector: {dimensions: 4, diskann: {metric: COSINE, lBuild: 100}}) }";
+        first
+            .add_collection(&RequestContext::ambient(), spelled)
+            .await
+            .unwrap();
+        let version_id = first
+            .require_collection("Item")
+            .unwrap()
+            .schema()
+            .version_id
+            .clone();
+        let key = CollectionKey::new(version_id.as_str()).bytes();
+        let txn = first.new_txn(false).await.unwrap();
+        let systemstore = txn.systemstore().unwrap();
+        let stored = systemstore.get(&key).await.unwrap().unwrap();
+        let mut json: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+        for index in json["Indexes"].as_array_mut().unwrap() {
+            if index["Fields"][0]["Name"] == "b" {
+                without_diskann(index);
+            }
+        }
+        systemstore
+            .set(&key, &serde_json::to_vec(&json).unwrap())
+            .await
+            .unwrap();
+        drop(systemstore);
+        txn.commit().await.unwrap();
+        drop(first);
+        let database = Arc::new(
+            DB::open_from_arc_with_options(store.clone(), options())
+                .await
+                .unwrap(),
+        );
+        let original = "type Item { a: [Float32!] @index(vector: {dimensions: 4, diskann: {metric: COSINE, lBuild: 100}}) b: [Float32!] @index(vector: {dimensions: 4, diskann: {metric: COSINE}}) }";
+        database
+            .add_collection_with(&RequestContext::ambient(), original, IfExists::KeepSame)
+            .await
+            .unwrap_or_else(|error| panic!("the SDL that created the legacy collection was refused: {error}"));
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_listing_shows_a_legacy_indexes_effective_l_build() {
+    workers::block_on(async {
+        let (_store, database) = legacy_node().await;
+        let listed = database
+            .list_indexes_as(&RequestContext::ambient(), Some("Item"))
+            .await
+            .unwrap();
+        let vector = listed[0].indexes[0].0.vector().unwrap();
+        assert_eq!(vector.diskann_params().l_build, 100);
+        assert_eq!(vector.diskann.map(|params| params.l_build), Some(100));
+    })
+    .unwrap()
+}
+
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
 fn a_backup_restores_a_legacy_index_with_100() {
@@ -206,6 +278,70 @@ fn a_backup_restores_a_legacy_index_with_100() {
         upload.finish().await.unwrap();
 
         assert_eq!(stored_l_builds(&target), [Some(100)]);
+    })
+    .unwrap()
+}
+
+/// A node holding `Item` with two DiskANN indexes on one field as the old
+/// binary allowed them: one spelling out `lBuild: 100`, stored with its block,
+/// and one stored without a DiskANN block, running at 100.
+async fn mixed_node() -> (Arc<RegolithStore>, Arc<DB>) {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let options = || DbOptions::new().with_development(true);
+    let first = Arc::new(
+        DB::open_from_arc_with_options(store.clone(), options())
+            .await
+            .unwrap(),
+    );
+    let version = first
+        .add_collection(&RequestContext::ambient(), &sdl(", lBuild: 100"))
+        .await
+        .unwrap()
+        .remove(0);
+    let key = CollectionKey::new(version.version_id.as_str()).bytes();
+    let txn = first.new_txn(false).await.unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    let stored = systemstore.get(&key).await.unwrap().unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+    let mut bare = json["Indexes"][0].clone();
+    bare["Name"] = "bare".into();
+    bare["ID"] = 2.into();
+    without_diskann(&mut bare);
+    json["Indexes"].as_array_mut().unwrap().push(bare);
+    systemstore
+        .set(&key, &serde_json::to_vec(&json).unwrap())
+        .await
+        .unwrap();
+    drop(systemstore);
+    txn.commit().await.unwrap();
+    drop(first);
+
+    let database = Arc::new(
+        DB::open_from_arc_with_options(store.clone(), options())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(stored_l_builds(&database), [Some(100), None]);
+    (store, database)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_backup_restores_a_legacy_index_beside_an_explicit_100() {
+    workers::block_on(async {
+        let (_store, source) = mixed_node().await;
+        let file = export(&source, false).await.unwrap();
+
+        let (_, target, _) = node_in(
+            "type Other { x: Int }",
+            DbOptions::new().with_development(true),
+        )
+        .await;
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(file).await.unwrap();
+        upload.finish().await.unwrap();
+
+        assert_eq!(stored_l_builds(&target), [Some(100), Some(100)]);
     })
     .unwrap()
 }

@@ -10,8 +10,9 @@ relation is named by the collection it points to, every list is put in name
 order, and a DiskANN index is compared by the `lBuild` it runs with. Then the
 two shapes are compared whole. An index that stored no DiskANN block runs with
 100, while a new index runs with the current default (64), so `same_definition`
-also accepts a stored 100 against a new 64; that allowance is modelled and
-proved in `DiskAnnLBuild.lean`.
+also accepts a stored 100 against a new 64. That allowance is applied per
+index, so a collection holding a spelled-out 100 and an omitted one is kept,
+and it is modelled and proved in `DiskAnnLBuild.lean`.
 
 What must never happen:
 * the same definition, written in another order or with other IDs, is refused

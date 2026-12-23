@@ -253,9 +253,8 @@ impl<'a> From<&'a IndexDescription> for IndexJs<'a> {
                     ssg: vector
                         .ssg
                         .filter(|_| vector.algorithm == VectorAlgorithm::Ssg),
-                    diskann: vector
-                        .diskann
-                        .filter(|_| vector.algorithm == VectorAlgorithm::DiskAnn),
+                    diskann: (vector.algorithm == VectorAlgorithm::DiskAnn)
+                        .then(|| vector.diskann_params()),
                 },
                 false,
             ),

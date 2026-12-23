@@ -26,9 +26,12 @@ or 64 (`create_runs_asked_or_current`) and is never changed by a later read
 
 Rust anchors: `crates/foundation/schema/src/index.rs`
 `VectorIndexDescription::diskann_params`, `with_diskann_stored`,
-`with_diskann_resolved`, `DiskAnnParams::unstored`;
-`crates/foundation/schema/src/same_definition.rs` `same_definition`;
-`crates/database/db/src/index/create.rs` `restore_index_with_context`.
+`with_diskann_resolved`, `same_l_build_as_new`, `IndexDescription::with_diskann_resolved`,
+`DiskAnnParams::unstored`;
+`crates/foundation/schema/src/same_definition.rs` `same_definition`, `same_index`;
+`crates/foundation/schema/src/kept.rs` `KeptCollections::keeps_vector_index`;
+`crates/database/db/src/index/create.rs` `restore_index_with_context`;
+`crates/database/db/src/index/listing.rs` `index_listing`.
 -/
 
 namespace DiskAnnLBuild
@@ -113,10 +116,42 @@ theorem kept_100_refuses_stored_64 : ¬ kept 100 (some 64) := by
   -- Neither alternative holds for these numbers.
   simp [kept, running, legacy, current]
 
--- Any other number does not match a legacy 100.
-theorem kept_other_refuses_legacy (n : Nat) (h1 : n ≠ legacy) (h2 : n ≠ current) :
-    ¬ kept n (some legacy) := by
-  -- The number is neither the stored one nor the current default.
-  simp [kept, running, h1, h2]
+-- An SDL that omits `lBuild` matches a stored legacy 100.
+theorem kept_current_matches_stored_legacy : kept current (some legacy) := by
+  -- The second alternative holds: the stored number is legacy and the SDL
+  -- says the current default.
+  exact Or.inr ⟨rfl, rfl⟩
+
+-- KeepSame compares each index by name on its own (`same_definition` pairs
+-- indexes up by name and `keeps_vector_index` matches one by that name): the
+-- legacy allowance never lets a stored 100 stand in for another index's 64.
+-- An entry is its name, the number the SDL asks for, and the number stored.
+def keptAll (sdl existing : List (Nat × Nat × Option Nat)) : Prop :=
+  ∀ p ∈ sdl, ∃ q ∈ existing, p.1 = q.1 ∧ kept p.2.1 q.2.2
+
+-- A collection stored while the default was 100, holding an index that spells
+-- 100 and one whose SDL omits `lBuild` (so parsing to the current default),
+-- is kept by that same SDL: each index matches its stored counterpart on its
+-- own, the spelled one by equality and the omitting one by the allowance.
+theorem mixed_collection_kept :
+    keptAll [(1, legacy, some legacy), (2, current, some legacy)]
+            [(1, legacy, some legacy), (2, current, some legacy)] := by
+  -- The first index matches by its stored number, the second by the allowance.
+  intro p hp
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+  rcases hp with rfl | rfl
+  · refine ⟨(1, legacy, some legacy), by simp, rfl, ?_⟩
+    exact Or.inl (by simp [running])
+  · refine ⟨(2, current, some legacy), by simp, rfl, ?_⟩
+    exact kept_current_matches_stored_legacy
+
+-- Applying the allowance to the whole collection at once would refuse that
+-- mixed collection: mapping every stored 100 to 64 gives the first index
+-- 64 against the SDL's 100.
+theorem mixed_collection_refused_collection_wide :
+    [(1, some legacy), (2, some current)] ≠
+      [(1, some legacy), (2, some legacy)].map (fun p => (p.1, some current)) := by
+  -- The first index differs: SDL 100 against a mapped 64.
+  decide
 
 end DiskAnnLBuild

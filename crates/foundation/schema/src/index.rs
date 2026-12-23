@@ -154,7 +154,16 @@ impl IndexDescription {
         self
     }
 
-    /// Set the index as unique.
+    /// This index with a DiskANN block set to what it runs with: the block it
+    /// stored, or [`DiskAnnParams::unstored`] for an index created without
+    /// one, so a listing shows the effective `lBuild` rather than none.
+    pub fn with_diskann_resolved(mut self) -> Self {
+        if let Some(IndexKind::Vector(vector)) = &mut self.kind {
+            *vector = vector.with_diskann_resolved();
+        }
+        self
+    }
+
     /// The vector configuration, when this is a vector index.
     pub fn vector(&self) -> Option<&VectorIndexDescription> {
         match self.kind.as_ref()? {
@@ -1076,6 +1085,29 @@ impl VectorIndexDescription {
             self.diskann = Some(self.diskann_params());
         }
         self
+    }
+
+    /// Whether `self`, an index that exists, is the same index as `new`, one
+    /// a schema or request defines. Both are read in their stored and running
+    /// form, and a legacy stored 100 matches a new 64 because a schema that
+    /// omits `lBuild` parses to the current default while an index that stored
+    /// 100 omits it too (`DiskAnnLBuild.kept`). Per index, so a collection
+    /// holding both spellings in different indexes matches each on its own.
+    pub fn same_l_build_as_new(&self, new: &Self) -> bool {
+        let mut existing = self.with_diskann_resolved();
+        let new = new.with_diskann_stored();
+        if existing == new {
+            return true;
+        }
+        if let (Some(held), Some(asked)) = (&mut existing.diskann, new.diskann) {
+            if held.l_build == DiskAnnParams::LEGACY_L_BUILD
+                && asked.l_build == DiskAnnParams::default().l_build
+            {
+                held.l_build = asked.l_build;
+                return existing == new;
+            }
+        }
+        false
     }
 
     /// A description carrying the chosen algorithm's default parameters.

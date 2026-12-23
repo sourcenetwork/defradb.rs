@@ -116,13 +116,19 @@ impl RetryAttemptFn for DefineIndexAttempt {
             txn.validate_collection_for_write(&collection)
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-            refuse_duplicate_index(
-                collection.schema(),
-                self.name.as_deref().unwrap_or(""),
-                &self.fields,
-                self.kind.clone(),
-            )
-            .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
+            // A backup may hold an index that repeats another's definition as
+            // an older binary wrote it (a legacy unstored index beside one
+            // spelling out `lBuild: 100`); the import restores what the
+            // exporting node held, and the manager refuses a repeated name.
+            if !self.restore {
+                refuse_duplicate_index(
+                    collection.schema(),
+                    self.name.as_deref().unwrap_or(""),
+                    &self.fields,
+                    self.kind.clone(),
+                )
+                .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
+            }
             let index = self
                 .db
                 .stage_index_definition(
