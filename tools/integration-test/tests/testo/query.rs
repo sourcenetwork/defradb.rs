@@ -320,6 +320,7 @@ mod simple {
     mod with_operation_name;
     mod with_order;
     mod with_order_filter;
+    mod with_repeated_field;
     mod with_restart;
     mod with_similarity;
     mod with_similarity_hnsw_repeated_vectors;

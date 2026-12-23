@@ -17,7 +17,7 @@ Selecting a field the type does not define fails validation with `Cannot query f
 - **Parents:** ["go.query.simple.select"]
 - **Scenarios:** ["query.simple.alias", "query.simple.collection-alias"]
 
-`Users { username: Name age: Age }` returns the values under the alias keys, and `allUsers: Users { ... }` returns the document list under `allUsers`.
+`Users { username: Name age: Age }` returns the values under the alias keys, and `allUsers: Users { ... }` returns the document list under `allUsers`. A field selected more than once, under different keys, answers its value under each of them: `Users { a: Name b: Name }`, `_docID` included, and also in a mutation's answer and in a related record.
 
 # `go.query.simple.select.typename`: `__typename` meta field
 
