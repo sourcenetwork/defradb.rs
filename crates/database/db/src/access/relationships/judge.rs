@@ -176,6 +176,9 @@ async fn fitting(
     Ok(None)
 }
 
+/// Operations a catch-up adds between yields to the other tasks on its core.
+const CATCH_UP_YIELD_OPERATIONS: usize = 256;
+
 /// Add to `state` every operation the view of `stores` holds that `state`
 /// does not, each after its parents: the ones in the causal past of `heads`,
 /// `heads` included, which is every operation the view holds.
@@ -206,7 +209,10 @@ async fn catch_up(
         policy_id: policy_id.to_owned(),
         reason: e.to_string(),
     };
-    for (_, cid, held) in missing {
+    for (at, (_, cid, held)) in missing.into_iter().enumerate() {
+        if at > 0 && at % CATCH_UP_YIELD_OPERATIONS == 0 {
+            workers::yield_now().await;
+        }
         let creator = match &held.action {
             super::ActionBody::Create(create) => {
                 store::creator_of(stores, policy_id, &create.object).await?
