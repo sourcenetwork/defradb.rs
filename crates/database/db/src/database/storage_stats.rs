@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use defra_core::{Block, CrdtDelta, Signature};
 use serde::Serialize;
 use storage::corekv::{IterOptions, Key, Reader, Store};
-use storage::keys::{doc_id_index::BlockCIDToDocIDKey, utils::decode_uvarint_ascending};
+use storage::keys::{
+    doc_id_index::BlockCIDToDocIDKey, utils::decode_uvarint_ascending, ViewPositionKey,
+};
 
 use crate::{error::Result, DB};
 
@@ -283,7 +285,8 @@ fn datastore_kind(
             "indexes"
         };
     }
-    if key.starts_with(b"/collection/vi/") {
+    // A view's position keys serve its items, as its rows did.
+    if key.starts_with(b"/collection/vi/") || key.starts_with(ViewPositionKey::START) {
         return "indexes";
     }
     if key.starts_with(b"/index/") {
@@ -324,6 +327,9 @@ fn datastore_collection(
     key: &[u8],
     layouts: &BTreeMap<u32, Vec<schema::IndexDescription>>,
 ) -> Option<u32> {
+    if key.starts_with(ViewPositionKey::START) {
+        return ViewPositionKey::parse(key).map(|position| position.view_collection);
+    }
     if let Some(key) = key.strip_prefix(b"/index/") {
         let (rest, id) = decode_uvarint_ascending(key).ok()?;
         let id = u32::try_from(id).ok()?;
