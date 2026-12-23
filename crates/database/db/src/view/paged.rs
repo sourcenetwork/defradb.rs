@@ -159,7 +159,9 @@ impl crate::database::DB {
             let groups = groups.clone();
             let build = build.clone();
             let db = self.clone();
-            let sends = self.view_versions_send(&build.view.collection_id).await?;
+            let sends = self
+                .view_versions_send(&build.view.collection_id, &build.view.version_id)
+                .await?;
             self.transact_db_with_txn(move |txn| {
                 let groups = groups.clone();
                 let build = build.clone();

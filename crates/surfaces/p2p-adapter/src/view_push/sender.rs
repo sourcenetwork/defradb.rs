@@ -131,7 +131,10 @@ impl ViewPusher {
     }
 
     async fn send(&self, written: db::WrittenVersions) {
-        match self.eligible(&written.collection_id).await {
+        match self
+            .eligible(&written.collection_id, written.definition.to_string())
+            .await
+        {
             Ok(true) => {}
             Ok(false) => return,
             Err(error) => {
@@ -179,16 +182,16 @@ impl ViewPusher {
         }
     }
 
-    /// Whether the view `collection_id` is eligible for sync here now, read
-    /// on a database worker.
-    async fn eligible(&self, collection_id: &str) -> P2PResult<bool> {
+    /// Whether the view `collection_id` is eligible for sync here now, in
+    /// the generation of `definition` too, read on a database worker.
+    async fn eligible(&self, collection_id: &str, definition: String) -> P2PResult<bool> {
         let db = Arc::clone(&self.db);
         let collection_id = collection_id.to_owned();
         let pool = db.pool().cloned();
         Ok(workers::run_on(
             pool.as_ref(),
             workers::Target::LeastLoaded,
-            move || async move { db.view_versions_send(&collection_id).await },
+            move || async move { db.view_versions_send(&collection_id, &definition).await },
         )
         .await??)
     }
