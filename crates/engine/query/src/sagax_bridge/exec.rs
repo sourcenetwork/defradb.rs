@@ -462,7 +462,7 @@ fn map_step(step: Step) -> Result<StreamDriveStep> {
     })
 }
 
-fn step_run_with_row_page(
+fn step_run_with_page(
     run: &mut sagax::QueryRun,
     row_page: RowPage<'_>,
     pre_mask: Option<&[u64]>,
@@ -617,7 +617,7 @@ async fn run_prepared_stream(
                     page_id,
                     entries: &entries,
                 };
-                next_step = step_run_with_row_page(&mut run, row_page, pre_mask, sink);
+                next_step = step_run_with_page(&mut run, row_page, pre_mask, sink);
                 loop {
                     match next_step {
                         Ok(StreamDriveStep::Done) => break 'outer,
@@ -625,8 +625,7 @@ async fn run_prepared_stream(
                         Ok(StreamDriveStep::Yield) => {
                             workers::yield_now().await;
                             if !entries.is_empty() {
-                                next_step =
-                                    step_run_with_row_page(&mut run, row_page, pre_mask, sink);
+                                next_step = step_run_with_page(&mut run, row_page, pre_mask, sink);
                             } else {
                                 next_step = step_run_continue(&mut run, sink);
                             }
