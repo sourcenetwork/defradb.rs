@@ -151,8 +151,12 @@ impl Writer for InterceptingRetryAttemptIO {
         (self.interceptor)(log.head_key(), None)?;
         self.inner.truncate_log_shared(log, positions).await
     }
-    async fn appended(&self, log: &AppendLog) -> Result<Vec<Vec<u8>>> {
-        self.inner.appended(log).await
+    fn visit_appended(
+        &self,
+        log: &AppendLog,
+        visit: &mut crate::corekv::traits::AppendVisitor<'_>,
+    ) -> Result<()> {
+        self.inner.visit_appended(log, visit)
     }
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> Result<()> {
         (self.interceptor)(key, Some(value))?;

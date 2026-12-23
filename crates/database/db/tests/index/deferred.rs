@@ -41,8 +41,12 @@ impl Node {
     }
 
     async fn with(db: Arc<DB>, fresh: bool) -> Self {
+        Self::with_schema(db, fresh, COLLECTION_SDL).await
+    }
+
+    async fn with_schema(db: Arc<DB>, fresh: bool, sdl: &str) -> Self {
         let index_id = if fresh {
-            db.add_collection(&defra_core::RequestContext::ambient(), COLLECTION_SDL)
+            db.add_collection(&defra_core::RequestContext::ambient(), sdl)
                 .await
                 .unwrap();
             db.create_index(
@@ -1041,15 +1045,67 @@ fn a_truncate_leaves_no_record_and_no_log() {
 }
 
 #[test]
-fn an_overlay_over_the_limit_falls_back_to_the_collection() {
+fn a_local_overlay_probe_stops_at_the_first_excess_distinct_id() {
     workers::block_on(async {
         let node = Node::open().await;
+        let collection = node.db.require_collection(COLLECTION).unwrap();
+        let root = collection.resolved_root_id();
+        let manager =
+            db::index::IndexManager::from_collection(root, collection.schema(), collection.crdts())
+                .unwrap();
+        let txn = node.db.new_txn(false).await.unwrap();
+        let data = txn.datastore().unwrap();
+        let log = storage::keys::index_pending_log(root, node.index_id);
+        // The borrowed visitor walks newest first. Only an over-read sees this entry.
+        data.append(&log, b"invalid", None).await.unwrap();
+        for id in (1u64..=1025).flat_map(|id| [id, id]) {
+            data.append(&log, &id.to_be_bytes(), None).await.unwrap();
+        }
+        let result = manager
+            .read_index(
+                &data,
+                &txn.systemstore().unwrap(),
+                None,
+                &collection,
+                "by_count",
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(db::Error::DeferredIndexOverlayOutgrown {
+                count: 1025,
+                limit: 1024,
+                ..
+            })
+        ));
+        let entries = data.appended(&log).await.unwrap();
+        assert_eq!(entries.first().unwrap(), b"invalid");
+        assert_eq!(entries.last().unwrap(), &1025u64.to_be_bytes());
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_overlay_over_the_limit_falls_back_to_the_collection() {
+    workers::block_on(async {
+        let db = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
+        let node = Node::with_schema(
+            db,
+            true,
+            r#"type Tallies { count: Int @crdt(type: "pcounter") name: String @fulltext }"#,
+        ).await;
+        let boundary = node.create("boundary", 0).await;
+        let first = node.run("query { _cursor { Tallies(first: 1, order: {count: ASC}, filter: {count: {_lt: 3}}) { count } _pageInfo { endCursor } } }").await;
+        let token = first["_cursor"]["_pageInfo"]["endCursor"].as_str().unwrap();
+        node.create("tally excluded", 2).await;
+        let upper = node.run("query { _cursor { Tallies(last: 1, order: {count: ASC}) { count } _pageInfo { endCursor } } }").await;
+        let before = upper["_cursor"]["_pageInfo"]["endCursor"].as_str().unwrap();
         let schema = node.db.require_collection(COLLECTION).unwrap().schema_arc();
         let mutator = AutoCommitMutator::new(Arc::clone(&node.db));
         let mut docs = Vec::with_capacity(1025);
         for seq in 0..1025 {
             let mut doc = document::Document::new(Arc::clone(&schema));
-            doc.set("name", NormalValue::String(format!("tally-{seq}")))
+            doc.set("name", NormalValue::String(format!("tally {seq}")))
                 .unwrap();
             doc.set("count", NormalValue::Int(0)).unwrap();
             docs.push(mutator.create(COLLECTION, doc).await.unwrap().doc_id);
@@ -1096,16 +1152,48 @@ fn an_overlay_over_the_limit_falls_back_to_the_collection() {
                 })
             ));
         }
+        // The saved key still precedes every match, but the ID is no longer visible.
+        node.increment(&boundary, 3).await;
+        let next = node.run(&format!(r#"query {{ _cursor {{
+            Tallies(first: 1, after: "{token}", order: {{count: ASC}}, filter: {{count: {{_lt: 3}}}}) {{ count }}
+            _pageInfo {{ hasNext }}
+        }} }}"#)).await;
+        assert_eq!(next["_cursor"]["Tallies"], serde_json::json!([{"count": 1}]));
+        assert_eq!(next["_cursor"]["_pageInfo"]["hasNext"], true);
+        let forward = node.run(&format!(r#"query {{ _cursor {{ Tallies(first: 1025, after: "{token}", order: {{count: ASC}}) {{ name }} }} }}"#)).await;
+        let backward = node.run(&format!(r#"query {{ _cursor {{ Tallies(last: 1025, before: "{before}", order: {{count: ASC}}) {{ name }} }} }}"#)).await;
+        let page = forward["_cursor"]["Tallies"].as_array().unwrap();
+        assert_eq!(page.len(), 1025);
+        assert_eq!(page, backward["_cursor"]["Tallies"].as_array().unwrap());
+        for (seq, row) in page.iter().enumerate() {
+            assert_eq!(row["name"], format!("tally {seq}"));
+        }
         let rows = node
             .run("query { Tallies(filter: {count: {_eq: 1}}) { name } }")
             .await;
         assert_eq!(rows["Tallies"].as_array().unwrap().len(), 1025);
+        // Declining the candidate index must retain both scoring and the row filter.
+        let scored = r#"{ Tallies(filter: {count: {_eq: 1}}) {
+            name score: BM25(query: "tally", fields: ["name"])
+        } }"#;
+        let check_scores = |data: serde_json::Value| {
+            let rows = data["Tallies"].as_array().unwrap();
+            assert_eq!(rows.len(), 1025);
+            for row in rows {
+                assert_ne!(row["name"], "tally excluded");
+                assert!(row["score"].as_f64().unwrap() > 0.0, "{row}");
+            }
+        };
+        check_scores(node.run(scored).await);
         assert_eq!(node.names("{count: {_eq: 1}}", "{count: ASC}").await.len(), 1025);
         node.run("query @explain(type: predict) { Tallies(filter: {count: {_eq: 1}}) { name } }").await;
         let compiled = QueryRunner::new(
             LensedAutoCommitFetcher::new(Arc::clone(&node.db)),
             vec![node.db.require_collection(COLLECTION).unwrap().schema().clone()],
         ).with_default_sagax().unwrap();
+        let response = compiled.execute(QueryRequest::new(scored)).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        check_scores(response.data.unwrap());
         for (request, expected) in [
             ("query { Tallies(filter: {count: {_eq: 1}}) { name } }", 1025),
             ("query { Tallies(order: {count: ASC}, limit: 1) { name } }", 1),

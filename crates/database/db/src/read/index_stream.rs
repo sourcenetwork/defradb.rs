@@ -52,12 +52,13 @@ impl IndexDocStream {
         )
         .map_err(|e| QueryError::execution(e.to_string()))?;
         let index = manager
-            .read_index(
+            .read_index_for_scan(
                 &datastore,
                 &systemstore,
                 Some(lens_store),
                 &collection,
                 &params.index_name,
+                params.cursor_seek.as_ref(),
             )
             .await
             .map_err(|e| index_read_query_error(e, None))?

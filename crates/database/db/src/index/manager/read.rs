@@ -12,12 +12,13 @@ use storage::index::{Bound, ExactMatchIterator, IndexOverlay, OverlayReader, Ran
 use storage::keys::{index_pending_log, index_position_key, IndexDataStoreKey};
 
 use super::live::LiveDocs;
+use super::live_keys::LiveKeys;
 use super::{IndexManager, IndexType};
 use crate::collection::Collection;
 use crate::index::deferred::Frame;
 use crate::index::error::Result;
 
-/// Most owed documents a read through one deferred index resolves live.
+/// Most owed documents any read through one deferred index overlays.
 /// Above it the query falls back to the collection, bounding overlay cost.
 pub(crate) const MAX_DEFERRED_OVERLAY_DOCS: usize = 1024;
 
@@ -25,6 +26,7 @@ pub(crate) const MAX_DEFERRED_OVERLAY_DOCS: usize = 1024;
 pub struct IndexRead<'a> {
     index: &'a IndexType,
     overlay: Option<IndexOverlay>,
+    live: Option<Box<LiveKeys>>,
 }
 
 impl IndexManager {
@@ -40,6 +42,19 @@ impl IndexManager {
         collection: &Collection,
         name: &str,
     ) -> Result<Option<IndexRead<'_>>> {
+        self.read_index_for_scan(datastore, systemstore, lens_store, collection, name, None)
+            .await
+    }
+
+    pub(crate) async fn read_index_for_scan(
+        &self,
+        datastore: &NamespaceView,
+        systemstore: &NamespaceView,
+        lens_store: Option<&Arc<dyn TransformStore>>,
+        collection: &Collection,
+        name: &str,
+        seek: Option<&query::planner::index_selection::CursorSeek>,
+    ) -> Result<Option<IndexRead<'_>>> {
         let Some(index) = self.indexes.get(name) else {
             return Ok(None);
         };
@@ -48,10 +63,26 @@ impl IndexManager {
             return Ok(Some(IndexRead {
                 index,
                 overlay: None,
+                live: None,
             }));
         }
         let owed = self.owed(datastore, desc).await?;
         if owed.len() > MAX_DEFERRED_OVERLAY_DOCS {
+            // An unindexed retry searches for a possibly filtered-out ID. Feed
+            // the seek live collection keys instead, with no stale index entries.
+            if seek.is_some() {
+                return Ok(Some(IndexRead {
+                    index,
+                    overlay: None,
+                    live: Some(Box::new(LiveKeys::new(
+                        collection,
+                        datastore,
+                        systemstore,
+                        lens_store,
+                        desc,
+                    ))),
+                }));
+            }
             return Err(crate::error::Error::DeferredIndexOverlayOutgrown {
                 collection: collection.name().to_string(),
                 count: owed.len(),
@@ -62,6 +93,7 @@ impl IndexManager {
             return Ok(Some(IndexRead {
                 index,
                 overlay: None,
+                live: None,
             }));
         }
         let (mut hidden, mut added) = (Vec::new(), Vec::new());
@@ -89,6 +121,7 @@ impl IndexManager {
         Ok(Some(IndexRead {
             index,
             overlay: Some(IndexOverlay::new(prefix, hidden, added)),
+            live: None,
         }))
     }
 
@@ -96,10 +129,12 @@ impl IndexManager {
     /// transaction appended, which have no position yet.
     async fn owed(&self, datastore: &NamespaceView, index: &IndexDescription) -> Result<Vec<u64>> {
         let log = index_pending_log(self.collection_short_id, index.id);
-        Ok(crate::owed::waiting(datastore, &log)
-            .await?
-            .into_iter()
-            .collect())
+        Ok(
+            crate::owed::waiting(datastore, &log, MAX_DEFERRED_OVERLAY_DOCS)
+                .await?
+                .into_iter()
+                .collect(),
+        )
     }
 }
 
@@ -149,6 +184,9 @@ impl IndexRead<'_> {
     where
         R: Reader + MaybeSend,
     {
+        if let Some(live) = self.live.as_deref() {
+            return self.index.scan_prefix(live, prefix_values, reverse).await;
+        }
         match &self.overlay {
             Some(overlay) => {
                 self.index
@@ -170,6 +208,12 @@ impl IndexRead<'_> {
     where
         R: Reader + MaybeSend,
     {
+        if let Some(live) = self.live.as_deref() {
+            return self
+                .index
+                .scan_range(live, prefix_values, lower, upper, reverse)
+                .await;
+        }
         match &self.overlay {
             Some(overlay) => {
                 self.index

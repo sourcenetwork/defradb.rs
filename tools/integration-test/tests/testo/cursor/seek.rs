@@ -9,6 +9,36 @@ const STAMPS: [(&str, &str); 4] = [
     ("apr", "2026-04-20T08:15:00Z"),
 ];
 
+#[test]
+#[mantra_macros::req_test("defra.cursor.seek")]
+fn a_filtered_out_boundary_keeps_its_recorded_key() {
+    TestCase::from_actions(vec![
+        collection(r#"type Tally { count: Int @crdt(type: "pcounter") @index }"#),
+        doc_in("Tally", json!({"count": 0})),
+        doc_in("Tally", json!({"count": 1})),
+        doc_in("Tally", json!({"count": 2})),
+        capture_end(
+            query(
+                "query { _cursor { Tally(first: 1, order: {count: ASC}, filter: {count: {_lt: 3}}) { count } _pageInfo { endCursor } } }",
+                json!({"_cursor": {"Tally": [{"count": 0}], "_pageInfo": {"endCursor": {"$match": "nonemptyString"}}}}),
+            ),
+            "boundary",
+        ),
+        query(
+            "mutation { update_Tally(filter: {count: {_eq: 0}}, input: {count: 3}) { count } }",
+            json!({"update_Tally": [{"count": 3}]}),
+        ).into(),
+        query(
+            around(
+                "query { _cursor { Tally(first: 1, after: \"",
+                "boundary",
+                "\", order: {count: ASC}, filter: {count: {_lt: 3}}) { count } _pageInfo { hasNext } } }",
+            ),
+            json!({"_cursor": {"Tally": [{"count": 1}], "_pageInfo": {"hasNext": true}}}),
+        ).into(),
+    ]).execute();
+}
+
 /// `collection` with `stamp` of `kind`, indexed, holding the four `STAMPS`,
 /// paged two at a time by `stamp`: [jan, feb], then [mar, apr].
 fn pages_by_stamp(collection_name: &str, kind: &str) {

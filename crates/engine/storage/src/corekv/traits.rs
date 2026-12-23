@@ -18,6 +18,9 @@ use async_trait::async_trait;
 /// apply `async_trait(?Send)` for WASM builds.
 use bytes::Bytes;
 
+/// Visits borrowed local log entries until the consumer has enough.
+pub type AppendVisitor<'visit> = dyn FnMut(&[u8]) -> std::ops::ControlFlow<()> + 'visit;
+
 /// Sealed trait module preventing external implementations of core storage traits.
 pub mod private {
     pub trait Sealed {}
@@ -163,7 +166,22 @@ pub trait Writer: MaybeSendSync + private::Sealed {
     /// The entries this transaction appended to `log` and has not committed,
     /// oldest first. They have no position yet, so no read of the log shows
     /// them. A read-only transaction has none.
-    async fn appended(&self, _log: &super::types::AppendLog) -> Result<Vec<Vec<u8>>> {
+    async fn appended(&self, log: &super::types::AppendLog) -> Result<Vec<Vec<u8>>> {
+        let mut entries = Vec::new();
+        self.visit_appended(log, &mut |entry| {
+            entries.push(entry.to_vec());
+            std::ops::ControlFlow::Continue(())
+        })?;
+        entries.reverse();
+        Ok(entries)
+    }
+
+    /// Walk transaction-local entries newest first without copying the whole log.
+    fn visit_appended(
+        &self,
+        _log: &super::types::AppendLog,
+        _visit: &mut AppendVisitor<'_>,
+    ) -> Result<()> {
         Err(super::errors::Error::Other(
             "commit-ordered append is unsupported by this store".into(),
         ))
@@ -533,8 +551,12 @@ impl Writer for Box<dyn Txn> {
         (**self).truncate_log_shared(log, positions).await
     }
 
-    async fn appended(&self, log: &super::types::AppendLog) -> Result<Vec<Vec<u8>>> {
-        (**self).appended(log).await
+    fn visit_appended(
+        &self,
+        log: &super::types::AppendLog,
+        visit: &mut AppendVisitor<'_>,
+    ) -> Result<()> {
+        (**self).visit_appended(log, visit)
     }
 
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> Result<()> {

@@ -117,11 +117,12 @@ impl Writer for AttemptScopedTxn {
         self.io()?.truncate_log_shared(log, positions).await
     }
 
-    async fn appended(
+    fn visit_appended(
         &self,
         log: &storage::corekv::AppendLog,
-    ) -> storage::corekv::Result<Vec<Vec<u8>>> {
-        self.io()?.appended(log).await
+        visit: &mut storage::corekv::traits::AppendVisitor<'_>,
+    ) -> storage::corekv::Result<()> {
+        self.io()?.visit_appended(log, visit)
     }
 
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> storage::corekv::Result<()> {

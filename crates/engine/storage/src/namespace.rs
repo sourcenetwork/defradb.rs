@@ -344,9 +344,13 @@ impl Writer for NamespacedRetryAttemptIO {
         self.inner().truncate_log_shared(&log, positions).await
     }
 
-    async fn appended(&self, log: &crate::corekv::AppendLog) -> Result<Vec<Vec<u8>>> {
+    fn visit_appended(
+        &self,
+        log: &crate::corekv::AppendLog,
+        visit: &mut crate::corekv::traits::AppendVisitor<'_>,
+    ) -> Result<()> {
         let log = log.prefixed(&[self.namespace.prefix()]);
-        self.inner().appended(&log).await
+        self.inner().visit_appended(&log, visit)
     }
 
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> Result<()> {
@@ -438,9 +442,13 @@ impl Writer for NamespacedTxn {
         self.txn.truncate_log_shared(&log, positions).await
     }
 
-    async fn appended(&self, log: &crate::corekv::AppendLog) -> Result<Vec<Vec<u8>>> {
+    fn visit_appended(
+        &self,
+        log: &crate::corekv::AppendLog,
+        visit: &mut crate::corekv::traits::AppendVisitor<'_>,
+    ) -> Result<()> {
         let log = log.prefixed(&[self.namespace.prefix()]);
-        self.txn.appended(&log).await
+        self.txn.visit_appended(&log, visit)
     }
 
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> Result<()> {

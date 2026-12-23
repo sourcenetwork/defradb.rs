@@ -13,4 +13,38 @@ theorem exact (owed stored live : Bool) (count cap : Nat)
     | false => simp [over, settled rfl] -- Settled entries are current.
     | true => simp [over] -- Owed entries are replaced with live values.
 
+-- db/src/read/index_entries.rs candidate_short_ids may decline narrowing.
+-- A matching row keeps its original score whether narrowed or scored globally.
+theorem score (matchesRow narrowed : Bool) (value : Nat) :
+    -- Narrowing scores only matching rows; the final filter always applies.
+    (if matchesRow then (if !narrowed || matchesRow then some value else none) else none) =
+      (if matchesRow then some value else none) := by
+  cases matchesRow <;> simp -- Excluded rows vanish; included rows keep their score.
+
+-- owed::waiting needs only one distinct ID past the limit to detect overflow.
+theorem probe (count cap : Nat) : min count (cap + 1) ≤ cap + 1 ∧
+    (min count (cap + 1) > cap ↔ count > cap) := by
+  omega -- Both the exact count and the capped count make the same decision.
+
+-- LiveKeys retains the nearest keys and discards the farthest when full.
+theorem page (size cap : Nat) (fits : size ≤ cap) :
+    (if size + 1 > cap then size else size + 1) ≤ cap := by
+  split <;> omega -- A new distinct key either fits or displaces one existing key.
+
+-- A large seek reads live keys directly, never the stale index or a full overlay.
+def scanKey (owed stored live count cap : Nat) : Nat :=
+  if count > cap then live else if owed = 0 then stored else live
+
+-- IndexManager.read_index_for_scan retains the seek even above the limit.
+-- The live key, including its tie breaker, must pass the saved exclusive bound.
+theorem boundary (owed stored live saved count cap : Nat) (reverse : Bool)
+    (settled : owed = 0 → stored = live) :
+    -- An active seek never switches to the ID-based scan, even on overflow.
+    let key := scanKey owed stored live count cap
+    (if reverse then key < saved else saved < key) ↔
+      (if reverse then live < saved else saved < live) := by
+  by_cases clean : owed = 0 -- Only settled rows may use their stored keys.
+  · simp [scanKey, clean, settled clean] -- The stored key is current.
+  · simp [scanKey, clean] -- A pending row supplies its live key.
+
 end IndexMaintenance.Overlay
