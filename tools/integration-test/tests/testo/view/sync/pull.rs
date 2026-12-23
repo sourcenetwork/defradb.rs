@@ -10,10 +10,10 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddView, ConnectPeers, DeleteDoc, DisconnectPeers,
-    GetCollections, NewNode, ReceiveView, RefreshViews, Request, SetActiveCollectionVersion,
-    SyncView, Truncate, ViewBuildStatus, ViewSyncRefusal, WaitForViewBuild,
+    ExpectViewStatus, GetCollections, NewNode, ReceiveView, RefreshViews, Request,
+    SetActiveCollectionVersion, SyncView, Truncate, ViewSyncRefusal,
 };
-use integration_test::scenario::{captures, Common, Eventually, Text};
+use integration_test::scenario::{captures, m, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -114,12 +114,13 @@ fn comes_to_serve(node: &str, names: &[&str]) -> Action {
     .into()
 }
 
-fn build(node: &str, status: ViewBuildStatus) -> Action {
-    WaitForViewBuild {
-        collection_id: Text::reference("view"),
-        status,
+/// `node`'s first switch completed: the view serves a definition and no
+/// build runs (`defra.view.status.listing.fields`).
+fn switched(node: &str) -> Action {
+    ExpectViewStatus {
+        timeout_millis: Some(30_000),
         common: on(node),
-        ..Default::default()
+        ..ExpectViewStatus::serving("UserView", m::cid())
     }
     .into()
 }
@@ -171,7 +172,7 @@ fn producer_and_view_only_peer() -> Vec<Action> {
         }
         .into(),
         comes_to_serve("db1", &["Fred", "John"]),
-        build("db1", ViewBuildStatus::NotListed),
+        switched("db1"),
         user("db0", "Zed"),
         refresh("db0"),
         served("db0", &["Fred", "John", "Zed"]),

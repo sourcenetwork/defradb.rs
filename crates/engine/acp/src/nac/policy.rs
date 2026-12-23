@@ -705,6 +705,7 @@ mod tests {
             NodePermission::ViewAdd,
             NodePermission::ViewRefresh,
             NodePermission::ViewGc,
+            NodePermission::ViewList,
             NodePermission::EncryptedIndexListAll,
             NodePermission::P2pCollectionAdd,
         ] {

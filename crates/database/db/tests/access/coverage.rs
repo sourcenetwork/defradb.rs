@@ -29,6 +29,8 @@ use acp::nac::NodePermission::*;
 /// - `NacStatus`, `NacRelationAdd`, `NacRelationDelete`: the NAC operations in
 ///   `access/nac_ops/`.
 /// - `ActionList`: `list_actions` (`action.rs`).
+/// - `ViewList`: `list_views_as` (`view/listing.rs`), before the snapshot is
+///   read.
 /// - `MigrationSet`: raw `set_migration` (`crates/database/db/src/definition/migration/set.rs`) +
 ///   `set_migration_in_txn` (registry).
 /// - `DocumentUpdate`: `doc_mutator` create/update, `auto_commit_mutator`
@@ -62,6 +64,7 @@ const DB_METHOD_GATED: &[NodePermission] = &[
     NacRelationAdd,
     NacRelationDelete,
     ActionList,
+    ViewList,
     MigrationSet,
     DocumentUpdate, // Go uses update-document for both create and update
     DocumentDelete,

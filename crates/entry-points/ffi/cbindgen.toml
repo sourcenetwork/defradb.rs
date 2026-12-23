@@ -285,6 +285,10 @@ static inline struct DefraResult defra_view_refresh(uintptr_t target, DefraViewR
     return defra_view_refresh_sized(target, &opts, (uint32_t)sizeof opts);
 }
 
+static inline struct DefraResult defra_view_list(uintptr_t target, DefraViewListOptions opts) {
+    return defra_view_list_sized(target, &opts, (uint32_t)sizeof opts);
+}
+
 static inline struct DefraResult defra_lens_add(uintptr_t target, const char *config, DefraLensOptions opts) {
     return defra_lens_add_sized(target, config, &opts, (uint32_t)sizeof opts);
 }

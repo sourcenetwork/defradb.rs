@@ -283,7 +283,11 @@ pub(crate) fn create_router_with_state_and_body_limits(
         // A view is defined by an SDL block, which Go parses with the same
         // `ParseSDL` as a schema add (`internal/db/view.go:47` vs
         // `internal/db/collection.go:276`), so it is a schema request body.
-        .route("/", capped(post(handlers::views::add_view), limits.schema))
+        .route(
+            "/",
+            get(handlers::views::list_views)
+                .merge(capped(post(handlers::views::add_view), limits.schema)),
+        )
         .route("/refresh", post(handlers::views::refresh_views));
 
     // Downsample history GC has no Go counterpart.

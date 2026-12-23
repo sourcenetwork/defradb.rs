@@ -10,10 +10,11 @@
 //! `SyncDocuments` from db1 admits db1's versions into that output.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, AddView, ConnectPeers, DisconnectPeers, GetCollections,
-    NewNode, ReceiveView, Request, SyncView, ViewBuildStatus, ViewSyncRefusal, WaitForViewBuild,
+    Actions, AddCollection, AddDoc, AddView, ConnectPeers, DisconnectPeers, ExpectViewStatus,
+    GetCollections, NewNode, ReceiveView, Request, SyncView, ViewBuildStatus, ViewSyncRefusal,
+    WaitForViewBuild,
 };
-use integration_test::scenario::{captures, Common, Text};
+use integration_test::scenario::{captures, m, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -108,6 +109,17 @@ fn build(node: &str, status: ViewBuildStatus) -> Action {
     .into()
 }
 
+/// `node`'s first switch completed: the view serves a definition and no
+/// build runs (`defra.view.status.listing.fields`).
+fn switched(node: &str) -> Action {
+    ExpectViewStatus {
+        timeout_millis: Some(30_000),
+        common: on(node),
+        ..ExpectViewStatus::serving("UserView", m::cid())
+    }
+    .into()
+}
+
 fn sync(node: &str, expected_refusal: Option<ViewSyncRefusal>) -> Action {
     SyncView {
         view: "UserView".into(),
@@ -157,7 +169,7 @@ fn two_producers_and_a_view_only_peer() -> Vec<Action> {
         disconnect("db0", "db1"),
         connect("db0", "db2"),
         receive("db2"),
-        build("db2", ViewBuildStatus::NotListed),
+        switched("db2"),
         served("db0", &["Fred", "John"]),
         served("db1", &["Alice"]),
     ]
