@@ -344,10 +344,12 @@ const SCENES_HASH: &str = "9f2c1b0e5d4a3c2b1a0f9e8d7c6b5a4938271605f4e3d2c1b0a9f
 fn a_module_registered_at_runtime_is_a_cutter_of_every_holder() {
     let cutters = Cutters::default();
     let held = cutters.clone();
-    cutters.register_module("scenes", 2, |name, config: ChunkConfig| SceneCutter {
-        name,
-        config,
-    });
+    cutters
+        .register_module("scenes", 2, |name, config: ChunkConfig| SceneCutter {
+            name,
+            config,
+        })
+        .unwrap();
     assert_eq!(
         cutters.names().collect::<Vec<_>>(),
         vec!["scenes", "text"],
@@ -369,12 +371,43 @@ fn a_module_registered_at_runtime_is_a_cutter_of_every_holder() {
 }
 
 #[test]
+fn registering_a_module_under_a_built_in_name_is_refused() {
+    let cutters = Cutters::default();
+    let error = cutters
+        .register_module("text", 1, |name, config: ChunkConfig| SceneCutter {
+            name,
+            config,
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        chunk_split::Error::Cutters(RegistryError::BuiltIn {
+            name: "text".into()
+        })
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("'text' is a built-in @chunk cutter, which no module can replace"),
+        "{error}"
+    );
+    assert_eq!(
+        cutters.names().collect::<Vec<_>>(),
+        vec!["text"],
+        "a refused module adds no name"
+    );
+    let text = cutters.cutter("text", 1, config(64, 0)).unwrap();
+    assert_eq!(text.hash(), None);
+}
+#[test]
 fn a_definition_recording_another_module_than_the_node_holds_is_refused() {
     let cutters = Cutters::default();
-    cutters.register_module("scenes", 2, |name, config: ChunkConfig| SceneCutter {
-        name,
-        config,
-    });
+    cutters
+        .register_module("scenes", 2, |name, config: ChunkConfig| SceneCutter {
+            name,
+            config,
+        })
+        .unwrap();
     let error = cutters
         .resolve("scenes", 2, config(64, 0), Some("other"))
         .unwrap_err();

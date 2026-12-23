@@ -110,7 +110,7 @@ impl ChunkTarget {
 
     /// The chunk hashes `text` cuts into.
     pub(crate) fn listed_in(&self, text: &str) -> Option<RapidHashSet<String>> {
-        Some(cut_hashes(text, self.cutter.as_ref()?))
+        cut_hashes(text, self.cutter.as_ref()?)
     }
 
     /// Whether the chunk collection's own app check lets the reader see `chunk`.

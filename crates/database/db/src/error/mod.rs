@@ -384,6 +384,13 @@ pub enum Error {
         source: Box<lens::Error>,
     },
 
+    /// A cutter module whose name a built-in cutter already holds.
+    #[error("cannot register the @chunk cutter '{name}': {source}")]
+    CutterName {
+        name: String,
+        source: chunk_split::Error,
+    },
+
     /// A view names a lens transform CID with no committed lens config.
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),

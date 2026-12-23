@@ -49,6 +49,8 @@ pub enum RegistryError {
         recorded: u32,
         reported: u32,
     },
+    #[error("'{name}' is a built-in @chunk cutter, which no module can replace")]
+    BuiltIn { name: String },
 }
 
 /// A way of cutting, ready to register on a node.
@@ -174,14 +176,24 @@ impl Cutters {
         Ok(cutters)
     }
 
+    /// Refuses a module name a built-in cutter already holds, so a field that
+    /// records no module hash cannot be cut by a module.
+    pub fn ensure_module_name(&self, name: &str) -> crate::Result<()> {
+        if self.cutters.contains_key(name) {
+            return Err(RegistryError::BuiltIn { name: name.into() }.into());
+        }
+        Ok(())
+    }
+
     /// Registers a cutter module under `name` and `version`, for every holder
     /// of these cutters to resolve; the name is shared with the first
     /// registration and never freed.
-    pub fn register_module<B, C>(&self, name: &str, version: u32, build: B)
+    pub fn register_module<B, C>(&self, name: &str, version: u32, build: B) -> crate::Result<()>
     where
         B: BuildModule<C>,
         C: Cutter + 'static,
     {
+        self.ensure_module_name(name)?;
         let name: &'static str = match self
             .modules
             .iter()
@@ -203,6 +215,7 @@ impl Cutters {
             }
         };
         versions.insert(version, factory);
+        Ok(())
     }
 
     /// The names of the cutters this node has, sorted.

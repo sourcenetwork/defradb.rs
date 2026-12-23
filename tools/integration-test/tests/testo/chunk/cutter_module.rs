@@ -164,3 +164,25 @@ fn second_bytes_under_a_taken_name_and_version_are_refused() {
     case.client_types = Some(&[ClientType::InProcess]);
     case.execute();
 }
+
+/// A built-in cutter's name is taken in this build, so no module can be
+/// registered under it and the default field keeps cutting with the built-in.
+#[test]
+#[mantra_macros::req_test("defra.chunk.cutter.module")]
+fn a_module_cannot_take_a_built_in_name() {
+    let mut case = without_default_node(vec![
+        own_node("builtin").into(),
+        AddCutter {
+            name: "text".into(),
+            krate: Some("rust_wasm32_cutter".into()),
+            common: on(Some("builtin")),
+            expected_error: Some("is a built-in @chunk cutter, which no module can replace".into()),
+            ..Default::default()
+        }
+        .into(),
+        add_collection("builtin", &field("")),
+        add_note("builtin", TEXT, TEXT),
+    ]);
+    case.client_types = Some(&[ClientType::InProcess]);
+    case.execute();
+}

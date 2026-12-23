@@ -154,20 +154,23 @@ impl WasmCutter {
                         status,
                     }));
                 }
-                let wasm = self.wasm_file_path();
-                if !wasm.exists() {
-                    return Err(std::sync::Arc::new(WasmBuildError::Missing(wasm)));
-                }
                 Ok(())
             })
             .clone()
             .map_err(crate::Error::WasmBuild)
     }
 
-    /// The module's bytes, building the workspace first.
+    /// The module's bytes, building the workspace first. Each crate is checked
+    /// here, so a missing one never poisons the build for a valid crate.
     pub fn module_bytes(&self) -> crate::Result<Vec<u8>> {
         self.build()?;
-        std::fs::read(self.wasm_file_path()).map_err(crate::Error::Io)
+        let wasm = self.wasm_file_path();
+        if !wasm.exists() {
+            return Err(crate::Error::WasmBuild(std::sync::Arc::new(
+                WasmBuildError::Missing(wasm),
+            )));
+        }
+        std::fs::read(wasm).map_err(crate::Error::Io)
     }
 
     /// `tools/lenses/target/wasm32-unknown-unknown/debug/<krate>.wasm`.
@@ -210,5 +213,21 @@ mod tests {
             "no module at {}",
             lens.wasm_file_path().display()
         );
+    }
+
+    #[test]
+    fn a_missing_crate_does_not_poison_the_build_for_a_valid_one() {
+        let error = wasm_cutter("no_such_cutter_crate")
+            .module_bytes()
+            .expect_err("a crate that is not there");
+        assert!(matches!(&error, crate::Error::WasmBuild(_)), "{error}");
+        assert!(
+            error.to_string().contains("no_such_cutter_crate"),
+            "{error}"
+        );
+        let bytes = wasm_cutter("rust_wasm32_cutter")
+            .module_bytes()
+            .expect("the valid crate in the same process");
+        assert!(!bytes.is_empty());
     }
 }

@@ -196,3 +196,24 @@ fn ranges_cover_the_whole_text_with_no_gaps() {
 fn an_empty_text_cuts_into_no_chunk() {
     assert!(from_ranges("", &[]).unwrap().is_empty());
 }
+
+#[test]
+fn one_character_ranges_over_a_long_text_are_cut_in_one_pass() {
+    let text: String = std::iter::repeat_n('あ', 20_000).collect();
+    let ranges: Vec<(usize, usize)> = (0..20_000).map(|i| (i, i + 1)).collect();
+    let chunks = from_ranges(&text, &ranges).unwrap();
+    assert_eq!(chunks.len(), 20_000);
+    for (i, chunk) in chunks.iter().enumerate() {
+        assert_eq!(chunk.start, i);
+        assert_eq!(chunk.text, "あ");
+    }
+}
+
+#[test]
+fn more_ranges_than_characters_are_refused_before_any_chunk_is_built() {
+    let error = from_ranges("ab", &[(0, 0); 5]).unwrap_err();
+    let chunk_split::Error::InvalidRanges { reason } = &error else {
+        panic!("expected InvalidRanges, got {error:?}");
+    };
+    assert!(reason.contains("names 5 chunks"), "{reason}");
+}

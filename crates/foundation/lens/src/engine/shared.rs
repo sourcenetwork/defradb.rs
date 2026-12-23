@@ -59,7 +59,27 @@ impl LensEngine {
     /// Build an engine whose epoch `ticks` advances. Without a sandbox, calls
     /// run without limits and nothing ticks.
     pub(crate) fn new(sandbox: Option<WasmSandboxConfig>, ticks: &dyn TickSource) -> Result<Self> {
+        Self::with_config(base_config(), sandbox, ticks)
+    }
+
+    /// A cutter engine: a cut must give the same ranges on every host, so
+    /// peers store the same chunk IDs.
+    pub(crate) fn deterministic(
+        sandbox: Option<WasmSandboxConfig>,
+        ticks: &dyn TickSource,
+    ) -> Result<Self> {
         let mut config = base_config();
+        config.relaxed_simd_deterministic(true);
+        config.cranelift_nan_canonicalization(true);
+        Self::with_config(config, sandbox, ticks)
+    }
+
+    /// Build an engine with `config` and the sandbox's limits.
+    fn with_config(
+        mut config: Config,
+        sandbox: Option<WasmSandboxConfig>,
+        ticks: &dyn TickSource,
+    ) -> Result<Self> {
         if let Some(ref sb) = sandbox {
             sb.validate()?;
             if sb.fuel_budget.is_some() {

@@ -121,6 +121,30 @@ fn a_module_that_cannot_cut_is_refused_and_leaves_the_registry_empty() {
     assert!(registry.is_empty());
 }
 
+/// The passthrough shape whose `cut` export is a memory, so it cannot cut.
+fn cut_as_memory() -> Vec<u8> {
+    let mut wasm = PASSTHROUGH_WASM.to_vec();
+    let at = wasm
+        .windows(6)
+        .position(|w| w == [0x03, 0x63, 0x75, 0x74, 0x00, 0x01])
+        .expect("the cut export of the passthrough module");
+    wasm[at..at + 6].copy_from_slice(&[0x03, 0x63, 0x75, 0x74, 0x02, 0x00]);
+    wasm
+}
+
+#[test]
+fn a_refused_module_leaves_room_for_the_corrected_one() {
+    let registry = CutterRegistry::new();
+    let error = registry
+        .register(&runtime(), "scenes", 1, &cut_as_memory())
+        .expect_err("a module whose cut is a memory");
+    assert!(error.to_string().contains("'cut'"), "{error}");
+    registry
+        .register(&runtime(), "scenes", 1, PASSTHROUGH_WASM)
+        .expect("the corrected module under the same id");
+    assert!(registry.get("scenes", 1).is_some());
+}
+
 #[test]
 fn an_unnamed_cutter_is_refused() {
     let registry = CutterRegistry::new();

@@ -98,7 +98,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Text chunking",
         name: "text_stays_the_default / registration_is_the_cutter / cuts_with_the_named_cutter / a_name_the_node_lacks_is_refused / refusal_names_every_cutter",
         axis: Lean,
-        anchor: "crates/building-blocks/chunk-split/src/split/cutter.rs Cutter, TEXT_CUTTER, UnknownCutter; crates/building-blocks/chunk-split/src/split/registry.rs Registration::new, Cutters::new, Cutters::cutter, Cutters::provided; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::with_cutter",
+        anchor: "crates/building-blocks/chunk-split/src/split/cutter.rs Cutter, TEXT_CUTTER, UnknownCutter; crates/building-blocks/chunk-split/src/split/registry.rs Registration::new, Cutters::new, Cutters::cutter, Cutters::provided, Cutters::register_module, Cutters::ensure_module_name; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::with_cutter",
         model_ref: "ChunkSplit (lake build)",
         tiers: &[Contract],
         bound_by: "crates/entry-points/defra-node/tests/chunk_cutter.rs a_field_cuts_with_the_cutter_the_node_registers, a_node_without_the_cutter_refuses_the_definition, a_cutter_registered_twice_fails_the_build",

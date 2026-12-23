@@ -31,8 +31,10 @@ Rust anchors:
   version, cut), `TEXT_CUTTER`, `UnknownCutter`. Modeled by `Cutter` and
   `Unknown`.
 * `crates/building-blocks/chunk-split/src/split/registry.rs` `Registration::new`,
-  `Cutters::new`, `Cutters::cutter`, `Cutters::provided`. Modeled by `build`,
-  `resolve` and `refusal`. `Cutters::new` refuses a name registered twice
+  `Cutters::new`, `Cutters::cutter`, `Cutters::provided`,
+  `Cutters::register_module`, `Cutters::ensure_module_name`. Modeled by `build`,
+  `resolve` and `refusal`; a module registration under a built-in name is refused
+  like a static one. `Cutters::new` refuses a name registered twice
   (`RegistryError::Duplicate`) and a cutter reporting a name it did not register
   under (`RegistryError::NameMismatch`). Modeled by `Registrable` and the three
   theorems under it: a build of registrations that hold one name once, and never

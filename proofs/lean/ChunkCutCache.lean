@@ -1,7 +1,8 @@
 -- The story: a node keeps the chunk cuts of parent texts it has read, so a
 -- later read of the same text does not cut it again. An entry is filed under
--- a key made from the text's digest and the splitter settings, and it holds
--- the cut of exactly that text with those settings. A reader looks its text
+-- a key made from the text's digest, the splitter settings and the cutter's
+-- name, version and hash, and it holds the cut of exactly that text with
+-- those settings and that cutter. A reader looks its text
 -- up and uses what it finds, or cuts the text itself.
 -- What must never happen: a reader gets a cut of some other text (another
 -- transaction's edit, another version's lensed text, another head's merge),

@@ -50,6 +50,9 @@ impl NodeCutters {
     /// other bytes under a name and version already held are refused.
     #[cfg(feature = "wasmtime-runtime")]
     pub fn register(&self, name: &str, version: u32, bytes: &[u8]) -> Result<String> {
+        self.cutters
+            .ensure_module_name(name)
+            .map_err(|source| cutter_name_error(name, source))?;
         let runtime = match self.runtime.get() {
             Some(runtime) => runtime.clone(),
             None => {
@@ -70,19 +73,21 @@ impl NodeCutters {
             .get(name, version)
             .ok_or_else(|| cutter_error(name, lens::Error::RuntimeUnavailable))?;
         let held = hash.clone();
-        self.cutters.register_module(
-            name,
-            version,
-            move |held_name: &'static str, config: ChunkConfig| {
-                ModuleCutter::new(
-                    held_name,
-                    version,
-                    config,
-                    held.clone(),
-                    ModuleOf(registered.clone()),
-                )
-            },
-        );
+        self.cutters
+            .register_module(
+                name,
+                version,
+                move |held_name: &'static str, config: ChunkConfig| {
+                    ModuleCutter::new(
+                        held_name,
+                        version,
+                        config,
+                        held.clone(),
+                        ModuleOf(registered.clone()),
+                    )
+                },
+            )
+            .map_err(|source| cutter_name_error(name, source))?;
         Ok(hash)
     }
 
@@ -140,6 +145,13 @@ impl CutModule for ModuleOf {
 }
 
 /// A registration this node refused, named as the definition writes the cutter.
+fn cutter_name_error(name: &str, source: chunk_split::Error) -> Error {
+    Error::CutterName {
+        name: name.to_string(),
+        source,
+    }
+}
+
 fn cutter_error(name: &str, source: lens::Error) -> Error {
     Error::Cutter {
         name: name.to_string(),

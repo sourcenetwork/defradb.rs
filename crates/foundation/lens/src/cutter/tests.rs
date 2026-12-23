@@ -1,8 +1,9 @@
 //! The cutter runtime's contract: a module is refused or stopped, never left to cut differently.
 
 use sha2::{Digest, Sha256};
+use wasmtime::ResourceLimiter;
 
-use super::{CompiledCutter, CutterRuntime};
+use super::{CompiledCutter, CutData, CutterRuntime};
 use crate::engine::WasmSandboxConfig;
 use crate::Error;
 
@@ -135,4 +136,57 @@ fn a_cut_past_its_epoch_deadline_is_stopped_and_named() {
     let cutter = runtime.compile(LOOPING_WASM).expect("a cutter module");
     let error = cutter.cut(b"{}").expect_err("a stopped cut");
     assert!(matches!(error, Error::CutTimeLimit), "{error}");
+}
+
+/// The passthrough module with its `cut` export a memory instead of a function.
+fn cut_as_memory() -> Vec<u8> {
+    let mut wasm = PASSTHROUGH_WASM.to_vec();
+    let at = wasm
+        .windows(6)
+        .position(|w| w == [0x03, 0x63, 0x75, 0x74, 0x00, 0x01])
+        .expect("the cut export of the passthrough module");
+    wasm[at..at + 6].copy_from_slice(&[0x03, 0x63, 0x75, 0x74, 0x02, 0x00]);
+    wasm
+}
+
+/// The passthrough module with its one function type taking two i32 arguments.
+fn alloc_taking_two() -> Vec<u8> {
+    let mut wasm = PASSTHROUGH_WASM.to_vec();
+    let at = wasm
+        .windows(8)
+        .position(|w| w == [0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f])
+        .expect("the type section of the passthrough module");
+    wasm.splice(
+        at..at + 8,
+        [0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f],
+    );
+    wasm
+}
+
+#[test]
+fn a_module_whose_cut_is_not_a_function_is_refused_by_name() {
+    let error = runtime().compile(&cut_as_memory()).expect_err("a refusal");
+    assert!(
+        matches!(&error, Error::InvalidConfig(reason) if reason.contains("'cut'")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_module_whose_alloc_takes_two_arguments_is_refused_by_name() {
+    let error = runtime()
+        .compile(&alloc_taking_two())
+        .expect_err("a refusal");
+    assert!(
+        matches!(&error, Error::InvalidConfig(reason) if reason.contains("'alloc'")),
+        "{error}"
+    );
+}
+
+#[test]
+fn two_memories_share_one_budget() {
+    let mut data = CutData::new(Some(64 << 20));
+    assert!(data.memory_growing(0, 40 << 20, None).unwrap());
+    assert!(!data.memory_growing(0, 40 << 20, None).unwrap());
+    assert!(data.memory_growing(40 << 20, 50 << 20, None).unwrap());
 }

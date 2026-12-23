@@ -2,7 +2,10 @@
 //! sandboxed call per input, under the lens limits.
 
 use sha2::{Digest, Sha256};
-use wasmtime::{Instance, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, Trap, TypedFunc};
+use wasmtime::{
+    ExternType, Instance, Memory, Module, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder,
+    Trap, TypedFunc, ValType,
+};
 
 use crate::engine::{LensEngine, ThreadTicks};
 use crate::{Error, Result, WasmSandboxConfig};
@@ -27,7 +30,7 @@ impl CutterRuntime {
     /// A runtime under `sandbox`, or unbounded when it is `None`.
     pub fn with_sandbox(sandbox: Option<WasmSandboxConfig>) -> Result<Self> {
         Ok(Self {
-            engine: LensEngine::new(sandbox, &ThreadTicks)?,
+            engine: LensEngine::deterministic(sandbox, &ThreadTicks)?,
         })
     }
 
@@ -43,12 +46,48 @@ impl CutterRuntime {
                 import.name()
             )));
         }
-        for export in ["memory", "alloc", "cut"] {
-            if module.get_export(export).is_none() {
+        for name in ["memory", "alloc", "cut"] {
+            let Some(export) = module.get_export(name) else {
                 return Err(Error::InvalidConfig(format!(
-                    "a @chunk cutter module must export 'memory', 'alloc' and 'cut', but it exports no '{export}'"
+                    "a @chunk cutter module must export 'memory', 'alloc' and 'cut', but it exports no '{name}'"
                 )));
-            }
+            };
+            let shape = match name {
+                "memory" => match export {
+                    ExternType::Memory(memory) if !memory.is_64() && !memory.is_shared() => {
+                        continue;
+                    }
+                    ExternType::Memory(memory) if memory.is_64() => "a 64-bit memory",
+                    ExternType::Memory(_) => "a shared memory",
+                    other => plain(&other),
+                },
+                _ => match export {
+                    ExternType::Func(func)
+                        if func.params().len() == 1
+                            && func
+                                .params()
+                                .next()
+                                .is_some_and(|t| matches!(t, ValType::I32))
+                            && func.results().len() == 1
+                            && func
+                                .results()
+                                .next()
+                                .is_some_and(|t| matches!(t, ValType::I32)) =>
+                    {
+                        continue;
+                    }
+                    ExternType::Func(_) => "a function of another shape",
+                    other => plain(&other),
+                },
+            };
+            let what = if name == "memory" {
+                "a 32-bit memory"
+            } else {
+                "a function from i32 to i32"
+            };
+            return Err(Error::InvalidConfig(format!(
+                "a @chunk cutter module's export '{name}' must be {what}, but it is {shape}"
+            )));
         }
         Ok(CompiledCutter {
             hash: hex::encode(Sha256::digest(bytes)),
@@ -84,13 +123,10 @@ impl CompiledCutter {
     /// Writes `input` as the record a module reads, cuts it, and returns the JSON answered.
     pub fn cut(&self, input: &[u8]) -> Result<Vec<u8>> {
         let sandbox = self.engine.sandbox();
-        let limits = sandbox.and_then(|sb| sb.max_memory_bytes).map_or_else(
-            || StoreLimitsBuilder::new().build(),
-            |max| StoreLimitsBuilder::new().memory_size(max).build(),
-        );
+        let budget = sandbox.and_then(|sb| sb.max_memory_bytes);
         self.engine.ticking()?;
-        let mut store = Store::new(self.engine.engine(), CutData { limits });
-        store.limiter(|data| &mut data.limits);
+        let mut store = Store::new(self.engine.engine(), CutData::new(budget));
+        store.limiter(|data| data);
         if let Some(fuel) = sandbox.and_then(|sb| sb.fuel_budget) {
             store
                 .set_fuel(fuel)
@@ -114,9 +150,70 @@ impl CompiledCutter {
     }
 }
 
-/// What a cut's store holds: the sandbox's memory limit.
+/// What a cut's store holds: the sandbox's memory budget, shared by every
+/// memory the module grows.
 struct CutData {
     limits: StoreLimits,
+    budget: Option<usize>,
+    used: usize,
+}
+
+impl CutData {
+    /// A cut under `budget` bytes across all its memories, or unbounded.
+    fn new(budget: Option<usize>) -> Self {
+        Self {
+            limits: StoreLimitsBuilder::new().build(),
+            budget,
+            used: 0,
+        }
+    }
+}
+
+impl ResourceLimiter for CutData {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        if let Some(max) = self.budget {
+            // Initial memories report current 0, so the deltas sum one budget.
+            let grown = self.used.saturating_add(desired.saturating_sub(current));
+            if grown > max {
+                return Ok(false);
+            }
+            self.used = grown;
+        }
+        self.limits.memory_growing(current, desired, maximum)
+    }
+
+    fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.limits.memory_grow_failed(error)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.limits.table_growing(current, desired, maximum)
+    }
+
+    fn table_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.limits.table_grow_failed(error)
+    }
+}
+
+/// A plain word for an export of the wrong kind.
+fn plain(export: &ExternType) -> &'static str {
+    match export {
+        ExternType::Func(_) => "a function",
+        ExternType::Global(_) => "a global",
+        ExternType::Table(_) => "a table",
+        ExternType::Memory(_) => "a memory",
+        ExternType::Tag(_) => "a tag",
+    }
 }
 
 /// One of the functions a cut calls, by name.
