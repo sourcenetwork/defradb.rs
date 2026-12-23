@@ -90,7 +90,7 @@ pub(crate) fn listed_views(
                 .map_err(|e| Failure::operation(e.to_string()))
         }
         ClientType::GoHttp => Err(Failure::unsupported(
-            "the view listing (defra.view.status.listing) on a Go node".into(),
+            "the view listing (defra.view.status.listing) on a Go node",
         )),
     }
 }

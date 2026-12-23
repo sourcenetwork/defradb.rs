@@ -918,6 +918,10 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (
+                DbError::from(db::ViewError::NotFound("UserView".into())),
+                StatusCode::NOT_FOUND,
+            ),
+            (
                 DbError::CollectionAlreadyExists("Users".into()),
                 StatusCode::CONFLICT,
             ),
