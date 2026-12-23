@@ -88,9 +88,17 @@
 \*   crates/database/db/src/view/ops.rs              DB::refresh_views (refresh)
 \*   crates/database/db/src/view/builds.rs           DB::build_views (follow-up and join, through
 \*                                                  crates/database/views/src/queue.rs BuildQueue),
-\*                                                  DB::build_owed_views
+\*                                                  DB::build_owed_views, DB::owed_view_builds and
+\*                                                  crates/database/views/src/generation/build.rs owes_build
 \*                                                  (the build an activation or a storage change owes;
-\*                                                  BuildQueue::abandon_fenced ends the build it fenced)
+\*                                                  BuildQueue::abandon_fenced ends the build it fenced;
+\*                                                  at a restart, a committed build record no batch owns
+\*                                                  owes its build too, which ViewTxnBuildStart's
+\*                                                  Restart models, not this one). BuildQueue::enter
+\*                                                  is one atomic step here: it decides inside its
+\*                                                  slot swap and builds its Turn after the swap lands,
+\*                                                  so a rerun of the swap has no side effect. No model
+\*                                                  checks the slot protocol at the swap level.
 \*   crates/database/db/src/view/paged.rs            DB::paged_refresh (a build a page per
 \*                                                  transaction, then the switch)
 \*   crates/database/views/src/cache.rs              replace_cache_rows (a whole build in the
