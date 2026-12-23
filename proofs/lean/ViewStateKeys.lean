@@ -3,9 +3,9 @@ import ViewUvarint
 import ViewCid
 
 /-
-# ViewStateKeys: the eight local key families of a view, read back and kept apart
+# ViewStateKeys: the nine local key families of a view, read back and kept apart
 
-The story, in plain words. A node keeps eight kinds of local key for its views, each a family
+The story, in plain words. A node keeps nine kinds of local key for its views, each a family
 of its own in the store's family table:
 
 | Family | Key |
@@ -16,10 +16,11 @@ of its own in the store's family table:
 | `d/vr/` | reverse index: `d/vr/[SourceColl]/[Doc]/[ViewColl]/[Gen]/[grouping ID]` |
 | `d/vm/` | member list: `d/vm/[ViewColl]/[Gen]/[grouping ID]/[Doc]` |
 | `d/vi/` | position key: `d/vi/[ViewColl]/[Gen]/[grouping ID]/[output index]` |
+| `d/vl/` | leaf set: `d/vl/[ViewColl]/[Gen]/[grouping ID]/[leaf hash]` |
 | `d/vt/` | staging marker `d/vt/[ViewColl]/[header CID]`, and its item keys `.../[header CID]/[output index]` |
 
 Short IDs and the output index are the store's ordered uvarints (`ViewUvarint`), the
-grouping ID is 32 raw bytes, and a header CID is its binary CIDv1 (`ViewCid`). Any of those
+grouping ID and a leaf hash are 32 raw bytes each, and a header CID is its binary CIDv1 (`ViewCid`). Any of those
 can hold the separator byte `/`: a short ID 47 is written as `/`, and a hash can hold `/`
 anywhere.
 
@@ -34,8 +35,8 @@ What can go wrong, and what is proved here instead:
   range under one header CID holds that version's keys and no other's (`vt_range_exact`);
 - a view key falling into the document-value family `d/`, where a collection scan, a
   truncate or a generation's range delete would meet it: with the new rows placed before
-  `d/`, every key of the eight families is its own family (`family_vh` ... `family_vt`);
-  without them, the four `d/v?/` families fall into `d/` (`red_without_rows_in_d`); and a
+  `d/`, every key of the nine families is its own family (`family_vh` ... `family_vt`);
+  without them, the five `d/v?/` families fall into `d/` (`red_without_rows_in_d`); and a
   collection's document-value prefix `d/[Coll]/` never starts a view key, nor the other way
   round (`collection_prefix_never_meets_view_keys`);
 - a prefix filter built from the wrong bytes: the prefix extractor's entity (families.rs
@@ -43,7 +44,7 @@ What can go wrong, and what is proved here instead:
   and the grouping ID is never part of it (`entity_vh` ... `entity_vr`).
 
 The entities, as #3647 now gives them: (view collection, generation) for the group head key,
-the member list and the position key; (source collection, document) for the reverse index;
+the member list, the position key and the leaf set; (source collection, document) for the reverse index;
 (view collection) alone for the split count and the entry count (`entity_vs`, `entity_vn`);
 and (view collection, header CID) for the staging marker and its item keys, through a new
 self-delimited CID part in families.rs that ends at the CID's own length with no separator
@@ -56,7 +57,7 @@ pre-fix design is kept as RED witnesses (`red_entity_vs_pre_fix_none`,
 Rust this stands for:
 - `crates/engine/storage/src/backends/regolith/families.rs` `FAMILIES`, `family_of`,
   `entity_len`, `Part`: `currentStarts`, `plannedStarts`, `familyOf`, `entityLen`, `Part` here;
-  the eight rows and the self-delimited CID part (`Part.cidSelf` here) are planned;
+  the nine rows and the self-delimited CID part (`Part.cidSelf` here) are planned;
 - `crates/engine/storage/src/keys/utils/mod.rs` `encode_uvarint_ascending`, `read_uvarint`;
 - `crates/engine/storage/src/keys/datastore/data_store_key.rs` `DataStoreKey`,
   `collection_prefix`: the document-value keys `d/[Coll]/...`;
@@ -88,6 +89,8 @@ def vrStart : Bytes := [100, 47, 118, 114, 47]
 def vmStart : Bytes := [100, 47, 118, 109, 47]
 -- "d/vi/"
 def viStart : Bytes := [100, 47, 118, 105, 47]
+-- "d/vl/"
+def vlStart : Bytes := [100, 47, 118, 108, 47]
 -- "d/vt/"
 def vtStart : Bytes := [100, 47, 118, 116, 47]
 -- "d/": the document-value family (`DataStoreKey` under the `d` namespace).
@@ -112,6 +115,9 @@ def vmKey (V G : Nat) (g : Gid) (D : Nat) : Bytes :=
 -- `d/vi/[V]/[G]/[grouping ID]/[output index]`
 def viKey (V G : Nat) (g : Gid) (i : Nat) : Bytes :=
   viStart ++ (uvar V ++ (sep :: (uvar G ++ (sep :: (g.val ++ (sep :: uvar i))))))
+-- `d/vl/[V]/[G]/[grouping ID]/[leaf hash]`: the set of field-block CIDs a leaf hashes.
+def vlKey (V G : Nat) (g l : Gid) : Bytes :=
+  vlStart ++ (uvar V ++ (sep :: (uvar G ++ (sep :: (g.val ++ (sep :: l.val))))))
 -- `d/vt/[V]/[header CID]`: the staging marker.
 def vtMarkerKey (V : Nat) (c : CidBin) : Bytes := vtStart ++ (uvar V ++ (sep :: c.bytes))
 -- `d/vt/[V]/[header CID]/[output index]`: one fetched item of a staged version.
@@ -316,6 +322,31 @@ theorem readVm_vmKey (V G : Nat) (g : Gid) (D : Nat) (hD : D ≠ 0) :
   -- Start, view collection, generation, grouping ID, document.
   simp only [readVm, vmKey, dropPrefix_append, readUvarSep_append, readGidSep_append,
     readDocEnd_self hD]
+
+-- Read a leaf-set key.
+def readVl (k : Bytes) : Option (Nat × Nat × Gid × Gid) :=
+  match dropPrefix vlStart k with
+  | none => none
+  | some r0 =>
+    match readUvarSep r0 with
+    | none => none
+    | some (v, r1) =>
+      match readUvarSep r1 with
+      | none => none
+      | some (gen, r2) =>
+        match readGidSep r2 with
+        | none => none
+        | some (g, r3) =>
+          match readGidEnd r3 with
+          | none => none
+          | some l => some (v, gen, g, l)
+
+-- A leaf-set key reads back, whatever its grouping ID and leaf hash hold.
+theorem readVl_vlKey (V G : Nat) (g l : Gid) :
+    readVl (vlKey V G g l) = some (V, G, g, l) := by
+  -- Start, view collection, generation, grouping ID, leaf hash.
+  simp only [readVl, vlKey, dropPrefix_append, readUvarSep_append, readGidSep_append,
+    readGidEnd_self]
 
 -- Read a position key.
 def readVi (k : Bytes) : Option (Nat × Nat × Gid × Nat) :=
@@ -604,6 +635,19 @@ theorem entity_vm (V G : Nat) (g : Gid) (D : Nat) :
   -- It is a prefix of the key.
   · simp [genEntity, vmKey]
 
+-- The leaf-set key's entity, a prefix of the key, without the grouping ID or the leaf hash.
+theorem entity_vl (V G : Nat) (g l : Gid) :
+    entityLen vlStart [.uvarint, .uvarint] (vlKey V G g l) = some (genEntity vlStart V G).length ∧
+      genEntity vlStart V G ++ (g.val ++ (sep :: l.val)) = vlKey V G g l := by
+  -- Two parts.
+  constructor
+  -- Its length.
+  · simp [entityLen, vlKey, dropPrefix_append, entityGo_uvar, entityGo_nil, genEntity]
+    -- Arithmetic of the lengths.
+    omega
+  -- It is a prefix of the key.
+  · simp [genEntity, vlKey]
+
 -- The position key's entity, a prefix of the key, without the grouping ID or the index.
 theorem entity_vi (V G : Nat) (g : Gid) (i : Nat) :
     entityLen viStart [.uvarint, .uvarint] (viKey V G g i) = some (genEntity viStart V G).length ∧
@@ -730,7 +774,7 @@ def currentStarts : List Bytes :=
     [100, 47],
     [97, 47, 122, 97, 110, 122, 105, 98, 97, 114, 47], [97, 47, 97, 99, 112, 47] ]
 
--- The planned table: the four `h/v?/` rows after `h/r/`, the four `d/v?/` rows before `d/`.
+-- The planned table: the four `h/v?/` rows after `h/r/`, the five `d/v?/` rows before `d/`.
 def plannedStarts : List Bytes :=
   [ [98, 109], [98], [116], [115, 47, 97, 114, 114, 105, 118, 97, 108, 47],
     [104, 47, 104, 100, 47], [104, 47, 104, 99, 47], [104, 47, 114, 99, 47],
@@ -740,7 +784,7 @@ def plannedStarts : List Bytes :=
     [100, 47, 118, 112, 108, 111, 103, 47], [47, 118, 112, 108, 111, 103, 47],
     [100, 47, 105, 112, 108, 111, 103, 47], [47, 105, 112, 108, 111, 103, 47],
     [100, 47, 105, 110, 100, 101, 120, 47], [47, 105, 110, 100, 101, 120, 47],
-    vrStart, vmStart, viStart, vtStart,
+    vrStart, vmStart, viStart, vlStart, vtStart,
     dStart,
     [97, 47, 122, 97, 110, 122, 105, 98, 97, 114, 47], [97, 47, 97, 99, 112, 47] ]
 
@@ -809,26 +853,31 @@ theorem family_vm (r : Bytes) : familyOf plannedStarts (vmStart ++ r) = some vmS
 -- Position keys.
 theorem family_vi (r : Bytes) : familyOf plannedStarts (viStart ++ r) = some viStart :=
   familyOf_of_resolves _ _ _ _ (by decide)
+-- Leaf sets.
+theorem family_vl (r : Bytes) : familyOf plannedStarts (vlStart ++ r) = some vlStart :=
+  familyOf_of_resolves _ _ _ _ (by decide)
 -- Staging markers and their items.
 theorem family_vt (r : Bytes) : familyOf plannedStarts (vtStart ++ r) = some vtStart :=
   familyOf_of_resolves _ _ _ _ (by decide)
 
--- RED (no rows): in today's table, the four `d/v?/` families fall into the document-value
+-- RED (no rows): in today's table, the five `d/v?/` families fall into the document-value
 -- family `d/`, where a collection scan, a truncate or a range delete would meet them.
 theorem red_without_rows_in_d (r : Bytes) :
     familyOf currentStarts (vrStart ++ r) = some dStart ∧
       familyOf currentStarts (vmStart ++ r) = some dStart ∧
       familyOf currentStarts (viStart ++ r) = some dStart ∧
+      familyOf currentStarts (vlStart ++ r) = some dStart ∧
       familyOf currentStarts (vtStart ++ r) = some dStart :=
   -- Each start is decided as `d/` by today's table.
   ⟨familyOf_of_resolves _ _ _ _ (by decide), familyOf_of_resolves _ _ _ _ (by decide),
-    familyOf_of_resolves _ _ _ _ (by decide), familyOf_of_resolves _ _ _ _ (by decide)⟩
+    familyOf_of_resolves _ _ _ _ (by decide), familyOf_of_resolves _ _ _ _ (by decide),
+    familyOf_of_resolves _ _ _ _ (by decide)⟩
 
--- The eight starts are pairwise apart: none begins another.
+-- The nine starts are pairwise apart: none begins another.
 theorem starts_apart :
-    ([vhStart, vgStart, vsStart, vnStart, vrStart, vmStart, viStart, vtStart].map fun s =>
-      [vhStart, vgStart, vsStart, vnStart, vrStart, vmStart, viStart, vtStart].all fun t =>
-        decide (s = t) || diverges s t) = List.replicate 8 true := by decide
+    ([vhStart, vgStart, vsStart, vnStart, vrStart, vmStart, viStart, vlStart, vtStart].map fun s =>
+      [vhStart, vgStart, vsStart, vnStart, vrStart, vmStart, viStart, vlStart, vtStart].all fun t =>
+        decide (s = t) || diverges s t) = List.replicate 9 true := by decide
 
 -- A collection's document-value prefix `d/[Coll]/` (`DataStoreKey::collection_prefix` under
 -- the `d` namespace) diverges from every `d/v?/` start whose fourth byte is not `/`:
@@ -857,17 +906,17 @@ theorem collection_prefix_diverges (C x : Nat) (rest : Bytes) (hx : x ≠ sep) :
 -- A collection scan or truncate of `d/[Coll]/` never meets a view key, and no
 -- document-value key falls under a view family's start.
 theorem collection_prefix_never_meets_view_keys (C : Nat) (r : Bytes) :
-    (∀ t ∈ [vrStart, vmStart, viStart, vtStart],
+    (∀ t ∈ [vrStart, vmStart, viStart, vlStart, vtStart],
       startsWith (t ++ r) (dStart ++ (uvar C ++ [sep])) = false ∧
       startsWith ((dStart ++ (uvar C ++ [sep])) ++ r) t = false) := by
   -- One start at a time.
   intro t ht
   -- Each is `d/v` and a fourth byte that is not `/`.
   have hd : diverges (dStart ++ (uvar C ++ [sep])) t = true := by
-    -- The four starts.
+    -- The five starts.
     simp only [List.mem_cons, List.mem_nil_iff, or_false] at ht
     -- Each case.
-    rcases ht with rfl | rfl | rfl | rfl <;>
+    rcases ht with rfl | rfl | rfl | rfl | rfl <;>
       exact collection_prefix_diverges C _ _ (by simp [sep])
   -- Both ways round.
   exact ⟨not_startsWith_of_diverges _ _ r hd,

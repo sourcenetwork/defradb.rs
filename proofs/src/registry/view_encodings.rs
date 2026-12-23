@@ -23,7 +23,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "View encodings (#3647 stage 1)",
-        name: "encodeHeader_parents_set / acceptHeader_canonical / acceptHeader_rejects_unsorted / acceptHeader_rejects_repeated / red_sort_only_takes_repeats / accepted_same_content_same_bytes / cid_names_one_header / acceptItem_encodeItem / acceptItem_canonical / acceptItem_rejects_reordered / ofCbor_rejects_non_map_output / green_typed_output_round_trips / red_unsorted_output_taken",
+        name: "encodeHeader_parents_set / acceptHeader_canonical / acceptHeader_rejects_unsorted / acceptHeader_rejects_repeated / red_sort_only_takes_repeats / accepted_same_content_same_bytes / cid_names_one_header / acceptItem_encodeItem / acceptItem_canonical / acceptItem_rejects_reordered / ofCbor_rejects_non_map_output / green_typed_output_round_trips / red_unsorted_output_taken / writeFloat_keeps / writeFloat_one_form / green_neg_zero_written_as_zero / acceptItem_rejects_unwritten / acceptItem_rejects_neg_zero / red_neg_zero_two_forms",
         axis: Lean,
         anchor: "crates/foundation/defra-core/src/block_encode.rs encode; crates/foundation/defra-core/src/block.rs generate_cid_from_bytes",
         model_ref: "ViewBlockEncoding (lake build)",
@@ -41,7 +41,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "View encodings (#3647 stage 1)",
-        name: "readVh_vhKey / readVt_marker / vt_range_exact_item / family_vr / collection_prefix_never_meets_view_keys / entity_vh / entity_vs / entity_vt_marker",
+        name: "readVh_vhKey / readVl_vlKey / family_vl / entity_vl / readVt_marker / vt_range_exact_item / family_vr / collection_prefix_never_meets_view_keys / entity_vh / entity_vs / entity_vt_marker",
         axis: Lean,
         anchor: "crates/engine/storage/src/backends/regolith/families.rs FAMILIES/family_of/entity_len/Part; crates/engine/storage/src/keys/utils/mod.rs encode_uvarint_ascending/read_uvarint/SEPARATOR; crates/engine/storage/src/keys/doc_id_index.rs doc_short_id_len; crates/engine/storage/src/keys/datastore/data_store_key.rs DataStoreKey",
         model_ref: "ViewStateKeys (lake build)",
