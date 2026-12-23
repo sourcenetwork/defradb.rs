@@ -111,9 +111,10 @@
 \*                                                  each view a named add would refuse, so it is never
 \*                                                  sent there; the send check still guards every send)
 \*   crates/database/views/src/sync/maintained.rs  taking_generations, maintained_here (HeldBack:
-\*                                                  only a switch's generation, and the output a
-\*                                                  switch is replacing, takes other nodes' versions;
-\*                                                  a pull's target and admission read them)
+\*                                                  only a live view-only generation takes other
+\*                                                  nodes' versions, and a node every live
+\*                                                  generation of which maintains the view takes
+\*                                                  none; a pull's target and admission read them)
 \*   crates/database/db/src/view/pull.rs            DB::view_to_pull (the node's role for a pull)
 \*   crates/surfaces/p2p-adapter/src/pinc.rs        sync_documents (SyncDocuments of a view this
 \*                                                  node maintains fails)
