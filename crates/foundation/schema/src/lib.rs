@@ -20,6 +20,8 @@ mod field_kind;
 mod field_rename;
 mod index;
 mod kept;
+mod pieces;
+mod pieces_rules;
 mod policy;
 mod policy_binding;
 mod relation;
@@ -29,6 +31,7 @@ mod source;
 mod validation;
 mod vector_index_defaults;
 mod vector_maintenance;
+mod vector_pending_limit;
 
 pub mod definition_validation;
 
@@ -41,8 +44,9 @@ pub use chunk_rules::{
     ensure_chunk_settings_kept, ChunkSettingsChange, ChunkSettingsError, MIN_CHUNK_MAX_CHARS,
 };
 pub use cid::{
-    generate_collection_block_full, generate_collection_block_full_with_query,
-    generate_collection_cid, generate_collection_cid_full, generate_collection_cid_full_with_query,
+    embedding_generation_id, generate_collection_block_full,
+    generate_collection_block_full_with_query, generate_collection_cid,
+    generate_collection_cid_full, generate_collection_cid_full_with_query,
     generate_collection_cid_governed, generate_collection_cid_with_priority,
     generate_collection_cid_with_priority_and_heads, generate_collection_set_cid,
     generate_field_block_with_priority_and_heads, generate_field_cid,
@@ -66,9 +70,19 @@ pub use index::{
     DiskAnnParams, DistanceMetric, EncryptedIndexDescription, EncryptedIndexType,
     FullTextIndexDescription, HnswParams, IndexDescription, IndexKind, IndexedFieldDescription,
     IvfFlatParams, IvfPqParams, OrderedIndexDescription, SsgParams, VectorAlgorithm,
-    VectorIndexDescription,
+    VectorIndexDescription, DISKANN_INSERT_LIMIT, DISKANN_MAX_M, DISKANN_SLACK_PERCENT,
+    DISKANN_WRITE_OVERHEAD,
 };
 pub use kept::{Counterpart, KeptCollections};
+pub use pieces::{
+    PieceSettings, DEFAULT_PIECE_AVG_KIB, DEFAULT_PIECE_CUTTER, DEFAULT_PIECE_CUTTER_VERSION,
+    DEFAULT_PIECE_MAX_KIB, DEFAULT_PIECE_MIN_KIB,
+};
+pub use pieces_rules::{
+    collection_piece_settings_errors, ensure_piece_settings, ensure_piece_settings_kept,
+    field_piece_settings_errors, is_blob_field, piece_fields_to_check, piece_settings_errors,
+    PieceSettingsError, MAX_PIECE_KIB, MIN_PIECE_KIB,
+};
 pub use policy::PolicyDescription;
 pub use policy_binding::{
     check_policy_bindings, check_synced_policy_bindings, related_collection, BoundRelation,
@@ -81,3 +95,4 @@ pub use source::{
 };
 pub use validation::{validate_schema, SchemaValidator};
 pub use vector_maintenance::VectorIndexMaintenance;
+pub use vector_pending_limit::{DeferredVectorIndexConfig, PendingLimit};

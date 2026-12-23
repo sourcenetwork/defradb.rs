@@ -3,6 +3,7 @@ use crate::topology::{Node, Source};
 
 /// A Linux-numbered machine: `nodes` nodes of `domains` L3 domains of `cores`
 /// cores, `smt` siblings each; core `c`'s siblings are `c`, `c + total`, ...
+/// The process may run on all of it: its CPU set is not narrowed.
 pub(super) fn machine(nodes: usize, domains: usize, cores: usize, smt: usize) -> Topology {
     let total = nodes * domains * cores;
     let mut next = 0;
@@ -30,6 +31,7 @@ pub(super) fn machine(nodes: usize, domains: usize, cores: usize, smt: usize) ->
         nodes,
         source: Source::Fallback,
         cpu_quota: None,
+        narrowed: false,
     }
 }
 
@@ -186,7 +188,8 @@ fn auto_is_cores_minus_the_edge_and_compaction_within_the_quota() {
 }
 
 #[test]
-fn auto_on_a_heterogeneous_chip_is_its_performance_cores() {
+fn auto_on_a_heterogeneous_chip_gives_performance_cores_the_set_aside_the_efficiency_cores_cannot_hold(
+) {
     let mut topology = Topology::single(8);
     for (i, core) in topology.nodes[0].cores.iter_mut().enumerate() {
         core.kind = if i < 6 {
@@ -195,7 +198,131 @@ fn auto_on_a_heterogeneous_chip_is_its_performance_cores() {
             CoreKind::Efficiency
         };
     }
-    assert_eq!(worker_count(&topology, &Config::default()), 6);
+    let config = Config {
+        edge_threads: Some(2),
+        compaction_threads: 1,
+        ..Config::default()
+    };
+    assert_eq!(
+        worker_count(&topology, &config),
+        5,
+        "the efficiency cores absorb two of the three set-aside cores"
+    );
+}
+
+#[test]
+fn auto_on_a_heterogeneous_chip_keeps_every_performance_core_when_efficiency_cores_cover_the_set_aside(
+) {
+    let mut topology = Topology::single(10);
+    for (i, core) in topology.nodes[0].cores.iter_mut().enumerate() {
+        core.kind = if i < 6 {
+            CoreKind::Performance
+        } else {
+            CoreKind::Efficiency
+        };
+    }
+    let config = Config {
+        edge_threads: Some(2),
+        compaction_threads: 1,
+        ..Config::default()
+    };
+    assert_eq!(worker_count(&topology, &config), 6);
+}
+
+#[test]
+fn auto_on_a_heterogeneous_chip_applies_the_quota_after_the_set_aside() {
+    let mut topology = Topology::single(10);
+    for (i, core) in topology.nodes[0].cores.iter_mut().enumerate() {
+        core.kind = if i < 6 {
+            CoreKind::Performance
+        } else {
+            CoreKind::Efficiency
+        };
+    }
+    topology.cpu_quota = Some(8);
+    let config = Config {
+        edge_threads: Some(2),
+        compaction_threads: 1,
+        ..Config::default()
+    };
+    assert_eq!(worker_count(&topology, &config), 5);
+}
+
+#[test]
+fn auto_on_a_heterogeneous_chip_respects_a_lower_quota() {
+    let mut topology = Topology::single(8);
+    for (i, core) in topology.nodes[0].cores.iter_mut().enumerate() {
+        core.kind = if i < 6 {
+            CoreKind::Performance
+        } else {
+            CoreKind::Efficiency
+        };
+    }
+    topology.cpu_quota = Some(4);
+    let config = Config {
+        edge_threads: Some(2),
+        compaction_threads: 1,
+        ..Config::default()
+    };
+    assert_eq!(
+        worker_count(&topology, &config),
+        1,
+        "four usable cores leave one worker after the three set-aside cores"
+    );
+}
+
+#[test]
+fn auto_on_a_performance_only_chip_leaves_its_set_aside_within_the_quota() {
+    let mut topology = Topology::single(6);
+    for core in &mut topology.nodes[0].cores {
+        core.kind = CoreKind::Performance;
+    }
+    topology.cpu_quota = Some(5);
+    let config = Config {
+        edge_threads: Some(2),
+        compaction_threads: 1,
+        ..Config::default()
+    };
+    assert_eq!(worker_count(&topology, &config), 2);
+}
+
+#[test]
+fn auto_keeps_unknown_cores_out_of_the_efficiency_share() {
+    let mut topology = Topology::single(9);
+    for (i, core) in topology.nodes[0].cores.iter_mut().enumerate() {
+        core.kind = match i {
+            0..6 => CoreKind::Performance,
+            6 => CoreKind::Efficiency,
+            _ => CoreKind::Unknown,
+        };
+    }
+    let config = Config {
+        edge_threads: Some(2),
+        compaction_threads: 1,
+        ..Config::default()
+    };
+    assert_eq!(worker_count(&topology, &config), 4);
+}
+
+#[test]
+fn auto_keeps_one_hybrid_worker_when_the_quota_cannot_cover_the_set_aside() {
+    let mut topology = Topology::single(8);
+    for (i, core) in topology.nodes[0].cores.iter_mut().enumerate() {
+        core.kind = if i < 6 {
+            CoreKind::Performance
+        } else {
+            CoreKind::Efficiency
+        };
+    }
+    let config = Config {
+        edge_threads: Some(2),
+        compaction_threads: 1,
+        ..Config::default()
+    };
+    for quota in [1, 2, 3] {
+        topology.cpu_quota = Some(quota);
+        assert_eq!(worker_count(&topology, &config), 1, "quota {quota}");
+    }
 }
 
 #[test]

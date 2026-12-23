@@ -21,7 +21,7 @@ use crate::write::doc::DbDocMutator;
 const SDL: &str = "type Users { name: String @index age: Int } \
                    type Books { title: String @index author: Users }";
 
-async fn db() -> Arc<DB<RegolithStore>> {
+async fn db() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
@@ -33,7 +33,7 @@ fn empty_module() -> LensModule {
     LensModule::from_bytes(vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
 }
 
-async fn create_user(db: &Arc<DB<RegolithStore>>, txn: &LentTxn<RegolithStore>, name: &str) {
+async fn create_user(db: &Arc<DB>, txn: &LentTxn, name: &str) {
     let users = query::parse_sdl(SDL)
         .unwrap()
         .into_iter()
@@ -48,7 +48,7 @@ async fn create_user(db: &Arc<DB<RegolithStore>>, txn: &LentTxn<RegolithStore>, 
 }
 
 /// Every collection the provider lists, as it answers them.
-async fn view(provider: &TxnCollectionProvider<RegolithStore>) -> Vec<Arc<CollectionVersion>> {
+async fn view(provider: &TxnCollectionProvider) -> Vec<Arc<CollectionVersion>> {
     let mut names = provider.list_collections().await.unwrap();
     names.sort_unstable();
     let mut collections = Vec::new();
@@ -62,7 +62,7 @@ async fn view(provider: &TxnCollectionProvider<RegolithStore>) -> Vec<Arc<Collec
 fn writing_documents_keeps_the_stamp() {
     workers::block_on(async {
         let db = db().await;
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(false).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());
         let provider = TxnCollectionProvider::new(db.clone(), &txn);
         create_user(&db, &txn, "first").await;
 
@@ -77,13 +77,15 @@ fn writing_documents_keeps_the_stamp() {
     .unwrap()
 }
 
-/// Staging a migration rewrites definitions and owes a reindex without
-/// touching the transaction's catalog: its writes move the stamp.
+/// Staging a migration rewrites definitions and owes a reindex, and drops the
+/// collections the transaction had cached so each is read again from what it
+/// wrote: its writes and its catalog move the stamp, and it stays the same
+/// transaction.
 #[test]
 fn staging_a_migration_moves_the_stamp_through_its_writes() {
     workers::block_on(async {
         let db = db().await;
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(false).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());
         let provider = TxnCollectionProvider::new(db.clone(), &txn);
         let users = provider.get_collection("Users").await.unwrap().unwrap();
 
@@ -93,7 +95,8 @@ fn staging_a_migration_moves_the_stamp_through_its_writes() {
         db.set_migration_in_txn(&txn, config, None).await.unwrap();
 
         let [moved_serial, moved_generation, moved_writes] = txn.view_stamp().unwrap();
-        assert_eq!((moved_serial, moved_generation), (serial, generation));
+        assert_eq!(moved_serial, serial);
+        assert_ne!(moved_generation, generation);
         assert!(moved_writes > writes);
         assert_ne!(provider.view_stamp(), stamp);
         assert!(provider
@@ -138,7 +141,7 @@ fn keys_outside_the_counted_ones_change_nothing_the_provider_answers() {
         let config = LensConfig::new(&users.version_id, "users-next", empty_module());
         db.set_migration(config, None).await.unwrap();
 
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(false).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());
         create_user(&db, &txn, "first").await;
         let index = users.indexes.first().unwrap().id.to_string();
         let system = txn.systemstore().unwrap();

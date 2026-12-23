@@ -8,7 +8,7 @@
 use super::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
 use crate::index::error::Result;
 use crate::index::vector::store::{Node, NodeId, VectorNodeStore};
-use defra_core::vector::{Element, Metric};
+use defra_core::vector::Metric;
 
 /// Every live node, scored and ranked.
 #[derive(Debug, Clone)]
@@ -45,12 +45,12 @@ where
         EngineKind::Flat
     }
 
+    fn metric(&self) -> Metric {
+        self.metric
+    }
+
     /// No graph to maintain, so a node is stored with no layers at all.
-    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
-    where
-        E: Element,
-    {
-        let vector = self.metric.prepare(vector);
+    async fn insert_prepared(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()> {
         self.store
             .put_node(Node {
                 id,
@@ -62,7 +62,9 @@ where
     }
 
     async fn delete(&mut self, id: NodeId) -> Result<bool> {
-        let Some(mut node) = self.store.get_node(id).await? else {
+        // The value as stored: a trained node has no vector of its own, and
+        // putting it back must not reintroduce one.
+        let Some(mut node) = self.store.get_node_stored(id).await? else {
             return Ok(false);
         };
         if node.deleted {
@@ -75,66 +77,75 @@ where
 
     /// `effort` is ignored: an exhaustive scan has no accuracy to trade. Holds
     /// `k` results rather than scoring the whole corpus and sorting.
-    async fn search_where<E, A>(
+    async fn search_prepared(
         &self,
-        query: &[E],
+        query: &[f32],
         k: usize,
         _effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
         if k == 0 {
             return Ok(Vec::new());
         }
-        let query = self.metric.prepare(query);
-
-        search_prepared(&self.store, self.metric, &query, k, admit).await
+        Ok(
+            scan_nearest(&self.store, self.metric, query, k, usize::MAX, admit)
+                .await?
+                .unwrap_or_default(),
+        )
     }
 }
 
-pub(super) async fn search_prepared<S, A>(
-    store: &S,
+/// Ranks a complete scan, or returns `None` if the store exceeds the budget.
+pub(super) async fn scan_nearest(
+    store: &dyn VectorNodeStore,
     metric: Metric,
     query: &[f32],
     k: usize,
-    admit: &A,
-) -> Result<Vec<Neighbor>>
-where
-    S: VectorNodeStore,
-    A: Admit,
-{
+    budget: usize,
+    admit: &dyn Admit,
+) -> Result<Option<Vec<Neighbor>>> {
     // The farthest kept candidate is on top, so the heap can discard it
     // without sorting the entire corpus.
     let mut best = std::collections::BinaryHeap::new();
-    store
-        .iterate_nodes(|node| {
-            if !admit.admits(node.id) {
-                return Ok(());
-            }
-            let distance = metric.distance_stored(query, &node.vector);
-            best.push(Ranked {
+    let exhausted = store
+        .scan_nodes_admitted(budget, admit, &mut |node| {
+            let candidate = Ranked {
                 id: node.id,
-                distance,
-            });
-            if best.len() > k {
-                best.pop();
+                distance: metric.distance_stored(query, &node.vector),
+            };
+            if best.len() < k {
+                best.push(candidate);
+            } else if let Some(mut worst) = best.peek_mut() {
+                if candidate < *worst {
+                    *worst = candidate;
+                }
             }
             Ok(())
         })
         .await?;
 
-    let mut out: Vec<Ranked> = best.into_vec();
-    out.sort();
-    Ok(out
-        .into_iter()
-        .map(|r| Neighbor {
-            id: r.id,
-            distance: r.distance,
-        })
-        .collect())
+    Ok(exhausted.then(|| {
+        best.into_sorted_vec()
+            .into_iter()
+            .map(|r| Neighbor {
+                id: r.id,
+                distance: r.distance,
+            })
+            .collect()
+    }))
+}
+
+/// [`scan_nearest`] over the whole store: the exact ranking, however large.
+pub(super) async fn search_prepared(
+    store: &dyn VectorNodeStore,
+    metric: Metric,
+    query: &[f32],
+    k: usize,
+    admit: &dyn Admit,
+) -> Result<Vec<Neighbor>> {
+    Ok(scan_nearest(store, metric, query, k, usize::MAX, admit)
+        .await?
+        .unwrap_or_default())
 }
 
 /// Nearest is least, so the heap's top is the worst kept result.

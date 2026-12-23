@@ -333,6 +333,23 @@ fn test_build_mapping_with_alias() {
     assert_eq!(mapping.render_keys[0].key, "userName");
 }
 
+#[test]
+fn test_build_mapping_includes_order_only_field_without_rendering_it() {
+    let planner = Planner::new(vec![make_test_collection()]);
+    let collection = planner.collection("Users").unwrap();
+
+    let select = Select::new("Users")
+        .with_field(Field::new("name"))
+        .with_order(OrderBy::new().with_condition(OrderCondition::new("age", OrderDirection::Asc)));
+
+    let mapping = planner.build_mapping(&select, collection).unwrap();
+
+    assert!(mapping.has_field("age"));
+    assert_eq!(mapping.try_find_index_from_render_key("age"), None);
+    assert_eq!(mapping.render_keys.len(), 1);
+    assert_eq!(mapping.render_keys[0].key, "name");
+}
+
 // === Index-Aware Planning Tests ===
 
 #[test]
@@ -587,6 +604,69 @@ fn test_plan_result_uses_index_method() {
         assert!(!result_no_filter.uses_index());
     })
     .unwrap()
+}
+
+#[test]
+fn ordered_page_uses_the_matching_suffix_in_both_catalog_orders() {
+    let mut collections = crate::parse_sdl(
+        "type Event { tenant: String room: String author: String state: String seq: Int key: String }",
+    )
+    .unwrap();
+    let events = &mut collections[0];
+    let scoped = |name| {
+        IndexDescription::new(name)
+            .with_field("tenant", false)
+            .with_field("room", false)
+            .with_field("author", false)
+    };
+    events.indexes = vec![
+        scoped("jobs")
+            .with_field("state", false)
+            .with_field("key", false),
+        scoped("timeline")
+            .with_field("seq", false)
+            .with_field("key", false),
+    ];
+    for _ in 0..2 {
+        let planner = Planner::new(vec![events.clone()]);
+        let runtime = crate::sagax_bridge::SagaxRuntime::new(Default::default()).unwrap();
+        for (field, direction, expected) in [
+            ("seq", "DESC", "timeline"),
+            ("seq", "ASC", "timeline"),
+            ("state", "ASC", "jobs"),
+        ] {
+            let query = format!(
+                r#"{{ Event(filter: {{tenant: {{_eq: "n"}}, room: {{_eq: "s"}}, author: {{_eq: "r"}}}}, order: [{{{field}: {direction}}}, {{key: {direction}}}], limit: 10) {{ key }} }}"#
+            );
+            let select = &crate::query_parse::parse_query(&query).unwrap()[0];
+            let (scan, ordered) = planner.try_select_index(select, events).unwrap();
+            assert_eq!(scan.index_name, expected);
+            assert!(ordered);
+            let lowered = crate::sagax_bridge::lower::lower_select(
+                select,
+                planner.collection("Event").unwrap(),
+                &runtime,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+            let lowered = lowered.index_scan.unwrap().params;
+            assert_eq!(lowered.index_name, expected);
+            for params in [scan, lowered] {
+                assert!(
+                    matches!(params.scan_type, IndexScanType::PrefixScan { reverse, .. } if reverse == (direction == "DESC"))
+                );
+            }
+        }
+        let mixed = crate::query_parse::parse_query(
+            r#"{ Event(filter: {tenant: {_eq: "n"}, room: {_eq: "s"}, author: {_eq: "r"}}, order: [{seq: DESC}, {key: ASC}], limit: 10) { key } }"#,
+        )
+        .unwrap();
+        let (scan, ordered) = planner.try_select_index(&mixed[0], events).unwrap();
+        assert!(!ordered);
+        assert_eq!(scan.index_name, events.indexes[0].name);
+        events.indexes.reverse();
+    }
 }
 
 #[test]

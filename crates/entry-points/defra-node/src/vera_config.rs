@@ -23,6 +23,12 @@ pub struct VeraConfig {
     /// after a switch every verified read fails, and access decisions with
     /// them, until it is configured. The start says so in a warning.
     pub genesis_id: Option<[u8; 32]>,
+    /// The trust root of a home, whose finality `consensus_key` does not
+    /// verify: a Vera node embedded in another DefraDB node of the account
+    /// (`EmbeddedVeraTrust::home`). With it the provider verifies under the
+    /// home's committees from epoch 0 and ignores `consensus_key` and
+    /// `genesis_id`.
+    pub home: Option<vera::vera_rs::HomeTrust>,
     /// The deployment the node's worker signs for.
     pub deployment_id: u64,
     /// The actor that owns this node's policies.
@@ -32,7 +38,7 @@ pub struct VeraConfig {
     pub worker_dir: PathBuf,
     /// Holds the worker's signing key.
     pub keyring: Arc<dyn keyring::Keyring>,
-    /// Timeouts for requests and receipts.
+    /// Request and receipt timeouts and the trust period for verified revisions.
     pub tuning: vera::AcpTuning,
 }
 
@@ -43,6 +49,10 @@ impl fmt::Debug for VeraConfig {
             .field("rpc_address", &self.rpc_address)
             .field("consensus_key", &self.consensus_key)
             .field("genesis_id", &self.genesis_id.map(hex::encode))
+            .field(
+                "home",
+                &self.home.as_ref().map(|home| hex::encode(home.genesis)),
+            )
             .field("deployment_id", &self.deployment_id)
             .field("worker_dir", &self.worker_dir)
             .field("tuning", &self.tuning)
@@ -55,6 +65,7 @@ impl PartialEq for VeraConfig {
         self.rpc_address == other.rpc_address
             && self.consensus_key == other.consensus_key
             && self.genesis_id == other.genesis_id
+            && self.home == other.home
             && self.deployment_id == other.deployment_id
             && self.actor == other.actor
             && self.worker_dir == other.worker_dir
@@ -69,8 +80,9 @@ impl Eq for VeraConfig {}
 /// the node's worker acts under.
 #[derive(Clone)]
 pub enum VeraActor {
-    /// A 32-byte secp256k1 private key this process holds.
-    Secp256k1Key(Vec<u8>),
+    /// A 32-byte secp256k1 private key this process holds, wiped when the
+    /// last copy of the configuration goes.
+    Secp256k1Key(zeroize::Zeroizing<Vec<u8>>),
     /// A signer for a key of any type vera.rs accepts (secp256k1, Ed25519,
     /// P-256), which may be held outside the process. The node builds every
     /// delegation itself and sends one only when the signer's signature

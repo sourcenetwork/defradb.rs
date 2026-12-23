@@ -14,7 +14,7 @@ use std::sync::Arc;
 use acp::nac::NodePermission;
 use defra_core::RequestContext;
 use schema::{CollectionVersion, EncryptedIndexDescription};
-use storage::corekv::{IterOptions, Key, OnCommit, Store};
+use storage::corekv::{IterOptions, Key, OnCommit};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
 
 use crate::collection::loader::load_collection_from_systemstore_query;
@@ -23,10 +23,7 @@ use crate::error::{Error, Result};
 use crate::txn::DbTxn;
 use crate::DB;
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Add an equality encrypted index on `field` of `collection` as
     /// `context`, checking node access in the transaction that writes it.
     pub async fn add_encrypted_index_as(
@@ -45,6 +42,7 @@ where
                     &db,
                     &context,
                     txn,
+                    &collection,
                     NodePermission::EncryptedIndexAdd,
                 )
                 .await?;
@@ -104,6 +102,7 @@ where
                     &db,
                     &context,
                     txn,
+                    &collection,
                     NodePermission::EncryptedIndexDelete,
                 )
                 .await?;
@@ -126,6 +125,7 @@ where
                 self,
                 context,
                 &txn,
+                collection,
                 NodePermission::EncryptedIndexList,
             )
             .await?;
@@ -158,30 +158,28 @@ where
     }
 }
 
-async fn check_encrypted_index_access_in<S>(
-    db: &DB<S>,
+async fn check_encrypted_index_access_in(
+    db: &DB,
     context: &RequestContext,
-    txn: &DbTxn<S>,
+    txn: &DbTxn,
+    collection: &str,
     permission: NodePermission,
-) -> Result<()>
-where
-    S: Store,
-{
-    for needed in [NodePermission::CollectionGet, permission] {
-        db.check_node_access_in_txn(context, txn.acpstore()?, needed)
-            .await?;
-    }
-    Ok(())
+) -> Result<()> {
+    let target = txn.get_collection(collection).await?;
+    db.check_collection_or_node_permissions_in_txn(
+        context,
+        txn.acpstore()?,
+        target.as_ref().map(|col| col.collection_id()),
+        &[NodePermission::CollectionGet, permission],
+    )
+    .await
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Add an equality encrypted index on `field` of `collection`, in `txn`.
     pub async fn add_encrypted_index_in(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection: &str,
         field: &str,
     ) -> Result<()> {
@@ -207,7 +205,7 @@ where
     /// Delete the encrypted index on `field` of `collection`, in `txn`.
     pub async fn delete_encrypted_index_in(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection: &str,
         field: &str,
     ) -> Result<()> {
@@ -227,11 +225,7 @@ where
 
     /// The fields of `collection` that carry an encrypted index, as `txn`
     /// sees the definition.
-    pub async fn encrypted_indexes_in(
-        &self,
-        txn: &DbTxn<S>,
-        collection: &str,
-    ) -> Result<Vec<String>> {
+    pub async fn encrypted_indexes_in(&self, txn: &DbTxn, collection: &str) -> Result<Vec<String>> {
         let found = definition_in(txn, collection).await?;
         if self.is_collection_forbidden(found.collection_id())?
             && !txn.was_collection_created(found.collection_id())
@@ -252,7 +246,7 @@ where
     /// `ListAllEncryptedIndexes` leaves it out.
     pub async fn all_encrypted_indexes_in(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
     ) -> Result<Vec<(String, Vec<String>)>> {
         let mut all = Vec::new();
         for name in collection_names_in(txn).await? {
@@ -278,12 +272,7 @@ where
     /// Change `collection`'s active definition with `change` and stage it on
     /// `txn`. The rest of `txn` reads the new definition, and the shared
     /// cache takes it once `txn` commits.
-    async fn rewrite_definition_in<F>(
-        &self,
-        txn: &DbTxn<S>,
-        collection: &str,
-        change: F,
-    ) -> Result<()>
+    async fn rewrite_definition_in<F>(&self, txn: &DbTxn, collection: &str, change: F) -> Result<()>
     where
         F: RewriteDefinitionInCallback,
     {
@@ -318,10 +307,7 @@ where
 }
 
 /// The names of the collections `txn` stores an active definition for.
-async fn collection_names_in<S>(txn: &DbTxn<S>) -> Result<Vec<String>>
-where
-    S: Store,
-{
+async fn collection_names_in(txn: &DbTxn) -> Result<Vec<String>> {
     let prefix = CollectionNameKey::name_prefix();
     let systemstore = txn.systemstore()?;
     let mut iter = systemstore
@@ -345,10 +331,7 @@ where
 }
 
 /// `collection`'s active definition as `txn` stores it.
-async fn definition_in<S>(txn: &DbTxn<S>, collection: &str) -> Result<Collection>
-where
-    S: Store,
-{
+async fn definition_in(txn: &DbTxn, collection: &str) -> Result<Collection> {
     load_collection_from_systemstore_query(&txn.systemstore()?, collection)
         .await?
         .ok_or_else(|| Error::CollectionNotFound(collection.to_owned()))

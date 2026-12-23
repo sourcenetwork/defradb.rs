@@ -51,10 +51,7 @@ impl AccessHooks {
         self
     }
 
-    pub(crate) fn install<S>(&self, database: &db::DB<S>)
-    where
-        S: storage::corekv::Store,
-    {
+    pub(crate) fn install(&self, database: &db::DB) {
         let governance = MergeGovernance::new(self.governed.iter().cloned());
         database.set_merge_governance(match &self.merge {
             Some(validator) => governance.with_validator(validator.clone()),
@@ -62,11 +59,7 @@ impl AccessHooks {
         });
     }
 
-    pub(crate) fn apply<F, R>(&self, runner: query::QueryRunner<F, R>) -> query::QueryRunner<F, R>
-    where
-        F: query::runner::DocFetcher + 'static,
-        R: query::txn::TransactionRegistry,
-    {
+    pub(crate) fn apply(&self, runner: query::QueryRunner) -> query::QueryRunner {
         let runner = match &self.read {
             Some(validator) => runner.with_read_validator(validator.clone()),
             None => runner,

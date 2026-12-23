@@ -1,3 +1,22 @@
+# `defra.node.identity.absent`: An identity-less Rust node returns null
+
+- **Parents:** ["go.node.identity"]
+- **Scenarios:** ["node::identity::a_node_without_an_identity_returns_null"]
+
+A Rust node configured without any node identity returns JSON `null` from `GET /api/v0/node/identity` and `client node-identity`, and the in-process client observes the same absence. It does not return an object whose identity fields are null or invent an identity. A node that has an identity still returns its DID and public key as `go.node.identity` describes. This covers Rust's optional identity; Go's ordinary node configuration always creates an identity.
+
+# `defra.node.p2p_application_topics`: An embedder publishes and subscribes to application P2P topics
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::application_topics::a_listed_publisher_reaches_the_subscriber_with_its_identity", "net::application_topics::a_peer_off_the_allow_list_is_refused_and_counted", "net::application_topics::a_full_subscription_keeps_64_messages_and_counts_the_rest", "net::application_topics::names_and_payloads_over_the_limits_are_refused_and_not_sent", "net::application_topics::a_revoked_publishers_later_messages_are_not_delivered", "net::application_topics::a_node_without_pinc_refuses_application_topics", "net::application_topics::a_held_subscription_ends_when_its_node_shuts_down"]
+- **Scope:** "in-process client only: application topics are a Rust embedder API on `Node`, with no HTTP, CLI, FFI or Go surface"
+
+An embedder running the pinc transport can call `Node::subscribe_p2p_topic` and `Node::publish_p2p_topic` with an application topic name such as `station/up`. These are methods of the embedded `Node` only; no HTTP route, CLI command or C API reaches them. The name must be non-empty and must not start, end, or repeat `/`, otherwise the call fails with `invalid request: application topic name must be non-empty and must not start, end, or repeat '/'`, and it is at most 244 bytes, so that its wire topic fits pinc's 255 bytes, otherwise the call fails with `invalid request: application topic name is <size> bytes, over the 244 byte limit`. The wire topic is always `/defra-app/<name>`.
+
+Every subscription names who may publish to it: a list of pinc peer ids, or any peer the node admits (`P2pTopicPublishers::AnyAdmittedPeer`), which is never the default, so an open topic is a choice the embedder makes. An empty list admits no peer, so only the node's own publishes, which it does not receive, are on it. A peer id that is not one fails the subscription with `invalid request: application topic publisher <id> is not a pinc peer id: <reason>`. The receiving node checks each message's publisher, the pinc identity whose signature pinc verified, against the subscription's list before the message reaches the subscription; a message from a peer the list does not name is dropped and counted (`P2pTopicSubscription::refused_publishers`). A topic is therefore an access boundary only as far as its subscriptions' lists make it one.
+
+An application payload is at most one pinc topic message, 65,536 bytes (`Node::max_p2p_topic_payload()`); a larger payload fails with `invalid request: application topic payload is <size> bytes, over the 65536 byte limit` and is not sent. A subscriber receives each message with the application topic name, the publisher's pinc peer id, and the original bytes. A subscription holds 64 undelivered messages; a message for a full subscription is dropped and counted (`P2pTopicSubscription::dropped_full`). Dropping a subscription removes it from the node, which then stays joined to the pinc topic. When the node shuts down, every subscription an embedder still holds returns the messages it already holds and then ends (`recv` returns `None`), and a new subscription is refused. The end is final: once `recv` has returned `None`, it and `try_recv` return nothing more, and the receiver is closed so a delivery under way at the shutdown cannot queue another message for it; such an offer is dropped, uncounted. The race needs a registry snapshot held across `close`, which no testo action can schedule, so the unit test `a_message_queued_after_the_end_is_not_handed_over` covers it. pinc drops a message whose publisher this node revoked (`deny_p2p_peer`) before the node sees it; a message pinc handed over before the revocation is still delivered. Application messages share the node's admission lane for P2P events with replication. These operations require pinc and fail with `application topics require the pinc transport` on a node with no P2P.
+
 # `defra.node.query_timeout`: The query timeout bounds every step of a GraphQL request
 
 - **Parents:** ["defra"]
@@ -60,13 +79,51 @@ without asking the validator or calling the truncator.
 
 Node options an embedder (`NodeBuilder`), a C caller (`NodeInitOptions`) and `defradb start` set the same way, read by the node itself rather than by one of its surfaces.
 
+# `defra.node.start.go_datastore`: A Go DefraDB datastore is refused at start with what to do
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::go_datastore::a_go_badger_datastore_is_refused_with_what_to_do", "crates/entry-points/cli/tests/integration/go_datastore.rs::the_binary_refuses_a_go_datastore_before_start_and_storage_stats"]
+
+A node whose data directory holds the Badger datastore Go DefraDB writes there (a `MANIFEST` that starts with Badger's magic text `Bdgr`, or a `KEYREGISTRY` file), as a rootdir Go DefraDB created does, does not start. It fails before the storage engine opens the directory, so nothing in it changes, with `` the data directory '<path>' holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; stop the Go node, convert its root directory to a block backup with `defradb-convert <go-root> -o <file.car>`, start this node on an empty data directory (another --rootdir or datastore.path), and import that backup with `defradb client backup import <file.car>` ``. The conversion carries the collections with the documents, so starting on an empty directory and importing the converted backup needs no schema step.
+
+`defradb start --rootdir <go rootdir>` opens `config.data_path()` in its own process, and `defradb storage stats` opens it read-only; `crates/entry-points/cli/tests/integration/go_datastore.rs` runs the binary for both commands against a rootdir whose `data` folder holds Badger's `MANIFEST` header: it asserts the non-zero exit, the message above on stderr, and that the folder still holds only that `MANIFEST` with its bytes unchanged.
+
 # `defra.node_options.development`: Development mode is a node option
 
 - **Parents:** ["defra.node_options"]
-- **Scenarios:** ["node::development::a_development_node_serves_the_dump", "node::development::a_node_is_not_in_development_mode_by_default", "node_settings_tests::development_mode_is_off_unless_the_caller_turns_it_on"]
-- **Scope:** "rust-http and cli in testo: the development-only operations are refused at the HTTP API until the core carries the gates (#3717), so the in-process client meets no gate and go-http runs Go's own node"
+- **Scenarios:** ["node::development::a_node_is_not_in_development_mode_by_default", "node_settings_tests::development_mode_is_off_unless_the_caller_turns_it_on"]
 
-Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The node's HTTP API reads it: a node in development mode serves `GET /api/v0/debug/dump` (and purge, backup import and export, and lens modules named by a path on the node's disk), and one without it answers `dump is only available in development mode`. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
+Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The database reads it, so every client meets the same answer: the embedded node, its HTTP API, the CLI and FFI. A node out of development mode refuses a dump, a purge, a backup export or import, a store backup (the last three when node access control is off: `defra.backup.car.access`, `defra.backup.store.access`), a lens module named by a file path on its disk, and a node access control purge; a client's own `--development` flag changes none of that. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
+
+# `defra.node_options.development.dump`: Only a development node serves the dump
+
+- **Parents:** ["defra.node_options.development"]
+- **Scenarios:** ["node::development::a_development_node_serves_the_dump", "node::development::a_node_is_not_in_development_mode_by_default", "node_settings_tests::print_dump_logs_the_stores_keys", "node_settings_tests::a_node_out_of_development_mode_refuses_the_dump"]
+
+A node in development mode lists its store's keys on `dump` (`GET /api/v0/debug/dump`, `defradb client dump`, `defra_print_dump`). A node out of development mode refuses it on every client with `dump is only available in development mode` (HTTP status 403). `defradb server-dump`, which reads a data directory no node serves, is not refused.
+
+This is an intentional divergence from Go, whose `PrintDump` is served on any node: Go only writes the store to its own log, while this dump hands the store's keys to the caller. testo cannot show it under go-http, because a Go node's dump returns no lines to the caller (`debug.dump` is an unsupported op on a Go node), so it is recorded here rather than in `.github/testo/divergences.txt`.
+
+# `defra.node_options.development.purge`: Only a development node purges its database
+
+- **Parents:** ["defra.node_options.development"]
+
+A purge (`POST /api/v0/purge`, `defradb client purge --force`, `Node::purge_as`) is refused on a node out of development mode; `defra.store_purge.dev_mode` says how, and that the node's own option decides whichever way the purge is asked for. A node in development mode still needs a purge handler (`NodeBuilder::with_purge_handler`) to wipe its store and restart; without one it refuses the purge in either mode, `defra.store_purge.no_handler` says how.
+
+# `defra.node_options.development.lens_path`: Only a development node reads a lens module from a file
+
+- **Parents:** ["defra.node_options.development"]
+- **Scenarios:** ["node::development::a_development_node_reads_a_lens_module_from_a_file", "node::development::a_node_out_of_development_mode_refuses_a_lens_module_from_a_file"]
+
+A lens (adding a lens, setting a migration, a collection patch's migration) whose module names a file path is read from the node's disk only in development mode. Out of development mode it fails on every client with `file path not allowed: a lens module is read from a file path only in development mode; use inline module bytes instead`, and no lens is added. A module given as inline bytes is taken in either mode.
+
+# `defra.node_options.development.nac_purge`: Only a development node purges its node access control
+
+- **Parents:** ["defra.node_options.development"]
+- **Scenarios:** ["node_settings_tests::purging_node_access_control_resets_it", "node_settings_tests::a_node_out_of_development_mode_keeps_its_node_access_control"]
+- **Scope:** "FFI only: `defra_acp_nac_purge` is the one surface that purges node access control, and testo has no FFI client"
+
+An admin's node access control purge (`defra_acp_nac_purge`, Go's `PurgeNACState`) on a node in development mode resets node access control to `not configured`. On a node out of development mode it fails with `NAC purge is only allowed in dev mode` and node access control stays `enabled`. This holds for an embedded node (`NodeBuilder`, FFI) and `defradb start` alike.
 
 # `defra.node_options.nac_owner`: A node started with a node ACP owner is owned by that DID
 
@@ -81,3 +138,118 @@ Development mode is off unless the node is started with it: `NodeBuilder::with_d
 - **Scenarios:** ["node::node_acp_owner::a_restart_naming_another_owner_keeps_the_first", "commands::start::server_acp::nac_tests::the_owner_flag_owns_nac_from_its_first_setup_on"]
 
 The owner is recorded only when node ACP is first set up on the store. A later start naming another owner still starts, keeps the first owner and logs the warning `node ACP keeps the owner it was first set up with; the owner given at startup is ignored`: the first owner still adds a node ACP relationship, and the newly named one adding one fails with `not authorized to perform operation. Permission: add-nac-relation`.
+
+# `defra.node_options.genesis_readers`: A C host names, per collection, the genesis field that grants a reader
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["genesis_reader_tests::a_genesis_reader_option_needs_a_node_identity", "genesis_reader_tests::a_genesis_reader_option_starts_with_an_identity", "genesis_reader_tests::a_malformed_genesis_reader_option_is_refused", "genesis_reader_tests::a_replica_grants_the_reader_its_genesis_names", "genesis_reader_tests::a_replica_whose_identity_is_a_remote_signer_grants_the_reader_its_genesis_names"]
+- **Scope:** "C API only: a Rust host installs a `DocumentMutationProjector` instead (`NodeBuilder::with_document_projector`), and `defradb start` takes no such option"
+
+`genesis_readers` in `DefraNodeInitOptions` is a comma-separated list of `Collection=field` pairs, such as `"Notes=addressee,Records=reader"`. For a collection it names, the field holds the DID a document's genesis grants the `reader` relation, so the field must be declared `@immutable`. A node grants that reader when it first registers a replicated document whose genesis names the node's own DID: the document carries its own initial reader across the network. The node's own DID is its identity at the merge: after `defra_node_set_identity` gives the node another identity, a document registered from then on grants the new identity and not the old one, and after it clears the identity, nobody; a grant already made stays. A node never grants another node's DID, and the creating node grants nothing under the local document access provider. Only a collection the option names registers a replicated document on the replica: there the genesis signer owns it and nobody but the owner and the granted reader reads it. Without the option, a replica leaves a replicated document unregistered, which the local provider reads as public, as in Go. An empty value installs nothing. Anything else that is not exactly one `Collection=field` pair fails the node's start with a message starting `genesis readers: ` — a missing `=`, an empty side, an extra `=`, a name with whitespace in it, or a collection named twice (`genesis readers: collection "Notes" is named twice`).
+
+The configured reader is the node's identity, so the node needs one it keeps: `identity_ptr` names it, signing need not be enabled, and the identity's key may stay on the host with a remote signer. With signing turned off and no `identity_ptr`, the node refuses to start with `genesis_readers needs a node identity this node keeps: signing is disabled and identity_ptr is unset, so no document can name this node`.
+
+# `defra.node_options.compiled_queries`: A node compiles the queries it runs
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["node::compiled_queries::a_query_answers_the_same_with_compiled_queries_off", "node::compiled_queries::a_node_reports_the_queries_it_compiled"]
+
+A node compiles the queries it runs and keeps the compiled form, so a query of a shape it has already seen costs less. Compiling changes no answer: the rows, their order, their field values and every error are the same on a node with compiled queries on and on one with them off, for every query, including one the node does not compile. Compiled queries are on unless the node is started without them: `NodeBuilder::with_compiled_queries(false)`, `api.compiled_queries: false` in the config file, or `defradb start --no-compiled-queries`. Queries that differ only in the values they compare against share one compiled form. `Node::compiled_query_stats` reports how many queries a compiled form answered, how many of those it answered from a remembered request, how many query shapes the node prepared for the first time, how many it compiled to machine code, and how many it read back from disk; on a node started without compiled queries it reports `None`.
+
+# `defra.node_options.compiled_queries.cache`: Compiled queries are kept on disk, within a size limit
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["node::compiled_queries::a_node_on_disk_keeps_its_compiled_queries_across_a_restart", "node::compiled_queries::the_compiled_query_directory_stays_within_its_limit", "node::compiled_queries::a_node_in_memory_writes_no_compiled_query_file", "node::compiled_queries::a_compiled_query_limit_under_the_minimum_fails_startup", "node::compiled_queries::a_purge_removes_the_compiled_query_files"]
+
+A node whose store is on disk keeps the compiled queries it writes in the directory `compiled-queries` inside the store's directory, in files ending in `.sgax`, and reads them back at its next start, before it answers its first query, so a query it compiled before the restart is not compiled again. Adding or changing a collection ends every compiled query written before the change, on disk and in memory: each is compiled again when it next earns it. A query is written only once it is compiled to machine code. The files in that directory never add up to more than the limit, 512 MiB unless the node is started with another: `NodeBuilder::with_compiled_query_cache_bytes(<bytes>)`, `api.compiled_query_cache_bytes` in the config file, or `defradb start --compiled-query-cache-bytes <bytes>`; when the limit is reached the node removes the files it used least recently. A limit under 16 MiB fails the startup of a node whose store is on disk with `compiled query cache size must be at least 16777216 bytes; turn compiled queries off instead`. A node whose store is in memory keeps its compiled queries in memory only and writes no file. The directory holds nothing the node cannot make again: removing it while the node is stopped loses no data, and the node compiles its queries again. A node whose store is encrypted at rest encrypts the query shapes it keeps and signs its files with keys derived from the at-rest key; files written under another key are ignored and replaced. Wiping a node removes the directory with its store. A node on the embedded storage profile keeps smaller limits unless it is given one: 16 MiB on disk and 4 MiB in memory.
+
+# `defra.node_options.compiled_queries.cache.reopen`: A node closed and opened again on its store finds its compiled queries free
+
+- **Parents:** ["defra.node_options.compiled_queries.cache"]
+- **Scenarios:** ["node::compiled_queries::a_node_reopened_on_its_store_at_once_finds_its_compiled_queries_free"]
+- **Scope:** "in-process only: the compiled-query directory's lock and the worker pool belong to the process, and a node in a process of its own gives both up when it exits"
+
+When a node on disk shuts down from outside its workers, its worker pool stops only once each of its blocking threads has run the jobs handed to it and stopped, so nothing such a job holds outlives the shutdown: a compiled-query round still running when the node shuts down has let go of the `compiled-queries` directory by the time the shutdown returns, and dropping the node then frees the directory. Before that, the shutdown stops the compiled-query task and waits up to one second for the round it started; a round takes no further compile once its task was told to stop, so both waits are for at most the one compile under way. A shutdown called on a worker thread cannot wait for its own pool and leaves it to its owner (`Pool::stop` answers `OnWorker`), so this guarantee is for a shutdown the pool's owner runs. When the stop cannot start its waiting thread, it waits on its own caller under the same deadline instead of returning `Spawn`, so the guarantee holds there too. A node opened again at once on the same store, in the same process, after the previous one shut down and was dropped, therefore starts and answers its queries; it never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`. The pool waits for its blocking threads up to its shutdown deadline; a blocking job still running past it keeps running, and only then can it outlive the shutdown.
+
+# `defra.node_options.compiled_queries.repeated`: A node answers a repeated query from its text
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["node::compiled_queries::a_repeated_query_gives_the_same_answer_and_is_counted", "node::compiled_queries::a_repeated_query_follows_a_schema_change"]
+
+A node remembers each query it answered by the exact text of the request, and answers the same text again without parsing, checking or planning it. A remembered query is used only for a request with no variables, no operation name and no selected collection version, on a collection that is exactly as it was when the query was remembered and that has no policy, is not a view and is not chunked. A schema or index change therefore ends what was remembered for that collection: the next request runs the usual way and is remembered again. Node access control is checked on every request, so a caller refused on a fresh text is refused the same way on a remembered one. Remembering changes no answer and no error. Remembered queries use at most one sixteenth of the compiled queries memory limit, and when that is full the oldest are forgotten. `Node::compiled_query_stats` counts each such answer as `repeated`. A node with compiled queries off remembers nothing.
+
+# `defra.node_options.compiled_queries.sharing`: A node tells its peers the query shapes it compiled
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["node::compiled_queries::a_peer_compiles_a_query_shape_another_node_ran", "node::compiled_queries::a_node_with_sharing_off_tells_its_peers_nothing"]
+
+A node with P2P on tells its admitted peers each query shape it compiled to machine code after running it for its own clients, on the application topic `defradb/compiled-queries/1`. A peer that hears a shape it does not have prepares and compiles it in the background, so its first query of that shape finds it ready. A shape names collections, fields, operators, order and limits; it never carries a compared value, a document, or a query on a collection under an access policy. A node tells only the shapes it ran for its own clients, so a shape it only heard is never passed on, and a shape it heard never changes an answer: the node checks the shape against its own collections and refuses one that does not fit. Sharing is on unless the node is started with it off (`NodeBuilder::with_compiled_query_sharing(false)`, `api.compiled_query_sharing: false`, or `defradb start --no-compiled-query-sharing`), and a node with compiled queries off shares and accepts nothing. `Node::compiled_query_stats` reports the shapes a node shared, the shapes it received and prepared, the messages it refused, and the compiled shapes that did not reach its peers.
+
+# `defra.node.close.releases_compiled_query_cache`: Closing a node releases its compiled-queries directory
+
+- **Parents:** ["defra.node_options.compiled_queries.cache"]
+- **Scenarios:** ["defra_node::compiled_query_release::a_reopened_node_always_finds_its_compiled_query_directory_free", "node::compiled_queries::a_closed_node_leaves_its_compiled_query_directory_free"]
+
+A node holds its compiled-queries directory for as long as it is open, and a shutdown that succeeds (`Node::shutdown`, and with it `defradb start`'s shutdown) returns only once that directory is released: the close runs after the wait for a running round described in `defra.node_options.compiled_queries.cache`, so a close never meets a job still holding the store. A node built over the same store directory in the same process afterwards therefore never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`, over any number of open, close and reopen cycles. A close that fails fails the shutdown with `compiled queries could not close: <reason>`, and the directory stays locked until the runtime drops. A concurrent or later `Node::shutdown` caller sees that same failure, and `defradb start` exits with the error whether a purge or a signal stopped it.
+
+# `defra.node_options.compiled_queries.uncommitted_schema`: A compiled query never outlives or predates its collection's committed definition
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["acp::dac::query_fast_path::a_transaction_that_adds_a_collection_registers_nothing_until_it_commits", "acp::dac::query_fast_path::a_read_only_transaction_answers_without_remembering_the_query"]
+- **Scope:** "in-process only: the compiled-query report, and a transaction's uncommitted definition, are Rust surfaces with no HTTP, CLI or Go counterpart"
+
+A node's compiled queries and remembered queries describe committed definitions only. Adding or patching a collection, or creating or dropping an index, inside an explicit transaction changes nothing the node has compiled or remembered until that transaction commits; a transaction that discards leaves no trace, and another caller is answered from the committed definition throughout. A read whose compiled plan names an index that has since been dropped is answered by the ordinary path, not refused with an error, and the request may still succeed.
+
+A remembered query whose execution fails or times out reports that error once. It is never re-run from scratch, so a caller sees one error and one attempt, not two, and a timeout is not doubled. A collection's lens history that cannot be read fails the read rather than being served without its migrations.
+
+Query compilation never changes an answer or an error: the rows, their order, their field values and every error are the same on a node with compiled queries on and on one with them off.
+
+# `defra.node_options.vera_acp`: A C host decides document ACP on a Vera node
+
+- **Parents:** ["defra.node_options"]
+- **Scope:** "FFI only: `defradb start` and `NodeBuilder::with_vera` configure the same Vera document ACP, and testo has no FFI client"
+
+A C host started with `document_acp_type` `"vera"` decides document ACP on the Vera node its `vera_` options name, as `defradb start --document-acp-type vera` does: every access read is verified against the deployment's consensus key, or against a home's committees when the `vera_home_` options give its trust root, policies and registrations are submitted by the node's Vera worker, and `defra_node_options` reports `DocumentACPType` as `remote`. Go's `"remote"` names the same thing.
+
+# `defra.node_options.vera_acp.ffi_config`: The vera_ options configure the Vera node
+
+- **Parents:** ["defra.node_options.vera_acp"]
+- **Scenarios:** ["node::vera_tests::the_vera_options_configure_document_acp_on_a_vera_node", "node::vera_tests::remote_is_gos_name_for_vera", "node::vera_tests::the_rpc_address_scheme_is_kept_in_lowercase", "ws_url::tests::only_the_leading_scheme_is_replaced", "node::vera_tests::the_worker_keeps_its_journal_under_the_store_by_default", "node::vera_tests::the_node_identity_owns_the_policies_without_a_signer_key", "node::vera_tests::the_home_trust_options_configure_a_home_without_a_consensus_key", "node::vera_node_tests::a_c_host_decides_document_acp_on_a_vera_node"]
+
+`vera_rpc_address` is the Vera node's JSON-RPC address, an `http` or `https` URL whose scheme may be in any case and is kept in lowercase, and whose websocket subscription is the same URL with its leading scheme replaced by `ws` or `wss`, its path and query as written, `vera_consensus_key` its deployment's consensus key in hex, `vera_deployment_id` the deployment in decimal, and `vera_genesis_id`, optional, its genesis identifier as 32 bytes in hex with or without `0x`. A host of a Vera home, whose finality no consensus key verifies, gives its trust root instead in six `vera_home_` fields, each hex with or without `0x` except the decimal `vera_home_epoch_length`: `vera_home_genesis` its genesis identifier as 32 bytes, `vera_home_epoch_length` the blocks in each epoch, `vera_home_historical_key` its historical BLS group key, `vera_home_activation_commitment` the epoch-0 committee's commitment as 32 bytes, `vera_home_committee` the borsh-encoded epoch-0 committee, and `vera_home_creator` the creator's Ed25519 public key as 32 bytes. With the six fields `vera_consensus_key` and `vera_genesis_id` are ignored and reads are verified under the home's committees from epoch 0. The node's policies are owned by `vera_signer_key`, a raw 32-byte secp256k1 private key, or when it is null by the `identity_ptr` identity's secp256k1 key. The Vera worker journals its submissions in `vera_worker_dir`, or `<db_path>/vera-worker` when that is empty, and keeps its signing key in the host keyring (`peer_keyring_get` and `peer_keyring_set`) when one is set, else in a file keyring at `<worker dir>/keys` unlocked by `DEFRA_KEYRING_SECRET`.
+
+Identities other than the policies' owner act on the node's documents under their own authority: for an identity whose secp256k1, Ed25519 or P-256 key the library holds, the node signs that identity's Vera delegation itself, so it creates documents, reads what its relationships grant, and grants relationships on documents it owns, with no token from the host.
+
+# `defra.node_options.vera_acp.ffi_refused`: Vera options that cannot work fail the start
+
+- **Parents:** ["defra.node_options.vera_acp"]
+- **Scenarios:** ["node::vera_tests::each_required_vera_option_is_named_when_missing", "node::vera_tests::malformed_vera_options_are_refused", "node::vera_tests::a_partial_home_trust_is_refused", "node::vera_tests::malformed_home_trust_options_are_refused", "node::vera_tests::the_policies_need_a_secp256k1_owner", "node::vera_tests::an_in_memory_node_names_its_worker_directory", "node::vera_tests::the_worker_key_needs_a_keyring", "node::vera_tests::a_host_keyring_needs_both_callbacks", "node::vera_keyring::tests::the_keyring_directory_is_created_only_when_the_node_uses_it", "node::vera_tests::a_start_refused_for_an_option_leaves_no_keyring_directory", "node::vera_tests::a_worker_dir_that_is_a_file_is_refused", "node::vera_tests::a_worker_dir_inside_a_file_is_refused", "node::vera_tests::a_store_worker_dir_inside_a_file_is_refused", "node::vera_tests::vera_options_without_vera_document_acp_are_refused"]
+
+`defra_node_new` fails, and no node starts, with:
+- `<field> is required for document_acp_type "vera"` when `vera_rpc_address`, `vera_deployment_id`, or `vera_consensus_key` without a home trust root, is null or empty;
+- `vera_deployment_id '<value>' is not a deployment number in decimal`;
+- `vera_rpc_address: <cause>` for text that is not a URL, `vera_rpc_address: the scheme is <scheme>, not http or https` for a URL the Vera client cannot reach, `vera_rpc_address: the address must start with <scheme>://` for an http or https URL written without `//`, and `vera_rpc_address: the address holds a space or a control character` for one with a space or control character inside it;
+- `vera_consensus_key: <cause>` for text that is not a consensus public key in hex, with or without `0x`;
+- `vera_genesis_id: <n> bytes, not 32`, or `vera_genesis_id: <hex error>` for text that is not hex;
+- `<field> is required when any vera_home_ option is set` for each missing one of `vera_home_genesis`, `vera_home_epoch_length`, `vera_home_historical_key`, `vera_home_activation_commitment`, `vera_home_committee` and `vera_home_creator`;
+- `vera_home_genesis: <n> bytes, not 32`, `vera_home_genesis: <hex error>`, and the same for `vera_home_activation_commitment` and `vera_home_creator`; `vera_home_historical_key: <cause>` for a historical key that is not a consensus public key in hex, `vera_home_committee: <hex error>` for a committee that is not hex; `vera_home_epoch_length '<value>' is not a positive number in decimal`;
+- `vera_signer_key must be a 32-byte secp256k1 private key, got <n> bytes`, also when `vera_signer_key` is set and `vera_signer_key_len` is 0 or less: the `identity_ptr` identity owns the policies only when `vera_signer_key` is null;
+- `vera_signer_key is not a secp256k1 private key: <cause>` for 32 bytes that are not one, such as all zeros;
+- `document_acp_type "vera" needs vera_signer_key or a secp256k1 identity_ptr to own the node's Vera policies` with neither set, `document_acp_type "vera" requires a secp256k1 identity or vera_signer_key; the identity's key is <type>` for another key type, `document_acp_type "vera" needs the identity's secp256k1 private key, which the host keeps; pass it as vera_signer_key` for a secp256k1 identity whose key the host keeps (a remote signer), and `document_acp_type "vera" cannot sign with a bearer token identity; pass vera_signer_key` for an identity a bearer token stands for;
+- `vera_worker_dir is required for a node whose store is in memory: the Vera worker's journal must survive restarts`;
+- `vera_worker_dir: <path> is not a directory` when the worker directory, `vera_worker_dir` or the store's `vera-worker`, or the nearest of its parents that exists, is not a directory, `<path>` naming that file; a worker directory that does not exist yet is valid, and checking it creates nothing;
+- `vera_worker_dir: <worker dir>: <cause>` when the worker directory or a parent cannot be read;
+- `peer_keyring_get and peer_keyring_set must be set together` when only one of the two is set;
+- `the Vera worker keeps its signing key in a keyring: set peer_keyring_get and peer_keyring_set, or DEFRA_KEYRING_SECRET to unlock a file keyring at <worker dir>/keys` with no keyring;
+- `the vera_ options are set but document_acp_type is "local"; set it to "vera"` when a `vera_` option other than `vera_chain_id`, the `vera_home_` fields included, is set without choosing Vera.
+
+A start refused for one of these options creates no file keyring: the `<worker dir>/keys` directory is created only when the node first uses the keyring, after every option is read. A start that fails later, at the Vera node, keeps the worker's journal and keyring, which a later start reuses.
+
+A library built without the `vera` feature fails `"vera"` and `"remote"` with `this build does not include Vera ACP; rebuild with the vera feature`.
+
+# `defra.node_options.vera_acp.ffi_go_chain`: Go's chain ACP options stay refused
+
+- **Parents:** ["defra.node_options.vera_acp"]
+- **Scenarios:** ["node::startup_tests::every_go_chain_acp_option_is_refused", "node::startup_tests::empty_go_chain_slots_are_unset"]
+
+`remote_dac_log_id`, `remote_dac_grpc_address`, `remote_dac_comet_rpc_address` and `vera_chain_id` configure Go's chain ACP, which this implementation has no client for. Any of them set to a non-empty string fails `defra_node_new` with `not supported yet: Go's chain ACP options (remote_dac_ and vera_chain_id); for remote document ACP set document_acp_type "vera" and the vera_ options`. An empty string is unset.

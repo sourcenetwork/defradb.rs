@@ -26,7 +26,7 @@ impl Item {
 /// boundary, so an open chunk holds less than this, or a single item. A
 /// default-target chunk of items near 100 bytes reaches it with odds near
 /// e^-20, so a chunk that closes on a boundary first keeps its hash
-/// (`tests/golden.rs`).
+/// (`tests/integration/golden.rs`).
 pub const MAX_CHUNK_BYTES: usize = 64 * 1024;
 
 /// One chunk of one level, stored under its hash.

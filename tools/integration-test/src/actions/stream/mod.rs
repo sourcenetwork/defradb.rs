@@ -87,6 +87,11 @@ pub enum Handler {
     /// Releases its request, writes `started`, finishes and returns without
     /// reading past its request.
     Returns,
+    /// Releases its request, writes more than one receive-gather chunk and
+    /// finishes.
+    Chunks,
+    /// Releases its request, writes four bytes and finishes before eight.
+    Short,
 }
 
 /// A request limit: bytes, or a peer's share of the priority's budget.
@@ -119,6 +124,9 @@ pub struct ProtocolSpec {
     /// The handler's deadline; 30 s when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_millis: Option<u64>,
+    /// The most streams one peer may open for this protocol; the default when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_streams_per_peer: Option<usize>,
     #[serde(default)]
     pub handler: Handler,
 }
@@ -138,16 +146,22 @@ impl ProtocolSpec {
     pub fn protocol(&self) -> crate::Result<StreamProtocol> {
         let priority = self.priority()?;
         let share = defra_pinc::peer_share_bytes(priority);
-        Ok(StreamProtocol {
-            // ponytail: a test protocol's tag lives for the test process.
-            tag: Box::leak(self.tag.clone().into_bytes().into_boxed_slice()),
+        let max_message = match self.max_message {
+            Size::Bytes(bytes) => bytes,
+            Size::Share => share,
+            Size::AboveShare => share + 1,
+        };
+        // ponytail: a test protocol's tag lives for the test process.
+        let tag = Box::leak(self.tag.clone().into_bytes().into_boxed_slice());
+        let protocol = StreamProtocol::new(
+            tag,
             priority,
-            max_message: match self.max_message {
-                Size::Bytes(bytes) => bytes,
-                Size::Share => share,
-                Size::AboveShare => share + 1,
-            },
-            deadline: Duration::from_millis(self.deadline_millis.unwrap_or(30_000)),
+            max_message,
+            Duration::from_millis(self.deadline_millis.unwrap_or(30_000)),
+        );
+        Ok(match self.max_streams_per_peer {
+            Some(max) => protocol.with_max_streams_per_peer(max),
+            None => protocol,
         })
     }
 }
@@ -283,6 +297,19 @@ impl StreamHandler for TestHandler {
             Handler::Returns => {
                 stream.request.release();
                 if stream.send.write_all(STARTED).await.is_ok() {
+                    let _ = stream.send.finish().await;
+                }
+            }
+            Handler::Chunks => {
+                stream.request.release();
+                let bytes = vec![b'a'; 64 * 1024 + 1];
+                if stream.send.write_all(&bytes).await.is_ok() {
+                    let _ = stream.send.finish().await;
+                }
+            }
+            Handler::Short => {
+                stream.request.release();
+                if stream.send.write_all(b"abcd").await.is_ok() {
                     let _ = stream.send.finish().await;
                 }
             }

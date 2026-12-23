@@ -54,7 +54,7 @@ pub use transport::{
 };
 
 mod ecies_envelope;
-pub use ecies_envelope::{unwrap_with_private, wrap_for_requester};
+pub use ecies_envelope::refusal_from_wire;
 
 mod policy;
 pub use policy::{AccessPolicy, DocCollectionInfo, DocCollectionLookup, NodeAcpRead};

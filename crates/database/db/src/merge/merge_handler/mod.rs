@@ -5,7 +5,14 @@
 
 mod authorization;
 mod batch;
+
+/// The skip of a field block merged on its own whose owning document it
+/// cannot tell: the block is applied when its composite merges, which names
+/// it. A restore merges that composite after it, in file order.
+pub(crate) const FIELD_BLOCK_MERGED_VIA_COMPOSITE: &str =
+    "field block has no unambiguous owner; merged via its composite";
 mod block_reads;
+mod chunk_identity;
 mod chunk_signer;
 mod collection;
 pub mod composite;
@@ -15,6 +22,7 @@ pub mod composite_persist;
 mod create_gate;
 mod definition;
 mod definition_chunks;
+mod definition_pieces;
 mod dispatch;
 mod doc_identity;
 mod encryption;
@@ -31,12 +39,20 @@ pub mod hook;
 mod merge_keys;
 mod parked;
 mod parked_acp;
+mod policy_redrives;
 mod protected_update;
 mod recovery;
 mod replica_plan;
+#[cfg(test)]
+#[path = "../../../tests/merge/retry_wakes.rs"]
+mod retry_wakes;
 pub mod se_merge;
 mod signature;
 mod stale_version;
+pub(crate) use batch::{
+    drain_post_commit_actions, OrderedBroadcast, PendingFieldBlockFinalization, PendingMergeEvent,
+    PendingPostCommitAction,
+};
 pub(crate) use signature::verify_signature_data;
 
 pub use error::{HistoryRejection, MergeError};
@@ -49,13 +65,14 @@ use rapidhash::{RapidHashMap, RapidHashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+use blockstore::{Blockstore, DynBlockstore};
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::{
     Block, CollectionDefinitionDeltaPayload, CrdtDelta, FieldDefinitionDeltaPayload,
     IMMUTABLE_LINK_NAME,
 };
-use defra_core::merge::{BlockMetadata, MergeErrorDisposition, MergeHandler, MergeOutcome};
+use defra_core::merge::{BlockMetadata, MergeErrorDisposition, MergeOutcome};
 use document::{DocID, Document, NormalValue};
 use events::{MergeCompleteData, Message, Update};
 use schema::{
@@ -107,15 +124,11 @@ pub fn cid_set() -> CidSet {
 ///
 /// This handler decodes IPLD blocks, extracts CRDT deltas, and applies
 /// them to the database using the appropriate CRDT type.
-pub struct DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+pub struct DbMergeHandler {
     /// Reference to the database for creating transactions.
-    pub(crate) db: Arc<DB<S>>,
+    pub(crate) db: Arc<DB>,
     /// Reference to the blockstore for loading linked blocks.
-    pub(crate) blockstore: Arc<B>,
+    pub(crate) blockstore: Arc<DynBlockstore>,
     /// Shared parent-chain depth policy for identity and merge traversals.
     max_merge_depth: usize,
     history_mode: bool,
@@ -146,6 +159,9 @@ where
     /// `None` means this handler is on the legacy non-retry path.
     retry_decryption_keys: Option<RetryDecryptionKeys>,
     retry_prefetch_requested: Option<Arc<AtomicBool>>,
+    /// Request-scoped prepared external inputs (e.g. replacement embeddings for
+    /// late old-generation chunks), resolved outside regolith retry attempts.
+    retry_inputs: Option<Arc<query::prepared::PreparedInputMemo>>,
     /// Keys fetched before this merge's own transaction (see
     /// `merge_keys`): consulted before any request to the KMS.
     prepared_keys: Option<merge_keys::PreparedMergeKeys>,
@@ -157,6 +173,18 @@ where
     /// (pushlog + gossip + retries) don't fan out duplicate cross-peer
     /// fetches.
     prefetched_dek_cids: Arc<CidSet>,
+    /// Field blocks a collection block already read and judged, so the
+    /// composite merge uses those bytes instead of reading them again: a link
+    /// that passed once must not fail its second read after a sibling
+    /// committed.
+    pub(crate) judged_field_blocks: Arc<rapidhash::RapidHashMap<Cid, bytes::Bytes>>,
+    /// The wake keys of composites merged inside one attempt's transaction, by
+    /// CID: the merge computes them while the bytes it judged are at hand, and
+    /// the after-commit callback releases them without reading storage again.
+    /// Each attempt gets its own map, cleared when it starts, so a discarded
+    /// attempt's keys cannot reach another's commit.
+    pub(crate) recorded_wakes:
+        Arc<kovan_map::HopscotchMap<Cid, Vec<crate::merge::governance::WaitKey>, RandomState>>,
     /// Composites a merge validator deferred, by the CIDs they await.
     pub(crate) deferred: Arc<crate::merge::governance::DeferredMerges>,
     /// Composites a merge validator rejected. A reject rests on present bytes
@@ -169,13 +197,15 @@ where
     /// same post-merge path as a first-attempt merge.
     redriven_sink:
         Arc<regolith::sync::OnceCell<Arc<dyn crate::merge::governance::RedrivenMergeSink>>>,
+    /// The caller a backup import merges for, when it merges for one: every
+    /// merge checks inside its transaction that the caller may still import
+    /// (`defra.backup.car.import`), so a revoked `backup-import` stops the
+    /// import before it commits a document, not one batch later.
+    #[cfg(not(target_arch = "wasm32"))]
+    import_caller: Option<Arc<defra_core::RequestContext>>,
 }
 
-impl<S, B> Clone for DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl Clone for DbMergeHandler {
     fn clone(&self) -> Self {
         Self {
             db: Arc::clone(&self.db),
@@ -192,21 +222,89 @@ where
             kms: Arc::clone(&self.kms),
             retry_decryption_keys: self.retry_decryption_keys.clone(),
             retry_prefetch_requested: self.retry_prefetch_requested.clone(),
+            retry_inputs: self.retry_inputs.clone(),
             prepared_keys: self.prepared_keys.clone(),
             local_keys_only: self.local_keys_only,
             prefetched_dek_cids: Arc::clone(&self.prefetched_dek_cids),
             deferred: Arc::clone(&self.deferred),
+            judged_field_blocks: Arc::clone(&self.judged_field_blocks),
+            recorded_wakes: Arc::clone(&self.recorded_wakes),
             rejected_governed: Arc::clone(&self.rejected_governed),
             redriven_sink: Arc::clone(&self.redriven_sink),
+            #[cfg(not(target_arch = "wasm32"))]
+            import_caller: self.import_caller.clone(),
         }
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
+    /// The bytes of `cid`, from the field blocks a collection walk already
+    /// judged when it judged this one, so a second read cannot fail a link
+    /// that passed.
+    pub(crate) async fn cached_block_bytes(
+        &self,
+        cid: &Cid,
+    ) -> blockstore::Result<Option<bytes::Bytes>> {
+        if let Some(data) = self.judged_field_blocks.get(cid) {
+            return Ok(Some(data.clone()));
+        }
+        self.blockstore.get(cid).await
+    }
+
+    /// [`Self::cached_block_bytes`], refusing a block this node does not hold.
+    pub(super) async fn cached_block(&self, cid: &Cid) -> std::result::Result<Block, MergeError> {
+        let bytes = self
+            .cached_block_bytes(cid)
+            .await
+            .map_err(|error| MergeError::Storage(error.to_string()))?
+            .ok_or_else(|| MergeError::Storage(format!("block {cid} not found in blockstore")))?;
+        Block::from_dag_cbor(&bytes).map_err(|error| MergeError::BlockDecode(error.to_string()))
+    }
+
+    /// Record the wake keys of a composite that merged inside the caller's
+    /// transaction, for the after-commit callback.
+    pub(crate) fn record_wakes(&self, cid: Cid, keys: Vec<crate::merge::governance::WaitKey>) {
+        self.recorded_wakes.insert(cid, keys);
+    }
+
+    /// How many composites have wake keys recorded for them.
+    #[cfg(test)]
+    pub(crate) fn recorded_wake_count(&self) -> usize {
+        self.recorded_wakes.len()
+    }
+
+    /// Forget the wake keys an earlier attempt recorded: they describe merges
+    /// whose transaction was discarded.
+    pub(crate) fn clear_wakes(&self) {
+        self.recorded_wakes.clear();
+    }
+
+    /// This handler with an empty wake-key map of its own, for one attempt.
+    pub(crate) fn with_fresh_wakes(&self) -> Self {
+        let mut handler = self.clone();
+        handler.recorded_wakes = Arc::new(HopscotchMap::with_hasher(RandomState::default()));
+        handler
+    }
+
+    /// Release a committed composite using the keys from the merge itself.
+    /// Paths that did not record keys (such as replace-late chunk merges)
+    /// still release all dependency kinds through the normal lookup.
+    async fn release_committed_composite(&self, cid: &Cid) {
+        if let Some(keys) = self.recorded_wakes.remove(cid) {
+            self.release_merged_composite_keys(cid, keys);
+        } else {
+            self.release_merged_composite(cid, None).await;
+        }
+    }
+
+    /// A handler that reads the field blocks a collection walk already judged
+    /// from `fields` instead of the blockstore.
+    fn with_judged_field_blocks(&self, fields: rapidhash::RapidHashMap<Cid, bytes::Bytes>) -> Self {
+        let mut handler = self.clone();
+        handler.judged_field_blocks = Arc::new(fields);
+        handler
+    }
+
     /// Return a driver that commits at most one history page per call.
     /// Callers must reschedule `MergeOutcome::Yielded`; ordinary handlers keep
     /// working on the document's worker, yielding between committed pages.
@@ -225,6 +323,19 @@ where
         handler.retry_decryption_keys = Some(keys);
         handler.retry_prefetch_requested = Some(prefetch_requested);
         handler
+    }
+
+    pub(super) fn with_retry_inputs(
+        &self,
+        inputs: Arc<query::prepared::PreparedInputMemo>,
+    ) -> Self {
+        let mut handler = self.clone();
+        handler.retry_inputs = Some(inputs);
+        handler
+    }
+
+    pub(crate) fn retry_inputs(&self) -> Option<&query::prepared::PreparedInputMemo> {
+        self.retry_inputs.as_deref()
     }
 
     pub(super) fn retry_decryption_keys(&self) -> Option<&RetryDecryptionKeys> {
@@ -247,7 +358,7 @@ where
     }
 
     /// The database handle this merge handler writes through.
-    pub fn db(&self) -> &Arc<DB<S>> {
+    pub fn db(&self) -> &Arc<DB> {
         &self.db
     }
 
@@ -300,15 +411,33 @@ where
     }
 
     /// Create a new database merge handler.
-    pub fn new(db: Arc<DB<S>>, blockstore: Arc<B>) -> Self {
+    pub fn new<B>(db: Arc<DB>, blockstore: Arc<B>) -> Self
+    where
+        B: Blockstore + 'static,
+    {
         Self::new_with_max_merge_depth(db, blockstore, DEFAULT_MAX_MERGE_DEPTH)
     }
 
     /// Create a merge handler with an explicit parent-chain depth limit.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub fn new_with_max_merge_depth(
-        db: Arc<DB<S>>,
+    pub fn new_with_max_merge_depth<B>(
+        db: Arc<DB>,
         blockstore: Arc<B>,
+        max_merge_depth: usize,
+    ) -> Self
+    where
+        B: Blockstore + 'static,
+    {
+        Self::new_with_max_merge_depth_erased(
+            db,
+            DynBlockstore::into_dyn_arc(blockstore),
+            max_merge_depth,
+        )
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn new_with_max_merge_depth_erased(
+        db: Arc<DB>,
+        blockstore: Arc<DynBlockstore>,
         max_merge_depth: usize,
     ) -> Self {
         Self {
@@ -326,13 +455,28 @@ where
             kms: Arc::new(regolith::sync::OnceCell::new()),
             retry_decryption_keys: None,
             retry_prefetch_requested: None,
+            retry_inputs: None,
             prepared_keys: None,
             local_keys_only: false,
             prefetched_dek_cids: Arc::new(cid_set()),
             deferred: Arc::new(Default::default()),
+            judged_field_blocks: Arc::new(rapidhash::RapidHashMap::default()),
+            recorded_wakes: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             rejected_governed: Arc::new(cid_set()),
             redriven_sink: Arc::new(regolith::sync::OnceCell::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            import_caller: None,
         }
+    }
+
+    /// Merge for the caller a backup import runs as: every merge checks in
+    /// its own transaction that `caller` may still import, so a revoked
+    /// `backup-import` stops the import before it commits a document.
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "car-backup")))]
+    pub(crate) fn with_import_caller(&self, caller: Arc<defra_core::RequestContext>) -> Self {
+        let mut handler = self.clone();
+        handler.import_caller = Some(caller);
+        handler
     }
 
     /// Lower the deferred index's capacity, so a test can reach the
@@ -438,7 +582,7 @@ where
     }
 
     /// Get reference to blockstore.
-    pub fn blockstore(&self) -> &Arc<B> {
+    pub fn blockstore(&self) -> &Arc<DynBlockstore> {
         &self.blockstore
     }
 }

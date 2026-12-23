@@ -35,7 +35,7 @@ mod rooted;
 mod rooted_policied;
 mod sweep;
 
-type Blocks = DefraBlockstore<RegolithStore>;
+type Blocks = DefraBlockstore;
 
 struct Signer {
     key: crypto::Ed25519PrivateKey,
@@ -136,9 +136,9 @@ impl RedrivenMergeSink for RecordingSink {
 }
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     blockstore: Arc<Blocks>,
-    handler: Arc<DbMergeHandler<RegolithStore, Blocks>>,
+    handler: Arc<DbMergeHandler>,
     sink: Arc<RecordingSink>,
 }
 
@@ -179,7 +179,7 @@ impl Node {
         Self::assemble(db, store)
     }
 
-    fn assemble(db: Arc<DB<RegolithStore>>, store: Arc<RegolithStore>) -> Self {
+    fn assemble(db: Arc<DB>, store: Arc<RegolithStore>) -> Self {
         let blockstore = Arc::new(DefraBlockstore::new(store, true));
         let handler = Arc::new(DbMergeHandler::new(db.clone(), blockstore.clone()));
         handler.install_local_commit_release();

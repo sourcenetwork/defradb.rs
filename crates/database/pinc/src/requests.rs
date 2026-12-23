@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures::FutureExt;
 use pinc::{Connection, Hosted, RecvStream, SendStream};
 use tracing::{debug, warn};
@@ -23,8 +24,12 @@ pub(super) const OPEN_STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a reply may take once the request is written. A CAR fetch waits
 /// [`PincEndpointConfig::block_sync_timeout`](super::PincEndpointConfig) instead.
 pub(super) const REQUEST_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a one-way message waits for the peer to end its side.
-const TELL_WAIT: Duration = Duration::from_secs(5);
+/// What a one-way message waits beyond the receiver's own deadlines for the
+/// peer to end its side. The receiver may spend its idle deadline reading the
+/// stream's tag and again its length, then its admit deadline waiting for
+/// room, before it refuses busy; the wait outlasts all three, so a refusal
+/// reaches the sender as a stream reset and not as a timeout.
+const TELL_MARGIN: Duration = Duration::from_secs(5);
 
 /// How one provider's CAR fetch ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,12 +81,107 @@ impl CarOutcome {
     }
 }
 
+/// A request write the peer took none of within its deadline.
+struct Stalled;
+
+/// One step of a request's write, given `idle` to make progress.
+async fn step<T>(
+    idle: Duration,
+    what: &'static str,
+    step: impl std::future::Future<Output = std::result::Result<T, pinc::Error>>,
+) -> std::result::Result<Result<T>, Stalled> {
+    match p2p::rt::time::timeout(idle, step).await {
+        Ok(done) => Ok(done.map_err(|e| pinc_error(what, e))),
+        Err(_) => Err(Stalled),
+    }
+}
+
+/// Writes all of `bytes`, one stream write at a time: each write has `idle`
+/// to take some of them, so every byte the peer takes renews the deadline.
+async fn write_taken<H>(
+    send: &mut SendStream<H>,
+    mut bytes: &[u8],
+    idle: Duration,
+    what: &'static str,
+) -> std::result::Result<Result<()>, Stalled>
+where
+    H: Hosted,
+{
+    while !bytes.is_empty() {
+        match step(idle, what, send.write(bytes)).await? {
+            Ok(taken) => bytes = bytes.get(taken..).unwrap_or_default(),
+            Err(error) => return Ok(Err(error)),
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// Writes `body`, framed, and ends the stream. Each stream write, and each
+/// other step, has `idle` to make progress, so a peer that takes nothing for
+/// that long stalls the write, and one that keeps taking bytes does not,
+/// however long the whole body takes.
+async fn write_request<H>(
+    send: &mut SendStream<H>,
+    urgency: u8,
+    body: &[u8],
+    idle: Duration,
+) -> std::result::Result<Result<()>, Stalled>
+where
+    H: Hosted,
+{
+    if let Err(error) = step(idle, "stream urgency", send.set_urgency(urgency)).await? {
+        return Ok(Err(error));
+    }
+    let length = match wire::length_prefix(body) {
+        Ok(length) => length,
+        Err(error) => return Ok(Err(error)),
+    };
+    if let Err(error) = write_taken(send, &length, idle, "write length").await? {
+        return Ok(Err(error));
+    }
+    if let Err(error) = write_taken(send, body, idle, "write payload").await? {
+        return Ok(Err(error));
+    }
+    step(idle, "finish request", send.finish()).await
+}
+
+/// The reply to an [`Outbound::AskAnswered`] request the peer took. When
+/// the request's task ends before its reply came, as the endpoint's shutdown
+/// ends it, the caller hears [`Error::NoReply`]: the request was sent.
+struct WrittenAsk {
+    peer_id: PeerId,
+    reply: Option<Reply<Vec<u8>>>,
+}
+
+impl WrittenAsk {
+    fn answer(mut self, answer: Result<Vec<u8>>) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(answer);
+        }
+    }
+}
+
+impl Drop for WrittenAsk {
+    fn drop(&mut self) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(Err(Error::NoReply {
+                peer_id: self.peer_id.to_string(),
+                reason: "the request's task ended before its reply came".to_owned(),
+            }));
+        }
+    }
+}
+
 impl<H> Node<H>
 where
     H: Hosted + 'static,
 {
     /// Open a `tag` stream to `peer_id`, dialing it if no connection is held,
-    /// write `body` and end the request.
+    /// write `body` and end the request. A peer that takes none of the
+    /// request's bytes for
+    /// [`PincEndpointConfig::request_write_timeout`](super::PincEndpointConfig)
+    /// gets the stream reset, so every phase of a request ends on a
+    /// deadline; a slow peer that keeps taking bytes renews it.
     async fn open_request(
         self: &Rc<Self>,
         peer_id: &PeerId,
@@ -90,6 +190,17 @@ where
     ) -> Result<(Connection<H>, SendStream<H>, RecvStream<H>)> {
         let peer = node_id(peer_id)?;
         let connection = self.connection(&peer, Vec::new()).await?;
+        self.open_request_on(connection, peer_id, tag, body).await
+    }
+
+    /// [`Self::open_request`] over `connection`, one the caller holds.
+    async fn open_request_on(
+        self: &Rc<Self>,
+        connection: Connection<H>,
+        peer_id: &PeerId,
+        tag: &'static [u8],
+        body: &[u8],
+    ) -> Result<(Connection<H>, SendStream<H>, RecvStream<H>)> {
         let (mut send, recv) =
             p2p::rt::time::timeout(OPEN_STREAM_TIMEOUT, connection.open_bi_tagged(tag))
                 .await
@@ -99,14 +210,59 @@ where
                     reason: "timed out opening a pinc stream".to_owned(),
                 })?
                 .map_err(|e| pinc_error("open stream", e))?;
-        send.set_urgency(services::urgency_of(tag))
-            .await
-            .map_err(|e| pinc_error("stream urgency", e))?;
-        wire::write_payload(&mut send, body).await?;
-        send.finish()
-            .await
-            .map_err(|e| pinc_error("finish request", e))?;
+        let written = write_request(
+            &mut send,
+            services::urgency_of(tag),
+            body,
+            self.request_write_timeout,
+        )
+        .await;
+        let Ok(written) = written else {
+            send.reset(super::serve::RESET_STALLED).await;
+            return Err(Error::Transport(format!(
+                "peer {peer_id} took no more of its {} request for {:?}",
+                String::from_utf8_lossy(tag),
+                self.request_write_timeout
+            )));
+        };
+        written?;
         Ok((connection, send, recv))
+    }
+
+    /// Send a one-way message to `peer_id` over a session this node already
+    /// holds: with none, nothing is dialed and the send fails. Answers once the
+    /// peer ended its side, or as the stream ended without that (see
+    /// [`Self::tell_outcome`]).
+    pub(super) async fn tell_on_session(
+        self: &Rc<Self>,
+        peer_id: &PeerId,
+        tag: &'static [u8],
+        body: &[u8],
+    ) -> Result<()> {
+        let peer = node_id(peer_id)?;
+        let Some(connection) = self.link(&peer) else {
+            return Err(Error::Transport(format!(
+                "no pinc session with peer {peer_id}"
+            )));
+        };
+        let (_connection, _send, mut recv) =
+            self.open_request_on(connection, peer_id, tag, body).await?;
+        self.tell_outcome(&mut recv).await
+    }
+
+    /// How a one-way message ended, once its request is written: `Ok` when the
+    /// peer ended its side; the peer's reset or stop code as
+    /// `Error::StreamReset`, so a refusal can be retried; the connection's loss
+    /// as a transport error; and a peer that never ended its side as
+    /// `Error::ResponseTimeout`.
+    async fn tell_outcome(&self, recv: &mut RecvStream<H>) -> Result<()> {
+        let deadlines = self.budget.deadlines();
+        let wait = deadlines.idle * 2 + deadlines.admit + TELL_MARGIN;
+        match p2p::rt::time::timeout(wait, recv.read_to_end(16)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => Err(pinc_error("tell", error)),
+            Err(_) => Err(Error::ResponseTimeout),
+        }
     }
 
     /// Run one outbound request and answer `reply` as `outbound` says.
@@ -114,12 +270,12 @@ where
         self: Rc<Self>,
         peer_id: PeerId,
         tag: &'static [u8],
-        body: Vec<u8>,
+        body: Bytes,
         outbound: Outbound,
         reply: Reply<Vec<u8>>,
     ) {
         let max_reply = services::lookup(tag).map_or(services::MAX_MESSAGE_SIZE, |s| s.max_message);
-        let opened = self.open_request(&peer_id, tag, &body).await;
+        let opened = self.open_request(&peer_id, tag, body.as_ref()).await;
         drop(body);
         let (connection, _send, mut recv) = match opened {
             Ok(opened) => opened,
@@ -130,12 +286,24 @@ where
         };
         match outbound {
             Outbound::Tell => {
-                // Keep the connection until the peer has read the message.
-                let _ = p2p::rt::time::timeout(TELL_WAIT, recv.read_to_end(16)).await;
-                let _ = reply.send(Ok(Vec::new()));
+                let outcome = self.tell_outcome(&mut recv).await.map(|()| Vec::new());
+                let _ = reply.send(outcome);
             }
             Outbound::Ask => {
                 let _ = reply.send(read_reply_bytes(&connection, &mut recv, max_reply).await);
+            }
+            Outbound::AskAnswered => {
+                let asked = WrittenAsk {
+                    peer_id: peer_id.clone(),
+                    reply: Some(reply),
+                };
+                let answer = read_reply_bytes(&connection, &mut recv, max_reply)
+                    .await
+                    .map_err(|error| Error::NoReply {
+                        peer_id: peer_id.to_string(),
+                        reason: error.to_string(),
+                    });
+                asked.answer(answer);
             }
             Outbound::Event {
                 to_event,
@@ -315,7 +483,7 @@ where
 
 /// The reply's bytes, read within the deadline and before the connection
 /// ends.
-async fn read_reply_bytes<H>(
+pub(super) async fn read_reply_bytes<H>(
     connection: &Connection<H>,
     recv: &mut RecvStream<H>,
     max_reply: usize,

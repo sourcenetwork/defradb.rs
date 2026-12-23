@@ -4,7 +4,7 @@
 //! implementation — only planner-side construction of that node.
 
 use schema::CollectionVersion;
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
@@ -97,12 +97,11 @@ impl Planner {
                     .position(|tf| tf.name == f.name)
             })
             .unwrap_or_else(|| {
-                warn!(
+                debug!(
                     parent_collection = %parent_collection.name,
                     target_collection = %target_collection.name,
                     relation_field = %relation_field_name,
-                    "No back-reference field found for relation, using default index 0. \
-                     This may indicate a unidirectional relation or schema misconfiguration."
+                    "relation has no back-reference field; joining by the relation's id field"
                 );
                 0
             });

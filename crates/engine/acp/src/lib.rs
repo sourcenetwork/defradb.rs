@@ -59,6 +59,7 @@ pub mod projection;
 mod provider_command;
 pub mod recovery;
 pub mod replica;
+pub mod unowned;
 // Both persistent stores require `S: Store + Send + Sync`, which the wasm
 // LevelDB store cannot satisfy, so they are native-only.
 #[cfg(not(target_arch = "wasm32"))]
@@ -75,27 +76,31 @@ pub use auth_error::normalize_auth_error;
 pub use commit_registrations::{CommitRegistration, CommitRegistrations};
 pub use create_decision::{authorize_create, authorize_create_through, CreateCheck};
 pub use dac::{
-    bound_to_request, with_request_bearer, ActorRelationshipObservation, AuthenticatedCaller,
-    DocumentACP, DocumentRelationship, ObjectChangeListener, OwedRefusalListener,
+    bound_to_request, with_request_bearer, ActorRelationshipObservation, DocumentACP,
+    DocumentRegistration, DocumentRelationship, ObjectChangeListener, OwedRefusalListener,
 };
 pub use delegation_audience::DelegationAudience;
 pub use delegation_window::{DelegationWindow, WindowRefusal, CLOCK_SKEW_ALLOWANCE};
 pub use derived_relationship::DerivedRelationship;
 pub use error::{Error, Result};
 pub use external::{
-    drain_owed_changes, ExternalDocumentAcp, OweAgain, OwedScope, OwedSettlement, RedriveReport,
-    VoidedEffect, MAX_CHANGES_PER_REQUEST, MAX_FAILED_SUBMISSIONS, MAX_SCOPED_PASS_OBJECTS,
-    OBSERVATION_PATIENCE,
+    drain_owed_changes, drain_owed_changes_with_backoff, ExternalDocumentAcp, OweAgain, OwedScope,
+    OwedSettlement, RedriveReport, VoidedEffect, MAX_CHANGES_PER_REQUEST, MAX_FAILED_SUBMISSIONS,
+    MAX_SCOPED_PASS_OBJECTS, OBSERVATION_PATIENCE,
 };
 pub use identity::Identity;
 pub use local::{LocalDocumentACP, MemoryAcpStore};
-pub use object_registration::{AcpObject, RegistrationFailure};
+pub use object_registration::{
+    AcpObject, AppAttemptId, RegistrationFailure, VeraRegistrationReceipt, ViewJournalId,
+    ViewRegistrationAnswer, ViewRegistrationAttempt, ViewRegistrationDispatch,
+    ViewRegistrationHandoff, ViewRegistrationLookup, ViewRegistrationPermit,
+};
 pub use outbox::{
-    InFlight, NewOwedChange, OwedAuthority, OwedAuthorityKind, OwedChange, OwedChanges, OwedDenial,
-    OwedDenials, OwedEntry, OwedFilter, OwedHold, OwedJournal, OwedOp, OwedOutcome, OwedRef,
-    OwedState, OwedSubject, OwedTuple, OwedTupleState, OwedWait, OwedWhat, PreparedRequest,
-    RequestOutcome, StageArchive, StageRelationship, StageTransfer, Staged, StagedCount,
-    Submission, TransactionOutbox,
+    InFlight, NewOwedChange, OwedAuthority, OwedAuthorityKind, OwedChange, OwedChanges, OwedCount,
+    OwedDenial, OwedDenials, OwedEntry, OwedFilter, OwedHold, OwedJournal, OwedOp, OwedOutcome,
+    OwedRef, OwedState, OwedSubject, OwedTuple, OwedTupleState, OwedWait, OwedWhat,
+    PreparedRequest, RequestOutcome, StageArchive, StageRelationship, StageTransfer, Staged,
+    StagedCount, Submission, TransactionOutbox,
 };
 pub use pending::{PendingRegistration, PendingRegistrations};
 pub use permission::DocumentPermission;
@@ -117,6 +122,7 @@ pub use relation::{
 pub use replica::{ReplicaGrant, ReplicaGroup, ReplicaOwed, ReplicaUnit};
 pub use store::AcpStore;
 pub use target_subject::parse_target_subject;
+pub use unowned::UnownedDocuments;
 pub use validation::{
     validate_relation_binding, validate_resource_interface, REQUIRED_DOCUMENT_PERMISSIONS,
 };
@@ -135,6 +141,7 @@ pub use ::zanzibar::{
 // Re-export NAC types
 pub use nac::{
     create_node_policy, is_valid_nac_relation, validate_node_policy, NacStatus, NodeACP,
-    NodeAcpOperations, NodePermission, ADMIN_RELATION as NAC_ADMIN_RELATION, NODE_OBJECT_ID,
-    NODE_POLICY_ID, NODE_RESOURCE_NAME, OWNER_RELATION as NAC_OWNER_RELATION, VALID_NAC_RELATIONS,
+    NodeAcpOperations, NodePermission, TransactionNodeACP, ADMIN_RELATION as NAC_ADMIN_RELATION,
+    NODE_OBJECT_ID, NODE_POLICY_ID, NODE_RESOURCE_NAME, OWNER_RELATION as NAC_OWNER_RELATION,
+    VALID_NAC_RELATIONS,
 };

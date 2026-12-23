@@ -4,16 +4,20 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[cfg(feature = "connect")]
     #[error(transparent)]
     Connect(#[from] crate::ConnectError),
+    #[cfg(feature = "client")]
     #[error(transparent)]
     Http(#[from] crate::http::Error),
+    #[cfg(feature = "grpc")]
     #[error(transparent)]
     Grpc(#[from] crate::grpc::Error),
     #[error(transparent)]
     Tls(#[from] crate::tls::TlsError),
 }
 
+#[cfg(feature = "client")]
 impl Error {
     /// The HTTP cause, when the HTTP client produced this failure.
     pub fn http(&self) -> Option<&crate::http::Error> {

@@ -6,9 +6,9 @@
 //! sees both) is asserted before every negative, so an empty result can never
 //! pass merely because setup silently failed.
 
-use crate::support;
-use defra_harness::fixtures::{users_schema_with_policy, USER_ACP_POLICY};
-use defra_harness::{generate_identity, TestCluster};
+use crate::support::{
+    self, generate_identity, users_schema_with_policy, TestCluster, USER_ACP_POLICY,
+};
 use serde_json::Value;
 
 fn user_count(v: &Value) -> usize {

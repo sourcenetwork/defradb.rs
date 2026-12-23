@@ -20,8 +20,8 @@ const STRING_KIND: u8 = 11;
 /// A peer's patch: a definition over the held version with one linked field
 /// block, merged into `db`.
 async fn merge_patch(
-    db: &Arc<DB<RegolithStore>>,
-    blockstore: &Arc<DefraBlockstore<RegolithStore>>,
+    db: &Arc<DB>,
+    blockstore: &Arc<DefraBlockstore>,
     field: FieldDefinitionDeltaPayload,
 ) -> Cid {
     let held = db.get_collection("Agent").unwrap().unwrap();
@@ -45,7 +45,7 @@ async fn merge_patch(
         .await
         .unwrap();
     let patch = Block::new(
-        CrdtDelta::CollectionDefinition(CollectionDefinitionDeltaPayload::new(2)),
+        CrdtDelta::CollectionDefinition(Box::new(CollectionDefinitionDeltaPayload::new(2))),
         vec![previous],
         vec![DAGLink::new("did", field_cid)],
     );

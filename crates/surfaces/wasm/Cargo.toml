@@ -9,7 +9,7 @@ repository.workspace = true
 description = "DefraDB browser client - WASM build for browser-based applications"
 
 [package.metadata.cargo-machete]
-ignored = ["async-trait", "getrandom", "sha2"]
+ignored = ["async-trait", "sha2"]
 
 [lib]
 bench = false
@@ -50,16 +50,11 @@ zeroize = "1.8"
 # IPLD
 cid.workspace = true
 
-[target.'cfg(not(target_env = "msvc"))'.dependencies]
-sha2 = { workspace = true, features = ["asm"] }
-
 # Only the wasm32-gated modules use these.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 db = { path = "../../database/db", default-features = false }
 storage = { path = "../../engine/storage", default-features = false, features = ["wasm"] }
 identity = { path = "../../building-blocks/identity" }
-# WASM random number generation
-getrandom = { version = "0.2", features = ["js"] }
 wasm-bindgen-futures = "0.4"
 # Async (minimal features for WASM)
 futures.workspace = true
@@ -73,7 +68,7 @@ events = { path = "../../foundation/events", features = ["channel"] }
 # The browser's event loop behind the network runtime handle.
 edge = { path = "../../foundation/edge" }
 acp = { path = "../../engine/acp", default-features = false }
-web-sys = { version = "0.3", features = ["console"] }
+web-sys = { version = "0.3", features = ["console", "Window", "Response"] }
 
 [dev-dependencies]
 mantra-macros = "0.9"
@@ -84,10 +79,10 @@ gloo-timers = { version = "0.4", features = ["futures"] }
 defra-perf = { path = "../../../tools/perf" }
 
 [features]
-# The shipped browser artifact depends on this default. Building with
-# --no-default-features drops the panic hook, turning browser panics into
-# silent aborts.
-default = ["debug"]
+# The shipped browser keeps fetch-backed embeddings and the panic hook.
+# --no-default-features is the explicit lean opt-out of both.
+default = ["debug", "embedding-http"]
+embedding-http = ["db/embedding-http"]
 # Enable console_error_panic_hook for better error messages in debug builds
 debug = ["dep:console_error_panic_hook"]
 

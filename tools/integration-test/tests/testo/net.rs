@@ -1,17 +1,32 @@
+mod application_topics;
+mod car_serve_admission;
 mod cli_hub;
+mod completion_lane;
 mod disjoint_groups;
 mod gossip_admission;
 mod governed;
+mod hub_members;
+mod hubless;
 mod large_update;
+mod manage_channel;
+mod multipart_car;
 mod nac_bootstrap;
+mod p2p_merge_shutdown;
+mod parked_head_hint;
 mod peerless_writes;
 mod pinc_bind;
+mod pinc_hybrid_identity;
+mod pinc_max_connections;
 mod pinc_relay;
+mod pinc_revocation;
 mod pinc_sticky_disconnect;
+mod pinc_tcp_carrier;
+mod pinc_ws_carrier;
 mod receive_gate;
 mod replay_overlap;
 mod sticky_disconnect;
 mod stream_protocols;
+mod vector_pending_limit;
 mod info {
     mod connect_peers;
     mod disconnect_peers;
@@ -36,6 +51,7 @@ mod simple {
     mod peer {
         mod crdt {
             mod lww;
+            mod lww_convergence;
             mod pcounter;
             mod pncounter;
             mod pncounter_convergence;
@@ -79,8 +95,11 @@ mod simple {
             mod pncounter;
             mod text;
         }
+        mod collection_scope;
         mod cross_version;
         mod list_shape;
+        mod remove_race;
+        mod remove_race_capability;
         mod with_add;
         mod with_add_add_field;
         mod with_add_restart;
@@ -95,10 +114,12 @@ mod simple {
     }
 }
 mod sync {
+    mod branchable_answered;
     mod documents_complete;
     mod exact_fetch;
     mod fetch_slots;
     mod missing_link_walks;
+    mod remerge_collection;
     mod branchable_collection {
         mod complex_network;
         mod simple;
@@ -106,6 +127,7 @@ mod sync {
         mod versions;
     }
     mod collection_version {
+        mod branchable_definition;
         mod field_mutation;
         mod migration_transform;
         mod patch;

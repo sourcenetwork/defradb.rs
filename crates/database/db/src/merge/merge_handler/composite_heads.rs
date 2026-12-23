@@ -2,11 +2,7 @@ use super::composite::{CompositeMergeContext, CompositeMergeState};
 use super::*;
 use storage::keys::headstore::HeadstoreDocKey;
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Publish the composite and each field block it merged into the
     /// document's head set, in one operand.
     pub(crate) async fn update_heads(
@@ -23,7 +19,7 @@ where
             .map_err(storage_error)?;
         let mut write = storage::merge::head_set::Write::default();
         let head = HeadstoreDocKey::new(context.doc_short_id, "C", *context.cid);
-        crate::block::heads::document::publish(
+        let published = crate::block::heads::document::publish(
             headstore,
             set,
             &mut write,
@@ -33,6 +29,12 @@ where
         )
         .await
         .map_err(MergeError::from_storage_boundary)?;
+
+        if published {
+            crate::read::related_history::record(headstore, context.doc_short_id, context.cid)
+                .await
+                .map_err(|error| MergeError::from_storage_boundary(error.into()))?;
+        }
 
         if let Some(links) = &context.block.links {
             for link in links {
@@ -74,7 +76,14 @@ where
                 }
             }
         }
-        crate::block::heads::document::commit(headstore, context.doc_short_id, &write)
+        let note = context
+            .collection
+            .as_ref()
+            .map(|collection| crate::sync_query::NoteTo {
+                collection_root_id: collection.resolved_root_id(),
+                requests: Some(&self.db.owed.requests),
+            });
+        crate::block::heads::document::commit(headstore, context.doc_short_id, &write, note)
             .await
             .map_err(MergeError::from_storage_boundary)?;
         state.reads.wrote_heads(context.doc_short_id, &write);

@@ -12,13 +12,23 @@
 \* WithRepublishing). A peer that subscribes later learns of the write only
 \* through the DAG of a later update.
 \*
+\* A chunked collection has a second topic: the chunk collection's own
+\* (`Article__body_chunk`), which the chunks are announced on. A peer hears
+\* a topic only by joining it, and joining the parent does not join the
+\* chunk's, so whoever subscribes to the parent must join both - the
+\* pinc adapter does this by expanding the names with `with_chunk_collections`
+\* (crates/surfaces/p2p-adapter/src/lib.rs). `NoChunkTopic` is the bug where
+\* the chunk topic is never joined, which is pinc before this change.
+\*
 \* Who acts: the writer (commits, announces, retries), the other peer
 \* (connects, then subscribes), and the clock (closes the window).
 \*
 \* What must never happen:
 \*   1. a write reaches a peer that was not subscribed when it committed -
 \*      INV_GoAudience;
-\*   2. a write is never announced - LIVE_Announced.
+\*   2. a write is never announced - LIVE_Announced;
+\*   3. a peer subscribed to a chunked collection never gets the chunks of a
+\*      write it was subscribed for - LIVE_ChunkReaches.
 \*
 \* Correspondence with the Rust code:
 \*
@@ -38,6 +48,9 @@
 \*   |                    | RED is the retry loop that function replaced; it reports    |
 \*   |                    | Success for every no-topic-peer result, partial or both     |
 \*   | Connect, Subscribe | TransportEvent PeerConnected, then PeerSubscribed          |
+\*   | Subscribe (names)  | p2p-adapter lib.rs with_chunk_collections; pinc.rs          |
+\*   |                    | add_collections, remove_collections: one call joins the    |
+\*   |                    | parent's topic and its chunk collection's together         |
 \*
 \* Gaps, explained:
 \*   * One write and one other peer: every write is announced on its own
@@ -60,7 +73,7 @@
 \*     receives the write, so it cannot break INV_GoAudience; the
 \*     broadcaster's unit tests cover it.
 
-CONSTANTS SkipWhenAlone, AloneMeansUnsubscribed, RetryWhileConnected
+CONSTANTS SkipWhenAlone, AloneMeansUnsubscribed, RetryWhileConnected, NoChunkTopic
 \* The three guards. GREEN: TRUE, TRUE, FALSE. Each RED configuration flips one.
 
 ASSUME SkipWhenAlone \in BOOLEAN
@@ -71,14 +84,19 @@ ASSUME AloneMeansUnsubscribed \in BOOLEAN
 ASSUME RetryWhileConnected \in BOOLEAN
 \* TRUE: an announcement that found no subscriber is published again while a
 \* peer is connected (the db retry loop before this fix).
+ASSUME NoChunkTopic \in BOOLEAN
+\* TRUE: subscribing to a chunked collection joins only the parent's topic,
+\* never its chunk collection's (pinc before the expansion).
 
-VARIABLES phase, peer, subscribedAtCommit, delivered
+VARIABLES phase, peer, subscribedAtCommit, delivered, chunkTopic, deliveredChunk
 \* phase: "idle" before the write, "held" in its window, "announced" after.
 \* peer: "away", "connected" (no subscription yet) or "subscribed".
 \* subscribedAtCommit: whether the peer was subscribed when the write
 \* committed. delivered: whether an announcement reached the peer.
+\* chunkTopic: whether the peer joined the chunk collection's topic.
+\* deliveredChunk: whether a chunk's announcement reached the peer.
 
-vars == <<phase, peer, subscribedAtCommit, delivered>>
+vars == <<phase, peer, subscribedAtCommit, delivered, chunkTopic, deliveredChunk>>
 \* Every variable, for the stuttering steps.
 
 TypeOK ==
@@ -87,6 +105,8 @@ TypeOK ==
   /\ peer \in {"away", "connected", "subscribed"}
   /\ subscribedAtCommit \in BOOLEAN
   /\ delivered \in BOOLEAN
+  /\ chunkTopic \in BOOLEAN
+  /\ deliveredChunk \in BOOLEAN
 
 Init ==
   \* Nothing written yet; the peer may be at any stage already.
@@ -94,6 +114,9 @@ Init ==
   /\ peer \in {"away", "connected", "subscribed"}
   /\ subscribedAtCommit = FALSE
   /\ delivered = FALSE
+  \* A peer already subscribed joined both topics with its one call.
+  /\ chunkTopic = (peer = "subscribed" /\ ~NoChunkTopic)
+  /\ deliveredChunk = FALSE
 
 Alone ==
   \* Whether the writer counts itself alone: no subscriber (GREEN), or no
@@ -101,9 +124,12 @@ Alone ==
   IF AloneMeansUnsubscribed THEN peer # "subscribed" ELSE peer = "away"
 
 Publish ==
-  \* What an announcement does: it reaches the peer only if subscribed now.
+  \* What an announcement does: the parent's write reaches the peer only if
+  \* it is subscribed now, and the chunks reach it only if it joined their
+  \* topic before their own announcement.
   /\ phase' = "announced"
   /\ delivered' = (delivered \/ peer = "subscribed")
+  /\ deliveredChunk' = (deliveredChunk \/ (peer = "subscribed" /\ chunkTopic))
 
 Commit ==
   \* The write commits. Alone, it is announced at once (RED: held anyway);
@@ -114,13 +140,13 @@ Commit ==
      THEN Publish
      ELSE /\ phase' = "held"
           /\ UNCHANGED delivered
-  /\ UNCHANGED peer
+  /\ UNCHANGED <<peer, chunkTopic, deliveredChunk>>
 
 WindowCloses ==
   \* The window ends and the held write is announced.
   /\ phase = "held"
   /\ Publish
-  /\ UNCHANGED <<peer, subscribedAtCommit>>
+  /\ UNCHANGED <<peer, subscribedAtCommit, chunkTopic>>
 
 Retry ==
   \* RED only: an announcement that reached no one is published again while
@@ -130,19 +156,22 @@ Retry ==
   /\ ~delivered
   /\ peer # "away"
   /\ Publish
-  /\ UNCHANGED <<peer, subscribedAtCommit>>
+  /\ UNCHANGED <<peer, subscribedAtCommit, chunkTopic>>
 
 Connect ==
   \* The other peer connects, at any moment.
   /\ peer = "away"
   /\ peer' = "connected"
-  /\ UNCHANGED <<phase, subscribedAtCommit, delivered>>
+  /\ UNCHANGED <<phase, subscribedAtCommit, delivered, chunkTopic, deliveredChunk>>
 
 Subscribe ==
-  \* The connected peer subscribes to the collection, at any later moment.
+  \* The connected peer subscribes to the collection, at any later moment. One
+  \* call joins the parent's topic and, unless NoChunkTopic, its chunk
+  \* collection's with it.
   /\ peer = "connected"
   /\ peer' = "subscribed"
-  /\ UNCHANGED <<phase, subscribedAtCommit, delivered>>
+  /\ chunkTopic' = ~NoChunkTopic
+  /\ UNCHANGED <<phase, subscribedAtCommit, delivered, deliveredChunk>>
 
 Next == Commit \/ WindowCloses \/ Retry \/ Connect \/ Subscribe
 \* Each step is the writer's, the clock's or the peer's.
@@ -156,5 +185,11 @@ INV_GoAudience == delivered => subscribedAtCommit
 
 LIVE_Announced == <>(phase = "announced")
 \* Promise: every write is announced.
+
+LIVE_ChunkReaches ==
+  \* Promise: a peer that subscribed to the chunked collection before the
+  \* write was announced, and whose chunks are announced, gets the chunks.
+  []( (peer = "subscribed" /\ phase = "held") =>
+        <>(phase = "announced" /\ deliveredChunk) )
 
 ====

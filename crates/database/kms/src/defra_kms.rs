@@ -3,10 +3,13 @@
 //! Composes a `KeyStore` behind an in-memory key tier, zero or more
 //! `KeyTransport`s behind one remote-input service, and one `AccessPolicy`.
 //! Keys this node holds are released by the policy; the rest go to peers in
-//! one request per batch, single-flighted per CID, and replies are ECIES
-//! envelopes addressed to the requester's per-request ephemeral pubkey.
+//! one request per batch, single-flighted per CID, and replies are
+//! X-Wing envelopes addressed to the requester's per-request key.
 
 use async_trait::async_trait;
+#[cfg(test)]
+use crypto::encryption::hybrid_ecies::RequestKey;
+use crypto::encryption::hybrid_ecies::{Recipient, ReplySealer};
 use identity::Did;
 use kovan::{Atom, AtomOption};
 use std::sync::Arc;
@@ -82,13 +85,13 @@ pub struct DefraKms {
     policy: Arc<dyn AccessPolicy>,
     doc_resolver: Arc<dyn BlockDocIDResolver>,
     arrivals: Arc<AtomOption<Arc<dyn KeyArrivalListener>>>,
-    /// This node's transport-level peer id, bound into the ECIES AAD of
-    /// served replies (Go's `makeAssociatedData`). Empty until the node
+    /// This node's transport-level peer id, bound into the key derivation of
+    /// served replies' X-Wing envelopes. Empty until the node
     /// wiring sets it from the P2P transport.
     local_peer_id: Atom<String>,
     /// Test-only deterministic ephemeral, shared with the peer requests.
     #[cfg(test)]
-    test_ephemeral: Arc<AtomOption<x25519_dalek::StaticSecret>>,
+    test_ephemeral: Arc<AtomOption<Arc<RequestKey>>>,
 }
 
 impl DefraKms {
@@ -177,8 +180,8 @@ impl DefraKms {
     /// Test hook: inject a deterministic ephemeral so a unit test can
     /// decrypt replies produced by a `FakeTransport`.
     #[cfg(test)]
-    pub(crate) fn set_ephemeral_for_test(&self, eph: x25519_dalek::StaticSecret) {
-        self.test_ephemeral.store_some(eph);
+    pub(crate) fn set_ephemeral_for_test(&self, eph: RequestKey) {
+        self.test_ephemeral.store_some(Arc::new(eph));
     }
 
     /// The answer for `cid` from this node's own store: `None` when the key
@@ -420,6 +423,10 @@ impl KmsService for DefraKms {
         from: PeerIdentity,
         req: FetchEncryptionKeyRequest,
     ) -> Result<FetchEncryptionKeyReply> {
+        // Refused before any key is read, so a refusal carries no key material.
+        let recipient = Recipient::parse(&req.ephemeral_public_key).map_err(|error| {
+            crate::ecies_envelope::request_refusal(&req.ephemeral_public_key, error)
+        })?;
         let claimed_actor: Option<Did> = std::str::from_utf8(&req.identity)
             .ok()
             .and_then(|s| s.parse().ok());
@@ -450,11 +457,12 @@ impl KmsService for DefraKms {
         let mut out_links: Vec<Vec<u8>> = Vec::new();
         let mut out_blocks: Vec<Vec<u8>> = Vec::new();
 
-        // ONE responder ephemeral per reply, shared across all served blocks
-        // (matches Go). Its PUBLIC key is carried in the reply field below.
-        let responder_eph = crypto::generate_x25519().map_err(|e| Error::Crypto(e.to_string()))?;
-        let peer_id = self.local_peer_id();
-        let aad = crate::ecies_envelope::make_associated_data(&req.ephemeral_public_key, &peer_id);
+        // One X-Wing encapsulation per reply, bound to this node's peer id and
+        // made when the first block is released, so a reply that releases none
+        // carries none; each block is sealed under its keys with its CID as
+        // associated data. The requester stores the opened block, never the
+        // sealed one, so no block needs an encapsulation of its own.
+        let mut exchange: Option<(ReplySealer, Vec<u8>)> = None;
 
         for cid_bytes in req.links {
             let cid = match cid::Cid::try_from(cid_bytes.as_slice()) {
@@ -479,22 +487,28 @@ impl KmsService for DefraKms {
                 tracing::warn!(cid = %cid, "KMS serve_request: DEK release DENIED");
                 continue;
             }
-            let wrapped = crate::ecies_envelope::wrap_for_requester(
-                &stored.block_bytes,
-                &req.ephemeral_public_key,
-                &responder_eph,
-                &aad,
-            )?;
-            out_links.push(cid.to_bytes());
+            let cid_bytes = cid.to_bytes();
+            let (sealer, _) = match &mut exchange {
+                Some(made) => made,
+                empty => empty.insert(
+                    recipient
+                        .encapsulate(self.local_peer_id().as_bytes())
+                        .map_err(|e| Error::Crypto(e.to_string()))?,
+                ),
+            };
+            let wrapped = sealer
+                .seal(&stored.block_bytes, &cid_bytes)
+                .map_err(|e| Error::Crypto(e.to_string()))?;
+            out_links.push(cid_bytes);
             out_blocks.push(wrapped);
         }
 
         Ok(FetchEncryptionKeyReply {
             links: out_links,
             blocks: out_blocks,
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&responder_eph)
-                .as_bytes()
-                .to_vec(),
+            ephemeral_public_key: exchange
+                .map(|(_, encapsulation)| encapsulation)
+                .unwrap_or_default(),
         })
     }
 

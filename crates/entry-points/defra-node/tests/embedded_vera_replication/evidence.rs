@@ -32,6 +32,21 @@ impl Peer {
         held
     }
 
+    /// The counter at `path` in this peer's sync status.
+    pub async fn sync_count(&self, path: &[&str]) -> u64 {
+        let status = self
+            .node
+            .p2p()
+            .expect("p2p")
+            .sync_status()
+            .await
+            .expect("sync status");
+        path.iter()
+            .fold(&status, |value, key| &value[*key])
+            .as_u64()
+            .unwrap_or_else(|| panic!("no counter at {path:?} in {status}"))
+    }
+
     /// Whether this peer holds the change `cid` to `doc` and has not
     /// applied it: the block is kept unmerged, and the document's history
     /// as `reader` sees it does not list it.

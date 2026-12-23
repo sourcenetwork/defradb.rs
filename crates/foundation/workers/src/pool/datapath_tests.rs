@@ -226,3 +226,62 @@ fn stop_drains_then_answers_and_refuses_on_a_worker() {
     assert_eq!(on_worker, Err(Error::OnWorker));
     assert_eq!(crate::block_on(pool.stop()).unwrap(), Ok(()));
 }
+
+/// A pool that has rested, then gets work: the monitor must see the poll that
+/// carries it. A pool at rest runs no poll, and its monitor waits for one
+/// rather than scanning every period.
+#[test]
+fn a_worker_picks_up_work_promptly_after_the_pool_has_rested() {
+    let monitors = Arc::new(SegQueue::new());
+    let given = Arc::clone(&monitors);
+    let pool = Pool::start(Config {
+        // Long enough that a scan at the period cannot find the work by
+        // accident within the wait below.
+        stuck_after: Duration::from_secs(30),
+        monitor: Some(Arc::new(move |monitor: crate::Monitor| given.push(monitor))),
+        ..Config::unplaced(2)
+    })
+    .unwrap();
+    let monitor = monitors.pop().expect("the driver is handed the monitor");
+    // Let both workers come to rest: no poll is running.
+    let quiet = Instant::now();
+    while monitor.has_work() && quiet.elapsed() < DEADLINE {
+        std::thread::yield_now();
+    }
+    assert!(!monitor.has_work(), "the pool never came to rest");
+
+    // Work submitted from rest is seen and run: the monitor is woken by the
+    // first poll and the task completes.
+    let started = Instant::now();
+    assert_eq!(
+        pool.submit_and_wait(Target::LeastLoaded, || async { 7 }),
+        Ok(7)
+    );
+    assert!(
+        started.elapsed() < DEADLINE,
+        "work submitted to a rested pool was not picked up"
+    );
+    pool.shutdown_blocking().unwrap();
+}
+
+/// A pool whose last turn polled no task does not spin before parking, and is
+/// still woken by a submission after that rest.
+#[test]
+fn a_wake_that_brought_no_work_still_parks_and_later_work_runs() {
+    let pool = pool(2);
+    // The pool's own timers (the recheck, the monitor's waits) wake the
+    // workers with no task to poll; if any of those left a worker spinning
+    // or parked without a wake path, this submission would not run.
+    std::thread::sleep(Duration::from_millis(50));
+    let started = Instant::now();
+    assert_eq!(
+        pool.submit_and_wait(Target::Worker(0), || async { 3 }),
+        Ok(3)
+    );
+    assert_eq!(
+        pool.submit_and_wait(Target::Worker(1), || async { 4 }),
+        Ok(4)
+    );
+    assert!(started.elapsed() < DEADLINE);
+    pool.shutdown_blocking().unwrap();
+}

@@ -4,6 +4,7 @@
 //! It supports starting nodes, managing schemas, querying data, and more.
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::Parser;
 use tracing::error;
@@ -23,6 +24,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// on it. Once the command returns, this thread waits while it shuts down in
 /// order, its owner thread dropping it outside any async context.
 fn main() -> ExitCode {
+    let cli = Cli::parse();
     // CI's comparison run sets it to 0 to run every shard without multishot
     // receive buffers.
     if let Some(recv_buffers) = std::env::var("DEFRA_NUCLEI_RECV_BUFFERS")
@@ -37,7 +39,15 @@ fn main() -> ExitCode {
             ..Default::default()
         });
     }
-    let runtime = match edge::EdgeRuntime::start(edge::EdgeConfig::default()) {
+    // Load configuration (flags → env → config file → defaults)
+    let config = match Config::load(&cli) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runtime = match edge::EdgeRuntime::start(edge_config(&cli, &config)) {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("Error: {error}");
@@ -48,7 +58,7 @@ fn main() -> ExitCode {
     // A failed write exits 3 when it did not commit and 4 when it may have
     // (`defra.txn.commit_outcome.cli_exit`); any other failure exits 1.
     let outcome = edge
-        .block_on(run(edge.clone()))
+        .block_on(run(cli, config, edge.clone()))
         .map_err(|error| (error.to_string(), None))
         .and_then(|result| result.map_err(|error| (error.to_string(), error.commit_outcome())));
     if let Err(error) = runtime.shutdown() {
@@ -66,6 +76,24 @@ fn main() -> ExitCode {
     }
 }
 
+/// Long-running server commands keep the default core-reserved network runtime;
+/// short-lived CLI commands (`client`, `version`, ...) need one unpinned thread.
+/// Either way the threads are placed as the worker pool is.
+fn edge_config(cli: &Cli, config: &Config) -> edge::EdgeConfig {
+    let placement = edge_placement(cli, config);
+    match &cli.command {
+        Command::Start(_) | Command::Hub(_) => edge::EdgeConfig {
+            placement,
+            ..edge::EdgeConfig::default()
+        },
+        _ => edge::EdgeConfig {
+            threads: Some(std::num::NonZeroUsize::MIN),
+            placement,
+            ..edge::EdgeConfig::default()
+        },
+    }
+}
+
 /// Install the process-wide rustls crypto provider.
 ///
 /// We cannot control which crypto providers our upstream deps enable, and
@@ -78,16 +106,26 @@ fn main() -> ExitCode {
 /// Must run before anything builds a TLS client or server. An `Err` means a
 /// provider is already installed, which is equally fine.
 fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = Arc::unwrap_or_clone(net::tls::provider()).install_default();
 }
 
-async fn run(edge: edge::Edge) -> Result<()> {
+/// Where the network runtime's threads run: where `start` places its worker
+/// pool (`--worker-placement`, `DEFRA_WORKER_PLACEMENT`, then
+/// `workers.placement`), so the network threads and the workers follow one
+/// decision. A value the pool cannot read leaves the default here, and
+/// `start` refuses it.
+fn edge_placement(cli: &Cli, config: &Config) -> workers::Placement {
+    let flag = match &cli.command {
+        Command::Start(start) => start.workers.worker_placement.as_deref(),
+        _ => None,
+    };
+    flag.or(config.workers.placement.as_deref())
+        .and_then(|placement| placement.parse().ok())
+        .unwrap_or_default()
+}
+
+async fn run(cli: Cli, config: Config, edge: edge::Edge) -> Result<()> {
     install_crypto_provider();
-
-    let cli = Cli::parse();
-
-    // Load configuration (flags → env → config file → defaults)
-    let config = Config::load(&cli)?;
 
     // Initialize logging based on config. Telemetry only initializes for the
     // `start` command (matching Go, which configures it only in start.go) so

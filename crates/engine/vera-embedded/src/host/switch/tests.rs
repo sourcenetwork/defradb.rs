@@ -1,8 +1,8 @@
 //! Which switch the node a switch did not return has made.
 
-use vera_domain::{TermCertificate, TermChange, TermCut};
+use vera_domain::{TermChange, TermCut};
 
-use super::super::{Deployment, HostDevice};
+use super::super::HostDevice;
 use super::committed;
 
 fn change(term: u64) -> TermChange {
@@ -17,39 +17,16 @@ fn change(term: u64) -> TermChange {
     }
 }
 
-fn held(term: u64) -> TermCertificate {
-    TermCertificate {
-        change: change(term),
-        approvals: Vec::new(),
-        devices: Vec::new(),
-    }
-}
-
 fn active() -> HostDevice {
-    let deployment = Deployment {
-        chain_id: 9405,
-        threshold: 1,
-        operator_keys: vec![
-            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".to_owned(),
-        ],
-        created: 1,
-        policies: Vec::new(),
-        devices: Vec::new(),
-    }
-    .deal("127.0.0.1:0".parse().expect("address"))
-    .expect("deployment");
     HostDevice::Active {
-        deployment: Box::new(deployment),
+        record: None,
         switching: None,
     }
 }
 
 fn backup() -> HostDevice {
-    let HostDevice::Active { deployment, .. } = active() else {
-        unreachable!("active() makes an active device");
-    };
     HostDevice::Backup {
-        record: deployment.record().to_vec(),
+        record: Vec::new(),
         active: "127.0.0.1:1".parse().expect("address"),
         switching: None,
     }
@@ -59,18 +36,18 @@ fn backup() -> HostDevice {
 fn a_refused_certificate_of_an_earlier_term_is_no_commit() {
     // A device active in term 2 refuses a take-over certificate of term 1:
     // its term is above the certificate's and its role is the one the
-    // take-over heads to, yet the slot must not record the take-over's keys.
-    assert!(!committed(Some(&held(2)), true, &change(1), &active()));
-    assert!(!committed(Some(&held(2)), false, &change(1), &backup()));
+    // take-over heads to, but the slot must keep the role it last accepted.
+    assert!(!committed(Some(&change(2)), false, &change(1), &active()));
+    assert!(!committed(Some(&change(2)), true, &change(1), &backup()));
 }
 
 #[test]
 fn the_accepted_certificate_in_the_role_it_names_is_a_commit() {
-    assert!(committed(Some(&held(2)), true, &change(2), &active()));
-    assert!(committed(Some(&held(2)), false, &change(2), &backup()));
+    assert!(committed(Some(&change(2)), false, &change(2), &active()));
+    assert!(committed(Some(&change(2)), true, &change(2), &backup()));
     assert!(committed(
-        Some(&held(2)),
-        true,
+        Some(&change(2)),
+        false,
         &change(2),
         &HostDevice::Alone
     ));
@@ -78,12 +55,123 @@ fn the_accepted_certificate_in_the_role_it_names_is_a_commit() {
 
 #[test]
 fn the_accepted_certificate_in_the_other_role_is_no_commit() {
-    assert!(!committed(Some(&held(2)), false, &change(2), &active()));
-    assert!(!committed(Some(&held(2)), true, &change(2), &backup()));
+    assert!(!committed(Some(&change(2)), true, &change(2), &active()));
+    assert!(!committed(Some(&change(2)), false, &change(2), &backup()));
 }
 
 #[test]
 fn a_node_without_a_certificate_has_made_no_switch() {
-    assert!(!committed(None, true, &change(1), &active()));
-    assert!(!committed(None, false, &change(1), &backup()));
+    assert!(!committed(None, false, &change(1), &active()));
+    assert!(!committed(None, true, &change(1), &backup()));
+}
+
+#[test]
+fn an_accepted_change_at_a_different_cut_is_no_commit() {
+    let accepted = change(2);
+    let mut attempted = accepted;
+    attempted.cut.block = [4; 32].into();
+
+    assert!(!committed(Some(&accepted), false, &attempted, &active()));
+    assert!(!committed(Some(&accepted), true, &attempted, &backup()));
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_home_terms")]
+async fn a_cancelled_switch_publishes_the_running_nodes_terms() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let mut host =
+        crate::host::tests::restart::stopped_hybrid_holder(directory.path(), &edge).await;
+    host.complete_switch().await.unwrap();
+    host.finality = crate::host::finality::HomeFinality::new(
+        crate::host::voter::trust(&host.record, host.genesis_id).unwrap(),
+    );
+    let slot = host.held.replace().await;
+    let device = slot.device.clone();
+    let accepted = slot.node.as_ref().unwrap().accepted_term_change().unwrap();
+    drop(super::Settling::new(
+        slot,
+        device,
+        accepted,
+        &host.link,
+        &host.bound,
+        &host.finality,
+    ));
+    assert_eq!(
+        host.home_trust()
+            .unwrap()
+            .home_terms()
+            .newest()
+            .unwrap()
+            .term,
+        accepted.term
+    );
+    host.stop().await.unwrap();
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_home_terms")]
+async fn a_committed_switch_survives_unreadable_terms() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = crate::host::tests::restart::stopped_hybrid_holder(directory.path(), &edge).await;
+    host.complete_switch().await.unwrap();
+    let rpc = host.rpc().await.unwrap();
+    let address = host.consensus_addr();
+    let accepted = {
+        let slot = host.held.read().await;
+        slot.node.as_ref().unwrap().accepted_term_change().unwrap()
+    };
+    let holders = directory.path().join("term-holders.json");
+    let original = std::fs::read(&holders).unwrap();
+    host.bound.store("127.0.0.1:0".parse().unwrap());
+
+    // Return the real accepted change but interrupt publication at the terms read.
+    let receipt = host
+        .switch(HostDevice::clone, accepted, &holders, |path, node| {
+            let change = node.accepted_term_change().unwrap();
+            std::fs::write(path, b"{").unwrap();
+            Box::pin(async move { Ok(change) })
+        })
+        .await
+        .unwrap();
+    assert_eq!(receipt, accepted);
+    assert_eq!(host.consensus_addr(), address);
+    assert!(host.link.rpc().is_none());
+    assert!(host.home_trust().is_err());
+
+    std::fs::write(holders, original).unwrap();
+    host.refresh_finality_through(&rpc, 0).await.unwrap();
+    assert!(host.home_trust().is_ok());
+    assert!(host.link.rpc().is_none());
+    host.stop().await.unwrap();
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_home_terms")]
+async fn unreadable_terms_do_not_replace_a_switch_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = super::HostedNode::start(crate::host::tests::config(directory.path()), &edge)
+        .await
+        .unwrap();
+    let holders = directory.path().join("term-holders.json");
+    std::fs::write(&holders, b"{").unwrap();
+    let error = host
+        .switch(HostDevice::clone, change(1), (), |(), _| {
+            Box::pin(async { Err::<(), _>(vera_node::EmbedError::Interrupted) })
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        super::HostError::Switch {
+            source: vera_node::EmbedError::Interrupted,
+            running: true,
+        }
+    ));
+    assert!(host.link.rpc().is_none());
+    assert!(host.home_trust().is_err());
+    std::fs::remove_file(holders).unwrap();
+    host.stop().await.unwrap();
 }

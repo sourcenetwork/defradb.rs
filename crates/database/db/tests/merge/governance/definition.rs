@@ -1,7 +1,7 @@
 //! A definition learned over p2p is rebuilt from the delta alone. It carries
-//! what a governed collection's identity commits to and nothing else, so the
-//! rebuild restores that much and must never displace a local record holding
-//! more.
+//! the governance root and the branchable flag, and under a root the fields'
+//! immutability, so the rebuild restores that much and must never displace a
+//! local record holding more.
 
 use defra_core::block::{CollectionDefinitionDeltaPayload, FieldDefinitionDeltaPayload};
 use schema::PolicyDescription;
@@ -57,7 +57,11 @@ fn definition_with(
     if let Some(root) = governance_root {
         payload = payload.with_governance_root(root);
     }
-    let block = Block::new(CrdtDelta::CollectionDefinition(payload), vec![], links);
+    let block = Block::new(
+        CrdtDelta::CollectionDefinition(Box::new(payload)),
+        vec![],
+        links,
+    );
     let cid = block.generate_cid().unwrap();
     blocks.push((cid, block.to_dag_cbor().unwrap()));
     Definition { cid, blocks }
@@ -114,8 +118,9 @@ impl Node {
     }
 
     /// Define `Grants` locally, ungoverned: branchable, with an `@immutable`
-    /// `writer` and no policy. An ungoverned identity commits to none of it,
-    /// so no delta carries any of it either.
+    /// `writer` and no policy. An ungoverned identity commits to branchability
+    /// and not to the fields' immutability, so its delta carries the flag and
+    /// not the immutable one.
     async fn define_ungoverned_grants(&self) {
         self.db
             .add_collection(
@@ -342,10 +347,10 @@ fn a_definition_block_reproduces_its_identity_on_a_fresh_node() {
     .unwrap()
 }
 
-/// The gate cuts both ways: an ungoverned collection's delta carries neither
-/// its immutable flags nor its branchable flag, because its identity commits
-/// to neither, so a synced definition of that name must still be kept out of
-/// the cache even with no policy in sight.
+/// An ungoverned collection's delta carries its branchable flag but not its
+/// fields' immutability, which stays behind the root, so a synced definition of
+/// that name still drops the immutable flag and must be kept out of the cache
+/// even with no policy in sight.
 #[test]
 fn a_synced_definition_does_not_strip_an_ungoverned_collection() {
     workers::block_on(async {
@@ -487,11 +492,11 @@ fn an_ungoverned_policy_link_does_not_move_the_collection_id() {
         })
         .unwrap();
         let block = Block::new(
-            CrdtDelta::CollectionDefinition(
+            CrdtDelta::CollectionDefinition(Box::new(
                 CollectionDefinitionDeltaPayload::new(1)
                     .with_name("Ledgers")
                     .with_policy_cid(policy_cid),
-            ),
+            )),
             vec![],
             vec![],
         );

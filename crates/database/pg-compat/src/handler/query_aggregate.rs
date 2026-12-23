@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use futures::stream;
+use identity::auth::Caller;
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response};
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
 use rapidhash::{HashSetExt, RapidHashSet};
 use tracing::debug;
 
-use crate::bridge::{AggFunc, AggregateExpr};
+use crate::bridge::{AggFunc, AggregateExpr, ConstantArgument, HavingOp, HavingPredicate};
 
 use super::DefraQueryHandler;
 
@@ -18,14 +19,14 @@ impl DefraQueryHandler {
         aggregates: &[AggregateExpr],
         filter: Option<&str>,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         let mut result_values: Vec<(String, serde_json::Value)> = Vec::new();
 
         for agg in aggregates {
             if agg.distinct && agg.func == AggFunc::Count {
                 let value = self
-                    .count_distinct(table_name, agg, filter, txn_id, identity_did)
+                    .count_distinct(table_name, agg, filter, txn_id, caller)
                     .await?;
                 result_values.push((agg.alias.clone(), value));
                 continue;
@@ -33,7 +34,7 @@ impl DefraQueryHandler {
 
             let gql_name = agg_func_name(&agg.func);
             let mut inner_args = Vec::new();
-            if let Some(ref field) = agg.field {
+            if let Some(field) = &agg.field {
                 inner_args.push(format!("field: \"{}\"", field));
             }
             if let Some(f) = filter {
@@ -47,7 +48,7 @@ impl DefraQueryHandler {
             let graphql = format!("query {{ {}({}: {{{}}}) }}", gql_name, table_name, inner);
             debug!(graphql = %graphql, "Executing aggregate query");
 
-            let response = self.execute_graphql(&graphql, txn_id, identity_did).await?;
+            let response = self.execute_graphql(&graphql, txn_id, caller).await?;
 
             if response.has_errors() {
                 return Err(super::pg_error(
@@ -56,12 +57,18 @@ impl DefraQueryHandler {
                 ));
             }
 
-            let value = response
+            let mut value = response
                 .data
                 .as_ref()
                 .and_then(|d| d.get(gql_name))
                 .cloned()
                 .unwrap_or(serde_json::Value::Number(0.into()));
+            if agg.constant == Some(ConstantArgument::Distinct) {
+                let present = value.as_i64().is_some_and(|count| count > 0);
+                value = serde_json::Value::Number((present as i64).into());
+            } else if agg.constant == Some(ConstantArgument::Null) {
+                value = serde_json::Value::Number(0.into());
+            }
             result_values.push((agg.alias.clone(), value));
         }
 
@@ -74,7 +81,7 @@ impl DefraQueryHandler {
         agg: &AggregateExpr,
         filter: Option<&str>,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<serde_json::Value> {
         let field = agg.field.as_deref().unwrap_or("_docID");
         let filter_part = match filter {
@@ -84,7 +91,7 @@ impl DefraQueryHandler {
         let graphql = format!("query {{ {}{} {{ {} }} }}", table_name, filter_part, field);
         debug!(graphql = %graphql, "Executing COUNT(DISTINCT) via field query");
 
-        let response = self.execute_graphql(&graphql, txn_id, identity_did).await?;
+        let response = self.execute_graphql(&graphql, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(super::pg_error(
@@ -128,9 +135,9 @@ impl DefraQueryHandler {
         aggregates: &[AggregateExpr],
         _non_agg_columns: &[String],
         filter: Option<&str>,
-        having_filter: Option<&str>,
+        having_filter: Option<&HavingPredicate>,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         // DefraDB GROUP BY syntax:
         //   Collection(groupBy: [field]) { field COUNT(GROUP: {}) SUM(GROUP: {field: "col"}) }
@@ -151,7 +158,7 @@ impl DefraQueryHandler {
         }
         for agg in aggregates {
             let gql_name = agg_func_name(&agg.func);
-            let inner = if let Some(ref field) = agg.field {
+            let inner = if let Some(field) = &agg.field {
                 format!("field: \"{}\"", field)
             } else {
                 String::new()
@@ -168,7 +175,7 @@ impl DefraQueryHandler {
 
         debug!(graphql = %graphql, "Executing GROUP BY query");
 
-        let response = self.execute_graphql(&graphql, txn_id, identity_did).await?;
+        let response = self.execute_graphql(&graphql, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(super::pg_error(
@@ -249,7 +256,7 @@ fn encode_grouped_response(
     docs: &[serde_json::Value],
     group_columns: &[String],
     aggregates: &[AggregateExpr],
-    having_filter: Option<&str>,
+    having_filter: Option<&HavingPredicate>,
 ) -> PgWireResult<Response> {
     let mut field_infos = Vec::new();
     for col in group_columns {
@@ -282,7 +289,7 @@ fn encode_grouped_response(
     for doc in docs {
         // Apply HAVING filter
         if let Some(having) = having_filter {
-            if !evaluate_having(doc, aggregates, having) {
+            if !evaluate_having(doc, having) {
                 continue;
             }
         }
@@ -305,6 +312,14 @@ fn encode_grouped_response(
         }
 
         for agg in aggregates {
+            if agg.constant == Some(ConstantArgument::Distinct) {
+                encoder.encode_field(&1_i64)?;
+                continue;
+            }
+            if agg.constant == Some(ConstantArgument::Null) {
+                encoder.encode_field(&0_i64)?;
+                continue;
+            }
             let gql_name = agg_func_name(&agg.func);
             let val = doc.get(gql_name);
             match val {
@@ -329,107 +344,212 @@ fn encode_grouped_response(
     )))
 }
 
-fn evaluate_having(doc: &serde_json::Value, aggregates: &[AggregateExpr], having: &str) -> bool {
-    let trimmed = having.trim();
-
-    // Split on top-level AND/OR (respecting parentheses)
-    if let Some((left, right)) = split_compound(trimmed, " AND ") {
-        return evaluate_having(doc, aggregates, left) && evaluate_having(doc, aggregates, right);
-    }
-    if let Some((left, right)) = split_compound(trimmed, " OR ") {
-        return evaluate_having(doc, aggregates, left) || evaluate_having(doc, aggregates, right);
-    }
-
-    // Strip outer parentheses
-    if trimmed.starts_with('(') && trimmed.ends_with(')') {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        if parentheses_balanced(inner) {
-            return evaluate_having(doc, aggregates, inner);
+fn evaluate_having(doc: &serde_json::Value, having: &HavingPredicate) -> bool {
+    match having {
+        HavingPredicate::And(children) => {
+            evaluate_having(doc, &children.0) && evaluate_having(doc, &children.1)
+        }
+        HavingPredicate::Or(children) => {
+            evaluate_having(doc, &children.0) || evaluate_having(doc, &children.1)
+        }
+        HavingPredicate::Compare(agg, op, threshold) => {
+            let value = doc
+                .get(agg_func_name(agg))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            evaluate_single_having(value, op, *threshold)
         }
     }
-
-    evaluate_single_having(doc, aggregates, trimmed)
 }
 
-fn split_compound<'a>(s: &'a str, delimiter: &str) -> Option<(&'a str, &'a str)> {
-    let mut depth = 0;
-    let bytes = s.as_bytes();
-    let delim_bytes = delimiter.as_bytes();
-
-    for i in 0..bytes.len() {
-        if bytes[i] == b'(' {
-            depth += 1;
-        } else if bytes[i] == b')' {
-            depth -= 1;
-        } else if depth == 0
-            && i + delim_bytes.len() <= bytes.len()
-            && &bytes[i..i + delim_bytes.len()] == delim_bytes
-        {
-            return Some((&s[..i], &s[i + delim_bytes.len()..]));
-        }
+fn evaluate_single_having(value: f64, op: &HavingOp, threshold: f64) -> bool {
+    match op {
+        HavingOp::Eq => value == threshold,
+        HavingOp::Ne => value != threshold,
+        HavingOp::Ge => value >= threshold,
+        HavingOp::Le => value <= threshold,
+        HavingOp::Gt => value > threshold,
+        HavingOp::Lt => value < threshold,
     }
-    None
 }
 
-fn parentheses_balanced(s: &str) -> bool {
-    let mut depth = 0i32;
-    for b in s.bytes() {
-        match b {
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth < 0 {
-                    return false;
-                }
-            }
-            _ => {}
-        }
+#[cfg(test)]
+mod tests {
+    use super::evaluate_having;
+    use crate::bridge::{sql_to_graphql, AggFunc, SqlStatement};
+
+    fn parse_with_projection(projection: &str, having: &str) -> crate::Result<SqlStatement> {
+        let sql =
+            format!("SELECT bucket, {projection} FROM Readings GROUP BY bucket HAVING {having}");
+        sql_to_graphql(&sql)
     }
-    depth == 0
-}
 
-fn evaluate_single_having(
-    doc: &serde_json::Value,
-    aggregates: &[AggregateExpr],
-    having: &str,
-) -> bool {
-    let having_lower = having.to_lowercase();
+    fn parse(having: &str) -> crate::Result<SqlStatement> {
+        parse_with_projection("COUNT(*), AVG(discount)", having)
+    }
 
-    for agg in aggregates {
-        let func_name = match agg.func {
-            AggFunc::Count => "count",
-            AggFunc::Sum => "sum",
-            AggFunc::Avg => "avg",
-            AggFunc::Min => "min",
-            AggFunc::Max => "max",
+    fn keeps(having: &str, avg: f64) -> bool {
+        let SqlStatement::GroupBy {
+            having_filter: Some(filter),
+            ..
+        } = parse(having).unwrap()
+        else {
+            panic!("expected a grouped HAVING predicate");
         };
+        let doc = serde_json::json!({ "COUNT": 2, "AVG": avg });
+        evaluate_having(&doc, &filter)
+    }
 
-        if !having_lower.contains(func_name) {
-            continue;
-        }
-
-        let gql_name = agg_func_name(&agg.func);
-        let agg_val = doc.get(gql_name).and_then(|v| v.as_f64()).unwrap_or(0.0);
-
-        let ops = [">=", "<=", "!=", "==", ">", "<"];
-
-        for op_str in &ops {
-            if let Some(idx) = having.find(op_str) {
-                let threshold_str = having[idx + op_str.len()..].trim();
-                if let Ok(threshold) = threshold_str.parse::<f64>() {
-                    return match *op_str {
-                        ">=" => agg_val >= threshold,
-                        "<=" => agg_val <= threshold,
-                        "!=" => (agg_val - threshold).abs() > f64::EPSILON,
-                        "==" => (agg_val - threshold).abs() < f64::EPSILON,
-                        ">" => agg_val > threshold,
-                        "<" => agg_val < threshold,
-                        _ => true,
-                    };
-                }
-            }
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.having.exact_equality")]
+    fn having_tiny_average_is_not_zero() {
+        for (average, expected) in [
+            (0.0, (true, false)),
+            (1e-17, (false, true)),
+            (f64::EPSILON, (false, true)),
+        ] {
+            assert_eq!(
+                (
+                    keeps("AVG(discount) = 0", average),
+                    keeps("AVG(discount) <> 0", average)
+                ),
+                expected,
+                "AVG(discount) = {average}",
+            );
         }
     }
 
-    true
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.having.compound_predicates")]
+    fn having_preserves_compound_operator_precedence() {
+        assert!(keeps(
+            "AVG(discount) = 0 OR COUNT(*) = 1 AND COUNT(*) = 2",
+            0.0
+        ));
+        assert!(!keeps(
+            "(AVG(discount) = 0 OR COUNT(*) = 1) AND COUNT(*) = 1",
+            0.0
+        ));
+        assert!(keeps("AVG(discount) <= -1 AND COUNT(*) >= 2", -1.0));
+        assert_having_error(
+            "AVG(discount)",
+            "AVG(discount) + 0",
+            "unsupported HAVING operator: +",
+        );
+        assert_having_error(
+            "AVG(discount)",
+            "bucket",
+            "unsupported HAVING expression: bucket",
+        );
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.having.aggregate_binding")]
+    fn having_binds_parenthesized_aggregate_and_column() {
+        assert!(keeps("(AVG((discount))) = 0", 0.0));
+        assert!(!keeps("(AVG((discount))) = 0", 1.0));
+
+        let sql = parse_with_projection("(AVG((discount))) AS mean", "AVG(discount) = 0").unwrap();
+        let SqlStatement::GroupBy {
+            aggregates,
+            having_filter: Some(filter),
+            ..
+        } = sql
+        else {
+            panic!("expected a grouped HAVING predicate");
+        };
+        assert_eq!(aggregates[0].func, AggFunc::Avg);
+        assert_eq!(aggregates[0].field.as_deref(), Some("discount"));
+        assert!(evaluate_having(&serde_json::json!({ "AVG": 0.0 }), &filter));
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.having.aggregate_binding")]
+    fn having_refuses_unbound_ambiguous_and_reversed_comparisons() {
+        for (projection, having, message) in [
+            (
+                "AVG(discount)",
+                "AVG(other) = 0",
+                "HAVING aggregate must match a uniquely projected function: AVG(other)",
+            ),
+            (
+                "COUNT(*)",
+                "AVG(discount) = 0",
+                "HAVING aggregate must match a uniquely projected function: AVG(discount)",
+            ),
+            (
+                "bucket AS label",
+                "AVG(discount) = 0",
+                "HAVING aggregate must match a uniquely projected function: AVG(discount)",
+            ),
+            (
+                "COUNT(discount)",
+                "COUNT(*) = 0",
+                "HAVING aggregate must match a uniquely projected function: COUNT(*)",
+            ),
+            (
+                "AVG(discount), AVG(other)",
+                "AVG(discount) = 0",
+                "HAVING aggregate must match a uniquely projected function: AVG(discount)",
+            ),
+            (
+                "AVG(discount)",
+                "0 = AVG(discount)",
+                "HAVING requires an aggregate on the left",
+            ),
+            (
+                "AVG(discount)",
+                "AVG(discount) = '0'",
+                "HAVING requires a finite numeric literal on the right",
+            ),
+            (
+                "AVG(discount)",
+                "AVG(discount) = 1e999",
+                "HAVING requires a finite numeric literal on the right",
+            ),
+        ] {
+            assert_having_error(projection, having, message);
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.having.aggregate_binding")]
+    fn having_refuses_modifiers_on_either_function() {
+        for modified in [
+            "COUNT(*) FILTER (WHERE discount < 1)",
+            "COUNT(*) OVER ()",
+            "COUNT(ALL discount)",
+            "COUNT(DISTINCT discount)",
+            "COUNT(discount ORDER BY discount)",
+        ] {
+            let message = "HAVING aggregates do not support function modifiers";
+            assert_having_error("COUNT(*)", &format!("{modified} < 3"), message);
+            assert_having_error(modified, "COUNT(*) < 3", message);
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.having.aggregate_binding")]
+    fn having_refuses_ambiguous_arguments_on_either_function() {
+        for invalid in [
+            "COUNT()",
+            "COUNT(1)",
+            "COUNT(discount + 1)",
+            "COUNT(discount, bucket)",
+            "AVG(*)",
+        ] {
+            let message = "HAVING aggregates require one column argument or COUNT(*)";
+            assert_having_error("COUNT(*)", &format!("{invalid} = 0"), message);
+            assert_having_error(invalid, "COUNT(*) = 0", message);
+        }
+    }
+
+    fn assert_having_error(projection: &str, having: &str, message: &str) {
+        let err = parse_with_projection(projection, having).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("unsupported SQL: {message}"),
+            "SELECT bucket, {projection} ... HAVING {having}"
+        );
+    }
 }

@@ -45,8 +45,10 @@ pub mod document;
 pub mod encstore;
 pub mod headstore;
 pub mod peerstore;
+pub mod sync_query;
 pub mod systemstore;
 pub mod utils;
+pub mod view_acp_cleanup;
 
 // Re-export commonly used types
 pub use blockstore::{BlockstoreKey, ToMergeIndexKey, MERGE_PREFIX};
@@ -61,7 +63,9 @@ pub use doc_id_index::{
     DocIDToDocRefKey, DocRef, DocShortIDSequenceKey, DocShortIDToDocIDAliasKey,
     DocShortIDToDocIDKey, DOC_ID_INDEX, DOC_SHORT_ID_SEQ,
 };
-pub use document::{deleted_doc_key, doc_key, DELETED_KEY_PREFIX, DOC_KEY_PREFIX};
+pub use document::{
+    deleted_doc_key, deleted_doc_prefix, doc_key, DELETED_KEY_PREFIX, DOC_KEY_PREFIX,
+};
 pub use encstore::EncstoreKey;
 pub use headstore::{
     HeadstoreColPublishedKey, HeadstoreColSetKey, HeadstoreCollectionDefinition,
@@ -76,6 +80,7 @@ pub use systemstore::{
     CollectionID, CollectionIDSequenceKey, CollectionKey, CollectionNameKey, CollectionVersionKey,
     FieldID, FieldIDSequenceKey, IndexIDSequenceKey, NodeACPKey, P2PCollectionKey, P2PDocumentKey,
     P2PPendingDagKey, P2PQuarantinedDagKey, ParkedCrdtBlockKey, StoredCrdtTypeKey,
+    ViewAcpRegistrationKey,
 };
 pub use utils::{InstanceType, SEPARATOR};
 

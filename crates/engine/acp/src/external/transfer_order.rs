@@ -14,7 +14,6 @@
 //! their queue order, so they hold nothing back among themselves.
 
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 
 use super::ExternalDocumentAcp;
 use crate::error::Result;
@@ -85,10 +84,21 @@ pub(super) async fn earlier_on_object(
     Ok(earlier)
 }
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+/// The change on `change`'s object that the order around a transfer puts
+/// before it inside the caller's snapshot `changes`, outside `members`.
+pub(super) async fn holder_on_object_in(
+    changes: &OwedChanges,
+    change: &OwedChange,
+    members: &RapidHashSet<u64>,
+) -> Result<Option<OwedChange>> {
+    let earlier = earlier_on_object(changes, change).await?;
+    match first_holder(change.op == OwedOp::Transfer, &earlier, members) {
+        Some(seq) => changes.get(seq).await,
+        None => Ok(None),
+    }
+}
+
+impl ExternalDocumentAcp {
     /// The change on `change`'s object that the order around a transfer
     /// puts before it, as committed now, outside the request `members`
     /// (see [`held_by_transfer`]).
@@ -99,13 +109,7 @@ where
     ) -> Result<Option<OwedChange>> {
         let txn = self.begin(true).await?;
         let changes = self.owed_changes(&txn.acpstore(), crate::outbox::StagedCount::new());
-        let holder = match earlier_on_object(&changes, change).await {
-            Ok(earlier) => match first_holder(change.op == OwedOp::Transfer, &earlier, members) {
-                Some(seq) => changes.get(seq).await,
-                None => Ok(None),
-            },
-            Err(error) => Err(error),
-        };
+        let holder = holder_on_object_in(&changes, change, members).await;
         drop(changes);
         txn.discard()
             .map_err(|error| crate::Error::Storage(error.to_string()))?;

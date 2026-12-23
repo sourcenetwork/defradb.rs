@@ -2,23 +2,13 @@
 
 use std::sync::{Arc, Weak};
 
-use blockstore::Blockstore;
-use p2p::{sync::SyncCoordinator, P2PTransport};
+use p2p::sync::SyncCoordinator;
 
-struct KeyArrivalPromoter<B, T>
-where
-    B: Blockstore,
-    T: P2PTransport,
-{
-    coordinator: Weak<SyncCoordinator<B, T>>,
+struct KeyArrivalPromoter {
+    coordinator: Weak<SyncCoordinator>,
 }
 
-impl<B, T> kms::KeyArrivalListener for KeyArrivalPromoter<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport + 'static,
-    SyncCoordinator<B, T>: Send + Sync,
-{
+impl kms::KeyArrivalListener for KeyArrivalPromoter {
     fn keys_arrived(&self, _cids: &[kms::EncryptionCid]) {
         if let Some(coordinator) = self.coordinator.upgrade() {
             coordinator.manager().promote_pending_retries();
@@ -27,13 +17,8 @@ where
 }
 
 /// Create a listener that does not keep the coordinator alive.
-pub fn key_arrival_promoter<B, T>(
-    coordinator: Weak<SyncCoordinator<B, T>>,
-) -> Arc<dyn kms::KeyArrivalListener>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport + 'static,
-    SyncCoordinator<B, T>: Send + Sync,
-{
+pub fn key_arrival_promoter(
+    coordinator: Weak<SyncCoordinator>,
+) -> Arc<dyn kms::KeyArrivalListener> {
     Arc::new(KeyArrivalPromoter { coordinator })
 }

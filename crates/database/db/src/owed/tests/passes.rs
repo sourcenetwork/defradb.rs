@@ -38,7 +38,7 @@ struct Script {
 
 struct Scripted(Arc<Script>);
 
-impl Kind<RegolithStore> for Scripted {
+impl Kind for Scripted {
     type Plan = ();
     type Error = Error;
 
@@ -46,14 +46,14 @@ impl Kind<RegolithStore> for Scripted {
         KIND
     }
 
-    fn targets(&self, _db: &DB<RegolithStore>) -> Result<Vec<(String, Target)>, Error> {
+    async fn targets(&self, _db: &DB) -> Result<Vec<(String, Target)>, Error> {
         let targets = self.0.targets.load_clone();
         Ok(targets.iter().map(|t| (t.id.to_string(), *t)).collect())
     }
 
     async fn plan(
         &self,
-        _db: &DB<RegolithStore>,
+        _db: &DB,
         _label: &str,
         _target: Target,
         _page: &Page,
@@ -91,8 +91,8 @@ impl Kind<RegolithStore> for Scripted {
 }
 
 struct Task {
-    db: DB<RegolithStore>,
-    kinds: Vec<Box<dyn Drive<RegolithStore>>>,
+    db: DB,
+    kinds: Vec<Box<dyn Drive>>,
     health: Health,
     script: Arc<Script>,
 }

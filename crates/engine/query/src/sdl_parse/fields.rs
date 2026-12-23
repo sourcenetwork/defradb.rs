@@ -15,9 +15,9 @@ use crate::error::{QueryError, Result};
 
 use super::chunk::parse_chunk_directive;
 use super::directives::{
-    default_type_error, get_directive_arg, get_directive_string, get_directive_string_list,
-    known_directive_arguments, IndexConfig, IndexDirection, ParsedDirectives,
-    KNOWN_FIELD_DIRECTIVES, KNOWN_TYPE_DIRECTIVES,
+    default_type_error, directive_u32, get_directive_arg, get_directive_string,
+    get_directive_string_list, known_directive_arguments, IndexConfig, IndexDirection,
+    ParsedDirectives, KNOWN_FIELD_DIRECTIVES, KNOWN_TYPE_DIRECTIVES,
 };
 use super::field_type_refusal::refusal;
 use super::helpers::{
@@ -25,6 +25,7 @@ use super::helpers::{
     parse_governed_directive, parse_graphql_type, parse_policy_directive,
 };
 use super::parser::{CompositeIndex, ParsedField, ParsedTypeDirectives, SdlParser};
+use super::pieces::parse_pieces_directive;
 use super::warnings::{DirectiveLocation, ParseWarning};
 
 /// `@retention(maxDepth: N)`: how many commit heights of each document's
@@ -71,10 +72,13 @@ impl<'a> SdlParser<'a> {
         for directive in directives {
             let name = directive.name.as_str();
 
-            // Check arguments for all known directives upfront. `@index` and
-            // `@chunk` are excluded: they validate their own, and refuse an
-            // unknown one outright, so a warning here would only precede the error.
-            if !matches!(name, "index" | "chunk") && KNOWN_FIELD_DIRECTIVES.contains(&name) {
+            // Check arguments for all known directives upfront. `@index`,
+            // `@chunk` and `@pieces` are excluded: they validate their own, and
+            // refuse an unknown one outright, so a warning here would only
+            // precede the error.
+            if !matches!(name, "index" | "chunk" | "pieces")
+                && KNOWN_FIELD_DIRECTIVES.contains(&name)
+            {
                 self.check_directive_arguments(directive, &type_name, Some(field_name));
             }
 
@@ -133,7 +137,16 @@ impl<'a> SdlParser<'a> {
                             "@chunk can only be used once on a field. Field: {owner}"
                         )));
                     }
-                    result.chunk = Some(parse_chunk_directive(directive, &owner)?);
+                    result.chunk = Some(parse_chunk_directive(directive, &owner, &self.cutters)?);
+                }
+                "pieces" => {
+                    let owner = format!("{type_name}.{field_name}");
+                    if result.pieces.is_some() {
+                        return Err(QueryError::parse(format!(
+                            "@pieces can only be used once on a field. Field: {owner}"
+                        )));
+                    }
+                    result.pieces = Some(parse_pieces_directive(directive, &owner)?);
                 }
                 "embedding" => {
                     let provider = get_directive_string(directive, "provider").unwrap_or_default();
@@ -141,6 +154,21 @@ impl<'a> SdlParser<'a> {
                     let url = get_directive_string(directive, "url").unwrap_or_default();
                     let fields = get_directive_string_list(directive, "fields");
                     let template = get_directive_string(directive, "template").unwrap_or_default();
+                    let max_tokens = get_directive_arg(directive, "maxTokens")
+                        .map(|value| {
+                            directive_u32("maxTokens", value).map_err(|error| {
+                                QueryError::parse(format!(
+                                    "@embedding {error}. Field: {type_name}.{field_name}"
+                                ))
+                            })
+                        })
+                        .transpose()?
+                        .filter(|tokens| *tokens > 0);
+                    if get_directive_arg(directive, "maxTokens").is_some() && max_tokens.is_none() {
+                        return Err(QueryError::parse(format!(
+                            "@embedding maxTokens must be at least 1. Field: {type_name}.{field_name}"
+                        )));
+                    }
 
                     result.embedding = Some(super::directives::EmbeddingConfig {
                         provider,
@@ -148,6 +176,7 @@ impl<'a> SdlParser<'a> {
                         url,
                         fields,
                         template,
+                        max_tokens,
                     });
                 }
                 "policy" => {
@@ -173,6 +202,17 @@ impl<'a> SdlParser<'a> {
                     });
                 }
             }
+        }
+
+        // `@pieces` states how a `Blob` is cut into pieces, so it has nothing
+        // to say about another kind.
+        if result.pieces.is_some() && field_type != "Blob" {
+            return Err(QueryError::parse(
+                schema::PieceSettingsError::NotBlob {
+                    field: format!("{type_name}.{field_name}"),
+                }
+                .to_string(),
+            ));
         }
 
         Ok(result)
@@ -706,6 +746,7 @@ impl<'a> SdlParser<'a> {
                     config.algorithm = Some(text.clone());
                 }
                 "maintenance" => config.maintenance = Some(read_maintenance(member_value)?),
+                "deferred" => config.deferred = Some(read_deferred(member_value)?),
                 block if block == schema::VectorAlgorithm::Flat.sdl_block() => {
                     let mut block = FlatConfig::default();
                     for (name, value) in vector_block(member, member_value)? {
@@ -803,6 +844,15 @@ impl<'a> SdlParser<'a> {
                                 block.resident_codes = Some(*resident);
                                 continue;
                             }
+                            "codesOnly" => {
+                                let SchemaValue::Boolean(codes_only) = value else {
+                                    return Err(QueryError::parse(format!(
+                                        "@index vector {member} codesOnly must be a boolean"
+                                    )));
+                                };
+                                block.codes_only = Some(*codes_only);
+                                continue;
+                            }
                             "R" => &mut block.r,
                             "lBuild" => &mut block.l_build,
                             "lSearch" => &mut block.l_search,
@@ -821,6 +871,15 @@ impl<'a> SdlParser<'a> {
                     )))
                 }
             }
+        }
+        if config.deferred.is_some()
+            && !config
+                .maintenance
+                .is_some_and(schema::VectorIndexMaintenance::is_deferred)
+        {
+            return Err(QueryError::parse(
+                "@index vector deferred requires maintenance DEFERRED",
+            ));
         }
         Ok(config)
     }
@@ -1105,6 +1164,41 @@ fn read_maintenance(value: &SchemaValue<'_>) -> Result<schema::VectorIndexMainte
                 "In field \"maintenance\": Expected type \"VectorIndexMaintenance\", found {name}."
             ))
         })
+}
+
+/// `deferred: {pendingLimit: N}`, the spelling Go proposes in
+/// sourcenetwork/defradb#5328.
+fn read_deferred(value: &SchemaValue<'_>) -> Result<schema::DeferredVectorIndexConfig> {
+    let SchemaValue::Object(members) = value else {
+        return Err(QueryError::parse(
+            "@index vector deferred must be an object of parameters",
+        ));
+    };
+    let mut pending_limit = None;
+    for (name, value) in members {
+        match name.as_str() {
+            "pendingLimit" => {
+                let SchemaValue::Int(number) = value else {
+                    return Err(QueryError::parse(
+                        "@index vector deferred pendingLimit must be an integer",
+                    ));
+                };
+                pending_limit = Some(number.as_i64().ok_or_else(|| {
+                    QueryError::parse(
+                        "@index vector deferred pendingLimit must be a signed 64-bit integer",
+                    )
+                })?);
+            }
+            other => {
+                return Err(QueryError::parse(format!(
+                    "@index vector deferred has no argument named '{other}'"
+                )))
+            }
+        }
+    }
+    let pending_limit = pending_limit
+        .ok_or_else(|| QueryError::parse("@index vector deferred must set pendingLimit"))?;
+    Ok(schema::DeferredVectorIndexConfig::new(pending_limit))
 }
 
 fn read_block_u32(name: &str, value: &SchemaValue<'_>) -> Result<u32> {

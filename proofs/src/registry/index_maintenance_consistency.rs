@@ -92,6 +92,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        family: "Index-maintenance consistency",
+        name: "IndexMaintenance.Truncate.mem_sweep / mem_sweep_pages / covered_grouped — selective cleanup preserves unremoved keys and a drain's ranges cover exactly its planned positions",
+        axis: Lean,
+        anchor: "crates/database/db/src/index/deferred/cleanup.rs remove_page, log_page; crates/database/db/src/index/deferred/drain.rs Plan::runs",
+        model_ref: "IndexMaintenance (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/src/index/deferred/lifecycle_tests.rs cleanup_keeps_a_surviving_documents_deferred_work, a_gapped_page_of_skipped_entries_reports_no_progress",
+    },
+    Property {
         // A document whose migration fails is appended to the log again in
         // the drain's own transaction, so the rest of the plan still drains.
         family: "Index-maintenance consistency",
@@ -126,12 +135,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Index-maintenance consistency",
-        name: "INV_FreshAttempt / INV_OpenCompatible / INV_FailureKeepsStamp / INV_FutureRefusedUntouched / INV_StampOnlyNoWrites / INV_LegacyIntact — rebuild older indexes before stamping, only the JSON ones from format 5, stamp format 6 without a format rebuild, and refuse future formats",
+        name: "INV_FreshAttempt / INV_OpenCompatible / INV_FailureKeepsStamp / INV_FutureRefusedUntouched / INV_LegacyIntact — rebuild older indexes before stamping, only ordered JSON indexes from formats 5–7, and refuse future formats",
         axis: Tla,
         anchor: "crates/database/db/src/definition/migration/format.rs CURRENT_INDEX_FORMAT, DB::stored_index_format, DB::migrate_index_format, DB::rebuild_indexes_owed; crates/database/db/src/database/mod.rs DB::finish_open; crates/database/db/src/index/deferred/drain.rs; crates/database/db/src/index/manager/deferred.rs",
         model_ref: "MC_IndexFormatGuard_{Green,Red_SkipRebuild,Red_EarlyStamp,Red_DeleteLegacy,Red_UnguardedRecord,Red_StaleProgress,Red_Future,Red_SkipJson}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/definition/format.rs; crates/database/db/tests/definition/format_json.rs a_format_5_store_rebuilds_only_its_json_indexes, a_format_4_store_rebuilds_every_index",
+        bound_by: "crates/database/db/tests/definition/format.rs a_format_seven_json_walk_left_part_way_is_restarted_on_open; crates/database/db/tests/definition/format_json.rs opening_replaces_native_json_keys_even_among_leaf_keys, a_format_5_store_rebuilds_only_its_json_indexes, a_format_4_store_rebuilds_every_index; crates/database/db/tests/definition/reindex_commit.rs format_upgrade_leaves_a_failed_unique_json_index_to_settlement",
     },
     Property {
         family: "Index-maintenance consistency",

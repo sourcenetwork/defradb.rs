@@ -750,3 +750,54 @@ fn fulltext_stats_merges_allow_more_overlapping_writers_than_shards() {
     })
     .unwrap()
 }
+
+/// A search over named candidates scores each exactly as the whole-collection
+/// search does: the document count behind a term's weight is the collection's,
+/// not the candidates'. Naming every document, or none, is not a narrowing.
+#[test]
+fn fulltext_candidates_score_as_the_whole_collection_does() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let index = test_fulltext_index();
+        let mut txn = store.new_txn(false).await.unwrap();
+        for (id, text) in [
+            (1, "rust database"),
+            (2, "rust rust storage engine"),
+            (3, "graph database"),
+            (4, "rust graph"),
+            (5, "unrelated words here"),
+        ] {
+            index
+                .save(&mut txn, id, &[NormalValue::String(text.to_string())])
+                .await
+                .unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        let read = store.new_txn(true).await.unwrap();
+        let all = index.search_scored(&read, "rust database").await.unwrap();
+        assert_eq!(all.len(), 4);
+
+        let some = index
+            .search_scored_within(&read, "rust database", Some(&[2, 3, 5]))
+            .await
+            .unwrap();
+        assert_eq!(some.len(), 2, "document 5 matches neither term");
+        for id in [2, 3] {
+            assert_eq!(some[&id], all[&id], "document {id} scores as in the whole");
+        }
+
+        let none = index
+            .search_scored_within(&read, "rust database", Some(&[]))
+            .await
+            .unwrap();
+        assert!(none.is_empty());
+
+        let named = index
+            .search_scored_within(&read, "rust database", Some(&[1, 2, 3, 4, 5]))
+            .await
+            .unwrap();
+        assert_eq!(named, all);
+    })
+    .unwrap()
+}

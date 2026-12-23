@@ -18,14 +18,14 @@ fn head(cid: Cid) -> HeadstoreDocKey {
     HeadstoreDocKey::new(DOC, "name", cid)
 }
 /// Publish `cid` over `parents` in `txn`, as a replicated block does.
-async fn publish_head(txn: &db::DbTxn<RegolithStore>, cid: Cid, priority: u64, parents: &[Cid]) {
+async fn publish_head(txn: &db::DbTxn, cid: Cid, priority: u64, parents: &[Cid]) {
     let view = txn.headstore().unwrap();
     let set = load(&view, DOC).await.unwrap();
     let mut write = Write::default();
     publish(&view, &set, &mut write, &head(cid), priority, parents)
         .await
         .unwrap();
-    commit(&view, DOC, &write).await.unwrap();
+    commit(&view, DOC, &write, None).await.unwrap();
 }
 async fn live(view: &datastore::NamespaceView) -> Vec<Cid> {
     let mut iter = iterator(
@@ -182,7 +182,7 @@ fn live_heads_agree_forward_reverse_and_after_seek() {
                         write.supersede(&name);
                     }
                 }
-                commit(&view, DOC, &write).await.unwrap();
+                commit(&view, DOC, &write, None).await.unwrap();
             }
             txn.commit().await.unwrap();
 
@@ -236,7 +236,7 @@ fn live_heads_agree_forward_reverse_and_after_seek() {
 
 /// The names stored in every document's head set, and the head keys of the
 /// earlier layout still stored (none).
-async fn stored(db: &db::DB<RegolithStore>) -> (usize, usize) {
+async fn stored(db: &db::DB) -> (usize, usize) {
     let txn = db.new_txn(true).await.unwrap();
     let view = txn.headstore().unwrap();
     let (mut names, mut legacy) = (0, 0);
@@ -404,7 +404,7 @@ fn sorted(mut cids: Vec<Cid>) -> Vec<Cid> {
 
 /// A block at `priority`, stored as a replicated block is before it is
 /// published.
-async fn stored_block(db: &db::DB<RegolithStore>, seed: &str, priority: u64) -> Cid {
+async fn stored_block(db: &db::DB, seed: &str, priority: u64) -> Cid {
     let bytes = Block::new(
         CrdtDelta::Composite(CompositeDeltaPayload {
             collection_version_id: seed.to_string(),

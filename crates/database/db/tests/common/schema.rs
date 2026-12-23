@@ -43,6 +43,7 @@ pub fn vector_kind() -> IndexKind {
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     })
 }
 

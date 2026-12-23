@@ -3,10 +3,7 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// [`Self::set_migration_in_txn_as`] for `identity`, or for the identity
     /// acting in [`RequestContext::ambient`] when there is none.
     pub async fn set_migration_in_txn(
@@ -46,15 +43,13 @@ where
                 let lens_registrations = owned.lens_registrations();
                 let caches = owned.caches();
                 let txn = owned.alone()?;
-                db.check_node_access_in_txn(
-                    &request,
-                    txn.acpstore()?,
-                    acp::nac::NodePermission::MigrationSet,
-                )
-                .await?;
-
                 let outcome = db
-                    .set_migration_in_txn_with_store(txn, txn_lens_store.clone(), config.clone())
+                    .set_migration_in_txn_with_store(
+                        txn,
+                        &request,
+                        txn_lens_store.clone(),
+                        config.clone(),
+                    )
                     .await?;
                 let transform_id = outcome.transform_id.clone();
                 let config = outcome.config;
@@ -67,7 +62,6 @@ where
                 // The migration changed what this transaction's fetchers
                 // derived from its schema.
                 caches.invalidate();
-
                 db.owe_lens_on_commit(
                     txn,
                     transform_id.clone(),
@@ -78,14 +72,13 @@ where
                 let cache_db = db.clone();
                 let cache_destination = updated_destination;
                 let cache_collection = updated_collection.clone();
-                txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    if cache_destination.name.is_empty() {
-                        return;
-                    }
+                // Awaited by the commit: a write right after it reads the lens
+                // from this cache.
+                txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                     cache_db.collections.rcu(|old| {
                         let mut cache = old.clone();
-                        let matches_destination =
-                            cache.get(&cache_destination.name).is_some_and(|cached| {
+                        let matches_destination = !cache_destination.name.is_empty()
+                            && cache.get(&cache_destination.name).is_some_and(|cached| {
                                 cached.schema().version_id == cache_destination.version_id
                             });
                         if matches_destination {
@@ -97,6 +90,10 @@ where
                                 ),
                             );
                         }
+                        // The destination may be an earlier version than the
+                        // cached one: a transform anywhere in the history puts
+                        // a lens in it.
+                        cache.note_lens(cache_collection.collection_id());
                         cache
                     });
                 })))?;
@@ -136,19 +133,30 @@ where
         if_exists: schema::IfExists,
     ) -> Result<Vec<schema::CollectionVersion>> {
         let to_error = Error::AddCollection;
-        let creator = DB::<S>::creator_of(context).map_err(to_error)?;
+        let creator = DB::creator_of(context).map_err(to_error)?;
         let db = self.db.clone();
         let request = context.clone();
         let sdl = sdl.to_owned();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                db.check_node_access_in_txn(
-                    &request,
-                    txn.acpstore()?,
-                    acp::nac::NodePermission::CollectionPatch,
-                )
-                .await?;
+                let allowed = db
+                    .check_any_node_permission_in_txn(
+                        &request,
+                        txn.acpstore()?,
+                        &[
+                            acp::nac::NodePermission::CollectionCreate,
+                            acp::nac::NodePermission::CollectionPatch,
+                        ],
+                    )
+                    .await?;
+                if !allowed {
+                    return Err(Error::NotAuthorized {
+                        permission: acp::nac::NodePermission::CollectionPatch
+                            .as_str()
+                            .to_owned(),
+                    });
+                }
 
                 let existing = db.get_all_collection_versions_with_txn(txn).await?;
                 let known_collections = db.known_beside(&existing);
@@ -173,19 +181,37 @@ where
                 )
                 .map_err(Error::SchemaValidation)?;
 
+                owned.begin_operation_statement()?;
+                let txn = owned.alone()?;
                 let mut finalized = Vec::new();
                 for collection in collections {
-                    let schema = db.create_collection_with_txn(txn, collection).await?;
+                    let schema = db.create_collection_with_txn(txn, collection, None).await?;
                     finalized.push(schema);
                 }
 
-                if let (Some(document_acp), Some(creator)) = (db.document_acp().cloned(), creator) {
+                if let (Some(document_acp), Some(registration_creator)) =
+                    (db.document_acp().cloned(), creator.clone())
+                {
                     txn.stage_collection_acp_registration(
                         &request,
                         document_acp,
-                        creator,
+                        registration_creator,
                         finalized.clone(),
                     );
+                }
+
+                // The creator owns what it adds, in this transaction, as the
+                // autocommit add records it; a P2P definition merge does not
+                // come through here, so it records no owner.
+                if let Some(creator) = &creator {
+                    if db.node_did().as_ref() != Some(creator) && !creator.is_wildcard() {
+                        let ids: Vec<String> = finalized
+                            .iter()
+                            .map(|schema| schema.collection_id.clone())
+                            .collect();
+                        db.record_collection_owners_in_txn(txn.acpstore()?, &ids, creator)
+                            .await?;
+                    }
                 }
 
                 // Register on_success callback to update the process-wide cache after commit
@@ -204,7 +230,9 @@ where
                     db.collections.publish_many(collections_for_cache);
                 })))?;
 
-                Ok(sorted.answer(finalized))
+                // The statement is kept only when every write above landed:
+                // a failure part way leaves none of them in the transaction.
+                finish_statement(owned, Ok(sorted.answer(finalized)))
             })
         })
         .await

@@ -172,9 +172,9 @@ and NAC relationships.
 
 | Invariant | Plain English | Verdict | Source note |
 |---|---|---|---|
-| `INV_NoMutationWithoutVerifiedActor` | no node-config mutation executes without a fresh signature-verified actor-DID; PeerID alone never authorizes | RED `MC_Auth_Red_PeerOnly`, GREEN `MC_Auth_Green` | HTTP `auth_middleware.rs` + `identity_extractor.rs`; pinc `serve.rs` is transport PeerID/signature, not actor-DID auth |
-| `INV_NoStaleReplay` | expired, revoked, invalid, absent, or replayed credentials cannot reach `authorized` | RED `MC_Auth_Red_Stale`, GREEN `MC_Auth_Green` | token freshness from `identity_extractor.rs`; current NAC check from `nac_guard.rs` |
-| `INV_PermissionScoped` | execution requires the exact node permission for that mutation, not just any valid token | RED `MC_Auth_Red_WrongScope`, GREEN `MC_Auth_Green` | `route_permissions.rs`; P2P, DAC, and NAC handlers repeat `require_permission` |
+| `INV_NoMutationWithoutVerifiedActor` | no node-config mutation executes without a fresh signature-verified actor-DID; PeerID alone never authorizes | RED `MC_Auth_Red_PeerOnly`, GREEN `MC_Auth_Green` | HTTP `auth_middleware.rs`, which authenticates with `crates/building-blocks/identity/src/auth/authenticate.rs` (`identity::auth::authenticate`, modeled in `RequestAuth.tla`); pinc `serve.rs` is transport PeerID/signature, not actor-DID auth |
+| `INV_NoStaleReplay` | expired, revoked, invalid, absent, or replayed credentials cannot reach `authorized` | RED `MC_Auth_Red_Stale`, GREEN `MC_Auth_Green` | token freshness from `crates/building-blocks/identity/src/auth/verify.rs` (`verify_bearer`); current NAC check from `DB::check_node_access_as` (`crates/database/db/src/access/nac.rs`) |
+| `INV_PermissionScoped` | execution requires the exact node permission for that mutation, not just any valid token | RED `MC_Auth_Red_WrongScope`, GREEN `MC_Auth_Green` | the operation each P2P, DAC, and NAC handler calls checks its own permission in the database or P2P adapter (`NodeAccessCore.tla`) |
 | `INV_AllEntryPointsGated` | every mutating remote management entry point uses the actor-DID gate | GREEN `MC_Auth_Green` | HTTP P2P collection/replicator, DAC policy, and NAC relationship routes are gated; current pinc sync streams are not modeled as node-config mutation entry points |
 
 Auth finding: no node-config mutation executes without a fresh, scope-correct,

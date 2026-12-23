@@ -4,7 +4,7 @@ use defra_core::RequestContext;
 
 use super::handle::NodeOps;
 use super::request::acting_identity;
-use crate::{Error, Result};
+use crate::{run_on_pool, Error, Result};
 
 impl NodeOps {
     /// [`crate::Node::verify_block_signature`] as `context` names, with no
@@ -40,7 +40,7 @@ impl NodeOps {
             context.clone(),
         );
         let (cid, public_key) = (cid.to_owned(), public_key.to_owned());
-        self.on_pool(move || async move {
+        run_on_pool!(self.pool(), async move {
             db::block::verify::verify_block_signature_as(
                 &context,
                 &database,
@@ -53,6 +53,32 @@ impl NodeOps {
             .await
             .map_err(Error::BlockAccess)
         })
-        .await
+    }
+
+    /// [`crate::Node::authorized_signed_block_bytes`] as `context` names:
+    /// the `verify-signature` node permission, then document access, both
+    /// read in the one read-only transaction the block is loaded in.
+    pub(crate) async fn authorized_signed_block_bytes(
+        &self,
+        context: RequestContext,
+        cid: &str,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let caller: acp::Identity = acting_identity(&context)?.into();
+        let (database, acp, cid) = (
+            self.database.clone(),
+            self.document_acp.clone(),
+            cid.to_owned(),
+        );
+        run_on_pool!(self.pool(), async move {
+            db::block::verify::authorized_signed_block_bytes_as(
+                &context,
+                &database,
+                acp.as_ref(),
+                &cid,
+                &caller,
+            )
+            .await
+            .map_err(Error::BlockAccess)
+        })
     }
 }

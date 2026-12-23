@@ -8,12 +8,16 @@ use schema::{CType, CollectionVersion};
 use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::encoding::{
-    canonical_cbor_key_order, cbor_to_normal_value, json_to_normal_value, normal_value_to_cbor,
-    normal_value_to_json, retype_stored_float32,
+    canonical_cbor_key_order, cbor_to_normal_value, infer_json_value, normal_value_to_cbor,
+    normal_value_to_json, retype_float32, retype_stored_value,
 };
 use crate::error::{Error, Result};
 use crate::field::special::DOC_ID;
 use crate::{DocID, FieldOp, FieldValue, NormalValue};
+
+trait FieldValueSource: FnOnce(&schema::FieldKind) -> Result<NormalValue> {}
+
+impl<F> FieldValueSource for F where F: FnOnce(&schema::FieldKind) -> Result<NormalValue> {}
 
 /// A document in DefraDB.
 ///
@@ -68,6 +72,12 @@ pub struct Document {
 
     #[serde(skip)]
     write_preparation: Option<std::sync::Arc<crate::WritePreparation>>,
+
+    /// Stored fields a projected read left undecoded: the fields the document
+    /// holds but this value does not. A reader that counts the fields a
+    /// document stores adds them to the ones it can see.
+    #[serde(skip)]
+    unread_fields: usize,
 }
 
 impl Document {
@@ -97,6 +107,7 @@ impl Document {
             deleted: false,
             pending_ops: RapidHashMap::new(),
             write_preparation: None,
+            unread_fields: 0,
         }
     }
 
@@ -140,7 +151,9 @@ impl Document {
         }
 
         for (key, value) in map {
-            doc.set(key, json_to_normal_value(value)?)?;
+            doc.set_from(key, |kind: &schema::FieldKind| {
+                infer_json_value(value, Some(kind))
+            })?;
         }
 
         Ok(doc)
@@ -192,6 +205,16 @@ impl Document {
     /// - After migrating a document (set to target version)
     pub fn set_collection_version_id(&mut self, version_id: impl Into<String>) {
         self.collection_version_id = Some(version_id.into());
+    }
+
+    /// Stored fields a projected read left undecoded, so absent from this value.
+    pub fn unread_fields(&self) -> usize {
+        self.unread_fields
+    }
+
+    /// Record how many stored fields a projected read left undecoded.
+    pub fn set_unread_fields(&mut self, count: usize) {
+        self.unread_fields = count;
     }
 
     /// Check if this document needs migration to the target schema version.
@@ -260,7 +283,10 @@ impl Document {
     /// which also gives the field its CRDT type. A relation is set from its
     /// primary side only, as in Go.
     pub fn set(&mut self, field: impl Into<String>, value: impl Into<NormalValue>) -> Result<()> {
-        let field_name = field.into();
+        self.set_from(field.into(), |_: &schema::FieldKind| Ok(value.into()))
+    }
+
+    fn set_from(&mut self, field_name: String, value: impl FieldValueSource) -> Result<()> {
         let definition = self
             .collection
             .field_by_name(&field_name)
@@ -271,7 +297,13 @@ impl Document {
             return Err(Error::CannotSetRelationFromSecondarySide(field_name));
         }
         let crdt_type = definition.crdt_type;
-        let field_value = FieldValue::new(crdt_type, value.into())?;
+        let value = retype_float32(value(&definition.kind)?, &definition.kind);
+        // Bound native JSON CRDT values before they are copied or expanded
+        // into path edits; an ordinary LWW register has no such path walk.
+        if crdt_type == CType::Json {
+            crate::encoding::check_value_depth(&value)?;
+        }
+        let field_value = FieldValue::new(crdt_type, value)?;
         self.pending_ops.remove(&field_name);
         self.values.insert(field_name, field_value);
         self.is_dirty = true;
@@ -285,7 +317,7 @@ impl Document {
         let definition = self.collection.field_by_name(&field);
         let crdt_type = definition.map_or(CType::None, |f| f.crdt_type);
         let value = match definition {
-            Some(definition) => retype_stored_float32(value, &definition.kind),
+            Some(definition) => retype_stored_value(value, &definition.kind),
             None => value,
         };
         self.values
@@ -316,7 +348,7 @@ impl Document {
         self.values.keys().map(|s| s.as_str())
     }
 
-    /// Get all values.
+    /// The field values of this document.
     pub fn values(&self) -> &RapidHashMap<String, FieldValue> {
         &self.values
     }
@@ -334,6 +366,11 @@ impl Document {
                 if self.crdt_type(&field).is_none() {
                     return Err(Error::FieldNotExist(field));
                 }
+                // A JSON path edit is bounded by what it builds: the path's
+                // containers plus the value's.
+                if self.crdt_type(&field) == Some(CType::Json) {
+                    crate::encoding::check_edit_depths(&op)?;
+                }
                 let op = match self.pending_ops.remove(&field) {
                     Some(pending) => pending.then(op),
                     None => op,
@@ -348,6 +385,17 @@ impl Document {
     /// The operation this write applies to a field on top of its stored state.
     pub fn pending_op(&self, field: &str) -> Option<&FieldOp> {
         self.pending_ops.get(field)
+    }
+
+    /// A prepared operand depends on existing state. Check pending operations
+    /// directly: an edit need not have a corresponding materialized value.
+    pub fn check_create_ops(&self) -> Result<()> {
+        for (field, op) in &self.pending_ops {
+            if matches!(op, FieldOp::Operand { .. }) {
+                return Err(Error::PreparedOperandOnCreate(field.clone()));
+            }
+        }
+        Ok(())
     }
 
     /// Get all dirty fields.
@@ -420,9 +468,12 @@ impl Document {
     ///
     /// This decodes only the values. The document will have no ID, head, or collection set.
     /// The document is marked as clean (not dirty) since it was loaded from storage.
-    pub fn from_cbor(bytes: &[u8], collection: impl Into<Arc<CollectionVersion>>) -> Result<Self> {
+    pub fn from_cbor(
+        mut bytes: &[u8],
+        collection: impl Into<Arc<CollectionVersion>>,
+    ) -> Result<Self> {
         let cbor_map: ciborium::Value =
-            ciborium::from_reader(bytes).map_err(|e| Error::CborDecode(e.to_string()))?;
+            ciborium::from_reader(&mut bytes).map_err(|e| Error::CborDecode(e.to_string()))?;
 
         let map = match cbor_map {
             ciborium::Value::Map(m) => m,

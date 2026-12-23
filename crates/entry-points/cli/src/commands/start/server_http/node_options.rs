@@ -10,6 +10,9 @@ fn seconds_as_nanos(seconds: u64) -> u64 {
     seconds.saturating_mul(1_000_000_000)
 }
 
+/// The options `GET /api/v0/node/options` answers for a node `defradb
+/// start` runs with `config`: Go's sections and keys, with every secret and
+/// path redacted, and a `P2P` section of pinc's settings.
 pub(super) fn sanitized_node_options(
     config: &Config,
     _user_identity_present: bool,
@@ -61,14 +64,20 @@ pub(super) fn sanitized_node_options(
                 .map(u64::from)
                 .map(seconds_as_nanos)
                 .collect::<Vec<_>>(),
+            // The CLI runs pinc's default; no setting changes it.
+            "P2PBlockSyncTimeout": (!config.net.p2p_disabled).then(|| {
+                u64::try_from(
+                    defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT.as_nanos(),
+                )
+                .unwrap_or(u64::MAX)
+            }),
             "LensRuntime": "wasmtime",
             "LensPoolSize": 0,
             "ChunkSize": Value::Null,
         },
         "P2P": {
-            "BindAddress": redacted(
-                config.net.pinc_bind_addr.is_some() || config.net.pinc_bind_port.is_some()
-            ),
+            "BindAddress": redacted(!config.net.p2p_disabled),
+            "PublicAddresses": vec!["<redacted>"; config.net.pinc_public_addrs.len()],
             "BootstrapPeers": redacted_list(&config.net.peers),
             "Hubs": redacted_list(&config.net.pinc_hubs),
             "AllowedPeers": redacted_list(&config.net.pinc_allowed_peers),
@@ -104,14 +113,18 @@ pub(super) fn sanitized_node_options(
 mod tests {
     use super::*;
 
+    /// Go's sections and keys, but a `P2P` section of pinc's settings: the
+    /// keys the FFI's report uses too, none of Go's libp2p ones.
     #[test]
-    fn matches_go_shape_without_disclosing_configuration() {
+    #[mantra_macros::req_test("defra.cli.pinc.node_options")]
+    fn reports_pinc_settings_without_disclosing_configuration() {
         let mut config = Config::default();
         config.datastore.store = DatastoreType::Memory;
         config.datastore.path = "/private/data".into();
         config.datastore.valuelogfilesize = Some(1_048_576);
         config.net.pinc_bind_port = Some(9171);
         config.net.peers = vec!["example@10.0.0.2:9171".into()];
+        config.net.pinc_public_addrs = vec!["203.0.113.7:9171".parse().unwrap()];
         config.api.address = "127.0.0.1:9181".into();
         config.api.allowed_origins = vec!["https://private.example".into()];
         config.api.privkey_path = "/private/tls/key.pem".into();
@@ -124,8 +137,19 @@ mod tests {
         assert_eq!(options["Store"]["BadgerFileSize"], 1_048_576);
         assert_eq!(options["DB"]["Identity"], "<redacted>");
         assert_eq!(options["DB"]["EnableSigning"], true);
-        assert_eq!(options["P2P"]["BindAddress"], "<redacted>");
-        assert_eq!(options["P2P"]["BootstrapPeers"][0], "<redacted>");
+        assert_eq!(options["DB"]["P2PBlockSyncTimeout"], 30_000_000_000u64);
+        assert_eq!(
+            options["P2P"],
+            json!({
+                "BindAddress": "<redacted>",
+                "PublicAddresses": ["<redacted>"],
+                "BootstrapPeers": ["<redacted>"],
+                "Hubs": [],
+                "AllowedPeers": [],
+                "EnableClearBackoffOnRetry": false,
+                "PrivateKey": "<redacted>",
+            })
+        );
         assert_eq!(options["HTTP"]["Address"], "<redacted>");
         assert_eq!(options["HTTP"]["AllowedOrigins"][0], "<redacted>");
         assert_eq!(options["HTTP"]["TLSKeyPath"], "<redacted>");
@@ -135,6 +159,7 @@ mod tests {
             "/private/data",
             "9171",
             "example@10.0.0.2:9171",
+            "203.0.113.7",
             "127.0.0.1:9181",
             "https://private.example",
             "/private/tls/key.pem",

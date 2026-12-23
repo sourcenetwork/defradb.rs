@@ -7,15 +7,16 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use super::codec::{self, GraphState, Record, Trained};
 use super::pending_cache::{Copy, Segment, Tag, MAX_PENDING_CACHE_BYTES};
-use super::record::ClusterSizes;
+use super::record::{ClusterSizes, CodeReads};
 use super::DiskAnn;
 use crate::index::error::Result;
-use crate::index::vector::engine::ann::{Admit, Candidate, Neighbor, VectorIndexEngine};
+use crate::index::vector::engine::ann::{Admit, Candidate, Neighbor};
+use crate::index::vector::engine::flat;
 use crate::index::vector::engine::select::RobustPrune;
 use crate::index::vector::quantize::{ProductQuantizer, Quantizer};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 use defra_core::thread_bounds::MaybeSend;
-use defra_core::vector::{squared_euclidean, Element};
+use defra_core::vector::squared_euclidean;
 
 /// A node the walk reached, ranked by its code.
 #[derive(Debug, Clone)]
@@ -48,9 +49,10 @@ where
         entry: NodeId,
         table: &[f32],
         l: usize,
+        reads: &mut CodeReads,
     ) -> Result<Vec<Visit>> {
         let m = pq.code_len();
-        let Some((start, _)) = self.record(m, entry).await? else {
+        let Some((start, _)) = self.record_under(m, entry, reads).await? else {
             return Ok(Vec::new());
         };
         let mut frontier = vec![Visit {
@@ -78,7 +80,7 @@ where
                 .then(|| (frontier[l - 1].distance, frontier[l - 1].id));
             let mut added = Vec::new();
             let found = self
-                .each_edge(m, next.id, |id, code| {
+                .each_edge(m, next.id, reads, |id, code| {
                     if !seen.insert(id) {
                         return;
                     }
@@ -153,7 +155,13 @@ where
         };
         let table = pq.distance_table(vector);
         let visited = self
-            .walk(pq, entry, &table, self.params.l_build as usize)
+            .walk(
+                pq,
+                entry,
+                &table,
+                self.params.l_build as usize,
+                &mut CodeReads::default(),
+            )
             .await?;
         let cluster = match linked {
             Some(cluster) => cluster,
@@ -353,7 +361,7 @@ where
         F: SnapshotPendingCallback + MaybeSend,
     {
         self.store()
-            .iterate_pending_log(|position, entry| {
+            .iterate_pending_log(&mut |position, entry| {
                 let (id, code) = codec::decode_log_entry(entry, m)?;
                 if let Some(segment) = into.as_deref_mut() {
                     segment.push(position, id, code);
@@ -382,8 +390,9 @@ where
         Ok(Some(added))
     }
 
-    /// Walks the graph and scans the pending codes, then re-ranks the best `L`
-    /// admitted candidates of both by their full vectors.
+    /// Walks the graph and scans the pending codes, then re-ranks with full
+    /// vectors the best `L` admitted candidates of both, or `2 * L` while
+    /// anything is pending.
     ///
     /// A pending node is ranked by its latest pending code. One both in the
     /// graph and pending (an update not merged yet) is ranked once, by the
@@ -392,65 +401,92 @@ where
     /// Falls back to the exact scan when fewer than `k` survive: a selective
     /// filter, or a corpus smaller than `k`. That scan is bounded by the
     /// corpus, which is what the unrouted query would have read anyway.
-    pub(super) async fn search_graph<E, A>(
+    pub(super) async fn search_graph(
         &self,
         trained: &Trained,
-        query: &[E],
+        prepared: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
         if k == 0 {
             return Ok(Vec::new());
         }
-        if query.len() != trained.dimensions as usize {
+        if prepared.len() != trained.dimensions as usize {
             return Err(crate::index::error::VectorDimensionMismatch {
                 indexed: trained.dimensions as usize,
-                got: query.len(),
+                got: prepared.len(),
             }
             .into());
         }
-        let prepared = self.metric.prepare(query);
         let l = effort.unwrap_or(self.params.l_search as usize).max(k);
         let pq = self.quantizer(trained).await?;
-        let table = pq.distance_table(&prepared);
+        let table = pq.distance_table(prepared);
 
         let graph = self.graph_state().await?;
+        let activity = self
+            .codes
+            .as_ref()
+            .filter(|_| self.params.resident_codes)
+            .and_then(|cache| cache.search());
         self.refresh_codes(pq.code_len(), graph.generation).await?;
+        let mut reads = CodeReads {
+            generation: Some(graph.generation),
+            refused: 0,
+        };
         let mut candidates = match graph.entry {
-            Some(entry) => self.walk(&pq, entry, &table, l).await?,
+            Some(entry) => self.walk(&pq, entry, &table, l, &mut reads).await?,
             None => Vec::new(),
         };
+        if let Some(activity) = activity {
+            activity.finish(reads.refused);
+        }
+        let walked = candidates.len();
         self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
             .await?;
+        // The walk and the pending codes share one pool ranked by coarse code
+        // distance. While anything is pending, re-rank twice `LSearch` live
+        // admitted candidates rather than `LSearch`: a coarse ranking over a
+        // large pending set puts true neighbours past the first `LSearch` codes,
+        // so the deeper re-rank holds recall near the merged figure at the cost
+        // of up to `LSearch` extra successful re-ranks of live admitted
+        // candidates per query. Refused, duplicate and deleted candidates may
+        // be read and then skipped without filling a slot, so the bound is on
+        // successful re-ranks, not all vector reads. A merged index pays none.
+        let depth = if candidates.len() > walked {
+            l.saturating_mul(2)
+        } else {
+            l
+        };
         candidates.sort_by(by_distance);
 
         let mut seen = RapidHashSet::new();
-        let mut ranked = Vec::with_capacity(l);
+        let mut ranked = Vec::with_capacity(depth.min(candidates.len()));
         for candidate in candidates {
-            if ranked.len() >= l {
+            if ranked.len() >= depth {
                 break;
             }
             if !seen.insert(candidate.id) || !admit.admits(candidate.id) {
                 continue;
             }
+            // The document's vector: the node's own where it keeps one, and
+            // else the field of the document the node indexes. A node whose
+            // document is gone or holds no vector is dropped here, exactly as
+            // a tombstone is.
             let Some(node) = self.store().get_node(candidate.id).await? else {
                 continue;
             };
-            if node.deleted {
+            if node.deleted || node.vector.is_empty() {
                 continue;
             }
             ranked.push(Neighbor {
                 id: candidate.id,
-                distance: self.metric.distance_stored(&prepared, &node.vector),
+                distance: self.metric.distance_stored(prepared, &node.vector),
             });
         }
         if ranked.len() < k {
-            return self.staging.search_where(query, k, effort, admit).await;
+            return flat::search_prepared(self.staging.store(), self.metric, prepared, k, admit)
+                .await;
         }
         ranked.sort_by(|a, b| {
             a.distance

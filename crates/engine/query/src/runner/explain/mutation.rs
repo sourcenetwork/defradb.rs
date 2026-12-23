@@ -6,16 +6,11 @@ use std::sync::Arc;
 use crate::error::{QueryError, Result};
 use crate::mapper::{Mutation, Select};
 use crate::query_parse::ExplainType;
-use crate::txn::TransactionRegistry;
 
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     pub(crate) async fn execute_mutation_explain_on(
         &self,
         mutation_str: &str,
@@ -36,7 +31,10 @@ where
                     &mutation,
                     caller_identity.clone(),
                     mutator.as_ref().or(self.mutator.as_ref()),
-                    fetcher.clone().unwrap_or_else(|| self.fetcher.clone()),
+                    match fetcher.clone() {
+                        Some(fetcher) => fetcher,
+                        None => self.read_fetcher(),
+                    },
                     None,
                     &mut created_ids,
                     false,
@@ -138,11 +136,13 @@ where
             ),
             None => None,
         };
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let runner = Arc::new(self.scoped_runner(self.acp.clone()));
         let mutations = Arc::new(mutations.to_vec());
         let prepared = prepared.cloned();
         let caller_identity = caller_identity.clone();
         let acp = self.acp.clone();
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let operation: crate::mutator::MutationBatchOperation =
             Arc::new(move |batch_mutator, batch_fetcher| {
                 let runner = runner.clone();
@@ -156,6 +156,10 @@ where
                         batch_mutator.pin_collection((*version).clone())?;
                     }
                     batch_mutator.set_document_acp(acp.clone());
+                    // This batch's reads, behind the walk's backstop, as a
+                    // plain mutation batch's: the selection, expected-value
+                    // and return reads stay inside the decided set.
+                    let batch_fetcher = runner.guard(batch_fetcher);
                     let attempt_acp = batch_fetcher.scoped_acp(acp).await?;
                     let mut batch_runner = runner
                         .scoped_runner(attempt_acp)
@@ -195,7 +199,7 @@ where
         prepared: Option<&crate::prepared::PreparedMutations>,
     ) -> Result<JsonValue> {
         let runner = self
-            .with_attempt_dac_bypass(self.fetcher.as_ref(), prepared)
+            .with_attempt_dac_bypass(self.read_fetcher().as_ref(), prepared)
             .await?;
         let mut operation_children = Vec::new();
         let mut created_ids = RapidHashMap::default();
@@ -205,7 +209,7 @@ where
                     mutation,
                     caller_identity.clone(),
                     runner.mutator.as_ref(),
-                    runner.fetcher.clone(),
+                    runner.read_fetcher(),
                     prepared,
                     &mut created_ids,
                     false,

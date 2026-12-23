@@ -1,6 +1,6 @@
 //! Adding a document needs `get-collection` and `update-document`. A caller
-//! holding only one of them is refused, naming the one it is missing, so the
-//! HTTP edge deciding both in one check can't change which refusal comes back.
+//! holding only one of them is refused, naming the one it is missing, in
+//! Go's order, on every surface the core decides it for.
 
 use integration_test::actions::{
     AddCollection, AddDoc, AddNACActorRelationship, Close, Start, WaitForPeersEvents,

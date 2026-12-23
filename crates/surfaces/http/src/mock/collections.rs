@@ -39,6 +39,13 @@ impl MockCollectionManagementOperations {
 
 #[async_trait]
 impl CollectionLookup for MockCollectionManagementOperations {
+    async fn find_collection_by_name(
+        &self,
+        _name: &str,
+    ) -> crate::Result<Option<schema::CollectionVersion>> {
+        Ok(Some(mock_collection_version("MockCollection")))
+    }
+
     async fn find_collection_by_id(
         &self,
         _collection_id: &str,
@@ -58,10 +65,6 @@ impl CollectionLookup for MockCollectionManagementOperations {
 impl CollectionManagementOperations for MockCollectionManagementOperations {
     async fn list_actions(&self) -> crate::Result<Vec<defra_core::ActionExecution>> {
         Ok(Vec::new())
-    }
-
-    async fn purge(&self) -> crate::Result<()> {
-        Ok(())
     }
 
     async fn has_collection(&self, _name: &str) -> crate::Result<bool> {

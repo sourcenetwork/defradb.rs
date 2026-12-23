@@ -8,8 +8,6 @@
 use bytes::Bytes;
 use std::collections::BTreeMap;
 
-use defra_core::thread_bounds::MaybeSend;
-
 use super::{
     IterateAuxCallback, IterateAuxWhileCallback, IterateNodesCallback, IteratePendingLogCallback,
     Meta, Node, NodeId, VectorNodeStore, WriteAuxFromNodesCallback,
@@ -64,17 +62,14 @@ impl VectorNodeStore for MemoryNodeStore {
         Ok(())
     }
 
-    async fn iterate_nodes<F>(&self, mut visit: F) -> Result<()>
-    where
-        F: IterateNodesCallback + MaybeSend,
-    {
-        for node in self.nodes.values() {
+    async fn scan_nodes(&self, limit: usize, visit: &mut dyn IterateNodesCallback) -> Result<bool> {
+        for node in self.nodes.values().take(limit) {
             if node.deleted {
                 continue;
             }
             visit(node.clone())?;
         }
-        Ok(())
+        Ok(self.nodes.len() <= limit)
     }
 
     async fn clear(&mut self) -> Result<()> {
@@ -100,10 +95,11 @@ impl VectorNodeStore for MemoryNodeStore {
         Ok(())
     }
 
-    async fn write_aux_from_nodes<F>(&mut self, kind: u8, mut encode: F) -> Result<u64>
-    where
-        F: WriteAuxFromNodesCallback + MaybeSend,
-    {
+    async fn write_aux_from_nodes(
+        &mut self,
+        kind: u8,
+        encode: &mut dyn WriteAuxFromNodesCallback,
+    ) -> Result<u64> {
         let mut count = 0;
         for node in self.nodes.values().filter(|node| !node.deleted) {
             let (key, value) = encode(node.clone())?;
@@ -116,10 +112,12 @@ impl VectorNodeStore for MemoryNodeStore {
     /// A range over the ordered map, not a full scan: an inverted-list probe
     /// is a prefix lookup and must cost what the prefix holds, not what the
     /// index holds.
-    async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
-    where
-        F: IterateAuxCallback + MaybeSend,
-    {
+    async fn iterate_aux(
+        &self,
+        kind: u8,
+        key_prefix: &[u8],
+        visit: &mut dyn IterateAuxCallback,
+    ) -> Result<()> {
         let start = (kind, key_prefix.to_vec());
         for ((entry_kind, key), value) in self.aux.range(start..) {
             if *entry_kind != kind || !key.starts_with(key_prefix) {
@@ -130,16 +128,33 @@ impl VectorNodeStore for MemoryNodeStore {
         Ok(())
     }
 
-    async fn iterate_aux_while<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
-    where
-        F: IterateAuxWhileCallback + MaybeSend,
-    {
+    async fn iterate_aux_while(
+        &self,
+        kind: u8,
+        key_prefix: &[u8],
+        visit: &mut dyn IterateAuxWhileCallback,
+    ) -> Result<()> {
         let start = (kind, key_prefix.to_vec());
         for ((entry_kind, key), value) in self.aux.range(start..) {
             if *entry_kind != kind || !key.starts_with(key_prefix) {
                 break;
             }
             if visit(key, value)?.is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn iterate_aux_from(
+        &self,
+        kind: u8,
+        start: &[u8],
+        visit: &mut dyn IterateAuxWhileCallback,
+    ) -> Result<()> {
+        let first = (kind, start.to_vec());
+        for ((entry_kind, key), value) in self.aux.range(first..) {
+            if *entry_kind != kind || visit(key, value)?.is_break() {
                 break;
             }
         }
@@ -162,10 +177,7 @@ impl VectorNodeStore for MemoryNodeStore {
         Ok(self.log.get(&position).cloned())
     }
 
-    async fn iterate_pending_log<F>(&self, mut visit: F) -> Result<()>
-    where
-        F: IteratePendingLogCallback + MaybeSend,
-    {
+    async fn iterate_pending_log(&self, visit: &mut dyn IteratePendingLogCallback) -> Result<()> {
         for (position, entry) in &self.log {
             if visit(*position, entry)?.is_break() {
                 break;

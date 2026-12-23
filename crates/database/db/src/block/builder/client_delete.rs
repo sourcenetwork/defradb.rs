@@ -2,7 +2,9 @@ use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta, Signature};
 use defra_core::signing::{SigningConfig, SigningKeyType};
 use schema::{CType, CollectionVersion, FieldKind};
 
-use super::{client_waves::ClientWaves, compute_signature, ClientUpdateSnapshot};
+use super::{
+    client_waves::ClientWaves, compute_signature, next_block_priority, ClientUpdateSnapshot,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientDeleteError {
@@ -69,9 +71,7 @@ impl ClientDeleteSignatures {
             .get("C")
             .cloned()
             .ok_or(ClientDeleteError::UnsupportedSnapshot)?;
-        let priority = snapshot
-            .max_priority
-            .checked_add(1)
+        let priority = next_block_priority(snapshot.max_priority)
             .ok_or(ClientDeleteError::UnsupportedSnapshot)?;
         let block = Block::new(
             CrdtDelta::Composite(CompositeDeltaPayload {
@@ -126,7 +126,11 @@ impl ClientDeleteSignatures {
     pub fn evidence(&self) -> super::ClientMutationEvidence {
         super::ClientMutationEvidence::from_waves(&self.public_key_hex, &self.doc_id, &self.waves)
     }
-    pub fn respond(&mut self, wave: &[Vec<u8>]) -> crate::Result<Vec<Vec<u8>>> {
+
+    pub fn respond<B>(&mut self, wave: &[B]) -> crate::Result<Vec<Vec<u8>>>
+    where
+        B: AsRef<[u8]>,
+    {
         self.respond_checked(wave).map_err(crate::Error::from)
     }
 }
@@ -146,10 +150,13 @@ impl ClientDeleteSignatures {
         Self::build(schema, doc_id, snapshot, signer)
     }
 
-    pub(crate) fn respond_checked(
+    pub(crate) fn respond_checked<B>(
         &mut self,
-        wave: &[Vec<u8>],
-    ) -> Result<Vec<Vec<u8>>, ClientDeleteError> {
+        wave: &[B],
+    ) -> Result<Vec<Vec<u8>>, ClientDeleteError>
+    where
+        B: AsRef<[u8]>,
+    {
         self.waves
             .respond(wave)
             .ok_or(ClientDeleteError::UnexpectedWave)

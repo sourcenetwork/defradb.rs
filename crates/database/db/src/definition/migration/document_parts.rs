@@ -48,15 +48,9 @@ const CURSOR_PREFIX: &str = "/system/document_format/cursor/";
 /// Bytes of documents one page reads, and so about what it writes.
 const PAGE_BYTES: usize = 1 << 20;
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Brings documents written before part IDs existed into the field format.
-    pub(crate) async fn migrate_document_parts(&self) -> Result<()>
-    where
-        S: 'static,
-    {
+    pub(crate) async fn migrate_document_parts(&self) -> Result<()> {
         if self.stored_document_format().await? == Some(CURRENT_DOCUMENT_FORMAT) {
             return Ok(());
         }
@@ -111,10 +105,7 @@ where
             .map(u32::from_be_bytes))
     }
 
-    async fn run_parts_attempt(&self, work: Work) -> Result<Page>
-    where
-        S: 'static,
-    {
+    async fn run_parts_attempt(&self, work: Work) -> Result<Page> {
         let attempt = PartsAttempt {
             store: Arc::clone(self.store()),
             work,
@@ -156,15 +147,12 @@ struct Page {
     done: bool,
 }
 
-struct PartsAttempt<S> {
-    store: Arc<S>,
+struct PartsAttempt {
+    store: Arc<storage::DynStore>,
     work: Work,
 }
 
-impl<S> RetryAttemptFn for PartsAttempt<S>
-where
-    S: Store + 'static,
-{
+impl RetryAttemptFn for PartsAttempt {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;
@@ -191,10 +179,7 @@ where
 
 /// Gives every stored collection version its part IDs, as creating it in
 /// this release would have. Versions that have them are left alone.
-async fn assign_part_ids<S>(store: &S, txn: &mut BasicTxn) -> Result<Page>
-where
-    S: Store,
-{
+async fn assign_part_ids(store: &dyn Store, txn: &mut BasicTxn) -> Result<Page> {
     let systemstore = txn.systemstore();
     let mut iter = systemstore
         .iterator(IterOptions::new().with_prefix(CollectionKey::collection_prefix()))

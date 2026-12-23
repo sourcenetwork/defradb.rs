@@ -103,10 +103,10 @@ fn exercise_projected_access_notifications() -> Vec<bool> {
         let policy = node.with_identity(identity::Did::new(user_did.clone()).unwrap()).add_dac_policy("name: Projected access\nresources:\n  - name: children\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n", None).await.unwrap();
         node.with_identity(identity::Did::new(user_did.clone()).unwrap()).add_collection(&format!("type AccessChild @policy(id: \"{policy}\", resource: \"children\") {{ name: String }}\ntype AccessParent {{ value: Boolean }}")).await.unwrap();
         let request = |query: &str| QueryRequest::new(query).with_identity(Some(user.did().unwrap()));
-        let child = node.execute_request(signer.attach(request("mutation { create_AccessChild(input:{name:\"child\"}) {_docID} }"))).await;
+        let child = node.execute_request(signer.attach(request("mutation { add_AccessChild(input:{name:\"child\"}) {_docID} }"))).await;
         assert!(!child.has_errors(), "{:?}", child.errors);
         let child_id = child.data.unwrap()["add_AccessChild"][0]["_docID"].as_str().unwrap().to_owned();
-        let parent = node.execute_request(signer.attach(request("mutation { create_AccessParent(input:{value:false}) {_docID} }"))).await;
+        let parent = node.execute_request(signer.attach(request("mutation { add_AccessParent(input:{value:false}) {_docID} }"))).await;
         assert!(!parent.has_errors(), "{:?}", parent.errors);
         let parent_id = parent.data.unwrap()["add_AccessParent"][0]["_docID"].as_str().unwrap().to_owned();
         *projector.target.lock().unwrap() = Some(Target { policy, doc_id: child_id.clone() });

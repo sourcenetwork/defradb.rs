@@ -17,7 +17,7 @@ use crate::{
 /// under [`MAX_CHUNK_BYTES`](crate::node::MAX_CHUNK_BYTES) or a single item, so working memory is at most
 /// that per level plus the last entry pushed, whatever the input. The
 /// chunks are those `raise` cuts from the same entries, level by level, so
-/// the root is the same; `tests/history.rs` checks it against edits, which go
+/// the root is the same; `tests/integration/history.rs` checks it against edits, which go
 /// through `raise`.
 pub struct Builder {
     target: u32,

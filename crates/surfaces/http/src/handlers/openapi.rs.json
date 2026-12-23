@@ -22,6 +22,16 @@
         },
         "description": "error"
       },
+      "rust_error": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/rust_error"
+            }
+          }
+        },
+        "description": "The JSON error envelope returned by the Rust `HttpError` type. It does not describe axum extractor rejections or the empty timeout and admitted-task failure responses."
+      },
       "success": {
         "description": "ok"
       }
@@ -175,6 +185,22 @@
             "type": "string"
           },
           "pretty": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "backup_export_request": {
+        "properties": {
+          "collections": {
+            "description": "The collections to export, each with its chunk collections; every collection when empty or absent.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "includeKeys": {
+            "description": "Write encrypted documents' keys into the backup in plaintext. An export that reaches an encrypted document is refused without it.",
             "type": "boolean"
           }
         },
@@ -726,6 +752,29 @@
         },
         "type": "object"
       },
+      "rust_error": {
+        "properties": {
+          "code": {
+            "description": "A stable refusal code, when the handler classifies the error.",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "outcome": {
+            "description": "Whether a failed write is known not to have committed, or its commit state is unknown.",
+            "enum": [
+              "aborted",
+              "indeterminate"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
       "set_migration": {
         "properties": {
           "lensId": {
@@ -804,6 +853,50 @@
   },
   "openapi": "3.0.3",
   "paths": {
+    "/acp/collection/relationship": {
+      "delete": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "delete_acp_collection_relationship",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "acp"
+        ],
+        "x-defra-permission": "dynamic"
+      },
+      "post": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "post_acp_collection_relationship",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "acp"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/acp/document/decide": {
       "post": {
         "description": "Served by this node. No description or request body is derived yet (#3263).",
@@ -813,7 +906,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -825,7 +918,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DacStatus"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/document/is-owner": {
@@ -837,7 +930,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -848,7 +941,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DocumentRead"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/document/policy": {
@@ -926,7 +1019,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -981,7 +1074,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1002,7 +1095,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1014,7 +1107,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DacRelationAdd"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/node/disable": {
@@ -1043,7 +1136,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1066,7 +1159,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1173,7 +1266,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1185,7 +1278,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "NacRelationAdd"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/node/source-permission": {
@@ -1197,7 +1290,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1244,7 +1337,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1256,7 +1349,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DacStatus"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/policy/{id}": {
@@ -1278,7 +1371,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1290,7 +1383,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DacStatus"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/status": {
@@ -1302,7 +1395,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1314,7 +1407,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DacStatus"
+        "x-defra-permission": "dynamic"
       }
     },
     "/actions": {
@@ -1353,13 +1446,13 @@
     },
     "/backup/export": {
       "post": {
-        "description": "Export a database backup to file",
+        "description": "Export a block backup: a zstd-compressed CAR of every document of the chosen collections with its whole history, their definitions, policies and relationships, streamed as the response body. Every refusal (a missing `backup-export` permission, development mode, an unknown collection, pruned history, plaintext keys) is an error response before any byte of the backup; a failure after that ends the body without a trailer.",
         "operationId": "export_backup",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/backup_config"
+                "$ref": "#/components/schemas/backup_export_request"
               }
             }
           },
@@ -1367,10 +1460,24 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/success"
+            "content": {
+              "application/vnd.ipld.car+zstd": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The backup file."
           },
           "400": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
+          },
+          "401": {
+            "$ref": "#/components/responses/rust_error"
+          },
+          "403": {
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "tags": [
@@ -1380,13 +1487,14 @@
     },
     "/backup/import": {
       "post": {
-        "description": "Import a database backup from file",
+        "description": "Import a block backup: the request body is the file a backup export wrote, read as it streams and restored through the merge handler. Every refusal (a missing `backup-import` permission, development mode, an upload larger than the node's `max_backup_size` or one with no length when that is set) is an error response before the body is read. An upload that sends nothing for the node's request timeout, when that is above 0, is refused with 408, which ends the import. A damaged file fails with the error the import gives; what was merged before it stays merged, and importing the file again finishes it.",
         "operationId": "import_backup",
         "requestBody": {
           "content": {
-            "application/json": {
+            "application/vnd.ipld.car+zstd": {
               "schema": {
-                "$ref": "#/components/schemas/backup_config"
+                "format": "binary",
+                "type": "string"
               }
             }
           },
@@ -1397,7 +1505,22 @@
             "$ref": "#/components/responses/success"
           },
           "400": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
+          },
+          "401": {
+            "$ref": "#/components/responses/rust_error"
+          },
+          "403": {
+            "$ref": "#/components/responses/rust_error"
+          },
+          "408": {
+            "$ref": "#/components/responses/rust_error"
+          },
+          "411": {
+            "$ref": "#/components/responses/rust_error"
+          },
+          "413": {
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "tags": [
@@ -1414,7 +1537,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1438,7 +1561,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1462,7 +1585,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [],
@@ -1481,7 +1604,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1493,7 +1616,7 @@
         "tags": [
           "block"
         ],
-        "x-defra-permission": "SignatureVerify"
+        "x-defra-permission": "dynamic"
       }
     },
     "/block/verify-signature": {
@@ -1881,7 +2004,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1893,7 +2016,7 @@
         "tags": [
           "collection"
         ],
-        "x-defra-permission": "CollectionPatch"
+        "x-defra-permission": "dynamic"
       }
     },
     "/collections/{name}": {
@@ -1958,7 +2081,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1970,7 +2093,7 @@
         "tags": [
           "collection"
         ],
-        "x-defra-permission": "CollectionGet"
+        "x-defra-permission": "dynamic"
       },
       "patch": {
         "description": "Update document(s) in a collection",
@@ -2214,7 +2337,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -2226,7 +2349,7 @@
         "tags": [
           "collection"
         ],
-        "x-defra-permission": "CollectionTruncate"
+        "x-defra-permission": "dynamic"
       }
     },
     "/collections/{name}/encrypted-indexes": {
@@ -2372,7 +2495,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -2384,7 +2507,7 @@
         "tags": [
           "collection"
         ],
-        "x-defra-permission": "CollectionGet"
+        "x-defra-permission": "dynamic"
       }
     },
     "/collections/{name}/history/prune": {
@@ -2406,7 +2529,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -2418,7 +2541,7 @@
         "tags": [
           "collection"
         ],
-        "x-defra-permission": "CollectionTruncate"
+        "x-defra-permission": "dynamic"
       }
     },
     "/collections/{name}/indexes": {
@@ -2637,7 +2760,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -2902,7 +3025,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -2913,26 +3036,7 @@
         "tags": [
           "graphql"
         ],
-        "x-defra-permission": "DocumentUpdate"
-      }
-    },
-    "/graphql/ws": {
-      "get": {
-        "description": "GraphQL subscriptions over a WebSocket upgrade, which this server does not serve yet: the route answers 501 Not Implemented. Any method is accepted.",
-        "operationId": "get_graphql_ws",
-        "responses": {
-          "501": {
-            "description": "Not Implemented: subscriptions over a WebSocket are not served yet."
-          },
-          "default": {
-            "$ref": "#/components/responses/error"
-          }
-        },
-        "security": [],
-        "tags": [
-          "graphql"
-        ],
-        "x-defra-permission": "exempt"
+        "x-defra-permission": "dynamic"
       }
     },
     "/health-check": {
@@ -2944,7 +3048,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [],
@@ -3074,7 +3178,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [],
@@ -3098,7 +3202,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [],
@@ -3506,7 +3610,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3518,7 +3622,7 @@
         "tags": [
           "p2p"
         ],
-        "x-defra-permission": "P2pPeerConnect"
+        "x-defra-permission": "dynamic"
       }
     },
     "/p2p/manage/query": {
@@ -3530,7 +3634,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3542,7 +3646,7 @@
         "tags": [
           "p2p"
         ],
-        "x-defra-permission": "P2pPeerConnect"
+        "x-defra-permission": "dynamic"
       }
     },
     "/p2p/peers/{peer_id}": {
@@ -3564,7 +3668,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3576,7 +3680,7 @@
         "tags": [
           "p2p"
         ],
-        "x-defra-permission": "P2pPeerInfo"
+        "x-defra-permission": "dynamic"
       }
     },
     "/p2p/replicators": {
@@ -3665,7 +3769,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3677,7 +3781,7 @@
         "tags": [
           "p2p"
         ],
-        "x-defra-permission": "P2pPeerInfo"
+        "x-defra-permission": "dynamic"
       }
     },
     "/p2p/sync/status": {
@@ -3689,7 +3793,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3701,7 +3805,7 @@
         "tags": [
           "p2p"
         ],
-        "x-defra-permission": "P2pPeerInfo"
+        "x-defra-permission": "dynamic"
       }
     },
     "/purge": {
@@ -3727,7 +3831,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3739,7 +3843,77 @@
         "tags": [
           "schema"
         ],
-        "x-defra-permission": "CollectionGet"
+        "x-defra-permission": "dynamic"
+      }
+    },
+    "/storage/backups": {
+      "get": {
+        "description": "Back the store up into the node's backup directory (POST) or list its backups, oldest first (GET). Needs backup-store, or development mode with node ACP off. A create is not bound by the request timeout, and answers {\"id\", \"error\"} when the new backup's description does not read.",
+        "operationId": "get_storage_backups",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "storage"
+        ],
+        "x-defra-permission": "dynamic"
+      },
+      "post": {
+        "description": "Back the store up into the node's backup directory (POST) or list its backups, oldest first (GET). Needs backup-store, or development mode with node ACP off. A create is not bound by the request timeout, and answers {\"id\", \"error\"} when the new backup's description does not read.",
+        "operationId": "post_storage_backups",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "storage"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
+    "/storage/backups/purge": {
+      "post": {
+        "description": "Delete every store backup but the `keep` newest, given as {\"keep\": n}. Needs backup-store, or development mode with node ACP off. Not bound by the request timeout.",
+        "operationId": "post_storage_backups_purge",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "storage"
+        ],
+        "x-defra-permission": "dynamic"
       }
     },
     "/storage/stats": {
@@ -3762,7 +3936,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3774,7 +3948,7 @@
         "tags": [
           "storage"
         ],
-        "x-defra-permission": "DocumentRead"
+        "x-defra-permission": "dynamic"
       }
     },
     "/tx": {
@@ -3868,7 +4042,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3923,7 +4097,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [],
@@ -4037,7 +4211,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -4049,7 +4223,7 @@
         "tags": [
           "view"
         ],
-        "x-defra-permission": "ViewGc"
+        "x-defra-permission": "dynamic"
       }
     }
   },

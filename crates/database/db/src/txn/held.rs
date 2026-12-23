@@ -13,25 +13,18 @@
 use std::sync::{Arc, Weak};
 
 use regolith::sync::ArrayQueue;
-use storage::corekv::Store;
 
 use super::{DbTxn, LentTxn};
 
-pub(crate) struct Held<S>
-where
-    S: Store + 'static,
-{
+pub(crate) struct Held {
     /// Holds at most the one strong reference.
-    strong: ArrayQueue<LentTxn<S>>,
-    weak: Weak<DbTxn<S>>,
+    strong: ArrayQueue<LentTxn>,
+    weak: Weak<DbTxn>,
 }
 
-impl<S> Held<S>
-where
-    S: Store + 'static,
-{
+impl Held {
     /// Holds `txn`, which other handles may share too.
-    pub(crate) fn new(txn: LentTxn<S>) -> Self {
+    pub(crate) fn new(txn: LentTxn) -> Self {
         let weak = Arc::downgrade(&txn);
         let strong = ArrayQueue::new(1);
         // The slot is new and holds one: the push cannot find it full.
@@ -42,7 +35,7 @@ where
     /// Reaches `txn` without holding it: whoever lent it keeps it, and takes
     /// it back whether this handle is still around or not, once no
     /// operation of it is in flight. Afterwards every operation finds none.
-    pub(crate) fn borrowed(txn: &LentTxn<S>) -> Self {
+    pub(crate) fn borrowed(txn: &LentTxn) -> Self {
         Self {
             strong: ArrayQueue::new(1),
             weak: Arc::downgrade(txn),
@@ -59,14 +52,14 @@ where
 
     /// The transaction, for one operation or for another handle to share.
     /// `None` once it was given back.
-    pub(crate) fn get(&self) -> Option<LentTxn<S>> {
+    pub(crate) fn get(&self) -> Option<LentTxn> {
         self.weak.upgrade()
     }
 
     /// Gives the transaction back, by value. `None` when it was given back
     /// already, or while another handle or an operation still holds it, in
     /// which case it stays held here.
-    pub(crate) fn take(&self) -> Option<DbTxn<S>> {
+    pub(crate) fn take(&self) -> Option<DbTxn> {
         let txn = self.strong.pop()?;
         match Arc::try_unwrap(txn) {
             Ok(txn) => Some(txn),

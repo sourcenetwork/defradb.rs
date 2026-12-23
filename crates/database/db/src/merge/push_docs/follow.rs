@@ -6,7 +6,7 @@ use p2p::replicator::ReplicationFilterMatcher;
 use p2p::{Admission, ReplicatorInfo};
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::CHUNK_SOURCE_ID_FIELD;
-use storage::corekv::{Reader, Store};
+use storage::corekv::Reader;
 
 use crate::collection::Collection;
 use crate::database::DB;
@@ -60,10 +60,7 @@ pub(super) struct Deciding {
 }
 
 impl Deciding {
-    pub(super) fn of<S>(db: &DB<S>, collection: &Collection) -> Result<Self, FollowError>
-    where
-        S: Store,
-    {
+    pub(super) fn of(db: &DB, collection: &Collection) -> Result<Self, FollowError> {
         let parent =
             crate::chunk::access::parent_collection(db, collection.schema()).map_err(|source| {
                 FollowError::ParentCollection {
@@ -85,11 +82,8 @@ impl Deciding {
 }
 
 /// [`ReplicatorInfo::admission`] for one replicator, reading each parent once for all its chunks.
-pub(super) struct ReplicaFilter<'a, R>
-where
-    R: Reader + ?Sized,
-{
-    datastore: &'a R,
+pub(super) struct ReplicaFilter<'a> {
+    datastore: &'a dyn Reader,
     systemstore: &'a NamespaceView,
     matcher: &'a dyn ReplicationFilterMatcher,
     replicator: &'a ReplicatorInfo,
@@ -98,12 +92,9 @@ where
     pub(super) without_parent: usize,
 }
 
-impl<'a, R> ReplicaFilter<'a, R>
-where
-    R: Reader + ?Sized,
-{
+impl<'a> ReplicaFilter<'a> {
     pub(super) fn new(
-        datastore: &'a R,
+        datastore: &'a dyn Reader,
         systemstore: &'a NamespaceView,
         matcher: &'a dyn ReplicationFilterMatcher,
         replicator: &'a ReplicatorInfo,
@@ -199,14 +190,11 @@ where
 }
 
 /// The stored document as the JSON a replication filter matches, `None` when it is missing.
-pub(super) async fn document_json<R>(
-    datastore: &R,
+pub(super) async fn document_json(
+    datastore: &dyn Reader,
     collection: &Collection,
     doc_short_id: u64,
-) -> Result<Option<serde_json::Value>, FollowError>
-where
-    R: Reader + ?Sized,
-{
+) -> Result<Option<serde_json::Value>, FollowError> {
     let Some(doc) = stored_document(datastore, collection, doc_short_id).await? else {
         return Ok(None);
     };
@@ -217,14 +205,11 @@ where
     Ok(Some(serde_json::Value::Object(map.into_iter().collect())))
 }
 
-async fn stored_document<R>(
-    datastore: &R,
+async fn stored_document(
+    datastore: &dyn Reader,
     collection: &Collection,
     doc_short_id: u64,
-) -> Result<Option<document::Document>, FollowError>
-where
-    R: Reader + ?Sized,
-{
+) -> Result<Option<document::Document>, FollowError> {
     let key = storage::keys::doc_key(collection.collection_id(), doc_short_id);
     let Some(bytes) = datastore
         .get(&key)
@@ -245,14 +230,11 @@ where
 }
 
 // The stored chunk's parent, read even when the chunk is deleted.
-async fn parent_id_of<R>(
-    datastore: &R,
+async fn parent_id_of(
+    datastore: &dyn Reader,
     chunks_col: &Collection,
     chunk_short_id: u64,
-) -> Result<Option<String>, FollowError>
-where
-    R: Reader + ?Sized,
-{
+) -> Result<Option<String>, FollowError> {
     let Some(chunk) = stored_document(datastore, chunks_col, chunk_short_id).await? else {
         return Ok(None);
     };

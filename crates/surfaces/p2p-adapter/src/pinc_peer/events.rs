@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use defra_pinc::{PincSyncCoordinator, PincTransport};
 use p2p::sync::DispatchAdmission;
-use p2p::{P2PTransport, TransportEvent};
-use storage::corekv::Store;
+use p2p::{DynTransport, P2PTransport, TransportEvent};
 
 use crate::manage::hooks::ManageHooksCell;
+
+use super::application_topics::ApplicationTopics;
 
 type Events =
     p2p::sync::DispatchReceiver<TransportEvent<<PincTransport as P2PTransport>::ResponseToken>>;
@@ -17,21 +18,18 @@ type Events =
 /// management traffic is served here; everything else goes to the
 /// coordinator.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn spawn_event_handler<S, B>(
+pub(super) fn spawn_event_handler(
     events: Events,
-    coordinator: Arc<PincSyncCoordinator<B>>,
-    store: Arc<S>,
-    retry_peers: storage::stores::Peerstore<S>,
+    coordinator: Arc<PincSyncCoordinator>,
+    store: Arc<storage::DynStore>,
+    retry_peers: storage::stores::Peerstore,
     event_bus: Arc<dyn events::Bus>,
-    transport: PincTransport,
+    transport: DynTransport,
+    application_topics: ApplicationTopics,
     manage_hooks: ManageHooksCell,
     se_correlator: p2p::SeQueryCorrelator,
     edge: &edge::Edge,
-) -> edge::Service
-where
-    S: Store + 'static,
-    B: blockstore::Blockstore + 'static,
-{
+) -> edge::Service {
     edge.spawn_service(async move {
         let dispatcher = Arc::clone(&coordinator);
         dispatcher
@@ -41,10 +39,16 @@ where
                 let retry_peers = retry_peers.clone();
                 let event_bus = Arc::clone(&event_bus);
                 let transport = transport.clone();
+                let application_topics = application_topics.clone();
                 let manage_hooks = manage_hooks.clone();
                 let se_correlator = se_correlator.clone();
                 async move {
                     publish_peer_lifecycle(&event, event_bus.as_ref(), &retry_peers).await;
+
+                    let Some(event) = application_topics.route(event) else {
+                        return;
+                    };
+                    let event = event.into_dyn();
 
                     if admission != DispatchAdmission::Admitted {
                         if let Err(error) = coordinator
@@ -145,6 +149,8 @@ where
                     {
                         if error.is_rate_limited() {
                             tracing::debug!(event_kind, %error, "P2P rate-limited");
+                        } else if error.is_arrival_refusal() {
+                            tracing::debug!(event_kind, %error, "P2P push refused");
                         } else if error.is_retriable() {
                             tracing::warn!(event_kind, %error, "P2P transport event lost a transaction conflict");
                         } else {
@@ -157,13 +163,11 @@ where
     })
 }
 
-async fn publish_peer_lifecycle<T, S>(
+async fn publish_peer_lifecycle<T>(
     event: &TransportEvent<T>,
     event_bus: &dyn events::Bus,
-    retry_peers: &storage::stores::Peerstore<S>,
-) where
-    S: Store + 'static,
-{
+    retry_peers: &storage::stores::Peerstore,
+) {
     match event {
         TransportEvent::PeerConnected(peer_id) => {
             tracing::info!("Peer connected (pinc): {peer_id}");

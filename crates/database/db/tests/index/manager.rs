@@ -2156,4 +2156,20 @@ mod requested_kind {
             assert!(error.contains("exactly one field"), "got: {error}");
         }
     }
+
+    #[test]
+    #[mantra_macros::req_test("defra.index.vector.direction")]
+    fn a_descending_vector_request_is_refused() {
+        let fields = [IndexedFieldDescription {
+            name: "embedding".to_string(),
+            descending: true,
+        }];
+        let error = IndexManager::requested_kind(&fields, false, Some(vector()), None)
+            .expect_err("vector search does not use a field direction")
+            .to_string();
+        assert_eq!(
+            error,
+            "vector index cannot have a direction. Field: embedding"
+        );
+    }
 }

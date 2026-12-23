@@ -17,6 +17,9 @@ pub struct VerifyBlockSignature {
     pub signer_node: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer_seed: Option<u64>,
+    /// Literal key and algorithm for callers without a generated signer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<(String, KeyType)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn: Option<usize>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -46,6 +49,7 @@ impl Op for VerifyBlockSignature {
         let key_type = match key_type {
             KeyType::Secp256k1 => crypto::KeyType::Secp256k1,
             KeyType::Ed25519 => crypto::KeyType::Ed25519,
+            KeyType::MlDsa65 => crypto::KeyType::MlDsa65,
         };
         state
             .block_on(
@@ -60,9 +64,11 @@ impl Op for VerifyBlockSignature {
 }
 
 impl VerifyBlockSignature {
-    /// The public key (hex) and key type of the signer the action names: a
-    /// node's signing key, or client identity `signer_seed`'s.
+    /// Use the caller's literal input or resolve the named signer.
     fn signer(&self, state: &State) -> crate::Result<(String, KeyType)> {
+        if let Some(key) = &self.public_key {
+            return Ok(key.clone());
+        }
         match (&self.signer_node, self.signer_seed) {
             (Some(node), _) => state.signer_of(node).ok_or_else(|| {
                 Failure::operation(format!("node {node} was started with no signing key"))
@@ -95,6 +101,7 @@ fn key_type_name(key_type: KeyType) -> &'static str {
     match key_type {
         KeyType::Secp256k1 => "secp256k1",
         KeyType::Ed25519 => "ed25519",
+        KeyType::MlDsa65 => "mldsa65",
     }
 }
 
@@ -136,6 +143,7 @@ impl CliRun for VerifyBlockSignature {
                 "verify-signature",
                 "--key-type",
                 key_type_name(key_type),
+                "--",
                 public_key.as_str(),
                 action.cid.as_str(),
             ];

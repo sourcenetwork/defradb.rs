@@ -5,11 +5,8 @@ use storage::corekv::OnCommit;
 
 type DeleteAttemptResult = (DocID, bool, Option<CommitArtifacts>);
 
-struct DeleteRetryAttempt<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+struct DeleteRetryAttempt {
+    db: Arc<DB>,
     collection_name: String,
     collection: Collection,
     doc_id: DocID,
@@ -18,11 +15,8 @@ where
     heads: super::base_heads::BaseHeads,
 }
 
-struct DeleteManyRetryAttempt<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+struct DeleteManyRetryAttempt {
+    db: Arc<DB>,
     collection_name: String,
     collection: Collection,
     doc_ids: Vec<DocID>,
@@ -31,10 +25,7 @@ where
     heads: super::base_heads::BaseHeads,
 }
 
-impl<S> storage::corekv::RetryAttemptFn for DeleteManyRetryAttempt<S>
-where
-    S: Store + 'static,
-{
+impl storage::corekv::RetryAttemptFn for DeleteManyRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -53,10 +44,7 @@ where
     }
 }
 
-impl<S> storage::corekv::RetryAttemptFn for DeleteRetryAttempt<S>
-where
-    S: Store + 'static,
-{
+impl storage::corekv::RetryAttemptFn for DeleteRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -75,10 +63,7 @@ where
     }
 }
 
-impl<S> AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitMutator {
     pub(super) async fn delete_with_resolved_inputs(
         &self,
         context: &RequestContext,
@@ -195,8 +180,18 @@ where
         collection_name: &str,
         doc_id: &DocID,
     ) -> query::error::Result<DeleteResult> {
+        let precheck_cid = self
+            .db
+            .get_collection(collection_name)
+            .ok()
+            .flatten()
+            .map(|col| col.collection_id().to_owned());
         self.db
-            .check_node_access_as(context, acp::nac::NodePermission::DocumentDelete)
+            .check_collection_or_node_access_as(
+                context,
+                precheck_cid.as_deref(),
+                acp::nac::NodePermission::DocumentDelete,
+            )
             .await
             .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
 
@@ -251,7 +246,7 @@ where
     async fn run_delete_attempt(
         &self,
         retry: &mut dyn storage::corekv::RetryTxn,
-        attempt: &DeleteRetryAttempt<S>,
+        attempt: &DeleteRetryAttempt,
     ) -> query::error::Result<(DocID, Option<CommitArtifacts>)> {
         let io = retry
             .begin_attempt_io()
@@ -264,9 +259,10 @@ where
             .map_err(crate::error::commit_query_error)?;
 
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 &attempt.context,
                 txn.acpstore().map_err(crate::error::commit_query_error)?,
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentDelete,
             )
             .await
@@ -308,6 +304,7 @@ where
                 ))
             })?;
             let index_manager = index_manager
+                .over_collection(&collection)
                 .with_vector_caches(self.db.vector_codes())
                 .with_drains(Some(&self.db.owed.requests));
             let existed = collection
@@ -332,12 +329,13 @@ where
                 &blockstore,
                 &headstore,
                 &doc_id_string,
-                doc_short_id,
+                crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
                 collection.version_id(),
                 attempt.context.signing(),
                 attempt.context.batch_session(),
                 attempt.prepared_inputs.as_ref(),
                 Some(heads.into_owned()),
+                Some(&self.db.owed.requests),
             )
             .await
             .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
@@ -496,7 +494,7 @@ where
     async fn run_delete_many_attempt(
         &self,
         retry: &mut dyn storage::corekv::RetryTxn,
-        attempt: &DeleteManyRetryAttempt<S>,
+        attempt: &DeleteManyRetryAttempt,
     ) -> query::error::Result<Vec<DeleteAttemptResult>> {
         let io = retry
             .begin_attempt_io()
@@ -509,9 +507,10 @@ where
             .map_err(crate::error::commit_query_error)?;
 
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 &attempt.context,
                 txn.acpstore().map_err(crate::error::commit_query_error)?,
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentDelete,
             )
             .await
@@ -544,6 +543,7 @@ where
                 query::error::QueryError::execution(format!("failed to create index manager: {e}"))
             })?;
             let index_manager = index_manager
+                .over_collection(&collection)
                 .with_vector_caches(self.db.vector_codes())
                 .with_drains(Some(&self.db.owed.requests));
             let mut results = Vec::with_capacity(attempt.doc_ids.len());
@@ -582,12 +582,13 @@ where
                     &blockstore,
                     &headstore,
                     &canonical_id.to_string(),
-                    doc_short_id,
+                    crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
                     collection.version_id(),
                     attempt.context.signing(),
                     attempt.context.batch_session(),
                     attempt.prepared_inputs.as_ref(),
                     Some(heads.into_owned()),
+                    Some(&self.db.owed.requests),
                 )
                 .await
                 .map_err(|error| error.into_query_error_in("failed to write delete block"))?;

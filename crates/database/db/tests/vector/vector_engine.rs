@@ -37,7 +37,6 @@ use db::index::vector::store::Meta;
 use db::index::vector::store::Node;
 use db::index::vector::store::NodeId;
 use db::index::vector::store::VectorNodeStore;
-use defra_core::thread_bounds::MaybeSend;
 use defra_core::vector::Metric;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -86,11 +85,12 @@ where
         self.inner.put_meta(meta).await
     }
 
-    async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
-    where
-        F: db::index::vector::store::IterateNodesCallback + MaybeSend,
-    {
-        self.inner.iterate_nodes(visit).await
+    async fn scan_nodes(
+        &self,
+        limit: usize,
+        visit: &mut dyn db::index::vector::store::IterateNodesCallback,
+    ) -> Result<bool> {
+        self.inner.scan_nodes(limit, visit).await
     }
 
     async fn clear(&mut self) -> Result<()> {
@@ -105,10 +105,11 @@ where
         self.inner.put_aux(kind, key, value).await
     }
 
-    async fn write_aux_from_nodes<F>(&mut self, kind: u8, encode: F) -> Result<u64>
-    where
-        F: db::index::vector::store::WriteAuxFromNodesCallback + MaybeSend,
-    {
+    async fn write_aux_from_nodes(
+        &mut self,
+        kind: u8,
+        encode: &mut dyn db::index::vector::store::WriteAuxFromNodesCallback,
+    ) -> Result<u64> {
         self.inner.write_aux_from_nodes(kind, encode).await
     }
 
@@ -128,10 +129,10 @@ where
     ) -> db::index::error::Result<Option<bytes::Bytes>> {
         self.inner.pending_log_entry(position).await
     }
-    async fn iterate_pending_log<F>(&self, visit: F) -> db::index::error::Result<()>
-    where
-        F: db::index::vector::store::IteratePendingLogCallback + Send,
-    {
+    async fn iterate_pending_log(
+        &self,
+        visit: &mut dyn db::index::vector::store::IteratePendingLogCallback,
+    ) -> db::index::error::Result<()> {
         self.inner.iterate_pending_log(visit).await
     }
     async fn truncate_pending_log(
@@ -144,10 +145,12 @@ where
     async fn pending_log_tail(&self) -> db::index::error::Result<Option<u64>> {
         self.inner.pending_log_tail().await
     }
-    async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], visit: F) -> Result<()>
-    where
-        F: db::index::vector::store::IterateAuxCallback + MaybeSend,
-    {
+    async fn iterate_aux(
+        &self,
+        kind: u8,
+        key_prefix: &[u8],
+        visit: &mut dyn db::index::vector::store::IterateAuxCallback,
+    ) -> Result<()> {
         self.inner.iterate_aux(kind, key_prefix, visit).await
     }
 }
@@ -622,7 +625,7 @@ fn tombstoned_nodes_are_never_returned_but_still_route() {
 fn an_insert_into_a_fully_tombstoned_graph_is_findable() {
     workers::block_on(async {
         let mut corpus = Corpus::new(CORPUS_SEED);
-        let vectors = corpus.vectors(50, 8);
+        let vectors = corpus.vectors(DEFAULT_EF_SEARCH + 1, 8);
         let mut index = build(&vectors, GRAPH_SEED).await;
 
         for i in 0..vectors.len() {
@@ -662,7 +665,7 @@ async fn heights(index: &Hnsw<MemoryNodeStore>) -> Vec<(NodeId, usize)> {
     let mut out = Vec::new();
     index
         .store()
-        .iterate_nodes(|node| {
+        .iterate_nodes(&mut |node| {
             out.push((node.id, node.layers.len()));
             Ok(())
         })
@@ -762,6 +765,18 @@ fn updating_the_only_upper_layer_node_preserves_lower_layer_routes() {
         index.insert(NodeId(lower), &[0.0, 1.0]).await.unwrap();
         index.insert(NodeId(upper), &[1.0, 1.0]).await.unwrap();
         index.insert(NodeId(upper), &[2.0, 1.0]).await.unwrap();
+        let store = index.store();
+        assert_eq!(
+            store.get_meta().await.unwrap().unwrap().entry_point,
+            NodeId(upper)
+        );
+        assert!(store
+            .get_node(NodeId(upper))
+            .await
+            .unwrap()
+            .unwrap()
+            .neighbors(0)
+            .contains(&NodeId(lower)));
         let hits = index.search_with_ef(&[0.0, 1.0], 2, 4).await.unwrap();
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].id, NodeId(lower));
@@ -792,7 +807,7 @@ fn repeated_updates_keep_distinct_neighbors_and_entry_connectivity() {
                 );
                 index
                     .store()
-                    .iterate_nodes(|node| {
+                    .iterate_nodes(&mut |node| {
                         for links in &node.layers {
                             assert!(!links.contains(&node.id), "self-link at {:?}", node.id);
                             let unique: std::collections::BTreeSet<_> = links.iter().collect();
@@ -819,7 +834,7 @@ async fn reachable_from_entry(index: &Hnsw<MemoryNodeStore>) -> usize {
     let mut links = std::collections::BTreeMap::new();
     index
         .store()
-        .iterate_nodes(|node| {
+        .iterate_nodes(&mut |node| {
             links.insert(node.id, node.layers.first().cloned().unwrap_or_default());
             Ok(())
         })
@@ -889,7 +904,7 @@ fn iterate_nodes_skips_tombstones() {
         let mut seen = Vec::new();
         index
             .store()
-            .iterate_nodes(|node| {
+            .iterate_nodes(&mut |node| {
                 seen.push(node.id);
                 Ok(())
             })
@@ -1027,11 +1042,7 @@ fn rebuild_purges_stale_self_links_from_an_older_graph() {
         assert!(meta.rebuilds > 0, "the rebuilt graph reads as built");
         assert!(!index.should_rebuild().await.unwrap());
 
-        // The healed graph still answers: every node stays reachable.
-        for id in 0..8u64 {
-            let hits = index.search_with_ef(&[id as f32, 1.0], 1, 8).await.unwrap();
-            assert_eq!(hits.first().map(|hit| hit.id), Some(NodeId(id)));
-        }
+        assert_eq!(reachable_from_entry(&index).await, 8);
     })
     .unwrap()
 }
@@ -1067,6 +1078,7 @@ fn rebuild_drops_tombstoned_nodes_and_links() {
                 "a live node still links the tombstoned id"
             );
         }
+        assert_eq!(reachable_from_entry(&index).await, 6);
         let hits = index.search_with_ef(&[2.0, 1.0], 6, 8).await.unwrap();
         assert!(hits
             .iter()
@@ -1158,8 +1170,10 @@ fn a_small_graph_ranks_disconnected_nodes_and_respects_admission() {
         meta.waste = 0;
         meta.rebuilds = 0;
         index.store_mut().put_meta(meta).await.unwrap();
+        // Legacy metadata counts no nodes; the bounded scan finds the store
+        // fits the breadth and ranks it exactly.
         let legacy = index.search_with_ef(&query, 1, 3).await.unwrap();
-        assert_eq!(legacy[0].id, entry);
+        assert_eq!(legacy[0].id, nearest);
     })
     .unwrap();
 }

@@ -8,8 +8,9 @@ use crate::block::{
     Block, ChunkOfDelta, ChunkedFieldDelta, CollectionDefinitionDeltaPayload,
     CollectionDeltaPayload, CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta,
     CustomDeltaPayload, DAGLink, Encryption, FieldDefinitionDeltaPayload, ImmutableDeltaPayload,
-    JsonDeltaPayload, LwwDeltaPayload, Signature, SignatureHeader, SignatureType, TextDeltaPayload,
-    DEFAULT_SPLITTER_VERSION,
+    JsonDeltaPayload, LwwDeltaPayload, PieceSettingsDelta, Signature, SignatureHeader,
+    SignatureType, TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta,
+    DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
 };
 use crate::{Error, Result};
 
@@ -56,12 +57,23 @@ impl TryFrom<&Ipld> for Block {
             None
         };
 
+        let no_owner = match map.get("noOwner") {
+            None => false,
+            Some(Ipld::Bool(true)) => true,
+            Some(_) => {
+                return Err(Error::IpldError(
+                    "Field 'noOwner' in Block is written only as true".to_string(),
+                ))
+            }
+        };
+
         Ok(Block {
             delta,
             heads,
             links,
             encryption,
             signature,
+            no_owner,
         })
     }
 }
@@ -171,9 +183,9 @@ impl TryFrom<&Ipld> for CrdtDelta {
             ));
         }
         if let Some(col_def) = map.get("collectionDefinition") {
-            return Ok(CrdtDelta::CollectionDefinition(
+            return Ok(CrdtDelta::CollectionDefinition(Box::new(
                 CollectionDefinitionDeltaPayload::try_from(col_def)?,
-            ));
+            )));
         }
 
         Err(Error::IpldError(format!(
@@ -415,6 +427,27 @@ impl TryFrom<&Ipld> for FieldDefinitionDeltaPayload {
             relative_id: parse_optional_i32(map, "relativeID")?,
             immutable: parse_flag(map, "immutable")?,
             policy_relation: parse_optional_string(map, "policyRelation")?,
+            pieces: parse_optional_pieces(map, "pieces")?,
+        })
+    }
+}
+
+impl TryFrom<&Ipld> for PieceSettingsDelta {
+    type Error = Error;
+
+    fn try_from(ipld: &Ipld) -> Result<Self> {
+        let Ipld::Map(map) = ipld else {
+            return Err(Error::IpldError(format!(
+                "Expected IPLD map for PieceSettingsDelta, got {}",
+                ipld_type_name(ipld)
+            )));
+        };
+        Ok(PieceSettingsDelta {
+            cutter: parse_string(map, "Cutter")?,
+            version: parse_u32(map, "Version")?,
+            min_kib: parse_u32(map, "MinKiB")?,
+            avg_kib: parse_u32(map, "AvgKiB")?,
+            max_kib: parse_u32(map, "MaxKiB")?,
         })
     }
 }
@@ -459,6 +492,33 @@ impl TryFrom<&Ipld> for CollectionDefinitionDeltaPayload {
                 .map(ChunkOfDelta::try_from)
                 .transpose()?
                 .map(Box::new),
+            embedding_generation: parse_optional_string(map, "embeddingGeneration")?,
+            vector_embeddings: match map.get("vectorEmbeddings") {
+                Some(Ipld::List(list)) => list
+                    .iter()
+                    .map(VectorEmbeddingDelta::try_from)
+                    .collect::<Result<_>>()?,
+                Some(other) => {
+                    return Err(Error::IpldError(format!(
+                        "Field 'vectorEmbeddings' expected List, got {}",
+                        ipld_type_name(other)
+                    )))
+                }
+                None => Vec::new(),
+            },
+            vector_index_dimensions: match map.get("vectorIndexDimensions") {
+                Some(Ipld::List(list)) => list
+                    .iter()
+                    .map(VectorIndexDimensionsDelta::try_from)
+                    .collect::<Result<_>>()?,
+                Some(other) => {
+                    return Err(Error::IpldError(format!(
+                        "Field 'vectorIndexDimensions' expected List, got {}",
+                        ipld_type_name(other)
+                    )))
+                }
+                None => Vec::new(),
+            },
         })
     }
 }
@@ -481,6 +541,10 @@ impl TryFrom<&Ipld> for ChunkedFieldDelta {
                 true => parse_u32(map, "splitterVersion")?,
                 false => DEFAULT_SPLITTER_VERSION,
             },
+            cutter: match map.contains_key("cutter") {
+                true => parse_string(map, "cutter")?,
+                false => DEFAULT_CUTTER.to_string(),
+            },
         })
     }
 }
@@ -498,6 +562,67 @@ impl TryFrom<&Ipld> for ChunkOfDelta {
         Ok(ChunkOfDelta {
             collection: parse_string(map, "collection")?,
             field: parse_string(map, "field")?,
+        })
+    }
+}
+
+impl TryFrom<&Ipld> for VectorEmbeddingDelta {
+    type Error = Error;
+
+    fn try_from(ipld: &Ipld) -> Result<Self> {
+        let Ipld::Map(map) = ipld else {
+            return Err(Error::IpldError(format!(
+                "Expected IPLD map for VectorEmbeddingDelta, got {}",
+                ipld_type_name(ipld)
+            )));
+        };
+        let fields = match map.get("fields") {
+            Some(Ipld::List(list)) => list
+                .iter()
+                .map(|item| match item {
+                    Ipld::String(s) => Ok(s.clone()),
+                    other => Err(Error::IpldError(format!(
+                        "Field 'fields' element expected String, got {}",
+                        ipld_type_name(other)
+                    ))),
+                })
+                .collect::<Result<_>>()?,
+            Some(other) => {
+                return Err(Error::IpldError(format!(
+                    "Field 'fields' expected List, got {}",
+                    ipld_type_name(other)
+                )))
+            }
+            None => Vec::new(),
+        };
+        Ok(VectorEmbeddingDelta {
+            field_name: parse_string(map, "fieldName")?,
+            fields,
+            model: parse_optional_string(map, "model")?.unwrap_or_default(),
+            provider: parse_optional_string(map, "provider")?.unwrap_or_default(),
+            template: parse_optional_string(map, "template")?.unwrap_or_default(),
+            url: parse_optional_string(map, "url")?.unwrap_or_default(),
+            max_tokens: match map.get("maxTokens") {
+                Some(_) => Some(parse_u32(map, "maxTokens")?),
+                None => None,
+            },
+        })
+    }
+}
+
+impl TryFrom<&Ipld> for VectorIndexDimensionsDelta {
+    type Error = Error;
+
+    fn try_from(ipld: &Ipld) -> Result<Self> {
+        let Ipld::Map(map) = ipld else {
+            return Err(Error::IpldError(format!(
+                "Expected IPLD map for VectorIndexDimensionsDelta, got {}",
+                ipld_type_name(ipld)
+            )));
+        };
+        Ok(VectorIndexDimensionsDelta {
+            name: parse_string(map, "name")?,
+            dimensions: parse_u32(map, "dimensions")?,
         })
     }
 }
@@ -573,6 +698,7 @@ impl TryFrom<&Ipld> for SignatureHeader {
                 "ES256" => SignatureType::ES256,
                 "EdDSA" => SignatureType::EdDSA,
                 "BLS_AUG_V1" => SignatureType::BLSAugV1,
+                "ML-DSA-65" => SignatureType::MlDsa65,
                 other => {
                     return Err(Error::IpldError(format!(
                         "Unknown signature type: {}",
@@ -833,6 +959,17 @@ fn parse_optional_bytes(map: &BTreeMap<String, Ipld>, key: &str) -> Result<Optio
             key,
             ipld_type_name(other)
         ))),
+        None => Ok(None),
+    }
+}
+
+/// Parse an optional `@pieces` settings field.
+fn parse_optional_pieces(
+    map: &BTreeMap<String, Ipld>,
+    key: &str,
+) -> Result<Option<PieceSettingsDelta>> {
+    match map.get(key) {
+        Some(ipld) => Ok(Some(PieceSettingsDelta::try_from(ipld)?)),
         None => Ok(None),
     }
 }

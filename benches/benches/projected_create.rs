@@ -57,7 +57,7 @@ async fn batch(owner: &ScopedNode<'_>, docs: usize, round: usize) -> (Duration, 
         .map(|doc| format!(r#"{{label: "round-{round}-doc-{doc}"}}"#))
         .collect();
     let mutation = format!(
-        "mutation {{ create_{COLLECTION}(input: [{}]) {{ _docID }} }}",
+        "mutation {{ add_{COLLECTION}(input: [{}]) {{ _docID }} }}",
         inputs.join(", ")
     );
     measure::reset();

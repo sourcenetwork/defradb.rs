@@ -14,6 +14,8 @@ mod dag_fetch_logs;
 mod dag_readiness;
 #[path = "../../../tests/unit/dispatch_merge_fifo.rs"]
 mod dispatch_merge_fifo;
+#[path = "../../../tests/unit/doc_sync_fetched_identity.rs"]
+mod doc_sync_fetched_identity;
 #[path = "../../../tests/unit/durable_overflow_rotation.rs"]
 mod durable_overflow_rotation;
 #[path = "../../../tests/unit/missing_link_walk.rs"]
@@ -76,6 +78,13 @@ fn encode_ipld(ipld: Ipld) -> Vec<u8> {
     DagCborCodec::encode_to_vec(&ipld).unwrap()
 }
 
+fn peers(names: &[&str]) -> Vec<PeerId> {
+    names
+        .iter()
+        .map(|name| PeerId::new(name.to_string()))
+        .collect()
+}
+
 fn diagnostics() -> Arc<SyncDiagnostics> {
     Arc::new(SyncDiagnostics::default())
 }
@@ -84,7 +93,7 @@ fn diagnostics() -> Arc<SyncDiagnostics> {
 struct TestTransport {
     peer_id: PeerId,
     pubkey: Vec<u8>,
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
     selective_blocks: Arc<RapidHashMap<Cid, Vec<u8>>>,
     /// A request naming only the root is answered with the root block
     /// alone, as a reply cut at its size cap is.
@@ -95,7 +104,6 @@ struct TestTransport {
     skip_serving_syncs: Arc<AtomicUsize>,
     fail_connected_peers: Arc<AtomicBool>,
     connected_peers: Arc<Atom<Vec<PeerId>>>,
-    record_providers: Arc<Atom<Vec<PeerId>>>,
     cancelled_queries: Arc<SegQueue<u64>>,
     streamed_rooted_blocks: StreamedBlocks,
     stream_completion: CompletionSlot,
@@ -131,17 +139,14 @@ struct TestTransport {
             rapidhash::fast::RandomState,
         >,
     >,
-    closure_provider: Arc<AtomOption<Arc<DefraBlockstore<RegolithStore>>>>,
+    closure_provider: Arc<AtomOption<Arc<DefraBlockstore>>>,
     closure_rounds: Arc<Atom<Vec<(u32, usize)>>>,
     /// When non-zero, a served selective block lands this long after it was asked for.
     drip_delay_nanos: Arc<AtomicU64>,
 }
 
 impl TestTransport {
-    fn new(
-        blockstore: Arc<DefraBlockstore<RegolithStore>>,
-        selective_blocks: RapidHashMap<Cid, Vec<u8>>,
-    ) -> Self {
+    fn new(blockstore: Arc<DefraBlockstore>, selective_blocks: RapidHashMap<Cid, Vec<u8>>) -> Self {
         Self {
             peer_id: PeerId::new("local-peer".to_string()),
             pubkey: vec![1, 2, 3],
@@ -159,7 +164,6 @@ impl TestTransport {
                 PeerId::new("alt-peer".to_string()),
                 PeerId::new("other-peer".to_string()),
             ])),
-            record_providers: Arc::new(Atom::new(Vec::new())),
             cancelled_queries: Arc::new(SegQueue::new()),
             streamed_rooted_blocks: Arc::new(AtomOption::none()),
             stream_completion: Arc::new(AtomOption::none()),
@@ -191,7 +195,7 @@ impl TestTransport {
     }
 
     /// Serve depth-cut syncs from `provider` the way the pinc responder does.
-    fn set_closure_provider(&self, provider: Arc<DefraBlockstore<RegolithStore>>) {
+    fn set_closure_provider(&self, provider: Arc<DefraBlockstore>) {
         self.closure_provider.store_some(provider);
     }
 
@@ -275,10 +279,6 @@ impl TestTransport {
 
     fn set_connected_peers(&self, peers: Vec<PeerId>) {
         self.connected_peers.store(peers);
-    }
-
-    fn set_record_providers(&self, peers: Vec<PeerId>) {
-        self.record_providers.store(peers);
     }
 
     fn cancelled_queries(&self) -> Vec<u64> {
@@ -367,10 +367,6 @@ impl P2PTransport for TestTransport {
             ));
         }
         Ok(self.connected_peers.load_clone())
-    }
-
-    async fn collection_providers(&self, _collection_id: &str) -> P2PResult<Vec<PeerId>> {
-        Ok(self.record_providers.load_clone())
     }
 
     async fn fetch_stats(&self) -> P2PResult<Vec<crate::transport::PeerFetchStats>> {
@@ -541,7 +537,8 @@ impl P2PTransport for TestTransport {
             completion.defer(query_id);
             return Ok(query_id);
         }
-        if let Some(completion) = self.early_success_completion.load().as_deref().cloned() {
+        let early_success = self.early_success_completion.load().as_deref().cloned();
+        if let Some(completion) = early_success {
             // A transport can report success once it has handed every block
             // on as an event; the coordinator dispatches those events and the
             // completion as independent tasks, so the poll owner can observe
@@ -557,13 +554,20 @@ impl P2PTransport for TestTransport {
                         .map(|data| (*cid, data.clone()))
                 })
                 .collect();
-            crate::rt::spawn(async move {
-                crate::rt::time::sleep(delay).await;
+            let ingest = async move {
                 for (cid, data) in blocks {
                     blockstore.put(&cid, &data).await.unwrap();
                 }
-            })
-            .detach();
+            };
+            if delay.is_zero() {
+                ingest.await;
+            } else {
+                crate::rt::spawn(async move {
+                    crate::rt::time::sleep(delay).await;
+                    ingest.await;
+                })
+                .detach();
+            }
             return Ok(query_id);
         }
         let streamed_blocks = self
@@ -634,26 +638,35 @@ impl P2PTransport for TestTransport {
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
         max_depth: u32,
-        haves: Vec<Cid>,
+        held: crate::message::HeldCids,
     ) -> P2PResult<QueryId> {
         let provider = self.closure_provider.load().as_deref().cloned();
         if let Some(provider) = provider {
-            let collected = crate::sync::car::collect_missing_region(
-                provider.as_ref(),
-                &missing,
-                &haves,
-                Some(max_depth),
-            )
-            .await?;
-            let served = collected.blocks.len();
+            let busy = providers
+                .first()
+                .is_some_and(|peer| self.busy_providers.contains_key(peer.as_str()));
+            let served = if busy {
+                0
+            } else {
+                let collected = crate::sync::car::collect_missing_region(
+                    provider.as_ref(),
+                    &missing,
+                    &held.haves,
+                    &held.present,
+                    Some(max_depth),
+                )
+                .await?;
+                let served = collected.blocks.len();
+                for (cid, data) in collected.blocks {
+                    self.blockstore.put(&cid, &data).await.unwrap();
+                }
+                served
+            };
             self.closure_rounds.rcu(|rounds| {
                 let mut next = rounds.clone();
                 next.push((max_depth, served));
                 next
             });
-            for (cid, data) in collected.blocks {
-                self.blockstore.put(&cid, &data).await.unwrap();
-            }
         }
         self.sync_blocks(root, providers, missing).await
     }
@@ -897,7 +910,7 @@ async fn exact_selective_batch_does_not_wait_for_a_lost_completion_signal() {
         RapidHashMap::from_iter([(child_cid, child_data)]),
     );
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -909,10 +922,10 @@ async fn exact_selective_batch_does_not_wait_for_a_lost_completion_signal() {
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
-        &blockstore,
+        &DynTransport::from_transport(transport.clone()),
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         ClosureDepth::initial(),
     )
     .await;
@@ -934,7 +947,7 @@ async fn exact_selective_failure_before_waiter_registration_is_observed_immediat
     let transport = TestTransport::new(blockstore.clone(), RapidHashMap::new());
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
     transport.set_failure_answer(completion.clone(), FetchFailureCause::Error, Duration::ZERO);
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -946,10 +959,10 @@ async fn exact_selective_failure_before_waiter_registration_is_observed_immediat
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
-        &blockstore,
+        &DynTransport::from_transport(transport.clone()),
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         ClosureDepth::initial(),
     )
     .await;
@@ -1293,7 +1306,7 @@ async fn poll_fetch_dag_exhausted_retries_do_not_emit_dag_ready() {
 /// publisher stays connected while it stays silent, and `alt-peer` simply
 /// does not hold this DAG.
 async fn silent_publisher_fetch(
-    blockstore: &Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: &Arc<DefraBlockstore>,
 ) -> (TestTransport, Cid, DagFetchContext) {
     let (root_cid, root_data, child_cid, child_data) = single_child_dag();
     blockstore.put(&root_cid, &root_data).await.unwrap();
@@ -1518,7 +1531,9 @@ async fn poll_fetch_dag_completes_from_source_when_peer_listing_fails() {
     );
     transport.set_fail_connected_peers();
 
-    let alternate_providers = connected_alternate_providers(&transport, &root_cid).await;
+    let alternate_providers =
+        connected_alternate_providers(&DynTransport::from_transport(transport.clone()), &root_cid)
+            .await;
     assert!(
         alternate_providers.is_empty(),
         "transport failure must degrade to no alternates"
@@ -1548,64 +1563,6 @@ async fn poll_fetch_dag_completes_from_source_when_peer_listing_fails() {
     ));
     assert!(matches!(blockstore.has(&child_cid).await, Ok(true)));
     assert_eq!(transport.sync_providers(), vec!["remote-peer".to_string()]);
-}
-
-fn peers(names: &[&str]) -> Vec<PeerId> {
-    names
-        .iter()
-        .map(|name| PeerId::new(name.to_string()))
-        .collect()
-}
-
-async fn fetch_providers(transport: &TestTransport, root_cid: &Cid) -> Vec<PeerId> {
-    let source = PeerId::new("remote-peer".to_string());
-    let alternates = alternate_providers(transport, root_cid, "collection-id", &source).await;
-    DagFetchContext::new(
-        "doc-id".to_string(),
-        "collection-id".to_string(),
-        "creator-id".to_string(),
-        source,
-    )
-    .with_alternate_providers(alternates)
-    .providers()
-}
-
-/// Connected peers alone fill the alternates cap, so a record provider is
-/// kept only through its reserved slot: the best one, skipping the source.
-#[nuclei::test]
-async fn record_provider_keeps_an_alternate_slot_past_connected_peers() {
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let blockstore = Arc::new(DefraBlockstore::new(store, true));
-    let (root_cid, ..) = single_child_dag();
-    let transport = TestTransport::new(blockstore, RapidHashMap::new());
-
-    transport.set_record_providers(peers(&["remote-peer", "record-peer", "second-record"]));
-    assert_eq!(
-        fetch_providers(&transport, &root_cid).await,
-        peers(&["remote-peer", "dead-peer", "alt-peer", "record-peer"])
-    );
-
-    transport.set_connected_peers(peers(&["a", "b", "c", "remote-peer", "record-peer"]));
-    transport.set_record_providers(peers(&["record-peer"]));
-    assert_eq!(
-        fetch_providers(&transport, &root_cid).await,
-        peers(&["remote-peer", "a", "b", "record-peer"]),
-        "a connected record provider past the cap moves into the slot"
-    );
-
-    transport.set_connected_peers(peers(&["remote-peer", "record-peer", "a", "b"]));
-    assert_eq!(
-        fetch_providers(&transport, &root_cid).await,
-        peers(&["remote-peer", "record-peer", "a", "b"]),
-        "a record provider already kept stays where it is"
-    );
-
-    transport.set_connected_peers(Vec::new());
-    transport.set_record_providers(peers(&["record-peer", "second-record"]));
-    assert_eq!(
-        fetch_providers(&transport, &root_cid).await,
-        peers(&["remote-peer", "record-peer", "second-record"])
-    );
 }
 
 /// The limiter permit must be released during retry backoff: a second
@@ -1685,7 +1642,7 @@ async fn exact_selective_success_completion_waits_for_blocks_still_landing() {
     );
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
     transport.set_early_success_completion(completion.clone());
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -1697,10 +1654,10 @@ async fn exact_selective_success_completion_waits_for_blocks_still_landing() {
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
-        &blockstore,
+        &DynTransport::from_transport(transport.clone()),
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         ClosureDepth::initial(),
     )
     .await;
@@ -1779,7 +1736,7 @@ async fn late_success_completion_keeps_the_full_landing_grace() {
     // block landing itself, on the production ordering.
     let transport = TestTransport::new(blockstore.clone(), RapidHashMap::new());
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -1800,10 +1757,10 @@ async fn late_success_completion_keeps_the_full_landing_grace() {
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
-        &blockstore,
+        &DynTransport::from_transport(transport.clone()),
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         ClosureDepth::initial(),
     )
     .await;
@@ -1869,7 +1826,7 @@ async fn local_complete_fetch_releases_peer_permit_before_waiting_to_send() {
 
 /// A blockstore that pauses a fixed number of reads of one child.
 struct DelayedChildRead {
-    inner: Arc<DefraBlockstore<RegolithStore>>,
+    inner: Arc<DefraBlockstore>,
     child: Cid,
     pauses: AtomicUsize,
     entered: Arc<regolith::sync::Notify>,
@@ -2057,6 +2014,7 @@ async fn clock_owned_fetch_with_busy_permit(peer_busy: bool) {
             collection_id: "collection".to_string(),
             head_priority: None,
             creator: "creator".to_string(),
+            omitted_links: false,
             missing: RapidHashSet::from_iter([child_cid]),
             source_peer: Some(peer.to_string()),
             alternate_providers: Vec::new(),

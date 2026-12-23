@@ -129,6 +129,17 @@ impl DocumentStatus {
     pub fn as_u8(self) -> u8 {
         self as u8
     }
+
+    /// Every status, in the order the `CommitStatus` GraphQL enum lists them.
+    pub const ALL: [Self; 2] = [Self::Active, Self::Deleted];
+
+    /// The `CommitStatus` GraphQL enum value a composite commit shows.
+    pub fn commit_status_name(self) -> &'static str {
+        match self {
+            Self::Active => "ACTIVE",
+            Self::Deleted => "DELETED",
+        }
+    }
 }
 
 impl Serialize for DocumentStatus {
@@ -178,6 +189,10 @@ pub enum SignatureType {
     /// Public-key-augmented BLS12-381 threshold signing through Orbis.
     #[serde(rename = "BLS_AUG_V1")]
     BLSAugV1,
+
+    /// FIPS 204 ML-DSA-65.
+    #[serde(rename = "ML-DSA-65")]
+    MlDsa65,
 }
 
 impl SignatureType {
@@ -195,7 +210,7 @@ impl SignatureType {
             Self::ES256K | Self::EdDSA => true,
             // Rust-only. `BLSAugV1` is the Orbis ring extension; `ES256` covers
             // Secure Enclave and other secp256r1 keys.
-            Self::BLSAugV1 | Self::ES256 => false,
+            Self::BLSAugV1 | Self::ES256 | Self::MlDsa65 => false,
         }
     }
 }

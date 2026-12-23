@@ -114,13 +114,19 @@ pub struct SyncDiagnostics {
     single_flight_suppressed: AtomicU64,
     already_merged_fast_path: AtomicU64,
     pending_dag_capacity_shed: AtomicU64,
+    pending_dag_lookup_inconclusive: AtomicU64,
     gossip_heads_deferred: AtomicU64,
     gossip_heads_shed: AtomicU64,
+    unsigned_documents_refused: AtomicU64,
     pending_dag_retry_dispatched: AtomicU64,
     pending_dag_retry_suppressed: AtomicU64,
     pending_dag_fetch_deferred_unavailable: AtomicU64,
     pending_dag_fetch_deferred_contention: AtomicU64,
     pending_dag_fetch_deferred_busy: AtomicU64,
+    dag_fetch_doc_waits: AtomicU64,
+    dag_fetch_doc_claims_full: AtomicU64,
+    dag_fetch_doc_completed_cleared: AtomicU64,
+    dag_fetch_have_walk_capped: AtomicU64,
     car_busy_responses: AtomicU64,
     provider_busy_rotations: AtomicU64,
     pending_dag_fetch_exhausted: AtomicU64,
@@ -162,15 +168,27 @@ pub struct SyncDiagnosticsSnapshot {
     pub single_flight_suppressed: u64,
     pub already_merged_fast_path: u64,
     pub pending_dag_capacity_shed: u64,
+    /// Offers deferred because a capacity probe could not decide.
+    pub pending_dag_lookup_inconclusive: u64,
     /// Gossip heads refused at the edge and kept as durable-only records (#2489).
     pub gossip_heads_deferred: u64,
     /// Gossip heads refused with the durable store full: counted losses (#2489).
     pub gossip_heads_shed: u64,
+    /// Pushed unsigned documents of a collection under a policy, refused as
+    /// they arrived on this node in Vera mode.
+    pub unsigned_documents_refused: u64,
     pub pending_dag_retry_dispatched: u64,
     pub pending_dag_retry_suppressed: u64,
     pub pending_dag_fetch_deferred_unavailable: u64,
     pub pending_dag_fetch_deferred_contention: u64,
     pub pending_dag_fetch_deferred_busy: u64,
+    /// Fetches that waited for another fetch of their document to end.
+    pub dag_fetch_doc_waits: u64,
+    /// Fetches that ran unguarded because the document claim table was full.
+    pub dag_fetch_doc_claims_full: u64,
+    /// Times the memory of completed roots per document was full and cleared.
+    pub dag_fetch_doc_completed_cleared: u64,
+    pub dag_fetch_have_walk_capped: u64,
     pub car_busy_responses: u64,
     pub provider_busy_rotations: u64,
     pub pending_dag_fetch_exhausted: u64,
@@ -229,13 +247,23 @@ impl SyncDiagnostics {
             single_flight_suppressed: self.single_flight_suppressed.load(Ordering::Relaxed),
             already_merged_fast_path: self.already_merged_fast_path.load(Ordering::Relaxed),
             pending_dag_capacity_shed: self.pending_dag_capacity_shed.load(Ordering::Relaxed),
+            pending_dag_lookup_inconclusive: self
+                .pending_dag_lookup_inconclusive
+                .load(Ordering::Relaxed),
             gossip_heads_deferred: self.gossip_heads_deferred.load(Ordering::Relaxed),
             gossip_heads_shed: self.gossip_heads_shed.load(Ordering::Relaxed),
+            unsigned_documents_refused: self.unsigned_documents_refused.load(Ordering::Relaxed),
             pending_dag_retry_dispatched: self.pending_dag_retry_dispatched.load(Ordering::Relaxed),
             pending_dag_retry_suppressed: self.pending_dag_retry_suppressed.load(Ordering::Relaxed),
             pending_dag_fetch_deferred_unavailable: self
                 .pending_dag_fetch_deferred_unavailable
                 .load(Ordering::Relaxed),
+            dag_fetch_doc_waits: self.dag_fetch_doc_waits.load(Ordering::Relaxed),
+            dag_fetch_doc_claims_full: self.dag_fetch_doc_claims_full.load(Ordering::Relaxed),
+            dag_fetch_doc_completed_cleared: self
+                .dag_fetch_doc_completed_cleared
+                .load(Ordering::Relaxed),
+            dag_fetch_have_walk_capped: self.dag_fetch_have_walk_capped.load(Ordering::Relaxed),
             pending_dag_fetch_deferred_contention: self
                 .pending_dag_fetch_deferred_contention
                 .load(Ordering::Relaxed),
@@ -360,6 +388,11 @@ impl SyncDiagnostics {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    pub(crate) fn record_pending_dag_lookup_inconclusive(&self) {
+        self.pending_dag_lookup_inconclusive
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn record_pending_dag_capacity_shed(&self) {
         self.pending_dag_capacity_shed
             .fetch_add(1, Ordering::Relaxed);
@@ -377,6 +410,11 @@ impl SyncDiagnostics {
         self.receive_gate_refusals.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn record_unsigned_document_refused(&self) {
+        self.unsigned_documents_refused
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn record_pending_dag_retry_dispatched(&self) {
         self.pending_dag_retry_dispatched
             .fetch_add(1, Ordering::Relaxed);
@@ -384,6 +422,25 @@ impl SyncDiagnostics {
 
     pub fn record_pending_dag_retry_suppressed(&self) {
         self.pending_dag_retry_suppressed
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_dag_fetch_doc_wait(&self) {
+        self.dag_fetch_doc_waits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_dag_fetch_doc_completed_cleared(&self) {
+        self.dag_fetch_doc_completed_cleared
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_dag_fetch_doc_claims_full(&self) {
+        self.dag_fetch_doc_claims_full
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_dag_fetch_have_walk_capped(&self) {
+        self.dag_fetch_have_walk_capped
             .fetch_add(1, Ordering::Relaxed);
     }
 
@@ -480,6 +537,10 @@ mod tests {
         assert_eq!(snap.pending_dag_retry_dispatched, 0);
         assert_eq!(snap.pending_dag_retry_suppressed, 0);
         assert_eq!(snap.pending_dag_fetch_deferred_unavailable, 0);
+        assert_eq!(snap.dag_fetch_doc_waits, 0);
+        assert_eq!(snap.dag_fetch_doc_claims_full, 0);
+        assert_eq!(snap.dag_fetch_doc_completed_cleared, 0);
+        assert_eq!(snap.dag_fetch_have_walk_capped, 0);
         assert_eq!(snap.pending_dag_fetch_deferred_contention, 0);
         assert_eq!(snap.pending_dag_fetch_exhausted, 0);
         assert_eq!(snap.pending_dag_terminal_merged, 0);
@@ -508,6 +569,10 @@ mod tests {
         diag.record_pending_dag_retry_dispatched();
         diag.record_pending_dag_retry_suppressed();
         diag.record_pending_dag_fetch_deferred_unavailable();
+        diag.record_dag_fetch_doc_wait();
+        diag.record_dag_fetch_doc_claims_full();
+        diag.record_dag_fetch_doc_completed_cleared();
+        diag.record_dag_fetch_have_walk_capped();
         diag.record_pending_dag_fetch_deferred_contention();
         diag.record_pending_dag_fetch_exhausted();
         diag.record_pending_dag_terminal_merged();
@@ -532,6 +597,10 @@ mod tests {
         assert_eq!(snap.pending_dag_retry_dispatched, 1);
         assert_eq!(snap.pending_dag_retry_suppressed, 1);
         assert_eq!(snap.pending_dag_fetch_deferred_unavailable, 1);
+        assert_eq!(snap.dag_fetch_doc_waits, 1);
+        assert_eq!(snap.dag_fetch_doc_claims_full, 1);
+        assert_eq!(snap.dag_fetch_doc_completed_cleared, 1);
+        assert_eq!(snap.dag_fetch_have_walk_capped, 1);
         assert_eq!(snap.pending_dag_fetch_deferred_contention, 1);
         assert_eq!(snap.pending_dag_fetch_exhausted, 1);
         assert_eq!(snap.pending_dag_terminal_merged, 1);

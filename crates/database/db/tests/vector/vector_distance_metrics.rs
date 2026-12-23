@@ -49,6 +49,7 @@ fn index(metric: DistanceMetric) -> VectorIndex {
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     });
     VectorIndex::try_new(COLLECTION, desc).expect("a valid vector description")
 }

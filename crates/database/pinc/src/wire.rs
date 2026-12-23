@@ -37,7 +37,7 @@ where
 }
 
 /// The four-byte big-endian length of `payload`.
-fn length_prefix(payload: &[u8]) -> Result<[u8; 4]> {
+pub(crate) fn length_prefix(payload: &[u8]) -> Result<[u8; 4]> {
     u32::try_from(payload.len())
         .map(u32::to_be_bytes)
         .map_err(|_| Error::Codec(format!("a {} byte message is too large", payload.len())))

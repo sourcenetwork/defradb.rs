@@ -1,10 +1,9 @@
+use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta};
 use defra_core::merge::MergeBlock;
-#[cfg(not(target_arch = "wasm32"))]
-use defra_core::thread_bounds::MaybeSendSync;
+#[cfg(feature = "p2p")]
 use std::future::Future;
-use storage::corekv::Store;
 
 use crate::merge::merge_handler::{DbMergeHandler, MergeError};
 
@@ -13,11 +12,7 @@ use crate::merge::merge_handler::{DbMergeHandler, MergeError};
 /// enumeration of the unmerged set plus a bounded number of verdicts.
 pub const SWEEP_BUDGET: usize = 256;
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store + 'static,
-    B: blockstore::Blockstore + 'static,
-{
+impl DbMergeHandler {
     /// One bounded pass over the composites of governed collections that this
     /// node holds unmerged, re-driving each through the normal verifying merge
     /// path. Returns how many were enqueued.
@@ -88,10 +83,18 @@ where
 
     /// The re-drive entry for an unmerged block, or `None` when the sweep has
     /// no business with it: a block that is not a composite, one whose
-    /// collection is not governed, one already merged in this process, or
-    /// one a verdict rejected, which no arrival can change.
+    /// collection is not governed, one already merged in this process, one a
+    /// verdict rejected, which no arrival can change, or one an import
+    /// stored and has not merged, which is the import's to merge and never a
+    /// peer's to forward (`defra.backup.car.import.local`).
     async fn sweep_candidate(&self, cid: &Cid) -> Result<Option<MergeBlock>, MergeError> {
         if self.has_merged_composite(cid) || self.rejected_governed.contains_key(cid) {
+            return Ok(None);
+        }
+        if crate::backup::awaits_import(&self.db, cid)
+            .await
+            .map_err(MergeError::Database)?
+        {
             return Ok(None);
         }
         let Some(data) = self
@@ -150,14 +153,12 @@ pub const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6
 /// interval to re-judge what it deferred before it stopped. The interval is a
 /// timer of the worker pool's deadline queue; [`start_governance_sweep`] runs
 /// the whole sweep there.
-pub async fn run_governance_sweep<S, B>(
-    handler: std::sync::Arc<DbMergeHandler<S, B>>,
+#[cfg(feature = "p2p")]
+pub async fn run_governance_sweep(
+    handler: std::sync::Arc<DbMergeHandler>,
     interval: std::time::Duration,
     shutdown: p2p::sync::SyncShutdownHandle,
-) where
-    S: Store + 'static,
-    B: blockstore::Blockstore + 'static,
-{
+) {
     loop {
         if shutdown.is_shutting_down() {
             return;
@@ -194,16 +195,12 @@ pub async fn run_governance_sweep<S, B>(
 
 /// Starts [`run_governance_sweep`] in the background on the database's worker
 /// pool. It ends at `shutdown`, when aborted, or when its worker stops.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn start_governance_sweep<S, B>(
-    handler: std::sync::Arc<DbMergeHandler<S, B>>,
+#[cfg(all(not(target_arch = "wasm32"), feature = "p2p"))]
+pub fn start_governance_sweep(
+    handler: std::sync::Arc<DbMergeHandler>,
     interval: std::time::Duration,
     shutdown: p2p::sync::SyncShutdownHandle,
-) -> crate::Background
-where
-    S: Store + 'static,
-    B: blockstore::Blockstore + MaybeSendSync + 'static,
-{
+) -> crate::Background {
     let pool = handler.db.pool().cloned();
     workers::spawn_background(pool.as_ref(), "db::governance_sweep", move || {
         run_governance_sweep(handler, interval, shutdown)

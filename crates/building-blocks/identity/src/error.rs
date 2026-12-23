@@ -10,6 +10,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// A bearer token refused, with Go's reason.
+    #[error(transparent)]
+    Rejected(#[from] crate::auth::Rejection),
+
     /// Key type is not supported for identity operations
     #[error("{0:?} is not supported for identity operations")]
     UnsupportedKeyType(KeyType),
@@ -37,21 +41,6 @@ pub enum Error {
     /// JWT token decoding failed
     #[error("token decoding failed: {0}")]
     TokenDecoding(String),
-
-    /// Token has expired
-    #[error("token has expired (expired at {exp}, current time {now})")]
-    TokenExpired { exp: u64, now: u64 },
-
-    /// Token is not yet valid (nbf claim is in the future)
-    #[error("token not yet valid (valid from {nbf}, current time {now})")]
-    TokenNotYetValid { nbf: u64, now: u64 },
-
-    /// Token audience mismatch
-    #[error("token audience mismatch: expected {expected}, got {actual:?}")]
-    AudienceMismatch {
-        expected: String,
-        actual: Vec<String>,
-    },
 
     /// Missing claim in token
     #[error("missing required claim: {0}")]

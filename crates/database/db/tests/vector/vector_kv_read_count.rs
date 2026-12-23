@@ -46,8 +46,8 @@ fn every_read_counts_once_and_writes_do_not() {
         kv.get_aux(b's', b"a").await.unwrap();
         assert_eq!(reads.load(Ordering::Relaxed), 6, "one per point read");
 
-        kv.iterate_nodes(|_| Ok(())).await.unwrap();
-        kv.iterate_aux(b's', b"", |_, _| Ok(())).await.unwrap();
+        kv.iterate_nodes(&mut |_| Ok(())).await.unwrap();
+        kv.iterate_aux(b's', b"", &mut |_, _| Ok(())).await.unwrap();
         assert_eq!(
             reads.load(Ordering::Relaxed),
             6 + 3 + 2,
@@ -55,7 +55,7 @@ fn every_read_counts_once_and_writes_do_not() {
         );
 
         let written = kv
-            .write_aux_from_nodes(b'x', |node| {
+            .write_aux_from_nodes(b'x', &mut |node| {
                 Ok((node.id.0.to_be_bytes().to_vec(), Vec::new()))
             })
             .await
@@ -91,7 +91,7 @@ fn a_stopping_scan_counts_each_entry_it_yields() {
         }
 
         let mut seen = 0;
-        kv.iterate_aux_while(b's', b"", |_: &[u8], _: &[u8]| {
+        kv.iterate_aux_while(b's', b"", &mut |_: &[u8], _: &[u8]| {
             seen += 1;
             Ok(if seen == 2 {
                 ControlFlow::Break(())
@@ -103,12 +103,53 @@ fn a_stopping_scan_counts_each_entry_it_yields() {
         .unwrap();
         assert_eq!(reads.load(Ordering::Relaxed), 2);
 
-        kv.iterate_aux_while(b's', b"", |_: &[u8], _: &[u8]| {
+        kv.iterate_aux_while(b's', b"", &mut |_: &[u8], _: &[u8]| {
             Ok(ControlFlow::Continue(()))
         })
         .await
         .unwrap();
         assert_eq!(reads.load(Ordering::Relaxed), 2 + 3);
+    })
+    .unwrap()
+}
+
+/// A scan budget counts tombstones, which still cost a read, before it scores
+/// the live nodes that fit.
+#[test]
+fn bounded_scan_counts_tombstones_before_scoring_live_nodes() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let reads = AtomicU64::new(0);
+        let mut kv = KvNodeStore::new(&mut txn, COLLECTION, INDEX, EPOCH).counting_reads(&reads);
+        for id in 1..=3 {
+            let mut node = Node::new(NodeId(id), vec![1.0], 0);
+            node.deleted = id == 1;
+            kv.put_node(node).await.unwrap();
+        }
+
+        let mut visited = Vec::new();
+        let exhausted = kv
+            .scan_nodes(2, &mut |node| {
+                visited.push(node.id);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(!exhausted);
+        assert_eq!(visited, [NodeId(2)]);
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
+
+        visited.clear();
+        let exhausted = kv
+            .scan_nodes(3, &mut |node| {
+                visited.push(node.id);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(exhausted);
+        assert_eq!(visited, [NodeId(2), NodeId(3)]);
     })
     .unwrap()
 }

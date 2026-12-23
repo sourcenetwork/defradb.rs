@@ -26,6 +26,14 @@ pub struct Request {
     /// The transaction to run it in, by the order it began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn: Option<usize>,
+    /// The collection version the request works through, when it names one
+    /// (possibly inactive): its queries read that version's fields and are
+    /// authorized as the collection's active version is
+    /// (`defra.acp.bind_existing`). Only the in-process client can pin a
+    /// version: Go's pinned path is its C bindings, and neither HTTP nor the
+    /// CLI carries a version on a query.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_version: Option<Text>,
     /// The client origin tag the request carries (the `x-defradb-origin`
     /// header over HTTP). Go has no such tag and ignores the header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,11 +96,12 @@ impl Op for Request {
     fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.check_arguments(state)?;
         let node = state.node_on(self.common.node())?;
-        let response = state.block_on(
-            self.scope(state, identity)
-                .on(&node)
-                .execute_request(self.query_request()),
-        );
+        let mut scope = self.scope(state, identity);
+        scope.collection_version = self
+            .collection_version
+            .as_ref()
+            .map(|version| version.as_str().to_owned());
+        let response = state.block_on(scope.on(&node).execute_request(self.query_request()));
         let extensions = response
             .extensions
             .map(|extensions| serde_json::to_value(extensions).unwrap_or_default());
@@ -173,8 +182,22 @@ impl Request {
         }
     }
 
+    /// Why no client and no node can run this request, if one is: the
+    /// `unsupported op` reason `check_arguments` gives first, and the one
+    /// `TestCase::execute` reports before any setup runs.
+    pub(crate) fn unsupported_everywhere(&self) -> Option<String> {
+        let unsupported = [("nonFiniteFloats", self.non_finite_floats.is_some())];
+        unsupported
+            .iter()
+            .find(|(_, set)| *set)
+            .map(|(name, _)| format!("{} argument {name}", Self::name()))
+    }
+
     /// Fails on the arguments no client supports yet.
     fn check_arguments(&self, state: &State) -> crate::Result<Option<u64>> {
+        if let Some(reason) = self.unsupported_everywhere() {
+            return Err(Failure::unsupported(reason));
+        }
         let identity = self.common.acting_identity(Self::name(), state)?;
         if self.expected_error_code.is_some() && state.node(self.common.node())?.is_go() {
             return Err(Failure::unsupported(format!(
@@ -188,14 +211,7 @@ impl Request {
                 Self::name()
             )));
         }
-        let unsupported = [("nonFiniteFloats", self.non_finite_floats.is_some())];
-        match unsupported.iter().find(|(_, set)| *set) {
-            Some((name, _)) => Err(Failure::unsupported(format!(
-                "{} argument {name}",
-                Self::name()
-            ))),
-            None => Ok(identity),
-        }
+        Ok(identity)
     }
 
     /// The response's `extensions`, kept only when the action checks them, as
@@ -287,6 +303,12 @@ impl HttpRun for Request {
     fn execute_http(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.check_arguments(state)?;
+            if action.collection_version.is_some() {
+                return Err(Failure::unsupported(format!(
+                    "{} argument collectionVersion over HTTP: no client can pin a version on a query",
+                    Self::name()
+                )));
+            }
             let request = action.request.as_str().to_owned();
             let variables = action.variables.clone();
             let operation_name = action.operation_name.clone();
@@ -326,6 +348,12 @@ impl CliRun for Request {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.check_arguments(state)?;
+            if action.collection_version.is_some() {
+                return Err(Failure::unsupported(format!(
+                    "{} argument collectionVersion over the CLI: no client can pin a version on a query",
+                    Self::name()
+                )));
+            }
             if action.origin.is_some() {
                 return Err(Failure::unsupported(format!(
                     "{} argument origin over the CLI",

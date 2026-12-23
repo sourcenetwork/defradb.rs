@@ -70,7 +70,24 @@ impl Planner {
             // Self-reference: target is the same collection as parent
             Arc::new(parent_collection.clone())
         } else {
-            self.get_collection(target_collection_id)
+            let by_collection_set = match &relation_field.kind {
+                schema::FieldKind::SelfRef { relative_id, .. } => {
+                    parent_collection.collection_set.as_ref().and_then(|p_set| {
+                        self.collections.values().find_map(|coll| {
+                            coll.collection_set
+                                .as_ref()
+                                .is_some_and(|set| {
+                                    set.collection_set_id == p_set.collection_set_id
+                                        && set.relative_id.to_string() == *relative_id
+                                })
+                                .then(|| coll.clone())
+                        })
+                    })
+                }
+                _ => None,
+            };
+            by_collection_set
+                .or_else(|| self.get_collection(target_collection_id))
                 .or_else(|| {
                     // CID lookup failed - try to find target by matching relation_name.
                     // Handles CID mismatch from circular schema set-based versioning.
@@ -415,8 +432,11 @@ impl Planner {
                         if let Some(ref fetcher) = self.fetcher {
                             index_scan = index_scan.with_fetcher(fetcher.clone());
                         }
-                        let index_scan = index_scan.with_explain_filter(rel_filter.clone());
-                        Some(Box::new(index_scan) as Box<dyn PlanNode>)
+                        let index_scan: Box<dyn PlanNode> =
+                            Box::new(index_scan.with_explain_filter(rel_filter.clone()));
+                        // The filter may match only the children the selection
+                        // shows the reader.
+                        Some(self.maybe_wrap_with_acp_filter(index_scan, &target_collection, None))
                     } else {
                         None // No index for filter, use in-memory evaluation
                     }

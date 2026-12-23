@@ -9,6 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bytes::Bytes;
 use cid::Cid;
+use defra_core::merge::MergeOutcome;
 use rapidhash::RapidHashMap;
 
 /// Where the gate reads the blocks a head links.
@@ -34,6 +35,41 @@ pub trait ReceiveGate: defra_core::thread_bounds::MaybeSendSync {
         head: &[u8],
         blocks: &dyn GateBlocks,
     ) -> bool;
+
+    /// Why the pushed head `head` of the document `doc_id` is refused for
+    /// good, whatever its other blocks hold. Its sender is answered with the
+    /// refusal. A head the gate cannot read is not refused here: the merge
+    /// judges it.
+    async fn refusal(
+        &self,
+        _collection_id: &str,
+        _doc_id: &str,
+        _head: &[u8],
+    ) -> Option<ArrivalRefusal> {
+        None
+    }
+}
+
+/// Why a pushed head is refused for good when it arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrivalRefusal {
+    /// An unsigned document of a collection under a policy, on a node in
+    /// Vera mode.
+    UnsignedUnderPolicy,
+}
+
+impl ArrivalRefusal {
+    /// The words the sender is answered with.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::UnsignedUnderPolicy => MergeOutcome::UNSIGNED_UNDER_POLICY,
+        }
+    }
+
+    /// The refusal a reply's error text names, if it names one.
+    pub fn from_reply(message: &str) -> Option<Self> {
+        (message == MergeOutcome::UNSIGNED_UNDER_POLICY).then_some(Self::UnsignedUnderPolicy)
+    }
 }
 
 /// Blocks held in memory, as a CAR carries them, in front of another

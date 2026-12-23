@@ -1,9 +1,6 @@
 use super::*;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Store a version the patch added under a version ID no stored version
     /// has, as Go's `SaveCollection` does: the version itself, its entry in
     /// its collection's version index, and, when it is active, the
@@ -14,11 +11,11 @@ where
     /// `txn`, which the caller commits.
     pub(crate) async fn store_added_version(
         &self,
-        txn: &mut DbTxn<S>,
-        version: &CollectionVersion,
+        txn: &mut DbTxn,
+        version: CollectionVersion,
     ) -> Result<()> {
         let version_id = &version.version_id;
-        let data = serde_json::to_vec(version).map_err(|e| {
+        let data = serde_json::to_vec(&version).map_err(|e| {
             Error::collection_schema_json(
                 format!("failed to serialize added schema version '{version_id}'"),
                 e,
@@ -36,6 +33,11 @@ where
                 )
                 .await?;
             if version.is_active {
+                crate::database::action::retire_active_refresh(
+                    &systemstore,
+                    &version.collection_id,
+                )
+                .await?;
                 systemstore
                     .set(
                         &CollectionNameKey::new(&version.name).bytes(),
@@ -45,25 +47,61 @@ where
             }
         }
 
+        let lens_collection = version
+            .previous_version
+            .as_ref()
+            .is_some_and(|source| source.transform.is_some())
+            .then(|| version.collection_id.clone());
+
         if version.is_active {
+            let systemstore = txn.systemstore()?;
+            let mut rooted = version.clone();
+            crate::collection::populate_collection_root_id(&systemstore, &mut rooted).await?;
+            crate::sync_query::refuse_filtered_field_change(&systemstore, &rooted).await?;
+            crate::sync_query::restart_backfills(
+                &systemstore,
+                &txn.datastore()?,
+                rooted.resolved_root_id(),
+                Some(&self.owed.requests),
+            )
+            .await?;
+            let registered_name = version.name.clone();
             let cached_collection =
-                Collection::load_index_actions(version.clone(), &txn.systemstore()?).await?;
+                Collection::load_index_actions(rooted, &txn.systemstore()?).await?;
             if txn.is_explicit() {
                 txn.cache_collection(cached_collection.clone());
             }
             let collections = std::sync::Arc::clone(&self.collections);
-            let registered_name = version.name.clone();
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                report_added(cached_collection.schema());
                 collections.publish_named(&registered_name, cached_collection, &[]);
             })))?;
+        } else {
+            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                report_added(&version)
+            })))?;
         }
-
-        tracing::info!(
-            collection = %version.name,
-            version = %version_id,
-            is_active = version.is_active,
-            "Stored collection version added by patch"
-        );
+        if let Some(collection_id) = lens_collection {
+            // The cached version may be another one: a transform anywhere in
+            // the history puts a lens in it.
+            let collections = std::sync::Arc::clone(&self.collections);
+            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    cache.note_lens(&collection_id);
+                    cache
+                });
+            })))?;
+        }
         Ok(())
     }
+}
+
+fn report_added(version: &CollectionVersion) {
+    tracing::info!(
+        collection = %version.name,
+        version = %version.version_id,
+        is_active = version.is_active,
+        "Stored collection version added by patch"
+    );
 }

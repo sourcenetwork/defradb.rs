@@ -6,8 +6,10 @@ use std::marker::PhantomData;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::mapper::{Filter, Limit};
+use crate::mapper::{AggregateTarget, Filter, GroupBy, Limit};
 use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
+
+use super::select_target_items;
 
 /// Source metadata for aggregates that operate on numeric fields.
 /// Used by SUM, MAX, MIN, AVG.
@@ -43,11 +45,22 @@ pub trait AggregateOp: Send + Sync + 'static {
     /// Initialize accumulator state
     fn init_accumulator() -> Self::Accumulator;
 
+    /// Initialize SUM using the declared precision, even for whole Float values.
+    fn init_accumulator_as(_float: bool) -> Self::Accumulator {
+        Self::init_accumulator()
+    }
+
     /// Accumulate a value from a document field
     fn accumulate(acc: &mut Self::Accumulator, value: Option<&JsonValue>);
 
-    /// Accumulate from a child aggregate JSON array
-    fn accumulate_from_group(acc: &mut Self::Accumulator, items: &[JsonValue], field_name: &str);
+    /// Accumulate from a child aggregate JSON array.
+    fn accumulate_from_group<'a, I>(
+        acc: &mut Self::Accumulator,
+        items: I,
+        field_name: &str,
+        group_by: Option<&GroupBy>,
+    ) where
+        I: IntoIterator<Item = &'a JsonValue>;
 
     /// Finalize the accumulator into a JSON result
     fn finalize(acc: &Self::Accumulator) -> JsonValue;
@@ -79,6 +92,8 @@ where
     field_index: usize,
     /// Index in the document where result should be stored
     aggregate_index: usize,
+    /// Whether the target field stores floating-point numbers
+    float: bool,
     /// Accumulator state for non-grouped mode
     accumulator: Op::Accumulator,
     /// Current document with result
@@ -95,6 +110,8 @@ where
     aggregate_limit: Option<Limit>,
     /// If set, operate in "child aggregate" mode: read values from _group JSON array
     child_aggregate_source: Option<(usize, String)>,
+    /// Relation target arguments applied to a child JSON array before aggregation.
+    child_target: Option<AggregateTarget>,
     /// Execution statistics
     exec_info: ExecInfo,
     /// Source metadata for explain output
@@ -119,6 +136,7 @@ where
             document_mapping,
             field_index,
             aggregate_index,
+            float: false,
             accumulator: Op::init_accumulator(),
             current_doc: Doc::default(),
             done: false,
@@ -127,6 +145,7 @@ where
             aggregate_filter: None,
             aggregate_limit: None,
             child_aggregate_source: None,
+            child_target: None,
             exec_info: ExecInfo::default(),
             sources: Vec::new(),
             _op: PhantomData,
@@ -142,8 +161,20 @@ where
         Self::new_with_field(source, document_mapping, 0, aggregate_index)
     }
 
+    /// Use floating arithmetic even if every projected value is whole.
+    pub fn with_float(mut self, float: bool) -> Self {
+        self.float = float;
+        self.accumulator = Op::init_accumulator_as(float);
+        self
+    }
+
     pub fn with_child_aggregate_source(mut self, group_index: usize, field_name: String) -> Self {
         self.child_aggregate_source = Some((group_index, field_name));
+        self
+    }
+
+    pub fn with_child_aggregate_target(mut self, target: AggregateTarget) -> Self {
+        self.child_target = Some(target);
         self
     }
 
@@ -200,7 +231,7 @@ where
     Op: AggregateOp,
 {
     async fn init(&mut self) -> Result<()> {
-        self.accumulator = Op::init_accumulator();
+        self.accumulator = Op::init_accumulator_as(self.float);
         self.done = false;
         self.started = false;
         self.grouped_mode = false;
@@ -231,11 +262,20 @@ where
                 return Ok(false);
             }
             let doc = self.source.value();
-            let mut acc = Op::init_accumulator();
+            let mut acc = Op::init_accumulator_as(self.float);
             if let Some(JsonValue::Array(items)) = doc.get(group_index) {
-                Op::accumulate_from_group(&mut acc, items, field_name);
+                if let Some(ref target) = self.child_target {
+                    Op::accumulate_from_group(
+                        &mut acc,
+                        select_target_items(items, target),
+                        field_name,
+                        target.group_by.as_ref(),
+                    );
+                } else {
+                    Op::accumulate_from_group(&mut acc, items.iter(), field_name, None);
+                }
             }
-            let mut new_doc = doc.deep_clone();
+            let mut new_doc = self.source.take_value();
             new_doc.set(self.aggregate_index, Op::finalize(&acc));
             self.current_doc = new_doc;
             return Ok(true);
@@ -263,7 +303,7 @@ where
             if let Some(group_docs) = self.source.current_group_docs() {
                 self.grouped_mode = true;
                 let filtered = self.filter_and_limit_docs(group_docs);
-                let mut acc = Op::init_accumulator();
+                let mut acc = Op::init_accumulator_as(self.float);
                 for doc in &filtered {
                     if Op::REQUIRES_FIELD_INDEX {
                         Op::accumulate(&mut acc, doc.get(self.field_index));
@@ -272,7 +312,7 @@ where
                         Op::accumulate(&mut acc, Some(&JsonValue::Null));
                     }
                 }
-                let mut doc = self.source.value().deep_clone();
+                let mut doc = self.source.take_value();
                 if doc.num_fields() <= self.aggregate_index {
                     doc.set(self.aggregate_index, JsonValue::Null);
                 }
@@ -295,6 +335,10 @@ where
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

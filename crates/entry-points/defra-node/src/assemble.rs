@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use regolith::sync::Notify;
+use regolith::sync::{Notify, OnceCell};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::background_tasks::BackgroundTasks;
@@ -33,9 +33,19 @@ pub(crate) struct Extras {
     pub txn_ownership: db::TxnOwnership,
     pub document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
     pub replica_registration: Option<db::merge::ReplicaRegistration>,
-    pub default_identity: Option<identity::Did>,
+    /// The `@chunk` cutters the node cuts with, the text one included.
+    pub cutters: chunk_split::split::Cutters,
     #[cfg(all(test, feature = "p2p"))]
     pub kms_transport_wrapper: Option<TestKmsTransportWrapper>,
+    /// How to start compiled queries; `None` runs without them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub compiled_queries: Option<db::compiled_queries::CompiledQueryOptions>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub purge_handler: Option<Arc<dyn crate::PurgeHandler>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub development: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub wipe_target: storage::WipeTarget,
     #[cfg(not(target_arch = "wasm32"))]
     pub transaction_cleanup: Option<TransactionCleanupConfig>,
     #[cfg(feature = "http")]
@@ -44,6 +54,8 @@ pub(crate) struct Extras {
     pub access_hooks: Option<AccessHooks>,
     #[cfg(feature = "p2p")]
     pub stream_protocols: Vec<defra_pinc::StreamRegistration>,
+    #[cfg(feature = "p2p")]
+    pub local_links: Option<defra_pinc::LinkConfig>,
     #[cfg(feature = "otel")]
     pub telemetry: Option<TelemetryHandle>,
 }
@@ -80,31 +92,47 @@ pub(crate) async fn assemble<O>(
 where
     O: AssembleCallback,
 {
+    // Everything the config can refuse is checked before anything opens, so a
+    // refusal has nothing to close.
+    let signing = config.effective_signing()?;
+    // An identity the node generated only because Vera mode signs is a
+    // signature, not a principal: requests that name nobody still act as
+    // no one.
+    let signs_only =
+        config.signing == crate::NodeSigning::Disabled && signing != crate::NodeSigning::Disabled;
     let NodeConfig {
         peer_keyring,
         start_peer_key,
         persistence,
         transport,
         edge: given_edge,
-        signing,
+        signing: _,
         identity_only,
+        requests_as_callers,
         document_acp: document_acp_config,
         query_limits,
         max_txn_retries,
         deferred_index_sweep,
+        vector_index_sweep,
         chunk_size,
         vector_memory_budget,
         node_acp_enabled,
         node_acp_owner,
-        // Read by the builder's HTTP server, which `assemble` does not start.
-        development: _,
+        development,
         query_timeout,
+        relationship_lookup_timeout,
         introspection_cache,
+        compiled_queries: _,
+        compiled_query_cache_bytes: _,
+        compiled_query_sharing: _,
+        compiled_query_gate: _,
         replication_filter,
         index_build_gate,
         action_start_gate,
+        backup_export_gate,
         backfill_batch_docs,
         commit_gate,
+        backup_dir,
     } = config;
     let introspection_cache = introspection_cache.unwrap_or(true);
     #[cfg(not(feature = "p2p"))]
@@ -126,11 +154,12 @@ where
         .transpose()
         .map_err(Error::InvalidNodeIdentityDid)?;
     // The identity a request without its own acts as: the node's, when it
-    // signs with it. An identity-only node's requests act as their caller.
-    let node_query_identity = node_did.clone().filter(|_| !identity_only);
+    // signs with it. An identity-only node's requests act as their caller,
+    // and so do those of a node told to run requests as their callers.
+    let node_query_identity = node_did
+        .clone()
+        .filter(|_| !identity_only && !signs_only && !requests_as_callers);
 
-    // Everything the config can refuse is checked before anything opens, so a
-    // refusal has nothing to close.
     let nac_owner = nac_owner(
         node_acp_enabled,
         node_acp_owner.as_deref(),
@@ -164,7 +193,11 @@ where
     let pool = start_node_pool(workers, network.as_ref().map(NodeEdge::edge))?;
     let store = open_store(&pool)?;
 
-    let mut db_options = db::DbOptions::default().with_pool(pool);
+    let cutters = extras.cutters.clone();
+    let mut db_options = db::DbOptions::default()
+        .with_pool(pool)
+        .with_cutters(cutters.clone())
+        .with_development(development);
     if let Some(url) = extras.embedding_url {
         db_options = db_options.with_embedding_url(url);
     }
@@ -179,6 +212,9 @@ where
     }
     if let Some(every) = deferred_index_sweep {
         db_options = db_options.with_deferred_index_sweep(every);
+    }
+    if let Some(every) = vector_index_sweep {
+        db_options = db_options.with_vector_index_sweep(every);
     }
     if let Some(size) = chunk_size {
         db_options = db_options.with_chunk_size(size);
@@ -195,6 +231,9 @@ where
     if let Some(gate) = action_start_gate {
         db_options = db_options.with_action_start_gate(gate.0);
     }
+    if let Some(gate) = backup_export_gate {
+        db_options = db_options.with_backup_export_gate(gate.0);
+    }
     if let Some(docs) = backfill_batch_docs {
         db_options = db_options.with_backfill_batch_docs(docs);
     }
@@ -203,7 +242,28 @@ where
     }
     if let Some(identity) = node_p2p_identity.as_ref() {
         db_options = db_options.with_node_identity_arc(identity.clone());
+    } else if let Some(did) = node_identity_did.as_ref() {
+        // A node whose identity is a registered remote signer holds no key
+        // here, so its backups are sealed through that signer
+        // (`defra.backup.car.seal`).
+        db_options = db_options.with_node_identity_did(did.clone());
     }
+    // The database's own merges, a backup restore's among them, walk as far
+    // as the transport's.
+    #[cfg(feature = "p2p")]
+    if let TransportConfig::Pinc(pinc) = &transport {
+        db_options = db_options.with_max_merge_depth(pinc.max_merge_depth);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let backups = match persistence {
+            crate::Persistence::Persistent => storage::StoreBackups::on_disk(&store, backup_dir)?,
+            crate::Persistence::Memory => storage::StoreBackups::in_memory(),
+        };
+        db_options = db_options.with_store_backups(Arc::new(backups));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = backup_dir;
     let embedding_config = db_options.embedding_config();
     #[cfg(not(target_arch = "wasm32"))]
     let transaction_stats = storage::Store::transaction_stats_handle(store.as_ref());
@@ -235,6 +295,7 @@ where
             store.clone(),
             nac_owner.as_ref(),
             database.options().max_txn_retries(),
+            development,
         )
         .await,
     )
@@ -297,6 +358,19 @@ where
         )
         .await?;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let compiled_queries = match extras.compiled_queries {
+        Some(options) => Some(
+            close_on_error(
+                &database,
+                db::compiled_queries::CompiledQueries::start(&database, options)
+                    .await
+                    .map_err(Error::from),
+            )
+            .await?,
+        ),
+        None => None,
+    };
     #[cfg(feature = "vera")]
     let remote_acp = acp_setup.vera_acp.is_some();
     #[cfg(not(feature = "vera"))]
@@ -320,6 +394,7 @@ where
                 start_peer_key.as_ref(),
                 network.sibling(),
                 extras.stream_protocols,
+                extras.local_links,
                 persistence == crate::Persistence::Persistent,
             )
             .await
@@ -347,7 +422,6 @@ where
             .manage_hooks
             .set(defra_p2p_adapter::manage::hooks::ManageHooks {
                 ops: setup.manage_controller.clone(),
-                nac: nac_manager.clone(),
                 correlator: setup.manage_correlator.clone(),
                 query_correlator: setup.manage_query_correlator.clone(),
             });
@@ -456,6 +530,7 @@ where
         #[cfg(feature = "p2p")]
         if let Some(setup) = p2p_setup.as_mut() {
             kms.set_local_peer_id(setup.local_peer_id.clone());
+            database.set_peer_id(setup.local_peer_id.clone());
 
             // A Weak ref breaks the transport<->kms Arc cycle (transport holds
             // handler -> kms -> transports -> transport).
@@ -494,6 +569,7 @@ where
     let pool = database.pool().cloned();
     let query_runner =
         query::QueryRunner::with_arc_registry_and_provider(fetcher, provider, registry.clone())
+            .with_cutters(cutters)
             .with_mutator(mutator)
             .with_collection_truncator(db::DbCollectionTruncator::new_arc(database.clone()))
             .with_acp(document_acp.clone())
@@ -501,14 +577,15 @@ where
             .with_query_limits(query_limits)
             .with_introspection_cache(introspection_cache)
             .with_deadline_pool(pool.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    let query_runner = match &compiled_queries {
+        Some(handle) => query_runner.with_sagax(handle.runtime().clone()),
+        None => query_runner,
+    };
     let query_runner = if let Some(timeout) = query_timeout {
         query_runner.with_query_timeout(timeout_secs(timeout))
     } else {
         query_runner
-    };
-    let query_runner = match extras.default_identity.clone() {
-        Some(identity) => query_runner.with_default_identity(identity),
-        None => query_runner,
     };
     // Wire the SE remote query transport so this node can act as an SE query
     // OWNER, fanning encrypted_<Collection> queries to replicators (#976).
@@ -541,14 +618,16 @@ where
     #[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
     let redrive = acp_setup.redrive;
     #[cfg(feature = "embedded-vera")]
-    let embedded_vera_trust =
-        acp_setup
-            .embedded_vera
-            .as_ref()
-            .map(|vera| crate::EmbeddedVeraTrust {
+    let embedded_vera_trust = acp_setup
+        .embedded_vera
+        .as_ref()
+        .map(|vera| {
+            vera.home_trust_root().map(|home| crate::EmbeddedVeraTrust {
                 chain_id: vera.chain_id(),
-                consensus_key: vera.consensus_key().to_owned(),
-            });
+                home,
+            })
+        })
+        .transpose()?;
     #[cfg(feature = "embedded-vera")]
     let embedded_vera_rpc_addr = acp_setup
         .embedded_vera
@@ -558,11 +637,12 @@ where
     let embedded_vera = acp_setup.embedded_vera;
     database.set_dac_policies(acp_setup.dac_policies);
     let schema_ops = db_impls::DbSchemaOps::new(database.clone(), query_limits, registry.clone());
-    let acp_ops: Arc<dyn acp_ops::AcpOps> = Arc::new(acp_ops::DbAcpOps::new(
-        database.clone(),
-        registry.clone(),
-        document_acp.clone(),
-    ));
+    let acp_ops = acp_ops::DbAcpOps::new(database.clone(), registry.clone(), document_acp.clone());
+    let acp_ops = match relationship_lookup_timeout {
+        Some(timeout) => acp_ops.with_relationship_lookup_timeout(timeout),
+        None => acp_ops,
+    };
+    let acp_ops: Arc<dyn acp_ops::AcpOps> = Arc::new(acp_ops);
     // Started last: nothing after this point fails, so a failed build
     // never leaves a task holding the store open. The vector sweep rebuilds
     // HNSW graphs and merges DiskANN pending inserts; without it a DiskANN
@@ -573,14 +653,20 @@ where
         crate::background_tasks::Background::from(database.clone().start_downsample_task()),
         crate::background_tasks::Background::from(database.clone().start_owed_work()),
     ]));
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    let prolly_reclaim = Arc::new(crate::background_tasks::ReclaimLifecycle::default());
     #[cfg(not(target_arch = "wasm32"))]
     {
         use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP};
         let store = Arc::clone(database.store());
+        #[cfg(test)]
+        let lifecycle = Arc::clone(&prolly_reclaim);
         background_tasks.push(workers::spawn_background(
             database.pool(),
             "prolly::reclaim",
             move || async move {
+                #[cfg(test)]
+                let _lifetime = lifecycle.start();
                 let _ =
                     reclaim_every(store, std::time::Duration::from_secs(60), NODES_PER_SWEEP).await;
             },
@@ -625,9 +711,33 @@ where
     database.start_resumed_index_backfills();
 
     #[cfg(feature = "p2p")]
-    let p2p = p2p_setup.map(|setup| setup.system);
+    let mut application_topics = None;
+    #[cfg(feature = "p2p")]
+    let p2p = p2p_setup.map(|setup| {
+        application_topics = setup.application_topics;
+        setup.system
+    });
     #[cfg(all(feature = "managed-p2p", not(feature = "p2p")))]
     let p2p: Option<Arc<crate::ManagedP2PSystem>> = None;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let compiled_queries = compiled_queries.map(|queries| {
+        #[cfg(feature = "p2p")]
+        if let (Some(topics), Some(network)) = (&application_topics, &network) {
+            if let Some(ends) = queries.share() {
+                background_tasks.push(defra_p2p_adapter::spawn_compiled_query_sharing(
+                    topics.clone(),
+                    ends,
+                    network.edge(),
+                ));
+            }
+        }
+        let (runtime, task) = queries.into_task();
+        if let Some(task) = task {
+            background_tasks.push(task);
+        }
+        runtime
+    });
 
     Ok(Node {
         database,
@@ -663,10 +773,21 @@ where
         transaction_stats,
         #[cfg(not(target_arch = "wasm32"))]
         background_tasks,
+        #[cfg(not(target_arch = "wasm32"))]
+        compiled_queries,
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        prolly_reclaim,
         #[cfg(feature = "managed-p2p")]
         p2p,
+        #[cfg(feature = "p2p")]
+        application_topics,
+        #[cfg(not(target_arch = "wasm32"))]
+        purge: crate::purge::PurgeGate::new(extras.purge_handler, extras.development),
+        #[cfg(not(target_arch = "wasm32"))]
+        wipe_target: extras.wipe_target,
         shutdown_started: AtomicBool::new(false),
         shutdown_finished: AtomicBool::new(false),
+        shutdown_failure: OnceCell::new(),
         shutdown_notify: Notify::new(),
         #[cfg(feature = "otel")]
         telemetry: crate::single_slot(extras.telemetry),
@@ -705,10 +826,7 @@ fn nac_owner(
 
 /// `result`, after closing `database` when it is an error: a build that
 /// fails leaves nothing holding the store open.
-async fn close_on_error<S, T>(database: &Arc<db::DB<S>>, result: Result<T>) -> Result<T>
-where
-    S: storage::corekv::Store + 'static,
-{
+async fn close_on_error<T>(database: &Arc<db::DB>, result: Result<T>) -> Result<T> {
     if result.is_err() {
         if let Err(error) = database.close().await {
             tracing::warn!(%error, "failed to close database after a failed build");

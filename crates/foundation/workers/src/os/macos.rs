@@ -109,7 +109,9 @@ impl Os for System {
 
     fn set_memory_policy(&self, policy: &MemoryPolicy) -> io::Result<()> {
         match policy {
-            MemoryPolicy::Off => Ok(()),
+            // One memory system: first touch is already local, and node 0 is the only node.
+            MemoryPolicy::Off | MemoryPolicy::Local => Ok(()),
+            MemoryPolicy::Bind(nodes) if nodes.iter().all(|node| *node == 0) => Ok(()),
             _ => Err(unsupported("macOS has one memory system")),
         }
     }

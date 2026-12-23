@@ -22,9 +22,8 @@ use serde_json::Value as JsonValue;
 use crate::error::HttpError;
 use crate::handlers::txn_header::rest_for_request;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
 use crate::request_path::Server;
-use crate::router::{AppState, NodePermission};
+use crate::router::AppState;
 
 /// Get a single document by ID.
 ///
@@ -40,8 +39,6 @@ pub async fn get_document(
     headers: HeaderMap,
     Path((collection, doc_id)): Path<(String, String)>,
 ) -> crate::Result<Json<JsonValue>> {
-    require_permission(&state, &identity, NodePermission::DocumentRead).await?;
-
     let rest = rest_for_request(&state, &identity, &headers)?;
 
     match rest

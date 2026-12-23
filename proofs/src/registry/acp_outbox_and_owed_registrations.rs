@@ -32,10 +32,10 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "ACP outbox and owed registrations",
-        name: "INV_NoOverWideDenial / INV_RevokedAuthorityDenies: staging after an owed revocation",
+        name: "INV_NoOverWideDenial / INV_RevokedAuthorityDenies / INV_ExactRequest: prepared staging after an owed revocation",
         axis: Tla,
-        anchor: "crates/engine/acp/src/outbox/staging.rs advise, stage_prepared, authority_revoked; crates/building-blocks/zanzibar/src/types/policy.rs management_sources",
-        model_ref: "MC_OwedStagingAuthority_{Green,Red_Wide,Red_Self,Red_NoOwner}.cfg",
+        anchor: "crates/engine/acp/src/outbox/staging.rs local_staging_authority, stage_prepared, authority_revoked; crates/database/db/src/access/dac/client/in_txn.rs DocumentRelationships::in_txn; crates/building-blocks/zanzibar/src/types/policy.rs management_sources",
+        model_ref: "MC_OwedStagingAuthority_{Green,Red_Wide,Red_Self,Red_NoOwner,Red_WrongRequest}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/access/external_overlay.rs the_owner_changes_an_object_after_revoking_a_tuple_on_it, a_manager_changes_an_object_after_revoking_a_tuple_its_authority_does_not_rest_on, a_manager_whose_managing_tuple_is_revoked_changes_nothing_more; crates/building-blocks/zanzibar/src/types/policy_tests.rs a_direct_manager_is_its_own_only_source, a_computed_manager_reads_the_relation_it_is_computed_from, a_tuple_to_userset_reads_its_tuple_relation_on_this_object_only, unions_intersections_and_differences_read_every_part, a_cycle_ends_with_each_relation_once",
     },
@@ -54,9 +54,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         // node settles it after the commit and again at start. Until the
         // record is cleared the gate lets only the creator read. A
         // relationship change made in a transaction is staged the same way
-        // and submitted after the commit: its actor is checked at staging,
-        // an add is staged unchecked when the provider cannot be asked and a
-        // delete is not staged then, an owed delete denies from the commit
+        // and submitted after the commit. Explicit transactions require a
+        // provider answer or an owed registration. Where unchecked adds
+        // are allowed, a delete still needs an answer. An owed delete denies from the commit
         // on, an owed add grants nothing, the registration settles first,
         // one tuple's changes go one behind the other, a refused change is
         // parked if it was checked and removed if it was not, a parked
@@ -169,6 +169,24 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_OwnerTransfer_{Green,Green_Live,Green_Poisoned,Green_NoMarker,Red_TransferFirst,Red_CommitOrder,Red_CommitOrderReverse,Red_LaterFirst,Red_CreatorReadsUntilApplied,Red_NewOwnerEarly,Red_BeforeRegistration,Red_RefusedAfterEffect,Red_SilentDrop,Red_RetryForever}.cfg",
         tiers: &[Boundary, Contract],
         bound_by: "crates/engine/acp/src/external/transfer_tests.rs a_transfer_waits_for_its_objects_earlier_changes_and_later_ones_wait_for_it, an_owed_transfer_denies_its_old_owner_and_grants_its_new_owner_nothing, a_refused_transfer_is_kept_and_told_and_denies_until_its_actor_abandons_it, a_transfer_whose_answer_was_lost_is_settled_and_not_reported_refused, a_transfer_staged_beside_a_grant_that_commits_first_is_aborted, a_settle_beside_a_staged_transfer_does_not_abort_it, a_grant_staged_beside_a_transfer_that_commits_first_is_aborted, a_managers_grant_staged_beside_a_transfer_that_commits_first_is_aborted, concurrent_grants_on_one_object_do_not_conflict; crates/entry-points/defra-node/tests/unit/transfer_owner.rs a_transfer_lands_once_after_the_creators_grant_and_hands_the_document_over, an_owed_registration_holds_the_transfer_which_lands_once_after_a_restart, a_refused_transfer_is_reported_and_leaves_the_document_its_creators; crates/entry-points/defra-node/tests/embedded_vera/transfer.rs a_transferred_document_is_its_new_owners_on_the_chain_after_its_creators_grant, a_transferred_gated_document_keeps_its_derived_relationship",
+    },
+    Property {
+        // After a device takes over the active Vera role, its immediate drain
+        // pass may fail transiently (for example, while the new active node is
+        // not yet proposing). Any retryable owed registration or change stays
+        // staged and wakes the background drainer, which serializes passes
+        // under the settling lock, retries both registrations and changes with
+        // bounded exponential backoff, keeps final refusals final without
+        // automatic retries, wakes a follow-up pass for work a re-entrant
+        // settle stages behind a running pass's cursor, and exposes counts of
+        // retryable and parked owed work read from one snapshot.
+        family: "ACP outbox and owed registrations",
+        name: "INV_NothingDropped / INV_AtMostOnce / INV_FinalStaysFinal / INV_BackoffBounded / INV_VisibleCountAccurate / INV_RegBeforeChange / INV_CountFromOneSnapshot / LIVE_RetryableSettles: transiently failed owed registrations and changes retry with bounded backoff after takeover, final refusals stay final, a registration staged by a re-entrant settle settles, visible counts match stored debt and come from one snapshot, nothing owed is dropped, and nothing is applied twice",
+        axis: Tla,
+        anchor: "crates/engine/acp/src/external/drainer.rs drain_owed_changes, drain_owed_changes_with_backoff, Backoff, DrainerWake; crates/engine/acp/src/external/drain.rs send_request; crates/engine/acp/src/external.rs ExternalDocumentAcp::redrive_staged_registrations, ExternalDocumentAcp::schedule_owed_retry, RedriveReport; crates/engine/acp/src/external/voided.rs OweAgain::settle_owed; crates/engine/acp/src/external/registration.rs settle_with, note_failure, is_registration_retryable; crates/engine/acp/src/external/owed.rs ExternalDocumentAcp::owed_count, owed_count_in; crates/entry-points/defra-node/src/embedded_vera_switch.rs Node::take_over_embedded_vera, Node::complete_embedded_vera_switch; crates/entry-points/defra-node/src/node_core/owed.rs NodeCore::send_all_owed_acp; crates/entry-points/defra-node/src/lib.rs Node::owed_acp_count",
+        model_ref: "MC_OwedDrainRetry_{Green,Red_NoRegRetry,Red_NoTakeoverWake,Red_DropOnTransient,Red_ConcurrentDoubleApply,Red_AmbiguousDoubleApply,Red_RetriesFinal,Red_UnboundedBackoff,Red_StaleCount,Red_MixedSnapshotCount,Red_NoReentrantWake}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/acp/src/external/drainer.rs the_back_off_doubles_up_to_its_cap_and_starts_over_after_a_reset, drainer_wake_coalesces_bits_atomically, startup_redrive_resumes_unreached_refused_registrations_after_provider_unavailable_without_retrying_final_refusal, a_refused_registration_whose_startup_lookup_fails_is_retried_after_the_sweep_ends; crates/engine/acp/src/external/registration.rs repeated_cleanup_storage_errors_after_acceptance_never_park_the_registration, a_previously_refused_registration_accepted_at_startup_retries_cleanup_under_staged_only, a_parked_create_replica_reconciles_under_staged_only_and_unblocks_staged_grants, parked_create_cleanup_failure_retains_pending_cleanup_and_retries_under_staged_only, pending_cleanup_marker_is_scoped_to_create_identity, pending_cleanup_retry_does_not_charge_provider_lookup_errors_as_submission_attempts, a_lookup_error_before_submitting_is_not_charged_and_never_parks_the_registration; crates/engine/acp/src/external/voided_tests.rs reentrant_settle_owed_does_not_deadlock_and_schedules_a_followup_pass; crates/database/db/tests/access/external_drainer.rs the_drainer_retries_owed_registrations_and_updates_owed_count_with_bounded_backoff, final_registration_refusals_and_exhausted_errors_stay_parked_and_are_not_retried, a_staged_change_behind_a_refused_registration_counts_as_parked_and_never_resubmits_it, a_combined_drainer_pass_does_not_double_attempt_a_failing_registration, owed_count_classifies_changes_indirectly_held_behind_a_parked_change_as_parked, owed_count_and_entries_mark_change_behind_parked_predecessor_parked_even_with_sendable_registration; crates/entry-points/defra-node/tests/embedded_vera/switch_retry.rs a_registration_whose_first_drain_after_takeover_fails_once_lands_without_a_restart, a_final_create_refusal_after_takeover_stays_final_and_is_not_retried; tools/integration-test/tests/testo/acp/dac/owed_drain_retry.rs owed_registration_whose_first_takeover_drain_fails_once_lands_without_restart",
     },
     Property {
         // The order around a transfer and the denial it puts on its old

@@ -14,9 +14,16 @@
 //!
 //! A pool that starts plans on the CPUs no other placed pool holds
 //! ([`reserve`]), so pools never share a core.
+//!
+//! Whether a pool, and a network runtime sized from the machine, pins at all
+//! is [`pins`]: the default does; [`Placement::Auto`], an opt-in, pins only
+//! where the process may run on only part of the host's online CPUs;
+//! `Unpinned` never.
 
 #[cfg(not(target_family = "wasm"))]
 mod edge;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod pinning_tests;
 #[cfg(not(target_family = "wasm"))]
 mod reserve;
 #[cfg(test)]
@@ -90,12 +97,28 @@ fn auto_count(topology: &Topology, config: &Config) -> usize {
         .filter(|(_, core)| core.kind == CoreKind::Performance)
         .map(|(_, core)| units(core))
         .sum();
-    if performance > 0 {
-        return performance;
-    }
     let all: usize = topology.cores().map(|(_, core)| units(core)).sum();
     let usable = topology.cpu_quota.map_or(all, |quota| all.min(quota));
-    usable.saturating_sub(set_aside(topology, config)).max(1)
+    let efficiency: usize = topology
+        .cores()
+        .filter(|(_, core)| core.kind == CoreKind::Efficiency)
+        .map(|(_, core)| units(core))
+        .sum();
+    let keep = set_aside(topology, config);
+    // Efficiency cores take the set-aside first, so a hybrid chip keeps the
+    // performance cores whose set-aside the efficiency cores can hold. Every
+    // topology a shipped detector reports has all cores unknown or performance
+    // and efficiency (never performance with unknown), so the habit of using
+    // `keep` alone gives the same count there; it differs only where a detector
+    // mixes performance with unknown cores, which none does yet.
+    let kept_from_efficiency = keep.min(efficiency);
+    let kept_from_performance = keep.saturating_sub(kept_from_efficiency);
+    let candidate = if performance > 0 {
+        performance.saturating_sub(kept_from_performance)
+    } else {
+        all.saturating_sub(keep)
+    };
+    candidate.min(usable.saturating_sub(keep)).max(1)
 }
 
 /// The cores a pool keeps for its own threads besides the workers: the
@@ -123,12 +146,36 @@ fn edge_holds_cores() -> bool {
     false
 }
 
+/// Whether a pool placed as `placement` pins its threads on `topology`, and
+/// whether a network runtime given `placement` pins its own.
+/// `Spread` (the Linux default), `Pack` and custom sets always pin;
+/// [`Placement::Unpinned`] never does. [`Placement::Auto`] pins only when the
+/// process may run on part of the host's online CPUs
+/// ([`Topology::narrowed`]).
+///
+/// A narrowed mask says only that someone left an online CPU out of the
+/// process's set. It does not say the CPUs in it are this process's alone:
+/// containers given the same `--cpuset-cpus`, units under one systemd slice
+/// with `AllowedCPUs=`, every process on a host booted with `isolcpus=`,
+/// pods in Kubernetes' shared pool, or a CI container that starts many
+/// nodes all share one narrowed set. Each process then has its own ledger,
+/// plans the same seats and pins the same threads to them, under `Auto` as
+/// under `Spread`. Processes that share a set, narrowed or not, run
+/// `Unpinned`.
+pub(crate) fn pins(topology: &Topology, placement: &Placement) -> bool {
+    match placement {
+        Placement::Auto => topology.narrowed,
+        Placement::Unpinned => false,
+        Placement::Spread | Placement::Pack | Placement::Custom(_) => true,
+    }
+}
+
 /// Every worker's place on `topology` under `config`.
 pub(crate) fn plan(topology: &Topology, config: &Config) -> Plan {
     let count = worker_count(topology, config);
     let mut notes = Vec::new();
     let (seats, oversubscribed) = match &config.placement {
-        Placement::Unpinned => (
+        placement if !pins(topology, placement) => (
             vec![
                 Seat {
                     node: 0,
@@ -139,8 +186,8 @@ pub(crate) fn plan(topology: &Topology, config: &Config) -> Plan {
             false,
         ),
         Placement::Custom(sets) => (custom(topology, sets, &mut notes), false),
-        Placement::Spread | Placement::Pack => {
-            let slots = slots(topology, config.placement == Placement::Spread);
+        placement => {
+            let slots = slots(topology, *placement != Placement::Pack);
             let oversubscribed = count > slots.len();
             let seats = slots
                 .iter()

@@ -1,18 +1,19 @@
 //! Router configuration and route definitions.
 
-mod permission_failure;
 #[cfg(feature = "server")]
 mod routes;
 #[cfg(feature = "server")]
 mod state;
 mod traits;
-pub use permission_failure::PermissionFailure;
 
+#[cfg(test)]
+pub(crate) use defra_p2p_adapter::MANAGE_UNAUTHORIZED;
 #[cfg_attr(not(feature = "server"), allow(unused_imports))]
 pub(crate) use defra_p2p_adapter::{
-    peer, ExplicitReplayCapabilityInput, ManageRequester, P2PError, P2POperations, RemoteManageOp,
-    RemoteManageQueryOp, RemoteManageQueryResult, ReplicationFilters, SyncBranchableRequest,
-    SyncDocumentsRequest, SyncVersionsRequest, TransportPeerId, MANAGE_UNAUTHORIZED,
+    management_refused, peer, ExplicitReplayCapabilityInput, ManageRequester, P2PError,
+    P2POperations, RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult,
+    ReplicationFilters, SyncBranchableRequest, SyncDocumentsRequest, SyncVersionsRequest,
+    TransportPeerId,
 };
 #[cfg(any(test, feature = "test-utils"))]
 pub(crate) use defra_p2p_adapter::{
@@ -26,5 +27,6 @@ pub(crate) use routes::{create_router_with_state_and_body_limits, BodyLimits};
 pub use state::{AppState, AppStateBuilder};
 pub use traits::{
     CollectionLookup, CollectionManagementOperations, EncryptedIndexInfo, IndexFieldInfo,
-    IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission, PermissionCheck,
+    IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission, PurgeOperations,
+    PurgeRefusal,
 };

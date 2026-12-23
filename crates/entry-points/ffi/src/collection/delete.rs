@@ -1,7 +1,5 @@
 use std::ffi::{c_char, c_int};
 
-use acp::nac::NodePermission;
-
 use crate::request::Request;
 use crate::target::{go_string, split_comma_separated};
 use crate::types::DefraResult;
@@ -20,7 +18,7 @@ pub unsafe fn defra_collection_delete(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::CollectionPatch));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let names = split_comma_separated(&go_string(names));
         let active_only = active_only != 0;
         let context = request.context();

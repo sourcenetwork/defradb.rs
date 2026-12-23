@@ -20,7 +20,7 @@ async fn definition(
         CrdtDelta::FieldDefinition(
             FieldDefinitionDeltaPayload::new(1)
                 .with_name(field)
-                .with_scalar_kind(13),
+                .with_scalar_kind(11),
         ),
         vec![],
         vec![],
@@ -33,7 +33,7 @@ async fn definition(
     let mut payload = CollectionDefinitionDeltaPayload::new(if heads.is_empty() { 1 } else { 2 });
     payload.name = name.map(str::to_owned);
     let block = Block::new(
-        CrdtDelta::CollectionDefinition(payload),
+        CrdtDelta::CollectionDefinition(Box::new(payload)),
         heads,
         vec![DAGLink::new(field, field_cid)],
     );
