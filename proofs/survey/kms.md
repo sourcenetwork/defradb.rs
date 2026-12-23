@@ -39,7 +39,7 @@ Remaining code (wire CBOR, stores, transport plumbing, AAD byte-layout) is
 glue/IO validated by unit + integration tests. The key envelope itself is
 modelled by `proofs/tla/HybridKmsEnvelope.tla` (harvest-now-decrypt-later:
 no key of this line under X25519 alone, refusal precedence, versioned reply
-opening, context-bound key derivation and key rotation, with RED mutations for
+opening, context binding and replay across fresh requests, with RED mutations for
 each regression) and `proofs/lean/HybridKmsEnvelope.lean` (framing, version
 refusals, the sealed-block floor and HKDF label separation); no further slice
 is needed.

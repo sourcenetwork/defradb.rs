@@ -267,45 +267,40 @@ theorem openReply_short (rest : List Nat) (h : rest.length < aeadSize + macSize)
     openReply (version :: rest) = .error .truncated := by
   exact readSealed_short rest h
 
--- The ordered inputs to HKDF's expand: domain separator, recipient key,
--- encapsulation and decapsulation context. `derive_keys` feeds each component
--- separately through `expand_multi_info`, so changing the context changes the
--- label even when the shared secret and both wire values stay the same.
-def keyLabel (domain recipient encapsulation context : String) : List String :=
-  [domain, recipient, encapsulation, context]
+-- Rust uses DOMAIN as HKDF salt. expand_multi_info concatenates bytes without
+-- delimiters. We prove separation of info inputs, not of HKDF outputs.
+def keyLabel (recipient encapsulation context : List Nat) : List Nat :=
+  recipient ++ (encapsulation ++ context)
 
--- Promise: two decapsulations with different responder contexts derive
--- different key labels, so a reply bound to one peer cannot open under another.
-theorem derive_keys_context_separation
-    (domain recipient encapsulation first second : String)
-    (different : first ≠ second) :
-    keyLabel domain recipient encapsulation first ≠
-      keyLabel domain recipient encapsulation second := by
-  -- Reduce list equality to equality of the four components; the last differs.
-  intro same
-  simp [keyLabel] at same
-  exact different same
+-- Promise: the two versioned wire lengths uniquely determine both splits,
+-- even if all three inputs change together.
+theorem info_injective {r r' e e' c c' : List Nat}
+    (hr : r.length = 1 + keySize) (hr' : r'.length = 1 + keySize)
+    (he : e.length = 1 + ciphertextSize) (he' : e'.length = 1 + ciphertextSize)
+    (same : keyLabel r e c = keyLabel r' e' c') :
+    r = r' ∧ e = e' ∧ c = c' := by
+  -- Peel off the fixed-size recipient first.
+  unfold keyLabel at same
+  obtain ⟨keys, rest⟩ := List.append_inj same (hr.trans hr'.symm)
+  -- Everything after the fixed-size encapsulation is the context.
+  exact ⟨keys, List.append_inj rest (he.trans he'.symm)⟩
 
--- Promise: changing the recipient key also changes the derived label.
-theorem derive_keys_recipient_separation
-    (domain first second encapsulation context : String)
-    (different : first ≠ second) :
-    keyLabel domain first encapsulation context ≠
-      keyLabel domain second encapsulation context := by
-  -- The second component differs, so the labels cannot match.
-  intro same
-  simp [keyLabel] at same
-  exact different same
+-- Promise: a different context changes the trailing bytes.
+theorem derive_keys_context_separation (r e first second : List Nat)
+    (different : first ≠ second) : keyLabel r e first ≠ keyLabel r e second := by
+  -- Cancel both common prefixes.
+  simpa [keyLabel] using different
 
--- Promise: changing the encapsulation also changes the derived label.
-theorem derive_keys_encapsulation_separation
-    (domain recipient first second context : String)
-    (different : first ≠ second) :
-    keyLabel domain recipient first context ≠
-      keyLabel domain recipient second context := by
-  -- The third component carries the encapsulation.
-  intro same
-  simp [keyLabel] at same
-  exact different same
+-- Promise: a different recipient changes the leading bytes.
+theorem derive_keys_recipient_separation (first second e c : List Nat)
+    (different : first ≠ second) : keyLabel first e c ≠ keyLabel second e c := by
+  -- Cancel the common suffix.
+  simpa [keyLabel] using different
+
+-- Promise: a different encapsulation changes the middle bytes.
+theorem derive_keys_encapsulation_separation (r first second c : List Nat)
+    (different : first ≠ second) : keyLabel r first c ≠ keyLabel r second c := by
+  -- Cancel the shared recipient and context.
+  simpa [keyLabel] using different
 
 end HybridKmsEnvelope

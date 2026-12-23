@@ -12,7 +12,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Lean,
         anchor: ANCHOR,
         model_ref: "HttpsKeyExchange.hybrid_first / HttpsKeyExchange.classical_fallback / HttpsKeyExchange.tls12_fallback / HttpsKeyExchange.hybrid_offer_never_downgrades",
-        tiers: &[Contract, Boundary],
+        tiers: &[Behavioral, Boundary],
         bound_by: TEST,
     },
 ];

@@ -5,7 +5,8 @@
 \* identity: an Ed25519 half and an ML-DSA-65 half. Its public node id is a
 \* 32-byte value; a hybrid id is written as `04.` followed by 64 lowercase
 \* hex characters, while an older Ed25519 id is the bare 64 hex characters of
-\* its public key.
+\* its public key. Valid P-256 (02.) and ML-DSA-65 (03.) ids are outside
+\* this two-algorithm model, not rejected by pinc.
 \*
 \* A peer proves an origin with a public key and signatures for both halves.
 \* The Rust rules this model follows are:
@@ -51,7 +52,9 @@ FaultNames == {
   "NoMlDsa",
   "NoKeyPresent",
   "NoKeyBinding",
-  "NoLegacyBinding"
+  "NoLegacyBinding", "SkipKeyLength", "SkipSigLength", "LengthFirst",
+  "SkipEdProof", "SkipHybridProof", "DropPrefix", "AllowUpper", "AllowShort",
+  "RestartDrift", "ParseFirst", "SkipSender", "SkipPresence", "AllowBadTag"
 }
 
 Fault(faults, name) == name \in faults
@@ -76,13 +79,14 @@ Hex64(value) == [characters |-> NODE_HEX_CHARS, lowercase |-> TRUE, value |-> va
 Text(prefix, value) == [prefix |-> prefix, hex |-> Hex64(value)]
 NodeText(node) ==
   IF node.alg = AlgEd25519 THEN Text("", node.bytes)
-  ELSE IF node.alg = AlgHybrid THEN Text(HYBRID_TAG, node.bytes)
+  ELSE IF node.alg = AlgHybrid THEN Text(IF Fault(Faults, "DropPrefix") THEN "" ELSE HYBRID_TAG, node.bytes)
   ELSE Text("invalid", node.bytes)
 
 NodeFromText(text) ==
-  IF text.hex.characters = NODE_HEX_CHARS /\ text.hex.lowercase THEN
+  IF (Fault(Faults, "AllowShort") \/ text.hex.characters = NODE_HEX_CHARS)
+     /\ (Fault(Faults, "AllowUpper") \/ text.hex.lowercase) THEN
     IF text.prefix = "" THEN [alg |-> AlgEd25519, bytes |-> text.hex.value]
-    ELSE IF text.prefix = HYBRID_TAG THEN [alg |-> AlgHybrid, bytes |-> text.hex.value]
+    ELSE IF text.prefix = HYBRID_TAG \/ Fault(Faults, "AllowBadTag") THEN [alg |-> AlgHybrid, bytes |-> text.hex.value]
     ELSE InvalidNode
   ELSE InvalidNode
 
@@ -111,7 +115,7 @@ HybridBNode == [alg |-> AlgHybrid, bytes |-> DerivedNodeBytes(AlgHybrid, HybridB
 NodeMatches(node, key) ==
   /\ node # InvalidNode
   /\ key # NoKey
-  /\ key.len = PublicKeyLen(node.alg)
+  /\ (Fault(Faults, "SkipKeyLength") \/ key.len = PublicKeyLen(node.alg))
   /\ node.bytes = DerivedNodeBytes(node.alg, key)
 
 \* A signature carries its exact length and the outcome of each hash-based
@@ -130,8 +134,8 @@ HybridShortSig == Sig(AlgHybrid, HYBRID_SIG_LEN - 1, TRUE, TRUE, TRUE)
 VerifyLengths(alg, key, sig) ==
   /\ key # NoKey
   /\ sig.present
-  /\ key.len = PublicKeyLen(alg)
-  /\ sig.len = SignatureLen(alg)
+  /\ (Fault(Faults, "SkipKeyLength") \/ key.len = PublicKeyLen(alg))
+  /\ (Fault(Faults, "SkipSigLength") \/ sig.len = SignatureLen(alg))
 
 HalfChecks(faults, alg, sig) ==
   IF alg = AlgEd25519 THEN
@@ -159,6 +163,7 @@ BindingSkipped(faults, entry, node) ==
 VerifyNode(faults, entry, node, key, sig) ==
   IF node = InvalidNode THEN "invalidPeerId"
   ELSE IF key = NoKey THEN "missingPublicKey"
+  ELSE IF Fault(faults, "LengthFirst") /\ ~VerifyLengths(node.alg, key, sig) THEN "invalidLength"
   ELSE IF ~BindingSkipped(faults, entry, node) /\ ~NodeMatches(node, key) THEN "nodeMismatch"
   ELSE IF ~VerifyLengths(node.alg, key, sig) THEN "invalidLength"
   ELSE IF HalfChecks(faults, node.alg, sig) THEN "ok"
@@ -167,11 +172,13 @@ VerifyNode(faults, entry, node, key, sig) ==
 LegacyNodeKey(node) == Key(ED_KEY_LEN, node.bytes)
 
 SenderOutcome(faults, inp) ==
-  LET node == NodeFromText(inp.peerText) IN
-  IF node = InvalidNode THEN "invalidPeerId"
-  ELSE IF ~inp.senderMatches THEN "senderMismatch"
-  ELSE IF ~inp.sig.present THEN "missingSignature"
-  ELSE VerifyNode(faults, "sender", node, inp.key, inp.sig)
+  IF Fault(faults, "ParseFirst") /\ NodeFromText(inp.peerText) = InvalidNode THEN "invalidPeerId"
+  ELSE IF ~Fault(faults, "SkipSender") /\ inp.claimedText # inp.peerText THEN "senderMismatch"
+  ELSE IF ~Fault(faults, "SkipPresence") /\ ~inp.sig.present THEN "missingSignature"
+  ELSE LET node == NodeFromText(inp.peerText) IN
+    IF node = InvalidNode THEN "invalidPeerId"
+    ELSE IF ~NodeMatches(node, inp.key) THEN "nodeMismatch"
+    ELSE VerifyNode(faults, "sender", node, inp.key, inp.sig)
 
 OriginOutcome(faults, inp) ==
   LET node == NodeFromText(inp.claimedText) IN
@@ -189,9 +196,9 @@ OriginOutcome(faults, inp) ==
 LocalLinkOutcome(faults, inp) ==
   LET node == NodeFromText(inp.claimedText) IN
   IF node = InvalidNode THEN "invalidPeerId"
-  ELSE IF node.alg = AlgEd25519 /\ inp.proofLen = ED_SIG_LEN THEN
+  ELSE IF node.alg = AlgEd25519 /\ (Fault(faults, "SkipEdProof") \/ inp.proofLen = ED_SIG_LEN) THEN
     VerifyNode(faults, "localLink", node, LegacyNodeKey(node), inp.sig)
-  ELSE IF node.alg = AlgHybrid /\ inp.proofLen = HYBRID_PROOF_LEN THEN
+  ELSE IF node.alg = AlgHybrid /\ (Fault(faults, "SkipHybridProof") \/ inp.proofLen = HYBRID_PROOF_LEN) THEN
     VerifyNode(faults, "localLink", node, inp.key, inp.sig)
   ELSE
     "invalidLength"
@@ -201,149 +208,96 @@ Outcome(faults, inp) ==
   ELSE IF inp.entry = "origin" THEN OriginOutcome(faults, inp)
   ELSE LocalLinkOutcome(faults, inp)
 
-Input(entry, senderMatches, claimedText, peerText, key, sig, proofLen) ==
-  [entry |-> entry,
-   senderMatches |-> senderMatches,
-   claimedText |-> claimedText,
-   peerText |-> peerText,
-   key |-> key,
-   sig |-> sig,
-   proofLen |-> proofLen]
+\* Literal wire text is independent of NodeText and its formatting constants.
+EdText == [prefix |-> "", hex |-> [characters |-> 64, lowercase |-> TRUE, value |-> "a"]]
+HybridText == [prefix |-> "04.", hex |-> [characters |-> 64, lowercase |-> TRUE, value |-> "h-a"]]
+BadTag == [HybridText EXCEPT !.prefix = "01."]
+Short == [HybridText EXCEPT !.hex.characters = 63]
+Upper == [HybridText EXCEPT !.hex.lowercase = FALSE]
+Absent == Sig(AlgHybrid, 0, FALSE, FALSE, FALSE)
 
-BadTagText == Text("01.", DerivedNodeBytes(AlgHybrid, HybridAKey))
-ShortHybridText ==
-  [prefix |-> HYBRID_TAG,
-   hex |-> [characters |-> NODE_HEX_CHARS - 1, lowercase |-> TRUE,
-            value |-> DerivedNodeBytes(AlgHybrid, HybridAKey)]]
+\* Expected results name the first failing check, before Rust maps errors
+\* to the public transport error. No verifier computes these answers.
+Input(entry, claimed, peer, key, sig, size, expected) ==
+  [entry |-> entry, claimedText |-> claimed, peerText |-> peer, key |-> key,
+   sig |-> sig, proofLen |-> size, expected |-> expected]
+Sender(claimed, peer, key, sig, expected) ==
+  Input("sender", claimed, peer, key, sig, 0, expected)
+Origin(text, key, sig, expected) == Input("origin", text, text, key, sig, 0, expected)
+Link(text, key, sig, size, expected) == Input("localLink", text, text, key, sig, size, expected)
 
-\* Representative concrete cases: valid and invalid signatures, wrong key
-\* lengths, missing keys, mismatched keys, wrong sender, invalid text, and
-\* shortened local-link proofs. The operators above decide every outcome.
+\* Check overlapping failures as well as each isolated refusal.
 Inputs == {
-  Input("sender", TRUE, NodeText(EdANode), NodeText(EdANode), EdAKey, EdOkSig, 0),
-  Input("sender", TRUE, NodeText(EdANode), NodeText(EdANode), EdAKey, EdBadSig, 0),
-  Input("sender", FALSE, NodeText(EdANode), NodeText(EdANode), EdAKey, EdOkSig, 0),
-  Input("sender", TRUE, NodeText(HybridANode), NodeText(HybridANode), HybridAKey, HybridOkSig, 0),
-  Input("sender", TRUE, NodeText(HybridANode), NodeText(HybridANode), HybridAKey, HybridNoMlSig, 0),
-  Input("sender", TRUE, NodeText(HybridANode), NodeText(HybridANode), HybridShortKey, HybridShortSig, 0),
-  Input("sender", TRUE, NodeText(HybridANode), NodeText(HybridANode), HybridAKey, HybridShortSig, 0),
-  Input("origin", TRUE, NodeText(EdANode), NodeText(EdANode), NoKey, EdOkSig, 0),
-  Input("origin", TRUE, NodeText(EdANode), NodeText(EdANode), EdBKey, EdOkSig, 0),
-  Input("origin", TRUE, NodeText(HybridANode), NodeText(HybridANode), HybridAKey, HybridOkSig, 0),
-  Input("origin", TRUE, NodeText(HybridANode), NodeText(HybridANode), NoKey, HybridOkSig, 0),
-  Input("origin", TRUE, NodeText(HybridANode), NodeText(HybridANode), HybridBKey, HybridOkSig, 0),
-  Input("origin", TRUE, NodeText(HybridANode), NodeText(HybridANode), HybridAKey, HybridNoEdSig, 0),
-  Input("origin", TRUE, NodeText(HybridANode), NodeText(HybridANode), HybridAKey, HybridNoMlSig, 0),
-  Input("origin", TRUE, BadTagText, Text("", "a"), HybridAKey, HybridOkSig, 0),
-  Input("origin", TRUE, ShortHybridText, Text("", "a"), HybridAKey, HybridOkSig, 0),
-  Input("localLink", TRUE, NodeText(EdANode), NodeText(EdANode), NoKey, EdOkSig, ED_SIG_LEN),
-  Input("localLink", TRUE, NodeText(HybridANode), NodeText(HybridANode), HybridAKey, HybridOkSig, HYBRID_PROOF_LEN),
-  Input("localLink", TRUE, NodeText(HybridANode), NodeText(HybridANode), HybridAKey, HybridOkSig, ED_SIG_LEN)
+  Sender(EdText, EdText, EdAKey, EdOkSig, "ok"),
+  Sender(EdText, EdText, EdAKey, EdBadSig, "invalidSignature"),
+  Sender(EdText, HybridText, HybridAKey, HybridOkSig, "senderMismatch"),
+  Sender(EdText, BadTag, NoKey, Absent, "senderMismatch"),
+  Sender(BadTag, BadTag, NoKey, Absent, "missingSignature"),
+  Sender(BadTag, BadTag, NoKey, HybridOkSig, "invalidPeerId"),
+  Sender(HybridText, HybridText, NoKey, HybridOkSig, "nodeMismatch"),
+  Sender(HybridText, HybridText, HybridAKey, HybridOkSig, "ok"),
+  Sender(HybridText, HybridText, HybridAKey, HybridNoMlSig, "invalidSignature"),
+  Sender(HybridText, HybridText, HybridShortKey, HybridOkSig, "nodeMismatch"),
+  Sender(HybridText, HybridText, HybridAKey, HybridShortSig, "invalidLength"),
+  Origin(EdText, NoKey, EdOkSig, "ok"),
+  Origin(EdText, EdBKey, EdOkSig, "nodeMismatch"),
+  Origin(HybridText, HybridAKey, HybridOkSig, "ok"),
+  Origin(HybridText, NoKey, HybridOkSig, "missingPublicKey"),
+  Origin(HybridText, HybridBKey, HybridOkSig, "nodeMismatch"),
+  Origin(HybridText, HybridBKey, HybridShortSig, "nodeMismatch"),
+  Origin(HybridText, HybridShortKey, HybridShortSig, "nodeMismatch"),
+  Origin(HybridText, HybridAKey, HybridShortSig, "invalidLength"),
+  Origin(HybridText, HybridAKey, HybridNoEdSig, "invalidSignature"),
+  Origin(HybridText, HybridAKey, HybridNoMlSig, "invalidSignature"),
+  Origin(BadTag, HybridAKey, HybridOkSig, "invalidPeerId"),
+  Origin(Short, HybridAKey, HybridOkSig, "invalidPeerId"),
+  Link(EdText, NoKey, EdOkSig, 64, "ok"),
+  Link(EdText, NoKey, EdOkSig, 63, "invalidLength"),
+  Link(HybridText, HybridAKey, HybridOkSig, 5357, "ok"),
+  Link(HybridText, HybridAKey, HybridOkSig, 5356, "invalidLength"),
+  Link(HybridText, HybridAKey, HybridOkSig, 64, "invalidLength")
 }
 
-DefaultInput == Input("sender", TRUE, NodeText(EdANode), NodeText(EdANode), EdAKey, EdOkSig, 0)
-
+\* Remember each first start, even if another seed is loaded in between.
 Seeds == {1, 2}
-
-\* The current production migration is deterministic from one stored seed.
-\* The second half's SHA-256 domain separation is abstracted as a deterministic
-\* token; #4443 replaces this with two independently stored seeds.
-HybridIdentity(seed) == [edSeed |-> seed, mlDsaSeed |-> seed * 17 + 1]
-
-VARIABLES
-  input,          \* the current proof input
-  outcome,        \* the modeled verifier result
-  started,        \* whether an identity has been loaded
-  seed,           \* the stored seed the identity came from
-  identity,       \* the derived identity
-  seedsSeen       \* every stored seed this run has loaded
-
-vars == <<input, outcome, started, seed, identity, seedsSeen>>
-
+HybridIdentity(s) == [edSeed |-> s, mlDsaSeed |-> s * 17 + 1]
+VARIABLES input, outcome, seed, identity, first, encoded, decoded
+vars == <<input, outcome, seed, identity, first, encoded, decoded>>
 TypeOK ==
   /\ Faults \subseteq FaultNames
-  /\ input \in Inputs
-  /\ outcome \in {"none", "ok", "nodeMismatch", "missingPublicKey", "missingSignature",
-                  "invalidLength", "invalidSignature", "invalidPeerId",
-                  "senderMismatch"}
-  /\ started \in BOOLEAN
-  /\ seed \in Seeds
-  /\ seedsSeen \subseteq Seeds
+  /\ input \in Inputs /\ seed \in Seeds
+  /\ outcome \in {i.expected : i \in Inputs}
+  /\ first \in [Seeds -> {HybridIdentity(s) : s \in Seeds} \cup {HybridIdentity(0)}]
 
+\* Start with one observed identity; zero marks the unseen seed.
 Init ==
-  /\ input = DefaultInput
-  /\ outcome = "none"
-  /\ started = FALSE
-  /\ seed = 1
-  /\ identity = HybridIdentity(1)
-  /\ seedsSeen = {}
+  \* Observe both codec directions on independently specified inputs.
+  /\ encoded = <<NodeText(EdANode), NodeText(HybridANode)>>
+  /\ decoded = [t \in {EdText, HybridText, Upper, Short, BadTag} |-> NodeFromText(t)]
+  /\ input \in Inputs
+  /\ outcome = Outcome(Faults, input)
+  /\ seed = 1 /\ identity = HybridIdentity(1)
+  /\ first = [s \in Seeds |-> IF s = 1 THEN identity ELSE HybridIdentity(0)]
 
-Check(i) ==
-  /\ i \in Inputs
-  /\ input' = i
-  /\ outcome' = Outcome(Faults, i)
-  /\ UNCHANGED <<started, seed, identity, seedsSeen>>
-
+\* Only a restart can trigger the drift regression.
 Start(s) ==
-  /\ s \in Seeds
-  /\ started' = TRUE
   /\ seed' = s
-  /\ identity' = HybridIdentity(s)
-  /\ seedsSeen' = seedsSeen \cup {s}
-  /\ UNCHANGED <<input, outcome>>
-
-Next ==
-  \/ \E i \in Inputs : Check(i)
-  \/ \E s \in Seeds : Start(s)
-
+  /\ identity' = IF Fault(Faults, "RestartDrift") /\ first[s] # HybridIdentity(0)
+                 THEN HybridIdentity(3 - s) ELSE HybridIdentity(s)
+  /\ first' = IF first[s] = HybridIdentity(0) THEN [first EXCEPT ![s] = identity'] ELSE first
+  /\ UNCHANGED <<input, outcome, encoded, decoded>>
+Next == \E s \in Seeds : Start(s)
 Spec == Init /\ [][Next]_vars
 
-BoundKey(inp) ==
-  LET node == NodeFromText(inp.claimedText) IN
-  IF node = InvalidNode THEN NoKey
-  ELSE IF inp.key # NoKey THEN inp.key
-  ELSE IF (inp.entry = "origin" \/ inp.entry = "localLink") /\ node.alg = AlgEd25519 THEN
-    LegacyNodeKey(node)
-  ELSE
-    NoKey
+\* Promise: every result matches the literal verdict, including error precedence.
+INV_NoSingleHalfAuthentication == outcome = input.expected
 
-\* Promise: no accepted proof escapes the production verifier. The production
-\* operator checks NodeId::matches first, exact key and signature lengths, the
-\* Ed25519 half and (for a hybrid id) both halves, plus the entry's own sender
-\* or exact-length proof checks. Every RED mutation accepts a case that the
-\* unmutated production verifier refuses.
-INV_NoSingleHalfAuthentication ==
-  outcome = "ok" =>
-    LET node == NodeFromText(input.claimedText) IN
-    LET key == BoundKey(input) IN
-    /\ Outcome({}, input) = "ok"
-    /\ node # InvalidNode
-    /\ key # NoKey
-    /\ input.sig.present
-    /\ NodeMatches(node, key)
-    /\ VerifyLengths(node.alg, key, input.sig)
-    /\ (node.alg = AlgEd25519 => input.sig.edValid)
-    /\ (node.alg = AlgHybrid => input.sig.edValid /\ input.sig.mlValid)
-    /\ (input.entry = "sender" => input.senderMatches)
-    /\ (input.entry = "localLink" =>
-          (node.alg = AlgEd25519 => input.proofLen = ED_SIG_LEN)
-          /\ (node.alg = AlgHybrid => input.proofLen = HYBRID_PROOF_LEN))
-
-\* Promise: a parsed hybrid node id is exactly `04.` plus 64 lowercase hex
-\* characters, and a parsed legacy id is 64 lowercase hex characters without a
-\* tag; encoding a parsed id reproduces its canonical text.
+\* Promise: each supported id has exactly its canonical spelling in both directions.
 INV_NodeIdEncoding ==
-  \A i \in Inputs :
-    LET node == NodeFromText(i.claimedText) IN
-    node # InvalidNode =>
-      /\ i.claimedText = NodeText(node)
-      /\ i.claimedText.hex.characters = NODE_HEX_CHARS
-      /\ i.claimedText.hex.lowercase
-      /\ (node.alg = AlgHybrid => i.claimedText.prefix = HYBRID_TAG)
-      /\ (node.alg = AlgEd25519 => i.claimedText.prefix = "")
+  /\ encoded = <<EdText, HybridText>>
+  /\ decoded[EdText] = EdANode /\ decoded[HybridText] = HybridANode
+  /\ \A text \in {Upper, Short, BadTag} : decoded[text] = InvalidNode
 
-\* Promise: loading the same stored seed always reports the same deterministic
-\* hybrid identity, and the reported identity is the one that seed names.
-INV_StableIdentity == started => identity = HybridIdentity(seed)
-
+\* Promise: a restart reproduces the identity observed on the first load.
+INV_StableIdentity == identity = first[seed]
 ====

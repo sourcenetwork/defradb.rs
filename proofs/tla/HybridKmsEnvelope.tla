@@ -19,9 +19,8 @@
 \* - `ReplyOpener::open`: checks version 2, the minimum sealed length, the
 \*   HMAC under keys that bind the context, and the AES-GCM block.
 \*
-\* Each requester gets a fresh key per round. A stolen key can open replies
-\* from the round it belonged to, never a later round. Replies stay on the
-\* wire so replay after rotation is reachable.
+\* RemoteKeys::fetch_batch generates a fresh key per request. We track one
+\* requested block across two fetches, retaining all replies for replay.
 \*
 \* `Faults` names concrete code regressions used by the RED configurations;
 \* the green run uses the empty set. The checks themselves are operators over
@@ -42,304 +41,174 @@ HMAC_SIZE == 32
 MIN_SEALED_SIZE == 1 + AES_NONCE_SIZE + AES_TAG_SIZE + HMAC_SIZE
 
 FaultNames == {
-  "LegacyTopicRequest",
-  "ServeBeforeParse",
-  "RefusalCarriesKey",
-  "LegacyTopicServes",
-  "AdvertisesX25519",
-  "AcceptsClassical",
-  "DropCombinerHalf",
-  "DropContext",
-  "OpenIgnoresVersion",
-  "AcceptOldRound"
+  "ServeBeforeParse", "RefusalCarriesKey", "LegacyTopicServes",
+  "AdvertisesX25519", "AcceptsClassical", "DropCombinerHalf", "DropContext",
+  "OpenIgnoresVersion", "AcceptOldRound", "SkipKeyVersion", "SkipKeySize",
+  "SkipKeyValidation", "SkipBareRefusal", "SkipEncVersion", "SkipEncSize",
+  "SkipEncValidation", "SkipBlockSize"
 }
-
 Fault(name) == name \in Faults
 
-Requesters == {"rust", "legacy"}
-Responders == {"rust", "legacy", "rogue", "spoofed"}
-Forms == {"Hybrid", "HybridWeak", "Classical", "Refusal"}
+\* Independent wire fixtures: each malformed input changes just one field.
+Good == [topic |-> "encryption/v1", version |-> 2, len |-> 1217, valid |-> TRUE]
+Bare == [Good EXCEPT !.version = 0, !.len = 32, !.valid = FALSE]
+Legacy(req) == [req EXCEPT !.topic = "encryption"]
+Unsupported == {
+  [Good EXCEPT !.version = 1],
+  [Good EXCEPT !.len = 1216],
+  [Good EXCEPT !.len = 1218],
+  [Good EXCEPT !.valid = FALSE]
+}
 
-VARIABLES
-  round,          \* the current requester key round
-  asked,          \* a request for the current round is on the wire
-  answered,       \* a reply exists, possibly from an earlier round
-  reply,          \* one reply per requester, kept across rotation for replay
-  harvested,      \* the harvester learned the reply's key under quantum
-  accepted,       \* a node of this line used the reply's key
-  stolen,         \* the requester's previous-round key was stolen and it rotated
-  stolenOpened,   \* the harvester opened an old reply with that stolen key
-  quantum         \* the harvester has a quantum computer
+\* Recipient::parse checks the frame before the library validates the key.
+RecipientAccepts(req) ==
+  /\ (Fault("SkipKeyVersion") \/ req.version = VERSION)
+  /\ (Fault("SkipKeySize") \/ req.len = PUBLIC_KEY_SIZE)
+  /\ (Fault("SkipKeyValidation") \/ req.valid)
 
-\* The request a requester puts on the wire. A node of this line advertises
-\* its versioned X-Wing key; the legacy peer advertises a bare X25519 key.
-RequestFor(r) ==
-  IF r = "rust" THEN
-    [to |-> r,
-     round |-> round[r],
-     topic |-> IF Fault("LegacyTopicRequest") THEN "encryption" ELSE "encryption/v1",
-     keyVersion |-> IF Fault("AdvertisesX25519") THEN 0 ELSE VERSION,
-     keyLen |-> IF Fault("AdvertisesX25519") THEN 32 ELSE PUBLIC_KEY_SIZE,
-     keyValid |-> ~Fault("AdvertisesX25519")]
-  ELSE
-    [to |-> r,
-     round |-> round[r],
-     topic |-> "encryption",
-     keyVersion |-> 0,
-     keyLen |-> 32,
-     keyValid |-> FALSE]
-
-\* Recipient::parse, after `versioned(bytes, PUBLIC_KEY_SIZE)`.
-RecipientAccepts(version, len, valid) ==
-  version = VERSION /\ len = PUBLIC_KEY_SIZE /\ valid
-
-\* DefraKms::serve_request's refusal mapping after Recipient::parse.
-RequestRefusal(version, len, valid) ==
-  IF len = 32 THEN "hybridKeyRequired"
-  ELSE IF RecipientAccepts(version, len, valid) THEN "accept"
+\* request_refusal distinguishes the old bare key from other bad frames.
+RequestRefusal(req) ==
+  IF req.len = 32 /\ ~Fault("SkipBareRefusal") THEN "hybridKeyRequired"
+  ELSE IF RecipientAccepts(req) THEN "accept"
   ELSE "unsupportedEnvelope"
 
-\* PubsubKeyTransport::dispatch_incoming's request-topic branches.
-DispatchIncoming(topic, version, len, valid) ==
-  IF topic = "encryption" THEN "hybridKeyRequired"
-  ELSE IF topic = "encryption/v1" THEN RequestRefusal(version, len, valid)
+\* Only decoded requests from another peer reach this dispatch slice.
+\* The legacy topic returns a correlated refusal without calling the KMS.
+DispatchIncoming(req) ==
+  IF req.topic = "encryption" THEN
+    IF Fault("LegacyTopicServes") THEN "accept" ELSE "hybridKeyRequired"
+  ELSE IF req.topic = "encryption/v1" THEN
+    IF Fault("ServeBeforeParse") /\ req.len = 32 THEN "accept" ELSE RequestRefusal(req)
   ELSE "drop"
 
-DispatchRequest(req) ==
-  DispatchIncoming(req.topic, req.keyVersion, req.keyLen, req.keyValid)
+\* The responder has a key to serve and authorization succeeded.
+Serve(req) ==
+  LET status == DispatchIncoming(req) IN
+  [status |-> status,
+   form |-> IF status # "accept" THEN
+              IF Fault("RefusalCarriesKey") THEN "Classical" ELSE "Refusal"
+            ELSE IF req.len = 32 THEN "Classical"
+            ELSE IF Fault("DropCombinerHalf") THEN "HybridWeak" ELSE "Hybrid"]
 
-\* The wire source and the context used by derive_keys. Honest responders use
-\* their own peer id for both. The spoofed responder claims to be the rust peer
-\* while sealing under the rogue context.
-FromFor(resp) == IF resp = "spoofed" THEN "rust" ELSE resp
-SealerFor(resp) == IF resp = "spoofed" THEN "rogue" ELSE resp
+\* Observe the service result of each independent request fixture.
+VARIABLE served
+Requests == {Good, Legacy(Good), Legacy(Bare), Bare} \cup Unsupported
+\* Promise: a valid request succeeds; each refusal has the right reason and no key.
+INV_RefusalCarriesNoKey ==
+  /\ served[Good] = [status |-> "accept", form |-> "Hybrid"]
+  /\ \A req \in {Legacy(Good), Legacy(Bare), Bare} :
+       served[req] = [status |-> "hybridKeyRequired", form |-> "Refusal"]
+  /\ \A req \in Unsupported :
+       served[req] = [status |-> "unsupportedEnvelope", form |-> "Refusal"]
 
+\* RequestKey::decapsulate validates the encapsulation before ReplyOpener::open.
+\* Authentication is ideal: only matching context and fresh request key work.
+OpenFrame(f) ==
+  /\ (Fault("SkipEncVersion") \/ f.encVersion = VERSION)
+  /\ (Fault("SkipEncSize") \/ f.encLen = ENCAPSULATION_SIZE)
+  /\ (Fault("SkipEncValidation") \/ f.encValid)
+  /\ (Fault("OpenIgnoresVersion") \/ f.blockVersion = VERSION)
+  /\ (Fault("SkipBlockSize") \/ f.blockLen >= MIN_SEALED_SIZE)
+
+\* Literal lengths are independent of the production size calculations.
+Frame == [encVersion |-> 2, encLen |-> 1121, encValid |-> TRUE,
+          blockVersion |-> 2, blockLen |-> 61]
+BadFrames == {
+  [Frame EXCEPT !.encVersion = 1],
+  [Frame EXCEPT !.encLen = 1120],
+  [Frame EXCEPT !.encLen = 1122],
+  [Frame EXCEPT !.encValid = FALSE],
+  [Frame EXCEPT !.blockVersion = 1],
+  [Frame EXCEPT !.blockLen = 60]
+}
+
+VARIABLE opened
+GoodFrames == {Frame, [Frame EXCEPT !.blockLen = 62]}
+\* Promise: the opener accepts the floor and larger blocks but no malformed frame.
+INV_AcceptedBlockVersion == opened = GoodFrames
+
+\* Rust fetches twice; the external legacy requester only generates traffic.
+Requesters == {"rust", "legacy"}
+Responders == {"rust", "legacy", "rogue", "spoofed"}
+RequestFor(r) ==
+  IF r = "legacy" THEN Legacy(Bare)
+  ELSE IF Fault("AdvertisesX25519") THEN Bare ELSE Good
+
+\* A rogue can send a classical reply or claim another responder's name.
 FormFor(resp, req) ==
-  IF resp = "rust" THEN
-    IF Fault("ServeBeforeParse") THEN
-      IF req.keyLen = 32 THEN "Classical" ELSE "Hybrid"
-    ELSE IF DispatchRequest(req) = "accept" THEN
-      IF Fault("DropCombinerHalf") THEN "HybridWeak" ELSE "Hybrid"
-    ELSE IF Fault("RefusalCarriesKey") THEN "Classical"
-    ELSE IF Fault("LegacyTopicServes") /\ req.topic = "encryption" THEN "Hybrid"
-    ELSE "Refusal"
-  ELSE IF resp = "legacy" THEN
-    IF req.keyLen = 32 THEN "Classical" ELSE "Refusal"
-  ELSE IF resp = "rogue" THEN
-    "Classical"
-  ELSE
-    "Hybrid"
+  IF resp = "rust" THEN Serve(req).form
+  ELSE IF resp = "legacy" THEN IF req.len = 32 THEN "Classical" ELSE "Refusal"
+  ELSE IF resp = "rogue" THEN "Classical" ELSE "Hybrid"
 
-\* A reply carries the fields of the request it answers so the receiver can
-\* run the same entry checks, plus the encapsulation and sealed-block shape.
-MakeReply(r, resp) ==
-  LET req == RequestFor(r)
-      form == FormFor(resp, req)
-      hybrid == form \in {"Hybrid", "HybridWeak"}
-  IN [from |-> FromFor(resp),
-      sealer |-> SealerFor(resp),
-      to |-> r,
-      round |-> round[r],
-      topic |-> req.topic,
-      keyVersion |-> req.keyVersion,
-      keyLen |-> req.keyLen,
-      keyValid |-> req.keyValid,
-      form |-> form,
-      encVersion |-> IF hybrid THEN VERSION ELSE 0,
-      encLen |-> IF hybrid THEN ENCAPSULATION_SIZE ELSE 32,
-      encValid |-> hybrid,
-      blockVersion |-> IF Fault("OpenIgnoresVersion") THEN 1 ELSE VERSION,
-      blockLen |-> MIN_SEALED_SIZE]
+\* Keep the destination, request key generation and actual and claimed senders.
+MakeReply(r, n, resp) ==
+  [to |-> r, round |-> n, form |-> FormFor(resp, RequestFor(r)),
+   from |-> IF resp = "spoofed" THEN "rust" ELSE resp,
+   sealer |-> IF resp = "spoofed" THEN "rogue" ELSE resp]
 
-NoReply(r) ==
-  [from |-> "none",
-   sealer |-> "none",
-   to |-> r,
-   round |-> 1,
-   topic |-> "encryption/v1",
-   keyVersion |-> 0,
-   keyLen |-> 0,
-   keyValid |-> FALSE,
-   form |-> "Refusal",
-   encVersion |-> 0,
-   encLen |-> 0,
-   encValid |-> FALSE,
-   blockVersion |-> 0,
-   blockLen |-> 0]
+VARIABLES round, wire, accepted
+vars == <<round, wire, accepted, served, opened>>
 
-Replies == [
-  from : {"none", "rust", "legacy", "rogue"},
-  sealer : {"none", "rust", "legacy", "rogue"},
-  to : Requesters,
-  round : 1..2,
-  topic : {"encryption", "encryption/v1"},
-  keyVersion : {0, VERSION},
-  keyLen : {0, 32, PUBLIC_KEY_SIZE},
-  keyValid : BOOLEAN,
-  form : Forms,
-  encVersion : {0, VERSION},
-  encLen : {0, 32, ENCAPSULATION_SIZE},
-  encValid : BOOLEAN,
-  blockVersion : {0, 1, VERSION},
-  blockLen : {0, MIN_SEALED_SIZE}
-]
-
-vars == <<round, asked, answered, reply, harvested, accepted, stolen,
-          stolenOpened, quantum>>
-
+\* At most one accepted reply for the single block in this fetch.
 TypeOK ==
   /\ Faults \subseteq FaultNames
-  /\ round \in [Requesters -> 1..2]
-  /\ asked \in [Requesters -> BOOLEAN]
-  /\ answered \in [Requesters -> BOOLEAN]
-  /\ reply \in [Requesters -> Replies]
-  /\ harvested \in [Requesters -> BOOLEAN]
-  /\ accepted \in [Requesters -> BOOLEAN]
-  /\ stolen \in [Requesters -> BOOLEAN]
-  /\ stolenOpened \in [Requesters -> BOOLEAN]
-  /\ quantum \in BOOLEAN
+  /\ round \in 0..2
+  /\ wire \subseteq {MakeReply(r, n, p) : r \in Requesters, n \in 1..2, p \in Responders}
+  /\ accepted \subseteq wire /\ Cardinality(accepted) <= 1
+  /\ \A rep \in accepted : rep.to = "rust"
 
+\* No Rust request is active yet.
 Init ==
-  /\ round = [r \in Requesters |-> 1]
-  /\ asked = [r \in Requesters |-> FALSE]
-  /\ answered = [r \in Requesters |-> FALSE]
-  /\ reply = [r \in Requesters |-> NoReply(r)]
-  /\ harvested = [r \in Requesters |-> FALSE]
-  /\ accepted = [r \in Requesters |-> FALSE]
-  /\ stolen = [r \in Requesters |-> FALSE]
-  /\ stolenOpened = [r \in Requesters |-> FALSE]
-  /\ quantum = FALSE
+  /\ round = 0 /\ wire = {} /\ accepted = {}
+  \* Run the independent frame probes once, before exploring reply order.
+  /\ served = [req \in Requests |-> Serve(req)]
+  /\ opened = {f \in GoodFrames \cup BadFrames : OpenFrame(f)}
 
-Ask(r) ==
-  /\ ~asked[r]
-  /\ asked' = [asked EXCEPT ![r] = TRUE]
-  /\ UNCHANGED <<round, answered, reply, harvested, accepted, stolen,
-                 stolenOpened, quantum>>
+\* A fresh fetch forgets local success but not recorded traffic.
+Ask ==
+  /\ round < 2
+  /\ round' = round + 1
+  /\ accepted' = {}
+  /\ UNCHANGED wire
 
+\* One reply per responder per request. Neither refusals nor later replies
+\* overwrite a previous reply. Legacy traffic only exercises Rust service.
 Answer(r, resp) ==
-  /\ asked[r]
-  /\ ~answered[r] \/ reply[r].round # round[r]
-  /\ asked' = [asked EXCEPT ![r] = FALSE]
-  /\ answered' = [answered EXCEPT ![r] = TRUE]
-  /\ reply' = [reply EXCEPT ![r] = MakeReply(r, resp)]
-  /\ harvested' = [harvested EXCEPT ![r] = FALSE]
-  /\ accepted' = [accepted EXCEPT ![r] = FALSE]
-  /\ stolenOpened' = [stolenOpened EXCEPT ![r] = FALSE]
-  /\ UNCHANGED <<round, stolen, quantum>>
+  /\ IF r = "rust" THEN round > 0 ELSE resp = "rust"
+  /\ wire' = wire \cup {MakeReply(r, IF r = "rust" THEN round ELSE 1, resp)}
+  /\ UNCHANGED <<round, accepted>>
 
-Rotate(r) ==
-  /\ round[r] = 1
-  /\ ~stolen[r]
-  /\ round' = [round EXCEPT ![r] = 2]
-  /\ asked' = [asked EXCEPT ![r] = FALSE]
-  /\ accepted' = [accepted EXCEPT ![r] = FALSE]
-  /\ UNCHANGED <<answered, reply, harvested, stolen, stolenOpened, quantum>>
-
-\* A stolen request key is confined to the round it came from by rotating.
-StealAndRotate(r) ==
-  /\ round[r] = 1
-  /\ ~stolen[r]
-  /\ round' = [round EXCEPT ![r] = 2]
-  /\ asked' = [asked EXCEPT ![r] = FALSE]
-  /\ accepted' = [accepted EXCEPT ![r] = FALSE]
-  /\ stolen' = [stolen EXCEPT ![r] = TRUE]
-  /\ UNCHANGED <<answered, reply, harvested, stolenOpened, quantum>>
-
-OpenWithStolen(r) ==
-  /\ stolen[r]
-  /\ answered[r]
-  /\ reply[r].round < round[r]
-  /\ stolenOpened' = [stolenOpened EXCEPT ![r] = TRUE]
-  /\ UNCHANGED <<round, asked, answered, reply, harvested, accepted,
-                 stolen, quantum>>
-
-GetQuantum ==
-  /\ ~quantum
-  /\ quantum' = TRUE
-  /\ UNCHANGED <<round, asked, answered, reply, harvested, accepted,
-                 stolen, stolenOpened>>
-
-Harvest(r) ==
-  /\ quantum
-  /\ answered[r]
-  /\ reply[r].form \in {"Classical", "HybridWeak"}
-  /\ harvested' = [harvested EXCEPT ![r] = TRUE]
-  /\ UNCHANGED <<round, asked, answered, reply, accepted, stolen,
-                 stolenOpened, quantum>>
-
-\* RequestKey::decapsulate followed by ReplyOpener::open. Keys bind the
-\* requester key, encapsulation and responder peer-id context in derive_keys;
-\* a different context produces different keys, so opening fails before the
-\* block can be accepted. The Fault("DropContext") mutant drops that input.
-OpenReply(r) ==
-  LET rep == reply[r] IN
-  /\ answered[r]
+\* Refusals do not end the stream. Only Rust's requester is under test.
+Accept(rep) ==
+  /\ rep.to = "rust" /\ accepted = {}
   /\ rep.form # "Refusal"
-  /\ (Fault("AcceptsClassical") \/ rep.form # "Classical")
-  /\ (Fault("AcceptsClassical") \/ (rep.encVersion = VERSION
-      /\ rep.encLen = ENCAPSULATION_SIZE /\ rep.encValid))
-  /\ (Fault("OpenIgnoresVersion") \/ rep.blockVersion = VERSION)
-  /\ rep.blockLen >= MIN_SEALED_SIZE
+  /\ IF rep.form = "Classical" THEN Fault("AcceptsClassical") ELSE OpenFrame(Frame)
   /\ (Fault("DropContext") \/ rep.sealer = rep.from)
+  \* Plant the replay only after a current reply and a refusal have arrived.
+  /\ (rep.round = round \/
+      (Fault("AcceptOldRound") /\ MakeReply("rust", round, "rust") \in wire
+       /\ MakeReply("rust", round, "legacy") \in wire))
+  /\ accepted' = {rep}
+  /\ UNCHANGED <<round, wire>>
 
-Accept(r) ==
-  /\ OpenReply(r)
-  /\ (reply[r].round = round[r] \/ Fault("AcceptOldRound"))
-  /\ accepted' = [accepted EXCEPT ![r] = TRUE]
-  /\ UNCHANGED <<round, asked, answered, reply, harvested, stolen,
-                 stolenOpened, quantum>>
-
-Next ==
-  \/ \E r \in Requesters : Ask(r)
+Exchange ==
+  \/ Ask
   \/ \E r \in Requesters, resp \in Responders : Answer(r, resp)
-  \/ \E r \in Requesters : Rotate(r)
-  \/ \E r \in Requesters : StealAndRotate(r)
-  \/ \E r \in Requesters : OpenWithStolen(r)
-  \/ GetQuantum
-  \/ \E r \in Requesters : Harvest(r)
-  \/ \E r \in Requesters : Accept(r)
-
+  \/ \E rep \in wire : Accept(rep)
+Next == Exchange /\ UNCHANGED <<served, opened>>
 Spec == Init /\ [][Next]_vars
 
-\* Promise: a reply from an honest responder of this line is never broken by
-\* the quantum harvester, and a node of this line asks for a key only from a
-\* rogue peer's classical downgrade after advertising the hybrid key itself.
+\* Promise: no Rust sealer exposes a key to a classical-only harvest, and
+\* only a rogue sends a classical downgrade to a Rust requester.
 INV_HarvestLearnsNoKeyOfThisLine ==
-  \A r \in Requesters :
-    harvested[r] =>
-      /\ reply[r].from # "rust"
-      /\ (r = "rust" => reply[r].from = "rogue")
+  \A rep \in wire : rep.form \in {"Classical", "HybridWeak"} =>
+    /\ rep.sealer # "rust"
+    /\ (rep.to = "rust" => rep.sealer = "rogue")
 
-\* Promise: a node of this line never uses a key from a classical reply.
-INV_UsesOnlyHybrid ==
-  \A r \in Requesters : accepted[r] => reply[r].form # "Classical"
-
-\* Promise: the rust responder refuses every request that the production
-\* dispatch refuses; a refusal carries no key block.
-INV_RefusalCarriesNoKey ==
-  \A r \in Requesters :
-    (answered[r] /\ reply[r].from = "rust" /\ reply[r].sealer = "rust"
-     /\ DispatchIncoming(reply[r].topic, reply[r].keyVersion,
-                         reply[r].keyLen, reply[r].keyValid) # "accept")
-    => reply[r].form = "Refusal"
-
-\* Promise: a reply used in the current round is bound to its claimed sender
-\* through the decapsulation context and carries the version 2 block.
-INV_AcceptedContextBound ==
-  \A r \in Requesters : accepted[r] => reply[r].sealer = reply[r].from
-
-INV_AcceptedBlockVersion ==
-  \A r \in Requesters : accepted[r] => reply[r].blockVersion = VERSION
-
-\* Promise: a reply from an earlier key round cannot be accepted after the
-\* requester rotated to a fresh key.
-INV_AcceptedCurrentRound ==
-  \A r \in Requesters : accepted[r] => reply[r].round = round[r]
-
-\* Promise: opening with a stolen request key reaches only the round whose key
-\* was stolen, never the replacement key created by rotation.
-INV_StolenKeyOnlyOldRounds ==
-  \A r \in Requesters :
-    stolenOpened[r] => stolen[r] /\ reply[r].round < round[r]
-
+\* Promise: only hybrid replies supply the requested block.
+INV_UsesOnlyHybrid == \A rep \in accepted : rep.form = "Hybrid"
+\* Promise: the claimed responder sealed the accepted block.
+INV_AcceptedContextBound == \A rep \in accepted : rep.sealer = rep.from
+\* Promise: a recorded reply cannot supply a new fetch.
+INV_AcceptedCurrentRound == \A rep \in accepted : rep.round = round
 ====

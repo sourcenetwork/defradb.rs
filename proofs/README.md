@@ -346,13 +346,14 @@ abstract and which marker a bounded pass reaches first is out of scope.
 
 ## Pinc dependency
 
-DefraDB's pinc transport pins `pinc` 0.1.0. Its handshake, hybrid identity and
-record proofs live upstream rather than being copied here:
-[`Handshake.tla`](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/Handshake.tla)
+DefraDB patches `pinc` 0.1.0 via `vendor/pinc` to add `Identity::from_seed_alg`.
+These upstream proofs are pinned to the base revision in `vendor/pinc/.cargo_vcs_info.json`,
+not a proof of the local patch:
+[`Handshake.tla`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/Handshake.tla)
 with `Handshake_xbroken.cfg`, `Handshake_pskleak.cfg` and
-`Handshake_bothbroken.cfg`, [`TraceHandshake.tla`](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/TraceHandshake.tla),
-[`CryptoIdentity.tla`](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/CryptoIdentity.tla),
-and [`HandshakeHybrid.lean`](https://github.com/sourcenetwork/pinc/blob/master/proofs/lean/Pinc/HandshakeHybrid.lean).
+`Handshake_bothbroken.cfg`, [`TraceHandshake.tla`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/TraceHandshake.tla),
+[`CryptoIdentity.tla`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/CryptoIdentity.tla),
+and [`HandshakeHybrid.lean`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/lean/Pinc/HandshakeHybrid.lean).
 `PincHybridIdentity.tla` and `PincHybridIdentity.lean` therefore model
 DefraDB's checks around `pinc_crypto::verify_node` and `NodeId::matches`: exact
 lengths, mismatch-first binding, both hybrid signature halves, the `04.` plus

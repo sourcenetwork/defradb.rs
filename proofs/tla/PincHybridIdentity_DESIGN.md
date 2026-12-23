@@ -31,9 +31,9 @@ hybrid key), mismatch before length/signature checks, both signature halves
 (64-byte Ed25519, 3,373-byte hybrid signature), `04.` plus 64 lowercase hex for
 hybrid node ids, and the 64- or 5,357-byte local-link proof forms. Acceptance is
 computed from these operators over representative node, key and signature
-records. The RED configurations plant one concrete regression each (skip the
-Ed25519 half, skip ML-DSA-65, accept a missing hybrid key, skip key binding, or
-skip legacy key binding); the GREEN configuration keeps every check.
+records. Literal expected results check error precedence as well as success.
+RED cases also exercise text parsing, proof lengths and restart stability.
+P-256 (`02.`) and ML-DSA-65 (`03.`) are valid in pinc but outside this model.
 
 `proofs/lean/PincHybridIdentity.lean` models `NodeId::matches`, `verify`,
 `verify_node`, `verify_origin`, exact key/signature lengths, the hybrid node-id
@@ -57,20 +57,20 @@ upstream pinc.
 
 ## Upstream pinc proofs
 
-DefraDB consumes pinc 0.1.0 rather than implementing its handshake. The
-upstream repository carries the handshake and identity proofs this layer relies
-on:
+DefraDB patches `pinc` 0.1.0 via `vendor/pinc` to add `Identity::from_seed_alg`.
+These upstream proofs are pinned to the base revision in `vendor/pinc/.cargo_vcs_info.json`,
+not a proof of the local patch:
 
-- [Handshake.tla](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/Handshake.tla)
+- [Handshake.tla](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/Handshake.tla)
   with `Handshake_xbroken.cfg`, `Handshake_pskleak.cfg` and
-  `Handshake_bothbroken.cfg` cover broken signature halves, pre-shared-secret
-  leakage and both halves;
-- [TraceHandshake.tla](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/TraceHandshake.tla)
+  `Handshake_bothbroken.cfg` model X25519 failure, pre-shared-secret leakage,
+  and failure of both X25519 and ML-KEM respectively. Signatures remain ideal;
+- [TraceHandshake.tla](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/TraceHandshake.tla)
   validates a recorded handshake trace;
-- [CryptoIdentity.tla](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/CryptoIdentity.tla)
-  and [CryptoIdentity.lean](https://github.com/sourcenetwork/pinc/blob/master/proofs/lean/Pinc/CryptoIdentity.lean)
+- [CryptoIdentity.tla](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/CryptoIdentity.tla)
+  and [CryptoIdentity.lean](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/lean/Pinc/CryptoIdentity.lean)
   model the identity primitives;
-- [HandshakeHybrid.lean](https://github.com/sourcenetwork/pinc/blob/master/proofs/lean/Pinc/HandshakeHybrid.lean)
+- [HandshakeHybrid.lean](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/lean/Pinc/HandshakeHybrid.lean)
   proves the hybrid handshake case.
 
 DefraDB does not copy those proofs here. This model covers the extra checks

@@ -2,7 +2,8 @@
 # PincHybridIdentity: exact-length hybrid and legacy origin acceptance
 
 A pinc node proves an origin with a node id, a public key, and a signature.
-The node id is either the bare 32-byte Ed25519 key or a tagged hybrid id: the
+This model covers Ed25519 and hybrid only. Rust also accepts P-256 (`02.`)
+and ML-DSA-65 (`03.`), outside this domain. Here the node id is either the bare 32-byte Ed25519 key or a tagged hybrid id: the
 algorithm tag `04.` followed by 64 lowercase hex characters of a 32-byte digest.
 `NodeId::matches` binds the public key to the claimed id before `verify` checks
 the signature, so a key for another node fails as a node-id mismatch even when
