@@ -144,14 +144,18 @@ pub use config::PeerKeySource;
 #[cfg(feature = "p2p")]
 pub use config::PincConfig;
 #[cfg(feature = "p2p")]
+pub use config::ReplicatorChangeGateHandle;
+#[cfg(feature = "p2p")]
 pub use config::SyncTuning;
 pub use config::{
-    ActionStartGateHandle, BackupExportGateHandle, CommitGateHandle, DocumentAcpConfig,
-    IndexBuildGateHandle, NodeConfig, NodeSigning, Persistence, ReplicationFilterHandle,
-    SigningKey, TransportConfig,
+    ActionStartGateHandle, BackupExportGateHandle, CommitGateHandle, CompiledQueryGateHandle,
+    DocumentAcpConfig, IndexBuildGateHandle, NodeConfig, NodeSigning, Persistence,
+    ReplicationFilterHandle, SigningKey, TransportConfig,
 };
 /// The hook [`NodeBuilder::with_backup_export_gate`] takes.
 pub use db::backup::{ExportGate, ExportStep};
+/// The hook [`NodeBuilder::with_compiled_query_gate`] takes, and the stop a gated round waits on.
+pub use db::compiled_queries::{CompiledQueryGate, CompiledQueryGateWait, QueryGateStop};
 /// The hook [`NodeBuilder::with_index_build_gate`] takes.
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
@@ -168,6 +172,8 @@ pub use defra_p2p_adapter::{
     ReplicationFilter, ReplicationFilters, ReplicatorPushOptions, ReplicatorPushOptionsState,
     TransportPeerId,
 };
+#[cfg(feature = "p2p")]
+pub use defra_p2p_adapter::{ReplicatorChange, ReplicatorChangeGate, ReplicatorChangeWait};
 /// The pinc transport crate whose types `PincConfig` and the stream
 /// protocol API name (`PincAllowlistConfig`, `StreamProtocol`,
 /// `StreamHandler`, `parse_public_peer_addr`, ...), so an embedder needs no
@@ -549,7 +555,8 @@ impl Node {
         })
     }
 
-    /// Subscribe to DefraDB events.
+    /// Subscribe to DefraDB events. The subscription ends when the node shuts
+    /// down: [`Node::shutdown`] closes the event bus.
     pub fn subscribe(&self, event_names: &[EventName]) -> events::Subscription {
         self.event_bus.subscribe(event_names)
     }
@@ -972,6 +979,11 @@ impl Node {
                 tracing::warn!(%error, "shutdown could not end the transactions left open");
             }
         }
+
+        // No request or peer opens a subscription or writes through the node
+        // any more: the event bus closes, so a subscription an embedder still
+        // holds ends instead of waiting for an update that cannot come.
+        self.event_bus.close();
 
         // Nothing reaches the compiled queries any more: the job task is stopped and its round
         // waited for (`defra.node_options.compiled_queries.cache`), every request is drained and
@@ -1511,6 +1523,9 @@ mod vera_mode_signing_tests;
 
 #[cfg(all(test, feature = "http"))]
 mod http_signing_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod shutdown_bus_tests;
 
 #[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
 mod export_stop_tests;

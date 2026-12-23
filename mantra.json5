@@ -22,12 +22,16 @@
             // the NAC walk directly (preparation, a batch, a turn, an export
             // step, the direct mutation API), which only a testo client's
             // GraphQL request reaches end to end.
-            { path: "crates/engine/query/src/runner/", source: "content", pattern: "scoped_fetcher_install_tests.rs" },
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
             // The transaction test pins an inactive writer during definition deletion.
-            { path: "crates/database/db/src/txn/", source: "content", pattern: "catalog.rs" },
+            { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
+            // The node's shutdown closes the event bus an embedder's
+            // Node::subscribe holds; no testo client can hold a subscription
+            // across Node::shutdown.
+            { path: "crates/entry-points/defra-node/src/", source: "content", pattern: "*/shutdown_bus_tests.rs" },
             // External ACP view cleanup tests exercise provider races that no
             // testo client can order across the provider and transaction.
             { path: "crates/database/db/tests/access/", source: "content", pattern: "*.rs" },
@@ -84,6 +88,11 @@
             // it until filtered sync's p2p service (#4044) calls it, so its
             // tests drive the walk in the `prolly` crate.
             { path: "crates/foundation/prolly/", source: "content", pattern: "*.rs" },
+            // Prolly node publication and reclaim: nothing a client calls
+            // publishes a root until filtered sync's drain (#4044) does, so
+            // the stores and the drain's transaction view test them.
+            { path: "crates/engine/storage/", source: "content", pattern: "*.rs" },
+            { path: "crates/engine/datastore/", source: "content", pattern: "*.rs" },
             // A piece store's layout, and the value ceiling a profile sets on it:
             // no testo client constructs a piece store yet, and none configures
             // a store's value ceiling, so the tests drive the store directly.

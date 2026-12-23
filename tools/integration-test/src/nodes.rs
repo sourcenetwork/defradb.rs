@@ -163,6 +163,11 @@ pub struct NodeSpec {
     pub compiled_query_sharing: Option<bool>,
     /// The on-disk limit of the compiled queries; `None` keeps the default.
     pub compiled_query_cache_bytes: Option<u64>,
+    /// The gate the node's replicator adds and removals pass between their
+    /// durable write and their live apply; it lives across a restart.
+    pub replicator_gate: Option<Arc<crate::replicator_gate::TestReplicatorGate>>,
+    /// The gate every compiled-query round passes before it runs.
+    pub compiled_query_gate: Option<Arc<crate::compiled_query_gate::TestCompiledQueryGate>>,
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.
     pub stream: Option<crate::actions::stream::StreamNodeSpec>,
@@ -306,13 +311,15 @@ impl NodeSpec {
             && (client_type != ClientType::GoHttp || self.needs_rust_node())
     }
 
-    /// Admission limits, replay pacing, a loaded Go config, a refused-reads
-    /// hook, a write validator, a replication filter, a Badger datastore, a
-    /// relaying hub, a pinc bind, bootstrap peers and an inbound allowlist are
-    /// a Rust node's options: under go-http such a node is a Rust node reached
-    /// over HTTP, as rust-http does.
+    /// Admission limits, a replicator gate, replay pacing, a loaded Go
+    /// config, a refused-reads hook, a write validator, a replication
+    /// filter, a Badger datastore, a relaying hub, a pinc bind, bootstrap
+    /// peers and an inbound allowlist are a Rust node's options: under
+    /// go-http such a node is a Rust node reached over HTTP, as rust-http
+    /// does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
+            || self.replicator_gate.is_some()
             || self.replay_pacing.is_some()
             || self.go_config
             || self.max_join_rows.is_some()
@@ -325,6 +332,7 @@ impl NodeSpec {
             || self.write_validator.is_some()
             || self.replication_filter.is_some()
             || self.merge_hold.is_some()
+            || self.compiled_query_gate.is_some()
             || self.relay_hub
             || self.without_hub
             || self.pinc_bind.is_some()
@@ -803,6 +811,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(bytes) = spec.compiled_query_cache_bytes {
         builder = builder.with_compiled_query_cache_bytes(bytes);
     }
+    if let Some(gate) = &spec.compiled_query_gate {
+        builder = builder.with_compiled_query_gate(gate.clone());
+    }
     if spec.max_join_rows.is_some() || spec.max_fragment_nesting.is_some() {
         let mut limits = query::QueryLimits::default();
         if let Some(rows) = spec.max_join_rows {
@@ -963,6 +974,9 @@ fn pinc_transport(
         if let Some(max) = limits.max_doc_sync_request_doc_ids {
             config.sync.max_doc_sync_request_doc_ids = max;
         }
+    }
+    if let Some(gate) = &spec.replicator_gate {
+        config.replicator_change_gate = Some(defra_node::ReplicatorChangeGateHandle(gate.clone()));
     }
     if let Some(pacing) = &spec.replay_pacing {
         config.sync.replay_rate_limit_burst = pacing.burst;
