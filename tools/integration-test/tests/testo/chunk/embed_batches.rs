@@ -1,4 +1,5 @@
 use integration_test::actions::{EmbeddingModel, Outcome};
+use integration_test::m;
 use integration_test::scenario::Common;
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -63,13 +64,14 @@ fn a_failed_call_of_a_write_embeds_no_text_twice() {
         .into(),
         update_article("article", &edited.concat()),
         vectors_written(None),
-        // Each text once: a failed call answered none of its texts.
+        // Each text once: a failed call answered none of its texts, after
+        // the page it was asked for failed all three of its attempts.
         EmbeddingModel {
-            expected_data: json!({ "embedded": expected }),
-            common: Common {
-                unordered: vec!["/embedded".into()],
-                ..Default::default()
-            },
+            counts_requests: true,
+            expected_data: m::object(json!({
+                "embedded": m::unordered(json!(expected)),
+                "failedRequests": m::length(3),
+            })),
             ..Default::default()
         }
         .into(),

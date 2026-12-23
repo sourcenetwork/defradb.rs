@@ -101,6 +101,8 @@ struct Model {
     short: Atom<Vec<(String, String)>>,
     /// How many texts each answered request asked for.
     requests: Atom<Vec<(String, usize)>>,
+    /// How many texts each request a scripted `Fail` answered 500 to asked for.
+    failed_requests: Atom<Vec<(String, usize)>>,
     /// The model names that answer each request only after this many ms.
     delays: Atom<Vec<(String, u64)>>,
     /// Each model name's calls, scripted by the place of the call in them.
@@ -133,6 +135,7 @@ fn model() -> &'static Model {
             marked_refused: Atom::new(Vec::new()),
             short: Atom::new(Vec::new()),
             requests: Atom::new(Vec::new()),
+            failed_requests: Atom::new(Vec::new()),
             delays: Atom::new(Vec::new()),
             outcomes: Atom::new(Vec::new()),
             calls: Atom::new(Vec::new()),
@@ -328,6 +331,11 @@ fn answer(mut stream: TcpStream) {
     }
     let scripted = outcome(&name);
     if scripted == Outcome::Fail {
+        model().failed_requests.rcu(|failed| {
+            let mut failed = failed.clone();
+            failed.push((name.clone(), texts.len()));
+            failed
+        });
         refuse(&mut stream, "500 Internal Server Error", &texts, &key);
         return;
     }
@@ -471,8 +479,10 @@ fn decimal_with_commas(value: u32) -> String {
 /// `shortens` answers a text with that part with two dimensions; an empty
 /// part ends that. `awaits_request` waits until a request is held back, and
 /// `counts_requests` adds how many texts each answered request of the run
-/// asked for. `maxInputTokens` makes it refuse a text of more tokens, a token
-/// being a character, naming the limit, and report the limit in its metadata;
+/// asked for under `requests`, and each request a scripted `fail` answered
+/// 500 to under `failedRequests`. `maxInputTokens` makes it refuse a text of
+/// more tokens, a token being a character, naming the limit, and report the
+/// limit in its metadata;
 /// `unreportedLimit` refuses the same way but reports no metadata limit;
 /// `refusalNamesLimit` makes that refusal name the limit. `outcomes` scripts
 /// the run's requests one by one, in arrival order: entry `n` decides what the
@@ -704,6 +714,15 @@ impl Op for EmbeddingModel {
                 .collect();
             requests.sort_unstable_by(|a, b| b.cmp(a));
             result["requests"] = json!(requests);
+            let mut failed: Vec<usize> = model
+                .failed_requests
+                .load_clone()
+                .into_iter()
+                .filter(|(model, _)| *model == name)
+                .map(|(_, texts)| texts)
+                .collect();
+            failed.sort_unstable_by(|a, b| b.cmp(a));
+            result["failedRequests"] = json!(failed);
         }
         Ok(result)
     }
