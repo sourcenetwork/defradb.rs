@@ -2,9 +2,11 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod generation_scope;
 mod ops;
 mod positions;
 mod pull;
+mod push_gate;
 mod pushed_admission;
 mod single_blocks;
 mod view_tree;

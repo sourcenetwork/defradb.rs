@@ -84,11 +84,19 @@ impl DB {
         });
     }
 
-    /// Whether the versions of the view `collection_id` that committed are
-    /// sent: only while the view is eligible for sync here, by a snapshot
-    /// read as they are about to go (`defra.view.sync.eligibility.ineligible`).
-    pub async fn view_versions_send(&self, collection_id: &str) -> Result<bool> {
-        match self.view_sync_refusal(collection_id).await? {
+    /// Whether the versions of the definition `definition` of the view
+    /// `collection_id` that committed are sent: only while the view is
+    /// eligible for sync here, in the generation of that definition too, by
+    /// a snapshot read as they are about to go
+    /// (`defra.view.sync.eligibility.ineligible`,
+    /// `defra.view.sync.eligibility.scope_refusal`).
+    pub async fn view_versions_send(&self, collection_id: &str, definition: &str) -> Result<bool> {
+        let txn = self.new_txn(true).await?;
+        let refusal = self
+            .view_generation_refusal_in(&txn, collection_id, definition)
+            .await;
+        let _ = txn.discard();
+        match refusal? {
             None => Ok(true),
             Some(refusal) => {
                 tracing::debug!(collection_id, %refusal, "an ineligible view's versions are not pushed");
@@ -127,10 +135,11 @@ impl DB {
             });
         }
         let shape = self.group_shape(&version).await?;
+        let definition_id = definition.to_string();
         let txn = self.new_txn(true).await?;
         let read = async {
             let eligible_here = self
-                .view_sync_refusal_in(&txn, collection_id)
+                .view_generation_refusal_in(&txn, collection_id, &definition_id)
                 .await?
                 .is_none();
             let record = views::generation::read_record(&txn.headstore()?, version.root_id).await?;
@@ -144,14 +153,11 @@ impl DB {
         .await;
         let _ = txn.discard();
         let (eligible_here, record, role_now) = read?;
-        let definition_id = definition.to_string();
         let building = record
             .building
             .as_ref()
             .is_some_and(|generation| generation.version_id == definition_id);
-        let served_or_building = [record.serving.as_ref(), record.building.as_ref()]
-            .into_iter()
-            .flatten()
+        let served_or_building = views::sync::taking_generations(&record)
             .any(|generation| generation.version_id == definition_id);
         let checked = check_pushed(pushed, definition, &shape);
         if let Err(error) = &checked {

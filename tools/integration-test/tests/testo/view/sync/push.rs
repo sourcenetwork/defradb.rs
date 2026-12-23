@@ -417,3 +417,42 @@ fn a_replicator_for_every_collection_leaves_out_a_view_that_does_not_sync() {
     ]);
     run(integration_test::scenario_id!(), actions);
 }
+
+/// db0 and db1 each maintain `UserView` over a `User` holding John, then
+/// each adds Fred, so both wrote Fred's version independently: db1 holds
+/// it as a head when db0 pushes it. db1 still refuses the push with
+/// `ViewMaintainedHere`, which comes before the acknowledgement of a held
+/// head.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.push.refusal")]
+#[mantra_macros::req_test("defra.view.sync.admission.maintained_refusal")]
+fn a_maintaining_node_refuses_a_push_of_a_version_it_already_holds() {
+    let mut actions = vec![
+        node("db0"),
+        node("db1"),
+        users("db0", "type User { name: String }"),
+        user("db0", "John"),
+    ];
+    actions.extend(user_view());
+    actions.extend([
+        users("db1", "type User { name: String }"),
+        user("db1", "John"),
+        connect("db0", "db1"),
+        receive("db1"),
+        user("db1", "Fred"),
+        RefreshViews {
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        served("db1", &["Fred", "John"]),
+        replicate("db1"),
+        user("db0", "Fred"),
+    ]);
+    actions.extend(refresh());
+    actions.extend([
+        refused("db1", ViewPushRefusal::ViewMaintainedHere, 1),
+        served("db1", &["Fred", "John"]),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}

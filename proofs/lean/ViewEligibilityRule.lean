@@ -39,7 +39,10 @@ never happen:
 - the decision reading anything but the node's own definitions;
 - two checks of the same definitions naming different sources;
 - a version admitted by a node on which the view is not eligible, because only the sender
-  checked.
+  checked;
+- a node that maintains the view taking another node's version of it while admission on
+  maintaining nodes is not built: until then only a view-only peer takes versions from peers
+  (`defra.view.sync.admission.maintained_refusal`).
 
 The proofs:
 - `eligible_iff`: the rule, as the issue states it;
@@ -60,12 +63,24 @@ The proofs:
   RED witness `red_send_only_check_admits_ineligible`: with the check on the sender only, a
   receiver whose source has a policy admits a version of a view not eligible on it;
 - `receive_take_needs_all`, `receive_ineligible_never_taken`, `receive_maintained_never_taken`,
-  `receive_invalid_last`: the receive gate's verdict, with its refusals in the order the user
-  chose: a view not held here is not served, a held view not eligible here is not syncable, a
-  view this node maintains takes no other node's versions yet (only a view-only peer takes
-  versions until admission on maintaining nodes is built), then the pushed definition must be
-  served or building, and last the pushed blocks must be valid, since checking a header needs
-  its view definition.
+  `receive_maintained_iff`, `receive_invalid_last`, `receive_precedence`: the receive gate's verdict, with its
+  refusals in the order the user chose: a view not held here is not served, a held view not
+  eligible here is not syncable, a view every live generation of which is maintained takes no
+  other node's versions yet (only view-only generations take versions until admission on
+  maintaining nodes is built), then a live view-only generation must have the pushed
+  definition, and last the pushed blocks must be valid, since checking a header needs its view
+  definition. A node that maintains the view refuses even a version it already holds as a head:
+  `ViewMaintainedHere` comes before that acknowledgement (`defra.view.sync.push.refusal`).
+  `receive_precedence` pins that order: each verdict is given exactly when every check before
+  it passes. The role belongs to each live generation, served or building, not to the node:
+  `admitsInto_view_only`: a taken push lands in no maintained generation;
+  `receive_during_role_change`: a node serving pulled output while it rebuilds takes a push
+  into that output only; RED witness `red_node_flag_refuses_served_output`: one node-wide flag
+  refuses that push, and the served output goes stale until the rebuild ends;
+- `syncDocuments_docIDs_first`, `syncDocuments_reason_before_maintained`,
+  `syncDocuments_maintained_iff`: a `SyncDocuments` of a view fails first for a non-empty
+  `docIDs`, then with the view listing's `Sync` reason, then with maintained-here, and with
+  maintained-here only when every live generation maintains the view.
 
 Rust this stands for:
 - `crates/foundation/schema/src/definition_validation/global_validators.rs`
@@ -79,11 +94,13 @@ Rust this stands for:
   `AddP2PCollections`, the replicator's collection check and `SyncDocuments` through
   `crates/database/db/src/view/sync_eligibility.rs` `DB::view_sync_refusal`; it reads the
   active definition's scope from `crates/database/views/src/grouping/mod.rs` `view_scope`. The
-  send and admission paths call it as they are built (stage 4);
+  send and admission paths call it as they are built (stage 4), with `generation_refusal`, the
+  scope of the generation each of them works on (`ViewEligibility`'s `GenOk`);
 - `crates/database/views/src/sync/arrival.rs` `Arrival::verdict`: the receive gate's verdict
   (`receive` here), in the same order, for the push to call; with `maintained` read from
-  `crates/database/views/src/sync/maintained.rs` `maintained_here`, which also keeps a pull
-  out of every generation a node that maintains the view builds or serves.
+  `crates/database/views/src/sync/maintained.rs` `maintained_here`, true only when every live
+  generation maintains the view, and `admitsInto` from `taking_generations`, the live view-only
+  generations, which also keep a pull out of every maintained generation.
 -/
 namespace ViewEligibilityRule
 
@@ -601,47 +618,190 @@ inductive Verdict where
   | invalid
   deriving DecidableEq
 
+-- One live generation of the view on the receiving node, as the receive gate sees it: the
+-- served one, or the one being built. A node changing role can hold one of each role at once
+-- (serving pulled output while it rebuilds the view from sources it has just gained), so the
+-- role belongs to the generation, not to the node.
+structure LiveGen where
+  -- This generation maintains the view: it is rebuilt from this node's own sources.
+  maintained : Bool
+  -- This generation's definition is the one the push names.
+  servesPushed : Bool
+  deriving DecidableEq
+
+-- The generations a taken push is admitted into: the live view-only ones under its definition.
+-- A maintained generation is never one of them.
+def admitsInto (gens : List LiveGen) : List LiveGen :=
+  -- Keep the view-only generations whose definition the push names.
+  gens.filter (fun g => !g.maintained && g.servesPushed)
+
 -- The verdict, in the order the user chose: a view this node does not hold is not served; a
--- held view not eligible here is not syncable; a view this node maintains takes nothing from
--- peers yet; otherwise the pushed definition must be served or building; and the blocks the
--- push carries must be valid under that definition.
-def receive (held eligibleHere maintained servedOrBuilding valid : Bool) : Verdict :=
+-- held view not eligible here is not syncable; a view every live generation of which is
+-- maintained takes nothing from peers yet; otherwise some live view-only generation must have
+-- the pushed definition; and the blocks the push carries must be valid under it.
+def receive (held eligibleHere : Bool) (gens : List LiveGen) (valid : Bool) : Verdict :=
   -- No definition of the view here: nothing to decide eligibility from.
   if !held then .notServed
   -- Not eligible here, whatever definition was pushed.
   else if !eligibleHere then .notSyncable
-  -- Maintained here: this node serves only the versions it writes, until admission on
-  -- maintaining nodes is built.
-  else if maintained then .maintainedHere
-  -- Eligible, but the pushed definition is not the one served or being built.
-  else if !servedOrBuilding then .notServed
+  -- Every live generation maintains the view: none would take another node's version, until
+  -- admission on maintaining nodes is built. A node with a live view-only generation goes on.
+  else if gens.all (·.maintained) then .maintainedHere
+  -- No live view-only generation has the pushed definition.
+  else if (admitsInto gens).isEmpty then .notServed
   -- Served, but a block it carries is invalid: the whole push is refused.
   else if !valid then .invalid
-  -- Eligible, served and valid: take it.
+  -- Eligible, taken by a view-only generation, and valid: take it.
   else .take
 
--- A push is taken only when the view is held and eligible here, not maintained here, its
--- definition is served or building, and every block it carries is valid.
-theorem receive_take_needs_all (held e m s v : Bool) (h : receive held e m s v = .take) :
-    held = true ∧ e = true ∧ m = false ∧ s = true ∧ v = true := by
-  -- Every combination, checked.
-  cases held <;> cases e <;> cases m <;> cases s <;> cases v <;> simp_all [receive]
+-- A push is taken only when the view is held and eligible here, some live view-only
+-- generation has its definition, and every block it carries is valid.
+theorem receive_take_needs_all (held e : Bool) (gens : List LiveGen) (v : Bool)
+    (h : receive held e gens v = .take) :
+    held = true ∧ e = true ∧ (admitsInto gens).isEmpty = false ∧ v = true := by
+  -- Name the two facts about the generations the verdict reads, and try every value.
+  unfold receive at h
+  cases ha : gens.all (·.maintained) <;> cases hi : (admitsInto gens).isEmpty <;>
+    rw [ha, hi] at h <;> cases held <;> cases e <;> cases v <;> simp at h <;> simp [hi]
 
--- A view not eligible here is never taken, whatever definition the push names.
-theorem receive_ineligible_never_taken (held m s v : Bool) : receive held false m s v ≠ .take := by
-  -- Every combination, checked.
-  cases held <;> cases m <;> cases s <;> cases v <;> simp [receive]
+-- A view not eligible here is never taken, whatever the generations or the push.
+theorem receive_ineligible_never_taken (held : Bool) (gens : List LiveGen) (v : Bool) :
+    receive held false gens v ≠ .take := by
+  -- The eligibility guard answers before any generation is looked at.
+  cases held <;> simp [receive]
 
--- A view this node maintains never takes another node's version, whatever the push carries.
-theorem receive_maintained_never_taken (held e s v : Bool) : receive held e true s v ≠ .take := by
-  -- Every combination, checked.
-  cases held <;> cases e <;> cases s <;> cases v <;> simp [receive]
+-- A node every live generation of which maintains the view never takes another node's version.
+theorem receive_maintained_never_taken (held e : Bool) (gens : List LiveGen) (v : Bool)
+    (hm : gens.all (·.maintained) = true) : receive held e gens v ≠ .take := by
+  -- The maintained guard answers before the definition and the blocks are looked at.
+  cases held <;> cases e <;> simp [receive, hm]
 
--- A push is called invalid only under a definition this node serves or builds for a view
--- eligible here and not maintained here: the one the blocks were checked against.
-theorem receive_invalid_last (held e m s v : Bool) (h : receive held e m s v = .invalid) :
-    held = true ∧ e = true ∧ m = false ∧ s = true ∧ v = false := by
-  -- Every combination, checked.
-  cases held <;> cases e <;> cases m <;> cases s <;> cases v <;> simp_all [receive]
+-- `ViewMaintainedHere` is given exactly when the view is held and eligible here and every live
+-- generation maintains it: never while a live view-only generation would take the push.
+theorem receive_maintained_iff (held e : Bool) (gens : List LiveGen) (v : Bool) :
+    receive held e gens v = .maintainedHere ↔
+      held = true ∧ e = true ∧ gens.all (·.maintained) = true := by
+  -- Name the two facts about the generations the verdict reads, and try every value.
+  unfold receive
+  cases ha : gens.all (·.maintained) <;> cases hi : (admitsInto gens).isEmpty <;>
+    cases held <;> cases e <;> cases v <;> simp
+
+-- A taken push is admitted into no maintained generation: the build a node runs from its own
+-- sources never holds another node's version.
+theorem admitsInto_view_only (gens : List LiveGen) (g : LiveGen) (h : g ∈ admitsInto gens) :
+    g.maintained = false := by
+  -- Membership in the filter means the filter's test passed.
+  simp [admitsInto] at h
+  -- Its first half is that the generation is view-only.
+  exact h.2.1
+
+-- The change of role, view-only to maintaining: the node serves pulled output (view-only) while
+-- it rebuilds from its own sources (maintained), both under the pushed definition. A valid push
+-- is taken, and it lands in the served output only, not in the build.
+theorem receive_during_role_change :
+    receive true true [⟨false, true⟩, ⟨true, true⟩] true = .take ∧
+      admitsInto [⟨false, true⟩, ⟨true, true⟩] = [⟨false, true⟩] := by
+  -- Both halves compute.
+  decide
+
+-- A push is called invalid only when the view is held and eligible here and a live view-only
+-- generation has its definition: the one the blocks were checked against.
+theorem receive_invalid_last (held e : Bool) (gens : List LiveGen) (v : Bool)
+    (h : receive held e gens v = .invalid) :
+    held = true ∧ e = true ∧ (admitsInto gens).isEmpty = false ∧ v = false := by
+  -- Name the two facts about the generations the verdict reads, and try every value.
+  unfold receive at h
+  cases ha : gens.all (·.maintained) <;> cases hi : (admitsInto gens).isEmpty <;>
+    rw [ha, hi] at h <;> cases held <;> cases e <;> cases v <;> simp at h <;> simp [hi]
+
+-- The bug the per-generation role fixes: one node-wide "maintained" flag, set as soon as any
+-- live generation maintains the view.
+def receiveNodeFlag (held eligibleHere : Bool) (gens : List LiveGen) (valid : Bool) : Verdict :=
+  -- Not held, or not eligible: as before.
+  if !held then .notServed
+  else if !eligibleHere then .notSyncable
+  -- Bug: any maintained generation refuses for the whole node.
+  else if gens.any (·.maintained) then .maintainedHere
+  -- Otherwise as before.
+  else if (admitsInto gens).isEmpty then .notServed
+  else if !valid then .invalid
+  else .take
+
+-- RED witness: with the node-wide flag, a node changing role refuses a push its served output
+-- would take, so the sender stops pushing and that output goes stale until the rebuild ends.
+theorem red_node_flag_refuses_served_output :
+    receiveNodeFlag true true [⟨false, true⟩, ⟨true, true⟩] true = .maintainedHere ∧
+      (admitsInto [⟨false, true⟩, ⟨true, true⟩]).isEmpty = false := by
+  -- Both halves compute.
+  decide
+
+/-! ## The order of `SyncDocuments`' errors on a view -/
+
+-- Why a `SyncDocuments` naming a view fails, given the view listing's `Sync` reasons as `R`.
+inductive SyncError (R : Type) where
+  -- The call names docIDs, but a view is synced whole.
+  | docIDsGiven
+  -- The view does not sync here: the reason the view listing's `Sync` gives (policy, scope,
+  -- `OnDemand`, truncated, in that order, as `defra.view.sync.eligibility` orders them).
+  | notSyncing (reason : R)
+  -- Every live generation maintains the view, so it takes no other node's versions yet.
+  | maintainedHere
+  deriving DecidableEq
+
+-- The error a `SyncDocuments` of a view gives, if any: first what is wrong with the request
+-- itself, then why the view does not sync here, then that this node maintains it. From most
+-- permanent to most transient, as add-collection orders its errors and as the push refusals
+-- put `ViewNotSyncable` before `ViewMaintainedHere`.
+def syncDocumentsError {R : Type} (docIDsGiven : Bool) (syncReason : Option R)
+    (gens : List LiveGen) : Option (SyncError R) :=
+  -- A non-empty `docIDs` is a mistake in the request: reported whatever the node holds.
+  if docIDsGiven then some .docIDsGiven
+  -- The view listing's `Sync` reason, when the view does not sync here.
+  else match syncReason with
+    | some r => some (.notSyncing r)
+    -- Every live generation maintains the view: the same rule as the receive gate's.
+    | none => if gens.all (·.maintained) then some .maintainedHere else none
+
+-- A request naming docIDs always gets the docIDs error, whatever the view's state here.
+theorem syncDocuments_docIDs_first {R : Type} (r : Option R) (gens : List LiveGen) :
+    syncDocumentsError true r gens = some .docIDsGiven := by
+  -- The first guard answers.
+  simp [syncDocumentsError]
+
+-- Without docIDs, a view that does not sync here gives its listing reason, even on a node
+-- that maintains it.
+theorem syncDocuments_reason_before_maintained {R : Type} (r : R) (gens : List LiveGen) :
+    syncDocumentsError false (some r) gens = some (.notSyncing r) := by
+  -- The second guard answers.
+  simp [syncDocumentsError]
+
+-- `SyncDocuments` fails with maintained-here exactly when the request names no docIDs, the view
+-- syncs here, and every live generation maintains it: never while a view-only generation is live.
+theorem syncDocuments_maintained_iff {R : Type} (d : Bool) (r : Option R) (gens : List LiveGen) :
+    syncDocumentsError d r gens = some .maintainedHere ↔
+      d = false ∧ r = none ∧ gens.all (·.maintained) = true := by
+  -- Name the fact about the generations, and try every value of each input.
+  unfold syncDocumentsError
+  cases ha : gens.all (·.maintained) <;> cases d <;> cases r <;> simp [ha]
+
+-- The refusals come in one fixed order, and the first that applies is the answer: a view not
+-- held is not served whatever else holds; a held view not eligible here is not syncable,
+-- whatever its generations; a held, eligible view every live generation of which is maintained
+-- is refused for that, even for a definition it does not serve or an invalid block; only then
+-- come the definition (some live view-only generation must have it) and, last, the blocks.
+theorem receive_precedence (e : Bool) (gens : List LiveGen) (v : Bool) :
+    receive false e gens v = .notServed ∧
+      receive true false gens v = .notSyncable ∧
+      (gens.all (·.maintained) = true → receive true true gens v = .maintainedHere) ∧
+      (gens.all (·.maintained) = false → (admitsInto gens).isEmpty = true →
+        receive true true gens v = .notServed) ∧
+      (gens.all (·.maintained) = false → (admitsInto gens).isEmpty = false →
+        receive true true gens false = .invalid) ∧
+      (gens.all (·.maintained) = false → (admitsInto gens).isEmpty = false →
+        receive true true gens true = .take) := by
+  -- Name the two facts about the generations the verdict reads, and try every value.
+  unfold receive
+  cases ha : gens.all (·.maintained) <;> cases hi : (admitsInto gens).isEmpty <;>
+    cases e <;> cases v <;> simp
 
 end ViewEligibilityRule
