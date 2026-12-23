@@ -26,6 +26,12 @@ pub(crate) enum CoalescedError {
     /// Any other topic publish failure.
     #[error("failed to publish to topic: {0}")]
     TopicPublish(String),
+    /// The connected-peer lookup passed its deadline.
+    #[error(transparent)]
+    Elapsed(#[from] crate::network::Elapsed),
+    /// The connected-peer lookup failed at the transport.
+    #[error("transport error: {0}")]
+    Transport(String),
 }
 
 impl From<crate::error::Error> for CoalescedError {
@@ -33,6 +39,8 @@ impl From<crate::error::Error> for CoalescedError {
         match error {
             crate::error::Error::TopicsFull(message) => Self::TopicsFull(message),
             crate::error::Error::TopicPublish(message) => Self::TopicPublish(message),
+            crate::error::Error::Elapsed(elapsed) => Self::Elapsed(elapsed),
+            crate::error::Error::Transport(message) => Self::Transport(message),
             other => Self::TopicPublish(other.to_string()),
         }
     }
@@ -43,6 +51,8 @@ impl From<CoalescedError> for crate::error::Error {
         match error {
             CoalescedError::TopicsFull(message) => Self::TopicsFull(message),
             CoalescedError::TopicPublish(message) => Self::TopicPublish(message),
+            CoalescedError::Elapsed(elapsed) => Self::Elapsed(elapsed),
+            CoalescedError::Transport(message) => Self::Transport(message),
         }
     }
 }

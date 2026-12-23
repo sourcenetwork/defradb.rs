@@ -982,6 +982,60 @@ fn stalled_connected_peers_lookup_times_out_at_broadcast_wait_deadline() {
 }
 
 #[test]
+fn connected_peers_error_during_coalescing_window_keeps_its_type() {
+    workers::block_on(async {
+        let transport = TestTransport::new(Vec::new()).with_fail_connected_peers();
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(blockstore::DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            transport.clone(),
+            blockstore,
+            crate::network::test_network(),
+            crate::sync::SyncConfig::default(),
+        )
+        .await
+        .unwrap();
+        coordinator.access.peer_state.peer_connected("peer-1");
+        coordinator
+            .access
+            .peer_state
+            .peer_subscribed("peer-1", "collection1".to_string());
+
+        let block = defra_core::Block::new_with_options(
+            defra_core::CrdtDelta::Composite(defra_core::CompositeDeltaPayload {
+                collection_version_id: "schema".to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+            None,
+            None,
+        );
+        let bytes = block.to_dag_cbor().unwrap();
+        let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
+
+        let broadcast_fut = coordinator.broadcast_local_update(&cid, &bytes, "doc1", "collection1");
+        let disconnect_fut = async {
+            while coordinator.runtime.broadcast_coalescer.pending_count() == 0 {
+                crate::rt::yield_now().await;
+            }
+            coordinator.access.peer_state.peer_disconnected("peer-1");
+        };
+        let (result, ()) = futures::join!(broadcast_fut, disconnect_fut);
+
+        assert!(
+            matches!(result, Err(crate::Error::Transport(_))),
+            "expected Transport error, got {result:?}"
+        );
+        assert_eq!(transport.publish_count(), 0);
+
+        coordinator.shutdown().await;
+    })
+    .unwrap();
+}
+
+#[test]
 fn peer_disconnect_during_coalescing_window_skips_publish() {
     workers::block_on(async {
         let transport = TestTransport::new(Vec::new());

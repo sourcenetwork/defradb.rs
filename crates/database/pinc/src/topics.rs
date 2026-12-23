@@ -209,7 +209,10 @@ where
         if joined.is_err() && new {
             self.subscribed.borrow_mut().remove(&topic);
             if let Some(until) = held {
-                self.fanout.borrow_mut().insert(topic.clone(), until);
+                let mut fanout = self.fanout.borrow_mut();
+                if !fanout.contains_key(&topic) {
+                    fanout.insert(topic.clone(), until);
+                }
             }
         }
         // A topic a publish holds joined may not be confirmed yet, and one a
