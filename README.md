@@ -170,9 +170,12 @@ Run clients for a card under one service account. On Unix the first client
 creates `/tmp/defradb-yubikey-<serial>.lock` with mode `0600`. For several
 accounts, an administrator can provision an empty root-owned regular file at
 that path with read access for the participating group. Never replace or
-remove the file while a client is running. Windows clients use the machine
-ProgramData known folder and require a single service account with access to
-the claim file. Other PC/SC tools do not observe these locks.
+remove the file while a client is running. Because the Unix claim lives in the
+shared temporary directory, any local account can pre-create that path and
+deny a claim; it can deny the card's use but cannot acquire the card. Windows
+clients use the machine ProgramData known folder and require a single service
+account with access to the claim file. Other PC/SC tools do not observe these
+locks.
 
 For node access control, run
 `defradb start --keyring-backend yubikey --identity 9c --node-acp-enable`

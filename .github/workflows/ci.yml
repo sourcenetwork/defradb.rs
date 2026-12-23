@@ -821,6 +821,9 @@ jobs:
               # the keyring accepts, the refusals an export or delete gets, and
               # the claim one process takes on a device before another.
               cargo nextest run --cargo-profile super-dev -p keyring@0.5.0 --features yubikey
+              # The CLI's yubikey-gated unit tests also need no card: a simulated
+              # PIV slot drives the `identity token` YubiKey branch.
+              cargo nextest run --cargo-profile super-dev -p cli --features yubikey --lib -E 'test(/commands::yubikey::/)'
           - group: minimal
             commands: |
               cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings

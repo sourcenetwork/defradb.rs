@@ -219,22 +219,31 @@ mod tests {
     #[test]
     #[mantra_macros::req_test("defra.identity.yubikey.bearer")]
     fn a_card_token_binds_the_slot_and_audience_without_exporting_the_key() {
+        use crate::commands::identity::IdentityTokenArgs;
+        use crate::config::KeyringBackend;
+
         let slot = FakePivSlot::new();
         let owner = owner_did_with_keyring(&slot, "9c").unwrap();
         let now = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
         let before = now();
-        let token = auth_token(
-            Box::new(slot),
-            "9c",
-            "localhost:5432",
-            None,
-            std::time::Duration::from_secs(90),
-        )
-        .unwrap();
+        let args = IdentityTokenArgs {
+            audience: "localhost:5432".into(),
+            name: Some("9c".into()),
+            identity: None,
+            token_lifetime: std::time::Duration::from_secs(90),
+        };
+        let token = args
+            .token(|| Ok(Box::new(FakePivSlot::new())), KeyringBackend::YubiKey)
+            .unwrap();
         let verified = identity::auth::verify_bearer(&token, &["localhost:5432"]).unwrap();
         assert_eq!(verified.did, owner);
         assert!((before + 90..=now() + 90).contains(&verified.expires_at));
         assert!(identity::auth::verify_bearer(&token, &["other:5432"]).is_err());
+        // The card branch signs on the PIV slot; a private-key backend would ask
+        // it to reveal a key it cannot export and fail.
+        assert!(args
+            .token(|| Ok(Box::new(slot)), KeyringBackend::File)
+            .is_err());
     }
 
     fn args(output_key: bool) -> IdentityNewArgs {

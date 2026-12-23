@@ -338,18 +338,30 @@ impl IdentityTokenArgs {
                 self.audience
             );
         }
-        let token = match self.name.as_deref() {
-            Some(name) if config.keyring.backend == crate::config::KeyringBackend::YubiKey => {
+        let token = self.token(|| open_keyring(&config), config.keyring.backend)?;
+        println!("{token}");
+        Ok(())
+    }
+
+    /// Mint the token the command prints. Split from [`Self::execute`] so a
+    /// test can supply its own keyring and backend.
+    pub(super) fn token(
+        &self,
+        open_keyring: impl FnOnce() -> Result<Box<dyn keyring::Keyring>>,
+        backend: crate::config::KeyringBackend,
+    ) -> Result<String> {
+        match self.name.as_deref() {
+            Some(name) if backend == crate::config::KeyringBackend::YubiKey => {
                 super::yubikey::auth_token(
-                    open_keyring(&config)?,
+                    open_keyring()?,
                     name,
                     &self.audience,
                     None,
                     self.token_lifetime,
-                )?
+                )
             }
             Some(name) => {
-                let key = open_keyring(&config)?
+                let key = open_keyring()?
                     .get(name)
                     .map_err(|e| Error::Keyring(e.to_string()))?;
                 super::client::mint_auth_token(
@@ -358,7 +370,7 @@ impl IdentityTokenArgs {
                     &self.audience,
                     None,
                     self.token_lifetime,
-                )?
+                )
             }
             None => {
                 let key =
@@ -369,11 +381,9 @@ impl IdentityTokenArgs {
                     &self.audience,
                     None,
                     self.token_lifetime,
-                )?
+                )
             }
-        };
-        println!("{token}");
-        Ok(())
+        }
     }
 }
 
