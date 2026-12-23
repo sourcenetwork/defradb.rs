@@ -208,6 +208,11 @@ pub fn get_identity(did: &str) -> Option<SigningConfig> {
         .and_then(|slot| slot.peek(|holders| holders.config.clone()))
 }
 
+/// Decides whether a configured signing identity's key matches a reference.
+pub trait PublicKeyMatch: Fn(super::SigningKeyType, &[u8]) -> bool {}
+
+impl<Match> PublicKeyMatch for Match where Match: Fn(super::SigningKeyType, &[u8]) -> bool {}
+
 /// The first configured signing identity's public key that `matches` accepts.
 ///
 /// The store is read in place and only the match is copied; no private key
@@ -215,7 +220,7 @@ pub fn get_identity(did: &str) -> Option<SigningConfig> {
 /// these keys without taking a hold on an identity.
 pub fn find_configured_public_key<F>(matches: F) -> Option<(super::SigningKeyType, Vec<u8>)>
 where
-    F: Fn(super::SigningKeyType, &[u8]) -> bool,
+    F: PublicKeyMatch,
 {
     identity_store().iter().find_map(|(_, slot)| {
         slot.peek(|holders| {
