@@ -704,9 +704,9 @@ fn refreshes_during_a_build_share_one_follow_up() {
         let refusing = refuse_cache.clone();
         let cache_prefix = ViewCacheKey::view_cache_prefix();
         let store = FailingWriteStore::in_memory(Arc::new(move |key: &[u8], value| {
-            let is_cache = key
-                .strip_prefix(b"d")
-                .is_some_and(|key| key.starts_with(&cache_prefix));
+            let is_cache = key.strip_prefix(b"d").is_some_and(|key| {
+                key.starts_with(&cache_prefix) || key.starts_with(ViewPositionKey::START)
+            });
             if value.is_some() && is_cache && refusing.swap(false, Ordering::SeqCst) {
                 return Err(storage::Error::Other("cache write refused".into()));
             }
