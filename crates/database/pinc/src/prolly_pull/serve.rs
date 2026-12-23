@@ -7,8 +7,8 @@ use tracing::debug;
 
 use super::frame::{read_frame, write_frame};
 use super::{
-    NodeSource, RootExchange, TreeSource, MAX_NODES_PER_REQUEST, MAX_PULL_REQUEST, NODE_PAGE_BYTES,
-    PULL_MESSAGE_DEADLINE,
+    check_entry, NodeSource, RootExchange, TreeSource, MAX_NODES_PER_REQUEST, MAX_PULL_REQUEST,
+    NODE_PAGE_BYTES, PULL_MESSAGE_DEADLINE,
 };
 use crate::message_signer::{verify_signed, MessageSigner};
 use crate::stream_protocols::{InboundStream, StreamHandler};
@@ -67,9 +67,14 @@ where
     }
 }
 
-/// The page answering `request`: the nodes it asks for, from the front of its
-/// list and in its order, while they fit [`NODE_PAGE_BYTES`] (the first one
-/// always does) and the source holds them.
+/// The page answering `request`: the entries it asks for, from the front of
+/// its list and in its order, while they fit [`NODE_PAGE_BYTES`] and the
+/// source holds them. Every tree node fits a page alone, being within
+/// [`MAX_PULL_NODE_BYTES`](super::MAX_PULL_NODE_BYTES); only a block may pass
+/// the budget, alone, up to [`MAX_PULL_BLOCK_BYTES`](super::MAX_PULL_BLOCK_BYTES).
+/// An entry past its cap fails the page ([`check_entry`]), so the stream ends
+/// unanswered rather than with a reply no opener reads. Every source's page,
+/// [`NodeSource::page`]'s default and each override, is checked here.
 async fn page<N>(nodes: &mut N, request: &ProllyNodeRequest) -> Result<Vec<(cid::Cid, ByteBuf)>>
 where
     N: NodeSource,
@@ -81,9 +86,11 @@ where
         ))
         .into());
     }
-    Ok(nodes
-        .page(&request.nodes, NODE_PAGE_BYTES)
-        .await?
+    let page = nodes.page(&request.nodes, NODE_PAGE_BYTES).await?;
+    for (cid, bytes) in &page {
+        check_entry(cid, bytes.len())?;
+    }
+    Ok(page
         .into_iter()
         .map(|(cid, bytes)| (cid, ByteBuf::from(bytes)))
         .collect())
@@ -94,7 +101,7 @@ mod tests {
     use prolly::Hash;
 
     use super::*;
-    use crate::prolly_pull::node_cid;
+    use crate::prolly_pull::{node_cid, MAX_PULL_BLOCK_BYTES, MAX_PULL_NODE_BYTES};
 
     /// Holds every node but `missing`, each `size` bytes long.
     struct Sized {
@@ -107,6 +114,33 @@ mod tests {
         async fn node(&mut self, hash: &Hash) -> Result<Option<Vec<u8>>> {
             Ok((self.missing != Some(*hash)).then(|| vec![0; self.size]))
         }
+
+        async fn block(&mut self, _cid: &cid::Cid) -> Result<Option<Vec<u8>>> {
+            Ok(Some(vec![0; self.size]))
+        }
+    }
+
+    /// A request for `count` blocks: DAG-CBOR CIDs, which name no node.
+    fn blocks(count: u8) -> ProllyNodeRequest {
+        ProllyNodeRequest::new(
+            (0..count)
+                .map(|n| cid::Cid::new_v1(0x71, *node_cid(&Hash::of(&[n])).hash()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_block_past_the_page_budget_goes_alone_and_one_past_the_message_limit_is_refused() {
+        let mut source = Sized {
+            size: NODE_PAGE_BYTES + 1,
+            missing: None,
+        };
+        assert_eq!(page_of(&mut source, &blocks(3)).len(), 1);
+        source.size = MAX_PULL_BLOCK_BYTES;
+        assert_eq!(page_of(&mut source, &blocks(3)).len(), 1);
+        source.size = MAX_PULL_BLOCK_BYTES + 1;
+        let refused = workers::block_on(page(&mut source, &blocks(1))).unwrap();
+        assert!(refused.is_err());
     }
 
     fn request(count: u8) -> ProllyNodeRequest {
@@ -119,24 +153,28 @@ mod tests {
 
     #[test]
     fn a_page_is_a_run_from_the_front_within_its_bytes() {
-        let request = request(5);
+        let request = request(20);
         let mut source = Sized {
-            size: 400 * 1024,
+            size: 60 * 1024,
             missing: None,
         };
         let page = page_of(&mut source, &request);
-        assert_eq!(page.len(), 2);
+        assert_eq!(page.len(), 17);
         let cids: Vec<_> = page.iter().map(|(cid, _)| *cid).collect();
-        assert_eq!(cids, request.nodes[..2]);
+        assert_eq!(cids, request.nodes[..17]);
     }
 
     #[test]
-    fn a_first_node_past_the_budget_still_goes_alone() {
+    fn a_node_at_the_node_cap_goes_and_one_past_it_is_refused() {
         let mut source = Sized {
-            size: NODE_PAGE_BYTES + 1,
+            size: MAX_PULL_NODE_BYTES,
             missing: None,
         };
-        assert_eq!(page_of(&mut source, &request(3)).len(), 1);
+        let full = page_of(&mut source, &request(20));
+        assert_eq!(full.len(), NODE_PAGE_BYTES / MAX_PULL_NODE_BYTES);
+        source.size = MAX_PULL_NODE_BYTES + 1;
+        let refused = workers::block_on(page(&mut source, &request(1))).unwrap();
+        assert!(refused.is_err());
     }
 
     #[test]

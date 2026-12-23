@@ -2,6 +2,8 @@
 //! changed leaf fetches one path, and a message that is not signed by its
 //! sender is never answered or taken.
 
+mod replies;
+
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
