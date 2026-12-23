@@ -1266,6 +1266,49 @@ fn subscribed_publishes_do_not_consume_the_fanout_budget() {
     });
 }
 
+/// A topic published before it is subscribed releases its fanout hold, so
+/// subscriptions do not consume the scaled fanout budget.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn publish_then_subscribe_does_not_consume_the_fanout_budget() {
+    run(async {
+        let hub = hub().await;
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        config.max_connections = 8;
+        config.max_topics = 8; // fanout_limit(8) = 2
+        config.hubs = vec![hub.clone()];
+        let mut publisher = TestNode::with_config(config).await;
+        let subscriber = node_on(&hub).await;
+        connect(&publisher.transport, &subscriber.transport).await;
+        for idx in 0..2 {
+            let topic = DefraTopic::collection(format!("sub-{idx}"));
+            publisher
+                .transport
+                .publish(topic.clone(), broadcast(vec![idx]))
+                .await
+                .unwrap();
+            publisher.transport.subscribe(topic).await.unwrap();
+        }
+        let waiting = DefraTopic::document("unsub-wait-0");
+        publisher
+            .transport
+            .publish(waiting.clone(), broadcast(vec![9]))
+            .await
+            .unwrap();
+        assert!(subscriber
+            .transport
+            .subscribe(waiting.clone())
+            .await
+            .unwrap());
+        assert_eq!(
+            joined(&mut publisher, &waiting.to_string()).await,
+            subscriber.id
+        );
+        subscriber.shutdown().await;
+        publisher.shutdown().await;
+    });
+}
+
 /// Out-of-range `max_topics` is refused explicitly rather than silently clamped.
 #[test]
 #[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]

@@ -194,6 +194,13 @@ where
         }
         // The engine's before the join, so no event of it is taken as foreign.
         let new = self.subscribed.borrow_mut().insert(topic.clone());
+        // The subscription now owns the join, so a publish's fanout hold must
+        // not keep occupying the scaled fanout budget.
+        let held = if new {
+            self.fanout.borrow_mut().remove(&topic)
+        } else {
+            None
+        };
         let joined = self
             .ep
             .join(topic.as_bytes(), &[])
@@ -201,6 +208,9 @@ where
             .map_err(|error| pinc_error("topic join", error));
         if joined.is_err() && new {
             self.subscribed.borrow_mut().remove(&topic);
+            if let Some(until) = held {
+                self.fanout.borrow_mut().insert(topic.clone(), until);
+            }
         }
         // A topic a publish holds joined may not be confirmed yet, and one a
         // failed subscribe left joined never answers again: whether the join
