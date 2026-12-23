@@ -7,7 +7,7 @@
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
     ConnectPeers, DeleteDACActorRelationship, GetRelationshipOperations, NewNode,
-    ObserveDocumentBlocks, Request, SyncCounters, UpdateDoc, Wait, WaitForPeersEvents,
+    ObserveDocumentBlocks, Request, SyncCounters, UpdateDoc, WaitForPeersEvents,
 };
 use integration_test::m;
 use integration_test::scenario::identity::{node_did, NODE_IDENTITY_BASE};
@@ -106,12 +106,11 @@ fn eventually(common: Common) -> Common {
     }
 }
 
-/// `common`, waited on for less than a refused push's second retry, 30 s
-/// after its first, would take.
-fn before_any_retry(common: Common) -> Common {
+/// `common`, waited on for 5 s.
+fn promptly(common: Common) -> Common {
     Common {
         eventually: Some(Eventually {
-            timeout_millis: Some(15_000),
+            timeout_millis: Some(5_000),
             interval_millis: Some(100),
         }),
         ..common
@@ -305,7 +304,7 @@ fn frozen(node: &str, note: &str, frozen: bool) -> Actions {
 fn no_retry_marker(node: &str) -> Actions {
     SyncCounters {
         at_most: [("push_retry_markers/document_markers".to_owned(), 0)].into(),
-        common: before_any_retry(on(node)),
+        common: promptly(on(node)),
         ..Default::default()
     }
     .into()
@@ -457,11 +456,12 @@ fn a_replicator_that_never_gains_share_is_left_nothing_to_retry() {
     run(actions);
 }
 
-/// The relay holds the note before its log holds the reader's grant, so it
-/// refuses to send the note on. The grant comes after the first retry a
-/// refused push used to get (on the next 2 s sweep); once it reaches the
-/// relay, the relay offers the note again and the reader reads it, without
-/// waiting for the next retry.
+/// The relay holds the note's second write before its log holds the
+/// reader's grant, so it refuses to send it on, and keeps nothing to retry.
+/// Once the grant reaches the relay, the relay offers the note again and the
+/// reader reads the second write promptly. (The policy exchange carries the
+/// note's first block to anyone, so the first write alone would reach the
+/// reader without any push.)
 #[test]
 #[mantra_macros::req_test("defra.acp.exchange.reoffer")]
 #[mantra_macros::req_test("defra.acp.exchange.relay")]
@@ -475,15 +475,12 @@ fn a_grant_that_reaches_the_sender_after_the_note_sends_it_on() {
         replicate(OWNER, "relay"),
         replicate("relay", "reader"),
         reads(as_owner_on("relay"), &["first"]),
+        write("n", "second"),
+        reads(as_owner_on("relay"), &["second"]),
         holds_operations("relay", 2),
-        reads(as_owner_on("reader"), &[]),
-        Wait {
-            millis: Some(4_000),
-            ..Default::default()
-        }
-        .into(),
+        no_retry_marker("relay"),
         grant("n", "reader", "reader"),
-        reads(before_any_retry(as_node("reader")), &["first"]),
+        reads(promptly(as_node("reader")), &["second"]),
     ]);
     run(actions);
 }
