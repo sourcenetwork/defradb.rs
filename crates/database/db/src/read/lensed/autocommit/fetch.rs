@@ -7,7 +7,7 @@ use query::fetcher::CommitsQueryOptions;
 use query::runner::FetchByIdsResult;
 use tracing::{debug, trace};
 
-use crate::read::commits::{CommitsFetcher, CommitsQueryOptions as DbCommitsOptions};
+use crate::read::commits::CommitsFetcher;
 use crate::read::versioned::VersionedFetcher;
 
 use super::LensedAutoCommitFetcher;
@@ -274,19 +274,8 @@ impl LensedAutoCommitFetcher {
         &self,
         options: &CommitsQueryOptions,
     ) -> query::error::Result<Vec<document::CommitRow>> {
-        let db_options = DbCommitsOptions {
-            doc_id: options.doc_id.clone(),
-            cid: options.cid.clone(),
-            depth: options.depth,
-            height_start: options.height_start,
-            height_end: options.height_end,
-            field_name: options.field_name.clone(),
-        };
-
         self.db
-            .read_lent(
-                |txn| async move { CommitsFetcher::new(txn).fetch_commits(&db_options).await },
-            )
+            .read_lent(|txn| async move { CommitsFetcher::new(txn).fetch_commits(options).await })
             .await
             .map_err(|e| {
                 query::error::QueryError::execution(format!("failed to create txn: {}", e))

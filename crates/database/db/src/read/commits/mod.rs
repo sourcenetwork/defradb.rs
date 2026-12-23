@@ -25,22 +25,7 @@ const TRAVERSE_YIELD_BLOCKS: u32 = 256;
 /// `u64::MAX`, so every commit its walk reaches has at least this left.
 const UNLIMITED_DEPTH: u64 = 1 << 62;
 
-/// Options for commits queries
-#[derive(Debug, Clone, Default)]
-pub struct CommitsQueryOptions {
-    /// Filter by document ID
-    pub doc_id: Option<String>,
-    /// Filter by specific CID
-    pub cid: Option<String>,
-    /// Maximum depth to traverse (None = unlimited)
-    pub depth: Option<u64>,
-    /// Inclusive minimum commit height for indexed range scans
-    pub height_start: Option<u64>,
-    /// Exclusive maximum commit height for indexed range scans
-    pub height_end: Option<u64>,
-    /// Filter by field name
-    pub field_name: Option<String>,
-}
+pub use query::fetcher::{CommitShape, CommitsQueryOptions};
 
 /// Fetcher for commit history from the merkle DAG
 pub struct CommitsFetcher {
@@ -120,10 +105,19 @@ impl CommitsFetcher {
         };
 
         let mut commits = Vec::new();
+        let mut budget = workers::Budget::new(TRAVERSE_YIELD_BLOCKS);
         for owner in selected_owners {
             commits.extend(
-                self.block_to_commit_docs(txn, &cid, &block, owner.as_deref(), None)
-                    .await?,
+                self.block_to_commit_docs(
+                    txn,
+                    &cid,
+                    &block,
+                    owner.as_deref(),
+                    None,
+                    &options.shape,
+                    &mut budget,
+                )
+                .await?,
             );
             if let Some(depth) = options.depth {
                 if depth > 0 {
@@ -147,6 +141,7 @@ impl CommitsFetcher {
         let head_cids = self.get_head_cids(txn, options).await?;
 
         let mut commits = Vec::new();
+        let mut budget = workers::Budget::new(TRAVERSE_YIELD_BLOCKS);
         let mut visited: RapidHashSet<(Cid, Option<String>)> = RapidHashSet::new();
 
         for (cid, doc_id) in head_cids {
@@ -174,6 +169,8 @@ impl CommitsFetcher {
                         &block,
                         doc_id.as_deref(),
                         options.field_name.as_deref(),
+                        &options.shape,
+                        &mut budget,
                     )
                     .await?;
                 // A block the field filter drops still leads to ones it keeps.
@@ -235,6 +232,7 @@ impl CommitsFetcher {
         let cid_offset = HeadstorePriorityKey::cid_offset(doc_short_id);
         let mut iter = headstore.iterator(opts).await.map_err(Error::from)?;
         let mut commits = Vec::new();
+        let mut budget = workers::Budget::new(TRAVERSE_YIELD_BLOCKS);
         let mut visited = RapidHashSet::new();
 
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
@@ -260,6 +258,8 @@ impl CommitsFetcher {
                     &block,
                     Some(&canonical_doc_id),
                     options.field_name.as_deref(),
+                    &options.shape,
+                    &mut budget,
                 )
                 .await?,
             );
@@ -356,6 +356,8 @@ impl CommitsFetcher {
                         &head_block,
                         doc_id,
                         options.field_name.as_deref(),
+                        &options.shape,
+                        &mut budget,
                     )
                     .await?,
                 );

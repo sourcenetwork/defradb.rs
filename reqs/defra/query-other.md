@@ -52,6 +52,13 @@ Unfiltered `_commits` on a non-branchable collection returns one commit per fiel
 
 Every `Commit`, at the top of `_commits`, in `_version`, and nested in `links` and `heads`, has a `status` field of the enum `CommitStatus`, whose values are `ACTIVE` and `DELETED`. A document's composite commit (`fieldName: "_C"`) is `ACTIVE` when a create or an update wrote it and `DELETED` when a delete wrote it. A field commit and a branchable collection's collection-level commit are `null`, because those blocks carry no document status. So after a create, an update and a delete, `_commits(filter: {fieldName: {_eq: "_C"}})` returns three composites with `status` `ACTIVE`, `ACTIVE` and `DELETED` from height 1 to 3, and the `DELETED` one's `heads` are the height-2 composite, which is `ACTIVE`; a collection-level commit's `links` show the status of each composite it points to. Go has no `status` field.
 
+# `defra.query.commits.nested_depth`: A nested commit resolves at any depth, with its signature
+
+- **Parents:** ["go.query.commits.links"]
+- **Scenarios:** ["query::commits::with_nested_depth::commits_resolve_heads_three_levels_down", "query::commits::with_nested_depth::version_resolves_heads_three_levels_down", "query::commits::with_nested_depth::nested_commits_carry_their_signature"]
+
+A commit nested in `links` or `heads`, in `_commits` and in `_version`, resolves as fully as a listed commit, at any depth the query asks for: its `cid`, `height`, `fieldName`, `delta`, `collectionVersionId`, `status`, `docID`, `signature`, and its own `links` and `heads`. On a document created and then updated three times, the height-4 composite's `heads { heads { heads { height fieldName } } }` is the height-1 composite, and `_version { height heads { height heads { height heads { height } } } }` lists the height-2 commit with its head at height 1, not an empty list. A nested commit's `signature` is its signature object (`{type: "ES256K", identity: …}` on a node signing with a secp256k1 key), or `null` when it is unsigned, as the field commit of an update is (a field commit is signed only at height 1). Each nested selection keeps its own alias, filter and order; selections of one field under different aliases are read together, and nothing below a commit is read that the query does not select. `_commits` and `_version` render nested selections, and match their filters, the same way.
+
 # `go.query.commits.links.structure`: Link and head structure
 
 - **Parents:** ["go.query.commits.links"]
