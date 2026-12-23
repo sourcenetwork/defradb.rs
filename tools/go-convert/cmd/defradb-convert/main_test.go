@@ -29,7 +29,7 @@ func TestAnExplicitZeroStampIsKept(t *testing.T) {
 	stamped := func(args ...string) []byte {
 		t.Helper()
 		out := filepath.Join(t.TempDir(), "backup.car")
-		if err := run(append([]string{root, "-o", out}, args...)); err != nil {
+		if err := run(append([]string{root, "-o", out, "--include-keys"}, args...)); err != nil {
 			t.Fatalf("convert with %v: %v", args, err)
 		}
 		bytes, err := os.ReadFile(out)

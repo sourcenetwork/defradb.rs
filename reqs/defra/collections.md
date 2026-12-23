@@ -40,6 +40,13 @@ A collection with a relation to itself gets a plain self kind with no base ID; c
 
 Patching an older (non-active) version creates a sibling branch of versions: each branch keeps its own fields (`Cannot query field "phone" on type "Users".` on the other branch), either branch can be activated and patched further, and `GetCollections` returns every version in the tree.
 
+# `defra.collection_version.patch.inactive_branch`: An inactive derivative does not displace the selected version
+
+- **Parents:** ["go.collection_version.version_branches"]
+- **Scenarios:** ["collection_version::updates::inactive_branch::patching_an_inactive_version_without_is_active_keeps_the_selected_version_active", "collection_version::updates::inactive_branch::patching_an_inactive_version_with_explicit_inactivity_keeps_the_selected_version_active", "collection_version::updates::inactive_branch::copying_is_active_onto_an_inactive_version_stores_the_validated_activity"]
+
+When a patch derives from an inactive version, the new version stays inactive when the patch omits `IsActive` or sets `IsActive: false`. The version selected by the collection name remains the only active version; deriving from an inactive branch never activates a second version alongside it.
+
 # `go.collection_version.patch.add_field.basic`: Added fields become queryable
 
 - **Parents:** ["go.collection_version.patch.add_field"]
@@ -703,7 +710,7 @@ Deleting, deactivating or dematerializing the active view removes its refresh ac
 
 An old refresh cannot block a new version's refresh or overwrite or clear its action record. This holds both for a replacement and when `PatchCollection` adds a field to a view, keeping the collection ID and making a new version active. If the selected version is no longer active at registration or publication, the refresh fails with `collection not found. collection version: <version ID>` naming the selected version.
 
-Activating a version retires the previous refresh even when the patch starts from an inactive sibling or the activated version is not materialized. If the displaced refresh queries a field absent from the sibling, it fails (for example, `Cannot query field "note" on type "UserView".`) without restoring its action. Deactivating and reactivating the same version also invalidates a refresh that already selected its generation but has not yet recorded its start.
+Activating a version retires the previous refresh even when the patch starts from an inactive sibling (by setting `IsActive: true` in the patch) or the activated version is not materialized. Patching an inactive sibling without writing `IsActive` keeps the derived version inactive and does not retire the active version's refresh. If the displaced refresh queries a field absent from the sibling, it fails (for example, `Cannot query field "note" on type "UserView".`) without restoring its action. Deactivating and reactivating the same version also invalidates a refresh that already selected its generation but has not yet recorded its start.
 
 # `defra.collection_version.transaction_branch_ids`: Branch IDs are stable inside a transaction
 

@@ -61,7 +61,7 @@ impl PlanNode for AllDocsNode {
 
         // Buffer all documents from source
         while self.source.next().await? {
-            self.docs.push(self.source.value().deep_clone());
+            self.docs.push(self.source.take_value());
         }
 
         // Set representative document (first doc or empty)
@@ -87,6 +87,10 @@ impl PlanNode for AllDocsNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

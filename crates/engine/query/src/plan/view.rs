@@ -322,6 +322,10 @@ impl PlanNode for ViewNode {
         &self.current_doc
     }
 
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
+    }
+
     async fn close(&mut self) -> Result<()> {
         self.source.close().await
     }
