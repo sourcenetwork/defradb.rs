@@ -7,19 +7,15 @@ use cid::Cid;
 use defra_core::block::{Block, CrdtDelta, Signature};
 use document::CommitRow;
 use serde_json::{json, Value as JsonValue};
-use storage::corekv::Store;
 
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
 
 use super::CommitsFetcher;
 
-impl<S> CommitsFetcher<S>
-where
-    S: Store,
-{
+impl CommitsFetcher {
     /// Load a block from blockstore by CID
-    pub(super) async fn load_block(&self, txn: &DbTxn<S>, cid: &Cid) -> Result<Block> {
+    pub(super) async fn load_block(&self, txn: &DbTxn, cid: &Cid) -> Result<Block> {
         let blockstore = txn.blockstore()?;
 
         let key = cid.to_bytes();
@@ -43,11 +39,7 @@ where
     }
 
     /// Load a signature block from blockstore by CID
-    pub(super) async fn load_signature_block(
-        &self,
-        txn: &DbTxn<S>,
-        cid: &Cid,
-    ) -> Result<Signature> {
+    pub(super) async fn load_signature_block(&self, txn: &DbTxn, cid: &Cid) -> Result<Signature> {
         let blockstore = txn.blockstore()?;
 
         let key = cid.to_bytes();
@@ -69,7 +61,7 @@ where
     /// replaces.
     pub(super) async fn block_to_commit_docs(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         cid: &Cid,
         block: &Block,
         doc_id: Option<&str>,
@@ -116,7 +108,7 @@ where
     /// in nested link/head objects, matching Go DefraDB behavior.
     async fn block_to_commit_doc(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         cid: &Cid,
         block: &Block,
         doc_id: Option<&str>,
@@ -160,6 +152,7 @@ where
                 .map(|s| json!(s))
                 .unwrap_or(JsonValue::Null),
         );
+        map.insert("status".to_string(), json!(self.get_status(&block.delta)));
 
         // links
         let mut links: Vec<JsonValue> = Vec::new();
@@ -184,6 +177,7 @@ where
                             "height": height,
                             "delta": delta,
                             "collectionVersionId": self.get_collection_version_id(&linked_block.delta),
+                            "status": self.get_status(&linked_block.delta),
                             "docID": doc_id,
                             "links": nested_links,
                             "heads": nested_heads,
@@ -219,6 +213,7 @@ where
                             "fieldName": field_name,
                             "delta": delta,
                             "collectionVersionId": self.get_collection_version_id(&head_block.delta),
+                            "status": self.get_status(&head_block.delta),
                             "docID": doc_id,
                             "links": nested_links,
                             "heads": nested_heads,
@@ -245,6 +240,7 @@ where
                         defra_core::block::SignatureType::ES256 => "ES256",
                         defra_core::block::SignatureType::EdDSA => "EdDSA",
                         defra_core::block::SignatureType::BLSAugV1 => "BLS_AUG_V1",
+                        defra_core::block::SignatureType::MlDsa65 => "ML-DSA-65",
                     };
                     let sig_json = json!({
                         "type": sig_type,
@@ -269,12 +265,12 @@ where
     }
 
     /// Build simple links array (without recursive nesting) for nested queries.
-    /// Returns array of {cid, fieldName, height} for each link.
-    pub(super) async fn build_simple_links(&self, txn: &DbTxn<S>, block: &Block) -> Vec<JsonValue> {
+    /// Returns array of {cid, fieldName, height, status} for each link.
+    pub(super) async fn build_simple_links(&self, txn: &DbTxn, block: &Block) -> Vec<JsonValue> {
         let mut links = Vec::new();
         if let Some(block_links) = &block.links {
             for link in block_links {
-                let (height, field_name) = match self.load_block(txn, &link.link).await {
+                let (height, field_name, status) = match self.load_block(txn, &link.link).await {
                     Ok(linked_block) => {
                         let h = linked_block.delta.priority() as i64;
                         let fn_from_delta = self.get_field_name(&linked_block.delta);
@@ -283,14 +279,15 @@ where
                         } else {
                             link.name.clone()
                         };
-                        (json!(h), fn_val)
+                        (json!(h), fn_val, self.get_status(&linked_block.delta))
                     }
-                    Err(_) => (JsonValue::Null, link.name.clone()),
+                    Err(_) => (JsonValue::Null, link.name.clone(), None),
                 };
                 links.push(json!({
                     "cid": link.link.to_string(),
                     "fieldName": field_name,
                     "height": height,
+                    "status": status,
                 }));
             }
         }
@@ -298,8 +295,8 @@ where
     }
 
     /// Build simple heads array (without recursive nesting) for nested queries.
-    /// Returns array of {cid, fieldName, height} for each head.
-    pub(super) async fn build_simple_heads(&self, txn: &DbTxn<S>, block: &Block) -> Vec<JsonValue> {
+    /// Returns array of {cid, fieldName, height, status} for each head.
+    pub(super) async fn build_simple_heads(&self, txn: &DbTxn, block: &Block) -> Vec<JsonValue> {
         let mut heads = Vec::new();
         if let Some(block_heads) = &block.heads {
             for head_cid in block_heads {
@@ -311,6 +308,7 @@ where
                             "cid": head_cid.to_string(),
                             "height": height,
                             "fieldName": field_name,
+                            "status": self.get_status(&head_block.delta),
                         }));
                     }
                     Err(_) => {

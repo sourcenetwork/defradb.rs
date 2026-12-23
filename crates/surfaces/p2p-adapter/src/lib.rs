@@ -12,14 +12,17 @@ pub use key_arrival::key_arrival_promoter;
 mod captured_cause;
 mod error;
 pub use captured_cause::CapturedCause;
+#[cfg(feature = "pinc")]
 mod retry_tasks;
+#[cfg(feature = "pinc")]
 pub use retry_tasks::RetryTask;
 
 use std::sync::Arc;
 
 use kovan::Atom;
-#[cfg(test)]
+#[cfg(all(test, feature = "pinc"))]
 use rapidhash::RapidHashMap;
+#[cfg(feature = "pinc")]
 use rapidhash::RapidHashSet;
 use zeroize::Zeroizing;
 
@@ -27,32 +30,50 @@ use zeroize::Zeroizing;
 mod bootstrap;
 #[cfg(feature = "pinc")]
 mod doc_sync;
+#[cfg(feature = "pinc")]
 pub mod manage;
 mod operations;
 pub mod peer;
+#[cfg(feature = "pinc")]
 mod peer_details;
 #[cfg(feature = "pinc")]
 mod pinc;
 #[cfg(feature = "pinc")]
 mod pinc_peer;
+#[cfg(feature = "pinc")]
 mod pooled_doc_pusher;
+#[cfg(feature = "pinc")]
 mod read_gate;
+#[cfg(feature = "pinc")]
 mod replication_events;
+#[cfg(feature = "pinc")]
 mod replicator_install_store;
+#[cfg(feature = "pinc")]
 mod replicator_installs;
+#[cfg(feature = "pinc")]
 mod replicator_persist;
 #[cfg(feature = "pinc")]
 mod replicator_replay;
+#[cfg(feature = "pinc")]
 mod replicator_status;
 #[cfg(feature = "pinc")]
 mod restore;
+#[cfg(feature = "pinc")]
 mod retry;
+#[cfg(feature = "pinc")]
 mod schema_history;
+#[cfg(feature = "pinc")]
 mod transport_doc_pusher;
+#[cfg(feature = "pinc")]
 mod transport_version_syncer;
 
 #[cfg(feature = "pinc")]
+mod compiled_query_sharing;
+#[cfg(feature = "pinc")]
 pub use bootstrap::{bootstrap_dials, BootstrapDials};
+#[cfg(feature = "pinc")]
+pub use compiled_query_sharing::spawn_compiled_query_sharing;
+#[cfg(feature = "pinc")]
 pub use peer_details::PeerPushRetries;
 #[cfg(feature = "pinc")]
 pub use pinc::PincP2PAdapter;
@@ -60,13 +81,20 @@ pub use pinc::PincP2PAdapter;
 pub use pinc_peer::KmsBinder;
 #[cfg(feature = "pinc")]
 pub use pinc_peer::{
-    PincBlockstore, PincCoordinator, PincManageChannel, PincPeer, PincPeerConfig, PincPeerShutdown,
-    PincReplicationStack,
+    ApplicationTopicMessage, ApplicationTopicSubscription, ApplicationTopics, PincBlockstore,
+    PincCoordinator, PincManageChannel, PincPeer, PincPeerConfig, PincPeerShutdown,
+    PincReplicationStack, TopicPublishers, APPLICATION_TOPIC_PREFIX, MAX_APPLICATION_TOPIC_NAME,
+    SUBSCRIPTION_CAPACITY,
 };
+#[cfg(feature = "pinc")]
 pub use pooled_doc_pusher::pooled;
+#[cfg(feature = "pinc")]
 pub use read_gate::{DbBlockClassifier, DbBlockReadGate};
+#[cfg(feature = "pinc")]
 pub use replication_events::publish_replication_result;
+#[cfg(feature = "pinc")]
 pub use replicator_install_store::{ReplicatorInstall, ReplicatorInstallRequest};
+#[cfg(feature = "pinc")]
 pub use replicator_status::{
     load_persisted_replicators, set_persisted_replicator_status,
     set_persisted_replicator_status_for_incarnation,
@@ -75,10 +103,13 @@ pub use replicator_status::{
 };
 #[cfg(feature = "pinc")]
 pub use restore::restore_p2p_state;
+#[cfg(feature = "pinc")]
 pub use retry::{
     activate_retry_peer, run_retry_pass, spawn_failure_recorder, spawn_retry_loop, FailureRecorder,
 };
+#[cfg(feature = "pinc")]
 pub use transport_doc_pusher::{DbTransportDocPusher, TransportDocPusher};
+#[cfg(feature = "pinc")]
 pub use transport_version_syncer::{DbTransportVersionSyncer, TransportVersionSyncer};
 
 pub use operations::{
@@ -96,6 +127,7 @@ pub use operations::{P2PError as Error, P2PResult as Result};
 /// CIDs), so a name passed to delete must be resolved to its CID to match. Lenient:
 /// an unresolved string is kept as-is, so a CID (or already-resolved id) passed
 /// directly still works. An empty input is returned untouched (full-delete path).
+#[cfg(feature = "pinc")]
 pub fn resolve_remove_collections<F>(collections: Vec<String>, resolve: F) -> Vec<String>
 where
     F: ResolveRemoveCollectionsCallback,
@@ -270,6 +302,7 @@ where
 ///
 /// Replays collections that are newly authorized, or whose filter or explicit
 /// replay capability changed.
+#[cfg(feature = "pinc")]
 pub fn collections_requiring_replay(
     effective_collections: &[String],
     collection_cids: &[String],
@@ -301,7 +334,7 @@ pub fn collections_requiring_replay(
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "pinc"))]
 fn collections_with_changed_capabilities(
     collection_cids: &[String],
     validated_capabilities: &[(String, String)],
@@ -324,7 +357,7 @@ fn collections_with_changed_capabilities(
         .collect()
 }
 
-#[cfg_attr(not(feature = "pinc"), allow(dead_code))]
+#[cfg(feature = "pinc")]
 fn validate_explicit_replay_capabilities(
     capabilities: Vec<ExplicitReplayCapabilityInput>,
     expected_authorizer_did: Option<&str>,
@@ -381,6 +414,7 @@ fn validate_explicit_replay_capabilities(
 /// A persisted peer with no live counterpart is intentionally omitted (it is no
 /// longer an authorized replicator), but it is logged so the divergence is
 /// observable rather than a silently under-reported list.
+#[cfg(feature = "pinc")]
 pub fn merge_live_replicators_with_persisted_metadata(
     live: Vec<p2p::ReplicatorInfo>,
     persisted: Option<Vec<p2p::ReplicatorInfo>>,
@@ -426,23 +460,25 @@ pub fn merge_live_replicators_with_persisted_metadata(
 #[path = "../tests/unit/chunk_sources.rs"]
 mod chunk_sources_tests;
 
+#[cfg(feature = "pinc")]
 pub trait ResolveRemoveCollectionsCallback: Fn(&str) -> Option<String> {}
 
+#[cfg(feature = "pinc")]
 impl<CallbackImplementation> ResolveRemoveCollectionsCallback for CallbackImplementation where
     CallbackImplementation: Fn(&str) -> Option<String> + ?Sized
 {
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "pinc"))]
 trait CollectionsWithChangedCapabilitiesCallback: Fn(&str, Option<&str>) -> bool {}
 
-#[cfg(test)]
+#[cfg(all(test, feature = "pinc"))]
 impl<CallbackImplementation> CollectionsWithChangedCapabilitiesCallback for CallbackImplementation where
     CallbackImplementation: Fn(&str, Option<&str>) -> bool + ?Sized
 {
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "pinc"))]
 mod resolve_remove_collections_tests {
     use super::{
         collections_requiring_replay, collections_with_changed_capabilities,
@@ -614,7 +650,6 @@ mod resolve_remove_collections_tests {
         assert_eq!(replay_collections, effective_collections);
     }
 
-    #[cfg(feature = "pinc")]
     #[test]
     fn a_failed_chunk_lookup_keeps_the_stored_pair() {
         let ids = vec!["cid-article".to_string(), "cid-chunks".to_string()];
@@ -638,7 +673,6 @@ mod resolve_remove_collections_tests {
         );
     }
 
-    #[cfg(feature = "pinc")]
     #[test]
     fn a_failed_chunk_lookup_with_no_stored_pair_refuses_the_record() {
         let ids = vec!["cid-article".to_string(), "cid-chunks".to_string()];
@@ -663,7 +697,6 @@ mod resolve_remove_collections_tests {
         );
     }
 
-    #[cfg(feature = "pinc")]
     #[test]
     fn a_parent_that_is_not_here_keeps_its_stored_pair() {
         let ids = vec!["cid-article".to_string(), "cid-chunks".to_string()];
@@ -737,6 +770,7 @@ mod resolve_remove_collections_tests {
 }
 
 /// Convert a p2p `ReplicatorInfo` into the HTTP-facing `ReplicatorInfo`.
+#[cfg(feature = "pinc")]
 pub(crate) fn to_http_replicator_info(info: p2p::ReplicatorInfo) -> ReplicatorInfo {
     let addresses = info.addresses_str().to_vec();
     let status = Some(info.status.into());
@@ -760,6 +794,7 @@ pub(crate) fn to_http_replicator_info(info: p2p::ReplicatorInfo) -> ReplicatorIn
 /// Simple single-field `_eq` predicates use the legacy `Field`/`Value` shape so
 /// older clients can still read them. All other predicates (multi-field, `_in`,
 /// `_gt`, etc.) are encoded via the `Conditions` field.
+#[cfg(feature = "pinc")]
 pub(crate) fn p2p_filter_to_http(
     filter: &p2p::ReplicationFilter,
 ) -> Option<crate::ReplicationFilter> {
@@ -820,43 +855,7 @@ impl ReplicatorPushOptionsState {
     }
 }
 
-#[cfg_attr(not(feature = "pinc"), allow(dead_code))]
-pub(crate) trait P2PErrorExt {
-    fn invalid_input(message: impl Into<String>) -> Self;
-    fn not_found(message: impl Into<String>) -> Self;
-    fn unauthorized(message: impl Into<String>) -> Self;
-    fn transport(message: impl Into<String>) -> Self;
-    fn persistence(message: impl Into<String>) -> Self;
-    fn internal(message: impl Into<String>) -> Self;
-}
-
-impl P2PErrorExt for P2PError {
-    fn invalid_input(message: impl Into<String>) -> Self {
-        Self::InvalidInput(message.into())
-    }
-
-    fn not_found(message: impl Into<String>) -> Self {
-        Self::NotFound(message.into())
-    }
-
-    fn unauthorized(message: impl Into<String>) -> Self {
-        Self::Unauthorized(message.into())
-    }
-
-    fn transport(message: impl Into<String>) -> Self {
-        Self::Transport(message.into())
-    }
-
-    fn persistence(message: impl Into<String>) -> Self {
-        Self::Internal(message.into())
-    }
-
-    fn internal(message: impl Into<String>) -> Self {
-        Self::Internal(message.into())
-    }
-}
-
-#[cfg_attr(not(feature = "pinc"), allow(dead_code))]
+#[cfg(feature = "pinc")]
 fn map_nac_error(error: db::Error) -> P2PError {
     match error {
         db::Error::NotAuthorized { .. } => P2PError::unauthorized(error.to_string()),
@@ -866,7 +865,9 @@ fn map_nac_error(error: db::Error) -> P2PError {
 
 #[cfg(test)]
 mod tests {
-    use super::{map_nac_error, P2PError, ReplicatorPushOptions, ReplicatorPushOptionsState};
+    #[cfg(feature = "pinc")]
+    use super::{map_nac_error, P2PError};
+    use super::{ReplicatorPushOptions, ReplicatorPushOptionsState};
     use zeroize::Zeroizing;
 
     #[test]
@@ -887,6 +888,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "pinc")]
     #[test]
     fn nac_denial_is_distinct_from_checker_failure() {
         assert!(matches!(

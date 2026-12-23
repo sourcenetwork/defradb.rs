@@ -5,7 +5,7 @@ use crate::event::updates::{record, rows};
 use crate::DB;
 use storage::RegolithStore;
 
-async fn journal(rows: u64) -> Arc<DB<RegolithStore>> {
+async fn journal(rows: u64) -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     let txn = db.new_txn(false).await.unwrap();
     for n in 1..=rows {

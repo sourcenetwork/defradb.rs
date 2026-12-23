@@ -1,9 +1,8 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
 use defra_p2p_adapter::peer;
 
-use super::{admit, drive, json, ok, run};
+use super::{drive, json, ok, peer_ops, run};
 use crate::ffi_entry;
 use crate::target::{go_string, split_comma_separated};
 use crate::types::DefraResult;
@@ -21,7 +20,7 @@ pub unsafe fn defra_p2p_connect(
 ) -> DefraResult {
     ffi_entry! {
         let addresses = split_comma_separated(&go_string(peer_addresses));
-        ok(run(node_ptr, identity_ptr, NodePermission::P2pPeerConnect, None, |ops| async move {
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::connect(&*ops, &addresses).await
         }))
     }
@@ -40,7 +39,7 @@ pub unsafe fn defra_p2p_disconnect(
 ) -> DefraResult {
     ffi_entry! {
         let addresses = split_comma_separated(&go_string(peer_addresses));
-        ok(run(node_ptr, identity_ptr, NodePermission::P2pPeerDisconnect, None, |ops| async move {
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::disconnect(&*ops, &addresses).await
         }))
     }
@@ -51,7 +50,7 @@ pub unsafe fn defra_p2p_disconnect(
 /// P2P answers `null`, as Go's does, rather than an error.
 pub fn defra_p2p_info(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
-        match admit(node_ptr, identity_ptr, NodePermission::P2pPeerInfo) {
+        match peer_ops(node_ptr, identity_ptr) {
             Ok(Some(ops)) => json(drive(ops, None, |ops| async move { peer::peer_info(&*ops).await })),
             Ok(None) => DefraResult::success("null"),
             Err(error) => error,
@@ -62,7 +61,7 @@ pub fn defra_p2p_info(node_ptr: usize, identity_ptr: usize) -> DefraResult {
 /// Answers with the peers the node is connected to as a JSON array.
 pub fn defra_p2p_peer_list(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
-        json(run(node_ptr, identity_ptr, NodePermission::P2pPeerActive, None, |ops| async move {
+        json(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::active_peers(&*ops).await
         }))
     }

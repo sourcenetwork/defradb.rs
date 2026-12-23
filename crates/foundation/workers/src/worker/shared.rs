@@ -22,6 +22,7 @@ use super::hook_beat::NO_HOOK;
 use super::signal::Signal;
 use crate::completion::{self, Completion, Fail};
 use crate::os::ContextSwitches;
+use crate::poll_watch::PollWatch;
 use crate::WorkerId;
 
 /// A task's future, built on the worker that runs it.
@@ -43,15 +44,11 @@ pub(crate) struct Job {
 }
 
 impl Job {
-    /// A job that builds its future with `make` on the worker and delivers
-    /// the output to the returned completion.
-    pub(crate) fn new<F, Fut>(
+    /// Erases `make` into its worker start closure, failure hook, and caller
+    /// completion.
+    pub(crate) fn prepare<F, Fut>(
         make: F,
-        name: &'static str,
-        key: Option<u64>,
-        bound: bool,
-        admitted: Admitted,
-    ) -> (Job, Completion<Fut::Output>)
+    ) -> (Start, Arc<dyn Fail + Send + Sync>, Completion<Fut::Output>)
     where
         F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
@@ -71,15 +68,46 @@ impl Job {
                 slot.send(make().await)
             })
         });
+        (start, fail, completion)
+    }
+
+    /// Assembles a job from its already-erased parts.
+    pub(crate) fn from_parts(
+        start: Start,
+        fail: Arc<dyn Fail + Send + Sync>,
+        name: &'static str,
+        key: Option<u64>,
+        bound: bool,
+        admitted: Admitted,
+    ) -> Job {
+        Job {
+            start,
+            fail,
+            name,
+            key,
+            bound,
+            admitted,
+        }
+    }
+
+    /// A job that builds its future with `make` on the worker and delivers
+    /// the output to the returned completion.
+    #[cfg(test)]
+    pub(crate) fn new<F, Fut>(
+        make: F,
+        name: &'static str,
+        key: Option<u64>,
+        bound: bool,
+        admitted: Admitted,
+    ) -> (Job, Completion<Fut::Output>)
+    where
+        F: crate::TaskFactory<Future = Fut> + Send + 'static,
+        Fut: Future + 'static,
+        Fut::Output: Send + 'static,
+    {
+        let (start, fail, completion) = Self::prepare(make);
         (
-            Job {
-                start,
-                fail,
-                name,
-                key,
-                bound,
-                admitted,
-            },
+            Self::from_parts(start, fail, name, key, bound, admitted),
             completion,
         )
     }
@@ -213,6 +241,8 @@ pub(crate) struct WorkerShared {
     pub counters: Counters,
     /// The OS id of the thread running the worker, 0 until it starts.
     thread: AtomicU64,
+    /// Whether this worker is polling, shared with the stuck-poll monitor.
+    pub polling: Arc<PollWatch>,
 }
 
 impl WorkerShared {
@@ -221,6 +251,7 @@ impl WorkerShared {
         signal: Arc<Signal>,
         items: usize,
         bytes: usize,
+        polling: Arc<PollWatch>,
     ) -> WorkerShared {
         // A semaphore holds at most `MAX_PERMITS`, which is far smaller on a
         // 32-bit target (wasm32): a budget past it is the same as no budget.
@@ -245,6 +276,7 @@ impl WorkerShared {
             exited: AtomicBool::new(false),
             counters: Counters::default(),
             thread: AtomicU64::new(0),
+            polling,
         }
     }
 

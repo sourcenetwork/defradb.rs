@@ -130,13 +130,12 @@ fn owner_observation_keeps_the_row_snapshot_after_external_registration_changes(
             .unwrap();
         let acp = node.document_acp();
         let moved = doc.clone();
-        node.on_acp(move || async move {
+        crate::run_on_pool!(node.acp_pool(), async move {
             acp.unregister_doc_object(&policy, "rows", &moved).await?;
             acp.register_doc_object(&Did::new(B).unwrap(), &policy, "rows", &moved, &[])
                 .await?;
             Ok(())
         })
-        .await
         .unwrap();
         let after = node
             .with_transaction(handle.parse::<defra_core::TxnId>().unwrap())
@@ -212,11 +211,10 @@ fn owner_observation_bounds_requests_and_keeps_unregistered_ownership_unknown() 
             .unwrap();
         let acp = node.document_acp();
         let cleared = doc.clone();
-        node.on_acp(move || async move {
+        crate::run_on_pool!(node.acp_pool(), async move {
             acp.unregister_doc_object(&policy, "rows", &cleared).await?;
             Ok(())
         })
-        .await
         .unwrap();
         let handle = node.runner().begin_txn_as(&context, true).await.unwrap();
         let result = node
@@ -250,12 +248,11 @@ fn owner_observation_does_not_treat_a_deleted_document_as_a_live_member() {
         assert!(!response.has_errors(), "{:?}", response.errors);
         let acp = node.document_acp();
         let stale = doc.clone();
-        node.on_acp(move || async move {
+        crate::run_on_pool!(node.acp_pool(), async move {
             acp.register_doc_object(&Did::new(A).unwrap(), &policy, "rows", &stale, &[])
                 .await?;
             Ok(())
         })
-        .await
         .unwrap();
         let context = RequestContext::default();
         let handle = node.runner().begin_txn_as(&context, true).await.unwrap();
@@ -548,12 +545,12 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         let nac = node.nac_manager().clone();
         let owner_did = Did::new(&owner).unwrap();
         let actor_did = subject.clone();
-        node.on_acp(move || async move {
+        crate::run_on_pool!(node.acp_pool(), async move {
             nac.add_permission_grant(&owner_did, &actor_did, NodePermission::DocumentRead).await.map_err(crate::Error::NacInit)?;
             nac.add_permission_grant(&owner_did, &actor_did, NodePermission::DocumentUpdate).await.map_err(crate::Error::NacInit)?;
             nac.add_permission_grant(&owner_did, &actor_did, NodePermission::CollectionGet).await.map_err(crate::Error::NacInit)?;
             Ok(())
-        }).await.unwrap();
+        }).unwrap();
         let principal_context = actor(B);
         let principal_txn = node.runner().begin_txn_as(&principal_context, false).await.unwrap();
         assert_eq!(node.runner().observe_document_access_in_txn(principal_context.clone(), &principal_txn, "Users", &ids, subject.clone(), DocumentAccessMode::DelegatedRead).await.unwrap(), [visible, hidden]);
@@ -564,12 +561,13 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         let nac = node.nac_manager().clone();
         let owner_did = Did::new(&owner).unwrap();
         let actor_did = subject.clone();
-        node.on_acp(move || async move { nac.remove_permission_grant(&owner_did, &actor_did, NodePermission::DocumentRead).await.map_err(crate::Error::NacInit)?; Ok(()) }).await.unwrap();
+        // A delegated read is a query: its node gate is Go's `get-collection`.
+        crate::run_on_pool!(node.acp_pool(), async move { nac.remove_permission_grant(&owner_did, &actor_did, NodePermission::CollectionGet).await.map_err(crate::Error::NacInit)?; Ok(()) }).unwrap();
         assert!(node.runner().commit_txn_as(&principal_context, &principal_txn).await.is_err(), "principal NAC revocation must conflict with delegated read's guarded commit");
         let nac = node.nac_manager().clone();
         let owner_did = Did::new(&owner).unwrap();
         let actor_did = subject.clone();
-        node.on_acp(move || async move { nac.add_permission_grant(&owner_did, &actor_did, NodePermission::DocumentRead).await.map_err(crate::Error::NacInit)?; Ok(()) }).await.unwrap();
+        crate::run_on_pool!(node.acp_pool(), async move { nac.add_permission_grant(&owner_did, &actor_did, NodePermission::CollectionGet).await.map_err(crate::Error::NacInit)?; Ok(()) }).unwrap();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject.clone(), named()).await.unwrap(), [allowed, missing]);
         let response = node.with_transaction(txn).execute_request(query::QueryRequest::new("mutation { add_Other(input: {name: \"guarded\"}) { _docID } }")).await;
@@ -577,12 +575,12 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         let nac = node.nac_manager().clone();
         let owner_did = Did::new(&owner).unwrap();
         let actor_did = subject.clone();
-        node.on_acp(move || async move { nac.remove_permission_grant(&owner_did, &actor_did, NodePermission::DocumentRead).await.map_err(crate::Error::NacInit)?; Ok(()) }).await.unwrap();
+        crate::run_on_pool!(node.acp_pool(), async move { nac.remove_permission_grant(&owner_did, &actor_did, NodePermission::DocumentRead).await.map_err(crate::Error::NacInit)?; Ok(()) }).unwrap();
         assert!(node.with_transaction(txn).commit().await.is_err(), "actor NAC revocation must conflict with guarded commit");
         let nac = node.nac_manager().clone();
         let owner_did = Did::new(&owner).unwrap();
         let actor_did = subject.clone();
-        node.on_acp(move || async move { nac.add_permission_grant(&owner_did, &actor_did, NodePermission::DocumentRead).await.map_err(crate::Error::NacInit)?; Ok(()) }).await.unwrap();
+        crate::run_on_pool!(node.acp_pool(), async move { nac.add_permission_grant(&owner_did, &actor_did, NodePermission::DocumentRead).await.map_err(crate::Error::NacInit)?; Ok(()) }).unwrap();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject.clone(), named()).await.unwrap(), [allowed, missing]);
         let response = node.with_transaction(txn).execute_request(query::QueryRequest::new("mutation { add_Other(input: {name: \"guarded\"}) { _docID } }")).await;
@@ -599,7 +597,7 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         assert!(!response.has_errors(), "{:?}", response.errors);
         let nac = node.nac_manager().clone();
         let caller = db::NacCaller { identity: Some(Did::new(&owner).unwrap()), node: Some(Did::new(&owner).unwrap()) };
-        node.on_acp(move || async move { nac.disable_as(&caller).await.map_err(crate::Error::NacInit)?; Ok(()) }).await.unwrap();
+        crate::run_on_pool!(node.acp_pool(), async move { nac.disable_as(&caller).await.map_err(crate::Error::NacInit)?; Ok(()) }).unwrap();
         assert!(node.with_transaction(txn).commit().await.is_err(), "disabling NAC must conflict with guarded commit");
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject.clone(), named()).await.unwrap(), [inactive, missing]);
@@ -607,7 +605,7 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         node.with_transaction(txn).discard().await.unwrap();
         let nac = node.nac_manager().clone();
         let caller = db::NacCaller { identity: Some(Did::new(&owner).unwrap()), node: Some(Did::new(&owner).unwrap()) };
-        node.on_acp(move || async move { nac.re_enable_as(&caller).await.map_err(crate::Error::NacInit)?; Ok(()) }).await.unwrap();
+        crate::run_on_pool!(node.acp_pool(), async move { nac.re_enable_as(&caller).await.map_err(crate::Error::NacInit)?; Ok(()) }).unwrap();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         let scoped_update = DocumentAccessMode::AuthoritativeDocument {
             permission: acp::DocumentPermission::Update,
@@ -618,10 +616,10 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         let nac = node.nac_manager().clone();
         let owner_did = Did::new(&owner).unwrap();
         let actor_did = subject.clone();
-        node.on_acp(move || async move {
+        crate::run_on_pool!(node.acp_pool(), async move {
             nac.add_permission_grant(&owner_did, &actor_did, NodePermission::DacBypass).await.map_err(crate::Error::NacInit)?;
             Ok(())
-        }).await.unwrap();
+        }).unwrap();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         let document = DocumentAccessMode::Document {
             permission: acp::DocumentPermission::Update,
@@ -632,7 +630,7 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         let acp = node.document_acp();
         let policy_to_clear = policy.clone();
         let id_to_clear = doc.clone();
-        node.on_acp(move || async move { acp.unregister_doc_object(&policy_to_clear, "rows", &id_to_clear).await?; Ok(()) }).await.unwrap();
+        crate::run_on_pool!(node.acp_pool(), async move { acp.unregister_doc_object(&policy_to_clear, "rows", &id_to_clear).await?; Ok(()) }).unwrap();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject.clone(), named()).await.unwrap(), [unregistered, missing]);
         let authoritative = DocumentAccessMode::AuthoritativeDocument {
@@ -650,13 +648,13 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         let policy_to_restore = policy.clone();
         let id_to_restore = doc.clone();
         let owner_to_restore = owner.clone();
-        node.on_acp(move || async move { acp.register_doc_object(&Did::new(&owner_to_restore).unwrap(), &policy_to_restore, "rows", &id_to_restore, &[]).await?; Ok(()) }).await.unwrap();
+        crate::run_on_pool!(node.acp_pool(), async move { acp.register_doc_object(&Did::new(&owner_to_restore).unwrap(), &policy_to_restore, "rows", &id_to_restore, &[]).await?; Ok(()) }).unwrap();
         let response = node.execute_request(query::QueryRequest::new(format!("mutation {{ delete_Users(docID: \"{doc}\") {{ _docID }} }}"))).await;
         assert!(!response.has_errors(), "{:?}", response.errors);
         let acp = node.document_acp();
         let id_to_restore = doc.clone();
         let owner_to_restore = owner.clone();
-        node.on_acp(move || async move { acp.register_doc_object(&Did::new(&owner_to_restore).unwrap(), &policy, "rows", &id_to_restore, &[]).await?; Ok(()) }).await.unwrap();
+        crate::run_on_pool!(node.acp_pool(), async move { acp.register_doc_object(&Did::new(&owner_to_restore).unwrap(), &policy, "rows", &id_to_restore, &[]).await?; Ok(()) }).unwrap();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject, named()).await.unwrap(), [missing, missing]);
         node.with_transaction(txn).discard().await.unwrap();
@@ -712,13 +710,13 @@ resources:
         node.with_identity(identity::Did::new(A).unwrap()).add_dac_actor_relationship("Directory", &ids[0], "reader", B).await.unwrap();
         node.with_identity(identity::Did::new(A).unwrap()).add_dac_actor_relationship("File", &ids[1], "parent", &format!("directory:{}", ids[0])).await.unwrap();
         let nac = node.nac_manager().clone();
-        node.on_acp(move || async move {
+        crate::run_on_pool!(node.acp_pool(), async move {
             let owner = Did::new(A).unwrap();
             let subject = Did::new(B).unwrap();
             nac.enable(&owner).await.map_err(crate::Error::NacInit)?;
             nac.add_permission_grant(&owner, &subject, NodePermission::DocumentRead).await.map_err(crate::Error::NacInit)?;
             Ok(())
-        }).await.unwrap();
+        }).unwrap();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         let mode = DocumentAccessMode::Named { permission: "read".into(), node_permission: NodePermission::DocumentRead };
         assert_eq!(node.with_transaction(txn).observe_document_access("File", &[ids[1].clone()], Did::new(B).unwrap(), mode).await.unwrap(), [allowed]);

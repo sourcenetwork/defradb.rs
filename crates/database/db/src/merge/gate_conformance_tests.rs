@@ -4,7 +4,9 @@
 use std::process::Command;
 use std::sync::Arc;
 
-use acp::{DocumentACP, DocumentPermission, Identity, ReplicaGrant, ReplicaOwed};
+use acp::{
+    DocumentACP, DocumentPermission, DocumentRegistration, Identity, ReplicaGrant, ReplicaOwed,
+};
 use async_trait::async_trait;
 use identity::Did;
 use schema::{CType, CollectionVersion, FieldDescription, FieldKind, PolicyDescription};
@@ -48,6 +50,23 @@ impl DocumentACP for Provider {
 
     async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> acp::Result<bool> {
         Ok(self.registered)
+    }
+
+    /// The model's unregistered document is one the provider does not know
+    /// yet, whose registration is awaited. A document that states it has no
+    /// owner, which the trait's default answer for an unregistered object
+    /// would make it, is `VeraObjectVisibility`'s case, not this model's.
+    async fn document_registration(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> acp::Result<DocumentRegistration> {
+        Ok(if self.registered {
+            DocumentRegistration::Live
+        } else {
+            DocumentRegistration::Awaited
+        })
     }
 
     async fn check_doc_access(

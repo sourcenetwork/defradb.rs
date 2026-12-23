@@ -1,7 +1,7 @@
 import Std
 
 /-! A prefetched header's proof read can fail before any header is authenticated.
-`prepend_head` in `crates/engine/vera-embedded/src/acp.rs` leaves queued
+`prepend_head` in `crates/engine/vera/src/vera_rs/header_catchup.rs` leaves queued
 notifications intact, so a later attempt can authenticate the same header.
 This abstracts the light client's certificate checks and assumes the queued
 copy's authentication succeeds. -/

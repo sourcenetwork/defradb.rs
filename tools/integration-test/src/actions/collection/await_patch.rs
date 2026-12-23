@@ -4,11 +4,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use testo::prelude::*;
 
-/// How long an `Await` waits for the patch before it fails.
-const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-/// How long an `Await` sleeps between looks at the patch's result.
-const POLL: std::time::Duration = std::time::Duration::from_millis(10);
-
 /// The `schema.awaitPatch` op.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,18 +30,15 @@ impl Op for Await {
     }
 
     fn run(&self, state: &State) -> crate::Result<Value> {
-        let Some(outcome) = state.pending_patch.take() else {
+        let Some(outcome) = state.pending_patch.current() else {
             return Err(Failure::operation("no async patch to await".to_owned()));
         };
-        let deadline = std::time::Instant::now() + TIMEOUT;
-        while outcome.get().is_none() {
-            if std::time::Instant::now() >= deadline {
-                return Err(Failure::operation(
-                    "the async patch did not finish within 60 s".to_owned(),
-                ));
-            }
-            std::thread::sleep(POLL);
+        if !state.pending_patch.wait() {
+            return Err(Failure::operation(
+                "the async patch did not finish within 60 s".to_owned(),
+            ));
         }
+        state.pending_patch.mark_awaited();
         match outcome.get().expect("the patch's result") {
             Ok(value) => Ok(value.clone()),
             Err(message) => Err(Failure::operation(message.clone())),

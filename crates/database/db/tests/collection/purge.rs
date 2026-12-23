@@ -1,11 +1,11 @@
 //! Purge by DocID (`defra.purge`): what the purge leaves in the block
 //! store and the ownership records, which the scenario suite cannot see.
 
+use crate::common::competing_store::{namespaced, CompetingStore};
 use crate::common::schema::parsed;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use cid::Cid;
 use db::{AutoCommitMutator, DB};
 use document::{DocID, Document, NormalValue};
@@ -13,10 +13,6 @@ use query::txn::TransactionRegistry;
 use query::DocMutator;
 use rapidhash::RapidHashSet;
 use schema::CollectionVersion;
-use storage::corekv::{
-    private::Sealed, Result as KvResult, RetryAttempt, RetryAttemptError, RetryAttemptFn,
-    RetryAttemptFuture, RetryAttemptValue, RetryOptions, RetryTxn, Store, Txn,
-};
 use storage::keys::doc_id_index::BlockCIDToDocIDKey;
 use storage::namespace::Namespace;
 use storage::RegolithStore;
@@ -27,10 +23,7 @@ fn users_schema() -> CollectionVersion {
     parsed(USERS_SDL)
 }
 
-async fn create<S>(db: &Arc<DB<S>>, name: &str, age: i64) -> DocID
-where
-    S: Store + 'static,
-{
+async fn create(db: &Arc<DB>, name: &str, age: i64) -> DocID {
     let mut doc = Document::new(users_schema());
     doc.set("name", NormalValue::String(name.to_owned()))
         .unwrap();
@@ -42,10 +35,7 @@ where
         .doc_id
 }
 
-async fn set_age<S>(db: &Arc<DB<S>>, doc_id: &DocID, age: i64)
-where
-    S: Store + 'static,
-{
+async fn set_age(db: &Arc<DB>, doc_id: &DocID, age: i64) {
     let mut doc = Document::new(users_schema());
     doc.set_id(doc_id.clone());
     doc.set("age", NormalValue::Int(age)).unwrap();
@@ -57,10 +47,7 @@ where
 
 /// Every block the document's heads reach, older versions included:
 /// composites, field blocks and the encryption blocks they name.
-async fn history<S>(db: &Arc<DB<S>>, doc_id: &DocID) -> RapidHashSet<Cid>
-where
-    S: Store + 'static,
-{
+async fn history(db: &Arc<DB>, doc_id: &DocID) -> RapidHashSet<Cid> {
     let txn = db.new_txn(true).await.unwrap();
     let doc_ref = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), &doc_id.to_string())
         .await
@@ -86,10 +73,7 @@ where
     blocks
 }
 
-async fn held<S>(db: &Arc<DB<S>>, cid: &Cid) -> bool
-where
-    S: Store + 'static,
-{
+async fn held(db: &Arc<DB>, cid: &Cid) -> bool {
     let txn = db.new_txn(true).await.unwrap();
     let held = txn
         .blockstore()
@@ -102,10 +86,7 @@ where
     held
 }
 
-async fn owners<S>(db: &Arc<DB<S>>, cid: &Cid) -> Vec<String>
-where
-    S: Store + 'static,
-{
+async fn owners(db: &Arc<DB>, cid: &Cid) -> Vec<String> {
     let txn = db.new_txn(true).await.unwrap();
     let owners =
         db::docid::map::get_doc_ids_for_block(&txn.systemstore().unwrap(), &cid.to_string())
@@ -115,7 +96,7 @@ where
     owners
 }
 
-async fn users() -> Arc<DB<RegolithStore>> {
+async fn users() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await
@@ -189,6 +170,100 @@ fn purging_every_owner_together_deletes_the_shared_block() {
     .unwrap()
 }
 
+/// The keys under `prefix` in the systemstore.
+async fn system_keys(db: &Arc<DB>, prefix: String) -> Vec<Vec<u8>> {
+    let txn = db.new_txn(true).await.unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    let mut iter = systemstore
+        .iterator(storage::corekv::IterOptions::new().with_prefix(prefix.into_bytes()))
+        .await
+        .unwrap();
+    let mut keys = Vec::new();
+    while let Some(pair) = iter.next().await.unwrap() {
+        keys.push(pair.key.to_vec());
+    }
+    iter.close().await.unwrap();
+    keys
+}
+
+/// A document's related-document history: its log entries and once keys.
+async fn related_history(db: &Arc<DB>, doc_id: &DocID) -> Vec<Vec<u8>> {
+    let txn = db.new_txn(true).await.unwrap();
+    let short = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), &doc_id.to_string())
+        .await
+        .unwrap()
+        .unwrap()
+        .doc_short_id;
+    drop(txn);
+    let mut keys = system_keys(db, format!("/arrival/history/doc/{short:016x}/")).await;
+    keys.extend(system_keys(db, format!("/arrival/history/once/{short:016x}/")).await);
+    keys
+}
+
+#[test]
+#[mantra_macros::req_test("defra.purge.history")]
+fn purge_drops_the_related_document_history() {
+    workers::block_on(async {
+        let db = users().await;
+        let alice = create(&db, "Alice", 40).await;
+        set_age(&db, &alice, 41).await;
+        let carol = create(&db, "Carol", 7).await;
+        let txn = db.new_txn(true).await.unwrap();
+        let short = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), &alice.to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .doc_short_id;
+        drop(txn);
+        assert_eq!(related_history(&db, &alice).await.len(), 4);
+        let kept = related_history(&db, &carol).await;
+        assert!(!kept.is_empty());
+
+        db.purge_by_doc_ids("Users", std::slice::from_ref(&alice), None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            system_keys(&db, format!("/arrival/history/doc/{short:016x}/")).await,
+            Vec::<Vec<u8>>::new(),
+            "purge left history entries behind"
+        );
+        assert_eq!(related_history(&db, &carol).await, kept);
+    })
+    .unwrap()
+}
+
+/// A truncate of the whole collection drops each document's related-document
+/// history too.
+#[test]
+#[mantra_macros::req_test("defra.purge.history")]
+fn truncate_drops_the_related_document_history() {
+    workers::block_on(async {
+        let db = users().await;
+        let alice = create(&db, "Alice", 40).await;
+        set_age(&db, &alice, 41).await;
+        let txn = db.new_txn(true).await.unwrap();
+        let short = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), &alice.to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .doc_short_id;
+        drop(txn);
+        assert_eq!(related_history(&db, &alice).await.len(), 4);
+
+        db.truncate_collection_as(&defra_core::RequestContext::ambient(), "Users", None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            system_keys(&db, format!("/arrival/history/doc/{short:016x}/")).await,
+            Vec::<Vec<u8>>::new(),
+            "truncate left history entries behind"
+        );
+    })
+    .unwrap()
+}
+
 /// The purged DocID stops resolving, and no block still names it as an
 /// owner; the other document sharing a block keeps its mapping.
 #[test]
@@ -249,105 +324,8 @@ fn the_count_names_each_stored_document_once() {
     .unwrap()
 }
 
-/// The raw key and value a competitor commits.
-type CompetingWrite = Arc<regolith::sync::Atom<Option<(Vec<u8>, Vec<u8>)>>>;
-
-/// A store whose next `owed` retry attempts each see a competitor commit
-/// `write` after the attempt ran and before it commits.
-struct CompetingStore {
-    inner: Arc<RegolithStore>,
-    write: CompetingWrite,
-    owed: Arc<AtomicUsize>,
-    attempts: Arc<AtomicUsize>,
-}
-
-impl Sealed for CompetingStore {}
-
-#[async_trait]
-impl Store for CompetingStore {
-    fn crdts(&self) -> &storage::Crdts {
-        self.inner.crdts()
-    }
-
-    async fn allocate(&self, key: &[u8], count: u64) -> storage::Result<std::ops::Range<u64>> {
-        self.inner.allocate(key, count).await
-    }
-
-    async fn new_txn(&self, readonly: bool) -> KvResult<Box<dyn Txn>> {
-        self.inner.new_txn(readonly).await
-    }
-
-    async fn transact_retry(
-        &self,
-        options: RetryOptions,
-        attempt: RetryAttempt,
-    ) -> std::result::Result<RetryAttemptValue, RetryAttemptError> {
-        let wrapped = Box::new(Competing {
-            inner: attempt,
-            store: Arc::clone(&self.inner),
-            write: Arc::clone(&self.write),
-            owed: Arc::clone(&self.owed),
-            attempts: Arc::clone(&self.attempts),
-        });
-        self.inner.transact_retry(options, wrapped).await
-    }
-
-    async fn close(&self) -> KvResult<()> {
-        self.inner.close().await
-    }
-}
-
-struct Competing {
-    inner: RetryAttempt,
-    store: Arc<RegolithStore>,
-    write: CompetingWrite,
-    owed: Arc<AtomicUsize>,
-    attempts: Arc<AtomicUsize>,
-}
-
-impl RetryAttemptFn for Competing {
-    fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
-        Box::pin(async move {
-            self.attempts.fetch_add(1, Ordering::SeqCst);
-            let output = self.inner.run(retry).await?;
-            let owed = self
-                .owed
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                    left.checked_sub(1)
-                })
-                .is_ok();
-            let write = (*self.write.load()).clone();
-            if let (true, Some((key, value))) = (owed, write) {
-                let mut competitor = self.store.new_txn(false).await?;
-                competitor.set(&key, &value).await?;
-                competitor.commit().await?;
-            }
-            Ok(output)
-        })
-    }
-}
-
-fn namespaced(namespace: Namespace, key: &[u8]) -> Vec<u8> {
-    let mut raw = vec![namespace.prefix()];
-    raw.extend_from_slice(key);
-    raw
-}
-
-async fn competing() -> (Arc<DB<CompetingStore>>, CompetingStore) {
-    let inner = Arc::new(RegolithStore::in_memory().unwrap());
-    let handles = || CompetingStore {
-        inner: Arc::clone(&inner),
-        write: Arc::new(regolith::sync::Atom::new(None)),
-        owed: Arc::new(AtomicUsize::new(0)),
-        attempts: Arc::new(AtomicUsize::new(0)),
-    };
-    let control = handles();
-    let store = CompetingStore {
-        inner: Arc::clone(&inner),
-        write: Arc::clone(&control.write),
-        owed: Arc::clone(&control.owed),
-        attempts: Arc::clone(&control.attempts),
-    };
+async fn competing() -> (Arc<DB>, CompetingStore) {
+    let (store, control) = CompetingStore::over(Arc::new(RegolithStore::in_memory().unwrap()));
     let db = Arc::new(DB::new(store).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await
@@ -434,7 +412,7 @@ fn a_block_a_merge_adopts_during_the_purge_is_kept() {
     .unwrap()
 }
 
-async fn branchable_users() -> Arc<DB<RegolithStore>> {
+async fn branchable_users() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(
         &defra_core::RequestContext::ambient(),
@@ -447,10 +425,7 @@ async fn branchable_users() -> Arc<DB<RegolithStore>> {
 
 /// The document composites the branchable collection's DAG links, from its
 /// heads back through every collection block.
-async fn collection_linked<S>(db: &Arc<DB<S>>) -> RapidHashSet<Cid>
-where
-    S: Store + 'static,
-{
+async fn collection_linked(db: &Arc<DB>) -> RapidHashSet<Cid> {
     let collection = db.get_collection("Users").unwrap().unwrap();
     let txn = db.new_txn(true).await.unwrap();
     let heads = db::block::heads::live_collection_heads(

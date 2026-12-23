@@ -14,10 +14,16 @@ use storage::RegolithStore;
 
 const USERS_SDL: &str = "type User { name: String }";
 
-/// A database with the `User` collection and a runner writing to it.
-async fn users() -> (Arc<DB<RegolithStore>>, Arc<dyn QueryExecutor>) {
+/// A database in development mode, the only one that imports, with the
+/// `User` collection and a runner writing to it.
+async fn users() -> (Arc<DB>, Arc<dyn QueryExecutor>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let database = Arc::new(DB::open_from_arc(store).await.unwrap());
+    let options = db::DbOptions::new().with_development(true);
+    let database = Arc::new(
+        DB::open_from_arc_with_options(store, options)
+            .await
+            .unwrap(),
+    );
     let users = database
         .add_collection(&RequestContext::ambient(), USERS_SDL)
         .await
@@ -64,16 +70,12 @@ async fn user_count(runner: &Arc<dyn QueryExecutor>) -> Option<usize> {
 fn every_write_of_an_import_goes_through_the_given_host() {
     workers::block_on(async {
         let (database, runner) = users().await;
-        // The client's own runner writes to another database: only the host
-        // reaches this one.
-        let (_, elsewhere) = users().await;
         let acp_store = Arc::new(RegolithStore::in_memory().unwrap());
         let document_acp: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(
             Arc::new(acp::PersistentZanzibarStore::from_store(acp_store)),
         ));
         let client = DbClient::new(
             Arc::new(DbTransactionRegistry::new(database)),
-            Arc::clone(&elsewhere),
             document_acp,
             QueryLimits::default(),
         );
@@ -104,7 +106,6 @@ fn every_write_of_an_import_goes_through_the_given_host() {
             "the access check and the alias registration"
         );
         assert_eq!(user_count(&runner).await, Some(2));
-        assert_eq!(user_count(&elsewhere).await, Some(0));
     })
     .unwrap();
 }
@@ -116,7 +117,7 @@ const SECOND: &str = "bae-22222222-2222-5222-8222-222222222222";
 /// writer import a document under the file ID [`SECOND`].
 struct ClaimingAfterSave {
     inner: RunnerHost,
-    database: Arc<DB<RegolithStore>>,
+    database: Arc<DB>,
     claimed: AtomicUsize,
 }
 

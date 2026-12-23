@@ -1,5 +1,7 @@
 //! Subscription handle for receiving events.
 
+#[cfg(feature = "channel")]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -17,18 +19,76 @@ pub enum TryRecvError {
     Disconnected,
 }
 
+/// The receiving half of a raw event subscription.
+///
+/// The bus accepts a message only while the subscription holds fewer than its
+/// configured buffer size, so a subscriber
+/// queues at most that many and allocates only for the ones it queues, never
+/// for the bound. Taking a message releases its slot, which is what lets the
+/// next one in.
+#[cfg(feature = "channel")]
+pub struct SubscriptionReceiver {
+    receiver: Receiver<Message>,
+    /// Messages accepted for this subscription and not yet taken.
+    queued: Arc<AtomicUsize>,
+}
+
+#[cfg(feature = "channel")]
+impl SubscriptionReceiver {
+    pub(crate) fn new(receiver: Receiver<Message>, queued: Arc<AtomicUsize>) -> Self {
+        Self { receiver, queued }
+    }
+
+    /// Receive the next message.
+    ///
+    /// Returns `None` if the subscription is closed.
+    pub async fn recv(&self) -> Option<Message> {
+        let message = self.receiver.recv().await.ok()?;
+        self.release();
+        Some(message)
+    }
+
+    /// Try to receive a message without blocking.
+    pub fn try_recv(&self) -> crate::Result<Message> {
+        let message = self.receiver.try_recv().map_err(|error| match error {
+            async_channel::TryRecvError::Empty => TryRecvError::Empty,
+            async_channel::TryRecvError::Closed => TryRecvError::Disconnected,
+        })?;
+        self.release();
+        Ok(message)
+    }
+
+    fn release(&self) {
+        let _ = self
+            .queued
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |queued| {
+                queued.checked_sub(1)
+            });
+    }
+}
+
+#[cfg(feature = "channel")]
+impl std::fmt::Debug for SubscriptionReceiver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubscriptionReceiver")
+            .field("queued", &self.queued.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
 /// Subscription to events from the event bus.
 ///
 /// Provides access to a channel of messages and the subscription ID
-/// for unsubscribing. Uses bounded channels to prevent memory exhaustion.
+/// for unsubscribing. The number of buffered messages is bounded, so a
+/// subscriber that never reads cannot exhaust memory.
 ///
 /// When the `channel` feature is disabled, this is a stub that never receives messages.
 pub struct Subscription {
     /// Unique subscription identifier.
     id: u64,
-    /// Receiver channel for messages (bounded).
+    /// Receiver channel for messages.
     #[cfg(feature = "channel")]
-    receiver: Receiver<Message>,
+    receiver: SubscriptionReceiver,
     /// Shared counter tracking messages dropped due to buffer overflow.
     /// When non-zero, the client may need to resync to get consistent state.
     dropped_count: Arc<AtomicU64>,
@@ -40,7 +100,7 @@ impl Subscription {
     pub(crate) fn new(id: u64, receiver: Receiver<Message>) -> Self {
         Self {
             id,
-            receiver,
+            receiver: SubscriptionReceiver::new(receiver, Arc::new(AtomicUsize::new(0))),
             dropped_count: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -58,7 +118,7 @@ impl Subscription {
     #[cfg(feature = "channel")]
     pub(crate) fn with_dropped_counter(
         id: u64,
-        receiver: Receiver<Message>,
+        receiver: SubscriptionReceiver,
         dropped_count: Arc<AtomicU64>,
     ) -> Self {
         Self {
@@ -78,7 +138,7 @@ impl Subscription {
     /// Returns `None` if the subscription is closed.
     #[cfg(feature = "channel")]
     pub async fn recv(&mut self) -> Option<Message> {
-        self.receiver.recv().await.ok()
+        self.receiver.recv().await
     }
 
     /// Try to receive a message without blocking.
@@ -96,15 +156,13 @@ impl Subscription {
     /// to exactly one of them.
     #[cfg(feature = "channel")]
     pub fn try_take(&self) -> crate::Result<Message> {
-        self.receiver.try_recv().map_err(|error| match error {
-            async_channel::TryRecvError::Empty => TryRecvError::Empty,
-            async_channel::TryRecvError::Closed => TryRecvError::Disconnected,
-        })
+        self.receiver.try_recv()
     }
 
-    /// Convert into the underlying receiver for use with streams.
+    /// Convert into the underlying receiver, which reads with
+    /// [`SubscriptionReceiver::recv`] and [`SubscriptionReceiver::try_recv`].
     #[cfg(feature = "channel")]
-    pub fn into_receiver(self) -> Receiver<Message> {
+    pub fn into_receiver(self) -> SubscriptionReceiver {
         self.receiver
     }
 

@@ -14,12 +14,35 @@ use identity::Did;
 pub(super) struct DocumentAcpSetup {
     pub(super) document_acp: Arc<dyn acp::DocumentACP>,
     /// The remote ACP gate whose owed changes the node's drainer submits.
-    pub(super) owed_gate: Option<Arc<acp::ExternalDocumentAcp<storage::DynStore>>>,
+    pub(super) owed_gate: Option<Arc<acp::ExternalDocumentAcp>>,
     /// The node's DAC policies, installed on the database.
     pub(super) dac_policies: Arc<db::DacPolicies>,
     /// The Vera node started for document ACP; shutdown stops it.
     #[cfg(feature = "embedded-vera")]
     pub(super) embedded_vera: Option<vera_embedded::HostedNode>,
+}
+
+/// Vera signs its submissions with secp256k1. Refuse another identity key
+/// before its bytes can be reinterpreted as a secp256k1 private key.
+#[cfg(feature = "vera")]
+pub(super) fn require_vera_identity_key(
+    config: &Config,
+    identity: Option<&identity::RawIdentity>,
+) -> Result<()> {
+    if !config.acp.document_type.is_vera() {
+        return Ok(());
+    }
+    let Some(identity) = identity else {
+        return Ok(());
+    };
+    if identity.identity_key_type() == identity::IdentityKeyType::Secp256k1 {
+        return Ok(());
+    }
+    Err(Error::InvalidConfig(format!(
+        "document ACP type {} requires a secp256k1 node identity, got {}",
+        config.acp.document_type,
+        identity.identity_key_type()
+    )))
 }
 
 /// The node's NAC: its manager, and whether it is configured, which decides
@@ -134,11 +157,15 @@ impl Node {
     {
         let enable = config.acp.node_enabled_at_start();
         let mut nac_config = db::NacConfig::new();
+        nac_config.dev_mode = config.development;
         if enable {
             nac_config = nac_config.with_enabled();
         }
         let owner = config.acp.node_owner_did()?.or_else(|| user_did.cloned());
-        let manager: Arc<dyn db::NacManagerApi> = Arc::new(db::NacManager::new(
+        // Bound to the database's store: the collection `owner` tuples this
+        // manager writes run in the transaction that creates the collection,
+        // and a deciding scan runs in the transaction that clears it.
+        let manager: Arc<dyn db::NacManagerApi> = Arc::new(db::NacManager::new_bound(
             Arc::new(acp::PersistentZanzibarStore::from_store(store)),
             nac_config,
         ));
@@ -174,21 +201,23 @@ impl Node {
 fn gate_external_acp(
     provider: Arc<dyn acp::DocumentACP>,
     store: Arc<storage::DynStore>,
-) -> Arc<acp::ExternalDocumentAcp<storage::DynStore>> {
+) -> Arc<acp::ExternalDocumentAcp> {
     Arc::new(acp::ExternalDocumentAcp::new(provider, store))
 }
 
-/// The timeouts of a vera.rs provider, from the ACP configuration.
+/// The timeouts and trust period of a vera.rs provider, from the ACP configuration.
 #[cfg(feature = "vera")]
 pub(super) fn vera_tuning(config: &Config) -> vera::AcpTuning {
     info!(
         request_timeout_s = config.acp.request_timeout,
         receipt_timeout_s = config.acp.receipt_timeout,
+        trust_period_s = config.acp.vera_trust_period,
         "Resolved ACP tuning (vera.rs)"
     );
     vera::AcpTuning {
         request_timeout: std::time::Duration::from_secs(config.acp.request_timeout),
         receipt_timeout: std::time::Duration::from_secs(config.acp.receipt_timeout),
+        trust_period: std::time::Duration::from_secs(config.acp.vera_trust_period),
         ..vera::AcpTuning::default()
     }
 }
@@ -222,9 +251,9 @@ pub(super) async fn open_vera_worker(
     let worker_config = config.clone();
     edge.spawn_blocking(move || {
         let keyring = crate::commands::open_keyring(&worker_config)?;
-        vera::vera_rs::NativeWorker::open(
+        vera::vera_rs::NativeWorker::open_with_keyring(
             &worker_config.rootdir.join("vera-worker"),
-            keyring.as_ref(),
+            Arc::from(keyring),
             deployment,
         )
         .map_err(|e| Error::InvalidConfig(format!("Vera worker: {e}")))
@@ -271,6 +300,16 @@ pub(super) fn vera_setup(
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_configured_trust_period_reaches_the_provider_tuning() {
+        let mut config = Config::default();
+        config.acp.vera_trust_period = 45;
+        assert_eq!(
+            vera_tuning(&config).trust_period,
+            std::time::Duration::from_secs(45)
+        );
+    }
+
     fn genesis(configured: &str) -> Result<vera::vera_rs::GenesisSource> {
         let mut config = Config::default();
         config.acp.vera_genesis_id = configured.into();
@@ -294,6 +333,45 @@ mod tests {
                 Err(Error::InvalidConfig(message)) if message.contains("vera_genesis_id")
             ));
         }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.cli.start.vera_identity")]
+    fn vera_requires_a_secp256k1_identity() {
+        let mut config = Config::default();
+        config.acp.document_type = AcpDocumentType::Vera;
+
+        let secp256k1 =
+            identity::RawIdentity::from_private_key(crypto::generate_secp256k1().unwrap()).unwrap();
+        require_vera_identity_key(&config, Some(&secp256k1)).unwrap();
+
+        let ml_dsa = identity::RawIdentity::from_identity_key_type(
+            identity::IdentityKeyType::MlDsa65,
+            &[7; 32],
+        )
+        .unwrap();
+        let error = require_vera_identity_key(&config, Some(&ml_dsa)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid config: document ACP type vera requires a secp256k1 node identity, got mldsa65"
+        );
+    }
+
+    #[cfg(feature = "embedded-vera")]
+    #[test]
+    fn embedded_vera_requires_a_secp256k1_identity() {
+        let mut config = Config::default();
+        config.acp.document_type = AcpDocumentType::VeraEmbedded;
+        let ml_dsa = identity::RawIdentity::from_identity_key_type(
+            identity::IdentityKeyType::MlDsa65,
+            &[8; 32],
+        )
+        .unwrap();
+        let error = require_vera_identity_key(&config, Some(&ml_dsa)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid config: document ACP type vera-embedded requires a secp256k1 node identity, got mldsa65"
+        );
     }
 }
 

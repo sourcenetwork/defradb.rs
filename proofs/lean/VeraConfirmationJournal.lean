@@ -25,7 +25,11 @@ What this file proves:
     (`missing_is_suffix`), so asking newest first and stopping at the first
     held one finds them all (`scan_finds_missing`);
   * the newest pruned submission vouches for every older pruned one: if the
-    deployment holds it, it holds them all (`floor_covers_pruned`).
+    deployment holds it, it holds them all (`floor_covers_pruned`);
+  * pruning never removes an entry a marked replay still sends, whatever the
+    journal's bound: a replay records its entries again, maybe larger, and
+    until the term is checked each is the only durable record of what its
+    replay found (`prune_keeps_marked`).
 
 Rust owner: `reconcile` and `uncovered` in
 `crates/engine/vera/src/vera_rs/follow/mod.rs`, and `Journal::record` and
@@ -159,5 +163,45 @@ theorem floor_covers_pruned (cut floor : Nat) (pruned journal : List Nat)
   have below : older ≤ floor := front.2.2 older mem floor (List.mem_singleton_self floor)
   simp [held] at floor_held ⊢
   omega
+
+/-- Pruning, over the journal's sequences oldest first: while the journal is
+past its bound (`over`, asked of what is left) and holds more than one entry,
+the oldest goes, unless a replay is marked (`mark`) and the oldest is at or
+after the mark's first sequence. -/
+def prune (mark : Option Nat) (over : List Nat → Bool) : List Nat → List Nat
+  -- An empty journal stays empty.
+  | [] => []
+  -- One entry is always kept.
+  | [x] => [x]
+  -- Two or more: the oldest goes only past the bound and below the mark.
+  | x :: y :: rest =>
+    if over (x :: y :: rest) = true ∧ mark.all (fun m => decide (x < m)) = true then
+      prune mark over (y :: rest)
+    else x :: y :: rest
+
+/-- An entry at or after a marked replay's first sequence survives pruning,
+whatever the bound. -/
+theorem prune_keeps_marked (m : Nat) (over : List Nat → Bool) :
+    ∀ (journal : List Nat) (e : Nat), e ∈ journal → m ≤ e → e ∈ prune (some m) over journal
+  -- An empty journal holds no entry.
+  | [], _, mem, _ => absurd mem (List.not_mem_nil _)
+  -- One entry is kept as it is.
+  | [x], _, mem, _ => by simpa [prune] using mem
+  -- Two or more: look at whether the oldest goes.
+  | x :: y :: rest, e, mem, marked => by
+    unfold prune
+    -- Either the journal is kept as it is, or the oldest goes.
+    split
+    · -- The oldest went, so it was below the mark: the entry is in what is left.
+      rename_i h
+      have below : x < m := by simpa using h.2
+      have ne : e ≠ x := by omega
+      have rest_mem : e ∈ y :: rest := by
+        rcases List.mem_cons.mp mem with h' | h'
+        · exact absurd h' ne
+        · exact h'
+      exact prune_keeps_marked m over (y :: rest) e rest_mem marked
+    · -- Nothing went: the entry is still there.
+      exact mem
 
 end VeraConfirmationJournal

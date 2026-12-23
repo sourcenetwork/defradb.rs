@@ -11,15 +11,14 @@
 
 mod meta;
 mod query;
+mod streamed;
 mod transactions;
 
 /// Go DefraDB transaction header name.
 pub(crate) const TX_HEADER_NAME: &str = "x-defradb-tx";
 
 pub use meta::{health_check, schema, version};
-pub(crate) use query::{
-    check_encrypted_fields, graphql_is_write, graphql_required_permission, mark_write_error_outcome,
-};
+pub(crate) use query::{check_encrypted_fields, graphql_is_write, mark_write_error_outcome};
 pub use query::{
     graphql, graphql_get, graphql_transactional, graphql_ws_handler, GraphqlQueryParams,
     TransactionalQueryRequest,

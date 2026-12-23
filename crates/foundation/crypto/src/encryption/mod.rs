@@ -4,4 +4,5 @@
 
 pub mod aes;
 pub mod ecies;
+pub mod hybrid_ecies;
 pub mod nonce;

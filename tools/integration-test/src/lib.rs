@@ -9,13 +9,18 @@ pub mod commit_gate;
 pub mod crash;
 mod cross_runtime;
 pub mod export;
+pub mod export_hold;
 mod feature_binaries;
-mod go_node;
+mod genesis_read_access;
+pub mod hostile;
 pub mod index_gate;
 pub mod introspection_sdl;
+pub mod launcher;
+pub mod merge_hold;
 pub mod multiplier;
 pub mod node_scope;
 pub mod nodes;
+pub mod process;
 mod purge;
 mod refused_reads;
 mod reserved_port;
@@ -28,7 +33,6 @@ pub mod wasm_lens;
 
 pub use cli_command::cli_command;
 pub use client_type::ClientType;
-pub use go_node::GoNodeError;
 pub use scenario::m;
 pub use scenario::ScenarioError as Error;
 
@@ -98,7 +102,6 @@ pub use defra_harness::NodeKind;
 pub use defra_harness::TestCluster;
 pub use defra_harness::TestClusterBuilder;
 
-// Re-export modules moved to backbone
 pub use defra_harness::sse;
 
 pub use defra_harness::p2p_helpers::extract_doc_id;

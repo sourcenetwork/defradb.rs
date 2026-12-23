@@ -24,10 +24,7 @@ use super::SyncManager;
 /// hold one; processing a block takes milliseconds.
 pub(super) const PUSHLOG_JOIN_DEADLINE: Duration = Duration::from_millis(500);
 
-impl<B> SyncManager<B>
-where
-    B: Blockstore + 'static,
-{
+impl SyncManager {
     /// Join the processing another request owns for `cid`: `None` when the
     /// block needs nothing more (the duplicate acks), the CID's guard when it
     /// is free and the block is still unsafe (the duplicate processes its own
@@ -99,7 +96,7 @@ mod tests {
     };
     use crate::sync::{PeerStateTracker, SyncConfig};
 
-    type Manager = SyncManager<DefraBlockstore<RegolithStore>>;
+    type Manager = SyncManager;
 
     fn manager(store: &Arc<RegolithStore>) -> Arc<Manager> {
         let blockstore = Arc::new(DefraBlockstore::new(Arc::clone(store), true));

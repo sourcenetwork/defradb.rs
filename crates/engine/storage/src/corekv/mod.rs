@@ -89,6 +89,8 @@ pub use retry::{
     RetryAttemptFuture, RetryAttemptIO, RetryAttemptValue, RetryOptions, RetryTxn,
     RetryWriteInterceptor,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use shared_failure::StoreBackupFailure;
 pub use shared_failure::{CidFailure, RetryPayloadFailure, SharedFailure};
 pub use traits::private;
 pub use traits::{

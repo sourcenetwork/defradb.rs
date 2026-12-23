@@ -31,6 +31,7 @@ pub(super) struct Place<'a> {
     pub(super) collection_id: Option<&'a str>,
     pub(super) priority: u64,
     pub(super) encrypted: bool,
+    pub(super) first_block: bool,
 }
 
 /// A parked block read and decrypted outside the transaction that merges it.
@@ -54,6 +55,8 @@ struct Parked {
     priority: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     encrypted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    first_block: bool,
     /// Why the block could not merge, on a failed record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -69,14 +72,9 @@ fn index_error(error: crate::index::error::Error) -> MergeError {
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Record the field block `cid`, of the type `crdt` this node lacks, for
-    /// a later build that has the type. A blind put under a key of its own:
-    /// parking never conflicts.
+    /// a later build that has the type, under a key of its own.
     pub(super) async fn park(
         &self,
         datastore: &NamespaceView,
@@ -84,17 +82,16 @@ where
         cid: &Cid,
         place: Place<'_>,
     ) -> std::result::Result<(), MergeError> {
-        let record = Parked {
+        let mut record = Parked {
             cid: cid.to_string(),
             doc_id: place.doc_id.to_owned(),
             doc_short_id: place.doc_short_id,
             collection_id: place.collection_id.map(str::to_owned),
             priority: place.priority,
             encrypted: place.encrypted,
+            first_block: place.first_block,
             error: None,
         };
-        let value = serde_json::to_vec(&record)
-            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
         let key = ParkedCrdtBlockKey::new(
             crdt.as_str(),
             place.collection,
@@ -104,8 +101,21 @@ where
             record.cid.clone(),
         )
         .bytes();
-        datastore
-            .sibling(Namespace::Systemstore)
+        let systemstore = datastore.sibling(Namespace::Systemstore);
+        // Two composites can park the same block; a first-block admission must not be lost.
+        if !record.first_block {
+            if let Some(stored) = systemstore
+                .get(&key)
+                .await
+                .map_err(|error| MergeError::Storage(error.to_string()))?
+            {
+                record.first_block = serde_json::from_slice::<Parked>(&stored)
+                    .is_ok_and(|stored| stored.first_block);
+            }
+        }
+        let value = serde_json::to_vec(&record)
+            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+        systemstore
             .set(&key, &value)
             .await
             .map_err(|error| MergeError::Storage(error.to_string()))?;
@@ -120,11 +130,7 @@ where
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store + 'static,
-    B: blockstore::Blockstore + 'static,
-{
+impl DbMergeHandler {
     /// Merge the parked blocks of the node's custom types in the background,
     /// on the database's pool.
     #[cfg(not(target_arch = "wasm32"))]
@@ -514,6 +520,9 @@ where
                         before.as_ref().and_then(Option::as_ref),
                         &doc,
                         *encrypted,
+                        // Only a block the admitting composite merged as a first block
+                        // may name the vector, as the direct merge allows.
+                        record.first_block,
                     )
                     .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
                 }
@@ -529,6 +538,18 @@ where
                     )
                     .await
                     .map_err(MergeError::Database)?;
+                // A replayed block lands as an update of the document it changed.
+                if result.applied {
+                    crate::event::updates::record(
+                        &systemstore,
+                        collection.resolved_root_id(),
+                        &record.doc_id,
+                        record.doc_short_id,
+                        &cid.to_string(),
+                    )
+                    .await
+                    .map_err(MergeError::Database)?;
+                }
                 IndexManager::from_collection(
                     collection.resolved_root_id(),
                     collection.schema(),
@@ -536,6 +557,7 @@ where
                 )
                 .map_err(index_error)?
                 .with_drains(Some(&self.db.owed.requests))
+                .for_replicated_writes()
                 .on_document_update_merge(
                     &datastore,
                     &systemstore,
@@ -567,10 +589,7 @@ where
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl<S> crate::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::DB {
     /// Merge, in the background, the blocks of the node's custom types that
     /// a build without them parked in this store; `None` with no custom
     /// type. Every build replays them, P2P or not.

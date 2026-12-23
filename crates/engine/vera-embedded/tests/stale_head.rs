@@ -14,8 +14,7 @@ use futures::future::BoxFuture;
 use futures::StreamExt as _;
 use serde_json::Value;
 use vera::vera_rs::{
-    AcpTransport, GenesisSource, HeaderStream, NativeWorker, RpcTransport, TransportError,
-    VeraRsProvider,
+    AcpTransport, HeaderStream, NativeWorker, RpcTransport, TransportError, VeraRsProvider,
 };
 use vera::{AcpTuning, VeraProvider};
 use vera_embedded::{Deployment, EmbeddedTransport, HostConfig, HostedNode};
@@ -34,8 +33,7 @@ resources:
         types:
           - actor
 ";
-/// Past the light client's freshness limit of 30 seconds.
-const STARVED: Duration = Duration::from_secs(32);
+const TRUST_PERIOD: Duration = Duration::from_secs(15);
 
 /// The node's transport, whose finalized headers can be held back.
 struct Starving {
@@ -90,8 +88,10 @@ async fn a_read_at_a_starved_head_waits_for_the_next_revision() {
     let edge = edge::testing::edge();
     let node = HostedNode::start(
         HostConfig {
+            transport: Default::default(),
             data_dir: directory.path().join("vera"),
             deployment: Deployment {
+                sealed_bulletin: false,
                 chain_id: DEPLOYMENT,
                 threshold: 1,
                 operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -109,7 +109,10 @@ async fn a_read_at_a_starved_head_waits_for_the_next_revision() {
     )
     .await
     .expect("hosted node");
-    let tuning = AcpTuning::default();
+    let tuning = AcpTuning {
+        trust_period: TRUST_PERIOD,
+        ..AcpTuning::default()
+    };
     let held = Arc::new(AtomicBool::new(false));
     let transport = Arc::new(Starving {
         inner: node.transport(tuning.request_timeout),
@@ -119,12 +122,13 @@ async fn a_read_at_a_starved_head_waits_for_the_next_revision() {
         keyring::FileKeyring::open(directory.path().join("keys"), b"test-password").unwrap();
     let worker =
         NativeWorker::open(&directory.path().join("worker"), &keyring, DEPLOYMENT).unwrap();
-    let provider = VeraRsProvider::with_transport(
+    let provider = VeraRsProvider::with_transition(
         transport.clone(),
         transport,
-        node.consensus_key(),
-        GenesisSource::Hosted(node.genesis_id()),
-        &[42; 32],
+        node.home_trust().expect("home trust"),
+        std::sync::Arc::new(
+            vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+        ),
         worker,
         &tuning,
         None,
@@ -143,7 +147,7 @@ async fn a_read_at_a_starved_head_waits_for_the_next_revision() {
     // The host is starved: no header reaches the light client for longer
     // than its freshness limit.
     held.store(true, Ordering::Relaxed);
-    edge.sleep(STARVED).await;
+    edge.sleep(TRUST_PERIOD + Duration::from_secs(2)).await;
     assert!(provider.decision_state().is_none(), "the head is stale");
 
     let release = {

@@ -1,7 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use crate::request::{on_scope, Request};
 use crate::target::{go_string, CollectionArgs};
 use crate::types::{CollectionOptions, DefraResult};
@@ -20,7 +18,7 @@ pub unsafe fn defra_index_delete(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::IndexDelete));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let collection_name = CollectionArgs::read(&opts).name.unwrap_or_default();
         let index_name = go_string(index_name);
         let node = try_ffi!(request.node_handle());
@@ -49,7 +47,7 @@ pub unsafe fn defra_index_list(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::IndexList));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let collection_name = CollectionArgs::read(&opts).name;
         let node = try_ffi!(request.node_handle());
         let scope = try_ffi!(request.node_scope());

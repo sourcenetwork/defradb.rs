@@ -25,6 +25,7 @@
 //! no remote retry state is destroyed by their acks, so restart loss is
 //! recoverable by re-issuing the pull.
 
+mod meta;
 mod pooled;
 mod shares;
 mod slots;
@@ -46,6 +47,8 @@ use crate::ExplicitReplayAuthorization;
 pub use pooled::pooled_pending_store;
 pub(crate) use store::footprint as record_footprint;
 pub use store::PendingDagStore;
+#[cfg(test)]
+pub(crate) use store::{encode_evidence, MAX_QUARANTINED_BYTES, MAX_QUARANTINED_DAGS};
 pub use view::PersistedView;
 
 /// Maximum number of same-root announcers retained in addition to the
@@ -129,6 +132,10 @@ pub struct PersistedQuarantinedDag {
     pub record: PersistedPendingDag,
     pub reason: String,
     pub quarantined_at_unix_secs: u64,
+    /// The slot this root still owns while quarantined, so capacity is returned
+    /// only when the last record for the root goes.
+    #[serde(default)]
+    pub slot: Option<u64>,
 }
 
 impl PersistedQuarantinedDag {
@@ -158,8 +165,8 @@ pub struct Registration<'a> {
     pub parents: &'a [Cid],
     pub record: &'a PersistedPendingDag,
     /// Durable registrations allowed at once: the number of slots. `None`
-    /// takes no slot and no share: a deferred gossip head, bounded by bytes
-    /// instead.
+    /// takes no new slot or share: ordinary gossip deferrals are bounded by
+    /// bytes, but a root with retained evidence must reuse a paid admission.
     pub capacity: Option<usize>,
     /// Durable registrations one announcing peer may hold at once: its share.
     pub peer_capacity: usize,
@@ -175,7 +182,7 @@ pub enum Admission {
         /// The parent this root retired as its sender scope's current head.
         retired: Option<Cid>,
     },
-    /// Every slot is held: nothing was written.
+    /// No slot is available to this registration: nothing was written.
     AtCapacity,
     /// The root's announcing peer holds its share: nothing was written.
     AtPeerCapacity,
@@ -202,8 +209,8 @@ pub trait PendingDagStorage: MaybeSendSync {
     async fn remove(&self, root_cid: &Cid, view: &Arc<PersistedView>) -> Result<bool>;
 
     /// Moves a terminally rejected root to the quarantine keyspace: its
-    /// quarantine record, and the deletion of its live record, slot and
-    /// charge. Returns whether it was quarantined before.
+    /// quarantine record, which keeps the root's slot and charge, and the
+    /// deletion of its live record. Returns whether it was quarantined before.
     async fn quarantine(
         &self,
         root_cid: &Cid,
@@ -223,6 +230,39 @@ pub trait PendingDagStorage: MaybeSendSync {
     async fn load_all(&self) -> Result<Vec<(Cid, PersistedPendingDag)>>;
 
     async fn is_quarantined(&self, root_cid: &Cid) -> Result<bool>;
+
+    /// The root's live record as it is now, when it is one to re-drive: still
+    /// held, not merged or evicted away since an earlier read, and not a
+    /// leftover of the root's rejection that a sweep retires. `None`
+    /// otherwise. Decide from one snapshot: an admitted re-push can coexist
+    /// with evidence of the earlier rejection.
+    async fn restorable(&self, root_cid: &Cid) -> Result<Option<PersistedPendingDag>>;
+
+    /// Records `head_priority` on the root's live record, written before
+    /// records carried one, applied to the record as it is now and never
+    /// writing one back. Returns whether the record is still the root's to
+    /// restore: `false` once it is gone or is a leftover of the root's
+    /// rejection. A store that keeps no priorities restores it as it is.
+    async fn upgrade_head_priority(
+        &self,
+        root_cid: &Cid,
+        _head_priority: u64,
+        _view: &Arc<PersistedView>,
+    ) -> Result<bool> {
+        Ok(self.restorable(root_cid).await?.is_some())
+    }
+
+    /// Drops quarantine records older than the retention period, and the
+    /// oldest beyond either bound, returning the capacity their roots held.
+    /// Returns how many were dropped.
+    async fn expire_quarantined(
+        &self,
+        now_unix_secs: u64,
+        view: &Arc<PersistedView>,
+    ) -> Result<usize>;
+    /// How many quarantine records the store retains, readable or not: the
+    /// gauge starts from it, as every drop counts each record it deletes.
+    async fn quarantined_count(&self) -> Result<usize>;
     async fn load_quarantined(&self) -> Result<Vec<(Cid, PersistedQuarantinedDag)>>;
-    async fn remove_quarantined(&self, root_cid: &Cid) -> Result<()>;
+    async fn remove_quarantined(&self, root_cid: &Cid, view: &Arc<PersistedView>) -> Result<()>;
 }

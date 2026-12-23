@@ -7,10 +7,12 @@ use defra_core::{ActionExecution, RequestContext};
 use schema::{
     FullTextIndexDescription, IndexDescription, IndexedFieldDescription, VectorIndexDescription,
 };
-use storage::corekv::Store;
 
+use super::listing::report_pending;
 use super::{index_listing, IndexManager};
-use crate::{Result, DB};
+use crate::collection::loader::load_collection_from_systemstore_query;
+use crate::database::action::index_listing_executions;
+use crate::{Error, Result, DB};
 
 /// A collection's visible indexes and their build states.
 pub struct ClientIndexListing {
@@ -19,10 +21,7 @@ pub struct ClientIndexListing {
     pub indexes: Vec<(IndexDescription, ActionExecution)>,
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Define the requested index, optionally returning before backfill completes.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_index_as(
@@ -36,15 +35,26 @@ where
         fulltext: Option<FullTextIndexDescription>,
         wait_for_build: bool,
     ) -> Result<IndexDescription> {
-        self.check_node_access_as(context, NodePermission::CollectionGet)
-            .await?;
-        self.check_node_access_as(context, NodePermission::IndexCreate)
-            .await?;
-        let kind = IndexManager::requested_kind(&fields, unique, vector, fulltext)?;
+        let kind = match IndexManager::requested_kind(&fields, unique, vector, fulltext) {
+            Ok(kind) => kind,
+            Err(error) => {
+                // Keep Go's refusal order when input validation fails before the attempt.
+                let target = self.get_collection(collection)?;
+                self.check_collection_or_node_permissions_as(
+                    context,
+                    target.as_ref().map(|col| col.collection_id()),
+                    &[NodePermission::CollectionGet, NodePermission::IndexCreate],
+                )
+                .await?;
+                return Err(error);
+            }
+        };
         if wait_for_build {
-            self.create_index(collection, name, fields, kind).await
+            self.create_index_with_context(context, collection, name, fields, kind)
+                .await
         } else {
-            self.start_index(collection, name, fields, kind).await
+            self.start_index_with_context(context, collection, name, fields, kind)
+                .await
         }
     }
 
@@ -54,20 +64,35 @@ where
         context: &RequestContext,
         collection: Option<&str>,
     ) -> Result<Vec<ClientIndexListing>> {
-        if collection.is_some() {
-            self.check_node_access_as(context, NodePermission::CollectionGet)
-                .await?;
-        }
-        self.check_node_access_as(context, NodePermission::IndexList)
-            .await?;
-
+        // One snapshot for authorization, collection resolution, action records,
+        // and pending counts, so a rename/delete or build that commits meanwhile
+        // is either wholly in the listing or not at all.
+        let txn = self.new_txn(true).await?;
+        let datastore = txn.datastore()?;
+        let systemstore = txn.systemstore()?;
         let collections = if let Some(name) = collection {
-            vec![self.require_collection(name)?]
+            let target = load_collection_from_systemstore_query(&systemstore, name)
+                .await
+                .map_err(|error| Error::Other(error.to_string()))?;
+            self.check_collection_or_node_permissions_in_txn(
+                context,
+                txn.acpstore()?,
+                target.as_ref().map(|col| col.collection_id()),
+                &[NodePermission::CollectionGet, NodePermission::IndexList],
+            )
+            .await?;
+            let col = target.ok_or_else(|| Error::CollectionNotFound(name.to_owned()))?;
+            vec![col]
         } else {
+            self.check_node_access_in_txn(context, txn.acpstore()?, NodePermission::IndexList)
+                .await?;
             let mut collections = Vec::new();
             for name in self.list_collections()? {
-                if let Some(collection) = self.get_collection(&name)? {
-                    collections.push(collection);
+                if let Some(col) = load_collection_from_systemstore_query(&systemstore, &name)
+                    .await
+                    .map_err(|error| Error::Other(error.to_string()))?
+                {
+                    collections.push(col);
                 }
             }
             collections
@@ -75,15 +100,18 @@ where
 
         let mut listings = Vec::new();
         for collection in collections {
-            let actions = self
-                .list_index_actions_as(context, collection.collection_id())
-                .await?;
+            let mut actions =
+                index_listing_executions(&systemstore, collection.collection_id()).await?;
+            report_pending(&datastore, collection.schema(), &mut actions).await?;
             listings.push(ClientIndexListing {
                 collection_name: collection.name().to_owned(),
                 collection_id: collection.collection_id().to_owned(),
                 indexes: index_listing(collection.schema(), &actions),
             });
         }
+        drop(datastore);
+        drop(systemstore);
+        txn.discard()?;
         Ok(listings)
     }
 
@@ -94,10 +122,7 @@ where
         collection: &str,
         name: &str,
     ) -> Result<()> {
-        self.check_node_access_as(context, NodePermission::CollectionGet)
-            .await?;
-        self.check_node_access_as(context, NodePermission::IndexDelete)
-            .await?;
-        self.drop_index(collection, name).await
+        self.drop_index_with_context(context, collection, name)
+            .await
     }
 }

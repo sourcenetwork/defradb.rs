@@ -11,7 +11,7 @@ use std::sync::Arc;
 use defra_core::RequestContext;
 use identity::Did;
 use query::txn::{txn_job, TransactionHandle, TransactionRegistry};
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::OnCommit;
 
 use super::DbAcpOps;
 use crate::{Error, Result};
@@ -23,10 +23,7 @@ pub(crate) struct Transfer<'a> {
     pub(crate) new_owner: &'a str,
 }
 
-impl<S> DbAcpOps<S>
-where
-    S: Store + 'static,
-{
+impl DbAcpOps {
     pub(super) async fn transfer_in_txn(
         &self,
         transaction_context: &RequestContext,
@@ -91,27 +88,29 @@ where
                     let fetcher = ctx.doc_fetcher();
                     // A transfer deletes one owner tuple and adds another.
                     if nac_configured && node_did.as_ref() != Some(&actor) {
-                        for permission in [
-                            acp::NodePermission::DacRelationAdd,
-                            acp::NodePermission::DacRelationDelete,
-                        ] {
-                            match fetcher
-                                .check_bound_node_permission(&actor, permission, false)
-                                .await?
-                            {
-                                Some(true) => {}
-                                Some(false) => {
-                                    return Err(query::QueryError::permission_denied(
-                                        "node relationship permission denied",
-                                    )
-                                    .into())
-                                }
-                                None => {
-                                    return Err(query::QueryError::execution(
-                                        "transaction-bound node authorization is unavailable",
-                                    )
-                                    .into())
-                                }
+                        match fetcher
+                            .check_bound_node_permissions(
+                                &actor,
+                                &[
+                                    acp::NodePermission::DacRelationAdd,
+                                    acp::NodePermission::DacRelationDelete,
+                                ],
+                                false,
+                            )
+                            .await?
+                        {
+                            Some(acp::nac::NodeDecision::Granted) => {}
+                            Some(acp::nac::NodeDecision::Refused(_)) => {
+                                return Err(query::QueryError::permission_denied(
+                                    "node relationship permission denied",
+                                )
+                                .into())
+                            }
+                            None => {
+                                return Err(query::QueryError::execution(
+                                    "transaction-bound node authorization is unavailable",
+                                )
+                                .into())
                             }
                         }
                     }

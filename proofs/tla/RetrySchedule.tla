@@ -79,7 +79,7 @@
 \*   a_truncated_pass_that_delivered_returns_the_peer_to_the_first_rung,
 \*   a_failed_live_push_alone_keeps_the_escalated_rung;
 \* crates/database/p2p/src/sync/coordinator/push_worker_tests.rs superseded_acknowledged_push_reports_its_delivery;
-\* crates/engine/storage/tests/retry_schedule.rs a_backward_clock_step_cannot_hold_a_ladder_deadline_past_its_longest_rung.
+\* crates/engine/storage/tests/integration/retry_schedule.rs a_backward_clock_step_cannot_hold_a_ladder_deadline_past_its_longest_rung.
 EXTENDS Naturals, Sequences
 
 CONSTANTS

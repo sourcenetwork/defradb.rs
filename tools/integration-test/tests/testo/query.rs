@@ -38,13 +38,21 @@ mod commits {
     mod with_link_delta;
     mod with_nested_links;
     mod with_null_input;
+    mod with_status;
 }
 mod aggregate_introspection;
 mod bm25 {
+    mod filtered_acp;
+    mod filtered_candidates;
+    mod filtered_cost;
+    mod relation_acp;
     mod relation_paths;
     mod simple;
 }
 mod cyclic_fragments;
+mod exact_sum;
+mod export_directive;
+mod float_json_boundary;
 mod general_join;
 mod mutation_introspection;
 mod optional_variables;
@@ -105,6 +113,8 @@ mod json {
     mod with_nin;
     mod with_nlike;
     mod with_none;
+    mod with_sub_selection;
+    mod with_subpath_filter;
 }
 mod many_to_many {
     mod simple;
@@ -112,11 +122,13 @@ mod many_to_many {
     mod with_nested_query;
 }
 mod non_finite_float;
+mod numeric_comparison;
 mod one_to_many {
     mod one_sided;
     mod simple;
     mod with_average;
     mod with_cid_doc_id;
+    mod with_cid_historical_relation;
     mod with_count;
     mod with_count_filter;
     mod with_count_groupby;
@@ -309,6 +321,7 @@ mod simple {
     mod with_order_filter;
     mod with_restart;
     mod with_similarity;
+    mod with_similarity_hnsw_repeated_vectors;
     mod with_similarity_hnsw_small_index;
     mod with_similarity_or_alias;
     mod with_similarity_vector_index;

@@ -74,7 +74,10 @@
 \*             = "View"          - the share is checked against the view before the store
 \*                                 writes the record: registrations past it pass. [RED]
 \*
-\* Abstractions: the heads are one announcing peer's pushes, which its share and the
+\* Abstractions: Heads have passed process_block_inner's priority gate. A reserved
+\* pushed head is refused before storage or DAG work (BlockPriority.tla,
+\* INV_PushBeforeStorage); Prio orders only admissible priorities here.
+\* The heads are one announcing peer's pushes, which its share and the
 \* global capacity both bound; other peers' pushes contend only for the global capacity,
 \* so they are left out. The pusher is one per-head ack/retry record; heads of different
 \* scopes are independent. HOW a push comes to have missing links is abstracted (a walk

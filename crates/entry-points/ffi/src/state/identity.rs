@@ -46,6 +46,7 @@ impl IdentityState {
             crypto::KeyType::Ed25519 => SigningKeyType::Ed25519,
             crypto::KeyType::Secp256k1 => SigningKeyType::Secp256k1,
             crypto::KeyType::Secp256r1 => SigningKeyType::Secp256r1,
+            crypto::KeyType::MlDsa65 => SigningKeyType::MlDsa65,
             other => return Err(crate::Error::UnsupportedIdentityKeyType(other)),
         };
         let private_key = Zeroizing::new(identity.private_key_bytes());
@@ -149,6 +150,21 @@ impl NodeIdentity {
         if self.held {
             defra_core::signing::release_identity(&self.did);
         }
+    }
+}
+
+/// The genesis receiver a node with `genesis_readers` follows: the DID in the
+/// node's own identity record, the one `defra_node_set_identity` swaps, so the
+/// receiver and the identity the host sees are one value.
+pub struct IdentityReceiver(pub Arc<kovan::Atom<Option<NodeIdentity>>>);
+
+impl db::GenesisReceiver for IdentityReceiver {
+    fn receiver_did(&self) -> Option<identity::Did> {
+        self.0.peek(|node_identity| {
+            node_identity
+                .as_ref()
+                .and_then(|node_identity| identity::Did::new(node_identity.did.clone()).ok())
+        })
     }
 }
 

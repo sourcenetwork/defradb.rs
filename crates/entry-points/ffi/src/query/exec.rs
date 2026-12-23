@@ -3,14 +3,14 @@ use std::ffi::c_char;
 use crate::call::{self, DefraResultCallback, Reply};
 use crate::ffi_entry;
 use crate::helpers::{get_node_runner, get_rt};
-use crate::nac_check::admit_on_node;
 use crate::state::{GraphQLSubscriptionState, GRAPHQL_SUBSCRIPTIONS, NODES};
 use crate::target::{go_string, non_empty, resolve_caller, resolve_target, Caller, Target};
 use crate::types::DefraResult;
 use crate::{try_ffi, ERR_INVALID_NODE_HANDLE};
 
 use super::{
-    dac_bypass, nac_permission_for_query, subscription_accepts_doc_id, subscription_doc_ids,
+    dac_bypass, subscription_accepts_collection, subscription_accepts_doc_id,
+    subscription_collection_filter, subscription_collection_name_with_limits, subscription_doc_ids,
     subscription_to_scoped_query,
 };
 
@@ -190,9 +190,6 @@ async fn prepare(args: ExecArgs) -> Result<Prepared, DefraResult> {
     let identity_str = caller.did.clone();
     let node_ptr = target.node();
 
-    let permission = nac_permission_for_query(&query_str);
-    admit_on_node(node_ptr, identity_str.as_deref(), permission).await?;
-
     let did = match identity_str {
         Some(ref s) => match identity::Did::new(s) {
             Ok(d) => Some(d),
@@ -216,13 +213,11 @@ async fn prepare(args: ExecArgs) -> Result<Prepared, DefraResult> {
     );
     // The caller acts in the request's context, so DB-layer NAC checks
     // resolve it; a NAC admin/owner can read all documents.
-    let context = caller.present(
-        defra_core::RequestContext::default()
-            .with_txn(target.txn_id())
-            .with_identity(identity_str.clone())
-            .with_dac_bypass(dac_bypass(node_ptr, identity_str.as_deref()).await)
-            .with_signing_session(signing),
-    );
+    let context = caller
+        .context()
+        .with_txn(target.txn_id())
+        .with_dac_bypass(dac_bypass(node_ptr, identity_str.as_deref()).await)
+        .with_signing_session(signing);
 
     let variables = match vars_str {
         Some(vars) => Some(
@@ -305,17 +300,33 @@ fn subscribe(
     query::subscription::validate_subscription(&query_str, op_name.as_deref())
         .map_err(|error| DefraResult::error(error.to_string()))?;
 
-    let (mut subscription, query_runner) = NODES
+    let (mut subscription, query_runner, query_limits) = NODES
         .get(node_ptr, |state| {
             (
                 state.event_bus.subscribe(&[events::EventName::Update]),
                 state.query_runner.clone(),
+                state.query_limits,
             )
         })
         .ok_or_else(|| DefraResult::error(ERR_INVALID_NODE_HANDLE))?;
     let sub_id = subscription.id();
 
     let doc_ids_filter = subscription_doc_ids(&query_str, variables.as_ref(), op_name.as_deref());
+    // The stable ID of the collection a plain root selection reads, resolved
+    // once from the collection cache. Every other shape, a view and a name the
+    // cache does not hold pass `None`, which skips nothing.
+    let collection_id_filter = subscription_collection_name_with_limits(
+        &query_str,
+        variables.as_ref(),
+        op_name.as_deref(),
+        query_limits,
+    )
+    .and_then(|name| {
+        NODES
+            .get(node_ptr, |state| state.database.query_schema(&name))
+            .flatten()
+            .and_then(|schema| subscription_collection_filter(&schema))
+    });
     let (result_tx, result_rx) = kovan_channel::bounded::<String>(256);
 
     let service = get_rt()?.spawn_service(async move {
@@ -354,6 +365,12 @@ fn subscribe(
             let Some(update) = message.as_update() else {
                 continue;
             };
+            if !subscription_accepts_collection(
+                collection_id_filter.as_deref(),
+                update.observation_collection_id(),
+            ) {
+                continue;
+            }
             let event_doc_id = update.doc_id.clone();
             if !subscription_accepts_doc_id(doc_ids_filter.as_deref(), &event_doc_id) {
                 continue;

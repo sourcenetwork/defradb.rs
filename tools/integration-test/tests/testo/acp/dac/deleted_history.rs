@@ -5,8 +5,8 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
-    DeleteDACActorRelationship, DeleteDoc, NewNode, PurgeDocs, Request, Restart, TxnBegin,
-    TxnCommit, VerifyBlockSignature, WaitForPeersEvents, WaitForSync,
+    DeleteDACActorRelationship, DeleteDoc, GenesisReadAccessSpec, NewNode, PurgeDocs, Request,
+    Restart, TxnBegin, TxnCommit, VerifyBlockSignature, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually, Text};
@@ -383,10 +383,17 @@ fn a_deleted_documents_history_stays_hidden_after_peer_replication() {
             ..Default::default()
         }
         .into(),
+        // The receiver registers the replica's owner only for a collection
+        // its host opted into genesis read access; the genesis names no
+        // reader, so the owner alone reads it there.
         NewNode {
             enable_signing: true,
             network: true,
             with_identity: true,
+            genesis_read_access: Some(Box::new(GenesisReadAccessSpec {
+                collection: "Users".into(),
+                addressed_by: Some("addressee".into()),
+            })),
             common: Common {
                 node: Some("db1".into()),
                 ..Default::default()
@@ -554,4 +561,63 @@ fn a_deleted_documents_history_stays_hidden_after_peer_replication() {
     case.client_types = Some(&[ClientType::InProcess]);
     case.without_db = true;
     case.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("go.query.one_to_many.time-travel")]
+fn a_historical_relation_checks_the_related_documents_read_permission() {
+    let mut actions = protected_document();
+    actions.extend([
+        AddCollection {
+            sdl: "type Books { title: String, author: Users }".into(),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Books".into(),
+            doc_map: Some(json!({ "title": "Public", "_authorID": m::r("doc") })),
+            common: Common {
+                identity_seed: Some(OWNER),
+                capture: captures([("book", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { Books(docID: ""#),
+                Text::reference("book"),
+                Text::from(r#"") { _version { cid } } }"#),
+            ]),
+            common: Common {
+                capture: captures([("book_head", "/data/Books/0/_version/0/cid")]),
+                ..as_seed(OWNER)
+            },
+            ..Default::default()
+        }
+        .into(),
+        delete(None),
+    ]);
+    for (seed, author) in [(OWNER, json!({"name": "secret"})), (FOREIGN, Value::Null)] {
+        actions.push(
+            Request {
+                request: Text::concat([
+                    Text::from(r#"query { Books(cid: ""#),
+                    Text::reference("book_head"),
+                    Text::from(r#"", docID: ""#),
+                    Text::reference("book"),
+                    Text::from(r#"") { title author { name } } }"#),
+                ]),
+                expected_data: json!({ "Books": [{ "title": "Public", "author": author }] }),
+                common: Common {
+                    compare: Some(true),
+                    ..as_seed(seed)
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    run_clients(integration_test::scenario_id!(), actions);
 }

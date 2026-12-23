@@ -6,7 +6,9 @@ use document::Document;
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{CType, CollectionVersion, FieldKind, ScalarKind};
 
-use super::{client_waves::ClientWaves, compute_signature, ClientUpdateSnapshot};
+use super::{
+    client_waves::ClientWaves, compute_signature, next_block_priority, ClientUpdateSnapshot,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientUpdateError {
@@ -151,30 +153,44 @@ impl ClientUpdateSignatures {
             let current = snapshot
                 .values
                 .get(name)
-                .map(|(priority, data)| {
-                    let state = crdt
-                        .block_state(field, *priority, data)
-                        .map_err(|error| ClientUpdateError::Build(error.to_string()))?;
-                    crdt.materialize(state.part())
-                        .ok_or(ClientUpdateError::InvalidSnapshot)
+                .map(|candidates| {
+                    let priority = snapshot.priorities[name];
+                    let mut states = candidates.iter().map(|data| {
+                        let delta = defra_core::block::FieldDelta {
+                            field_name: name,
+                            priority,
+                            collection_version_id: &schema.version_id,
+                            data,
+                        };
+                        crate::collection::value::replay_block_state(&*crdt, field, &delta)
+                            .map_err(|error| ClientUpdateError::Build(error.to_string()))
+                    });
+                    let mut winner = states.next().ok_or(ClientUpdateError::InvalidSnapshot)??;
+                    for candidate in states {
+                        crdt.merge(&mut winner, candidate?)
+                            .ok_or(ClientUpdateError::InvalidSnapshot)?;
+                    }
+                    let stored = winner
+                        .part()
+                        .materialize_for(&*crdt, crdt::stored::PartSchema::Field(field))
+                        .ok_or(ClientUpdateError::InvalidSnapshot)?;
+                    Ok::<_, ClientUpdateError>(document::encoding::retype_stored_value(
+                        stored,
+                        &field.kind,
+                    ))
                 })
                 .transpose()?;
-            if current
-                .as_ref()
-                .is_some_and(|current| !current.is_nil() && current == value.value())
-            {
+            if current.as_ref().is_some_and(|current| {
+                !current.is_nil()
+                    && crate::collection::value::same_register(current, value.value(), Some(field))
+            }) {
                 continue;
             }
             let data = crdt
                 .block_data(value.value(), doc.pending_op(name))
                 .map_err(|error| ClientUpdateError::Build(error.to_string()))?
                 .ok_or(ClientUpdateError::InvalidGraph)?;
-            let priority = snapshot
-                .priorities
-                .get(name)
-                .copied()
-                .unwrap_or(0)
-                .checked_add(1)
+            let priority = next_block_priority(snapshot.priorities.get(name).copied().unwrap_or(0))
                 .ok_or(ClientUpdateError::InvalidSnapshot)?;
             let delta = crdt.delta(crdt::DeltaParts {
                 field_name: name,
@@ -215,10 +231,8 @@ impl ClientUpdateSignatures {
                 waves: ClientWaves::complete(),
             });
         }
-        let priority = snapshot
-            .max_priority
-            .checked_add(1)
-            .ok_or(ClientUpdateError::InvalidSnapshot)?;
+        let priority =
+            next_block_priority(snapshot.max_priority).ok_or(ClientUpdateError::InvalidSnapshot)?;
         let mut composite = Block::new(
             CrdtDelta::Composite(CompositeDeltaPayload {
                 collection_version_id: schema.version_id.clone(),
@@ -284,7 +298,10 @@ impl ClientUpdateSignatures {
     }
 
     /// Release only the complete expected wave, once.
-    pub fn respond(&mut self, wave: &[Vec<u8>]) -> crate::Result<Vec<Vec<u8>>> {
+    pub fn respond<B>(&mut self, wave: &[B]) -> crate::Result<Vec<Vec<u8>>>
+    where
+        B: AsRef<[u8]>,
+    {
         self.respond_checked(wave).map_err(crate::Error::from)
     }
 }
@@ -306,10 +323,13 @@ impl ClientUpdateSignatures {
         Self::build(crdts, schema, doc_id, input, snapshot, signer)
     }
 
-    pub(crate) fn respond_checked(
+    pub(crate) fn respond_checked<B>(
         &mut self,
-        wave: &[Vec<u8>],
-    ) -> Result<Vec<Vec<u8>>, ClientUpdateError> {
+        wave: &[B],
+    ) -> Result<Vec<Vec<u8>>, ClientUpdateError>
+    where
+        B: AsRef<[u8]>,
+    {
         self.waves
             .respond(wave)
             .ok_or(ClientUpdateError::UnexpectedWave)

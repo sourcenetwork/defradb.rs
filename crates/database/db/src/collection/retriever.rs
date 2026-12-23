@@ -9,7 +9,6 @@
 use std::sync::Arc;
 
 use cid::Cid;
-use storage::corekv::Store;
 use storage::keys::HeadstorePriorityKey;
 use storage::IterOptions;
 
@@ -46,13 +45,10 @@ pub struct DocCollectionInfo {
 ///
 /// Mirrors Go's `RetrieveCollectionFromDocID` — same lookup chain via the
 /// headstore index, no scan.
-pub async fn resolve_collection_from_doc_id<S>(
-    db: &Arc<DB<S>>,
+pub async fn resolve_collection_from_doc_id(
+    db: &Arc<DB>,
     doc_id: &str,
-) -> Result<Option<DocCollectionInfo>>
-where
-    S: Store,
-{
+) -> Result<Option<DocCollectionInfo>> {
     // The transaction is held as an owned local across the awaits below. The
     // store handles (`txn.headstore()` / `.blockstore()` / `.systemstore()`)
     // are owned `NamespaceView`s, so `&DbTxn` is only borrowed momentarily and

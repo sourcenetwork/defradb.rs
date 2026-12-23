@@ -205,9 +205,17 @@ pub enum QueryError {
     Deadline(String),
     #[error(transparent)]
     VectorRouting(#[from] crate::planner::vector_routing::NotRouted),
+    /// A compiled index scan met more distinct documents than it tracks; the
+    /// caller answers the query another way.
+    #[error("the compiled query tracks fewer documents than this index scan returns")]
+    IndexScanOutgrown,
 
     #[error(transparent)]
     Documents(#[from] crate::documents::Error),
+
+    /// A stored document value could not be rendered.
+    #[error("{0}")]
+    Document(#[from] document::Error),
 
     #[error(transparent)]
     FragmentNesting(#[from] crate::limits::FragmentNestingError),
@@ -228,6 +236,10 @@ pub enum QueryError {
     /// GraphQL parse error
     #[error("parse error: {0}")]
     Parse(String),
+
+    /// A write asked for no signature on a node in Vera mode.
+    #[error(transparent)]
+    UnsignedWriteInVeraMode(#[from] defra_core::signing_mode::UnsignedWriteInVeraMode),
 
     /// A mutation names a collection that does not exist. The text is
     /// GraphQL validation's, as a parse error; the collection API reports it
@@ -307,6 +319,12 @@ pub enum QueryError {
     #[error("{0}")]
     UniqueViolation(String),
 
+    /// A write a deferred vector index refused at its `pendingLimit`. The
+    /// write changed nothing; the same write can succeed once the drain has
+    /// applied pending writes. The message is the index's, unchanged.
+    #[error("{0}")]
+    VectorPendingLimit(String),
+
     /// Engine-owned retries reached their limit; this request is final.
     #[error("{0}")]
     TransactionRetryExhausted(String),
@@ -336,7 +354,7 @@ pub enum QueryError {
     #[error("collection '{0}' owes a reindex since this query planned its index")]
     IndexOwed(String),
 
-    /// A dynamic full-text index is unavailable while its entries are incomplete.
+    /// A full-text index is unavailable while its build or rebuild is incomplete.
     #[error("fulltext index for field '{field}' is not ready on collection '{collection}'")]
     FullTextIndexNotReady { field: String, collection: String },
 
@@ -382,6 +400,12 @@ pub enum QueryError {
     /// Permission denied (ACP check failed)
     #[error("permission denied: {0}")]
     PermissionDenied(String),
+
+    /// A read of a collection the request's access walk did not allow, in the
+    /// walk's own words: a refusal stands until the caller is granted the
+    /// permission, so it is an invalid request as the walk's refusal is.
+    #[error("{0}")]
+    AccessRefused(String),
 
     /// A verified write was not staged: the node cannot send the document
     /// ACP provider what the write owes it as the write's signer.
@@ -433,6 +457,7 @@ impl QueryError {
             #[cfg(target_arch = "wasm32")]
             Self::FullTextAnalyzerUnavailable(_) => true,
             Self::Parse(_)
+            | Self::UnsignedWriteInVeraMode(_)
             | Self::MutationName(_)
             | Self::UnknownMutationCollection(_)
             | Self::UnsupportedFieldType(_)
@@ -453,6 +478,7 @@ impl QueryError {
             | Self::InvalidMutationInput(_)
             | Self::HistoryPruned { .. }
             | Self::PermissionDenied(_)
+            | Self::AccessRefused(_)
             | Self::DelegationOutsideWindow { .. }
             | Self::Introspection(_)
             | Self::DocumentAlreadyExists(_)
@@ -462,7 +488,9 @@ impl QueryError {
             | Self::Acp(_)
             | Self::Deadline(_)
             | Self::VectorRouting(_)
+            | Self::IndexScanOutgrown
             | Self::Documents(_)
+            | Self::Document(_)
             | Self::FragmentNesting(_)
             | Self::Transaction(_)
             | Self::Core(_)
@@ -477,6 +505,7 @@ impl QueryError {
             | Self::FullTextIndexNotReady { .. }
             | Self::Execution(_)
             | Self::UniqueViolation(_)
+            | Self::VectorPendingLimit(_)
             | Self::DocumentNotFound(_)
             | Self::Internal(_)
             | Self::WriteAuthorityUnavailable(_)
@@ -495,6 +524,7 @@ impl QueryError {
                 Some(crate::executor::DOCUMENT_ALREADY_EXISTS_ERROR_CODE)
             }
             Self::DocumentDeleted(_) => Some(crate::executor::DOCUMENT_DELETED_ERROR_CODE),
+            Self::VectorPendingLimit(_) => Some(crate::executor::VECTOR_PENDING_LIMIT_ERROR_CODE),
             _ => None,
         }
     }
@@ -609,6 +639,12 @@ impl QueryError {
     /// Create a permission denied error
     pub fn permission_denied(msg: impl Into<String>) -> Self {
         Self::PermissionDenied(msg.into())
+    }
+
+    /// Create the refusal a read of a collection the walk did not decide
+    /// answers, in the walk's own words.
+    pub fn access_refused(msg: impl Into<String>) -> Self {
+        Self::AccessRefused(msg.into())
     }
 
     /// Create an ACP registration failed error

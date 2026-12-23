@@ -5,7 +5,7 @@ use defra_core::RequestContext;
 use query::TransactionHandle;
 
 use super::NodeCore;
-use crate::Result;
+use crate::{run_on_pool, Result};
 
 impl NodeCore<'_> {
     /// Check that block `cid` was signed by `public_key` (hex, of `key_type`),
@@ -48,24 +48,24 @@ impl NodeCore<'_> {
                 .await;
         }
         let (ops, cid) = (self.node.block_ops.clone(), cid.to_owned());
-        self.node
-            .on_pool(move || async move { ops.verified_signer_did(&cid).await })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            ops.verified_signer_did(&cid).await
+        })
     }
 
-    /// Load canonical signed-block material after applying document ACP for
-    /// the identity `context` names. The caller must independently verify
-    /// both CIDs and the detached signature before trusting the returned
-    /// signer.
+    /// Load canonical signed-block material for the identity `context`
+    /// names, once it holds the `verify-signature` node permission and
+    /// document ACP lets it read the block (Go: `VerifySignature`'s checks).
+    /// The caller must independently verify both CIDs and the detached
+    /// signature before trusting the returned signer.
     pub(crate) async fn authorized_signed_block_bytes(
         &self,
         context: &RequestContext,
         cid: &str,
     ) -> Result<(Vec<u8>, Vec<u8>)> {
-        let (ops, cid) = (self.node.block_ops.clone(), cid.to_owned());
-        let caller = context.identity().map(str::to_owned);
         self.node
-            .on_pool(move || async move { ops.signed_block_bytes(&cid, caller.as_deref()).await })
+            .ops()
+            .authorized_signed_block_bytes(self.node.admitted_caller(context)?, cid)
             .await
     }
 }

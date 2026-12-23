@@ -1,11 +1,7 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Process a CollectionDefinition delta - register synced collection schema in systemstore.
     ///
     /// When a peer receives collection definition blocks via block sync, this method
@@ -126,7 +122,22 @@ where
                         .map(ToString::to_string)
                         .find(|head| prev_fields.iter().any(|field| field.id == *head))
                         .unwrap_or_else(|| field_cid.to_string());
-                    let replaced = prev_fields.iter().find(|field| field.id == field_id);
+                    // A field the previous version held with no ID — a primary
+                    // self-reference the parser leaves out — has no block for
+                    // a head to name, so its patch writes a block with no
+                    // heads. That block's ID is its own CID, and the field it
+                    // supersedes is the unnamed one of the same name: without
+                    // it the block's omitted kind and relation would default
+                    // to `Scalar(None)` and overwrite the self-reference.
+                    let replaced = prev_fields
+                        .iter()
+                        .find(|field| field.id == field_id)
+                        .or_else(|| {
+                            let name = field_payload.name.as_deref()?;
+                            prev_fields
+                                .iter()
+                                .find(|field| field.id.is_empty() && field.name == name)
+                        });
                     let field_desc =
                         self.field_definition_to_description(field_payload, &field_id, replaced)?;
                     changed_fields.push(field_desc);
@@ -149,6 +160,17 @@ where
         let mut fields = prev_fields;
         for field in changed_fields {
             if let Some(existing) = fields.iter_mut().find(|existing| existing.id == field.id) {
+                *existing = field;
+            } else if let Some(existing) = fields
+                .iter_mut()
+                .find(|existing| existing.id.is_empty() && existing.name == field.name)
+            {
+                // A field no block ever stated holds no ID: a primary
+                // self-reference inside a set, whose block the parser leaves
+                // out, is one. A patch numbers such a field and writes it a
+                // block, and that block is the same field, so it takes the
+                // place the version already gives it rather than being
+                // dropped for a name it shares.
                 *existing = field;
             } else if !fields.iter().any(|existing| existing.name == field.name) {
                 fields.push(field);
@@ -214,6 +236,56 @@ where
             .map(schema::ChunkedField::from)
             .collect();
         schema.chunk_of = payload.chunk_of.as_deref().map(schema::ChunkSource::from);
+        if let Some(generation) = payload.embedding_generation.as_ref() {
+            schema.embedding_generation = Some(generation.clone());
+        }
+        if !payload.vector_embeddings.is_empty() {
+            if let Some(previous) = previous.as_ref() {
+                if previous.vector_embeddings.len() == payload.vector_embeddings.len()
+                    && previous.vector_embeddings.iter().all(|prev| {
+                        payload
+                            .vector_embeddings
+                            .iter()
+                            .any(|delta| delta.field_name == prev.field_name)
+                    })
+                {
+                    schema.vector_embeddings = previous
+                        .vector_embeddings
+                        .iter()
+                        .map(|prev| {
+                            let delta = payload
+                                .vector_embeddings
+                                .iter()
+                                .find(|d| d.field_name == prev.field_name)
+                                .expect("checked above");
+                            schema::VectorEmbeddingDescription::from(delta)
+                        })
+                        .collect();
+                } else {
+                    schema.vector_embeddings = payload
+                        .vector_embeddings
+                        .iter()
+                        .map(schema::VectorEmbeddingDescription::from)
+                        .collect();
+                }
+            } else {
+                schema.vector_embeddings = payload
+                    .vector_embeddings
+                    .iter()
+                    .map(schema::VectorEmbeddingDescription::from)
+                    .collect();
+            }
+        }
+        if !payload.vector_index_dimensions.is_empty() {
+            for update in &payload.vector_index_dimensions {
+                if let Some(index) = schema.indexes.iter_mut().find(|i| i.name == update.name) {
+                    if let Some(mut vector) = index.vector().copied() {
+                        vector.dimensions = update.dimensions;
+                        *index = index.clone().as_vector(vector);
+                    }
+                }
+            }
+        }
         // The version ID binds the policy by a CID over its reference. The
         // record keeps the binding, and the policy itself only when a version
         // this node holds of the same collection supplies the reference the
@@ -228,34 +300,13 @@ where
             );
         }
 
-        // For patched versions, set previous_version to point to the head
-        // (previous version CID). A placeholder created by an earlier
-        // migration registration may name that same head and carry the
-        // transform between them; the incoming block does not, so keep the
-        // transform when the predecessor agrees.
         if let Some(head_cid) = block
             .heads
             .as_ref()
             .and_then(|heads| heads.first())
             .map(|head| head.to_string())
         {
-            let transform_for_head = |source: Option<&schema::CollectionSource>| {
-                source
-                    .filter(|source| source.source_collection_id == head_cid)
-                    .and_then(|source| source.transform.clone())
-            };
-            let placeholder_transform = self
-                .db
-                .get_collection_by_version_id_full(&version_id)
-                .await
-                .map_err(MergeError::Database)?
-                .filter(|existing| existing.schema().is_placeholder)
-                .and_then(|existing| {
-                    transform_for_head(existing.schema().previous_version.as_ref())
-                });
-            let mut source = CollectionSource::new(head_cid);
-            source.transform = placeholder_transform;
-            schema.previous_version = Some(source);
+            schema.previous_version = Some(CollectionSource::new(head_cid));
         }
 
         // Views (collections with a query_select) are non-materialized and carry query metadata.
@@ -294,6 +345,21 @@ where
             );
             return Ok(MergeOutcome::rejected(missing));
         }
+        let node_embedding_url = self.db.options().embedding_config().url;
+        if let Some(reason) = definition_chunks::validate_synced_embedding_switch(
+            previous.as_ref(),
+            payload,
+            &schema,
+            &node_embedding_url,
+        ) {
+            tracing::warn!(
+                collection_name = %schema.name,
+                version_id = %schema.version_id,
+                reason = %reason,
+                "Synced collection definition rejected: invalid chunk embedding switch"
+            );
+            return Ok(MergeOutcome::rejected(reason));
+        }
         if let Err(error) = schema::check_synced_policy_bindings(&schema) {
             tracing::warn!(
                 collection_name = %schema.name,
@@ -304,39 +370,38 @@ where
             return Ok(MergeOutcome::rejected(error.to_string()));
         }
 
-        // A version this node already holds is not rebuilt. The local record
-        // commits to at least what the block carries, and holds what the
-        // block cannot: whether it is active, its indexes, its policy. The
-        // cache gate below would keep a rebuilt copy out of the cache, but
-        // the systemstore write is what a restart reads.
-        if self
-            .db
-            .get_collection_by_version_id_full(&version_id)
-            .await
-            .map_err(MergeError::Database)?
-            .is_some_and(|existing| !existing.schema().is_placeholder)
-        {
-            tracing::debug!(
-                collection_name = %collection_name,
-                version_id = %version_id,
-                "Synced collection definition already held; nothing rebuilt"
-            );
-            return Ok(MergeOutcome::Merged);
-        }
-
         // Store in systemstore
         let txn = self.db.new_txn(false).await.map_err(MergeError::Database)?;
         {
             let systemstore = txn.systemstore().map_err(MergeError::Database)?;
+            let existing =
+                crate::definition::loader::get_collection_by_version_id(&systemstore, &version_id)
+                    .await
+                    .map_err(MergeError::Database)?;
+            // A held definition carries local commitments the delta cannot rebuild.
+            if existing
+                .as_ref()
+                .is_some_and(|existing| !existing.is_placeholder)
+            {
+                return Ok(MergeOutcome::Merged);
+            }
+            if let (Some(placeholder), Some(source)) =
+                (existing.as_ref(), schema.previous_version.as_mut())
+            {
+                source.transform = placeholder
+                    .previous_version
+                    .as_ref()
+                    .filter(|previous| previous.source_collection_id == source.source_collection_id)
+                    .and_then(|previous| previous.transform.clone());
+            }
             if let Some(error) = self.chunk_parent_error(&systemstore, &schema).await? {
                 return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
             }
-            schema.root_id = crate::collection::ensure_persisted_collection_short_id(
-                &systemstore,
-                &collection_id,
-            )
-            .await
-            .map_err(MergeError::Database)?;
+            schema.root_id = self
+                .db
+                .ensure_persisted_collection_short_id(&systemstore, &collection_id)
+                .await
+                .map_err(MergeError::Database)?;
 
             crate::collection::parts::prepare(self.db.store().as_ref(), &systemstore, &schema)
                 .await
@@ -360,6 +425,19 @@ where
                 .map_err(|e| {
                     MergeError::Storage(format!("Failed to store version index: {}", e))
                 })?;
+
+            if let Some(replaced) =
+                existing.filter(|existing| existing.collection_id != collection_id)
+            {
+                let stale_index_key =
+                    CollectionVersionKey::new(&replaced.collection_id, &version_id);
+                systemstore
+                    .delete(&stale_index_key.bytes())
+                    .await
+                    .map_err(|e| {
+                        MergeError::Storage(format!("Failed to remove stale version index: {}", e))
+                    })?;
+            }
         }
         // Add to runtime cache so it's visible via list_collections/get_collection.
         // Synced collections are inactive but still need to be in the cache for
@@ -384,6 +462,7 @@ where
                 .map(|existing| uncarried_commitments(existing.schema(), &schema))
                 .unwrap_or_default(),
         };
+        let is_embedding_switch = schema.is_generated() && payload.embedding_generation.is_some();
         let cache_result = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         if uncarried.is_empty() {
             let collection = crate::collection::Collection::load_index_actions(
@@ -396,6 +475,18 @@ where
             let cache_result_for_commit = cache_result.clone();
             txn.on_commit(OnCommit::Ordered(Box::new(move || {
                 collections.rcu(|old| {
+                    // Never displace an active chunk collection version in the runtime
+                    // cache with an inactive synced embedding-switch version: activation
+                    // (`SetActiveCollectionVersion`) swaps the cache atomically with
+                    // chunk replacement and index rebuild.
+                    if is_embedding_switch
+                        && old
+                            .by_id(collection.collection_id())
+                            .is_some_and(|existing| existing.schema().is_active)
+                    {
+                        cache_result_for_commit.store(false, std::sync::atomic::Ordering::Release);
+                        return old.clone();
+                    }
                     let mut cache = old.clone();
                     let offered = cache.offer(
                         collection

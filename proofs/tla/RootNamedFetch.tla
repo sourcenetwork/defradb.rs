@@ -58,6 +58,8 @@ EXTENDS Naturals, FiniteSets
 \*   "whole"    a branchable fetch asks with no cut too -> INV_BranchCut
 \*   "rootany"  a document names its root even when it holds blocks below it
 \*              and names no have                     -> INV_HeldNotResent
+\*   "nohaves"  the provider ignores the haves, so even a root-named request
+\*              gets its shared history sent back  -> INV_HeldNotResent
 CONSTANTS Bug
 
 \* The composites, the spine.
@@ -130,9 +132,10 @@ Frontier(r) ==
 
 \* What the provider sends for `wants` at cut `cut`, given the haves. With a
 \* have and only composites asked, the spine walk: what is asked, and every
-\* block below it outside the haves' closures. Otherwise the depth cut.
+\* block below it outside the haves' closures. Otherwise the depth cut. The
+\* "nohaves" bug reads the haves as none, as the sibling ExactDagFetch's does.
 Serve(wants, cut, haves) ==
-  IF haves # {} /\ wants \subseteq Spine
+  IF Bug # "nohaves" /\ haves # {} /\ wants \subseteq Spine
   THEN wants \cup (Closure(wants) \ Closure(haves))
   ELSE Reach(wants, cut)
 

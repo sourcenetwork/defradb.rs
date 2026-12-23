@@ -6,8 +6,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use acp::nac::{NacStatus, NodePermission};
-use acp::ZanzibarStore;
+use acp::nac::{NacStatus, NodePermission, COLLECTION_READER_RELATION};
 use defra_core::thread_bounds::{MaybeSend, MaybeSendSync};
 use identity::Did;
 
@@ -59,6 +58,21 @@ impl NacTarget {
     }
 }
 
+/// Whether `target` names a concrete actor a collection relation can be
+/// stored for: never `*`, and never a `did:key:` whose key portion is empty or
+/// only whitespace, which `Did::new` accepts because it checks the prefix
+/// alone. A provider DID (`did:opk:`) carries no key portion and is accepted
+/// as `Did::new` accepts it.
+fn collection_target(target: &Did) -> Option<&Did> {
+    if target.is_wildcard() {
+        return None;
+    }
+    match target.key_portion() {
+        Some(portion) if portion.trim().is_empty() => None,
+        _ => Some(target),
+    }
+}
+
 /// A relationship change as asked, parsed but not yet checked: the relation
 /// is `None` when it named nothing the policy has.
 #[derive(Debug, Clone)]
@@ -68,14 +82,56 @@ pub struct NacRelationshipRequest {
     pub target: NacTarget,
 }
 
+/// The grantable relations on a collection's own access-control object.
+/// Only `reader` is grantable; `owner` is recorded by the add alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NacCollectionRelation {
+    Reader,
+}
+
+impl NacCollectionRelation {
+    /// Parse a collection relation name accepted by the relationship call.
+    pub fn parse(relation: &str) -> Option<Self> {
+        match relation {
+            COLLECTION_READER_RELATION => Some(Self::Reader),
+            _ => None,
+        }
+    }
+}
+
+/// A collection relationship change as asked, parsed but not yet checked:
+/// `relation` is `None` when it named anything other than `reader`.
+#[derive(Debug, Clone)]
+pub struct NacCollectionRelationshipRequest {
+    pub change: NacChange,
+    pub collection: String,
+    pub relation: Option<NacCollectionRelation>,
+    pub target: NacTarget,
+}
+
+/// The collection a collection relationship names, as its in-transaction
+/// lookup found it.
+#[derive(Debug)]
+pub enum NacCollectionLookup {
+    /// The collection's access-control object ID (its collection ID).
+    Found(String),
+    /// No collection has the name, or no name was given.
+    Missing,
+    /// The collection's stored definition could not be read. `object_id` is
+    /// its collection ID as the name and version indexes give it without the
+    /// definition, so its owner can still be recognised from the relation
+    /// store and told why; `Ok(None)` when the indexes name no collection ID.
+    Unreadable {
+        error: crate::Error,
+        object_id: crate::Result<Option<String>>,
+    },
+}
+
 /// The winning try's value with the status and owner it committed.
 #[cfg(not(target_arch = "wasm32"))]
 type Committed<T> = (T, NacStatus, Option<Did>);
 
-impl<S> NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NacManager {
     /// Runs `op` on a manager over a fresh write scope per try, then reloads
     /// the committed status and owner; nothing after the commit can fail it.
     /// `None` when the store has no scopes of its own and the caller writes
@@ -87,13 +143,16 @@ where
         F: NacWrite<Fut> + MaybeSendSync + 'static,
         Fut: Future<Output = crate::Result<T>> + MaybeSend + 'static,
     {
-        let nac = Arc::clone(&self.nac);
         let config = self.config.clone();
         let transaction_store_bound = self.transaction_store_bound;
         let op = Arc::new(op);
-        let attempt = move |store: Arc<dyn ZanzibarStore>| {
+        // The attempt runs over a store of its own, with a policy snapshot of
+        // its own: a body this try writes is not published to the shared
+        // snapshot until the commit succeeds (the reload below), so an
+        // aborted attempt leaves the shared cache as it was.
+        let attempt = move |store: Arc<dyn acp::ZanzibarStore>| {
             let manager = Arc::new(NacManager {
-                nac: Arc::new(nac.scoped(store)),
+                nac: Arc::new(acp::nac::NodeACP::new(store)),
                 config: config.clone(),
                 transaction_store_bound,
                 edge: Arc::new(super::edge::EdgeGrants::new()),
@@ -230,16 +289,140 @@ where
                 .await?),
         }
     }
+
+    /// Collection counterpart of [`Self::decide_relationship`], in the same
+    /// refusal order (`defra.acp.nac_collection_scope.grants`): NAC set up,
+    /// caller authority (collection owner or node admin), NAC on, an identity
+    /// acting, a target given, the relation (`reader` only), a concrete named
+    /// DID target (no `*` and no bare `did:key:` prefix, for grant and revoke
+    /// alike), a non-empty collection name, and an existing collection
+    /// (`collection_lookup` resolved in the same transaction). Putting the
+    /// collection checks (and any lookup error) last ensures an unauthorized
+    /// caller learns nothing about whether the collection exists. A
+    /// collection whose definition cannot be read is still owned: its owner,
+    /// recognised on the collection ID its indexes give, is authorized and
+    /// hears the read error at the last step, as a node admin does, while
+    /// every other caller is refused exactly as for a missing collection.
+    ///
+    /// Returns `(existed_or_found, object_id)` so the caller can emit the
+    /// audit log only once the enclosing transaction commits.
+    pub(super) async fn decide_collection_relationship(
+        &self,
+        caller: &NacCaller,
+        request: &NacCollectionRelationshipRequest,
+        collection_lookup: NacCollectionLookup,
+    ) -> crate::Result<(bool, String)> {
+        let status = self.nac.status().await;
+        if status == NacStatus::NotConfigured {
+            return Err(Error::NotConfigured.into());
+        }
+        let change = request.change;
+        // Go's order: NAC set up, the caller's authority, then NAC on. While
+        // NAC is off the authority step answers yes for every caller
+        // (`NodeACP::is_admin` returns true off, as `checkNodeAccess` returns
+        // nil off in `internal/db/acp/check.go`), so an unauthorized caller
+        // still hears `operation requires ACP, but ACP not available` next,
+        // exactly as the node relationship call does.
+        if status == NacStatus::Enabled {
+            let is_node = caller.identity.is_some() && caller.identity == caller.node;
+            let authorized = if is_node {
+                true
+            } else {
+                let acting = caller.identity.clone().unwrap_or_else(Did::wildcard);
+                if self.nac.is_admin(&acting).await.map_err(acp_error)? {
+                    true
+                } else if let Some(did) = caller.identity.as_ref() {
+                    match &collection_lookup {
+                        NacCollectionLookup::Found(object_id) => self
+                            .nac
+                            .is_collection_owner(object_id, did)
+                            .await
+                            .map_err(acp_error)?,
+                        NacCollectionLookup::Missing => false,
+                        // The definition is unreadable, but the collection ID
+                        // its indexes give still names the owner relation, so
+                        // the owner is recognised without the definition. Any
+                        // other caller, and the owner too when the indexes name
+                        // no single collection or cannot be read, is refused in
+                        // the words a missing collection gets, so it learns
+                        // nothing about whether the collection exists; the
+                        // failure is traced, and the owner or an admin hears
+                        // it at the last step.
+                        NacCollectionLookup::Unreadable { error, object_id } => {
+                            let owner = match object_id {
+                                Ok(Some(object_id)) => self
+                                    .nac
+                                    .is_collection_owner(object_id, did)
+                                    .await
+                                    .map_err(acp_error)?,
+                                Ok(None) | Err(_) => false,
+                            };
+                            if !owner {
+                                tracing::warn!(
+                                    target: "nac::audit",
+                                    collection = %request.collection,
+                                    %error,
+                                    object_id_error = ?object_id.as_ref().err(),
+                                    "collection definition unreadable; refusing a caller not verified as its owner"
+                                );
+                            }
+                            owner
+                        }
+                    }
+                } else {
+                    false
+                }
+            };
+            if !authorized {
+                return Err(Error::NotAuthorized(change.permission()).into());
+            }
+        }
+        if status != NacStatus::Enabled {
+            return Err(Error::NotEnabled.into());
+        }
+        let _requestor = caller.identity.as_ref().ok_or(Error::RequiresIdentity)?;
+        if matches!(request.target, NacTarget::Empty) {
+            return Err(Error::TargetActorEmpty.into());
+        }
+        let NacCollectionRelation::Reader = request.relation.ok_or(Error::RelationNotInResource)?;
+        let target = match &request.target {
+            NacTarget::Actor(target) => collection_target(target).ok_or(Error::InvalidActor)?,
+            _ => return Err(Error::InvalidActor.into()),
+        };
+        if request.collection.is_empty() {
+            return Err(Error::CollectionNameEmpty.into());
+        }
+        let object_id = match collection_lookup {
+            NacCollectionLookup::Found(object_id) => object_id,
+            NacCollectionLookup::Missing => {
+                return Err(Error::CollectionNotFound(request.collection.clone()).into())
+            }
+            NacCollectionLookup::Unreadable { error, .. } => return Err(error),
+        };
+        let existed_or_found = match change {
+            NacChange::Add => self
+                .nac
+                .store_collection_reader_in_write(&object_id, target)
+                .await
+                .map(|added| !added)
+                .map_err(|error| Error::acp("grant collection reader", error))?,
+            NacChange::Remove => self
+                .nac
+                .delete_collection_reader_in_write(&object_id, target)
+                .await
+                .map_err(|error| Error::acp("revoke collection reader", error))?,
+        };
+        Ok((existed_or_found, object_id))
+    }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn acp_error(error: impl std::fmt::Display) -> Error {
+fn acp_error<E>(error: E) -> Error
+where
+    E: std::fmt::Display,
+{
     Error::Acp(error.to_string())
 }
 
-pub(super) trait NacWrite<Output>: Fn(Arc<NacManager<dyn ZanzibarStore>>) -> Output {}
+pub(super) trait NacWrite<Output>: Fn(Arc<NacManager>) -> Output {}
 
-impl<Write, Output> NacWrite<Output> for Write where
-    Write: Fn(Arc<NacManager<dyn ZanzibarStore>>) -> Output + ?Sized
-{
-}
+impl<Write, Output> NacWrite<Output> for Write where Write: Fn(Arc<NacManager>) -> Output + ?Sized {}

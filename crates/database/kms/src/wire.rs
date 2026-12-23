@@ -1,15 +1,10 @@
-//! Go-wire-compatible CBOR types for the KMS pubsub protocol.
+//! CBOR types for the KMS pubsub protocol.
 //!
-//! Matches Go's `internal/kms/pubsub.go`:
-//!   fetchEncryptionKeyRequest { Identity []byte, Links [][]byte, EphemeralPublicKey []byte }
-//!   fetchEncryptionKeyReply   { Links [][]byte, Blocks [][]byte, EphemeralPublicKey []byte }
-//!
-//! No envelope (Version/MessageID/Pubkey/Signature etc.) — Go publishes
-//! bare CBOR on gossipsub topic "encryption" and matches replies by
-//! cryptographic compatibility (the requester's ephemeral pubkey is
-//! wrapped into each ECIES reply block).
-//! Rust may add an optional signed replay capability; older Go and Rust
-//! decoders ignore that unknown map field.
+//! Hybrid requests keep the CBOR field names of the previous protocol. The
+//! request's ephemeral-key field carries the requester's versioned X-Wing key,
+//! the reply's carries one X-Wing encapsulation for all its blocks, and each
+//! block is `version ‖ nonce ‖ AES-GCM ciphertext and tag ‖ HMAC`
+//! (`crypto::encryption::hybrid_ecies`).
 
 use serde::{Deserialize, Serialize};
 
@@ -58,7 +53,7 @@ mod vec_of_bytes {
     }
 }
 
-/// KMS fetch request published on the `"encryption"` topic.
+/// KMS fetch request published on the hybrid encryption topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchEncryptionKeyRequest {
     /// DID of the requesting node. Retained for Go wire compatibility; Rust
@@ -70,8 +65,7 @@ pub struct FetchEncryptionKeyRequest {
     #[serde(rename = "Links", with = "vec_of_bytes")]
     pub links: Vec<Vec<u8>>,
 
-    /// Requester's per-request X25519 ephemeral public key. Used by the
-    /// responder to ECIES-wrap each reply block.
+    /// Requester's X-Wing encapsulation key, led by the envelope version.
     #[serde(rename = "EphemeralPublicKey", with = "serde_bytes")]
     pub ephemeral_public_key: Vec<u8>,
 
@@ -93,13 +87,13 @@ pub struct FetchEncryptionKeyReply {
     #[serde(rename = "Links", with = "vec_of_bytes")]
     pub links: Vec<Vec<u8>>,
 
-    /// ECIES-encrypted `Encryption` block bytes, one per `links` entry.
+    /// `Encryption` block bytes sealed under the reply's X-Wing keys, one per
+    /// `links` entry.
     #[serde(rename = "Blocks", with = "vec_of_bytes")]
     pub blocks: Vec<Vec<u8>>,
 
-    /// Responder's per-request X25519 ephemeral public key (informational;
-    /// `crypto::encrypt_ecies` prepends a per-block ephemeral pubkey into each
-    /// `blocks` entry too).
+    /// The X-Wing encapsulation, led by the envelope version, that every block
+    /// of this reply is sealed under; empty when the reply releases no block.
     #[serde(rename = "EphemeralPublicKey", with = "serde_bytes")]
     pub ephemeral_public_key: Vec<u8>,
 }

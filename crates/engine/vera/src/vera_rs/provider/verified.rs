@@ -46,8 +46,7 @@ use regolith::sync::Lazy;
 pub(super) const ATTEMPTS: usize = 8;
 
 /// How long, from its first ask, a read is asked again while the node
-/// answers it is busy: the light client's freshness limit, past which the
-/// state the read was asked at is no longer one it accepts.
+/// answers it is busy, or while waiting for a fresh revision.
 const BUSY_PATIENCE: Duration = Duration::from_secs(30);
 
 /// The longest wait before a read the node answered busy is asked again;
@@ -78,6 +77,101 @@ const STALE: &str = "verified revision is stale";
 /// One jitter for every read in the process: reads that draw from it
 /// together draw different pauses.
 static JITTER: Lazy<Jitter> = Lazy::new(Jitter::random);
+
+/// A quiet home may have no new header to send after a missed challenge.
+/// The stream owns the startup deadline even while a challenge is in flight.
+pub(super) async fn initial_state(
+    client: &AcpLightClient,
+    followed: bool,
+    deadline: Duration,
+) -> crate::Result<()> {
+    Box::pin(initial_state_with(
+        &WallStartup { client },
+        followed,
+        deadline,
+    ))
+    .await
+}
+
+/// How long the backoff between startup challenges may grow.
+const STARTUP_PAUSE_CAP: Duration = Duration::from_secs(2);
+
+/// The startup race's two sources of authenticated state, and the clock its
+/// retries run on: the home's light client, or a test's script.
+trait Startup {
+    /// Waits for the first header up to `deadline`; the timeout message on
+    /// failure.
+    async fn wait_for_height(&self, deadline: Duration) -> Result<(), String>;
+
+    /// Authenticates the home's current state over its local channel.
+    async fn refresh_local_home(&self) -> Result<(), String>;
+
+    /// Waits `pause` before the next challenge.
+    async fn sleep(&self, pause: Duration);
+
+    /// The next pause: drawn between half of `full` and all of it.
+    fn pause(&self, full: Duration) -> Duration;
+}
+
+/// The real startup: `AcpLightClient`'s header stream and local refresh,
+/// timed by `nuclei`'s clock and the process jitter.
+struct WallStartup<'a> {
+    client: &'a AcpLightClient,
+}
+
+impl Startup for WallStartup<'_> {
+    async fn wait_for_height(&self, deadline: Duration) -> Result<(), String> {
+        Box::pin(self.client.wait_for_height(1, deadline))
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    async fn refresh_local_home(&self) -> Result<(), String> {
+        Box::pin(self.client.header_chain().refresh_local_home())
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    async fn sleep(&self, pause: Duration) {
+        Box::pin(nuclei::time::sleep(pause)).await;
+    }
+
+    fn pause(&self, full: Duration) -> Duration {
+        JITTER.pause(full)
+    }
+}
+
+/// Runs the startup race over `startup`: a header from the stream, or the
+/// local witness succeeding after missed challenges (`proofs/tla/StartupState.tla`,
+/// Challenge, Reject, Sleep, Accept, StreamState and Timeout).
+async fn initial_state_with<S>(startup: &S, followed: bool, deadline: Duration) -> crate::Result<()>
+where
+    S: Startup,
+{
+    let stream = async {
+        startup.wait_for_height(deadline).await.map_err(|error| {
+            crate::ProviderError::Config(format!("initial verified state: {error}"))
+        })
+    };
+    let stream = Box::pin(stream);
+    if !followed {
+        return stream.await;
+    }
+    let witness = Box::pin(async {
+        let mut pause = BUSY_PAUSE;
+        while let Err(error) = startup.refresh_local_home().await {
+            tracing::debug!(%error, "waiting for authenticated home evidence");
+            startup.sleep(startup.pause(pause)).await;
+            pause = (pause * 2).min(STARTUP_PAUSE_CAP);
+        }
+    });
+    match futures::future::select(stream, witness).await {
+        futures::future::Either::Left((result, _)) => result,
+        futures::future::Either::Right(((), _)) => Ok(()),
+    }
+}
 
 /// The clock and the pauses a read's busy retries are timed on.
 trait Pace {
@@ -116,8 +210,19 @@ impl Pace for WallPace<'_> {
     }
 
     async fn fresh(&self, within: Duration) -> bool {
+        let start = Instant::now();
         let next = self.heads.latest_height().saturating_add(1);
-        self.heads.wait_for_height(next, within).await.is_ok()
+        let refresh = self.heads.refresh_local_home();
+        let timeout = nuclei::time::sleep(within);
+        match futures::future::select(std::pin::pin!(refresh), std::pin::pin!(timeout)).await {
+            futures::future::Either::Left((Ok(_), _)) => true,
+            futures::future::Either::Left((Err(_), _)) => self
+                .heads
+                .wait_for_height(next, within.saturating_sub(start.elapsed()))
+                .await
+                .is_ok(),
+            futures::future::Either::Right(_) => false,
+        }
     }
 }
 
@@ -125,7 +230,7 @@ impl Pace for WallPace<'_> {
 /// [`ATTEMPTS`] times in all, and while the node answers it is busy or the
 /// revision `heads` holds is stale, for at most [`BUSY_PATIENCE`]; any other
 /// outcome is returned as it is.
-pub(super) async fn verified<T, E, F, Fut>(heads: &HeaderChain, read: F) -> Result<T, E>
+pub(in crate::vera_rs) async fn verified<T, E, F, Fut>(heads: &HeaderChain, read: F) -> Result<T, E>
 where
     E: AsRef<dyn Error + Send + Sync + 'static> + Display,
     F: VerifiedCallback<T, E, Fut>,
@@ -175,7 +280,9 @@ where
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ProofReadError {
+pub(in crate::vera_rs) enum ProofReadError {
+    #[error("{0}")]
+    Current(#[from] acp_light_client::CurrentRecordError),
     #[error("{0}")]
     Provider(#[from] crate::ProviderError),
     #[error("{0}")]
@@ -213,6 +320,7 @@ impl ProofReadError {
 impl AsRef<dyn Error + Send + Sync> for ProofReadError {
     fn as_ref(&self) -> &(dyn Error + Send + Sync + 'static) {
         match self {
+            Self::Current(error) => error,
             Self::Provider(error) => error,
             Self::Assignment(error) => error,
             Self::Permission(error) => error,
@@ -275,7 +383,8 @@ where
     !has_rpc_transport_error(error.as_ref()) && error.to_string().starts_with(OVERTAKEN)
 }
 
-pub(super) trait VerifiedCallback<T, E, Fut>: FnMut() -> Fut
+pub(in crate::vera_rs) trait VerifiedCallback<T, E, Fut>:
+    FnMut() -> Fut
 where
     Fut: Future<Output = Result<T, E>>,
 {
@@ -358,8 +467,8 @@ impl RootCacheSync for AcpLightClient {
 
     fn certified_term(&self) -> u64 {
         self.header_chain()
-            .term_certificate()
-            .map_or(0, |certificate| certificate.change.term)
+            .certified_term_change()
+            .map_or(0, |certificate| certificate.term)
     }
 
     fn invalidate_stale(&self, current_root: B256) {

@@ -41,8 +41,6 @@ pub(crate) use task::ReindexBackoff;
 
 use std::sync::Arc;
 
-use storage::corekv::Store;
-
 use crate::definition::loader::get_collections_by_collection_id;
 use crate::error::{Error, Result};
 use crate::index::pages::PAGE_ITEMS;
@@ -52,10 +50,7 @@ pub use owed::ReindexReport;
 pub(crate) use owed::{owe_reindex, owed_failure, owed_status, reindex_owed};
 use page::{ReindexPage, Step};
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Whether a schema change leaves `collection`'s secondary indexes to
     /// rebuild: it has indexes and, for a migration (`migration_destination`),
     /// the active version's history contains the migration's destination, an
@@ -94,9 +89,17 @@ where
 
     /// Rebuild a collection's indexes for the reindex owed to it under `token`.
     pub(super) async fn rebuild_settling(&self, collection_name: &str, token: u64) -> Result<()> {
-        self.reindex_in_pages(collection_name, Some(token), false, None, false, false)
-            .await
-            .map(|_| ())
+        self.reindex_in_pages(
+            collection_name,
+            Some(token),
+            false,
+            None,
+            false,
+            false,
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Rebuild secondary indexes for a collection using lens-migrated documents.
@@ -108,27 +111,37 @@ where
         if self.get_collection(collection_name)?.is_none() {
             return Ok(());
         }
-        self.reindex_in_pages(collection_name, None, false, None, true, false)
+        self.reindex_in_pages(collection_name, None, false, None, true, false, None)
             .await
             .map(|_| ())
     }
 
     /// Restart a format rebuild, discarding progress from an earlier encoding.
     pub(crate) async fn reindex_for_format(&self, collection_name: &str) -> Result<()> {
-        self.reindex_in_pages(collection_name, None, false, None, true, true)
+        self.reindex_in_pages(collection_name, None, false, None, true, true, None)
             .await
             .map(|_| ())
     }
 
-    /// Rebuilds only the indexes `indexes` names, the same paged way.
+    /// Rebuild the named indexes together with any work already owed. An
+    /// encoding change must not resume a walk that wrote the old keys.
     pub(crate) async fn reindex_indexes(
         &self,
         collection_name: &str,
         indexes: Vec<u32>,
+        reset: bool,
     ) -> Result<()> {
-        self.reindex_in_pages(collection_name, None, false, Some(indexes), true, false)
-            .await
-            .map(|_| ())
+        self.reindex_in_pages(
+            collection_name,
+            None,
+            false,
+            Some(indexes),
+            true,
+            reset,
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// [`Self::materialize_collection_as`] in [`defra_core::RequestContext::ambient`].
@@ -148,9 +161,15 @@ where
         context: &defra_core::RequestContext,
         collection_name: &str,
     ) -> Result<usize> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await?;
-        self.reindex_in_pages(collection_name, None, true, None, true, false)
+        let collection = self.get_collection(collection_name)?;
+        self.check_collection_or_node_access_as(
+            context,
+            collection.as_ref().map(|col| col.collection_id()),
+            acp::nac::NodePermission::CollectionPatch,
+        )
+        .await?;
+        let auth = self.collection_txn_auth(context, acp::nac::NodePermission::CollectionPatch);
+        self.reindex_in_pages(collection_name, None, true, None, true, false, auth)
             .await
     }
 
@@ -161,6 +180,7 @@ where
     /// rebuild does, else a new one its first page records; a `reset` always
     /// starts a new one. Returns how many documents had their stored version
     /// advanced.
+    #[allow(clippy::too_many_arguments)]
     async fn reindex_in_pages(
         &self,
         collection_name: &str,
@@ -169,16 +189,22 @@ where
         indexes: Option<Vec<u32>>,
         persist_migrations: bool,
         reset: bool,
+        auth: Option<crate::access::nac::CollectionTxnAuth>,
     ) -> Result<usize> {
         let collection = self
             .get_collection(collection_name)?
             .ok_or_else(|| Error::CollectionNotFound(collection_name.to_string()))?;
-        let (token, mut owe, indexes) = match (settles, reset) {
+        let (token, mut owe, mut indexes) = match (settles, reset) {
             (Some(token), _) => (token, false, None),
-            (None, true) => (rand::random(), true, None),
-            (None, false) => match self.owed(collection.collection_id()).await? {
+            (None, true) if indexes.is_none() => (rand::random(), true, None),
+            (None, _) => match self.owed(collection.collection_id()).await? {
+                // Running a failed union here would make a unique clash fatal
+                // to open. Even a covering schema debt must be promoted: a
+                // format obligation cannot expire with a migration destination.
+                Some(owed) if indexes.is_some() && owed.failed() => (owed.token, false, indexes),
                 Some(owed)
-                    if !restamp_identity
+                    if !reset
+                        && !restamp_identity
                         && (owed.persists_migrations || !persist_migrations)
                         && covers(owed.indexes.as_deref(), indexes.as_deref()) =>
                 {
@@ -189,7 +215,11 @@ where
                 // writing them back, or, for a materialization, documents
                 // walked without moving their version
                 // (`proofs/tla/MaterializeResume.tla`).
-                Some(owed) => (rand::random(), true, union(owed.indexes, indexes)),
+                Some(owed) => (
+                    rand::random(),
+                    true,
+                    union(owed.indexes, indexes.as_deref()),
+                ),
                 None => (rand::random(), true, indexes),
             },
         };
@@ -201,12 +231,13 @@ where
                 collection: collection.clone(),
                 token,
                 owe,
-                indexes: indexes.clone(),
+                indexes: indexes.take(),
                 fence,
                 restamp_identity,
                 persist_migrations,
                 lens_store: Arc::clone(self.lens_store()),
                 collections: Arc::clone(&self.collections),
+                auth: auth.clone(),
             };
             let step = match self.run_page(page, &mut size).await {
                 Ok(step) => step,
@@ -238,6 +269,7 @@ where
                     );
                     return Ok(materialized + count);
                 }
+                Step::Deferred => return Ok(0),
                 Step::Superseded => {
                     tracing::debug!(
                         collection = %collection_name,
@@ -267,13 +299,12 @@ fn covers(owed: Option<&[u32]>, wanted: Option<&[u32]>) -> bool {
     }
 }
 
-fn union(owed: Option<Vec<u32>>, wanted: Option<Vec<u32>>) -> Option<Vec<u32>> {
-    let (mut owed, wanted) = (owed?, wanted?);
-    owed.extend(
-        wanted
-            .into_iter()
-            .filter(|id| !owed.contains(id))
-            .collect::<Vec<_>>(),
-    );
+fn union(owed: Option<Vec<u32>>, wanted: Option<&[u32]>) -> Option<Vec<u32>> {
+    let mut owed = owed?;
+    for id in wanted? {
+        if !owed.contains(id) {
+            owed.push(*id);
+        }
+    }
     Some(owed)
 }

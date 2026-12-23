@@ -25,12 +25,15 @@ pub enum IdentityCommand {
     Import(IdentityImportArgs),
     /// Delete a named identity from the keyring
     Delete(IdentityDeleteArgs),
+    /// Print a bearer token signed by an identity, for a client that sends
+    /// one itself, such as psql's password
+    Token(IdentityTokenArgs),
 }
 
 /// Arguments for identity new command
 #[derive(Args, Debug)]
 pub struct IdentityNewArgs {
-    /// Key type to generate (secp256k1, ed25519, or secp256r1)
+    /// Key type to generate (secp256k1, ed25519, secp256r1, or mldsa65)
     #[arg(long = "type", default_value = "secp256k1")]
     pub key_type: String,
 
@@ -91,6 +94,38 @@ pub struct IdentityDeleteArgs {
     pub output: String,
 }
 
+/// Lifetimes above this are allowed but warned about: whoever holds the
+/// token acts as its identity until it expires.
+const LONG_TOKEN_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Arguments for identity token command
+#[derive(Args, Debug)]
+pub struct IdentityTokenArgs {
+    /// The node the token is for, as its clients reach it: host:port, or a
+    /// URL. A Postgres-wire server's audience is its listen address.
+    #[arg(long)]
+    pub audience: String,
+
+    /// Name of the signing key in the keyring
+    #[arg(
+        long,
+        conflicts_with = "identity",
+        required_unless_present = "identity"
+    )]
+    pub name: Option<String>,
+
+    /// Private key to sign with: hex, its type read by its length (32 bytes
+    /// secp256k1, 64 ed25519), or `<type>:<hex>` for any type
+    /// (`secp256r1:<hex>`)
+    #[arg(long)]
+    pub identity: Option<String>,
+
+    /// How long the token stays valid: seconds, or a number with s, m, h or
+    /// d (15m, 12h, 30d). A session or request using it ends when it expires.
+    #[arg(long, default_value = "15m", value_parser = parse_token_lifetime)]
+    pub token_lifetime: std::time::Duration,
+}
+
 impl IdentityArgs {
     pub fn execute(&self, config: Config) -> Result<()> {
         match &self.command {
@@ -98,6 +133,7 @@ impl IdentityArgs {
             IdentityCommand::Export(args) => args.execute(config),
             IdentityCommand::Import(args) => args.execute(config),
             IdentityCommand::Delete(args) => args.execute(config),
+            IdentityCommand::Token(args) => args.execute(config),
         }
     }
 }
@@ -125,21 +161,25 @@ impl IdentityNewArgs {
                 })?;
                 RawIdentity::from_secp256r1(private_key)?
             }
+            "mldsa65" => {
+                let key = crypto::generate_key(crypto::KeyType::MlDsa65)?;
+                RawIdentity::from_bytes(crypto::KeyType::MlDsa65, key.raw())?
+            }
             _ => {
                 return Err(Error::InvalidIdentity(format!(
-                    "unknown key type: '{}'. Valid types: secp256k1, ed25519, secp256r1",
+                    "unknown key type: '{}'. Valid types: secp256k1, ed25519, secp256r1, mldsa65",
                     self.key_type
                 )));
             }
         };
 
         let did = identity.did()?;
-        let raw_bytes = identity.private_key_bytes();
+        let raw_bytes = zeroize::Zeroizing::new(identity.private_key_bytes());
 
         if let Some(ref name) = self.name {
             let keyring = super::open_keyring(&config)?;
             keyring
-                .set(name, &raw_bytes)
+                .set(name, &super::stored_identity::encode(&identity))
                 .map_err(|e| Error::Keyring(e.to_string()))?;
 
             if self.output_key {
@@ -160,17 +200,20 @@ impl IdentityNewArgs {
                 }
             }
         } else {
-            let private_key_hex = hex::encode(&raw_bytes);
+            let mut private_key = hex::encode(&raw_bytes);
+            if identity.key_type() == crypto::KeyType::MlDsa65 {
+                private_key.insert_str(0, keyring::ML_DSA_SEED_PREFIX);
+            }
             let public_key_hex = hex::encode(identity.public_key_bytes());
             let key_type_str = identity.identity_key_type().to_string();
             match self.output.to_lowercase().as_str() {
                 "text" => {
-                    println!("Private key: {}", private_key_hex);
+                    println!("Private key: {}", private_key);
                     println!("DID: {}", did);
                 }
                 _ => {
                     let output = serde_json::json!({
-                        "PrivateKey": private_key_hex,
+                        "PrivateKey": private_key,
                         "PublicKey": public_key_hex,
                         "DID": did.to_string(),
                         "KeyType": key_type_str,
@@ -187,11 +230,11 @@ impl IdentityNewArgs {
 impl IdentityExportArgs {
     pub fn execute(&self, config: Config) -> Result<()> {
         let keyring = open_keyring(&config)?;
-        let raw_bytes = keyring
+        let stored = keyring
             .get(&self.name)
             .map_err(|e| Error::Keyring(e.to_string()))?;
-        let key_type = detect_key_type(&raw_bytes)?;
-        let jwk = build_jwk(key_type, &raw_bytes)?;
+        let (key_type, raw_bytes) = super::stored_identity::decode(&self.name, &stored)?;
+        let jwk = build_jwk(key_type, raw_bytes)?;
         print_jwk(&jwk, &self.output);
         Ok(())
     }
@@ -220,6 +263,7 @@ impl IdentityImportArgs {
         };
 
         let (key_type, raw_bytes) = parse_jwk(&jwk_text)?;
+        let raw_bytes = zeroize::Zeroizing::new(raw_bytes);
 
         // Validate the key by constructing a RawIdentity
         let identity = RawIdentity::from_identity_key_type(key_type, &raw_bytes)?;
@@ -227,7 +271,7 @@ impl IdentityImportArgs {
 
         let keyring = open_keyring(&config)?;
         keyring
-            .set(&self.name, &raw_bytes)
+            .set(&self.name, &super::stored_identity::encode(&identity))
             .map_err(|e| Error::Keyring(e.to_string()))?;
 
         match self.output.to_lowercase().as_str() {
@@ -271,19 +315,67 @@ impl IdentityDeleteArgs {
     }
 }
 
-// --- JWK helpers ---
-
-/// Auto-detect key type from raw byte length (matches start/mod.rs pattern).
-fn detect_key_type(bytes: &[u8]) -> Result<identity::IdentityKeyType> {
-    match bytes.len() {
-        64 => Ok(identity::IdentityKeyType::Ed25519),
-        32 => Ok(identity::IdentityKeyType::Secp256k1),
-        n => Err(Error::InvalidIdentity(format!(
-            "invalid key length {} bytes: expected 64 (ed25519) or 32 (secp256k1)",
-            n
-        ))),
+impl IdentityTokenArgs {
+    pub fn execute(&self, config: Config) -> Result<()> {
+        // clap requires exactly one of --name and --identity.
+        let (name, key_bytes) = match &self.name {
+            Some(name) => {
+                let keyring = open_keyring(&config)?;
+                let key = keyring
+                    .get(name)
+                    .map_err(|e| Error::Keyring(e.to_string()))?;
+                (name.as_str(), key.to_vec())
+            }
+            None => (
+                "inline identity",
+                super::stored_identity::from_hex(self.identity.as_deref().unwrap_or_default())?,
+            ),
+        };
+        if self.token_lifetime > LONG_TOKEN_LIFETIME {
+            eprintln!(
+                "warning: this token is valid for {} hours; anyone who holds it acts as this \
+                 identity on {} until it expires",
+                self.token_lifetime.as_secs() / 3600,
+                self.audience
+            );
+        }
+        let token = super::client::mint_auth_token(
+            name,
+            &key_bytes,
+            &self.audience,
+            None,
+            self.token_lifetime,
+        )?;
+        println!("{token}");
+        Ok(())
     }
 }
+
+/// Parses a token lifetime: whole seconds, or a whole number followed by
+/// `s`, `m`, `h` or `d`. Zero is refused, a token must outlive its minting.
+fn parse_token_lifetime(text: &str) -> std::result::Result<std::time::Duration, String> {
+    let (digits, unit) = match text.char_indices().last() {
+        Some((at, unit)) if unit.is_ascii_alphabetic() => (&text[..at], unit),
+        _ => (text, 's'),
+    };
+    let scale = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 60 * 60,
+        'd' => 24 * 60 * 60,
+        _ => return Err(format!("unknown unit '{unit}': use s, m, h or d")),
+    };
+    let count: u64 = digits
+        .parse()
+        .map_err(|_| format!("'{text}' is not a whole number of s, m, h or d"))?;
+    match count.checked_mul(scale) {
+        Some(0) => Err("a token lifetime must be longer than zero".to_string()),
+        Some(secs) => Ok(std::time::Duration::from_secs(secs)),
+        None => Err(format!("'{text}' is too long")),
+    }
+}
+
+// --- JWK helpers ---
 
 /// Build a JWK JSON value from raw key bytes.
 fn build_jwk(key_type: identity::IdentityKeyType, raw_bytes: &[u8]) -> Result<serde_json::Value> {
@@ -293,6 +385,13 @@ fn build_jwk(key_type: identity::IdentityKeyType, raw_bytes: &[u8]) -> Result<se
     let did = identity.did()?;
 
     match key_type {
+        identity::IdentityKeyType::MlDsa65 => Ok(serde_json::json!({
+            "kty": "AKP",
+            "alg": "ML-DSA-65",
+            "pub": URL_SAFE_NO_PAD.encode(identity.public_key_bytes()),
+            "priv": URL_SAFE_NO_PAD.encode(raw_bytes),
+            "did": did.to_string(),
+        })),
         identity::IdentityKeyType::Secp256k1 => {
             let (x, y) = crypto::secp256k1_private_key_to_xy(raw_bytes).map_err(|e| {
                 Error::Keyring(format!("failed to extract secp256k1 coordinates: {}", e))
@@ -357,6 +456,25 @@ fn parse_jwk(text: &str) -> Result<(identity::IdentityKeyType, Vec<u8>)> {
         .get("kty")
         .and_then(|v| v.as_str())
         .ok_or_else(|| Error::InvalidIdentity("JWK missing 'kty' field".to_string()))?;
+
+    if kty == "AKP" && jwk["alg"] == "ML-DSA-65" {
+        let decode = |field: &str| {
+            let value = jwk[field]
+                .as_str()
+                .ok_or_else(|| Error::InvalidIdentity(format!("JWK missing '{field}' field")))?;
+            URL_SAFE_NO_PAD.decode(value).map_err(|error| {
+                Error::InvalidIdentity(format!("invalid base64url in '{field}': {error}"))
+            })
+        };
+        let seed = zeroize::Zeroizing::new(decode("priv")?);
+        let key = identity::RawIdentity::from_bytes(crypto::KeyType::MlDsa65, &seed)?;
+        if decode("pub")? != key.public_key_bytes() {
+            return Err(Error::InvalidIdentity(
+                "ML-DSA-65 JWK public key does not match its seed".into(),
+            ));
+        }
+        return Ok((identity::IdentityKeyType::MlDsa65, seed.to_vec()));
+    }
 
     let crv = jwk
         .get("crv")

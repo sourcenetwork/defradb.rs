@@ -262,7 +262,7 @@ INV_FailClosedActive ==
 
 \* ---- (1) ISOLATION -------------------------------------------------------------------
 \* When a txn had NO projection of its own for the doc, the overlay must fall through to the
-\* committed ACP state (is_doc_registered_with_projection and
+\* committed ACP state (document_registration_with_projection and
 \* check_doc_access_with_projection return the projected entry ONLY if present, else defer
 \* to acp.*). So any read GRANTED with
 \* ownHadProj=FALSE must be granted by the BARE committed state -- it can never be justified by

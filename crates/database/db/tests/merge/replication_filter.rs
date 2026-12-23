@@ -48,10 +48,7 @@ impl ReplicationFilter for Cutoff {
     }
 }
 
-async fn node(
-    sdl: &str,
-    cutoff: i64,
-) -> (Handler, Arc<DefraBlockstore<RegolithStore>>, Arc<Cutoff>) {
+async fn node(sdl: &str, cutoff: i64) -> (Handler, Arc<DefraBlockstore>, Arc<Cutoff>) {
     let filter = Arc::new(Cutoff {
         cutoff: AtomicI64::new(cutoff),
         seen: Atom::new(None),
@@ -197,7 +194,7 @@ fn a_branchable_collection_is_not_filtered() {
 /// A replicated update of `parent`'s document that sets only `address`,
 /// so the filter alone would keep it.
 async fn readdress(
-    blockstore: &Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: &Arc<DefraBlockstore>,
     parent: &MergeBlock,
     address: &str,
 ) -> MergeBlock {

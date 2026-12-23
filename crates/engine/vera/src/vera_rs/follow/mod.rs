@@ -17,7 +17,10 @@
 //! through the outbox. Every decision is cached under [`Follow::epoch`], the
 //! term last checked, so nothing cached before a term is served after it. A
 //! term that may have voided more than the journal keeps fails closed for
-//! good, with the reason (`proofs/tla/FollowDeployment.tla`).
+//! good, with the reason (`proofs/tla/FollowDeployment.tla`). A device whose
+//! own node is a backup sends nothing again: the requests stay owed until it
+//! is active, and reads that cannot see them are served meanwhile
+//! ([`Deferral`], `proofs/tla/FollowDeploymentStandby.tla`).
 
 use std::sync::Arc;
 
@@ -28,20 +31,27 @@ use regolith::sync::Atom;
 use crate::provider::ProviderError;
 
 mod chain;
+mod deferral;
 pub(crate) mod effect;
 #[cfg(test)]
 mod fixtures;
+mod holder;
 pub(crate) mod journal;
+mod lapse;
 mod lost;
 pub(crate) mod owed;
+mod subtraction;
 
-pub(crate) use chain::ProviderChain;
+pub(crate) use chain::{replay_bound, ProviderChain};
+pub(crate) use deferral::{Deferral, ReadScope};
+pub(crate) use holder::HolderTrust;
 pub(crate) use journal::{Confirmation, Journal, JournalError, RecoveryNeed};
 pub(crate) use owed::owed_again;
 
-use effect::effect_of;
+use effect::{effect_of, Effect, Lost};
 use journal::Floor;
 use lost::{held_again, lost_effects, tainted_by, Losses};
+use rapidhash::{HashSetExt, RapidHashSet};
 pub(crate) mod report;
 use report::Unrestorable;
 
@@ -54,8 +64,25 @@ pub(crate) trait Chain {
     fn holds(&self, submission: B256) -> MaybeBoxFuture<'_, Result<bool, ProviderError>>;
 
     /// Sends the signed request `wire` again and waits for its receipt:
-    /// whether it executed successfully, and the height it was confirmed at.
-    fn replay<'a>(&'a self, wire: &'a [u8]) -> MaybeBoxFuture<'a, Result<Replayed, ProviderError>>;
+    /// whether it executed successfully, and the height and time of the
+    /// block it was confirmed in, or that this device's node is a backup and
+    /// nothing took it.
+    fn replay<'a>(&'a self, wire: &'a [u8]) -> MaybeBoxFuture<'a, Result<Replay, ProviderError>>;
+
+    /// Whether a permission of `policy` subtracts (`a - b`), so that a
+    /// relationship added there can take access away. `true` when the
+    /// policy cannot be read: a grant is then kept owed, never dropped.
+    fn subtracts<'a>(&'a self, policy: &'a str) -> MaybeBoxFuture<'a, bool>;
+}
+
+/// What sending a request again came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Replay {
+    /// The deployment confirmed it, executed or refused.
+    Answered(Replayed),
+    /// This device's node is a backup that took no submission, and no route
+    /// to the active device took it: nothing was sent.
+    Standby,
 }
 
 /// The receipt of a replayed request.
@@ -65,6 +92,9 @@ pub(crate) struct Replayed {
     /// Refused because what it creates is already there.
     pub exists: bool,
     pub height: u64,
+    /// The certified time of the block that executed or refused it, in Unix
+    /// seconds: the time Vera judged its authority at.
+    pub time: u64,
 }
 
 /// Where the provider stands with the deployment's terms: the term last
@@ -77,6 +107,17 @@ struct Standing {
     undelivered: bool,
     closed: Option<Arc<str>>,
     recoverable: Option<RecoveryNeed>,
+    /// The requests of a newer term that wait while this device is a backup.
+    deferred: Option<Arc<Deferral>>,
+}
+
+impl Standing {
+    /// The deferral, when it holds back the check of `certified`.
+    fn waiting(&self, certified: u64) -> Option<&Deferral> {
+        self.deferred
+            .as_deref()
+            .filter(|deferral| deferral.term() >= certified)
+    }
 }
 
 /// [`Standing`], read on every decision without waiting.
@@ -101,15 +142,53 @@ impl Follow {
     }
 
     /// Takes what `journal` records now, in one publication. Only the holder
-    /// of the worker, which owns the journal, calls it.
+    /// of the worker, which owns the journal, calls it. A deferral stays
+    /// only while the journal still marks its replay and has not checked its
+    /// term.
     pub(crate) fn update(&self, journal: &Journal) {
         let previous = self.standing.load_clone();
+        let deferred = previous.deferred.filter(|deferral| {
+            journal.closed().is_none()
+                && journal.replaying().is_some()
+                && journal.handled_term() < deferral.term()
+        });
         self.standing.store(Standing {
             handled: previous.handled.max(journal.handled_term()),
             undelivered: !journal.undelivered().is_empty(),
             closed: journal.closed().map(Arc::from),
             recoverable: journal.recovery_needed(),
+            deferred,
         });
+    }
+
+    /// Records that the check of `deferral`'s term waits for this device to
+    /// be active. Only the holder of the worker calls it, after
+    /// [`Follow::update`].
+    pub(crate) fn defer(&self, deferral: Deferral) {
+        let previous = self.standing.load_clone();
+        self.standing.store(Standing {
+            deferred: Some(Arc::new(deferral)),
+            ..previous
+        });
+    }
+
+    /// How many signed requests wait for this device to be active.
+    pub(crate) fn owed_replays(&self) -> usize {
+        self.standing
+            .load_clone()
+            .deferred
+            .map_or(0, |deferral| deferral.requests())
+    }
+
+    /// Whether requests a term voided wait for this device to be active.
+    pub(crate) fn is_deferred(&self) -> bool {
+        self.standing.load_clone().deferred.is_some()
+    }
+
+    /// Whether the deferral holds back the check of `certified`: a read it
+    /// refuses is refused without checking again.
+    pub(crate) fn waits(&self, certified: u64) -> bool {
+        self.standing.load_clone().waiting(certified).is_some()
     }
 
     /// Whether the node could not tell what a term voided.
@@ -127,20 +206,30 @@ impl Follow {
         self.standing.load_clone().undelivered
     }
 
-    /// The term last checked: part of every cached decision's key.
+    /// The term last checked, or whose check waits for this device to be
+    /// active: part of every cached decision's key.
     pub(crate) fn epoch(&self) -> u64 {
-        self.standing.load_clone().handled
+        let standing = self.standing.load_clone();
+        standing
+            .deferred
+            .as_ref()
+            .map_or(standing.handled, |deferral| {
+                standing.handled.max(deferral.term())
+            })
     }
 
-    /// Whether the provider may decide and send while `certified` is the
-    /// newest term its light client holds a certificate of, and if so the
-    /// term last checked. It may not while that term is unchecked, while
-    /// changes it voided are still to be owed again, or once the node could
-    /// not tell what a term voided.
+    /// Whether the provider may send while `certified` is the newest term
+    /// its light client holds a certificate of, and if so the term last
+    /// checked. It may not while that term is unchecked or its requests wait
+    /// for this device to be active, while changes it voided are still to be
+    /// owed again, or once the node could not tell what a term voided.
     pub(crate) fn admit(&self, certified: u64) -> Result<u64, ProviderError> {
         let standing = self.standing.load_clone();
         if let Some(reason) = &standing.closed {
             return Err(ProviderError::Unavailable(reason.to_string()));
+        }
+        if let Some(deferral) = standing.waiting(certified) {
+            return Err(deferral.refusal());
         }
         if certified > standing.handled || standing.undelivered {
             return Err(unchecked(certified));
@@ -148,11 +237,40 @@ impl Follow {
         Ok(standing.handled)
     }
 
+    /// Whether the provider may answer a read about `scope`, and if so the
+    /// epoch it answers at. As [`Follow::admit`], except that requests a
+    /// term voided that wait for this device to be active refuse only the
+    /// reads that could see what they change or what an earlier term left
+    /// owed: the deferral's scope holds both ([`Deferral::of`]).
+    pub(crate) fn admit_read(
+        &self,
+        certified: u64,
+        scope: &ReadScope<'_>,
+    ) -> Result<u64, ProviderError> {
+        let standing = self.standing.load_clone();
+        if let Some(reason) = &standing.closed {
+            return Err(ProviderError::Unavailable(reason.to_string()));
+        }
+        match standing.waiting(certified) {
+            Some(deferral) if deferral.covers(scope) => Err(deferral.refusal()),
+            Some(deferral) => Ok(standing.handled.max(deferral.term())),
+            None if certified > standing.handled || standing.undelivered => {
+                Err(unchecked(certified))
+            }
+            None => Ok(standing.handled),
+        }
+    }
+
     /// Whether what was admitted at `epoch` still is: admitted now, and no
     /// term checked since. A read that a term check overtook was answered at
     /// a state the check may have found void.
-    pub(crate) fn still(&self, epoch: u64, certified: u64) -> Result<(), ProviderError> {
-        if self.admit(certified)? != epoch {
+    pub(crate) fn still(
+        &self,
+        epoch: u64,
+        certified: u64,
+        scope: &ReadScope<'_>,
+    ) -> Result<(), ProviderError> {
+        if self.admit_read(certified, scope)? != epoch {
             return Err(unchecked(certified));
         }
         Ok(())
@@ -178,6 +296,9 @@ pub(crate) enum Reconciled {
         reason: String,
         report: TakeoverReport,
     },
+    /// This device's node is a backup: what the term voided waits, marked
+    /// in the journal, for a check once the device is active.
+    Deferred(Deferral),
 }
 
 /// Whether a check of `certified` that finishes now is the one that checks
@@ -255,8 +376,16 @@ where
     };
     if let Some(from) = from {
         // Marked before the first replay: a refused replay is held at once,
-        // and from then on only this mark says its effect was lost.
-        journal.begin_replay(certified, from).map_err(failure)?;
+        // and from then on only this mark says its effect was lost. The
+        // same mark, left by a check this device's backup role held back,
+        // is not written again.
+        let mark = journal::Replaying {
+            term: certified,
+            from,
+        };
+        if journal.replaying() != Some(mark) {
+            journal.begin_replay(certified, from).map_err(failure)?;
+        }
         let mut tainted = tainted_by(&losses.owed);
         let resent: Vec<u64> = journal
             .sequences()
@@ -264,13 +393,31 @@ where
             .collect();
         for sequence in resent {
             let entry = journal.entry(sequence).map_err(failure)?;
-            let replayed = chain.replay(&entry.wire).await?;
+            let replayed = match chain.replay(&entry.wire).await? {
+                Replay::Answered(replayed) => replayed,
+                // A backup sends nothing: every request from the mark on
+                // stays owed, and the check runs again once it is active.
+                Replay::Standby => {
+                    return Ok(Reconciled::Deferred(
+                        Deferral::of(certified, journal, from).map_err(failure)?,
+                    ));
+                }
+            };
             // Whatever else names this request learns what it came to on
             // the history the deployment has now.
             revise(entry.submission, replayed.executed)?;
             let effect = effect_of(&entry.wire);
             let held = held_again(&effect, replayed);
-            lost_effects(&mut losses, &mut tainted, effect, held);
+            let restricting = if held {
+                RapidHashSet::new()
+            } else {
+                restricting(chain, &effect, replayed.time).await
+            };
+            let expired = |change: &Lost| {
+                lapse::lapsed(change.token(), replayed.time)
+                    && !restricting.contains(change.object().0)
+            };
+            lost_effects(&mut losses, &mut tainted, effect, held, &expired);
             journal
                 .record(&Confirmation {
                     height: replayed.height,
@@ -290,6 +437,33 @@ where
             unrestorable: losses.unrestorable,
         },
     })
+}
+
+/// The policies of the grants in `effect` whose authority had run out at
+/// `block_time` and where a permission subtracts: such a grant can take
+/// access away, so it stays owed although it expired.
+async fn restricting<C>(chain: &C, effect: &Effect, block_time: u64) -> RapidHashSet<String>
+where
+    C: Chain,
+{
+    let changes = match effect {
+        Effect::Owed(change) => std::slice::from_ref(change),
+        Effect::Batched(changes, _) => changes.as_slice(),
+        Effect::PolicyCreation { .. } | Effect::Other => &[],
+    };
+    let mut asked = RapidHashSet::new();
+    let mut restricting = RapidHashSet::new();
+    for change in changes {
+        let policy = change.object().0;
+        if matches!(change, Lost::Relationship { add: true, .. })
+            && lapse::lapsed(change.token(), block_time)
+            && asked.insert(policy.to_owned())
+            && chain.subtracts(policy).await
+        {
+            restricting.insert(policy.to_owned());
+        }
+    }
+    restricting
 }
 
 /// The first journaled sequence the deployment no longer holds, asking
@@ -353,12 +527,24 @@ fn failure(error: JournalError) -> ProviderError {
 /// to publish its takeover report to still says so.
 fn warn_refused(losses: &Losses) {
     for lost in &losses.unrestorable {
-        let Unrestorable::PolicyCreation { policy_id, .. } = lost;
-        tracing::warn!(
-            %policy_id,
-            "a policy a Vera term voided was refused when sent again; it is gone and the \
-             documents under it cannot be read until it is created again"
-        );
+        match lost {
+            Unrestorable::PolicyCreation { policy_id, .. } => tracing::warn!(
+                %policy_id,
+                "a policy a Vera term voided was refused when sent again; it is gone and the \
+                 documents under it cannot be read until it is created again"
+            ),
+            Unrestorable::Expired { change, deadline } => {
+                let (policy_id, resource, object) = change.object();
+                tracing::warn!(
+                    %policy_id,
+                    %resource,
+                    %object,
+                    deadline,
+                    "a grant a Vera term voided was refused when sent again after its \
+                     authority expired; it is not owed again"
+                );
+            }
+        }
     }
     if losses.other > 0 {
         tracing::warn!(
@@ -373,3 +559,11 @@ fn warn_refused(losses: &Losses) {
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "standby_tests.rs"]
+mod standby_tests;
+
+#[cfg(test)]
+#[path = "standby_rpc_tests.rs"]
+mod standby_rpc_tests;

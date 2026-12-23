@@ -20,8 +20,8 @@ path = "tests/vera/main.rs"
 
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-commonware-codec = "=2026.10.0"
-defra-harness = { git = "https://github.com/sourcenetwork/backbone.git", rev = "3421379115d69fd8bed8536943d5397ac6eb5ace" }
+commonware-codec.workspace = true
+defra-harness = { path = "../defra-harness" }
 crypto = { path = "../../crates/foundation/crypto" }
 document = { path = "../../crates/building-blocks/document" }
 blockstore = { path = "../../crates/engine/blockstore" }
@@ -35,9 +35,12 @@ futures.workspace = true
 paste = "1.0"
 ctor = "1.0"
 chrono = { version = "0.4" }
-defra-node = { path = "../../crates/entry-points/defra-node", features = ["http", "p2p"] }
+defra-node = { path = "../../crates/entry-points/defra-node", features = ["http", "p2p", "pinc-hub"] }
 # Embedder stream protocols: the testo actions register and open them on pinc nodes.
-defra-pinc = { path = "../../crates/database/pinc" }
+defra-pinc = { path = "../../crates/database/pinc", features = ["testing"] }
+# PushCommit's pinc peer sends PushLog requests over the production transport.
+p2p = { path = "../../crates/database/p2p" }
+pinc-crypto = { workspace = true }
 async-trait = { workspace = true }
 events = { path = "../../crates/foundation/events" }
 async-channel = "2"
@@ -56,24 +59,35 @@ defra-version = { path = "../../crates/foundation/defra-version" }
 crdt = { path = "../../crates/building-blocks/crdt" }
 # The explicit-transaction commit refusal hook ArmCommitFault registers.
 db = { path = "../../crates/database/db", default-features = false, features = ["testing"] }
+# The backup.read action reads a backup file as any tool would, and
+# backup.damage writes one again with its blocks moved.
+car = { path = "../../crates/building-blocks/car" }
+serde_ipld_dagcbor.workspace = true
 serde.workspace = true
+bytes.workspace = true
 tempfile = "3.17"
+# Reads whether a scenario's config.yaml names a store, which the loaded config cannot tell.
+serde_yaml = "0.9"
 thiserror.workspace = true
 workers = { path = "../../crates/foundation/workers" }
 testo = { git = "https://github.com/sourcenetwork/testo.rs", rev = "dc53fa515d5c39511845407dcd42a7650c07f66c" }
 kovan.workspace = true
+kovan-channel.workspace = true
 regolith.workspace = true
 rapidhash.workspace = true
+# A self-signed certificate for a hub started with `--ws-tls-cert`.
+rcgen = "0.14"
 cid = { workspace = true }
 base64 = "0.23"
 hex = "0.4"
+ciborium = { workspace = true }
 # Holds a stopped Go node's P2P port with SO_REUSEPORT until it restarts.
 socket2 = { version = "0.6", features = ["all"] }
 identity = { path = "../../crates/building-blocks/identity", features = ["testing"] }
 # The Vera node a remote-DAC scenario's nodes share, its tuning, the keyring
 # each node's worker signs with, and the delegation audience a client
 # identity signs its Vera delegation for.
-vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node"] }
+vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 vera = { path = "../../crates/engine/vera" }
 vera-delegation = { path = "../../crates/engine/vera-delegation" }
 keyring = { path = "../../crates/foundation/keyring" }
@@ -95,12 +109,22 @@ path = "src/bin/gen_scenarios/main.rs"
 required-features = ["generator"]
 
 [dev-dependencies]
+# The native SQL Testo scenario runs the CLI node's PostgreSQL listener in process.
+cli = { path = "../../crates/entry-points/cli", features = ["postgres"] }
+ffi = { path = "../../crates/entry-points/ffi", default-features = false }
+rustls.workspace = true
+defra-node = { path = "../../crates/entry-points/defra-node", features = ["embedded-vera"] }
+vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
+chunk-split = { path = "../../crates/building-blocks/chunk-split" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
+# The genesis record of a home that lists several devices' voter keys.
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
 mantra-macros = "0.9"
-vera-client = "0.2.0"
-vera-domain = "0.2.0"
-vera-modules = "0.2.0"
+vera-client = { version = "0.3.0", default-features = false }
+vera-domain = "0.3.0"
+vera-modules = "0.3.0"
 alloy-sol-types.workspace = true
 libc = "0.2"
 serial_test = "4"

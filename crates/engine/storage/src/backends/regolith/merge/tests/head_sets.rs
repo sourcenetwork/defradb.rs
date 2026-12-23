@@ -133,13 +133,21 @@ fn head_set_touches_obey_the_engine_contract() {
     assert!(checked.folds > 0);
 }
 
-/// Every operand touches every part: a head set is read without parts.
+/// An id that is no name's part is touched by every operand, even one whose
+/// names' parts all carry the head-set flag.
 #[test]
-fn every_head_set_operand_touches_every_part() {
+fn a_non_part_id_is_touched_conservatively() {
     let operand = adds(&[(b"a", 1)]).operand();
-    for parts in [&[][..], &[1], &[1, 2]] {
+    for parts in [&[1][..], &[1, 2]] {
         assert!(DefraMergeOperator::default().touches(b"set", &operand, parts));
     }
+}
+
+/// A request for no parts is touched by every operand.
+#[test]
+fn every_operand_touches_a_request_for_no_parts() {
+    let operand = adds(&[(b"a", 1)]).operand();
+    assert!(DefraMergeOperator::default().touches(b"set", &operand, &[]));
 }
 
 #[test]

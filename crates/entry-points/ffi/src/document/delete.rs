@@ -1,7 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use super::run::DocumentCall;
 use super::{filter_value, Selection};
 use crate::types::{CollectionOptions, DefraResult};
@@ -24,7 +22,7 @@ pub unsafe fn defra_document_delete(
 ) -> DefraResult {
     ffi_entry! {
         let selection = try_ffi!(Selection::read(doc_id, filter));
-        let call = try_ffi!(DocumentCall::begin(node_ptr, &opts, identity_ptr, NodePermission::DocumentDelete));
+        let call = try_ffi!(DocumentCall::begin(node_ptr, &opts, identity_ptr));
         let target = call.target().clone();
         ffi_async!(target &target, {
             let name = call.collection().await?.name;

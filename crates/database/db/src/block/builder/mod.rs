@@ -10,6 +10,7 @@
 mod batch_signing;
 mod build;
 mod client_create;
+mod client_create_batch;
 mod client_delete;
 mod client_update;
 mod client_update_commits;
@@ -25,6 +26,7 @@ mod write;
 pub(crate) use batch_signing::collect_on_commit;
 pub use build::build_blocks_from_document;
 pub use client_create::{ClientCreateError, ClientCreateSignatures};
+pub use client_create_batch::ClientCreateBatchSignatures;
 pub use client_delete::{ClientDeleteError, ClientDeleteSignatures};
 pub use client_update::{ClientUpdateError, ClientUpdateSignatures};
 pub use client_update_snapshot::ClientUpdateSnapshot;
@@ -254,6 +256,14 @@ pub fn compute_signature(
                     .sign(&block_bytes)
                     .map_err(|e| format!("Failed to sign block: {}", e))?
             }
+            defra_core::signing::SigningKeyType::MlDsa65 => {
+                let private_key =
+                    crypto::keys::ml_dsa::MlDsa65PrivateKey::from_bytes(&signer.private_key_bytes)
+                        .map_err(|e| format!("Failed to load ML-DSA-65 private key: {e}"))?;
+                private_key
+                    .sign(&block_bytes)
+                    .map_err(|e| format!("Failed to sign block: {e}"))?
+            }
             defra_core::signing::SigningKeyType::BlsAugV1 => {
                 return Err(crate::Error::Other(
                     "BLS signing requires a remote signer".to_string(),
@@ -446,6 +456,13 @@ pub fn decode_priority_varint(buf: &[u8]) -> u64 {
     n
 }
 
+/// The priority of a block extending a parent at `parent`: strictly higher,
+/// and never `u64::MAX`, which is reserved so that no head can be given a
+/// successor and none may be emitted as one. `None` when `parent` has none.
+pub(crate) fn next_block_priority(parent: u64) -> Option<u64> {
+    parent.checked_add(1).filter(|&next| next != u64::MAX)
+}
+
 pub(crate) fn priority_index_key(doc_short_id: u64, priority: u64, cid: Cid) -> Vec<u8> {
     HeadstorePriorityKey::new(doc_short_id, priority, cid).bytes()
 }
@@ -632,6 +649,7 @@ mod prepared_signature_tests {
             Some(&config),
             None,
             Some(&memo),
+            false,
         )
         .unwrap_err();
         let BuildError::NeedsInput(request) = error else {
@@ -646,5 +664,16 @@ mod prepared_signature_tests {
                 field: Some(field),
             } if doc_id == hex::encode(identity.encode()) && field == "secret"
         ));
+    }
+
+    /// Neither the reserved height nor the one below it has a successor:
+    /// `checked_add(1)` alone would let `MAX - 1` produce the reserved
+    /// `u64::MAX`, which a peer-chosen block could then occupy.
+    #[test]
+    fn the_reserved_priority_and_its_predecessor_have_no_successor() {
+        assert_eq!(next_block_priority(u64::MAX), None);
+        assert_eq!(next_block_priority(u64::MAX - 1), None);
+        assert_eq!(next_block_priority(u64::MAX - 2), Some(u64::MAX - 1));
+        assert_eq!(next_block_priority(0), Some(1));
     }
 }

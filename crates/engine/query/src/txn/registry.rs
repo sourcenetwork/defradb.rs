@@ -10,7 +10,7 @@ use storage::corekv::{MaybeSend, MaybeSendSync};
 use crate::error::TransactionError;
 
 use super::handle::TransactionHandle;
-use super::turn::TxnJob;
+use super::turn::{txn_job, TxnJob, TxnOutput};
 
 /// Registry for managing active transactions.
 ///
@@ -43,6 +43,58 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context.mirror(self.begin(readonly)).await
     }
 
+    /// Type-erased core of [`Self::run`] for dynamic dispatch through
+    /// `dyn TransactionRegistry`.
+    async fn run_erased(
+        &self,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> crate::Result<TxnOutput> {
+        let _ = (handle, timeout, job);
+        Err(
+            TransactionError::not_supported("transactions are not supported in this configuration")
+                .into(),
+        )
+    }
+
+    /// Type-erased core of [`Self::run_as`] for dynamic dispatch through
+    /// `dyn TransactionRegistry`.
+    async fn run_as_erased(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> crate::Result<TxnOutput> {
+        context.mirror(self.run_erased(handle, timeout, job)).await
+    }
+
+    /// Type-erased core of [`Self::read`] for dynamic dispatch through
+    /// `dyn TransactionRegistry`.
+    async fn read_erased(
+        &self,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> crate::Result<TxnOutput> {
+        let _ = (timeout, job);
+        Err(
+            TransactionError::not_supported("transactions are not supported in this configuration")
+                .into(),
+        )
+    }
+
+    /// Type-erased core of [`Self::read_as`] for dynamic dispatch through
+    /// `dyn TransactionRegistry`.
+    async fn read_as_erased(
+        &self,
+        context: &RequestContext,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> crate::Result<TxnOutput> {
+        context.mirror(self.read_erased(timeout, job)).await
+    }
+
     /// Runs `job` on the transaction `handle` names, where it lives: after
     /// every request for it that arrived earlier and before every one that
     /// arrives later. A job still running after `timeout` is stopped, its
@@ -55,13 +107,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         job: TxnJob<T>,
     ) -> crate::Result<T>
     where
+        Self: Sized,
         T: MaybeSend + 'static,
     {
-        let _ = (handle, timeout, job);
-        Err(
-            TransactionError::not_supported("transactions are not supported in this configuration")
-                .into(),
-        )
+        self.run_erased(handle, timeout, erase_job(job))
+            .await
+            .map(TxnOutput::into_value)
     }
 
     /// [`Self::run`] for the request `context` serves.
@@ -73,9 +124,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         job: TxnJob<T>,
     ) -> crate::Result<T>
     where
+        Self: Sized,
         T: MaybeSend + 'static,
     {
-        context.mirror(self.run(handle, timeout, job)).await
+        self.run_as_erased(context, handle, timeout, erase_job(job))
+            .await
+            .map(TxnOutput::into_value)
     }
 
     /// Runs `job` against a read-only snapshot of its own, which no other
@@ -83,13 +137,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
     /// read. `timeout` stops it as [`run`](Self::run) does.
     async fn read<T>(&self, timeout: Option<Duration>, job: TxnJob<T>) -> crate::Result<T>
     where
+        Self: Sized,
         T: MaybeSend + 'static,
     {
-        let _ = (timeout, job);
-        Err(
-            TransactionError::not_supported("transactions are not supported in this configuration")
-                .into(),
-        )
+        self.read_erased(timeout, erase_job(job))
+            .await
+            .map(TxnOutput::into_value)
     }
 
     /// [`Self::read`] for the request `context` serves.
@@ -100,9 +153,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         job: TxnJob<T>,
     ) -> crate::Result<T>
     where
+        Self: Sized,
         T: MaybeSend + 'static,
     {
-        context.mirror(self.read(timeout, job)).await
+        self.read_as_erased(context, timeout, erase_job(job))
+            .await
+            .map(TxnOutput::into_value)
     }
 
     /// Commit a transaction, after every request for it that arrived earlier.
@@ -225,6 +281,66 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
             "collection reads are not supported in this configuration",
         )
         .into())
+    }
+
+    /// Go's `checkNodeAccess`: refuse unless the caller `context` names
+    /// holds `permission`, and each permission Go checks before it, with
+    /// `not authorized to perform operation. Permission: <first missing>`.
+    /// The grants are read in the transaction `context` carries if it
+    /// carries one, so the decision is validated at its commit. A registry
+    /// with no node access control, as this default, refuses nothing.
+    async fn check_node_access_as(
+        &self,
+        context: &RequestContext,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        let _ = (context, permission);
+        Ok(())
+    }
+
+    /// [`Self::check_node_access_as`] for `permissions` in order in one
+    /// evaluation.
+    async fn check_node_permissions_as(
+        &self,
+        context: &RequestContext,
+        permissions: &[acp::nac::NodePermission],
+    ) -> crate::Result<()> {
+        for &permission in permissions {
+            self.check_node_access_as(context, permission).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether node access control is currently enabled on the backing node.
+    /// Defaults to `true` so implementations that do not know remain fail-closed.
+    fn nac_enabled(&self) -> bool {
+        true
+    }
+
+    /// [`Self::check_node_access_as`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        _collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        self.check_node_access_as(context, permission).await
+    }
+
+    /// [`Self::check_collection_access_as`] for `permissions` in order in one
+    /// evaluation.
+    async fn check_collection_permissions_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permissions: &[acp::nac::NodePermission],
+    ) -> crate::Result<()> {
+        for &permission in permissions {
+            self.check_collection_access_as(context, collection_id, permission)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Apply the Go collection patch `patch`, with `migration` as the
@@ -479,6 +595,39 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         .into())
     }
 
+    /// Give `target_actor` (a named DID) `relation` (`reader` only) on
+    /// `collection`, the caller `context` names asking; whether it existed
+    /// already.
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported in this configuration",
+        )
+        .into())
+    }
+
+    /// Take `relation` (`reader` only) on `collection` from `target_actor`
+    /// (a named DID), the caller `context` names asking; whether it was there.
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported in this configuration",
+        )
+        .into())
+    }
+
     /// Register the lens migration `config` (JSON) in the transaction
     /// `context` carries, if any; the transform ID.
     async fn set_migration_as(
@@ -565,6 +714,13 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
     /// requests already queued for it. Must be idempotent and work without
     /// an async runtime (a guard's destructor calls it).
     fn abandon(&self, handle: &TransactionHandle);
+}
+
+fn erase_job<T>(job: TxnJob<T>) -> TxnJob<TxnOutput>
+where
+    T: MaybeSend + 'static,
+{
+    txn_job(move |turn| Box::pin(async move { TxnOutput::from_value(job(turn).await) }))
 }
 
 /// The client-visible state of an explicit transaction's finalization.

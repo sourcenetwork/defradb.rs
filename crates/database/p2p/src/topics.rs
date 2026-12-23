@@ -17,6 +17,7 @@ pub const SYNC_BRANCHABLE_TOPIC: &str = "sync-branchable";
 
 /// Well-known topic for encryption key exchange.
 pub const ENCRYPTION_TOPIC: &str = "encryption";
+pub(crate) const HYBRID_ENCRYPTION_TOPIC: &str = "encryption/v1";
 
 /// Topic type for pubsub subscriptions.
 ///

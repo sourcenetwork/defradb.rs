@@ -1,8 +1,7 @@
 //! BranchableSync request and reply handling.
 
-use cid::Cid;
-
 use blockstore::Blockstore;
+use cid::Cid;
 
 use super::super::dag_context::DagFetchContext;
 use super::super::SyncCoordinator;
@@ -10,17 +9,13 @@ use crate::error::Result;
 use crate::message::BranchableSyncReply;
 use crate::signing::sign_with_transport;
 use crate::sync::manager::links::find_all_missing_links;
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynResponseToken, P2PTransport, PeerId};
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     async fn send_branchable_sync_reply(
         &self,
         peer_id: &PeerId,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
         mut reply: BranchableSyncReply,
     ) -> Result<()> {
         sign_with_transport(&self.runtime.transport, &mut reply)?;
@@ -50,7 +45,7 @@ where
         &self,
         peer_id: PeerId,
         request: crate::message::BranchableSyncRequest,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
     ) -> Result<()> {
         self.check_access_str(peer_id.as_str(), &request.collection_id)
             .await?;
@@ -163,7 +158,7 @@ where
                         Ok(true) => match self.manager.blockstore().get(&cid).await {
                             Ok(Some(data)) => {
                                 match find_all_missing_links(
-                                    self.manager.blockstore().as_ref(),
+                                    self.manager.blockstore().inner().as_ref(),
                                     &data,
                                     &self.manager.diagnostics(),
                                 )
@@ -237,6 +232,9 @@ where
                             String::new(),
                             peer_id.clone(),
                         )
+                        // The grant is for the collection the reply names, and
+                        // the merge refuses it on any other collection, so the
+                        // block's own id is only filled when it is unknown.
                         .with_explicit_replicator(
                             self.is_registered_replicator(peer_id.as_str(), &reply.collection_id),
                         );
@@ -296,6 +294,9 @@ where
                 let diagnostics = diagnostics.clone();
                 let completions = completions.clone();
                 let source_peer = peer_id.clone();
+                // The grant is for the collection the reply names, and the merge
+                // refuses it on any other, so the fetch carries the same
+                // reply-scoped boolean local re-merge uses.
                 let is_explicit_replicator =
                     self.is_registered_replicator(peer_id.as_str(), &collection_id);
 
@@ -309,13 +310,11 @@ where
                         tracing::debug!(cid = %root_cid, "Branchable DAG already being fetched");
                         return;
                     };
-                    let alternate_providers = super::super::dag_fetcher::alternate_providers(
-                        &transport,
-                        &root_cid,
-                        &collection_id,
-                        &source_peer,
-                    )
-                    .await;
+                    let alternate_providers =
+                        super::super::dag_fetcher::connected_alternate_providers(
+                            &transport, &root_cid,
+                        )
+                        .await;
                     super::super::dag_fetcher::poll_fetch_dag(
                         transport,
                         blockstore,

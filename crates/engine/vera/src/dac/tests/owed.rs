@@ -144,12 +144,12 @@ impl VeraProvider for OwedProvider {
         })
     }
 
-    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<acp::AuthenticatedCaller>> {
+    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<identity::auth::Caller>> {
         let did = token.strip_prefix("delegation:")?;
         Some(if self.expired.load(Ordering::Relaxed) {
             Err(ProviderError::Config("caller delegation: expired".into()))
         } else {
-            Ok(acp::AuthenticatedCaller {
+            Ok(identity::auth::Caller {
                 did: identity::Did::new(did).expect("fixture DID"),
                 expires_at: u64::MAX,
             })

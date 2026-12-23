@@ -1,7 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use crate::request::{on_scope, Request};
 use crate::target::go_string;
 use crate::types::DefraResult;
@@ -30,7 +28,7 @@ pub unsafe fn defra_encrypted_index_new(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::EncryptedIndexAdd));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         try_ffi!(index_type(&go_string(index_type_name)).map_err(DefraResult::error));
         let collection_name = go_string(collection_name);
         let field_name = go_string(field_name);
@@ -62,7 +60,7 @@ pub unsafe fn defra_encrypted_index_delete(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::EncryptedIndexDelete));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let collection_name = go_string(collection_name);
         let field_name = go_string(field_name);
         let node = try_ffi!(request.node_handle());

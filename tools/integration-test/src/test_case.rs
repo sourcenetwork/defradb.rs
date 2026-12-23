@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use defra_core::{RequestContext, TxnId};
@@ -33,14 +34,24 @@ pub struct State {
     pub subscriptions: crate::actions::Subscriptions,
     /// Stream-protocol streams the test keeps open across actions.
     pub streams: crate::actions::stream::KeptStreams,
+    /// Application topic subscriptions the test keeps across actions.
+    pub topics: crate::actions::topic::KeptTopics,
     /// `defradb hub` processes by name, with the rootdir each keeps across
     /// a stop.
     pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
+    /// Root-only pushers kept connected for the rest of the test.
+    pub pushers: crate::actions::KeptPushers,
+    /// The block backup files the test wrote, by name.
+    pub backups: crate::actions::BackupFiles,
     /// How many nodes the test has started, Go's next node index.
     pub go_nodes_started: u64,
     /// The Vera node the test's nodes share for document ACP, once a
     /// `NewNode { isDocumentAcpTest }` started it.
     pub vera: Option<Arc<crate::shared_vera::SharedVera>>,
+    pub vera_name: Option<String>,
+    /// The radio the test's nodes with local links are devices on, once a
+    /// `NewNode { localLinks }` made it.
+    pub radio: Option<Arc<defra_node::defra_pinc::MemoryRadio>>,
 }
 
 /// The transactions a test has begun. Shared by every clone of the state, and
@@ -72,24 +83,81 @@ impl Txns {
 /// is a message, because the failure itself is not cloneable.
 pub type PatchOutcome = Arc<regolith::sync::OnceCell<Result<Value, String>>>;
 
-/// The async patch a test started, until its `Await` takes it. Shared by every
-/// clone of the state; a one-slot handoff, because a thread's handle cannot be
-/// joined through a clone of the state.
+/// The async patch a test started: its result cell, and whether an `Await` has
+/// read it. Kept after its `Await` so a retried or polled `Await` reads the same
+/// result.
+#[derive(Clone)]
+struct StartedPatch {
+    outcome: PatchOutcome,
+    awaited: Arc<AtomicBool>,
+}
+
+/// The latest async patch a test started. Shared by every clone of the state; a
+/// one-slot handoff, because a thread's handle cannot be joined through a clone
+/// of the state.
 #[derive(Clone, Default)]
-pub struct PendingPatch(Arc<Atom<Option<PatchOutcome>>>);
+pub struct PendingPatch(Arc<Atom<Option<StartedPatch>>>);
 
 impl PendingPatch {
-    /// Makes a fresh cell for the patch about to start, and returns it.
-    pub fn start(&self) -> PatchOutcome {
-        let outcome: PatchOutcome = Arc::new(regolith::sync::OnceCell::new());
-        self.0.store(Some(outcome.clone()));
-        outcome
+    /// How long to wait for a patch to finish before giving up.
+    pub const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+    /// How long to sleep between looks at the patch's result.
+    const POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+    /// Makes a fresh cell for the patch about to start, and returns it; fails,
+    /// leaving the pending patch as it is, while an earlier patch has not been
+    /// awaited, so its result is not lost.
+    pub fn start(&self) -> crate::Result<PatchOutcome> {
+        let started = StartedPatch {
+            outcome: Arc::new(regolith::sync::OnceCell::new()),
+            awaited: Arc::new(AtomicBool::new(false)),
+        };
+        let mut busy = false;
+        self.0.rcu(|current| {
+            busy = current
+                .as_ref()
+                .is_some_and(|patch| !patch.awaited.load(Ordering::Acquire));
+            match busy {
+                true => current.clone(),
+                false => Some(started.clone()),
+            }
+        });
+        match busy {
+            true => Err(Failure::operation(
+                "an async patch is still pending: Await it before starting another".to_owned(),
+            )),
+            false => Ok(started.outcome),
+        }
     }
 
-    /// The outcome the test has not awaited yet, if it has one.
-    pub fn take(&self) -> Option<PatchOutcome> {
-        // Cloned through the `Removed` guard: the swap retires it deferred.
-        (*self.0.swap(None)).clone()
+    /// Records that an `Await` has read the latest patch's result.
+    pub fn mark_awaited(&self) {
+        if let Some(patch) = self.0.load_clone() {
+            patch.awaited.store(true, Ordering::Release);
+        }
+    }
+
+    /// The outcome of the latest async patch, if the test started one.
+    pub fn current(&self) -> Option<PatchOutcome> {
+        self.0.load_clone().map(|patch| patch.outcome)
+    }
+
+    /// Waits until the latest async patch has finished, returning whether it
+    /// did within [`PendingPatch::TIMEOUT`]; at once when none was started.
+    /// The patch's thread drops its clone of the state before it publishes the
+    /// outcome, so a finished patch no longer holds a node.
+    pub fn wait(&self) -> bool {
+        let Some(outcome) = self.current() else {
+            return true;
+        };
+        let deadline = std::time::Instant::now() + Self::TIMEOUT;
+        while outcome.get().is_none() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Self::POLL);
+        }
+        true
     }
 }
 
@@ -108,6 +176,22 @@ pub struct Nodes(RapidHashMap<String, Slot>);
 impl State {
     fn slot(&self, name: &str) -> Option<&Slot> {
         self.nodes.0.get(name)
+    }
+
+    /// How node `name` starts, running or stopped.
+    pub fn spec_of(&self, name: &str) -> crate::Result<&NodeSpec> {
+        self.slot(name)
+            .map(|slot| &slot.spec)
+            .ok_or_else(|| Failure::operation(format!("no node {name}")))
+    }
+
+    /// [`State::spec_of`], to change how a stopped node next starts.
+    pub fn spec_of_mut(&mut self, name: &str) -> crate::Result<&mut NodeSpec> {
+        self.nodes
+            .0
+            .get_mut(name)
+            .map(|slot| &mut slot.spec)
+            .ok_or_else(|| Failure::operation(format!("no node {name}")))
     }
 
     pub fn client_type(&self) -> ClientType {
@@ -238,9 +322,9 @@ impl State {
         if self.client_type() != ClientType::GoHttp || !spec.network {
             return Ok(());
         }
-        let rust = spec.needs_rust_node();
+        let rust = spec.runs_rust_under_go_http();
         let mixed = self.nodes.0.iter().any(|(other, slot)| {
-            other != name && slot.spec.network && slot.spec.needs_rust_node() != rust
+            other != name && slot.spec.network && slot.spec.runs_rust_under_go_http() != rust
         });
         match mixed {
             true => Err(Failure::unsupported(format!(
@@ -248,6 +332,19 @@ impl State {
                  and libp2p do not reach each other"
             ))),
             false => Ok(()),
+        }
+    }
+
+    /// Takes running node `name` out of the test without stopping it; its
+    /// spec stays, so it can be started again.
+    pub fn take_running(&mut self, name: &str) -> Option<Arc<TestNode>> {
+        self.nodes.0.get_mut(name)?.node.take()
+    }
+
+    /// Running node `name` is now `node`, as when a process node restarts.
+    pub fn replace_running(&mut self, name: &str, node: TestNode) {
+        if let Some(slot) = self.nodes.0.get_mut(name) {
+            slot.node = Some(Arc::new(node));
         }
     }
 
@@ -293,6 +390,13 @@ impl State {
 
     /// Stop node `name`; with `keep` its data and addresses stay for a restart.
     pub fn stop_node(&mut self, name: &str, keep: bool) {
+        // An unawaited async patch's state clone holds the node, and with it
+        // the store's directory lock, until the patch finishes.
+        assert!(
+            self.pending_patch.wait(),
+            "async patch still running after {:?}: node {name} cannot stop",
+            PendingPatch::TIMEOUT
+        );
         let Some(slot) = self.nodes.0.remove(name) else {
             return;
         };
@@ -339,6 +443,12 @@ impl State {
             slot.node = None;
         }
         Ok(())
+    }
+
+    /// The merge hold node `name` was started with, running or stopped.
+    pub fn merge_hold(&self, name: &str) -> Option<Arc<crate::merge_hold::MergeHold>> {
+        self.slot(name)
+            .and_then(|slot| slot.spec.merge_hold.clone())
     }
 
     /// Restart node `name`: start it again when it is stopped; stop and start
@@ -395,6 +505,7 @@ impl State {
             signing: None,
             txn: self.context(txn).txn(),
             origin: None,
+            collection_version: None,
         }
     }
 
@@ -614,7 +725,16 @@ impl TestCase {
                 _ => None,
             })
             .collect();
+        let process = self.actions().iter().any(starts_process);
         for client_type in clients {
+            // A node in a process of its own is reached over HTTP.
+            let client_type = match (process, client_type) {
+                (true, ClientType::InProcess) => ClientType::RustHttp,
+                (_, other) => other,
+            };
+            if let Some(reason) = first_unsupported(&actions, client_type) {
+                panic!("unsupported op: {reason}");
+            }
             let actions = client_type.apply(&actions);
             let state = State {
                 action_gate_nodes: action_gate_nodes.clone(),
@@ -622,6 +742,44 @@ impl TestCase {
             };
             drop(testo::action::execute(state, &actions));
         }
+    }
+}
+
+/// Whether `action` starts a node in a process of its own, looking inside
+/// `Parallel` groups too.
+fn starts_process(action: &Actions) -> bool {
+    match action {
+        Actions::NewNode(node) => node.process.is_some(),
+        Actions::Parallel(group) => group.actions.iter().any(starts_process),
+        _ => false,
+    }
+}
+
+/// The `unsupported op` reason of the first step in `actions` that no node
+/// can run under `client_type`, so the test stops before running setup that
+/// can only end there. Each reason comes from the action's own check.
+fn first_unsupported(
+    actions: &[ActionInstance<Actions>],
+    client_type: ClientType,
+) -> Option<String> {
+    actions.iter().find_map(|instance| match instance {
+        ActionInstance::Sync(action) | ActionInstance::Async(action) => {
+            unsupported_action(action, client_type)
+        }
+    })
+}
+
+fn unsupported_action(action: &Actions, client_type: ClientType) -> Option<String> {
+    match action {
+        Actions::Benchmark(_) => {
+            crate::actions::Benchmark::unsupported_under(client_type).map(str::to_owned)
+        }
+        Actions::Request(request) => request.unsupported_everywhere(),
+        Actions::Parallel(parallel) => parallel
+            .actions
+            .iter()
+            .find_map(|child| unsupported_action(child, client_type)),
+        _ => None,
     }
 }
 

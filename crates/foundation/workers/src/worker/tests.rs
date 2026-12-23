@@ -34,6 +34,7 @@ fn shared() -> Arc<WorkerShared> {
         signal,
         4,
         1 << 20,
+        crate::poll_watch::PollWatch::new(1),
     ))
 }
 
@@ -332,6 +333,41 @@ fn a_poll_the_monitor_flagged_is_cleared_when_it_returns() {
     });
     settle(&mut worker);
     assert!(!shared.is_stuck());
+}
+
+/// The spin buys latency for work that follows work. The turn that polls a
+/// task returns work done, so the loop turns once more, and only that empty
+/// turn lets the worker rest: the spin must still be owed then. A rest spends
+/// it, so a later wake that brought no task parks at once.
+#[test]
+fn the_idle_spin_follows_work_and_a_wake_with_none_parks_at_once() {
+    let shared = shared();
+    let spin = Duration::from_micros(50);
+    let spinning = Tuning {
+        idle_spin: spin,
+        ..tuning(true)
+    };
+    let clock = Arc::new(ManualClock::default());
+    let mut worker = Worker::new(shared.clone(), clock, spinning, None).unwrap();
+    assert_eq!(worker.spin_before_rest(), Duration::ZERO, "nothing ran yet");
+
+    let mut done = job(&shared, None, || async { 7 });
+    settle(&mut worker);
+    assert_eq!(ready(&mut done), Some(Ok(7)));
+    assert_eq!(
+        worker.spin_before_rest(),
+        spin,
+        "a task just ran: the worker spins before it parks"
+    );
+
+    assert!(worker.rest(), "nothing is left to run");
+    shared.signal.running();
+    settle(&mut worker);
+    assert_eq!(
+        worker.spin_before_rest(),
+        Duration::ZERO,
+        "a wake that brought no task parks at once"
+    );
 }
 
 #[test]

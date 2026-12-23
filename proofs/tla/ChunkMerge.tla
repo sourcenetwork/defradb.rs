@@ -14,10 +14,12 @@
 \* text this peer lacks: those chunks may never travel, for example when a
 \* peer syncs only the article.
 \*
-\* A chunk document's ID comes from its first block. A chunk's blocks are not
-\* signed, so two peers that build the chunk of one text give it the same ID
-\* and hold one document. Signed, each peer's copy has its own ID, and a peer
-\* that receives the other's copy holds two documents for one chunk.
+\* A plain chunk document's ID comes from its article, the commit its text was
+\* cut from and its text, never from a signature or its vector, so two peers
+\* that build the chunk of one text give it the same ID and hold one document.
+\* An ID that named the peer, as a signed first block's CID would, gives each
+\* peer's copy its own ID, and a peer that receives the other's copy holds two
+\* documents for one chunk.
 \*
 \* A last-writer-wins edit can encrypt its text. A Text CRDT chunk field cannot:
 \* each node would encrypt a chunk with a key of its own, and only the writer's
@@ -87,7 +89,8 @@
 \*   crates/database/p2p/src/sync/coordinator/broadcast.rs  SyncCoordinator::push_jobs (a chunk's
 \*                                                     push follows its article's; ChunkFollow.tla)
 \*   crates/database/db/src/chunk/sync/write.rs       ChunkWrites::create (an unprotected parent's chunk blocks are unsigned)
-\*   crates/database/db/src/block/builder/compute.rs    compute_document_blocks (the DocID is the first block's CID)
+\*   crates/database/db/src/chunk/id.rs               chunk_doc_id (a plain chunk's DocID: its article,
+\*                                                     commit and text; ChunkFirstBlocks.tla)
 \*   crates/engine/query/src/plan/chunk_once.rs       shown_copy (a reader shows the smallest DocID of a hash)
 \*   crates/engine/query/src/plan/chunk_gate.rs       ChunkGate::allows (the query's read gate asks shown_copy)
 \* The article here has no policy. A protected article's chunks are signed by
@@ -111,7 +114,7 @@ CONSTANTS
   Regenerate,  \* TRUE: a text that uses a deleted chunk again makes a new document for it (the fix)
   GenesisFirst, \* TRUE: a chunk delete merges only after the chunk's first block (the fix)
   Rebuild,     \* TRUE: a merge builds the merged text's chunks this peer lacks (the fix)
-  SameIds,     \* TRUE: chunk blocks are unsigned, so a chunk's ID is the same on every peer (the fix)
+  SameIds,     \* TRUE: a chunk's ID names no peer, so it is the same on every peer (the fix)
   Encrypt,     \* TRUE: an edit may encrypt its text
   Ship,        \* TRUE: an encrypted text's chunks travel with its article's push and sync (the fix)
   OneCopy,     \* TRUE: a reader shows one document per chunk, the smallest DocID (the fix)
@@ -167,8 +170,8 @@ TextRank(t) == CASE t = "t1" -> 1 [] t = "t2" -> 2 [] t = "t3" -> 3
 \* Every chunk any text is cut into.
 AllChunks == UNION {ChunksOf(t) : t \in TextValues}
 
-\* The ID of chunk c's document when peer p builds it. Unsigned, it depends
-\* only on the chunk; signed, on the peer whose key signed it too.
+\* The ID of chunk c's document when peer p builds it. With the fix it depends
+\* only on the chunk; the bug makes it name the peer too.
 ChunkId(p, c) == IF SameIds THEN <<c, "any">> ELSE <<c, p>>
 
 \* The ID of chunk c's document when peer p builds it for a text that is
@@ -470,7 +473,7 @@ INV_EachChunkOnce ==
     Cardinality(ShownDocs(p, c)) = 1                         \* one document shows it
 
 \* In a config that permits no encrypted edit, a peer stores each chunk as at
-\* most one document: unsigned blocks give every peer's copy the same ID. This
+\* most one document: a chunk's ID gives every peer's copy the same ID. This
 \* is a config guard, not a check that no state happened to contain encryption.
 INV_PlainChunkStoredOnce ==
   ~Encrypt =>                                                \* in a config without encryption,
@@ -493,7 +496,7 @@ INV_SettledPeersAgree ==
 
 \* For an encrypted chunk, compare readers that can read the same copies.
 \* The model treats all stored copies as readable. For plain chunks, the
-\* unsigned blocks themselves give every peer's copy the same DocID.
+\* chunk's ID itself gives every peer's copy the same DocID.
 INV_SettledPeersShowSameDocument ==
   Settled =>
     \A p, q \in Peers :                       \* for any two settled peers,

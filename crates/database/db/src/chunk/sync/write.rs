@@ -7,7 +7,6 @@ use query::mutator::DerivedWrite;
 use query::prepared::{PreparedInputKind, PreparedInputRequest};
 use rapidhash::RapidHashSet;
 use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
-use storage::corekv::Store;
 
 use storage::keys::doc_id_index::DocRef;
 
@@ -16,7 +15,7 @@ use crate::collection::Collection;
 use crate::event::emission::register_update_event_callback;
 use crate::write::autocommit::helpers::{register_created_doc, write_local_create};
 
-use super::remove::{remove, Removed};
+use super::remove::{remove, remove_superseded, Removed};
 use super::{json, ChunkCollection, ChunkWrites};
 
 /// The chunk of `parent` holding `text`, not yet written.
@@ -40,10 +39,7 @@ pub(crate) fn chunk_document(
     Ok(doc)
 }
 
-impl<S> ChunkWrites<'_, S>
-where
-    S: Store + 'static,
-{
+impl ChunkWrites<'_> {
     // Take the short ID from the memo when there is one, so a retried attempt
     // gives the chunk the same ID, keys and blocks as the first try.
     // The key names the collection and the commit: two fields can share a text,
@@ -51,6 +47,7 @@ where
     pub(super) async fn short_id(
         &self,
         chunks_col: u32,
+        generation: &str,
         parent: &str,
         hash: &str,
         source: &str,
@@ -67,8 +64,10 @@ where
         let request = PreparedInputRequest::new(
             PreparedInputKind::Allocation,
             [
-                b"chunk-short-id-v3".as_slice(),
+                b"chunk-short-id-v4".as_slice(),
                 &chunks_col.to_be_bytes(),
+                generation.as_bytes(),
+                b"/",
                 parent.as_bytes(),
                 b"/",
                 hash.as_bytes(),
@@ -127,12 +126,12 @@ where
 
     /// Sets the chunk's vectors from the memo, or returns the first request
     /// it lacks. Every miss is noted in the memo, so one wave answers them all.
-    pub(super) fn embed(
+    pub(crate) fn embed(
         &self,
-        target: &ChunkCollection,
+        collection: &Collection,
         doc: &mut Document,
     ) -> Result<Option<PreparedInputRequest>> {
-        let embeddings = &target.collection.schema().vector_embeddings;
+        let embeddings = &collection.schema().vector_embeddings;
         if embeddings.is_empty() {
             return Ok(None);
         }
@@ -141,7 +140,7 @@ where
         let inputs = self.prepared_inputs.ok_or_else(|| {
             QueryError::execution(format!(
                 "{} needs its embeddings prepared before the transaction",
-                target.collection.name()
+                collection.name()
             ))
         })?;
         let config = self.db.options().embedding_config();
@@ -157,7 +156,7 @@ where
                 };
                 return Err(QueryError::execution(format!(
                     "a chunk embedding needs a {missing}: set it on the @embedding or in the node's embedding config. Field: {}.{}",
-                    target.collection.name(),
+                    collection.name(),
                     embedding.field_name
                 )));
             }
@@ -176,7 +175,7 @@ where
         }
     }
 
-    pub(super) async fn create(
+    pub(crate) async fn create(
         &self,
         target: &ChunkCollection,
         parent: &str,
@@ -190,10 +189,16 @@ where
             encrypt_doc: true,
             encrypt_fields: Vec::new(),
         });
+        let generation = collection
+            .schema()
+            .embedding_generation
+            .as_deref()
+            .unwrap_or("");
         let identity = DocRef::new(
             collection.resolved_root_id(),
             self.short_id(
                 collection.resolved_root_id(),
+                generation,
                 parent,
                 &hash,
                 &source_of(&doc),
@@ -225,6 +230,9 @@ where
                 collection.name()
             ))
         };
+        // An unprotected parent's chunks are unsigned, so every node builds
+        // the same blocks and DocID for a chunk.
+        let signing = sign.then(|| self.context.signing()).flatten();
         let built = build_document_blocks(
             &blockstore,
             &headstore,
@@ -233,9 +241,7 @@ where
             identity,
             None,
             encryption.as_ref(),
-            // An unprotected parent's chunks are unsigned, so every node builds
-            // the same blocks and DocID for a chunk.
-            sign.then(|| self.context.signing()).flatten(),
+            signing,
             self.db.kms().as_ref(),
             self.prepared_inputs,
             None,
@@ -253,7 +259,16 @@ where
                     ),
                 )
             })?;
-        let block = built.block_result;
+        let mut block = built.block_result;
+        // A peer can't read an encrypted chunk's fields and a signed chunk's
+        // first block names its writer, so their IDs stay their first block's,
+        // as the merge reads them. A plain chunk's ID leaves out its vector,
+        // so two nodes of one embedding generation name it alike.
+        if !encrypt && signing.is_none() {
+            block.doc_id = crate::chunk::id::of_document(collection.schema(), &doc)
+                .map_err(|e| QueryError::execution(e.to_string()))?
+                .to_string();
+        }
         let doc_id = register_created_doc(
             None,
             self.context,
@@ -293,23 +308,51 @@ where
         })
     }
 
-    pub(super) async fn delete(
+    pub(crate) async fn delete(
         &self,
         target: &ChunkCollection,
         doc_short_id: u64,
     ) -> Result<Option<DerivedWrite>> {
+        self.delete_checked(target, doc_short_id, true).await
+    }
+
+    pub(crate) async fn delete_superseded(
+        &self,
+        target: &ChunkCollection,
+        doc_short_id: u64,
+    ) -> Result<Option<DerivedWrite>> {
+        self.delete_checked(target, doc_short_id, false).await
+    }
+
+    async fn delete_checked(
+        &self,
+        target: &ChunkCollection,
+        doc_short_id: u64,
+        require_current: bool,
+    ) -> Result<Option<DerivedWrite>> {
         let collection = &target.collection;
+        let removed = if require_current {
+            remove(
+                target,
+                &self.blockstore()?,
+                &self.headstore()?,
+                doc_short_id,
+            )
+            .await?
+        } else {
+            remove_superseded(
+                target,
+                &self.blockstore()?,
+                &self.headstore()?,
+                doc_short_id,
+            )
+            .await?
+        };
         let Some(Removed {
             doc_id,
             block,
             before,
-        }) = remove(
-            target,
-            &self.blockstore()?,
-            &self.headstore()?,
-            doc_short_id,
-        )
-        .await?
+        }) = removed
         else {
             return Ok(None);
         };

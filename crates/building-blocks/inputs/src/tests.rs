@@ -535,3 +535,85 @@ fn a_round_trip_handed_off_from_a_worker_runs_on_the_network() {
     );
     pool.shutdown_blocking().unwrap();
 }
+
+const CHARGE: usize = 96;
+
+fn varied(seed: u64) -> usize {
+    8 + (seed.wrapping_mul(2_654_435_761) % 120) as usize
+}
+
+#[test]
+fn a_sequence_of_inserts_never_passes_the_budget_and_drops_the_oldest() {
+    let budget = 2_000;
+    let cache = crate::Cache::<u64, u64>::new(budget, None);
+    for key in 0..500u64 {
+        assert!(cache.insert(key, key, varied(key), 0, cache.generation()));
+        assert!(cache.bytes() <= budget, "after key {key}");
+        assert_eq!(cache.get(&key, 0), Some(key), "the newest stays");
+    }
+    assert_eq!(cache.get(&0, 0), None, "the oldest is gone");
+    assert!(cache.len() < 500);
+}
+
+#[test]
+fn concurrent_inserts_never_pass_the_budget() {
+    let budget = 4_000;
+    let cache = crate::Cache::<u64, u64>::new(budget, None);
+    let done = AtomicBool::new(false);
+    let over = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let sampler = scope.spawn(|| {
+            while !done.load(Ordering::Acquire) {
+                if cache.bytes() > budget {
+                    over.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+        let writers: Vec<_> = (0..8u64)
+            .map(|thread| {
+                let (cache, over) = (&cache, &over);
+                scope.spawn(move || {
+                    for index in 0..2_000u64 {
+                        let key = thread * 10_000 + index;
+                        cache.insert(key, key, varied(key), 0, cache.generation());
+                        if cache.bytes() > budget {
+                            over.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().expect("writer");
+        }
+        done.store(true, Ordering::Release);
+        sampler.join().expect("sampler");
+    });
+    assert_eq!(over.load(Ordering::Relaxed), 0, "the budget was passed");
+    assert!(cache.bytes() <= budget);
+    assert!(!cache.is_empty());
+    cache.clear();
+    assert_eq!(cache.bytes(), 0, "every charge was released exactly once");
+    assert!(cache.is_empty());
+}
+
+#[test]
+fn an_entry_larger_than_the_budget_is_refused_and_changes_nothing() {
+    let cache = crate::Cache::<u64, u64>::new(500, None);
+    assert!(cache.insert(1, 1, 10, 0, cache.generation()));
+    let held = cache.bytes();
+    assert!(!cache.insert(2, 2, 500, 0, cache.generation()));
+    assert_eq!(cache.bytes(), held);
+    assert_eq!(cache.get(&1, 0), Some(1));
+    assert_eq!(cache.get(&2, 0), None);
+}
+
+#[test]
+fn replacing_a_key_keeps_one_charge() {
+    let cache = crate::Cache::<u64, u64>::new(10_000, None);
+    assert!(cache.insert(7, 1, 40, 0, cache.generation()));
+    assert!(cache.insert(7, 2, 40, 0, cache.generation()));
+    assert_eq!(cache.bytes(), 40 + CHARGE);
+    assert_eq!(cache.get(&7, 0), Some(2));
+    assert_eq!(cache.len(), 1);
+}

@@ -20,6 +20,7 @@ use defra_core::RequestContext;
 use defra_node::{Node, QueryRequest, QueryResponse};
 use serde_json::Value;
 use vera::vera_rs::{caller_delegation, DelegationSigner, Ed25519Signer};
+use vera::ObjectRegistration;
 
 use super::embedded::{self, Embedded};
 
@@ -216,7 +217,7 @@ async fn a_gated_collection_admits_creators_its_policy_lets_create() {
                 .expect("provider"),
         );
         let node = Node::builder()
-            .with_document_acp_provider(defra_node::DocumentAcpProvider::new(provider))
+            .with_document_acp_provider(defra_node::DocumentAcpProvider::new(provider.clone()))
             .build()
             .await
             .expect("node");
@@ -261,6 +262,41 @@ async fn a_gated_collection_admits_creators_its_policy_lets_create() {
             "Artist",
         );
         assert!(settled_reads(&node, &bob.did, &policy, "artist", &artist).await);
+
+        // A document added without an identity has no owner. Deleting it
+        // needs no archive, with or without an identity on the request.
+        for (index, deleter) in [None, Some(&bob)].into_iter().enumerate() {
+            let public_artist = created(
+                node.execute_request(QueryRequest::new(add(
+                    "Artist",
+                    &format!(r#"name: "Public {index}""#),
+                )))
+                .await,
+                "Artist",
+            );
+            assert_eq!(
+                provider
+                    .query_object_registration(&policy, "artist", &public_artist)
+                    .await
+                    .expect("registration"),
+                ObjectRegistration::Absent
+            );
+            let delete =
+                format!(r#"mutation {{ delete_Artist(docID: "{public_artist}") {{ _docID }} }}"#);
+            let deleted = match deleter {
+                Some(who) => node.execute_request(who.request(&delete)).await,
+                None => node.execute_request(QueryRequest::new(delete)).await,
+            };
+            assert!(!deleted.has_errors(), "{:?}", deleted.errors);
+            assert_eq!(
+                provider
+                    .query_object_registration(&policy, "artist", &public_artist)
+                    .await
+                    .expect("registration"),
+                ObjectRegistration::Absent,
+                "a document with no owner is deleted without an archive"
+            );
+        }
 
         // A collection without a policy is untouched, even anonymously.
         let note = node

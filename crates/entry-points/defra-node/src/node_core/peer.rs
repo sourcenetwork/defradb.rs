@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use acp::nac::NodePermission;
 use defra_core::RequestContext;
 use defra_p2p_adapter::peer::{self, Replicator};
 use defra_p2p_adapter::ReplicationFilters;
@@ -175,9 +174,6 @@ impl NodeCore<'_> {
         collection: &str,
         doc_ids: &[String],
     ) -> Result<()> {
-        self.node
-            .check_access(context, NodePermission::P2pSyncDocuments)
-            .await?;
         let p2p = self.peer(context)?;
         let (collection, doc_ids) = (collection.to_owned(), doc_ids.to_vec());
         self.at_edge(async move { peer::sync_documents(&*p2p, &collection, &doc_ids, None).await })
@@ -191,9 +187,6 @@ impl NodeCore<'_> {
         context: &RequestContext,
         version_ids: &[String],
     ) -> Result<()> {
-        self.node
-            .check_access(context, NodePermission::P2pSyncCollectionVersions)
-            .await?;
         let (p2p, version_ids) = (self.peer(context)?, version_ids.to_vec());
         self.at_edge(async move { peer::sync_collection_versions(&*p2p, &version_ids).await })
             .await
@@ -206,9 +199,6 @@ impl NodeCore<'_> {
         context: &RequestContext,
         collection_id: &str,
     ) -> Result<()> {
-        self.node
-            .check_access(context, NodePermission::P2pSyncBranchableCollection)
-            .await?;
         let (p2p, collection_id) = (self.peer(context)?, collection_id.to_owned());
         self.at_edge(async move { peer::sync_branchable_collection(&*p2p, &collection_id).await })
             .await

@@ -47,6 +47,15 @@ fn literal_numbers_compare_as_exact_decimals() {
 }
 
 #[test]
+fn number_text_distinguishes_signed_zero_and_rejects_strings() {
+    let negative_zero = m::number_text("-0.0");
+    assert!(matches(negative_zero.clone(), json!(-0.0)));
+    assert!(!matches(negative_zero.clone(), json!(0.0)));
+    assert!(!matches(negative_zero.clone(), json!(0)));
+    assert!(!matches(negative_zero, json!("-0.0")));
+}
+
+#[test]
 fn literals_reject_extra_and_missing_keys() {
     assert!(!matches(json!({"a": 1}), json!({"a": 1, "b": 2})));
     assert!(!matches(json!({"a": 1, "b": 2}), json!({"a": 1})));
@@ -269,6 +278,23 @@ fn length_counts_array_object_and_string_bytes() {
     assert!(matches(m::length(1), json!({"a": 1})));
     assert!(matches(m::length(2), json!("é")));
     assert!(!matches(m::length(2), json!(5)));
+}
+
+#[test]
+fn json_reference_matches_only_the_exact_reference_object() {
+    let expected = m::json_reference("#/components/responses/rust_error");
+    assert!(matches(
+        expected.clone(),
+        json!({"$ref": "#/components/responses/rust_error"})
+    ));
+    assert!(!matches(
+        expected.clone(),
+        json!({"$ref": "#/components/responses/error"})
+    ));
+    assert!(!matches(
+        expected,
+        json!({"$ref": "#/components/responses/rust_error", "description": "extra"})
+    ));
 }
 
 #[test]

@@ -15,6 +15,7 @@ DEVICE_TARGET="${DEVICE_TARGET:-aarch64-apple-ios}"
 SIM_TARGETS="${SIM_TARGETS:-aarch64-apple-ios-sim x86_64-apple-ios}"
 SWIFT_PACKAGE_DIR="$OUT_DIR/swift"
 SWIFT_SMOKE_SOURCE="$ROOT_DIR/tools/apple/swift-import-smoke.swift"
+SWIFT_SIZE_SOURCE="$ROOT_DIR/tools/apple/app-size.swift"
 
 require_tool() {
     if ! command -v "$1" >/dev/null 2>&1; then
@@ -124,6 +125,16 @@ validate_swift_import() {
         -I "$OUT_DIR/include" \
         -module-cache-path "$module_cache_dir" \
         "$SWIFT_SMOKE_SOURCE"
+
+    "$swiftc_path" \
+        -typecheck \
+        -target "arm64-apple-ios${APPLE_DEPLOYMENT_TARGET}-simulator" \
+        -sdk "$sdk_path" \
+        -parse-as-library \
+        -D WITH_DEFRA \
+        -I "$OUT_DIR/include" \
+        -module-cache-path "$module_cache_dir" \
+        "$SWIFT_SIZE_SOURCE"
 }
 
 build_target() {

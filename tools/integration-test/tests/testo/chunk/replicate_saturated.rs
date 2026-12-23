@@ -35,6 +35,7 @@ fn a_parent_delete_reaches_a_peer_whose_pending_map_is_full() {
             max_pending_dags: 4,
             rate_limit_burst: 500,
             rate_limit_rate: 50.0,
+            max_active_car_serves: None,
             deferral_peer_bytes: None,
             max_doc_sync_request_doc_ids: None,
         }),

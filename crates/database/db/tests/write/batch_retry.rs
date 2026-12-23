@@ -4,9 +4,10 @@ use async_trait::async_trait;
 use db::{DbCollectionProvider, LensedAutoCommitFetcher, DB};
 use events::{Bus, ChannelBus, EventName};
 use query::{DocFetcher, DocMutator, QueryExecutor, QueryRequest};
+use regolith::sync::Mutex;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc, Mutex,
+    Arc,
 };
 use std::{future::Future, pin::Pin};
 use storage::corekv::{RetryAttempt, RetryAttemptError, RetryAttemptFn, RetryAttemptFuture};
@@ -276,8 +277,21 @@ struct ConflictStore {
     inner: RegolithStore,
     attempts: Arc<AtomicUsize>,
     raced: Arc<AtomicBool>,
+    /// Set once the test wants the conflict: setup attempts pass through.
+    armed: Arc<AtomicBool>,
     attempt_ids: Arc<Mutex<Vec<Vec<String>>>>,
     race_operation: Arc<Mutex<Option<RaceOperation>>>,
+}
+
+impl ConflictStore {
+    /// Arms the one-shot conflict for the next engine attempt and forgets the
+    /// setup's attempts, so a test's counts are its request's own.
+    async fn rearm(&self) {
+        self.raced.store(false, Ordering::SeqCst);
+        self.attempts.store(0, Ordering::SeqCst);
+        self.attempt_ids.lock().await.clear();
+        self.armed.store(true, Ordering::SeqCst);
+    }
 }
 
 type RaceOperation =
@@ -306,6 +320,7 @@ impl Store for ConflictStore {
             store: RegolithStore,
             attempts: Arc<AtomicUsize>,
             raced: Arc<AtomicBool>,
+            armed: Arc<AtomicBool>,
             attempt_ids: Arc<Mutex<Vec<Vec<String>>>>,
             race_operation: Arc<Mutex<Option<RaceOperation>>>,
             inner: RetryAttempt,
@@ -316,24 +331,29 @@ impl Store for ConflictStore {
                 txn: &'a mut dyn storage::corekv::RetryTxn,
             ) -> RetryAttemptFuture<'a> {
                 Box::pin(async move {
-                    if !self.raced.swap(true, Ordering::SeqCst) {
-                        let race_operation = self.race_operation.lock().unwrap().clone();
-                        if let Some(race_operation) = race_operation {
-                            race_operation().await?;
-                        } else {
-                            txn.get(b"batch-conflict").await?;
-                            txn.set(b"batch-conflict", b"loser").await?;
-                            let mut winner = self.store.new_txn(false).await?;
-                            winner.set(b"batch-conflict", b"winner").await?;
-                            winner.commit().await?;
-                        }
+                    let inject =
+                        self.armed.load(Ordering::SeqCst) && !self.raced.load(Ordering::SeqCst);
+                    if inject {
+                        txn.get(b"batch-conflict").await?;
+                        txn.set(b"batch-conflict", b"loser").await?;
                     }
                     let result = self.inner.run(txn).await?;
+                    // An input miss aborts before commit. Only spend the
+                    // one-shot conflict on a committable attempt.
+                    if inject && !self.raced.swap(true, Ordering::SeqCst) {
+                        let race = self.race_operation.lock().await.take();
+                        if let Some(write) = race {
+                            write().await?;
+                        }
+                        let mut winner = self.store.new_txn(false).await?;
+                        winner.set(b"batch-conflict", b"winner").await?;
+                        winner.commit().await?;
+                    }
                     self.attempts.fetch_add(1, Ordering::SeqCst);
                     if let Some(value) = result.downcast_ref::<serde_json::Value>() {
                         let mut ids = Vec::new();
                         collect_doc_ids(value, &mut ids);
-                        self.attempt_ids.lock().unwrap().push(ids);
+                        self.attempt_ids.lock().await.push(ids);
                     }
                     Ok(result)
                 })
@@ -348,6 +368,7 @@ impl Store for ConflictStore {
                     raced: self.raced.clone(),
                     attempt_ids: self.attempt_ids.clone(),
                     race_operation: self.race_operation.clone(),
+                    armed: self.armed.clone(),
                     inner: attempt,
                 }),
             )
@@ -387,6 +408,7 @@ fn implicit_batch_replays_atomically_inside_engine_attempt() {
             raced: Arc::new(AtomicBool::new(false)),
             attempt_ids: Arc::new(Mutex::new(Vec::new())),
             race_operation: Arc::new(Mutex::new(None)),
+            armed: Arc::new(AtomicBool::new(false)),
         };
         let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
         let mut db = DB::new(store.clone()).unwrap();
@@ -395,6 +417,9 @@ fn implicit_batch_replays_atomically_inside_engine_attempt() {
         db.add_collection(&defra_core::RequestContext::ambient(), TEST_COLLECTION_SDL)
             .await
             .unwrap();
+        // The setup add runs in its own engine-retried transaction and consumes
+        // the one-shot conflict, so arm it again for the request under test.
+        store.rearm().await;
 
         let runner = query::QueryRunner::with_provider(
             LensedAutoCommitFetcher::new(db.clone()),
@@ -419,7 +444,7 @@ fn implicit_batch_replays_atomically_inside_engine_attempt() {
         assert!(!response.has_errors(), "{:?}", response.errors);
         assert_eq!(store.attempts.load(Ordering::SeqCst), 2);
         let mut returned = {
-            let attempt_ids = store.attempt_ids.lock().unwrap();
+            let attempt_ids = store.attempt_ids.lock().await;
             assert_eq!(attempt_ids.len(), 2);
             assert_eq!(attempt_ids[0], attempt_ids[1]);
             attempt_ids[1].clone()
@@ -451,6 +476,94 @@ fn implicit_batch_replays_atomically_inside_engine_attempt() {
 }
 
 #[test]
+fn atomic_executor_rechecks_and_sees_its_own_writes_after_a_commit_conflict() {
+    let pool = workers::Pool::start(workers::Config::unplaced(1)).unwrap();
+    workers::block_on(async {
+        let store = ConflictStore {
+            inner: RegolithStore::in_memory().unwrap(),
+            attempts: Arc::new(AtomicUsize::new(0)),
+            raced: Arc::new(AtomicBool::new(false)),
+            attempt_ids: Arc::new(Mutex::new(Vec::new())),
+            race_operation: Arc::new(Mutex::new(None)),
+            armed: Arc::new(AtomicBool::new(false)),
+        };
+        let db = Arc::new(DB::new(store.clone()).unwrap());
+        let context = defra_core::RequestContext::ambient();
+        db.add_collection(&context, TEST_COLLECTION_SDL)
+            .await
+            .unwrap();
+        let runner = query::QueryRunner::with_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+        )
+        .with_mutator(Arc::new(db::write::autocommit::AutoCommitMutator::new(
+            db.clone(),
+        )));
+        let rival = db.clone();
+        *store.race_operation.lock().await = Some(Arc::new(move || {
+            let db = rival.clone();
+            Box::pin(async move {
+                db::write::autocommit::AutoCommitMutator::new(db)
+                    .create(
+                        "TestDoc",
+                        document::Document::from_json_str(r#"{"x": 7}"#, test_collection())
+                            .unwrap(),
+                    )
+                    .await
+                    .map_err(|error| storage::Error::Other(error.to_string()))?;
+                Ok(())
+            })
+        }));
+        store.rearm().await;
+
+        let operation: query::executor::AtomicOperation = Arc::new(|attempt| {
+            Box::pin(async move {
+                let checked = |response: query::QueryResponse| {
+                    if let Some(error) = response.errors.first() {
+                        return Err(query::QueryError::execution(error.message.clone()));
+                    }
+                    Ok(response.data.unwrap())
+                };
+                // The first attempt sees its own insert on the second lookup.
+                // On replay the competing writer already owns the matching key.
+                let lookup = || attempt.execute(QueryRequest::new("{ TestDoc { x } }"));
+                let before = checked(lookup().await)?;
+                if before["TestDoc"] != serde_json::json!([]) {
+                    assert_eq!(before["TestDoc"], serde_json::json!([{"x":7}]));
+                    return Ok(serde_json::json!({"add_TestDoc":[]}));
+                }
+                let created = attempt
+                    .execute(QueryRequest::new(
+                        "mutation { add_TestDoc(input: {x: 7}) { _docID } }",
+                    ))
+                    .await;
+                let created = checked(created)?;
+                let after = checked(lookup().await)?;
+                assert_eq!(after["TestDoc"], serde_json::json!([{"x":7}]));
+                Ok(created)
+            })
+        });
+        let executor = query::pooled::PooledExecutor::new(Arc::new(runner), pool.clone());
+        let result = executor.execute_atomic(context, operation).await.unwrap();
+        // The two statement attempts plus the rival's autocommit.
+        assert_eq!(store.attempts.load(Ordering::SeqCst), 3);
+        let attempts = store.attempt_ids.lock().await;
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0].len(), 1);
+        assert!(attempts[1].is_empty());
+        assert_eq!(result, serde_json::json!({"add_TestDoc":[]}));
+        drop(attempts);
+        let docs = LensedAutoCommitFetcher::new(db)
+            .get_all("TestDoc")
+            .await
+            .unwrap();
+        assert_eq!(docs.len(), 1);
+    })
+    .unwrap();
+    pool.shutdown_blocking().unwrap();
+}
+
+#[test]
 fn implicit_single_update_is_prepared_for_engine_owned_retry() {
     workers::block_on(async {
         let inner = RegolithStore::in_memory().unwrap();
@@ -458,6 +571,7 @@ fn implicit_single_update_is_prepared_for_engine_owned_retry() {
             inner: inner.clone(),
             attempts: Arc::new(AtomicUsize::new(0)),
             raced: Arc::new(AtomicBool::new(true)),
+            armed: Arc::new(AtomicBool::new(true)),
             attempt_ids: Arc::new(Mutex::new(Vec::new())),
             race_operation: Arc::new(Mutex::new(None)),
         };
@@ -475,7 +589,7 @@ fn implicit_single_update_is_prepared_for_engine_owned_retry() {
             .unwrap();
         let race_db = store_db.clone();
         let race_doc_id = created.doc_id.clone();
-        *store.race_operation.lock().unwrap() = Some(Arc::new(move || {
+        *store.race_operation.lock().await = Some(Arc::new(move || {
             let db = race_db.clone();
             let doc_id = race_doc_id.clone();
             Box::pin(async move {
@@ -525,7 +639,7 @@ fn implicit_single_update_is_prepared_for_engine_owned_retry() {
         // complete request-attempt bodies.
         assert_eq!(store.attempts.load(Ordering::SeqCst), 3);
         {
-            let attempt_ids = store.attempt_ids.lock().unwrap();
+            let attempt_ids = store.attempt_ids.lock().await;
             assert_eq!(attempt_ids.len(), 2);
             assert_eq!(attempt_ids[0], vec![created.doc_id.to_string()]);
             assert!(
@@ -557,6 +671,7 @@ fn direct_mutation_api_replays_atomically_inside_engine_attempt() {
             raced: Arc::new(AtomicBool::new(false)),
             attempt_ids: Arc::new(Mutex::new(Vec::new())),
             race_operation: Arc::new(Mutex::new(None)),
+            armed: Arc::new(AtomicBool::new(false)),
         };
         let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
         let mut db = DB::new(store.clone()).unwrap();
@@ -565,6 +680,9 @@ fn direct_mutation_api_replays_atomically_inside_engine_attempt() {
         db.add_collection(&defra_core::RequestContext::ambient(), TEST_COLLECTION_SDL)
             .await
             .unwrap();
+        // The setup add runs in its own engine-retried transaction and consumes
+        // the one-shot conflict, so arm it again for the request under test.
+        store.rearm().await;
 
         let runner = query::QueryRunner::with_provider(
             LensedAutoCommitFetcher::new(db.clone()),
@@ -588,7 +706,7 @@ fn direct_mutation_api_replays_atomically_inside_engine_attempt() {
         assert!(response.is_object());
         assert_eq!(store.attempts.load(Ordering::SeqCst), 2);
         let mut returned = {
-            let attempt_ids = store.attempt_ids.lock().unwrap();
+            let attempt_ids = store.attempt_ids.lock().await;
             assert_eq!(attempt_ids.len(), 2);
             assert_eq!(attempt_ids[0], attempt_ids[1]);
             attempt_ids[1].clone()
@@ -629,11 +747,15 @@ fn single_create_replays_after_engine_conflict_with_consistent_identity_and_cid(
             raced: Arc::new(AtomicBool::new(false)),
             attempt_ids: Arc::new(Mutex::new(Vec::new())),
             race_operation: Arc::new(Mutex::new(None)),
+            armed: Arc::new(AtomicBool::new(false)),
         };
         let db = Arc::new(DB::new(store.clone()).unwrap());
         db.add_collection(&defra_core::RequestContext::ambient(), TEST_COLLECTION_SDL)
             .await
             .unwrap();
+        // The setup add consumes the arm; the create under test is the one
+        // whose first commit must conflict.
+        store.rearm().await;
 
         let result = db::write::autocommit::AutoCommitMutator::new(db.clone())
             .create(
@@ -678,6 +800,7 @@ fn transactional_acp_revoke_conflicts_and_denies_batch_update() {
             raced: Arc::new(AtomicBool::new(true)),
             attempt_ids: Arc::new(Mutex::new(Vec::new())),
             race_operation: Arc::new(Mutex::new(None)),
+            armed: Arc::new(AtomicBool::new(false)),
         };
         let db = Arc::new(DB::new(store.clone()).unwrap());
         let sdl = r#"type TestDoc @policy(id: "policy", resource: "test-docs") { x: Int }"#;
@@ -760,10 +883,12 @@ fn remote_acp_batch_replays_with_attempt_local_registration_projection() {
             raced: Arc::new(AtomicBool::new(false)),
             attempt_ids: Arc::new(Mutex::new(Vec::new())),
             race_operation: Arc::new(Mutex::new(None)),
+            armed: Arc::new(AtomicBool::new(false)),
         };
         let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
         let mut db = DB::new(store.clone()).unwrap();
         db.set_event_bus(bus);
+        let db = Arc::new(db);
         let owner =
             identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
         db.add_collection(
@@ -772,6 +897,9 @@ fn remote_acp_batch_replays_with_attempt_local_registration_projection() {
         )
         .await
         .unwrap();
+        // The setup add runs in its own engine-retried transaction and consumes
+        // the one-shot conflict, so arm it again for the request under test.
+        store.rearm().await;
         let acp = Arc::new(RemoteRegistrationAcp {
             inner: Arc::new(acp::LocalDocumentACP::new(Arc::new(
                 acp::MemoryAcpStore::new(),
@@ -784,7 +912,6 @@ fn remote_acp_batch_replays_with_attempt_local_registration_projection() {
             acp.clone(),
             db.store().clone(),
         )));
-        let db = Arc::new(db);
 
         let runner = query::QueryRunner::with_provider(
             LensedAutoCommitFetcher::new(db.clone()),
@@ -824,7 +951,7 @@ fn remote_acp_batch_replays_with_attempt_local_registration_projection() {
         assert!(!response.has_errors(), "{:?}", response.errors);
         assert_eq!(store.attempts.load(Ordering::SeqCst), 2);
         let winner_ids = {
-            let attempt_ids = store.attempt_ids.lock().unwrap();
+            let attempt_ids = store.attempt_ids.lock().await;
             assert_eq!(attempt_ids.len(), 2);
             assert_eq!(attempt_ids[0], attempt_ids[1]);
             attempt_ids[1].clone()
