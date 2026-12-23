@@ -8,6 +8,17 @@ The proof split is intentional:
 
 ## Lean Theorems
 
+Subscription root routing (`SubscriptionRootOpen`):
+
+- `similarity_refused`, `underscore_is_collection`, `encrypted_refused`, `unknown_collection_refused`, `existing_underscore_opens`, `semantic_error_stays_streamed`, `inline_stays_streamed`, `unknown_underscore_message`, `ambiguous_operations_refused`: no axioms.
+- `accepted_has_scope`, `invalid_root_count_stays_plain`, `cyclic_stays_plain`, `over_budget_stays_plain`, `selected_kind_exactly_one`: `[propext]`.
+
+Subscription root walk (`SubscriptionRootMemo`):
+
+- `deeper_path_refused`, `direct_zero`: no axioms.
+- `child_is_covered`, `reuse_counts_each_path`, `rejected_roots_not_cloned`, `named_zero`: `[propext]`.
+- `memo_hit`, `expansions_bounded`: `[propext, Quot.sound]`.
+
 Run:
 
 ```bash
@@ -40,6 +51,7 @@ The model proves:
 | `CounterReconcile.counterCM` + `counter_not_idempotent`; `PriorityReconcile.lwwCM` + `lww_idempotent` | Both fields fully instantiate the core: the counter (op-based, `Int +`, **not** idempotent ⇒ must apply each delta once — the algebraic root of the #4935 double-apply) and LWW (state-based join, **idempotent** ⇒ re-delivery-safe). | `crates/building-blocks/crdt/src/field/{counter,lww}.rs` |
 | `MixedField.mixedCM` + `mixed_two_converge` / `mixed_three_converge` + `mixed_not_idempotent` | Same-document `Counter × LWW` is a componentwise product of the two #1041 field instances. It converges when both components receive the same operations, but the product is still non-idempotent because the counter component still needs exactly-once dedup. The cross-field stale whole-document materialization hazard is modeled red/green by `MixedFieldMaterialization.tla`. | `crates/building-blocks/crdt/src/stored.rs`; `crates/building-blocks/crdt/src/field/{counter,lww}.rs` |
 | `DiskAnnCodes.get_returns_inserted` / `get_in_bounds` / `insert_refuses_other_length` | Resident DiskANN codes in one flat array: with equal lengths and distinct ids each read returns its own code, every slot's slice is inside the array, and a code of another length is refused. | `crates/database/db/src/index/vector/engine/diskann/cache.rs` |
+| `DiskAnnCodesOnly.reconstructed_equals_kept` / `training_drop_preserves_reads` / `reconstructed_vector_is_prepared` / `updated_document_ranks_by_the_new_vector` / `cleared_document_is_a_tombstone` / `kept_copy_ignores_the_document` / `fill_idempotent` | A trained DiskANN node with no copy of its vector (`codesOnly`) is rebuilt from its document as exactly the vector the index would have kept; stripping the copy at training changes no read; a cleared or deleted document reads as a tombstone; a collection that may not drop vectors reads its kept copy, not the document. | `crates/database/db/src/index/vector/store/kv.rs`, `crates/database/db/src/index/vector/documents.rs` |
 | `VectorMemoryBudget.take_within_limit` / `take_conserves` / `replace_within_limit` / `replace_conserves` | A vector-budget charge and a replacement of one copy's charge by another's never pass the limit, and the counter changes by exactly the room taken or replaced. | `crates/database/db/src/index/vector/budget.rs` |
 | `VectorCacheReclamation.run_accounted` / `run_within` / `read_table_is_counted` / `no_room_while_read` / `readers_drain` / `freed_table_frees_nothing` / `reload_reserves` | Through any order of reclaiming, readers leaving, other caches taking and giving room, and reloads: the budget's counter is exactly what is in memory and never passes the limit, a reclaimed code table stays counted and its room is refused to others while a search reads it, its bytes leave the counter once when the last reader lets go, and a reload afterwards takes room again only if it fits. | `crates/database/db/src/index/vector/engine/diskann/cache.rs`; `crates/database/db/src/index/vector/budget.rs` |
 | `VectorDropPending.page_is_ordered_prefix` / `page_within_cap` / `runs_delete_only_selected_positions` / `sparse_page_work_within_cap` | A vector cleanup page takes the ordinary keys first and gives the pending log only the room left; inclusive truncations cover exactly the picked rows, so holes do not spend any of the page. | `crates/database/db/src/index/vector/store/kv.rs` |
@@ -61,6 +73,7 @@ The model proves:
 | `ExplainPrediction.rows_bounded` / `doc_fetches_match_rows` / `rows_covered_by_field_fetches` / `scan_uses_plan_rows` / `index_uses_index_rows` | Prediction reports capped scan costs and derives document and field fetches from that same row count. | `crates/engine/query/src/runner/explain/predict.rs` |
 | `PieceList.decode_encode` / `encode_injective` / `spec_survives_decode` / `decode_trailing` / `root_commits` / `decode_refuses_empty_entry` / `neg_decode_reads_empty_entry` / `decode_refuses_over_ceiling` | A list's layout version, its cut spec and its pieces read back from the bytes it writes, so one root names one cut of one value; bytes past the last piece are refused, and so is a piece of no bytes or one past the ceiling, which the same entry bytes would read without the check. | `crates/foundation/pieces/src/list.rs` |
 | `PieceList.locate_iff` / `locate_inside` / `locate_absolute` / `region_some_iff` / `region_first_le_last` / `region_inside` | The walk answers a byte with the piece holding it and its offset inside, and adds up the pieces before it plus that offset to exactly the byte asked for; a range names the pieces it covers, first before last, with a skip and a reach that lie inside those pieces. | `crates/foundation/pieces/src/list.rs`, `crates/foundation/pieces/src/offset.rs` |
+| `PublicationOrder.decode_encode` / `encode_injective` / `decode_refuses_other_length` / `decode_refuses_short_and_long` / `other_handle_never_stale` / `same_handle_stale_iff` / `refused_from_written_order` | The order stored beside a tree's roots (the publishing handle as 16 bytes, then its put generation as 8, each biggest byte first) reads back as the handle and generation written, so the bytes name one of each. Bytes of any other length are refused as malformed, one byte short or over included. A publication is stale only against its own handle's later generation: another handle, such as a restart, is never stale. | `crates/engine/storage/src/stores/prolly_nodes/publish.rs` |
 | `PieceList.Cbor.encodeBytes` / `decodeBytes_encodeBytes` / `decodeBytes_canonical` / `encodeBytes_injective` / `decodeBytes_refuses_widened` / `decodeBytes_refuses_empty_entry` / `decodeBytes_refuses_over_ceiling` / `decodeBytes_refuses_nonAscii` / `textRead_refuses_nonAscii` / `entryWire_sizes` | A list's own bytes are the only bytes that read as it: the CBOR map the crate writes — five keys, the seven of the spec, the pieces — reads back as the list it was written from, re-writing what it read refuses a number written wider than it needs and refuses a piece of no bytes or one past the cutter's ceiling as `Entry::new` does, and no other bytes read as that list, so one root names one list. A piece's entry is 36, 37, 38 or 40 bytes by how long the piece is, and the empty list is 75. Texts are the bytes Rust writes for them for every ASCII name (`chars_utf8Bytes`), which every round trip here takes its names to be: the reader reads an ASCII text only (`textRead_refuses_nonAscii`), and a list naming a non-ASCII cutter or gear table is read by the crate as UTF-8 and refused by the model (`decodeBytes_refuses_nonAscii`). | `crates/foundation/pieces/src/list.rs`, `crates/foundation/pieces/src/cutter/spec.rs` |
 | `PieceList.chars_utf8Bytes` / `ascii_length_utf8ByteSize` | A name's characters, one number each, are the bytes UTF-8 writes for it and are as many as its byte length, for every ASCII name: the model's texts and counts are Rust's DAG-CBOR texts and counts there, and a name outside ASCII is refused by the model, which states nothing about it beyond that. | `crates/foundation/pieces/src/cutter/spec.rs` |
 | `PieceList.valid_total_ge_length` / `valid_lengths_fit_the_wire` / `valueId_cut_independent` / `cuts_whole` | A valid list holds at least as many bytes as it has pieces, its lengths fit the thirty-two bits they are written in, and the value id is the digest of the whole value however it was cut: pieces of a value always add up to it. | `crates/foundation/pieces/src/value_id.rs`, `crates/foundation/pieces/src/list.rs` |
@@ -204,6 +217,16 @@ Field instantiations:
 - `DiskAnnCodes.get_returns_inserted`: `[propext, Quot.sound]`
 - `DiskAnnCodes.get_in_bounds`: `[propext, Quot.sound]`
 - `DiskAnnCodes.insert_refuses_other_length`: `[propext]`
+- `DiskAnnCodesOnly.fill_keeps_a_stored_copy`: `[propext]`
+- `DiskAnnCodesOnly.fill_leaves_a_tombstone`: `[propext]`
+- `DiskAnnCodesOnly.reconstructed_equals_kept`: `[propext]`
+- `DiskAnnCodesOnly.training_drop_preserves_reads`: `[propext]`
+- `DiskAnnCodesOnly.reconstructed_vector_is_prepared`: `[propext, Quot.sound]`
+- `DiskAnnCodesOnly.updated_document_ranks_by_the_new_vector`: `[propext]`
+- `DiskAnnCodesOnly.cleared_document_is_a_tombstone`: `[propext]`
+- `DiskAnnCodesOnly.kept_copy_ignores_the_document`: `[propext]`
+- `DiskAnnCodesOnly.fill_idempotent`: `[propext, Quot.sound]`
+- `DiskAnnCodesOnly.rebuilds_from_the_document`: *(no axioms)*
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_conserves`: *(no axioms)*
 - `VectorDropPending.page_is_ordered_prefix`, `page_within_cap`, `runs_delete_only_selected_positions`, `sparse_page_work_within_cap`: `[propext, Quot.sound]`

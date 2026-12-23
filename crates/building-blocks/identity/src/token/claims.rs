@@ -7,10 +7,14 @@ use serde::{Deserialize, Serialize};
 /// Contains standard JWT claims plus custom claims for identity-specific data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdentityClaims {
-    /// Subject: hex-encoded public key
+    /// Subject: the legacy token's hex-encoded public key. A key-reference
+    /// token omits it and names its key in the protected header's `kid`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sub: String,
 
-    /// Issuer: DID of the identity
+    /// Issuer: the legacy token's DID. A key-reference token omits it and
+    /// derives the DID from the key resolved through `kid`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub iss: String,
 
     /// Expiration time (Unix timestamp)

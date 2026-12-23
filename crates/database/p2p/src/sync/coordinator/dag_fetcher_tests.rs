@@ -14,6 +14,8 @@ mod dag_fetch_logs;
 mod dag_readiness;
 #[path = "../../../tests/unit/dispatch_merge_fifo.rs"]
 mod dispatch_merge_fifo;
+#[path = "../../../tests/unit/doc_sync_fetched_identity.rs"]
+mod doc_sync_fetched_identity;
 #[path = "../../../tests/unit/durable_overflow_rotation.rs"]
 mod durable_overflow_rotation;
 #[path = "../../../tests/unit/fetch_deadline.rs"]

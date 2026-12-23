@@ -1,9 +1,12 @@
-use async_graphql::dynamic::*;
-use async_graphql::Value as GqlValue;
-use schema::CollectionVersion;
 use std::sync::Arc;
 
+use schema::CollectionVersion;
+
 use super::descriptions as d;
+use super::schema_model::{
+    EnumDef as Enum, EnumValueDef as EnumItem, FieldDef as Field, InputValueDef as InputValue,
+    ObjectDef as Object, TypeRef,
+};
 
 /// Build the Mutation type, with Go's fields, arguments and types. `docIDs` on
 /// update and delete is defradb.rs's own spelling of `docID`, kept alongside.
@@ -20,11 +23,7 @@ pub(super) fn build_mutation_type(collections: &[Arc<CollectionVersion>]) -> Obj
         let name = collection.name.as_str();
         let input = format!("{name}MutationInputArg");
         let filter = format!("{name}FilterArg");
-        let field = |prefix: &str, ty: TypeRef| {
-            Field::new(format!("{prefix}_{name}"), ty, |_| {
-                FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-            })
-        };
+        let field = |prefix: &str, ty: TypeRef| Field::new(format!("{prefix}_{name}"), ty);
 
         mutation = mutation
             .field(

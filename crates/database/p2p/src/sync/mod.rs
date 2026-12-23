@@ -89,7 +89,8 @@ pub use pending_store::{
     PersistedQuarantinedDag, PersistedReplayAuthorization, PersistedView, Registration,
 };
 pub use push_backlog::{
-    EnqueueOutcome, PeerBacklogSnapshot, PushBacklog, PushBacklogSnapshot, PushJobSpec,
+    capacity_cooldown, EnqueueOutcome, PeerBacklogSnapshot, PushBacklog, PushBacklogSnapshot,
+    PushJobSpec, DEFAULT_PEER_CAPACITY_COOLDOWN_BASE,
 };
 pub use queue::{ProcessClaim, ProcessQueue, ProcessWait};
 pub use replication::{recover_unmerged, ReplicationConfig, ReplicationLoop, ReplicationResult};

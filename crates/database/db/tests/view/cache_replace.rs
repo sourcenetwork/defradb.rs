@@ -364,11 +364,18 @@ fn deriving_an_active_view_from_an_inactive_version_retires_the_current_refresh(
             .any(|v| v.version_id == parent.version_id && !v.is_active));
         let stale = db.register_view_refresh(&active).await.unwrap();
 
-        let patch = serde_json::json!([{
-            "op": "add",
-            "path": format!("/{}/Fields/-", parent.version_id),
-            "value": {"Name": "label", "Kind": "String"}
-        }]);
+        // A new version keeps its parent's activity unless the patch writes
+        // it, so this one activates the derived version and switches the
+        // sibling off, which keeps exactly one version active.
+        let patch = serde_json::json!([
+            {
+                "op": "add",
+                "path": format!("/{}/Fields/-", parent.version_id),
+                "value": {"Name": "label", "Kind": "String"}
+            },
+            {"op": "replace", "path": format!("/{}/IsActive", parent.version_id), "value": true},
+            {"op": "replace", "path": format!("/{}/IsActive", active.version_id), "value": false},
+        ]);
         db.patch_collection(
             &defra_core::RequestContext::ambient(),
             &patch.to_string(),
@@ -387,8 +394,8 @@ fn deriving_an_active_view_from_an_inactive_version_retires_the_current_refresh(
         assert_eq!(derived.collection_id, active.collection_id);
         assert!(db.list_actions().await.unwrap().is_empty());
 
-        // The sibling still has its old active flag, but no longer owns
-        // the registered name. It cannot claim the new generation.
+        // The sibling no longer owns the registered name. It cannot claim
+        // the new generation.
         assert!(matches!(db.register_view_refresh(&active).await,
             Err(Error::CollectionVersionNotFound(id)) if id == active.version_id));
         let generic = db

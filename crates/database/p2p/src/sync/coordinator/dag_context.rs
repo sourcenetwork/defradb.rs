@@ -14,6 +14,15 @@ pub(crate) const DEFAULT_BLOCK_SYNC_TIMEOUT: std::time::Duration =
 /// timeout before the wait for them ends, on every path that waits for blocks.
 pub const BLOCK_SYNC_COMPLETION_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+#[derive(Clone)]
+struct CollectionResolver(Arc<dyn crate::sync::head_provider::DocumentHeadProvider>);
+
+impl std::fmt::Debug for CollectionResolver {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CollectionResolver")
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct BlockContext {
     pub(crate) collection_id: Option<String>,
@@ -41,6 +50,7 @@ pub(crate) struct DagFetchContext {
     alternate_providers: Vec<PeerId>,
     pub(crate) is_explicit_replicator: bool,
     explicit_replicator_collections: Option<Vec<String>>,
+    collection_resolver: Option<CollectionResolver>,
     pub(crate) explicit_replay_authorization: Option<ExplicitReplayAuthorization>,
     pending_lease: Option<crate::sync::manager::PendingDagLease>,
     peer_permit: crate::sync::DagFetchPeerPermit,
@@ -81,6 +91,7 @@ impl DagFetchContext {
             alternate_providers: Vec::new(),
             is_explicit_replicator: false,
             explicit_replicator_collections: None,
+            collection_resolver: None,
             explicit_replay_authorization: None,
             pending_lease: None,
             peer_permit: Default::default(),
@@ -98,6 +109,42 @@ impl DagFetchContext {
     pub(crate) fn with_haves(mut self, haves: Vec<Cid>) -> Self {
         self.haves = haves;
         self
+    }
+
+    pub(crate) fn with_collection_resolver(
+        mut self,
+        provider: Arc<dyn crate::sync::head_provider::DocumentHeadProvider>,
+    ) -> Self {
+        self.collection_resolver = Some(CollectionResolver(provider));
+        self
+    }
+
+    pub(crate) async fn resolve_collection_from_block(
+        &mut self,
+        data: &[u8],
+    ) -> crate::error::Result<()> {
+        let Some(resolver) = self.collection_resolver.as_ref() else {
+            self.fill_missing_from_block(data);
+            return Ok(());
+        };
+        let version = block_context_from_data(data)
+            .collection_id
+            .unwrap_or_default();
+        let stable = if version.is_empty() {
+            None
+        } else {
+            resolver.0.collection_id_for_version(&version).await?
+        };
+        if let Some(stable) = stable.filter(|id| !id.is_empty()) {
+            self.set_collection_id(stable);
+        } else {
+            if self.collection_id.is_empty() {
+                self.collection_id = version;
+            }
+            // An unknown definition can still be merged, but proves no grant.
+            self.is_explicit_replicator = false;
+        }
+        Ok(())
     }
 
     pub(crate) fn haves(&self) -> &[Cid] {
@@ -338,6 +385,11 @@ impl DagFetchContext {
                 self.collection_id = collection_id;
             }
         }
+        self.refresh_explicit_replicator_from_collection();
+    }
+
+    pub(crate) fn set_collection_id(&mut self, collection_id: String) {
+        self.collection_id = collection_id;
         self.refresh_explicit_replicator_from_collection();
     }
 

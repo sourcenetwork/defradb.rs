@@ -493,8 +493,15 @@ impl SyncCoordinator {
                             )
                             .with_explicit_replicator_collections(
                                 self.access.replicators.get_collections(peer_id.as_str()),
-                            );
-                            context.fill_missing_from_block(&data);
+                            )
+                            .with_collection_resolver(self.subscriptions.head_provider.clone());
+                            if let Err(error) = context.resolve_collection_from_block(&data).await {
+                                // The fetch path finds the DAG local and retries the lookup.
+                                tracing::warn!(%cid, %doc_id, %error,
+                                    "Failed to resolve DocSync head collection; retrying through the DAG fetcher");
+                                cids_to_fetch.push((cid, doc_id));
+                                continue;
+                            }
                             tracing::info!(
                                 cid = %cid,
                                 doc_id = %doc_id,
@@ -550,6 +557,7 @@ impl SyncCoordinator {
             let diagnostics = self.manager.diagnostics();
             let completions = self.manager.block_sync_completion_tracker();
             let block_sync_timeout = self.block_sync_timeout();
+            let head_provider = self.subscriptions.head_provider.clone();
             let source_peer = peer_id.clone();
             let explicit_replicator_collections =
                 self.access.replicators.get_collections(peer_id.as_str());
@@ -578,6 +586,7 @@ impl SyncCoordinator {
                     let limiter = limiter.clone();
                     let diagnostics = diagnostics.clone();
                     let completions = completions.clone();
+                    let head_provider = head_provider.clone();
 
                     async move {
                         let Some(_claim) =
@@ -602,6 +611,7 @@ impl SyncCoordinator {
                             event_tx,
                             root_cid,
                             DagFetchContext::new(doc_id, String::new(), String::new(), source_peer)
+                                .with_collection_resolver(head_provider)
                                 .with_haves(haves)
                                 .with_alternate_providers(alternate_providers)
                                 .with_explicit_replicator_collections(
