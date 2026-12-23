@@ -7,8 +7,8 @@ use tracing::debug;
 
 use super::frame::{read_frame, write_frame};
 use super::{
-    node_hash, NodeSource, RootExchange, TreeSource, MAX_NODES_PER_REQUEST, MAX_PULL_REQUEST,
-    NODE_PAGE_BYTES, PULL_MESSAGE_DEADLINE,
+    node_hash, NodeSource, RootExchange, TreeSource, MAX_NODES_PER_REQUEST, MAX_PULL_NODE_BYTES,
+    MAX_PULL_REQUEST, NODE_PAGE_BYTES, PULL_MESSAGE_DEADLINE,
 };
 use crate::message_signer::{verify_signed, MessageSigner};
 use crate::stream_protocols::{InboundStream, StreamHandler};
@@ -68,8 +68,11 @@ where
 }
 
 /// The page answering `request`: the nodes it asks for, from the front of its
-/// list and in its order, while they fit [`NODE_PAGE_BYTES`] (the first one
-/// always does) and the source holds them.
+/// list and in its order, while they fit [`NODE_PAGE_BYTES`] and the source
+/// holds them. Every node fits alone, since none is over
+/// [`MAX_PULL_NODE_BYTES`]: a node past it is outside the contract of the
+/// trees a pull carries, and fails the page, so the stream ends unanswered
+/// rather than with a reply no opener reads.
 async fn page<N>(nodes: &mut N, request: &ProllyNodeRequest) -> Result<Vec<(cid::Cid, ByteBuf)>>
 where
     N: NodeSource,
@@ -90,6 +93,15 @@ where
         let Some(node) = nodes.node(&hash).await? else {
             break;
         };
+        if node.len() > MAX_PULL_NODE_BYTES {
+            return Err(p2p::Error::Codec(format!(
+                "prolly tree node {hash} is {} bytes; a pull carries nodes of at most \
+                 {MAX_PULL_NODE_BYTES} bytes, items of at most {}",
+                node.len(),
+                super::MAX_PULL_ITEM_BYTES
+            ))
+            .into());
+        }
         if !page.is_empty() && bytes + node.len() > NODE_PAGE_BYTES {
             break;
         }
@@ -129,24 +141,28 @@ mod tests {
 
     #[test]
     fn a_page_is_a_run_from_the_front_within_its_bytes() {
-        let request = request(5);
+        let request = request(20);
         let mut source = Sized {
-            size: 400 * 1024,
+            size: 60 * 1024,
             missing: None,
         };
         let page = page_of(&mut source, &request);
-        assert_eq!(page.len(), 2);
+        assert_eq!(page.len(), 17);
         let cids: Vec<_> = page.iter().map(|(cid, _)| *cid).collect();
-        assert_eq!(cids, request.nodes[..2]);
+        assert_eq!(cids, request.nodes[..17]);
     }
 
     #[test]
-    fn a_first_node_past_the_budget_still_goes_alone() {
+    fn a_node_at_the_node_cap_goes_and_one_past_it_is_refused() {
         let mut source = Sized {
-            size: NODE_PAGE_BYTES + 1,
+            size: MAX_PULL_NODE_BYTES,
             missing: None,
         };
-        assert_eq!(page_of(&mut source, &request(3)).len(), 1);
+        let full = page_of(&mut source, &request(20));
+        assert_eq!(full.len(), NODE_PAGE_BYTES / MAX_PULL_NODE_BYTES);
+        source.size = MAX_PULL_NODE_BYTES + 1;
+        let refused = workers::block_on(page(&mut source, &request(1))).unwrap();
+        assert!(refused.is_err());
     }
 
     #[test]
