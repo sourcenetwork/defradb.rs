@@ -49,7 +49,7 @@ keyring_crate = { package = "keyring", version = "3", optional = true }
 [dev-dependencies]
 # Asserts our tokens are readable by the josekit/Go-jwx format. Dev-only, so
 # OpenSSL stays out of every shipped cli graph.
-josekit = "0.10"
+josekit = "0.11"
 serial_test = "4.0"
 
 [lints]
