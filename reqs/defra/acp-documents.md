@@ -87,7 +87,7 @@ A stamp a node writes, by `finalize` or as a local authority, is announced once 
 # `defra.acp.documents.unknown_unread`: A document the log does not know yet is nobody's to read
 
 - **Parents:** ["defra.acp.documents"]
-- **Scenarios:** ["acp::dac::deleted_history::a_deleted_documents_history_stays_hidden_after_peer_replication"]
+- **Scenarios:** ["acp::dac::deleted_history::a_deleted_documents_history_stays_hidden_after_peer_replication", "access::share::a_document_whose_create_the_sender_does_not_hold_is_not_served"]
 
 Under a policy every document has an owner once the node's log holds its create, so a document the node holds blocks of but whose create its log does not hold yet (its blocks wait for the operations they pin) is not public: every read check treats it as one the caller may not read. Verifying one of its blocks' signatures fails with `missing permission` for every caller but one with the NAC `bypass-dac` privilege, and `_commits` by one of its blocks' CIDs, `showVoid` or not, returns no commit. Once the create is held the document's own rules decide (`defra.acp.deleted_history.hidden`). A node whose relationships are not a log keeps the rule that an unregistered document is public.
 

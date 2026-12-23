@@ -83,10 +83,11 @@ fn a_peer_without_share_is_not_served_the_documents_blocks() {
 }
 
 /// A document whose create the node does not hold is sent to nobody, not
-/// even its creator. The read rule P2P used before treated such a document
-/// as public: it was served to anyone.
+/// even its creator, and the read rule reads it as nobody's: it treated
+/// such a document as public before.
 #[test]
 #[mantra_macros::req_test("defra.acp.exchange.share")]
+#[mantra_macros::req_test("defra.acp.documents.unknown_unread")]
 fn a_document_whose_create_the_sender_does_not_hold_is_not_served() {
     workers::block_on(async {
         let peer = peer_on_policy(RELAYED, SDL).await;
@@ -121,7 +122,10 @@ fn a_document_whose_create_the_sender_does_not_hold_is_not_served() {
         )
         .await
         .unwrap();
-        assert!(public, "the read rule serves it to anyone");
+        assert!(
+            !public,
+            "the read rule serves it to nobody: the log does not know it yet"
+        );
     })
     .unwrap()
 }
