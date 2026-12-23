@@ -482,6 +482,27 @@ On a deferred vector index a created, updated or deleted document is reflected b
 
 The listed index's `Execution.Pending` reports how many pending writes a deferred index holds: the stored entries, or inside a transaction the entries that transaction sees. Outside a transaction, a listing reads every collection's build states and pending counts from one snapshot.
 
+# `defra.index.vector.direction`: Vector indexes have no field direction
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["index::vector_direction::a_descending_vector_index_is_refused_without_creating_one", "index::vector_direction::a_descending_vector_index_is_refused_inside_a_transaction", "index::vector_direction::ascending_vectors_and_descending_ordered_indexes_remain_valid", "index::vector_direction::autocommit_authorization_precedes_index_kind_refusals"]
+
+Creating a vector index on a field marked `DESC` is refused with `vector index cannot have a direction. Field: <name>`, through embedded, HTTP, CLI and explicit-transaction creation, and creates no index. Ascending or default vector fields remain valid, and ordered indexes may still be descending.
+Inside an explicit transaction, refusal leaves neither a staged index nor a committed one.
+Autocommit checks collection access and index creation permission before returning index-kind errors:
+`not authorized to perform operation. Permission: get-collection`, or, for a caller
+allowed to read the collection but not create indexes,
+`not authorized to perform operation. Permission: new-index`.
+
+# `defra.index.fields.parse`: CLI field shape is checked before direction
+
+- **Parents:** ["go.index"]
+- **Scenarios:** ["index::vector_direction::cli_extra_colons_are_malformed_before_order_validation", "index::vector_direction::ascending_vectors_and_descending_ordered_indexes_remain_valid"]
+
+The CLI accepts `name`, `name:ASC` and `name:DESC`, with case-insensitive orders.
+More than one colon is refused with `invalid or malformed field description. Field: <description>`
+before examining the order: both `a:b:c` and `a:DESC:c` are malformed, not order errors.
+
 # `defra.index.vector.diskann_codes_only`: A trained DiskANN index that sets CodesOnly keeps its vectors in the documents
 
 - **Parents:** ["go.index.vector"]
