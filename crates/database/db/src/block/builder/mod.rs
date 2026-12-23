@@ -72,6 +72,8 @@ use storage::keys::headstore::HeadstorePriorityKey;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
+    #[error("signature verification failed")]
+    SignatureVerification(#[source] crypto::Error),
     #[error(transparent)]
     Core(#[from] defra_core::Error),
     #[error("{0}")]
@@ -98,6 +100,9 @@ impl From<query::error::QueryError> for BuildError {
 impl BuildError {
     pub fn into_query_error(self) -> query::error::QueryError {
         match self {
+            Self::SignatureVerification(source) => {
+                query::error::QueryError::SignatureVerification(source.into())
+            }
             Self::Core(source) => query::error::QueryError::Core(source),
             Self::NeedsInput(request) => query::error::QueryError::NeedsInput(request),
             Self::Message(message) => query::error::QueryError::execution(message),
@@ -109,6 +114,7 @@ impl BuildError {
     /// it, so the caller can fetch it and run the write again.
     pub fn into_query_error_in(self, context: &str) -> query::error::QueryError {
         match self {
+            Self::SignatureVerification(_) => self.into_query_error(),
             Self::Core(source) => query::error::QueryError::CoreContext {
                 context: context.into(),
                 source,
@@ -262,7 +268,7 @@ pub fn compute_signature(
             .sign_sync(&block_bytes, signer.signing_authorization.as_ref())
             .map_err(|error| error.to_string())?;
         verify_ml_dsa_signature(signer, &block_bytes, &signature)
-            .map_err(|error| format!("Failed to verify remote ML-DSA-65 signature: {error}"))?;
+            .map_err(crate::Error::SignatureVerification)?;
         signature
     } else {
         match signer.key_type {
@@ -336,8 +342,12 @@ fn compute_signature_prepared(
     inputs: Option<&query::prepared::PreparedInputMemo>,
 ) -> Result<Option<(Cid, Bytes)>, BuildError> {
     if signer.remote_signer.is_none() || inputs.is_none() {
-        return compute_signature(block, signer)
-            .map_err(|error| BuildError::Message(error.to_string()));
+        return compute_signature(block, signer).map_err(|error| match error {
+            crate::Error::SignatureVerification(source) => {
+                BuildError::SignatureVerification(source)
+            }
+            other => BuildError::Message(other.to_string()),
+        });
     }
     let is_field = block.delta.field().is_some();
     if is_field && block.delta.priority() > 1 {
@@ -379,11 +389,8 @@ fn compute_signature_prepared(
         .expect("checked above")
         .get_or_want(&request)
         .ok_or(BuildError::NeedsInput(request))?;
-    verify_ml_dsa_signature(signer, &block_bytes, &response).map_err(|error| {
-        BuildError::Message(format!(
-            "Failed to verify remote ML-DSA-65 signature: {error}"
-        ))
-    })?;
+    verify_ml_dsa_signature(signer, &block_bytes, &response)
+        .map_err(BuildError::SignatureVerification)?;
     let signature = Signature::new(
         SignatureHeader::new(sig_type, signer.public_key_hex.as_bytes().to_vec()),
         response.to_vec(),
@@ -678,11 +685,17 @@ mod prepared_signature_tests {
         let bad_signature = other_key.sign(b"different block bytes").unwrap();
         memo.insert(request, std::sync::Arc::<[u8]>::from(bad_signature));
 
-        let error = compute_signature_prepared(&block, &signer, Some(&memo)).unwrap_err();
-        assert!(
-            error.to_string().contains("signature verification failed"),
-            "unexpected error: {error}"
-        );
+        let direct = compute_signature(&block, &signer).unwrap_err();
+        assert_eq!(direct.to_string(), "signature verification failed");
+        assert!(matches!(direct, crate::Error::SignatureVerification(_)));
+        for inputs in [None, Some(&memo)] {
+            let error = compute_signature_prepared(&block, &signer, inputs).unwrap_err();
+            assert_eq!(error.to_string(), "signature verification failed");
+            assert!(matches!(
+                error.into_query_error_in("create"),
+                query::error::QueryError::SignatureVerification(identity::Error::Crypto(_))
+            ));
+        }
         defra_core::block::go_verifiable_policy::reset_for_test();
     }
 

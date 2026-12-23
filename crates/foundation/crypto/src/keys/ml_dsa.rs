@@ -123,11 +123,10 @@ mod tests {
 
     #[test]
     fn a_generated_signature_that_fails_verification_is_refused() {
-        let signer = MlDsa65PrivateKey::from_bytes(&[7; 32]).unwrap();
-        let other = MlDsa65PrivateKey::from_bytes(&[8; 32]).unwrap();
-        let signature = other.key.try_sign(b"block").unwrap();
+        let mut signer = MlDsa65PrivateKey::from_bytes(&[7; 32]).unwrap();
+        signer.public = MlDsa65PrivateKey::from_bytes(&[8; 32]).unwrap().public;
 
-        let error = verified_signature_bytes(&signer.public, b"block", &signature).unwrap_err();
+        let error = signer.sign(b"block").unwrap_err();
         assert!(matches!(
             error,
             crate::Error::Crypto(message) if message == "signature verification failed"

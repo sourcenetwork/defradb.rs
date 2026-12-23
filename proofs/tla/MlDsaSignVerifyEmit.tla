@@ -2,7 +2,7 @@
 \* Story: an ML-DSA-65 signer produces a signature over a block, then the
 \* builder either emits it as a signature block or refuses it. A produced
 \* signature can be faulted; the guard must verify it before emission.
-\* What must never happen: a parity or faulted signature reaches the block
+\* What must never happen: a faulted signature reaches the block
 \* store. Rust code modeled: MlDsa65PrivateKey::sign in
 \* crates/foundation/crypto/src/keys/ml_dsa.rs and compute_signature,
 \* compute_signature_prepared, verify_ml_dsa_signature in

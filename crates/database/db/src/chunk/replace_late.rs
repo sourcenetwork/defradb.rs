@@ -602,7 +602,9 @@ where
         .await
         .map_err(|error| match error {
             BuildError::NeedsInput(request) => MergeError::NeedsInput(request),
-            error @ (BuildError::Message(_) | BuildError::Core(_)) => {
+            error @ (BuildError::Message(_)
+            | BuildError::Core(_)
+            | BuildError::SignatureVerification(_)) => {
                 MergeError::MergeFailed(format!("late chunk block build: {error}"))
             }
         })?;
