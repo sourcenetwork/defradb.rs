@@ -330,25 +330,23 @@ impl DbTransactionRegistry {
         error: Error,
     ) -> Result<Vec<CollectionVersion>> {
         if may_have_committed(&error) {
-            if let Some(id) = registered.standalone_cleanup {
-                match self.db.standalone_view_cleanup_is_owed(id).await {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        if let Err(reload_error) = self.db.load_collections().await {
-                            tracing::warn!(%reload_error, "landed view catalog could not be restored");
-                            return Err(error);
-                        }
-                        let landed = self.db.landed_views(requested);
-                        if let Err(build_error) = self.db.build_views(None, landed).await {
-                            tracing::warn!(%build_error, "a landed view's build failed");
-                        }
-                        return Err(error);
-                    }
-                    Err(outcome_error) => {
-                        tracing::warn!(%outcome_error, "could not resolve standalone view outcome; keeping its cleanup obligation");
-                        return Err(error);
-                    }
-                }
+            let evidence = match registered.standalone_cleanup {
+                Some(id) => Some(self.db.standalone_view_cleanup_is_owed(id).await),
+                None => None,
+            };
+            if let Some(Err(outcome_error)) = &evidence {
+                tracing::warn!(%outcome_error, "could not resolve standalone view outcome; keeping its cleanup obligation");
+            }
+            // Only an owed cleanup says the commit did not land. Without that
+            // proof the views may exist with their build records written, so
+            // the catalog is restored and whatever landed is built; when
+            // nothing landed there is nothing to build.
+            if !matches!(evidence, Some(Ok(true))) {
+                self.db.restore_landed_views(requested).await;
+            }
+            match evidence {
+                Some(Ok(true)) | None => {}
+                Some(Ok(false)) | Some(Err(_)) => return Err(error),
             }
         }
         let cleaned = if let Some(creator) = &creator {
@@ -376,6 +374,21 @@ impl DbTransactionRegistry {
             }
         }
         Err(error)
+    }
+}
+
+impl DB {
+    /// Reloads the catalog and builds the stored views among `requested`
+    /// that an indeterminate `AddView` commit landed.
+    async fn restore_landed_views(self: &Arc<Self>, requested: &[CollectionVersion]) {
+        if let Err(reload_error) = self.load_collections().await {
+            tracing::warn!(%reload_error, "landed view catalog could not be restored");
+            return;
+        }
+        let landed = self.landed_views(requested);
+        if let Err(build_error) = self.build_views(None, landed).await {
+            tracing::warn!(%build_error, "a landed view's build failed");
+        }
     }
 }
 

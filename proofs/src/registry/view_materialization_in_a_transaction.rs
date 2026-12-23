@@ -149,12 +149,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "View materialization in a transaction",
-        name: "INV_CompletionImpliesDurableCatalogPublished / INV_ReloadErrorLeavesOutcomePending: recovery restores the catalog before announcing completion and retains outcomes when reload fails",
+        name: "INV_CompletionImpliesDurableCatalogPublished / INV_ReloadErrorLeavesOutcomePending / INV_BuildOnlyLanded / PROP_LandedAddViewBuilt: recovery restores the catalog before announcing completion and retains outcomes when reload fails, and an AddView whose commit answer was lost builds what landed unless its cleanup obligation is owed",
         axis: Tla,
-        anchor: "crates/database/db/src/database/action/view_outcome.rs DB::restore_completed_view_actions",
-        model_ref: "MC_ViewOutcomeVisibility_{Green,Red_NoReload,Red_ReloadError}.cfg",
+        anchor: "crates/database/db/src/database/action/view_outcome.rs DB::restore_completed_view_actions; crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::settle_failed_add_view, DB::restore_landed_views",
+        model_ref: "MC_ViewOutcomeVisibility_{Green,Green_AddViewEvidence,Red_NoReload,Red_ReloadError,Red_SkipBuild}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/access/external_view_outcome.rs a_landed_add_view_reports_completion_without_commit_callbacks",
+        bound_by: "crates/database/db/tests/access/external_view_outcome.rs a_landed_add_view_reports_completion_without_commit_callbacks, a_landed_add_view_is_not_failed_when_its_action_read_fails, an_add_view_without_a_document_acp_provider_builds_what_landed",
     },
     Property {
         family: "View materialization in a transaction",
