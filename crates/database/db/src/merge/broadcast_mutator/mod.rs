@@ -381,6 +381,7 @@ impl BroadcastMutator {
             async move {
                 for (block, collection_id, collection_name) in blocks {
                     log_broadcast_failure(
+                        &sync,
                         &broadcast_with_creator(
                             &sync,
                             bus.as_ref(),
@@ -506,6 +507,7 @@ impl BroadcastMutator {
                 )
                 .await;
                 log_broadcast_failure(
+                    &sync,
                     &broadcast_with_creator(
                         &sync,
                         bus.as_ref(),
@@ -519,6 +521,7 @@ impl BroadcastMutator {
 
                 if let Some(col_block_result) = branchable_data {
                     log_broadcast_failure(
+                        &sync,
                         &broadcast_with_creator(
                             &sync,
                             bus.as_ref(),
@@ -846,6 +849,7 @@ impl DocMutator for BroadcastMutator {
 
                 // Announce the composite on its topics, once, as Go does
                 log_broadcast_failure(
+                    &sync,
                     &broadcast_with_creator(
                         &sync,
                         bus.as_ref(),
@@ -860,6 +864,7 @@ impl DocMutator for BroadcastMutator {
                 // For branchable collections, also broadcast the collection block.
                 if let Some(col_block_result) = branchable_data {
                     log_broadcast_failure(
+                        &sync,
                         &broadcast_with_creator(
                             &sync,
                             bus.as_ref(),
@@ -1097,6 +1102,7 @@ impl DocMutator for BroadcastMutator {
                                 .await;
 
                                 log_broadcast_failure(
+                                    sync,
                                     &broadcast_with_creator(
                                         sync,
                                         bus.as_ref(),
@@ -1110,6 +1116,7 @@ impl DocMutator for BroadcastMutator {
 
                                 if let Some(col_block_result) = branchable_data {
                                     log_broadcast_failure(
+                                        sync,
                                         &broadcast_with_creator(
                                             sync,
                                             bus.as_ref(),
@@ -1341,6 +1348,7 @@ impl DocMutator for BroadcastMutator {
 
                 // Announce on the topics, once, as Go does
                 log_broadcast_failure(
+                    &sync,
                     &broadcast_with_creator(
                         &sync,
                         bus.as_ref(),
@@ -1355,6 +1363,7 @@ impl DocMutator for BroadcastMutator {
                 // For branchable collections, also broadcast the collection block.
                 if let Some(col_block_result) = branchable_data {
                     log_broadcast_failure(
+                        &sync,
                         &broadcast_with_creator(
                             &sync,
                             bus.as_ref(),

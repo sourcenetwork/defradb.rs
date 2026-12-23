@@ -1,4 +1,5 @@
 mod application_topics;
+mod bounded_broadcast;
 mod car_serve_admission;
 mod cli_hub;
 mod completion_lane;
