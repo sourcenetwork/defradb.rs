@@ -19,9 +19,9 @@ pub struct Route {
     /// folded onto that form by `route_permissions::normalize_api_version`
     /// before lookup.
     pub path: &'static str,
-    /// The method the handler is registered for, or `None` for the one route
-    /// registered with `any()` (the GraphQL websocket), which takes all.
-    pub method: Option<Method>,
+    /// The method the handler is registered for. No route is registered with
+    /// `any()`, so every row names exactly one.
+    pub method: Method,
     /// Whether the edge authenticates the caller before the handler runs.
     pub permission: RoutePermission,
     /// Whether the handler rejects a caller it cannot identify, whatever the
@@ -34,21 +34,19 @@ pub struct Route {
 impl Route {
     /// Whether this row is the lookup for `method` at its path.
     pub(crate) fn matches(&self, method: &Method) -> bool {
-        self.method.as_ref().is_none_or(|own| own == method)
+        self.method == *method
     }
 }
 
-// The method a row is registered for. [`ANY`] is the one route registered with
-// `any()`, which takes every method. See `Route::method`.
-const GET: Option<Method> = Some(Method::GET);
-const POST: Option<Method> = Some(Method::POST);
-const PATCH: Option<Method> = Some(Method::PATCH);
-const DELETE: Option<Method> = Some(Method::DELETE);
-const ANY: Option<Method> = None;
+// The method a row is registered for. See `Route::method`.
+const GET: Method = Method::GET;
+const POST: Method = Method::POST;
+const PATCH: Method = Method::PATCH;
+const DELETE: Method = Method::DELETE;
 
 /// One row of [`ROUTES`]. `method` names the registered method, `permission`
 /// whether the edge authenticates its caller.
-const fn row(path: &'static str, method: Option<Method>, permission: RoutePermission) -> Route {
+const fn row(path: &'static str, method: Method, permission: RoutePermission) -> Route {
     Route {
         path,
         method,
@@ -58,11 +56,7 @@ const fn row(path: &'static str, method: Option<Method>, permission: RoutePermis
 }
 
 /// A row whose handler needs an authenticated caller.
-const fn row_caller(
-    path: &'static str,
-    method: Option<Method>,
-    permission: RoutePermission,
-) -> Route {
+const fn row_caller(path: &'static str, method: Method, permission: RoutePermission) -> Route {
     Route {
         path,
         method,
@@ -84,7 +78,6 @@ pub const ROUTES: &[Route] = &[
     row("/openapi.json", GET, Exempt),
     row("/openapi.rs.json", GET, Exempt),
     row("/api/v0/version", GET, Exempt),
-    row("/api/v0/graphql/ws", ANY, Exempt),
     row("/api/v0/batch/verify", POST, Exempt),
     // GraphQL
     row_caller("/api/v0/graphql/client-sign", GET, Dynamic),
