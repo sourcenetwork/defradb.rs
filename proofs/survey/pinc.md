@@ -1,7 +1,7 @@
 # Survey: `crates/database/pinc/` (defra-pinc)
 
 ## Purpose
-DefraDB's one P2P transport: `P2PTransport` over a pinc endpoint (the crates.io `pinc`
+DefraDB's one P2P transport: `P2PTransport` over a pinc endpoint (the `pinc`
 library). It derives a hybrid Ed25519 + ML-DSA-65 identity from the node's Ed25519 seed,
 dials by address or by a peer id seen before, every request service with its reply on the request's own stream, CAR
 fetches, urgency by service class, admission and revocation,

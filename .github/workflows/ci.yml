@@ -106,9 +106,9 @@ jobs:
               return;
             }
             // The crates the jobs below build, from the Cargo.toml files: the path
-            // dependencies (and the [patch] path, vendor/pinc) of the crates a job names
-            // with -p, with the optional ones its feature flags switch on. A test
-            // derives the same lists and fails when one drifts.
+            // dependencies of the crates a job names with -p, with the optional ones
+            // its feature flags switch on. A test derives the same lists and fails
+            // when one drifts.
             const featureChecked = [
               'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
               'crates/building-blocks/document', 'crates/building-blocks/identity',
@@ -123,7 +123,7 @@ jobs:
               'crates/foundation/edge', 'crates/foundation/events', 'crates/foundation/keyring',
               'crates/foundation/lens', 'crates/foundation/pieces', 'crates/foundation/prolly',
               'crates/foundation/schema', 'crates/foundation/workers', 'crates/surfaces/http',
-              'crates/surfaces/p2p-adapter', 'vendor/pinc',
+              'crates/surfaces/p2p-adapter',
             ];
             const featureTested = [
               'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
@@ -139,7 +139,7 @@ jobs:
               'crates/foundation/edge', 'crates/foundation/events', 'crates/foundation/keyring',
               'crates/foundation/lens', 'crates/foundation/pieces', 'crates/foundation/prolly',
               'crates/foundation/schema', 'crates/foundation/workers', 'crates/surfaces/http',
-              'crates/surfaces/p2p-adapter', 'vendor/pinc',
+              'crates/surfaces/p2p-adapter',
             ];
             const wasmBuilt = [
               'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
@@ -154,11 +154,10 @@ jobs:
               'crates/foundation/workers', 'crates/surfaces/wasm', 'tools/perf',
             ];
             const inDirs = (dirs) => ({ test: (path) => dirs.some((dir) => path.startsWith(`${dir}/`)) });
-            // Workspace code: library crates, the vendored pinc, the proofs, the
-            // test and tooling crates queue jobs build, and the root manifests. The
-            // README of crates/ and of each level is documentation only the prose
-            // test (an `always` rule) reads.
-            const workspaceCode = /^(?:crates\/(?!(?:[^/]+\/)?README\.md$)|vendor\/|proofs\/)|^tools\/(?:integration-test|defra-harness|lens-host|ffi-test|lenses|go-convert|perf)\/|^Cargo\.(?:toml|lock)$/;
+            // Workspace code: library crates, the proofs, the test and tooling crates
+            // queue jobs build, and the root manifests. The README of crates/ and of
+            // each level is documentation only the prose test (an `always` rule) reads.
+            const workspaceCode = /^(?:crates\/(?!(?:[^/]+\/)?README\.md$)|proofs\/)|^tools\/(?:integration-test|defra-harness|lens-host|ffi-test|lenses|go-convert|perf)\/|^Cargo\.(?:toml|lock)$/;
             // Each path requests the queue-only job(s) that build or test it, by
             // the ci:<job> label ci-scope reads. Rules are broad on purpose: a
             // crate a job builds whole matches as a directory, and asking for a
@@ -211,10 +210,9 @@ jobs:
               [/^crates\/entry-points\/cli\/src\/main\.rs$/, ['ci:io-variants']],
             ];
             // The conformance lib's prose test (proofs/src/anchor/prose.rs) reads
-            // every tracked file under crates/ and tools/ and SURVEY.md, and the
-            // lean and conformance jobs compile the vendored pinc.
+            // every tracked file under crates/ and tools/ and SURVEY.md.
             const always = [
-              [/^(?:crates|tools)\/|^SURVEY\.md$|^vendor\/pinc\//, ['ci:lean', 'ci:conformance']],
+              [/^(?:crates|tools)\/|^SURVEY\.md$/, ['ci:lean', 'ci:conformance']],
             ];
             // Every queue-only job: what an unknown or unbounded diff requests.
             const every = [...new Set([...rules, ...always].flatMap(([, labels]) => labels))].sort();
