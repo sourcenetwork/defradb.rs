@@ -280,11 +280,13 @@ pub(crate) fn mint_auth_token(
     let identity = raw_identity_from_key_bytes(name, key_bytes)?;
     let audience = defra_http::audience_for_url(audience)
         .ok_or_else(|| Error::InvalidUrl(audience.to_owned(), "it names no host".to_owned()))?;
-    let token_bytes = identity::new_token(
+    // A CLI caller's key is not registered on the target node.
+    let token_bytes = identity::new_token_with_format(
         &identity,
         lifetime,
         Some(audience),
         authorized_account.map(str::to_string),
+        identity::TokenFormat::FullKey,
     )
     .map_err(|e| Error::InvalidIdentity(format!("failed to generate token: {}", e)))?;
 

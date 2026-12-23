@@ -95,9 +95,9 @@ impl IndexOperations for MockIndexOperations {
             collection_id: collection.to_string(),
             fields: fields
                 .into_iter()
-                .map(|field| IndexFieldInfo {
-                    name: field.name,
-                    direction: Some(if field.descending { "DESC" } else { "ASC" }.into()),
+                .map(|f| IndexFieldInfo {
+                    name: f.name,
+                    direction: Some(if f.descending { "DESC" } else { "ASC" }.to_string()),
                 })
                 .collect(),
             unique,
