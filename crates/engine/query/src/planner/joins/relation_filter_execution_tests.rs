@@ -1,3 +1,5 @@
+mod warnings;
+
 use async_trait::async_trait;
 use document::{DocID, Document, NormalValue};
 use schema::{

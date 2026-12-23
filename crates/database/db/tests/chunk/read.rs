@@ -257,23 +257,17 @@ fn source_filters_use_the_chunk_source_index() {
         let public = create_with_kind(&runner, "public", &paragraphs(3, "rivers")).await;
         create_with_kind(&runner, "secret", &paragraphs(2, "lakes")).await;
 
-        let query = format!(
-            r#"query {{ Article__body_chunk(filter: {{source: {{_docID: {{_in: ["{public}"]}}}}}}) {{ _docID }} }}"#
-        );
-        let data = run(&runner, &query).await;
-        assert_eq!(data["Article__body_chunk"].as_array().unwrap().len(), 3);
-
-        let plan = run(
-            &runner,
-            &format!("query @explain(type: execute) {{ Article__body_chunk(filter: {{source: {{_docID: {{_in: [\"{public}\"]}}}}}}) {{ _docID }} }}"),
-        )
-        .await;
-        let plan_text = plan.to_string();
-        assert!(
-            plan_text.contains("Article__body_chunk__sourceID_ASC"),
-            "{plan}"
-        );
-        assert!(!plan_text.contains("typeJoinOne"), "{plan}");
+        for predicate in [format!(r#"_eq: "{public}""#), format!(r#"_in: ["{public}"]"#)] {
+            let selection = format!(
+                "{{ Article__body_chunk(filter: {{source: {{_docID: {{{predicate}}}}}}}) {{ _docID }} }}"
+            );
+            let data = run(&runner, &format!("query {selection}")).await;
+            assert_eq!(data["Article__body_chunk"].as_array().unwrap().len(), 3);
+            let plan = run(&runner, &format!("query @explain(type: execute) {selection}")).await;
+            let plan_text = plan.to_string();
+            assert!(plan_text.contains("Article__body_chunk__sourceID_ASC"), "{plan}");
+            assert!(!plan_text.contains("typeJoinOne"), "{plan}");
+        }
 
         let by_kind = run(
             &runner,

@@ -3,6 +3,13 @@
 -- Rust: crates/engine/query/src/planner/builder/filter_prep.rs chunk_source_filter
 -- and crates/engine/query/src/plan/fk_lookup.rs scan.
 namespace ChunkSourceLookup
+-- Rust: crates/engine/query/src/plan/type_join/join_side.rs JoinSide::target.
+-- A target either declares a back-reference with its own flag or has none.
+def targetPrimary (back : Option Bool) : Bool := back.getD false
+-- A single-valued join checks a target key only for a real primary back-reference.
+theorem target_key (back : Option Bool) : targetPrimary back = true ↔ back = some true := by
+  -- Check a missing declaration and both possible declared flags.
+  cases back <;> simp [targetPrimary]
 -- Only generated chunks with a standalone source ID test may skip the join.
 def localId (chunk eligible : Bool) := chunk && eligible
 -- A match needs root access, a matching ID and, unless local, target access.

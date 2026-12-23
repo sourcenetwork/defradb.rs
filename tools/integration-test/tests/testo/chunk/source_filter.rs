@@ -104,6 +104,26 @@ fn source_doc_id_filters_use_the_source_index_and_parent_fields_join() {
         }
         .into(),
         Request {
+            request: Text::concat([
+                Text::from(format!(r#"query {{ {CHUNKS}(filter: {{_and: [{{source: {{_docID: {{_eq: ""#)),
+                Text::reference("public"),
+                Text::from(r#""}}}, {source: {kind: {_eq: "secret"}}}]}) { _docID } }"#),
+            ]),
+            expected_data: json!({ CHUNKS: [] }),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: Text::concat([
+                Text::from(format!(r#"query {{ {CHUNKS}(filter: {{_or: [{{source: {{_docID: {{_in: [""#)),
+                Text::reference("public"),
+                Text::from(r#""]}}}, {source: {kind: {_eq: "secret"}}}]}) { _docID } }"#),
+            ]),
+            expected_data: json!({ CHUNKS: m::length(5) }),
+            ..Default::default()
+        }
+        .into(),
+        Request {
             request: format!(
                 r#"query {{ {CHUNKS}(filter: {{source: {{kind: {{_eq: "public"}}}}}}) {{ _docID }} }}"#
             )
