@@ -2676,6 +2676,7 @@ dependencies = [
  "ciborium",
  "defra-core",
  "document",
+ "half",
  "proptest",
  "rapidhash",
  "schema",
@@ -3026,6 +3027,8 @@ dependencies = [
  "bytes",
  "defra-core",
  "futures",
+ "mantra-macros",
+ "prolly",
  "regolith",
  "storage",
  "thiserror 2.0.21",
@@ -3073,6 +3076,7 @@ dependencies = [
  "n0-future",
  "nuclei",
  "p2p",
+ "prolly",
  "proptest",
  "query",
  "rand 0.10.3",
@@ -3407,6 +3411,7 @@ dependencies = [
  "rapidhash",
  "regolith",
  "serde",
+ "serde_bytes",
  "sha1 0.11.0",
  "sha2 0.11.1",
  "telemetry",
@@ -5287,6 +5292,7 @@ dependencies = [
  "defra-harness",
  "defra-http",
  "defra-node",
+ "defra-p2p-adapter",
  "defra-pinc",
  "defra-version",
  "document",
@@ -5320,6 +5326,7 @@ dependencies = [
  "serial_test",
  "socket2",
  "storage",
+ "telemetry",
  "tempfile",
  "testo",
  "thiserror 2.0.21",
@@ -8850,9 +8857,8 @@ dependencies = [
 
 [[package]]
 name = "sagax"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7513dca51af76132347435f23d907dc191d5f05295e2f772139024aaafa93ca6"
+version = "0.1.2"
+source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
 dependencies = [
  "kovan",
  "rapidhash",
@@ -8867,9 +8873,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-cache"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe3b5d1700e654c00b35803217340b3108b190de518c06ce8e563c65343763d1"
+version = "0.1.2"
+source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
 dependencies = [
  "blake3",
  "kovan",
@@ -8886,9 +8891,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-core"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d51366e368aef06e67171bdfce5db737bd55ecb718b59f0764536cf9fdb65f1"
+version = "0.1.2"
+source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
 dependencies = [
  "blake3",
  "kovan",
@@ -8898,9 +8902,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-data"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "700c3fb9a775167cb3f057ee3ad09776deda4fac421fb216605353f9797f0bc5"
+version = "0.1.2"
+source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
 dependencies = [
  "blake3",
  "rapidhash",
@@ -8909,9 +8912,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-jit"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fef2f5aa0ff297687e09de8fbcbf9d01f8651148f4c86eeb0f6d69cc474dc89"
+version = "0.1.2"
+source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
 dependencies = [
  "blake3",
  "cranelift-codegen",
@@ -8925,9 +8927,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-plan"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e128b04503da2d797d4b72d264734ec4bc1691ff9583d0e05a7777ce604e7e44"
+version = "0.1.2"
+source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
 dependencies = [
  "blake3",
  "rapidhash",
@@ -8936,9 +8937,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-simd"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d909dc00fab4c026d6b49c2f3377248c7cdf50b418e7d46f7664e33ab5c1f2a"
+version = "0.1.2"
+source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
 dependencies = [
  "rapidhash",
  "sagax-core",
@@ -8946,9 +8946,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-vm"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fff62381317273eae95ed69a3c546098893c877102b7fe385534910c78a81603"
+version = "0.1.2"
+source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
 dependencies = [
  "blake3",
  "rapidhash",
@@ -10026,6 +10025,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry 0.34.0",
  "tracing-subscriber",
+ "workers",
 ]
 
 [[package]]

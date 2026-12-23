@@ -292,8 +292,9 @@ impl Planner {
         &self,
         plan: Box<dyn PlanNode>,
         collection: &CollectionVersion,
+        accepted: Option<vector_routing::AcceptedRows>,
     ) -> Box<dyn PlanNode> {
-        self.wrap_reporting_gate(plan, collection).0
+        self.wrap_reporting_gate(plan, collection, None, accepted).0
     }
 
     /// [`Self::maybe_wrap_with_acp_filter`], and whether it wrapped: whether
@@ -302,17 +303,8 @@ impl Planner {
         &self,
         plan: Box<dyn PlanNode>,
         collection: &CollectionVersion,
-    ) -> (Box<dyn PlanNode>, bool) {
-        self.wrap_reporting_gate_computing(plan, collection, None)
-    }
-
-    /// [`Self::wrap_reporting_gate`], computing `fields` on each document the
-    /// filter admits.
-    pub(super) fn wrap_reporting_gate_computing(
-        &self,
-        plan: Box<dyn PlanNode>,
-        collection: &CollectionVersion,
         fields: Option<crate::plan::AuthorizedFunctionFieldsHandle>,
+        accepted: Option<vector_routing::AcceptedRows>,
     ) -> (Box<dyn PlanNode>, bool) {
         if let Some(check) = self.chunk_read_check(collection) {
             return (Box::new(PermissionFilterNode::inherited(plan, check)), true);
@@ -327,6 +319,7 @@ impl Planner {
             self.acp_registration_projection.clone(),
             self.retry_inputs.clone(),
             fields,
+            accepted,
         );
         (plan, gated)
     }
@@ -477,17 +470,39 @@ impl Planner {
         // therefore always right. A non-empty scalar filter can change the
         // candidate set before the similarity order, so it takes the exhaustive
         // path; an empty filter selects every row and keeps vector routing.
+        // A passage search checks every chunk in its scan, so read rules drop
+        // none above it; it keeps routing.
         let rows_rejected_above_the_scan = filter_has_relations
+            || deferred_function_filter.is_some()
             || is_complex_filter
             || select.group_by.is_some()
             // prepare_filter removes computed aliases before classifying the filter.
             || select.filter.as_ref().is_some_and(|filter| filter.waits_for_scores())
-            || (self.acp.is_some() && collection.policy.is_some())
-            // A passage search checks every chunk in its scan, so read rules drop none above it.
-            || (collection.chunk_of.is_none() && self.app_gates_reads(&collection))
             || (collection.chunk_of.is_some() && select.doc_ids.is_some())
-            // The route reads chunks before their own app check could hide them.
             || self.chunks_gate_reads(&collection);
+
+        // A document policy or an app read check above the scan drops rows the
+        // scan cannot see, but unlike the shapes above it only drops them: it
+        // does not change which documents qualify or how they rank. So a
+        // protected collection still routes, and the routed scan fills a page
+        // of rows this check let through, widening the index search and finally
+        // reading the collection when it cannot. The check reports what it let
+        // through to [`vector_routing::AcceptedRows`], which the scan reads;
+        // without this the scan would stop at `k` emitted candidates and return
+        // a short page whenever some of them were hidden.
+        let read_gated = collection.chunk_of.is_none()
+            && ((self.acp.is_some() && collection.policy.is_some())
+                || self.app_gates_reads(&collection));
+
+        // A chunked similarity ranks parents by the chunks the index returned
+        // and counts its page in parents, before the read check above it runs.
+        // That page cannot be widened from here, so a protected collection
+        // keeps the exhaustive path for it.
+        let gated_chunk_rank = read_gated
+            && select.fields.iter().any(|field| {
+                matches!(field, Requestable::Similarity(similarity)
+                    if self.chunk_target(&collection, similarity).is_some())
+            });
 
         let mut warnings: Vec<GqlWarning> = Vec::new();
 
@@ -501,7 +516,7 @@ impl Planner {
                 .filter
                 .as_ref()
                 .is_some_and(|filter| !filter.conditions().is_empty());
-            if rows_rejected_above_the_scan || filter_has_conditions {
+            if rows_rejected_above_the_scan || gated_chunk_rank || filter_has_conditions {
                 if let Some(field) = warning_field {
                     warnings.push(vector_routing::vector_index_unused_warning_for_filter(
                         field,
@@ -587,6 +602,12 @@ impl Planner {
         let routes_chunks = chunk_scan.is_some();
         let routes_passages = passage_scan.is_some();
 
+        // A routed self scan under a read check fills its page with the rows
+        // the check let through, not with the candidates it emitted: one page
+        // of them is shared by the scan and the check above it.
+        let routed = !routes_chunks && !routes_passages && vector_route.is_some();
+        let accepted_rows = (routed && read_gated).then(vector_routing::AcceptedRows::new);
+
         // 1. Choose between IndexScanNode and ScanNode based on index availability
         let mut plan: Box<dyn PlanNode> = if let Some(scan) = chunk_scan.or(passage_scan) {
             scan
@@ -625,6 +646,9 @@ impl Planner {
             }
             if let Some(route) = vector_route {
                 scan = scan.with_vector_route(route);
+                if let Some(page) = &accepted_rows {
+                    scan = scan.with_vector_page(page.clone());
+                }
             } else if let Some(index) = self.chunk_source_index(select, &collection) {
                 scan = scan.with_chunk_source_index(index);
             }
@@ -867,7 +891,8 @@ impl Planner {
                     ),
                 )
             });
-            (plan, reads_gated) = self.wrap_reporting_gate_computing(plan, &collection, computing);
+            (plan, reads_gated) =
+                self.wrap_reporting_gate(plan, &collection, computing, accepted_rows);
             if let (true, Some(filter)) = (gated, deferred_function_filter) {
                 plan = Box::new(SelectNode::new(plan, scan_mapping.clone()).with_filter(filter));
             }

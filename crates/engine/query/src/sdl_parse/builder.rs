@@ -1140,6 +1140,7 @@ impl<'a> SdlParser<'a> {
                                     resident_codes: diskann
                                         .resident_codes
                                         .unwrap_or(defaults.resident_codes),
+                                    codes_only: diskann.codes_only.unwrap_or(defaults.codes_only),
                                 })
                             }
                             _ => None,

@@ -386,7 +386,7 @@ impl Planner {
 
         // Insert ACP permission filter for the child collection (if ACP-protected).
         let (gated_plan, reads_gated) =
-            self.wrap_reporting_gate_computing(child_plan, &target_collection, child_computing);
+            self.wrap_reporting_gate(child_plan, &target_collection, child_computing, None);
         child_plan = gated_plan;
         if let Some(filter) = child_deferred_filter {
             child_plan = Box::new(

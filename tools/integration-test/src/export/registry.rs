@@ -84,6 +84,19 @@ macro_rules! registry {
             })*
             Err(format!("no action for op {}", step.op))
         }
+
+        /// The action a scenario step is.
+        pub fn action_from_wire(step: &WireStep) -> crate::Result<Actions> {
+            $({
+                let variants: Vec<Variant> = vec![$($variant),+];
+                if variants.iter().any(|v| v.op == step.op) {
+                    return from_wire_harness::<$op>(step, &variants)
+                        .map(Actions::$op)
+                        .map_err(crate::Error::operation);
+                }
+            })*
+            Err(crate::Error::operation(format!("no action for op {}", step.op)))
+        }
     };
 }
 
@@ -156,6 +169,9 @@ registry! {
     NodeVersion => [v("node.version")],
     ObserveDocumentAccess => [v("dac.observeDocumentAccess")],
     OpenApiDocument => [v("http.openapiAlias").all(&["alias"]).implied(&[("alias", "true")]), v("http.openapi")],
+    HoldReplicatorChange => [v("replicator.holdChange")],
+    WhileReplicatorChangeHeld => [v("replicator.whileChangeHeld")],
+    AbandonReplicatorRemoval => [v("replicator.abandonRemoval")],
     Parallel => [v("scenario.expectPending").all(&["expectPending"]).implied(&[("expectPending", "true")]), v("action.parallel").when(all_safe), v("document.parallel")],
     PatchCollection => [v("schema.patchWhileCreating").all(&["collection", "document"]), v("schema.patchWithLensAsync").all(&["lens", "async"]).implied(&[("async", "true")]), v("schema.patchWithLens").all(&["lens"]), v("schema.patch")],
     PeerInfo => [v("peer.infoValidated").all(&["validated"]).implied(&[("validated", "true")]), v("peer.id").all(&["idOnly"]).implied(&[("idOnly", "true")]), v("peer.info")],
@@ -168,6 +184,7 @@ registry! {
     RefreshViews => [v("view.refresh")],
     Request => [v("query.execute")],
     Purge => [v("node.purge")],
+    ExpectHeldCompiledQueryRan => [v("node.expectHeldCompiledQueryRan")],
     Restart => [v("node.stop").all(&["stop"]).implied(&[("stop", "true")]), v("node.restart")],
     SetActiveCollectionVersion => [v("collection.setActiveVersion")],
     Start => [v("node.startNAC")],
@@ -193,5 +210,6 @@ registry! {
     WaitForIndexReady => [v("index.waitBuildCollections").all(&["expectedCount"]), v("index.waitBuilt").all(&["collection"]), v("index.waitBuildBlocked").all(&["blocked"]).implied(&[("blocked", "true")]), v("index.releaseBuildGate").all(&["releaseGate"]).implied(&[("releaseGate", "true")])],
     WaitForPeersEvents => [v("peer.events.start").all(&["start"]).implied(&[("start", "true")]), v("peer.awaitDisconnected").all(&["disconnected"]), v("peer.awaitReplicatorCompleted").all(&["replicatorCompleted"]), v("peer.awaitTopics")],
     WaitForSESync => [v("peer.awaitSESync")],
+    WaitCompiledQueryHeld => [v("node.waitCompiledQueryHeld")],
     WaitForSync => [v("peer.awaitMerge").all(&["docID", "blockCID"]), v("peer.awaitUpdateFields").all(&["updatedFields"]).implied(&[("updatedFields", "true")]), v("peer.awaitUpdates").all(&["docIDs"]), v("peer.awaitUpdate")],
 }

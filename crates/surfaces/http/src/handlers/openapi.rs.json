@@ -3039,25 +3039,6 @@
         "x-defra-permission": "dynamic"
       }
     },
-    "/graphql/ws": {
-      "get": {
-        "description": "GraphQL subscriptions over a WebSocket upgrade, which this server does not serve yet: the route answers 501 Not Implemented. Any method is accepted.",
-        "operationId": "get_graphql_ws",
-        "responses": {
-          "501": {
-            "description": "Not Implemented: subscriptions over a WebSocket are not served yet."
-          },
-          "default": {
-            "$ref": "#/components/responses/rust_error"
-          }
-        },
-        "security": [],
-        "tags": [
-          "graphql"
-        ],
-        "x-defra-permission": "exempt"
-      }
-    },
     "/health-check": {
       "get": {
         "description": "Served by this node. No description or request body is derived yet (#3263).",

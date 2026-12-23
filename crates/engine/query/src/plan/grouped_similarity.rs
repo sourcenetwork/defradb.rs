@@ -128,8 +128,8 @@ impl GroupedSimilarityNode {
         let mut budget = Budget::new(ROWS_PER_SLICE);
         while self.source.next().await? {
             budget.spend(1).await;
-            let row = self.source.value();
-            let Some((book, score)) = self.rank(row) else {
+            let row = self.source.take_value();
+            let Some((book, score)) = self.rank(&row) else {
                 continue;
             };
             if let Some(passages) = books.get_mut(book) {
@@ -159,7 +159,7 @@ impl GroupedSimilarityNode {
 
 fn insert_passage(
     passages: &mut Vec<ScoredPassage>,
-    row: &Doc,
+    row: Doc,
     score: DescendingScore,
     limit: usize,
 ) {
@@ -169,13 +169,7 @@ fn insert_passage(
         if passages.len() == limit {
             passages.pop();
         }
-        passages.insert(
-            position,
-            ScoredPassage {
-                score,
-                row: row.deep_clone(),
-            },
-        );
+        passages.insert(position, ScoredPassage { score, row });
     }
 }
 
@@ -213,6 +207,10 @@ impl PlanNode for GroupedSimilarityNode {
 
     fn value(&self) -> &Doc {
         &self.current
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current)
     }
 
     async fn close(&mut self) -> Result<()> {
