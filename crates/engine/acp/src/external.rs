@@ -585,8 +585,19 @@ impl ExternalDocumentAcp {
             };
             start = last.key();
             start.push(0);
-            for owed in &page {
-                let key = owed.key();
+            for read in &page {
+                let key = read.key();
+                // A child settled earlier in the pass may have settled this
+                // one first (`settle_awaited`): what the page holds is old.
+                let current = if held::settles_others(&page) {
+                    self.owed(&read.policy_id, &read.resource_name, &read.doc_id)
+                        .await?
+                } else {
+                    Some(read.clone())
+                };
+                let Some(owed) = &current else {
+                    continue;
+                };
                 let staged_only = match mode {
                     RedriveMode::StagedOnly => true,
                     RedriveMode::AllNonFinalFrom(from) => key.as_slice() < from,

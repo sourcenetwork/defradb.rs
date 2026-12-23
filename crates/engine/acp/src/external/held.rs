@@ -20,6 +20,12 @@ use crate::pending::PendingRegistration;
 /// The most registrations one pass keeps to try again after its changes.
 pub(super) const MAX_RETRIED_HELD: usize = 256;
 
+/// Whether settling one of `page` may settle another record first.
+pub(super) fn settles_others(page: &[PendingRegistration]) -> bool {
+    page.iter()
+        .any(|owed| owed.gated && !owed.relationships.is_empty())
+}
+
 /// What a registration waits for.
 enum Wait {
     Registration(Box<PendingRegistration>),
