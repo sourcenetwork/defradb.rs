@@ -199,6 +199,11 @@ static FAMILIES: [Family; 26] = [
     // (`keys::index_pending_log`), with and without the namespace.
     family(b"d/iplog/", &[], Class::Log),
     family(b"/iplog/", &[], Class::Log),
+    // A sync query's log of documents its tree owes an update: its head and
+    // rows (`keys::sync_query::sync_query_log`), with and without the
+    // namespace.
+    family(b"d/sqlog/", &[], Class::Log),
+    family(b"/sqlog/", &[], Class::Log),
     // One index's entries, with and without the datastore namespace.
     family(
         b"d/index/",
