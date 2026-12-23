@@ -359,12 +359,18 @@ where
         else {
             return Ok(());
         };
+        let runner = self.for_query(request);
         // A root this node holds no collection for, `_commits` among them, has no
         // vector index to consult: the open check decides, as it did before.
-        let Ok(collection) = self.get_collection(&select.collection_name).await else {
+        let Some(collection) = runner
+            .effective_provider()
+            .get_collection(&select.collection_name)
+            .await?
+        else {
             return Ok(());
         };
-        self.refuse_graph_only_through_relations(&select, &collection)
+        runner
+            .refuse_graph_only_through_relations(&select, &collection)
             .await
     }
 

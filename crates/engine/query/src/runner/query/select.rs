@@ -96,6 +96,10 @@ where
         // Handle CID-based time-travel queries
         if let Some(ref cids) = select.cid {
             if cids.is_empty() {
+                // The refusal still runs, so `cid: []` is refused like `docID: []`.
+                let collection = self.get_collection(&select.collection_name).await?;
+                self.refuse_graph_only_through_relations(select, &collection)
+                    .await?;
                 return Ok(JsonValue::Array(vec![]));
             }
             return self

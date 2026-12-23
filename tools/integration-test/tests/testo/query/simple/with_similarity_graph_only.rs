@@ -416,6 +416,23 @@ fn a_graph_only_doc_id_query_asking_for_a_version_is_refused() {
     run(integration_test::scenario_id!(), actions);
 }
 
+/// An empty `cid` list returns no rows, so it must still be refused rather
+/// than skipping the graph-only check.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.answered_by_the_index")]
+fn a_graph_only_empty_cid_query_on_a_vector_index_is_refused() {
+    let mut actions = indexed_with_a_pending_write();
+    actions.push(
+        Request {
+            request: r#"query { User(cid: [], order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }"#.into(),
+            expected_error: Some(UNROUTED_ERROR.into()),
+            ..Default::default()
+        }
+        .into(),
+    );
+    run(integration_test::scenario_id!(), actions);
+}
+
 /// An index that keeps no pending writes has nothing to skip, so the option
 /// changes nothing, routed or not, the collection fallback included.
 #[test]

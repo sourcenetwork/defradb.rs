@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
@@ -10,6 +12,7 @@ use crate::planner::Planner;
 use crate::query_parse::ExplainType;
 use crate::txn::TransactionRegistry;
 
+use super::super::fetcher::FetcherWrapper;
 use super::super::plan;
 use super::super::{DocFetcher, QueryRunner};
 
@@ -23,6 +26,7 @@ where
         &self,
         select: &Select,
         explain_type: ExplainType,
+        fetcher: &dyn DocFetcher,
     ) -> Result<JsonValue> {
         // Handle encrypted search queries - return a simple seScanNode explanation
         if select.is_encrypted {
@@ -142,7 +146,7 @@ where
         {
             // Use the Planner for views, nested selections, index usage, relation aggregates,
             // relation filters/ordering, similarity, or secondary relation IDs
-            self.explain_nested_select(select, &collection, explain_type)
+            self.explain_nested_select(select, &collection, explain_type, fetcher)
                 .await
         } else {
             // Explain simple query plan
@@ -156,6 +160,7 @@ where
         select: &Select,
         root_collection: &CollectionVersion,
         explain_type: ExplainType,
+        fetcher: &dyn DocFetcher,
     ) -> Result<JsonValue> {
         // Build the plan using the Planner
         let provider = self.effective_provider();
@@ -169,6 +174,7 @@ where
 
         let mut planner = Planner::new(collections)
             .with_query_limits(self.query_limits)
+            .with_fetcher(Arc::new(FetcherWrapper::new(fetcher)))
             .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_cutters(self.cutters.clone());
         if explain_type == ExplainType::Predict {

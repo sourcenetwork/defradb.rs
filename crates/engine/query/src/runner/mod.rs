@@ -956,7 +956,12 @@ where
                 // `GROUP` is no field at all: its members are the parent's own.
                 let target = match (nested.is_group(), nested.general_join.is_some()) {
                     (true, _) => Some(collection.clone()),
-                    (false, true) => self.get_collection(&nested.collection_name).await.ok(),
+                    // Only an absent collection skips the branch; a provider failure propagates.
+                    (false, true) => {
+                        self.effective_provider()
+                            .get_collection(&nested.collection_name)
+                            .await?
+                    }
                     (false, false) => {
                         self.related_collection(&collection, &nested.field.name, &mut collections)
                             .await?

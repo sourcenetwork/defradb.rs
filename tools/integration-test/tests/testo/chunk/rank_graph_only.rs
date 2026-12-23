@@ -127,7 +127,7 @@ fn an_untrained_graph_only_chunk_page_reads_the_collection() {
 /// A docID query is not routed, so a graph-only one on a chunk index that
 /// keeps pending writes is refused rather than scored exactly.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk.refused_by_the_index")]
 fn a_graph_only_doc_id_query_on_a_chunk_index_is_refused() {
     run(
         integration_test::scenario_id!(),
@@ -163,7 +163,7 @@ fn a_graph_only_doc_id_query_on_a_chunk_index_is_refused() {
 /// `@chunk` field: the child does not route through the chunk index, so a
 /// graph-only query would otherwise score every chunk exactly.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk.refused_by_the_index")]
 fn a_nested_graph_only_query_on_a_chunk_index_is_refused() {
     let mut actions = vec![
         model_embedded(&[]),
@@ -213,7 +213,7 @@ fn a_nested_graph_only_query_on_a_chunk_index_is_refused() {
 /// the index does not answer, so a graph-only grouped query on a chunk index
 /// that keeps pending writes is refused as well.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk.refused_by_the_index")]
 fn a_graph_only_grouped_chunk_query_is_refused() {
     let mut actions = articles(UNTRAINED_DISKANN);
     actions.push(
@@ -229,7 +229,7 @@ fn a_graph_only_grouped_chunk_query_is_refused() {
 
 /// A GROUP's similarity reads the parent's chunk index, so it is refused the same way.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk.refused_by_the_index")]
 fn a_graph_only_grouped_query_on_a_chunk_embedding_is_refused() {
     let mut actions = articles(UNTRAINED_DISKANN);
     actions.push(

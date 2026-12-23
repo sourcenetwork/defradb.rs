@@ -254,6 +254,8 @@ impl Planner {
             && !nested_select.exhaustive
             && nested_select.group_by.is_none()
             && !target_collection.reads_are_gated()
+            // A child read validator sits above the scan, so routing would hide its check.
+            && !self.app_gates_reads(&target_collection)
             && select.group_by.is_none()
             && !select
                 .order_by

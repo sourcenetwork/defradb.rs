@@ -88,8 +88,11 @@ where
         let collections = self.prediction_collections().await?;
         let mut operation_children = Vec::with_capacity(selects.len());
         let mut prediction = Prediction::default();
+        let fetcher = self.read_fetcher();
         for select in selects {
-            let select_explain = self.explain_select(&select, ExplainType::Predict).await?;
+            let select_explain = self
+                .explain_select(&select, ExplainType::Predict, fetcher.as_ref())
+                .await?;
             prediction.merge(
                 self.predict_select(&select, &collections, caller_identity.clone())
                     .await?,
