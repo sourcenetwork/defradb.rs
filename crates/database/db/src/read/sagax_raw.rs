@@ -109,6 +109,8 @@ pub(crate) struct RawCollectionStream {
     collection: Collection,
     datastore: NamespaceView,
     systemstore: NamespaceView,
+    acpstore: NamespaceView,
+    read_only: bool,
     iter: Option<Box<dyn KvIterator>>,
     prefix_len: usize,
     show_deleted: bool,
@@ -123,10 +125,12 @@ pub(crate) struct RawCollectionStream {
 }
 
 impl RawCollectionStream {
+    #[allow(clippy::too_many_arguments)]
     async fn open(
         collection: Collection,
         datastore: NamespaceView,
         systemstore: NamespaceView,
+        acpstore: NamespaceView,
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
@@ -142,6 +146,8 @@ impl RawCollectionStream {
             collection,
             datastore,
             systemstore,
+            acpstore,
+            read_only,
             iter: Some(iter),
             prefix_len,
             show_deleted,
@@ -283,6 +289,20 @@ impl RawDocStream for RawCollectionStream {
         resolve_doc_ids_with_store(&self.systemstore, short_ids).await
     }
 
+    fn open_access_session(
+        &self,
+        acp: &Arc<dyn acp::DocumentACP>,
+        scope: &acp::ReadAccessScope,
+    ) -> Option<Box<dyn acp::ReadAccessSession>> {
+        let mut bound_scope = scope.clone();
+        bound_scope.read_only = self.read_only;
+        Some(acp::open_read_session(
+            acp.clone(),
+            bound_scope,
+            Some(self.acpstore.clone()),
+        ))
+    }
+
     async fn close(&mut self) -> Result<()> {
         self.exhausted = true;
         self.held = None;
@@ -337,6 +357,8 @@ pub(crate) struct RawIndexStream {
     collection: Collection,
     datastore: NamespaceView,
     systemstore: NamespaceView,
+    acpstore: NamespaceView,
+    read_only: bool,
     params: IndexScanParams,
     active_iter: Option<ActiveIndexIter>,
     in_pending: Option<InScanState>,
@@ -366,6 +388,7 @@ impl RawIndexStream {
         collection: Collection,
         datastore: NamespaceView,
         systemstore: NamespaceView,
+        acpstore: NamespaceView,
         params: &IndexScanParams,
         opts: RawIndexStreamOpts<'_>,
         read_only: bool,
@@ -508,6 +531,8 @@ impl RawIndexStream {
             collection,
             datastore,
             systemstore,
+            acpstore,
+            read_only,
             params: params.clone(),
             active_iter,
             in_pending,
@@ -694,6 +719,20 @@ impl RawDocStream for RawIndexStream {
         resolve_doc_ids_with_store(&self.systemstore, short_ids).await
     }
 
+    fn open_access_session(
+        &self,
+        acp: &Arc<dyn acp::DocumentACP>,
+        scope: &acp::ReadAccessScope,
+    ) -> Option<Box<dyn acp::ReadAccessSession>> {
+        let mut bound_scope = scope.clone();
+        bound_scope.read_only = self.read_only;
+        Some(acp::open_read_session(
+            acp.clone(),
+            bound_scope,
+            Some(self.acpstore.clone()),
+        ))
+    }
+
     async fn close(&mut self) -> Result<()> {
         self.exhausted = true;
         self.held = None;
@@ -754,6 +793,16 @@ impl RawDocStream for AutoCommitRawStream {
         }
     }
 
+    fn open_access_session(
+        &self,
+        acp: &Arc<dyn acp::DocumentACP>,
+        scope: &acp::ReadAccessScope,
+    ) -> Option<Box<dyn acp::ReadAccessSession>> {
+        self.inner
+            .as_ref()
+            .and_then(|inner| inner.open_access_session(acp, scope))
+    }
+
     async fn close(&mut self) -> Result<()> {
         let closed = match self.inner.take() {
             Some(mut inner) => inner.close().await,
@@ -780,6 +829,7 @@ pub(crate) struct AutocommitScope {
     collection: Collection,
     datastore: NamespaceView,
     systemstore: NamespaceView,
+    acpstore: NamespaceView,
 }
 
 impl AutocommitScope {
@@ -792,11 +842,21 @@ impl AutocommitScope {
             .new_txn(true)
             .await
             .map_err(|e| QueryError::execution(format!("failed to create txn: {e}")))?;
+        let acpstore = match txn.acpstore() {
+            Ok(store) => store,
+            Err(e) => {
+                let _ = txn.discard();
+                return Err(QueryError::execution(format!(
+                    "failed to open acpstore: {e}"
+                )));
+            }
+        };
         match get_collection_with_lazy_load_query(&txn, collection_name).await {
             Ok((collection, datastore, systemstore)) => {
                 if !raw_stream_matches(&collection, expected_version_id) {
                     drop(datastore);
                     drop(systemstore);
+                    drop(acpstore);
                     let _ = txn.discard();
                     return Ok(None);
                 }
@@ -805,9 +865,11 @@ impl AutocommitScope {
                     collection,
                     datastore,
                     systemstore,
+                    acpstore,
                 }))
             }
             Err(e) => {
+                drop(acpstore);
                 let _ = txn.discard();
                 Err(e)
             }
@@ -835,6 +897,7 @@ impl AutocommitScope {
     pub(crate) fn discard(self) {
         drop(self.datastore);
         drop(self.systemstore);
+        drop(self.acpstore);
         let _ = self.txn.discard();
     }
 
@@ -849,11 +912,13 @@ impl AutocommitScope {
             collection,
             datastore,
             systemstore,
+            acpstore,
         } = self;
         match RawCollectionStream::open(
             collection,
             datastore,
             systemstore,
+            acpstore,
             show_deleted,
             need_doc_id,
             limit_hint,
@@ -882,6 +947,7 @@ impl AutocommitScope {
             collection,
             datastore,
             systemstore,
+            acpstore,
         } = self;
         let stream_res = async {
             if opts.check_owed {
@@ -895,9 +961,16 @@ impl AutocommitScope {
                     return Ok(None);
                 }
             }
-            let maybe_stream =
-                RawIndexStream::open(collection, datastore, systemstore, params, opts, true)
-                    .await?;
+            let maybe_stream = RawIndexStream::open(
+                collection,
+                datastore,
+                systemstore,
+                acpstore,
+                params,
+                opts,
+                true,
+            )
+            .await?;
             Ok(maybe_stream.map(|s| Box::new(s) as Box<dyn RawDocStream>))
         }
         .await;
@@ -960,10 +1033,14 @@ pub(crate) async fn open_txn_raw_collection_stream(
         return Ok(None);
     }
     let read_only = txn.is_readonly().unwrap_or(false);
+    let acpstore = txn
+        .acpstore()
+        .map_err(|e| QueryError::execution(format!("failed to open acpstore: {e}")))?;
     let stream = RawCollectionStream::open(
         collection,
         datastore,
         systemstore,
+        acpstore,
         show_deleted,
         need_doc_id,
         limit_hint,
@@ -997,7 +1074,18 @@ pub(crate) async fn open_txn_raw_index_stream(
         }
     }
     let read_only = txn.is_readonly().unwrap_or(false);
-    let maybe_stream =
-        RawIndexStream::open(collection, datastore, systemstore, params, opts, read_only).await?;
+    let acpstore = txn
+        .acpstore()
+        .map_err(|e| QueryError::execution(format!("failed to open acpstore: {e}")))?;
+    let maybe_stream = RawIndexStream::open(
+        collection,
+        datastore,
+        systemstore,
+        acpstore,
+        params,
+        opts,
+        read_only,
+    )
+    .await?;
     Ok(maybe_stream.map(|s| Box::new(s) as Box<dyn RawDocStream>))
 }

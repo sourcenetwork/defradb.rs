@@ -250,10 +250,11 @@ impl QueryRunner {
         let parsed = match start {
             Start::Remembered(remembered) => {
                 if delegation.is_none() {
-                    if let Some(response) =
-                        self.answer_remembered(turn, &request, &remembered).await
+                    if let Some(turned) = self
+                        .answer_remembered(turn, &request, &remembered)
+                        .await
                     {
-                        return Turned::Done(response);
+                        return turned;
                     }
                 }
                 None

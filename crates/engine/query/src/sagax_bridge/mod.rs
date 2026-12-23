@@ -1,5 +1,6 @@
 //! Embedded `sagax` vectorized/JIT query engine bridge for DefraDB.
 
+pub(crate) mod access;
 pub(crate) mod binding;
 pub mod dialect;
 pub mod exec;
@@ -42,12 +43,14 @@ const REMEMBERED_SHARE: u64 = 16;
 /// Default cap on the on-disk plan cache.
 pub const DEFAULT_MAX_DISK_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Whether `collection` can be served directly by the raw `sagax` fast path
-/// (no ACP policy or bound policy CID, not a view, not a chunk collection,
-/// and not embedded-only).
+/// Whether `collection` can be served by the `sagax` compiled fast path.
+///
+/// Policied collections (`collection.policy.is_some()`) are supported via
+/// `PlanNode::AccessGate` and bitmask evaluation; collections with an
+/// unresolved `policy_cid` (`policy.is_none()`), views, chunk collections,
+/// and embedded-only collections stay on the existing engine.
 pub fn is_sagax_eligible_collection(collection: &CollectionVersion) -> bool {
-    collection.policy.is_none()
-        && collection.policy_cid.is_none()
+    (collection.policy.is_some() || collection.policy_cid.is_none())
         && collection.query.is_none()
         && collection.chunk_of.is_none()
         && !collection.is_embedded_only
@@ -616,6 +619,14 @@ impl SagaxRuntime {
         self.binding(collection)?;
         let artifact = PlanArtifact::decode(wire)
             .map_err(|e| QueryError::execution(format!("plan artifact decode failed: {e}")))?;
+        let spec = sagax::decode_plan(&artifact.plan_bytes)
+            .map_err(|e| QueryError::execution(format!("plan artifact plan decode failed: {e}")))?;
+        let snap = self.bindings.load();
+        if !sharing::peer_plan_respects_policies(&spec.root, None, &snap) {
+            return Err(QueryError::execution(
+                "plan artifact refused: policied collection scan missing valid AccessGate",
+            ));
+        }
         let key = self
             .engine
             .import_plan_artifact(&artifact, ArtifactOrigin::RemotePeer, true)

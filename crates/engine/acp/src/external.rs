@@ -362,11 +362,12 @@ impl ExternalDocumentAcp {
             )
             .await?
         };
-        match (denial, identity) {
+        match (denial, identity.did()) {
             (OwedDenial::None, _) => Ok(false),
-            (OwedDenial::Always | OwedDenial::Archived, _)
-            | (OwedDenial::UnlessOwner, Identity::Anonymous) => Ok(true),
-            (OwedDenial::UnlessOwner, Identity::Authenticated(actor)) => {
+            (OwedDenial::Always | OwedDenial::Archived, _) | (OwedDenial::UnlessOwner, None) => {
+                Ok(true)
+            }
+            (OwedDenial::UnlessOwner, Some(actor)) => {
                 let owner = self
                     .provider
                     .get_doc_owner(policy_id, resource_name, object_id)

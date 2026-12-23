@@ -140,84 +140,132 @@ fn pinned_version_and_toctou_cannot_bypass_acp_via_sagax() {
             cursor_seek: None,
         };
 
-        // 1. Direct fetcher boundary checks: stale v1 AND active policy-protected v2
-        // must both be declined (`Ok(None)`) across all four raw-stream fetchers.
+        // 1. Direct fetcher boundary checks: stale policy-less v1 must be declined
+        // (`Ok(None)`) across all four raw-stream fetchers, while active policy-protected
+        // v2 opens a stream whose reads are gated by `AccessGate`.
         let lensed_auto = LensedAutoCommitFetcher::new(db.clone());
         let plain_auto = AutoCommitFetcher::new(db.clone());
-        for expected in [v1.version_id.as_str(), v2.version_id()] {
-            assert!(
-                lensed_auto
-                    .open_raw_collection_stream("Secret", expected, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "LensedAutoCommitFetcher must decline collection stream for {expected}"
-            );
-            assert!(
-                lensed_auto
-                    .open_raw_index_stream("Secret", expected, &index_params, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "LensedAutoCommitFetcher must decline index stream for {expected}"
-            );
-            assert!(
-                plain_auto
-                    .open_raw_collection_stream("Secret", expected, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "AutoCommitFetcher must decline collection stream for {expected}"
-            );
-            assert!(
-                plain_auto
-                    .open_raw_index_stream("Secret", expected, &index_params, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "AutoCommitFetcher must decline index stream for {expected}"
-            );
-        }
+        assert!(
+            lensed_auto
+                .open_raw_collection_stream("Secret", v1.version_id.as_str(), false, false, None)
+                .await
+                .unwrap()
+                .is_none(),
+            "LensedAutoCommitFetcher must decline stale collection stream for v1"
+        );
+        assert!(
+            lensed_auto
+                .open_raw_index_stream(
+                    "Secret",
+                    v1.version_id.as_str(),
+                    &index_params,
+                    false,
+                    false,
+                    None
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "LensedAutoCommitFetcher must decline stale index stream for v1"
+        );
+        assert!(
+            plain_auto
+                .open_raw_collection_stream("Secret", v1.version_id.as_str(), false, false, None)
+                .await
+                .unwrap()
+                .is_none(),
+            "AutoCommitFetcher must decline stale collection stream for v1"
+        );
+        assert!(
+            plain_auto
+                .open_raw_index_stream(
+                    "Secret",
+                    v1.version_id.as_str(),
+                    &index_params,
+                    false,
+                    false,
+                    None
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "AutoCommitFetcher must decline stale index stream for v1"
+        );
 
         let ro_txn = db.new_txn(true).await.unwrap();
         let lensed_txn = LensedDocFetcher::new(db.clone(), ro_txn, db.lens_store().clone());
-        for expected in [v1.version_id.as_str(), v2.version_id()] {
-            assert!(
-                lensed_txn
-                    .open_raw_collection_stream("Secret", expected, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(
-                lensed_txn
-                    .open_raw_index_stream("Secret", expected, &index_params, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-        }
+        assert!(
+            lensed_txn
+                .open_raw_collection_stream("Secret", v1.version_id.as_str(), false, false, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            lensed_txn
+                .open_raw_index_stream(
+                    "Secret",
+                    v1.version_id.as_str(),
+                    &index_params,
+                    false,
+                    false,
+                    None
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
         drop(lensed_txn);
 
         let ro_txn = db.new_txn(true).await.unwrap();
         let plain_txn = DbDocFetcher::new(ro_txn);
-        for expected in [v1.version_id.as_str(), v2.version_id()] {
-            assert!(
-                plain_txn
-                    .open_raw_collection_stream("Secret", expected, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(
-                plain_txn
-                    .open_raw_index_stream("Secret", expected, &index_params, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-        }
+        assert!(
+            plain_txn
+                .open_raw_collection_stream("Secret", v1.version_id.as_str(), false, false, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            plain_txn
+                .open_raw_index_stream(
+                    "Secret",
+                    v1.version_id.as_str(),
+                    &index_params,
+                    false,
+                    false,
+                    None
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
         drop(plain_txn);
+
+        // 1b. Active policied v2 answered via sagax hides secret from stranger, reveals to owner.
+        let rt_active = Arc::new(SagaxRuntime::new(SagaxConfig::default()).unwrap());
+        let active_runner = QueryRunner::with_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+        )
+        .with_acp(acp.clone())
+        .with_sagax(rt_active.clone());
+        let mut stranger_req =
+            QueryRequest::new(r#"query { Secret(filter: {tag: {_eq: "top"}}) { tag note } }"#);
+        stranger_req.identity = Some(stranger_did());
+        let stranger_resp = active_runner.execute(stranger_req).await;
+        assert!(!stranger_resp.has_errors(), "{:?}", stranger_resp.errors);
+        assert_eq!(stranger_resp.data, Some(serde_json::json!({ "Secret": [] })));
+        let mut owner_req =
+            QueryRequest::new(r#"query { Secret(filter: {tag: {_eq: "top"}}) { tag note } }"#);
+        owner_req.identity = Some(owner_did());
+        let owner_resp = active_runner.execute(owner_req).await;
+        assert!(!owner_resp.has_errors(), "{:?}", owner_resp.errors);
+        assert_eq!(
+            owner_resp.data,
+            Some(serde_json::json!({ "Secret": [{ "tag": "top", "note": "classified" }] }))
+        );
+        assert_eq!(rt_active.stats().answered, 2);
 
         // 2. Embedded runner with pinned v1 (no policy) must NOT answer via sagax.
         let rt_pinned = Arc::new(SagaxRuntime::new(SagaxConfig::default()).unwrap());
@@ -928,6 +976,14 @@ impl RawDocStream for FaultyRawStream {
         Ok(vec![None; short_ids.len()])
     }
 
+    fn open_access_session(
+        &self,
+        _acp: &Arc<dyn acp::DocumentACP>,
+        _scope: &acp::ReadAccessScope,
+    ) -> Option<Box<dyn acp::ReadAccessSession>> {
+        None
+    }
+
     async fn close(&mut self) -> QueryResult<()> {
         Ok(())
     }
@@ -1390,8 +1446,8 @@ fn p2p_compiled_query_catalog_excludes_protected_view_chunk_and_embedded_collect
             "plain public collection must be registered"
         );
         assert!(
-            !rt.has_binding(&private.version_id),
-            "policy-protected collection must be excluded from compiled-query catalog"
+            rt.has_binding(&private.version_id),
+            "policy-protected collection is registered for AccessGate-compiled queries"
         );
         assert!(
             !rt.has_binding(&embedded_only.version_id),
