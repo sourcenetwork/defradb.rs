@@ -10,6 +10,7 @@
 //! Everything here runs at the network edge; the gate's reads cross to a
 //! database worker once per push (`db::DB::view_push_arrival`).
 
+mod budget;
 mod group;
 mod intake;
 mod receiver;

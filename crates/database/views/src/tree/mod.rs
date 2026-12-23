@@ -22,6 +22,5 @@ pub use edits::TreeEdits;
 pub use from_positions::{
     build_in_memory, change_storage, persist, served_tree, ServedTree, TreeNodes,
 };
-pub(crate) use root_key::delete_root;
 pub use root_key::{drop_trees, persisted_root, read_node, start, PersistedRoot};
 pub use tree_key::{parse_tree_key, tree_key, TREE_KEY_LEN};

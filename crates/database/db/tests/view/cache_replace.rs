@@ -2,6 +2,7 @@ use super::ReplaceViewCache;
 use crate::database::action::refresh_generation;
 use crate::{Action, ActionStatus, Error, DB};
 use competing_store::{namespaced, CompetingStore};
+use query::fetcher::ViewCacheStream;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use storage::corekv::{
@@ -63,10 +64,13 @@ impl RetryAttemptFn for DeleteBeforeCommit {
 
 async fn assert_empty_cache(db: &DB, root: u32) {
     let txn = db.new_txn(true).await.unwrap();
-    let rows = views::read_cache_items(&txn.headstore().unwrap(), &txn.datastore().unwrap(), root)
-        .await
-        .unwrap();
-    assert!(rows.is_empty());
+    let mut stream =
+        views::CacheStream::open(&txn.headstore().unwrap(), &txn.datastore().unwrap(), root)
+            .await
+            .unwrap();
+    let page = stream.next_page(1, usize::MAX).await.unwrap();
+    assert!(page.items.is_empty());
+    assert!(page.exhausted);
 }
 
 /// The key of the `index`th row the view `root` serves.
@@ -509,16 +513,19 @@ fn a_view_selected_before_an_in_place_query_change_cannot_claim_the_new_generati
         db.refresh_views(crate::CollectionSelector::all()).await.unwrap();
         assert!(db.list_actions().await.unwrap().is_empty());
         let txn = db.new_txn(true).await.unwrap();
-        let rows = views::read_cache_items(
+        let mut stream = views::CacheStream::open(
             &txn.headstore().unwrap(),
             &txn.datastore().unwrap(),
             selected.root_id,
         )
         .await
         .unwrap();
-        let rows: Vec<serde_json::Value> = rows
+        let page = stream.next_page(usize::MAX, usize::MAX).await.unwrap();
+        assert!(page.exhausted);
+        let rows: Vec<serde_json::Value> = page
+            .items
             .iter()
-            .map(|row| serde_json::from_slice(row).unwrap())
+            .map(|item| serde_json::from_slice(&item.bytes).unwrap())
             .collect();
         assert_eq!(rows, vec![serde_json::json!({"value": 11})]);
     })
@@ -1147,10 +1154,10 @@ impl RetryAttemptFn for OverlappingRefresh {
                     .await?;
             } else {
                 // The longer refresh switched the view first: the shorter one
-                // scanned the generation it replaced and wrote, so it re-runs.
+                // read the h/vg/ record it rewrites, so it re-runs.
                 assert_eq!(
                     txn.previous_conflict().unwrap().access,
-                    regolith::Access::ScannedThenWrote,
+                    regolith::Access::Read,
                 );
             }
             Ok(result)

@@ -29,7 +29,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View maintenance after the commit",
         name: "INV_NoReadUnderPolicy / INV_NoOwedUnderPolicy / INV_NotMaintainedUnderPolicy / INV_RestFollows / INV_BuildFollows: the drain never reads a source while it has a policy, nothing is owed or maintained under one, and a maintained view that owes nothing reflects every write, those made while it was not maintained included",
         axis: Tla,
-        anchor: "crates/database/db/src/owed/note.rs owe; crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version",
+        anchor: "crates/database/db/src/owed/note.rs owe; crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version; crates/database/views/src/eligibility/mod.rs view_sync_eligibility",
         model_ref: "MC_ViewMaintenancePolicyGate_{Green,Red_ResumeOnRemoval,Red_KeepNotes,Red_NoteUnderPolicy,Red_BuildIgnoresPolicy}.cfg",
         tiers: &[Boundary],
         bound_by: "",

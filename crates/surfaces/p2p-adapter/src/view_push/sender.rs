@@ -14,18 +14,19 @@ use p2p::message::{
     VIEW_PUSH_INLINE_BUDGET,
 };
 use p2p::rt::mpsc;
-use p2p::sync::receive_gate::ArrivalRefusal;
 use p2p::transport::PeerId;
 use p2p::{DefraTopic, P2PTransport};
 
+use super::budget::{queued_size, QueueBudget, QUEUE_BYTES};
 use super::receiver::{receive_broadcast, ViewPushReceiver};
-use super::refusals::{RefusedPush, ViewPushRefusals};
+use super::refusals::{refusal_reason, RefusedPush, ViewPushRefusals};
 use super::{view_push_protocol, MAX_VIEW_PUSH_REPLY, VIEW_PUSH_DEADLINE};
 use crate::{P2PError, P2PResult};
 
-/// How many committed pages' versions wait for the sender at most; a page
-/// past that is not pushed, and the group's next version carries its output.
-const QUEUE: usize = 256;
+/// How many committed pages may wait for the sender, whatever their size;
+/// what bounds the queue is its byte budget ([`QUEUE_BYTES`]). A page past
+/// either is not pushed, and the group's next version carries its output.
+const QUEUE_PAGES: usize = 4096;
 
 /// Sends this node's view versions, and judges the broadcasts it receives.
 pub struct ViewPusher {
@@ -35,7 +36,8 @@ pub struct ViewPusher {
     signer: MessageSigner,
     receiver: ViewPushReceiver,
     refusals: ViewPushRefusals,
-    queue: mpsc::Sender<db::WrittenVersions>,
+    queue: mpsc::Sender<(db::WrittenVersions, usize)>,
+    queued: QueueBudget,
 }
 
 impl ViewPusher {
@@ -49,7 +51,7 @@ impl ViewPusher {
         intake: super::IntakeCell,
         edge: &edge::Edge,
     ) -> (Arc<Self>, edge::Service) {
-        let (queue, mut written) = mpsc::channel(QUEUE);
+        let (queue, mut written) = mpsc::channel(QUEUE_PAGES);
         let pusher = Arc::new(Self {
             receiver: ViewPushReceiver::new(Arc::clone(&db), intake),
             signer: transport.message_signer(),
@@ -58,14 +60,16 @@ impl ViewPusher {
             coordinator,
             refusals: ViewPushRefusals::default(),
             queue,
+            queued: QueueBudget::new(QUEUE_BYTES),
         });
         let sending = Arc::downgrade(&pusher);
         let service = edge.spawn_service(async move {
-            while let Some(versions) = written.recv().await {
+            while let Some((versions, size)) = written.recv().await {
                 let Some(pusher) = sending.upgrade() else {
                     return;
                 };
                 pusher.send(versions).await;
+                pusher.queued.release(size);
             }
         });
         db.set_view_version_sender(Arc::new(Queue(Arc::downgrade(&pusher))));
@@ -75,6 +79,12 @@ impl ViewPusher {
     /// Every refusal this node's pushes got.
     pub fn refusals(&self) -> Vec<RefusedPush> {
         self.refusals.snapshot()
+    }
+
+    /// The bytes of committed pages' versions that wait for the sender or
+    /// are being pushed now: 0 once every page's pushes are answered.
+    pub fn pending_bytes(&self) -> usize {
+        self.queued.used()
     }
 
     /// Subscribes to the topics of the views among `collection_ids`
@@ -238,10 +248,7 @@ impl ViewPusher {
         let mut reply: ViewPushReply =
             decode_signed(&bytes).map_err(|error| P2PError::transport(error.to_string()))?;
         verify_signed(peer, &mut reply).map_err(|error| P2PError::transport(error.to_string()))?;
-        Ok(reply.refusal.map(|reason| {
-            ArrivalRefusal::from_reply(&reason)
-                .map_or(reason, |refusal| refusal.message().to_owned())
-        }))
+        Ok(reply.refusal.map(|reason| refusal_reason(peer, &reason)))
     }
 
     fn signed(&self, mut push: ViewPush) -> P2PResult<Vec<u8>> {
@@ -261,7 +268,17 @@ impl db::ViewVersionSender for Queue {
         let Some(pusher) = self.0.upgrade() else {
             return;
         };
-        if pusher.queue.try_send(written).is_err() {
+        let size = queued_size(&written);
+        if !pusher.queued.try_reserve(size) {
+            tracing::warn!(
+                view = %written.name,
+                bytes = size,
+                "the view push queue is full; a page's versions are not pushed"
+            );
+            return;
+        }
+        if pusher.queue.try_send((written, size)).is_err() {
+            pusher.queued.release(size);
             tracing::warn!("the view push queue is full; a page's versions are not pushed");
         }
     }
