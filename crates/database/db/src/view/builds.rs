@@ -108,6 +108,13 @@ impl crate::database::DB {
             .collect()
     }
 
+    /// How many requests joined the follow-up build queued in this process
+    /// for the view whose collection ID is `view`, or `None` when no
+    /// follow-up is queued (`defra.view.refresh.all_scope_follow_up`).
+    pub fn view_build_follow_up(&self, view: &str) -> Option<usize> {
+        self.view_builds.follow_up_joins(view)
+    }
+
     /// Starts the builds `asks` names once `txn` commits, and none if it is
     /// discarded or its commit fails (`proofs/tla/ViewTxnBuildStart.tla`).
     /// The commit returns once they end; a build that fails leaves its action
@@ -136,7 +143,8 @@ impl crate::database::DB {
     }
 
     /// Builds the views that owe a build at open, as a job of its own: a build a
-    /// restart interrupted is owed again from the start.
+    /// restart interrupted is owed again from the start, and so is a committed
+    /// build that no process started.
     pub fn start_owed_view_builds(self: &Arc<Self>) {
         let db = self.clone();
         crate::database::spawn::spawn_task(self.pool(), "db::view_build_resume", async move {
@@ -189,7 +197,16 @@ impl crate::database::DB {
                     &abandoned.to_string(),
                 );
                 let record = views::generation::read_record(&headstore, view.root_id).await?;
-                if views::generation::owes_build(&record, &view.version_id, restart) {
+                // A committed build no process started (an explicit
+                // RefreshViews whose start a stop or a failure lost) leaves
+                // only its record: at a restart that record owes the build.
+                let unstarted = restart
+                    && crate::database::action::has_unstarted_build_record(
+                        &systemstore,
+                        &view.collection_id,
+                    )
+                    .await?;
+                if unstarted || views::generation::owes_build(&record, &view.version_id, restart) {
                     owed.push(BuildAsk::of(view));
                 }
             }
@@ -216,7 +233,14 @@ impl crate::database::DB {
             return Ok(());
         }
         let ids: Vec<String> = turns.iter().map(|(id, _)| id.clone()).collect();
-        let (targets, actions) = self.register_build_actions(context.as_ref(), &ids).await?;
+        let (targets, actions) = match self.register_build_actions(context.as_ref(), &ids).await {
+            Ok(registered) => registered,
+            Err(error) => {
+                self.fail_unregistered_builds(&ids, &error.to_string())
+                    .await;
+                return Err(error);
+            }
+        };
         for action in &actions {
             let turn = turns.iter().find(|(id, _)| id == action.collection_id());
             if let (Some((_, turn)), Some(generation)) = (turn, action.refresh_generation()) {
@@ -253,6 +277,48 @@ impl crate::database::DB {
             self.finish_view_action_batch(&actions, false).await;
         }
         result
+    }
+
+    /// Marks errored the build records of `ids` that a committed `AddView` or
+    /// explicit `RefreshViews` left `IN_PROGRESS` when registering their
+    /// builds failed, so none stays running with nothing to finish it
+    /// (`defra.view.status.build_action`). A view whose follow-up is queued
+    /// is left to it, and so is one a live lease holds.
+    async fn fail_unregistered_builds(self: &Arc<Self>, ids: &[String], reason: &str) {
+        let ids: Arc<Vec<String>> = Arc::new(
+            ids.iter()
+                .filter(|id| {
+                    !self.view_builds.has_follow_up(id)
+                        && !self.action_claim_is_busy(id, crate::Action::REFRESH_DATASTORE, "")
+                })
+                .cloned()
+                .collect(),
+        );
+        if ids.is_empty() {
+            return;
+        }
+        let reason: Arc<str> = reason.into();
+        let failed = self
+            .transact_db(move |txn| {
+                let ids = ids.clone();
+                let reason = reason.clone();
+                Box::pin(async move {
+                    let systemstore = txn.systemstore()?;
+                    for id in ids.iter() {
+                        crate::database::action::fail_unregistered_build_record(
+                            &systemstore,
+                            id,
+                            &reason,
+                        )
+                        .await?;
+                    }
+                    Ok::<_, Error>(())
+                })
+            })
+            .await;
+        if let Err(error) = failed {
+            tracing::warn!(%error, "a view build whose registration failed could not be marked errored");
+        }
     }
 
     async fn register_build_actions(
