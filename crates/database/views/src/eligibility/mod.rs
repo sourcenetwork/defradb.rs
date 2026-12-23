@@ -58,9 +58,23 @@ pub async fn definition_refusal(
             collection,
         }));
     }
-    let scope = view_scope(view, lenses).await?;
+    generation_refusal(view, lenses).await
+}
+
+/// Why the generation of the view definition `definition` does not sync on
+/// this node: its scope is not Single (`defra.view.sync.eligibility.scope_refusal`,
+/// `ViewEligibility`'s `GenOk`). Every send, admit and pull-answer path reads
+/// it for the generation it works on, the served one or the one being built,
+/// on top of the active definition's eligibility: a node serving the output
+/// of a definition that is not Single while it builds a Single one sends,
+/// takes and answers nothing of the served output.
+pub async fn generation_refusal(
+    definition: &CollectionVersion,
+    lenses: &dyn TransformStore,
+) -> Result<Option<SyncRefusal>> {
+    let scope = view_scope(definition, lenses).await?;
     Ok((!scope.is_single()).then(|| SyncRefusal::Scope {
-        view: view.name.clone(),
+        view: definition.name.clone(),
         scope,
     }))
 }
