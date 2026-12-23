@@ -120,7 +120,9 @@ fn sync(node: &str, expected_refusal: Option<ViewSyncRefusal>) -> Action {
 
 /// db0 and db1 each maintain `UserView` over their own `Users`: db0 holds
 /// John and Fred, db1 holds Alice. db2 is a view-only peer of the same
-/// definition, connected to db0 only.
+/// definition, connected to db0 only: db0 hangs up on db1 before db2
+/// connects, so peer exchange does not hand db2 to db1, and db2's switch
+/// and first pull can only be answered by db0.
 fn two_producers_and_a_view_only_peer() -> Vec<Action> {
     vec![
         new_node("db0"),
@@ -151,6 +153,7 @@ fn two_producers_and_a_view_only_peer() -> Vec<Action> {
         }
         .into(),
         build("db1", ViewBuildStatus::NotListed),
+        disconnect("db0", "db1"),
         connect("db0", "db2"),
         receive("db2"),
         build("db2", ViewBuildStatus::InProgress),
