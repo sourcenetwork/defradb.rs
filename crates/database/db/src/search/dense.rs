@@ -175,14 +175,11 @@ pub struct DenseHybridSearchResponse {
 }
 
 /// Run dense-search v1 over an arbitrary collection using any `QueryExecutor`.
-pub async fn hybrid_search_dense<E>(
-    executor: &E,
+pub async fn hybrid_search_dense(
+    executor: &dyn query::QueryExecutor,
     embedding_config: &EmbeddingClientConfig,
     request: &DenseHybridSearchRequest,
-) -> Result<DenseHybridSearchResponse>
-where
-    E: query::QueryExecutor + ?Sized,
-{
+) -> Result<DenseHybridSearchResponse> {
     validate_request(request)?;
 
     let candidate_limit = if request.candidate_limit == 0 {

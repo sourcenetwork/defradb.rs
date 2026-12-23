@@ -1,6 +1,7 @@
 //! The streams a peer opens: read under admission, then answered here or
 //! handed to the engine with a token for the reply.
 
+use std::cell::Cell;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,12 +17,14 @@ use p2p::transport::{PeerId, TransportEvent};
 
 use super::addr::node_to_peer_id;
 use super::command::ReplyBody;
+use super::endpoint::MAX_TOPIC_MESSAGE;
 use super::endpoint::{Node, REPLY_DEADLINE};
 use super::inbound_budget::{InboundLease, PeerShare};
 use super::protocol_stream::{bridge, HANDLER_SEND_AHEAD};
 use super::services::{self, Service};
-use super::stream_protocols::{InboundStream, ProtocolRequest, Registered};
+use super::stream_protocols::{InboundStream, ProtocolRequest, ProtocolStreamLease, Registered};
 use super::token::PincResponseToken;
+use super::topics::DirectTopicMessage;
 use super::wire;
 
 /// Stream reset codes.
@@ -34,6 +37,17 @@ pub const RESET_DROPPED: u64 = 7;
 
 /// How long a reply may take to write before its stream is reset.
 const REPLY_WRITE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Refuse a stream with `code` on both halves. Stopping the receive half alone
+/// can look to the sender like a clean end once a small body arrived; the
+/// reset on the send half is what tells it the message was not served.
+async fn refuse<H>(send: &mut SendStream<H>, recv: &mut RecvStream<H>, code: u64)
+where
+    H: Hosted,
+{
+    recv.stop(code).await;
+    send.reset(code).await;
+}
 
 impl<H> Node<H>
 where
@@ -50,11 +64,21 @@ where
             let server = Rc::clone(&self);
             let share = Arc::clone(&share);
             let conn = connection.clone();
-            let spawned = self.spawn(async move {
-                server.serve_stream(conn, serial, &share, send, recv).await;
+            // The streams stay with this loop until the task runs, so a task
+            // with no room can refuse them: dropped, they would end as a clean
+            // finish and the sender would take the message as served.
+            let streams = Rc::new(Cell::new(Some((send, recv))));
+            let task_streams = Rc::clone(&streams);
+            let spawned = self.spawn_inline(async move {
+                if let Some((send, recv)) = task_streams.take() {
+                    server.serve_stream(conn, serial, &share, send, recv).await;
+                }
             });
             if spawned.is_none() {
                 debug!(peer_id = %node_to_peer_id(&peer), "pinc stream refused: no room for its task");
+                if let Some((mut send, mut recv)) = streams.take() {
+                    refuse(&mut send, &mut recv, RESET_BUSY).await;
+                }
             }
         }
         debug!(peer_id = %node_to_peer_id(&peer), serial, "pinc connection ended");
@@ -89,11 +113,11 @@ where
             Ok(Ok(tag)) => tag,
             Ok(Err(error)) => {
                 debug!(%peer_id, %error, "unreadable pinc stream tag");
-                recv.stop(RESET_UNKNOWN_SERVICE).await;
+                refuse(&mut send, &mut recv, RESET_UNKNOWN_SERVICE).await;
                 return;
             }
             Err(_) => {
-                recv.stop(RESET_STALLED).await;
+                refuse(&mut send, &mut recv, RESET_STALLED).await;
                 return;
             }
         };
@@ -105,11 +129,29 @@ where
             (None, Some(registered)) => &registered.service,
             (None, None) => {
                 debug!(%peer_id, tag = %String::from_utf8_lossy(&tag), "unknown pinc stream tag");
-                recv.stop(RESET_UNKNOWN_SERVICE).await;
+                refuse(&mut send, &mut recv, RESET_UNKNOWN_SERVICE).await;
                 return;
             }
         };
-        let Some((payload, lease)) = self.admit(&peer_id, share, service, &mut recv).await else {
+        let stream_lease = match (defra, embedder) {
+            (None, Some(registered)) => match registered.acquire_stream(&peer_id) {
+                Some(lease) => Some(lease),
+                None => {
+                    debug!(
+                        %peer_id,
+                        tag = %String::from_utf8_lossy(&tag),
+                        "stream protocol per-peer stream limit reached"
+                    );
+                    refuse(&mut send, &mut recv, RESET_BUSY).await;
+                    return;
+                }
+            },
+            _ => None,
+        };
+        let Some((payload, lease)) = self
+            .admit(&peer_id, share, service, &mut send, &mut recv)
+            .await
+        else {
             return;
         };
         // The reply leaves at the class of its request.
@@ -133,6 +175,7 @@ where
                     recv,
                     payload,
                     lease,
+                    stream_lease,
                 )
                 .await;
             }
@@ -148,6 +191,7 @@ where
         peer_id: &PeerId,
         share: &Arc<PeerShare>,
         service: &Service,
+        send: &mut SendStream<H>,
         recv: &mut RecvStream<H>,
     ) -> Option<(Vec<u8>, InboundLease)> {
         let deadlines = self.budget.deadlines();
@@ -160,13 +204,13 @@ where
                 return None;
             }
             Err(_) => {
-                recv.stop(RESET_STALLED).await;
+                refuse(send, recv, RESET_STALLED).await;
                 return None;
             }
         };
         if len > service.max_message {
             self.budget.record_oversized(service.priority);
-            recv.stop(RESET_MESSAGE_TOO_LARGE).await;
+            refuse(send, recv, RESET_MESSAGE_TOO_LARGE).await;
             return None;
         }
         let Ok(lease) = self
@@ -174,7 +218,7 @@ where
             .admit(share, service.priority, len, deadlines.admit)
             .await
         else {
-            recv.stop(RESET_BUSY).await;
+            refuse(send, recv, RESET_BUSY).await;
             return None;
         };
         let payload = p2p::rt::time::timeout(
@@ -187,7 +231,7 @@ where
         .ok()?;
         let Some(payload) = payload else {
             drop(lease);
-            recv.stop(RESET_STALLED).await;
+            refuse(send, recv, RESET_STALLED).await;
             return None;
         };
         Some((payload, lease))
@@ -261,6 +305,25 @@ where
                         lease,
                     )
                     .await;
+                }
+            }
+            services::STREAM_GOSSIP => {
+                let message: DirectTopicMessage = wire::decode(payload)?;
+                if message.payload.len() > MAX_TOPIC_MESSAGE {
+                    self.budget.record_oversized(service.priority);
+                    send.reset(RESET_MESSAGE_TOO_LARGE).await;
+                    return Ok(());
+                }
+                let event = self
+                    .subscribed
+                    .borrow()
+                    .contains(message.topic.as_str())
+                    .then(|| self.delivery(message.topic, *peer, peer, message.payload))
+                    .flatten();
+                let _ = send.finish().await;
+                match event {
+                    Some(event) => self.emit(event, lease).await,
+                    None => drop(lease),
                 }
             }
             services::STREAM_TWOSTREAM => {
@@ -402,11 +465,12 @@ where
         let Some(node_identity) = self.identity.as_deref() else {
             return p2p::message::IdentityResponse::identity_unconfigured(&request.message_id);
         };
-        match identity::new_token(
+        match identity::new_token_with_format(
             node_identity,
             std::time::Duration::from_secs(60 * 60 * 24),
             Some(peer_id.to_string()),
             None,
+            identity::TokenFormat::FullKey,
         ) {
             Ok(token) => p2p::message::IdentityResponse::success(&request.message_id, token),
             Err(error) => p2p::message::IdentityResponse::error(
@@ -475,11 +539,12 @@ const RECORD_RETRY_MAX: std::time::Duration = std::time::Duration::from_millis(1
 /// Serve one embedder protocol stream: its handler runs on a separate edge task
 /// until it returns, the protocol's deadline passes, or the connection closes,
 /// whichever comes first. The pumps stay here. At the deadline or on a closed
-/// connection the pumps reset the stream at once, even under a handler stuck
-/// in synchronous code, so the opener never mistakes a cut-short reply for a
-/// whole one; the handler task is stopped at its next `.await`. A handler that
-/// returns stops the receive half with `STOP_HANDLED`, the one stop an opener's
-/// finish reads as a success.
+/// connection the pumps stop the upload half with `RESET_CANCELLED`, then reset
+/// the reply half, even under a handler stuck in synchronous code, so an opener
+/// that sees the reset has seen the stop and never mistakes a cut-short reply
+/// for a whole one; the handler task is stopped at its next `.await`. A handler
+/// that returns stops the receive half with `STOP_HANDLED`, the one stop an
+/// opener's finish reads as a success.
 #[allow(clippy::too_many_arguments)]
 async fn serve_protocol<H>(
     registered: &Registered,
@@ -490,6 +555,7 @@ async fn serve_protocol<H>(
     recv: RecvStream<H>,
     request: Vec<u8>,
     lease: InboundLease,
+    stream_lease: Option<ProtocolStreamLease>,
 ) where
     H: Hosted,
 {
@@ -497,7 +563,7 @@ async fn serve_protocol<H>(
     let (send, recv, pump_send, pump_recv, cancel) = bridge(send, recv, HANDLER_SEND_AHEAD);
     let mut stream = InboundStream {
         peer: peer.clone(),
-        request: ProtocolRequest::new(request, lease),
+        request: ProtocolRequest::new(request, lease, stream_lease),
         deadline: Instant::now() + deadline,
         send,
         recv,

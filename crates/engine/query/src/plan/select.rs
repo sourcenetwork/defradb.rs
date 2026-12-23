@@ -366,6 +366,10 @@ impl PlanNode for SelectNode {
         self.source.set_vector_parent(field_index, doc_id)
     }
 
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.source.set_parent_drain(draining);
+    }
+
     fn set_cursor_fetch_limit(&mut self, limit: u64) -> bool {
         self.filter.is_none() && self.source.set_cursor_fetch_limit(limit)
     }

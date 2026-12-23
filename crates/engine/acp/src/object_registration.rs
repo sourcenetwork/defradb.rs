@@ -56,3 +56,95 @@ impl From<RegistrationFailure> for Error {
         Self::Registration(Box::new(failure))
     }
 }
+
+/// A registration result plus provider evidence attributable to this call.
+pub struct ViewRegistrationAnswer {
+    pub result: crate::Result<()>,
+    /// Positions this call created, not objects that were already held.
+    pub created: Vec<usize>,
+    /// Positions for which the provider cannot attribute the registration.
+    pub unattributed: Vec<usize>,
+    /// Exact certified Vera submissions, indexed by the objects they created.
+    pub receipts: Vec<(usize, VeraRegistrationReceipt)>,
+}
+
+/// The identity of a verified successful Vera execution, not replay authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VeraRegistrationReceipt {
+    pub deployment: u64,
+    pub submission: [u8; 32],
+    pub revision: u64,
+    /// Older creation records did not retain the execution block ID.
+    #[serde(default)]
+    pub execution_block: Option<[u8; 32]>,
+    pub sequence: u64,
+}
+
+/// An opaque application-generated ID for one exact provider submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct AppAttemptId([u8; 16]);
+
+impl AppAttemptId {
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+/// One durable attempt for a contiguous group in the caller's object list.
+#[derive(Clone, Copy, Debug)]
+pub struct ViewRegistrationAttempt {
+    pub id: AppAttemptId,
+    pub start: usize,
+    pub len: usize,
+}
+
+/// Identity of one durable worker journal, independent of its signing key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct ViewJournalId([u8; 16]);
+
+impl ViewJournalId {
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+/// A database-authorized release of an exact planned provider request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewRegistrationPermit {
+    pub attempt: AppAttemptId,
+    pub journal: ViewJournalId,
+}
+
+/// Runs at the application boundary, before acquiring the provider worker.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+pub trait ViewRegistrationDispatch: storage::corekv::MaybeSendSync {
+    async fn release(
+        &self,
+        attempt: AppAttemptId,
+        journal: ViewJournalId,
+    ) -> crate::Result<ViewRegistrationPermit>;
+}
+
+/// The authenticated result of one submission, including certified refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ViewRegistrationHandoff {
+    pub id: AppAttemptId,
+    pub receipt: VeraRegistrationReceipt,
+    pub created: bool,
+}
+
+/// A worker lookup never treats an unavailable receipt as a refusal.
+pub enum ViewRegistrationLookup {
+    Unbound,
+    Pending,
+    Settled(ViewRegistrationHandoff),
+}

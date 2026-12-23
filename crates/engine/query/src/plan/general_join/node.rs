@@ -199,6 +199,10 @@ impl PlanNode for GeneralJoinNode {
         Some(self.parent_plan.as_ref())
     }
 
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.parent_plan.set_parent_drain(draining);
+    }
+
     async fn join_fetched(
         &mut self,
         doc: &mut Doc,

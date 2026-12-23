@@ -62,6 +62,16 @@ pub struct ReplayPacing {
 #[serde(transparent)]
 pub struct HoldMerges(pub String);
 
+/// A Rust node's orphan block sweep schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanSweepSpec {
+    /// Milliseconds between sweeps.
+    pub interval_millis: u64,
+    /// Milliseconds a to-merge block is kept.
+    pub ttl_millis: u64,
+}
+
 /// A node's local links: it joins the test's radio, on which
 /// `LinkInRange` brings it near other such nodes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -103,6 +113,13 @@ pub struct NewNode {
     /// The sweep interval of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
+    /// The vector index rebuild and merge sweep interval of a Rust node
+    /// hosted by the test harness; zero disables the sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_index_sweep_ms: Option<u64>,
+    /// The orphan block sweep schedule of a Rust node hosted by the test harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orphan_sweep: Option<OrphanSweepSpec>,
     /// A Rust node whose vector indexes may keep this many bytes in memory
     /// between searches, in place of the default budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,6 +147,12 @@ pub struct NewNode {
     /// in place of the default limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiled_query_cache_bytes: Option<u64>,
+    /// A Rust node whose first compiled-query round waits at the test's gate until the job task
+    /// begins stopping, so the round is still in flight when the node closes; every later round
+    /// passes at once. `WaitCompiledQueryHeld` waits for a round to reach the gate, a `Close` is what
+    /// lets it go, and `ExpectHeldCompiledQueryRan` checks it ran.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compiled_query_gate: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -143,10 +166,18 @@ pub struct NewNode {
     /// A Rust node whose explicit commits pass the test's commit gate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commit_gate: bool,
+    /// A Rust node whose replicator adds and removals pass the test's
+    /// replicator gate between their durable write and their live apply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replicator_gate: bool,
     /// A Rust node whose HTTP server bounds its answer on a commit to this
     /// many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_timeout_ms: Option<u64>,
+    /// A Rust node whose HTTP server refuses a backup import of more than
+    /// this many bytes (`api.max_backup_size`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_backup_size: Option<u64>,
     /// A node in a process of its own, which `Kill` and `CrashCommit` end:
     /// a plain Rust node under rust-http and cli, Go's node under go-http.
     /// It keeps its data in `databaseDir`, which it needs.
@@ -220,6 +251,10 @@ pub struct NewNode {
     /// (`scenario::identity::peer_id`), so a hub can list it before it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_key_seed: Option<u8>,
+    /// A Rust node that names no hub, so topic messages use its direct peer
+    /// sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_hub: bool,
     /// A Rust node whose pinc endpoint binds where `defra-node` binds an
     /// embedder that names no bind, in place of the harness's loopback one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -332,6 +367,7 @@ impl Op for NewNode {
         probe.pinc_hub_ca = None;
         probe.peer_key_seed = None;
         probe.relay_hub = false;
+        probe.without_hub = false;
         probe.default_pinc_bind = false;
         probe.process = None;
         probe.no_purge_handler = false;
@@ -353,14 +389,19 @@ impl Op for NewNode {
         probe.embedder_transactions = false;
         probe.index_gate = None;
         probe.commit_gate = false;
+        probe.replicator_gate = false;
         probe.commit_timeout_ms = None;
+        probe.max_backup_size = None;
         probe.max_txn_retries = None;
         probe.deferred_index_sweep_ms = None;
+        probe.vector_index_sweep_ms = None;
+        probe.orphan_sweep = None;
         probe.vector_memory_budget = None;
         probe.query_timeout_secs = None;
         probe.compiled_queries = None;
         probe.compiled_query_sharing = None;
         probe.compiled_query_cache_bytes = None;
+        probe.compiled_query_gate = false;
         probe.query_max_join_rows = None;
         probe.query_max_fragment_nesting = None;
         probe.own_process = false;
@@ -385,12 +426,12 @@ impl Op for NewNode {
             .then(|| self.key_type.unwrap_or_default());
         let txn_ttl = self.txn_ttl(state.client_type())?;
         let index_gate = self.index_gate(state.client_type())?;
-        if (self.commit_gate || self.commit_timeout_ms.is_some())
+        if (self.commit_gate || self.commit_timeout_ms.is_some() || self.max_backup_size.is_some())
             && !matches!(state.client_type(), ClientType::RustHttp | ClientType::Cli)
         {
             return Err(Failure::unsupported(format!(
-                "{} arguments commitGate and commitTimeoutMs under {:?}: they need a Rust \
-                 node's HTTP server in this process",
+                "{} arguments commitGate, commitTimeoutMs and maxBackupSize under {:?}: they \
+                 need a Rust node's HTTP server in this process",
                 Self::name(),
                 state.client_type()
             )));
@@ -412,6 +453,20 @@ impl Op for NewNode {
         {
             return Err(Failure::unsupported(
                 "deferredIndexSweepMs requires a Rust node hosted by the test harness",
+            ));
+        }
+        if self.vector_index_sweep_ms.is_some()
+            && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "vectorIndexSweepMs requires a Rust node hosted by the test harness",
+            ));
+        }
+        if self.orphan_sweep.is_some()
+            && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "orphanSweep requires a Rust node hosted by the test harness",
             ));
         }
         let vector_memory_budget = self.vector_memory_budget(state.client_type())?;
@@ -484,7 +539,7 @@ impl Op for NewNode {
                 "configWarnings": start.ignored_keys.clone(),
             })
         });
-        let spec = NodeSpec {
+        let mut spec = NodeSpec {
             local_links,
             network: self.spec_network(&start),
             store_tuning: store.0,
@@ -509,6 +564,7 @@ impl Op for NewNode {
             peer_key: self
                 .peer_key_seed
                 .map(|seed| crate::scenario::identity::peer_key_seed(seed.into())),
+            without_hub: self.without_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.as_deref().cloned(),
             replay_pacing: self.replay_pacing.clone(),
@@ -532,13 +588,30 @@ impl Op for NewNode {
                 .then(crate::commit_gate::TestCommitGate::default)
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
+            replicator_gate: self
+                .replicator_gate
+                .then(crate::replicator_gate::TestReplicatorGate::default)
+                .map(Arc::new),
+            max_backup_size: self.max_backup_size,
             max_txn_retries,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
+            vector_index_sweep: self.vector_index_sweep_ms.map(Duration::from_millis),
+            orphan_sweep: self
+                .orphan_sweep
+                .map(|sweep| db::block::orphan_gc::OrphanSweepConfig {
+                    enabled: true,
+                    interval: Duration::from_millis(sweep.interval_millis),
+                    ttl: Duration::from_millis(sweep.ttl_millis),
+                }),
             vector_memory_budget,
             query_timeout: self.query_timeout_secs.map(Duration::from_secs),
             compiled_queries: self.compiled_queries,
             compiled_query_sharing: self.compiled_query_sharing,
             compiled_query_cache_bytes: self.compiled_query_cache_bytes,
+            compiled_query_gate: self
+                .compiled_query_gate
+                .then(crate::compiled_query_gate::TestCompiledQueryGate::default)
+                .map(std::sync::Arc::new),
             max_join_rows: self.query_max_join_rows,
             max_fragment_nesting: self.query_max_fragment_nesting,
             vera: Self::shared_vera(state)?,
@@ -568,6 +641,7 @@ impl Op for NewNode {
                 .map(|collection| Arc::new(crate::merge_hold::MergeHold::new(collection.0))),
             ..Default::default()
         };
+        spec.backups = Self::backup_directory(state.client_type(), &spec)?;
         Self::check_own_process_node(state.client_type(), &spec)?;
         state.check_p2p_peers(self.common.node(), &spec)?;
         state.try_start_node(self.common.node(), spec)?;
@@ -1010,6 +1084,7 @@ impl NewNode {
             // `nodes.rs` names the harness's hub only for Rust, so a Go
             // process must not be told it may take one.
             default_hub: binary == ProcessBinary::Rust
+                && !self.without_hub
                 && !start.pinc_hubs_named
                 && !flag_named(&start_args, "--pinc-hubs"),
             // `defradb start` binds 9171, which holds one node, so a
@@ -1141,6 +1216,22 @@ impl NewNode {
     /// Under go-http a node with a Rust node's options is a Rust node in this
     /// process ([`NodeSpec::needs_rust_node`]), which a test cannot kill, so
     /// it cannot also ask for a process of its own.
+    /// A backup directory of the harness's for a node it keeps on disk and
+    /// builds in this process; none for a node in a process of its own, which
+    /// backs up where its own config says.
+    fn backup_directory(
+        client: ClientType,
+        spec: &NodeSpec,
+    ) -> Result<Option<Arc<tempfile::TempDir>>, Failure> {
+        if spec.dir.is_none() || !spec.built_here(client) {
+            return Ok(None);
+        }
+        let backups = tempfile::tempdir().map_err(|e| {
+            Failure::operation(format!("could not make the node's backup directory: {e}"))
+        })?;
+        Ok(Some(Arc::new(backups)))
+    }
+
     fn check_own_process_node(client: ClientType, spec: &NodeSpec) -> Result<(), Failure> {
         if spec.own_process && client == ClientType::GoHttp && spec.needs_rust_node() {
             return Err(Failure::unsupported(format!(
@@ -1229,6 +1320,34 @@ impl Action for NewNode {
 mod tests {
     use super::*;
     use crate::scenario::FailureKind;
+
+    /// Only a node on disk the harness builds here gets its backup
+    /// directory: a process node would never be told of it.
+    #[test]
+    fn only_a_node_built_here_gets_the_harness_backup_directory() {
+        let dir = Some(Arc::new(tempfile::tempdir().unwrap()));
+        let here = NodeSpec {
+            dir: dir.clone(),
+            ..Default::default()
+        };
+        let process = NodeSpec {
+            dir: dir.clone(),
+            process: Some(ProcessBinary::Rust),
+            ..Default::default()
+        };
+        let own = NodeSpec {
+            dir,
+            own_process: true,
+            ..Default::default()
+        };
+        let backups =
+            |client, spec: &NodeSpec| NewNode::backup_directory(client, spec).unwrap().is_some();
+        assert!(backups(ClientType::InProcess, &here));
+        assert!(backups(ClientType::Cli, &here));
+        assert!(!backups(ClientType::InProcess, &NodeSpec::default()));
+        assert!(!backups(ClientType::InProcess, &process));
+        assert!(!backups(ClientType::RustHttp, &own));
+    }
 
     #[test]
     fn go_http_refuses_own_process_on_a_node_it_runs_as_rust() {
@@ -1412,6 +1531,15 @@ mod tests {
         let memory = |args: &[String]| args.windows(2).any(|pair| pair == ["--store", "memory"]);
         let by_file = launch(Some("datastore:\n  store: regolith\n"), &[], false);
         assert!(!memory(&by_file), "{by_file:?}");
+        let by_file_with_unknown_mapping = launch(
+            Some("datastore: {store: regolith}\nextra: {[a, b]: c}\n"),
+            &[],
+            false,
+        );
+        assert!(
+            !memory(&by_file_with_unknown_mapping),
+            "{by_file_with_unknown_mapping:?}"
+        );
         let by_flag = launch(None, &["--store", "regolith"], false);
         assert!(!memory(&by_flag), "{by_flag:?}");
         let unnamed = launch(Some("net:\n  p2p_disabled: true\n"), &[], false);

@@ -16,10 +16,7 @@ use document::FieldOp;
 
 use super::field::FieldMergeResult;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Merge the block `cid` of the tagged `field` into its stored state. A
     /// block published before, among the field's heads, or whose operation
     /// the state records, changes nothing. The operand lands on the field's part of the document

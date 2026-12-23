@@ -10,7 +10,7 @@ mod p2p;
 mod query;
 mod rest;
 
-pub use client::{MockCall, MockClient, MOCK_BLOCK, MOCK_SIGNATURE};
+pub use client::{MockCall, MockClient, StoreBackupGate, MOCK_BLOCK, MOCK_SIGNATURE};
 pub use collections::MockCollectionManagementOperations;
 pub use index::{FailingMockIndexOperations, MockIndexOperations};
 pub use nac::{FailingMockNodeAcpOperations, MockNodeAcpOperations};

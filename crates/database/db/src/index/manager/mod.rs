@@ -7,7 +7,9 @@
 /// - Maintaining indexes during document mutations
 pub mod value_extraction;
 
+use crate::collection::Collection;
 use crate::index::error::{Error, Result};
+use crate::index::vector::documents::VectorField;
 use datastore::NamespaceView;
 use document::Document;
 use rapidhash::{HashMapExt, RapidHashMap};
@@ -329,6 +331,18 @@ impl IndexManager {
         self.indexes.get(name)
     }
 
+    /// Lets this manager's vector indexes read the vector of a node that holds
+    /// none from the document it indexes.
+    pub fn over_collection(mut self, collection: &Collection) -> Self {
+        for index in self.indexes.values_mut() {
+            let field = VectorField::on(collection, index.description());
+            if let (Some(field), Some(vector)) = (field, index.as_vector_mut()) {
+                vector.set_vector_field(field);
+            }
+        }
+        self
+    }
+
     /// Check if an index exists.
     pub fn has_index(&self, name: &str) -> bool {
         self.indexes.contains_key(name)
@@ -436,6 +450,12 @@ impl IndexManager {
                 fields.len()
             )));
         }
+        if fields[0].descending {
+            return Err(Error::Other(format!(
+                "vector index cannot have a direction. Field: {}",
+                fields[0].name
+            )));
+        }
         Ok(IndexKind::Vector(vector.normalized()))
     }
 
@@ -452,6 +472,22 @@ impl IndexManager {
         name: String,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
+    ) -> Result<IndexDescription> {
+        self.create_index_of_kind_as(datastore, collection_name, name, fields, kind, false)
+            .await
+    }
+
+    /// [`create_index_of_kind`](Self::create_index_of_kind), for `restore` an
+    /// index a backup restores: one the exporting node already held, which an
+    /// insert bound added since may not refuse.
+    pub(crate) async fn create_index_of_kind_as(
+        &mut self,
+        datastore: &NamespaceView,
+        collection_name: &str,
+        name: String,
+        fields: Vec<IndexedFieldDescription>,
+        kind: IndexKind,
+        restore: bool,
     ) -> Result<IndexDescription> {
         if let IndexKind::FullText(fulltext) = &kind {
             #[cfg(not(target_arch = "wasm32"))]
@@ -508,7 +544,11 @@ impl IndexManager {
         }
 
         if let IndexKind::Vector(vector) = &kind {
-            let errs = vector.creation_errors(&name);
+            let errs = if restore {
+                vector.restore_errors(&name)
+            } else {
+                vector.creation_errors(&name)
+            };
             if !errs.is_empty() {
                 return Err(Error::Other(errs.join("; ")));
             }
@@ -614,16 +654,13 @@ impl IndexManager {
 
     /// [`bulk_index`](Self::bulk_index) over a pull-based source, holding one
     /// document at a time rather than the whole collection.
-    pub async fn bulk_index_from<S>(
+    pub async fn bulk_index_from(
         &self,
         datastore: &NamespaceView,
         index_name: &str,
-        source: &mut S,
+        source: &mut dyn DocumentSource,
         schema: &CollectionVersion,
-    ) -> Result<BulkIndexResult>
-    where
-        S: DocumentSource + ?Sized,
-    {
+    ) -> Result<BulkIndexResult> {
         let batch = self
             .index_batch_from(datastore, index_name, source, schema, usize::MAX)
             .await?;
@@ -639,17 +676,14 @@ impl IndexManager {
     /// An entry the document already holds is left as it is: a write that
     /// landed between the definition and this batch maintained the index
     /// itself, and a batch re-run after a conflict meets its own work.
-    pub async fn index_batch_from<S>(
+    pub async fn index_batch_from(
         &self,
         datastore: &NamespaceView,
         index_name: &str,
-        source: &mut S,
+        source: &mut dyn DocumentSource,
         schema: &CollectionVersion,
         max_docs: usize,
-    ) -> Result<BatchIndexResult>
-    where
-        S: DocumentSource + ?Sized,
-    {
+    ) -> Result<BatchIndexResult> {
         let index = self.index_named(index_name)?;
         let mut batch = BatchIndexResult {
             indexed: 0,

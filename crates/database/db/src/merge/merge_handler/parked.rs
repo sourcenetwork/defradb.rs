@@ -72,10 +72,7 @@ fn index_error(error: crate::index::error::Error) -> MergeError {
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Record the field block `cid`, of the type `crdt` this node lacks, for
     /// a later build that has the type, under a key of its own.
     pub(super) async fn park(
@@ -133,10 +130,7 @@ where
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl DbMergeHandler {
     /// Merge the parked blocks of the node's custom types in the background,
     /// on the database's pool.
     #[cfg(not(target_arch = "wasm32"))]
@@ -562,6 +556,7 @@ where
                     collection.crdts(),
                 )
                 .map_err(index_error)?
+                .over_collection(&collection)
                 .with_drains(Some(&self.db.owed.requests))
                 .for_replicated_writes()
                 .on_document_update_merge(

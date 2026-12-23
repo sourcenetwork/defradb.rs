@@ -124,6 +124,10 @@ impl PlanNode for SEFilterNode {
         false
     }
 
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.source.set_parent_drain(draining);
+    }
+
     fn page_info(&self) -> Option<crate::plan::CursorPageInfo> {
         self.source.page_info()
     }

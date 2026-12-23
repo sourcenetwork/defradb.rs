@@ -2,6 +2,7 @@ use super::super::hook::{CompositeMergeHook, CompositePostCommitAction};
 use super::*;
 use blockstore::{Blockstore as _, DefraBlockstore};
 use defra_core::block::{CollectionDeltaPayload, CompositeDeltaPayload, DAGLink, LwwDeltaPayload};
+use defra_core::merge::MergeHandler as _;
 use schema::CollectionVersion;
 use storage::RegolithStore;
 
@@ -148,6 +149,7 @@ impl DriverFailure {
                 context: [3; 32],
                 generation: [4; 16],
                 reason: "bad ancestor".into(),
+                refusal: None,
             })),
             2 => MergeError::NeedsDecryptionKey(self.root),
             _ => MergeError::DepthExceeded {
@@ -275,6 +277,7 @@ impl CompositeMergeHook for FailOneDoc {
                 context: [3; 32],
                 generation: [4; 16],
                 reason: "bad ancestor".into(),
+                refusal: None,
             },
         ))))
     }

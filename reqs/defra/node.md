@@ -79,12 +79,21 @@ without asking the validator or calling the truncator.
 
 Node options an embedder (`NodeBuilder`), a C caller (`NodeInitOptions`) and `defradb start` set the same way, read by the node itself rather than by one of its surfaces.
 
+# `defra.node.start.go_datastore`: A Go DefraDB datastore is refused at start with what to do
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::go_datastore::a_go_badger_datastore_is_refused_with_what_to_do", "crates/entry-points/cli/tests/integration/go_datastore.rs::the_binary_refuses_a_go_datastore_before_start_and_storage_stats"]
+
+A node whose data directory holds the Badger datastore Go DefraDB writes there (a `MANIFEST` that starts with Badger's magic text `Bdgr`, or a `KEYREGISTRY` file), as a rootdir Go DefraDB created does, does not start. It fails before the storage engine opens the directory, so nothing in it changes, with `` the data directory '<path>' holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; stop the Go node, convert its root directory to a block backup with `defradb-convert <go-root> -o <file.car>`, start this node on an empty data directory (another --rootdir or datastore.path), and import that backup with `defradb client backup import <file.car>` ``. The conversion carries the collections with the documents, so starting on an empty directory and importing the converted backup needs no schema step.
+
+`defradb start --rootdir <go rootdir>` opens `config.data_path()` in its own process, and `defradb storage stats` opens it read-only; `crates/entry-points/cli/tests/integration/go_datastore.rs` runs the binary for both commands against a rootdir whose `data` folder holds Badger's `MANIFEST` header: it asserts the non-zero exit, the message above on stderr, and that the folder still holds only that `MANIFEST` with its bytes unchanged.
+
 # `defra.node_options.development`: Development mode is a node option
 
 - **Parents:** ["defra.node_options"]
 - **Scenarios:** ["node::development::a_node_is_not_in_development_mode_by_default", "node_settings_tests::development_mode_is_off_unless_the_caller_turns_it_on"]
 
-Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The database reads it, so every client meets the same answer: the embedded node, its HTTP API, the CLI and FFI. A node out of development mode refuses a dump, a purge, a backup export or import, a lens module named by a file path on its disk, and a node access control purge; a client's own `--development` flag changes none of that. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
+Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The database reads it, so every client meets the same answer: the embedded node, its HTTP API, the CLI and FFI. A node out of development mode refuses a dump, a purge, a backup export or import, a store backup (the last three when node access control is off: `defra.backup.car.access`, `defra.backup.store.access`), a lens module named by a file path on its disk, and a node access control purge; a client's own `--development` flag changes none of that. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
 
 # `defra.node_options.development.dump`: Only a development node serves the dump
 
@@ -94,15 +103,6 @@ Development mode is off unless the node is started with it: `NodeBuilder::with_d
 A node in development mode lists its store's keys on `dump` (`GET /api/v0/debug/dump`, `defradb client dump`, `defra_print_dump`). A node out of development mode refuses it on every client with `dump is only available in development mode` (HTTP status 403). `defradb server-dump`, which reads a data directory no node serves, is not refused.
 
 This is an intentional divergence from Go, whose `PrintDump` is served on any node: Go only writes the store to its own log, while this dump hands the store's keys to the caller. testo cannot show it under go-http, because a Go node's dump returns no lines to the caller (`debug.dump` is an unsupported op on a Go node), so it is recorded here rather than in `.github/testo/divergences.txt`.
-
-# `defra.node_options.development.backup`: Only a development node exports or imports a backup
-
-- **Parents:** ["defra.node_options.development"]
-- **Scenarios:** ["node::development::a_development_node_exports_and_imports_a_backup", "node::development::a_node_out_of_development_mode_refuses_a_backup_export", "node::development::a_node_out_of_development_mode_refuses_a_backup_import"]
-
-A node in development mode exports its documents and imports a backup file. A node out of development mode refuses both on every client with `operation not permitted whilst development mode is disabled` (HTTP status 403) before it checks node access control, and an import it refuses writes no document.
-
-The refusal is the core's, so it comes after everything the surface checks first. Over HTTP the body is checked before the route calls the core: a malformed import body (not JSON, an empty object, a Go `filepath` request) is a 400 whatever the node's mode. With node access control on, a caller the node does not admit is refused with `not authorized to perform operation. Permission: read-document` for an export and `. Permission: update-document` for an import; the core checks development mode before that, so a node out of development mode answers 403 with the development refusal instead. An embedded node and the CLI call the core directly and meet the same order.
 
 # `defra.node_options.development.purge`: Only a development node purges its database
 
@@ -185,6 +185,13 @@ A node remembers each query it answered by the exact text of the request, and an
 
 A node with P2P on tells its admitted peers each query shape it compiled to machine code after running it for its own clients, on the application topic `defradb/compiled-queries/1`. A peer that hears a shape it does not have prepares and compiles it in the background, so its first query of that shape finds it ready. A shape names collections, fields, operators, order and limits; it never carries a compared value, a document, or a query on a collection under an access policy. A node tells only the shapes it ran for its own clients, so a shape it only heard is never passed on, and a shape it heard never changes an answer: the node checks the shape against its own collections and refuses one that does not fit. Sharing is on unless the node is started with it off (`NodeBuilder::with_compiled_query_sharing(false)`, `api.compiled_query_sharing: false`, or `defradb start --no-compiled-query-sharing`), and a node with compiled queries off shares and accepts nothing. `Node::compiled_query_stats` reports the shapes a node shared, the shapes it received and prepared, the messages it refused, and the compiled shapes that did not reach its peers.
 
+# `defra.node.close.releases_compiled_query_cache`: Closing a node releases its compiled-queries directory
+
+- **Parents:** ["defra.node_options.compiled_queries.cache"]
+- **Scenarios:** ["defra_node::compiled_query_release::a_reopened_node_always_finds_its_compiled_query_directory_free", "node::compiled_queries::a_closed_node_leaves_its_compiled_query_directory_free"]
+
+A node holds its compiled-queries directory for as long as it is open, and a shutdown that succeeds (`Node::shutdown`, and with it `defradb start`'s shutdown) returns only once that directory is released: the close runs after the wait for a running round described in `defra.node_options.compiled_queries.cache`, so a close never meets a job still holding the store. A node built over the same store directory in the same process afterwards therefore never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`, over any number of open, close and reopen cycles. A close that fails fails the shutdown with `compiled queries could not close: <reason>`, and the directory stays locked until the runtime drops. A concurrent or later `Node::shutdown` caller sees that same failure, and `defradb start` exits with the error whether a purge or a signal stopped it.
+
 # `defra.node_options.compiled_queries.uncommitted_schema`: A compiled query never outlives or predates its collection's committed definition
 
 - **Parents:** ["defra.node_options.compiled_queries"]
@@ -202,28 +209,30 @@ Query compilation never changes an answer or an error: the rows, their order, th
 - **Parents:** ["defra.node_options"]
 - **Scope:** "FFI only: `defradb start` and `NodeBuilder::with_vera` configure the same Vera document ACP, and testo has no FFI client"
 
-A C host started with `document_acp_type` `"vera"` decides document ACP on the Vera node its `vera_` options name, as `defradb start --document-acp-type vera` does: every access read is verified against the deployment's consensus key, policies and registrations are submitted by the node's Vera worker, and `defra_node_options` reports `DocumentACPType` as `remote`. Go's `"remote"` names the same thing.
+A C host started with `document_acp_type` `"vera"` decides document ACP on the Vera node its `vera_` options name, as `defradb start --document-acp-type vera` does: every access read is verified against the deployment's consensus key, or against a home's committees when the `vera_home_` options give its trust root, policies and registrations are submitted by the node's Vera worker, and `defra_node_options` reports `DocumentACPType` as `remote`. Go's `"remote"` names the same thing.
 
 # `defra.node_options.vera_acp.ffi_config`: The vera_ options configure the Vera node
 
 - **Parents:** ["defra.node_options.vera_acp"]
-- **Scenarios:** ["node::vera_tests::the_vera_options_configure_document_acp_on_a_vera_node", "node::vera_tests::remote_is_gos_name_for_vera", "node::vera_tests::the_rpc_address_scheme_is_kept_in_lowercase", "ws_url::tests::only_the_leading_scheme_is_replaced", "node::vera_tests::the_worker_keeps_its_journal_under_the_store_by_default", "node::vera_tests::the_node_identity_owns_the_policies_without_a_signer_key", "node::vera_node_tests::a_c_host_decides_document_acp_on_a_vera_node"]
+- **Scenarios:** ["node::vera_tests::the_vera_options_configure_document_acp_on_a_vera_node", "node::vera_tests::remote_is_gos_name_for_vera", "node::vera_tests::the_rpc_address_scheme_is_kept_in_lowercase", "ws_url::tests::only_the_leading_scheme_is_replaced", "node::vera_tests::the_worker_keeps_its_journal_under_the_store_by_default", "node::vera_tests::the_node_identity_owns_the_policies_without_a_signer_key", "node::vera_tests::the_home_trust_options_configure_a_home_without_a_consensus_key", "node::vera_node_tests::a_c_host_decides_document_acp_on_a_vera_node"]
 
-`vera_rpc_address` is the Vera node's JSON-RPC address, an `http` or `https` URL whose scheme may be in any case and is kept in lowercase, and whose websocket subscription is the same URL with its leading scheme replaced by `ws` or `wss`, its path and query as written, `vera_consensus_key` its deployment's consensus key in hex, `vera_deployment_id` the deployment in decimal, and `vera_genesis_id`, optional, its genesis identifier as 32 bytes in hex with or without `0x`. The node's policies are owned by `vera_signer_key`, a raw 32-byte secp256k1 private key, or when it is null by the `identity_ptr` identity's secp256k1 key. The Vera worker journals its submissions in `vera_worker_dir`, or `<db_path>/vera-worker` when that is empty, and keeps its signing key in the host keyring (`peer_keyring_get` and `peer_keyring_set`) when one is set, else in a file keyring at `<worker dir>/keys` unlocked by `DEFRA_KEYRING_SECRET`.
+`vera_rpc_address` is the Vera node's JSON-RPC address, an `http` or `https` URL whose scheme may be in any case and is kept in lowercase, and whose websocket subscription is the same URL with its leading scheme replaced by `ws` or `wss`, its path and query as written, `vera_consensus_key` its deployment's consensus key in hex, `vera_deployment_id` the deployment in decimal, and `vera_genesis_id`, optional, its genesis identifier as 32 bytes in hex with or without `0x`. A host of a Vera home, whose finality no consensus key verifies, gives its trust root instead in six `vera_home_` fields, each hex with or without `0x` except the decimal `vera_home_epoch_length`: `vera_home_genesis` its genesis identifier as 32 bytes, `vera_home_epoch_length` the blocks in each epoch, `vera_home_historical_key` its historical BLS group key, `vera_home_activation_commitment` the epoch-0 committee's commitment as 32 bytes, `vera_home_committee` the borsh-encoded epoch-0 committee, and `vera_home_creator` the creator's Ed25519 public key as 32 bytes. With the six fields `vera_consensus_key` and `vera_genesis_id` are ignored and reads are verified under the home's committees from epoch 0. The node's policies are owned by `vera_signer_key`, a raw 32-byte secp256k1 private key, or when it is null by the `identity_ptr` identity's secp256k1 key. The Vera worker journals its submissions in `vera_worker_dir`, or `<db_path>/vera-worker` when that is empty, and keeps its signing key in the host keyring (`peer_keyring_get` and `peer_keyring_set`) when one is set, else in a file keyring at `<worker dir>/keys` unlocked by `DEFRA_KEYRING_SECRET`.
 
 Identities other than the policies' owner act on the node's documents under their own authority: for an identity whose secp256k1, Ed25519 or P-256 key the library holds, the node signs that identity's Vera delegation itself, so it creates documents, reads what its relationships grant, and grants relationships on documents it owns, with no token from the host.
 
 # `defra.node_options.vera_acp.ffi_refused`: Vera options that cannot work fail the start
 
 - **Parents:** ["defra.node_options.vera_acp"]
-- **Scenarios:** ["node::vera_tests::each_required_vera_option_is_named_when_missing", "node::vera_tests::malformed_vera_options_are_refused", "node::vera_tests::the_policies_need_a_secp256k1_owner", "node::vera_tests::an_in_memory_node_names_its_worker_directory", "node::vera_tests::the_worker_key_needs_a_keyring", "node::vera_tests::a_host_keyring_needs_both_callbacks", "node::vera_keyring::tests::the_keyring_directory_is_created_only_when_the_node_uses_it", "node::vera_tests::a_start_refused_for_an_option_leaves_no_keyring_directory", "node::vera_tests::a_worker_dir_that_is_a_file_is_refused", "node::vera_tests::a_worker_dir_inside_a_file_is_refused", "node::vera_tests::a_store_worker_dir_inside_a_file_is_refused", "node::vera_tests::vera_options_without_vera_document_acp_are_refused"]
+- **Scenarios:** ["node::vera_tests::each_required_vera_option_is_named_when_missing", "node::vera_tests::malformed_vera_options_are_refused", "node::vera_tests::a_partial_home_trust_is_refused", "node::vera_tests::malformed_home_trust_options_are_refused", "node::vera_tests::the_policies_need_a_secp256k1_owner", "node::vera_tests::an_in_memory_node_names_its_worker_directory", "node::vera_tests::the_worker_key_needs_a_keyring", "node::vera_tests::a_host_keyring_needs_both_callbacks", "node::vera_keyring::tests::the_keyring_directory_is_created_only_when_the_node_uses_it", "node::vera_tests::a_start_refused_for_an_option_leaves_no_keyring_directory", "node::vera_tests::a_worker_dir_that_is_a_file_is_refused", "node::vera_tests::a_worker_dir_inside_a_file_is_refused", "node::vera_tests::a_store_worker_dir_inside_a_file_is_refused", "node::vera_tests::vera_options_without_vera_document_acp_are_refused"]
 
 `defra_node_new` fails, and no node starts, with:
-- `<field> is required for document_acp_type "vera"` when `vera_rpc_address`, `vera_consensus_key` or `vera_deployment_id` is null or empty;
+- `<field> is required for document_acp_type "vera"` when `vera_rpc_address`, `vera_deployment_id`, or `vera_consensus_key` without a home trust root, is null or empty;
 - `vera_deployment_id '<value>' is not a deployment number in decimal`;
 - `vera_rpc_address: <cause>` for text that is not a URL, `vera_rpc_address: the scheme is <scheme>, not http or https` for a URL the Vera client cannot reach, `vera_rpc_address: the address must start with <scheme>://` for an http or https URL written without `//`, and `vera_rpc_address: the address holds a space or a control character` for one with a space or control character inside it;
 - `vera_consensus_key: <cause>` for text that is not a consensus public key in hex, with or without `0x`;
 - `vera_genesis_id: <n> bytes, not 32`, or `vera_genesis_id: <hex error>` for text that is not hex;
+- `<field> is required when any vera_home_ option is set` for each missing one of `vera_home_genesis`, `vera_home_epoch_length`, `vera_home_historical_key`, `vera_home_activation_commitment`, `vera_home_committee` and `vera_home_creator`;
+- `vera_home_genesis: <n> bytes, not 32`, `vera_home_genesis: <hex error>`, and the same for `vera_home_activation_commitment` and `vera_home_creator`; `vera_home_historical_key: <cause>` for a historical key that is not a consensus public key in hex, `vera_home_committee: <hex error>` for a committee that is not hex; `vera_home_epoch_length '<value>' is not a positive number in decimal`;
 - `vera_signer_key must be a 32-byte secp256k1 private key, got <n> bytes`, also when `vera_signer_key` is set and `vera_signer_key_len` is 0 or less: the `identity_ptr` identity owns the policies only when `vera_signer_key` is null;
 - `vera_signer_key is not a secp256k1 private key: <cause>` for 32 bytes that are not one, such as all zeros;
 - `document_acp_type "vera" needs vera_signer_key or a secp256k1 identity_ptr to own the node's Vera policies` with neither set, `document_acp_type "vera" requires a secp256k1 identity or vera_signer_key; the identity's key is <type>` for another key type, `document_acp_type "vera" needs the identity's secp256k1 private key, which the host keeps; pass it as vera_signer_key` for a secp256k1 identity whose key the host keeps (a remote signer), and `document_acp_type "vera" cannot sign with a bearer token identity; pass vera_signer_key` for an identity a bearer token stands for;
@@ -232,7 +241,7 @@ Identities other than the policies' owner act on the node's documents under thei
 - `vera_worker_dir: <worker dir>: <cause>` when the worker directory or a parent cannot be read;
 - `peer_keyring_get and peer_keyring_set must be set together` when only one of the two is set;
 - `the Vera worker keeps its signing key in a keyring: set peer_keyring_get and peer_keyring_set, or DEFRA_KEYRING_SECRET to unlock a file keyring at <worker dir>/keys` with no keyring;
-- `the vera_ options are set but document_acp_type is "local"; set it to "vera"` when a `vera_` option other than `vera_chain_id` is set without choosing Vera.
+- `the vera_ options are set but document_acp_type is "local"; set it to "vera"` when a `vera_` option other than `vera_chain_id`, the `vera_home_` fields included, is set without choosing Vera.
 
 A start refused for one of these options creates no file keyring: the `<worker dir>/keys` directory is created only when the node first uses the keyring, after every option is read. A start that fails later, at the Vera node, keeps the worker's journal and keyring, which a later start reuses.
 
