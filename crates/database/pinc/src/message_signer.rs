@@ -34,8 +34,8 @@ impl MessageSigner {
     }
 
     /// Writes the signer's three fields into `message`: its sender, its
-    /// public key, and its signature over the message written with the
-    /// signature empty.
+    /// public key, and its signature over the message written without its
+    /// `Signature` key.
     pub fn sign<M>(&self, message: &mut M) -> Result<()>
     where
         M: SignedMessage,
@@ -61,8 +61,10 @@ impl MessageSigner {
 /// Checks that `message` came from `peer`, the peer its connection
 /// authenticated: it names `peer` as its sender, its public key is `peer`'s,
 /// and its signature, which must be there, verifies over the message written
-/// with the signature empty. A message that fails is to be taken as never
-/// received.
+/// without its `Signature` key. The key is so bound to the sender: a peer
+/// that signs with a key of its own under another node's `SenderID` fails
+/// (`defra.view.sync.messages_signed`). A message that fails is to be taken
+/// as never received.
 pub fn verify_signed<M>(peer: &PeerId, message: &mut M) -> Result<()>
 where
     M: SignedMessage,
@@ -139,9 +141,44 @@ mod tests {
 
     #[test]
     #[mantra_macros::req_test("defra.view.sync.messages_signed")]
+    fn a_key_of_its_own_under_another_nodes_sender_is_refused() {
+        let forger = signer(2);
+        let victim = signer(1);
+        let mut message = ProllyRootRequest::new(vec![1]);
+        message.set_signer(
+            victim.peer_id().to_string(),
+            forger.identity.public_key().to_vec(),
+            Vec::new(),
+        );
+        let bytes = signing_bytes(&mut message).unwrap();
+        let mut signature = vec![0; IdentityAlg::Hybrid.signature_len()];
+        let len = forger
+            .identity
+            .keypair()
+            .sign(&bytes, &mut signature)
+            .unwrap();
+        signature.truncate(len);
+        message.replace_signature(signature);
+        assert!(verify_signed(victim.peer_id(), &mut message).is_err());
+        assert!(verify_signed(forger.peer_id(), &mut message).is_err());
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.view.sync.messages_signed")]
     fn a_message_signed_by_another_peer_is_refused() {
         let mut message = ProllyRootRequest::new(vec![1]);
         signer(1).sign(&mut message).unwrap();
         assert!(verify_signed(signer(2).peer_id(), &mut message).is_err());
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.view.sync.messages_signed")]
+    fn a_push_reply_counts_only_from_the_addressed_replicator() {
+        let replicator = signer(1);
+        let other = signer(2);
+        let mut reply = p2p::message::ViewPushReply::new(None);
+        other.sign(&mut reply).unwrap();
+        assert!(verify_signed(replicator.peer_id(), &mut reply).is_err());
+        verify_signed(other.peer_id(), &mut reply).unwrap();
     }
 }
