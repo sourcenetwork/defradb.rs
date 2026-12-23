@@ -88,6 +88,8 @@ rapidhash = { version = "4.5.1", features = ["unsafe"] }
 # The relationship log lives in acp-rs (its ADR 0030). A local path while the
 # acp-rs branch is unpublished; a git rev at PR time.
 relationship-log = { package = "sourcenetwork-acp-log", path = "../acp-rs-acp15/crates/acp-log" }
+# Temporary: the acp_rs_comparison test of crates/engine/acp only.
+acp-rs = { package = "sourcenetwork-acp", path = "../acp-rs-acp15/crates/acp" }
 
 # Lock-free shared state: kovan's wait-free reclamation under Atom (RCU) and
 # AtomOption, HopscotchMap for shared maps, SegQueue and ArrayQueue for

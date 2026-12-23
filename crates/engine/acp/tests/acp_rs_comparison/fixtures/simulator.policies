@@ -1,0 +1,228 @@
+%%% sim/policies.mjs POLICY	274
+
+name: notes
+resources:
+- name: note
+  relations:
+  - name: writer
+    types: [actor]
+  - name: finalizer
+    types: [actor]
+  permissions:
+  - name: read
+    expr: writer + finalizer
+  - name: update
+    expr: writer
+  - name: finalize
+    expr: finalizer
+  - name: delete
+
+%%% sim/policies.mjs RELAY_POLICY	395
+
+name: notes
+resources:
+- name: note
+  relations:
+  - name: writer
+    types: [actor]
+  - name: finalizer
+    types: [actor]
+  - name: reader
+    types: [actor]
+  - name: relay
+    types: [actor]
+  permissions:
+  - name: read
+    expr: writer + finalizer + reader
+  - name: update
+    expr: writer
+  - name: finalize
+    expr: finalizer
+  - name: delete
+  - name: share
+    expr: reader + relay
+
+%%% sim/policies.mjs MANAGER_POLICY	343
+
+name: notes
+resources:
+- name: note
+  relations:
+  - name: manager
+    types: [actor]
+    manages: [writer]
+  - name: writer
+    types: [actor]
+  - name: finalizer
+    types: [actor]
+  permissions:
+  - name: read
+    expr: manager + writer + finalizer
+  - name: update
+    expr: writer
+  - name: finalize
+    expr: finalizer
+  - name: delete
+
+%%% sim/policies.mjs REVISION after POLICY	274,323
+
+name: notes
+resources:
+- name: note
+  relations:
+  - name: writer
+    types: [actor]
+  - name: finalizer
+    types: [actor]
+  permissions:
+  - name: read
+    expr: writer + finalizer
+  - name: update
+    expr: writer
+  - name: finalize
+    expr: finalizer
+  - name: delete
+
+
+name: notes
+resources:
+- name: note
+  relations:
+  - name: writer
+    types: [actor]
+  - name: finalizer
+    types: [actor]
+  - name: reviewer
+    types: [actor]
+  permissions:
+  - name: read
+    expr: writer + finalizer + reviewer
+  - name: update
+    expr: writer
+  - name: finalize
+    expr: finalizer
+  - name: delete
+
+%%% sim/policies.mjs NARROW_REVISION after POLICY	274,319
+
+name: notes
+resources:
+- name: note
+  relations:
+  - name: writer
+    types: [actor]
+  - name: finalizer
+    types: [actor]
+  permissions:
+  - name: read
+    expr: writer + finalizer
+  - name: update
+    expr: writer
+  - name: finalize
+    expr: finalizer
+  - name: delete
+
+
+name: notes
+resources:
+- name: note
+  relations:
+  - name: writer
+    types: [actor]
+  - name: finalizer
+    types: [actor]
+  - name: editor
+    types: [actor]
+  permissions:
+  - name: read
+    expr: writer + finalizer + editor
+  - name: update
+    expr: editor
+  - name: finalize
+    expr: finalizer
+  - name: delete
+
+%%% sim/policies.mjs EDITOR_REVISION after POLICY	274,328
+
+name: notes
+resources:
+- name: note
+  relations:
+  - name: writer
+    types: [actor]
+  - name: finalizer
+    types: [actor]
+  permissions:
+  - name: read
+    expr: writer + finalizer
+  - name: update
+    expr: writer
+  - name: finalize
+    expr: finalizer
+  - name: delete
+
+
+name: notes
+resources:
+- name: note
+  relations:
+  - name: writer
+    types: [actor]
+  - name: finalizer
+    types: [actor]
+  - name: editor
+    types: [actor]
+  permissions:
+  - name: read
+    expr: writer + finalizer + editor
+  - name: update
+    expr: writer + editor
+  - name: finalize
+    expr: finalizer
+  - name: delete
+
+%%% sim/policies.mjs MANAGER_REVISION after MANAGER_POLICY	343,392
+
+name: notes
+resources:
+- name: note
+  relations:
+  - name: manager
+    types: [actor]
+    manages: [writer]
+  - name: writer
+    types: [actor]
+  - name: finalizer
+    types: [actor]
+  permissions:
+  - name: read
+    expr: manager + writer + finalizer
+  - name: update
+    expr: writer
+  - name: finalize
+    expr: finalizer
+  - name: delete
+
+
+name: notes
+resources:
+- name: note
+  relations:
+  - name: manager
+    types: [actor]
+    manages: [writer]
+  - name: writer
+    types: [actor]
+  - name: finalizer
+    types: [actor]
+  - name: reviewer
+    types: [actor]
+  permissions:
+  - name: read
+    expr: manager + writer + finalizer + reviewer
+  - name: update
+    expr: writer
+  - name: finalize
+    expr: finalizer
+  - name: delete
+
