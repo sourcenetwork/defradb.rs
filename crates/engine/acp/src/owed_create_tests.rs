@@ -94,8 +94,8 @@ impl DocumentACP for Chain {
         }
         if resource == "book" {
             let author = &links[0].target_doc_id;
-            let owner = self.owners.get(author).is_some_and(|did| *did == *actor);
-            let writer = self.writers.get(author).is_some_and(|did| *did == *actor);
+            let owner = self.owners.get(author).is_some_and(|did| did == *actor);
+            let writer = self.writers.get(author).is_some_and(|did| did == *actor);
             if !owner && !writer {
                 return refused();
             }
@@ -203,7 +203,7 @@ impl Library {
     }
 
     async fn record(&self, records: &[PendingRegistration]) {
-        let txn = datastore::BasicTxn::new(Arc::clone(&self.store), 0, false)
+        let txn = datastore::BasicTxn::new(self.store.as_ref(), 0, false)
             .await
             .unwrap();
         let view = txn.acpstore();
@@ -219,7 +219,7 @@ impl Library {
 
     /// `actor` stages `op` of bob's `writer` relation on the author `id`.
     async fn stage(&self, actor: &str, id: &str, op: OwedOp) -> u64 {
-        let txn = datastore::BasicTxn::new(Arc::clone(&self.store), 0, false)
+        let txn = datastore::BasicTxn::new(self.store.as_ref(), 0, false)
             .await
             .unwrap();
         let view = txn.acpstore();
@@ -250,7 +250,7 @@ impl Library {
     /// Whether `actor` may create a book of the author `a` under `create`,
     /// where the provider says `actor` runs the house `run`.
     async fn admits(&self, create: &str, actor: &str) -> Option<Vec<u64>> {
-        let txn = datastore::BasicTxn::new(Arc::clone(&self.store), 0, false)
+        let txn = datastore::BasicTxn::new(self.store.as_ref(), 0, false)
             .await
             .unwrap();
         let view = txn.acpstore();
@@ -271,7 +271,7 @@ impl Library {
     }
 
     async fn owed(&self, resource: &str, id: &str) -> Option<PendingRegistration> {
-        let txn = datastore::BasicTxn::new(Arc::clone(&self.store), 0, true)
+        let txn = datastore::BasicTxn::new(self.store.as_ref(), 0, true)
             .await
             .unwrap();
         let view = txn.acpstore();
@@ -299,7 +299,7 @@ fn the_creator_of_an_owed_object_creates_under_it_and_a_stranger_does_not() {
 fn nothing_owed_leaves_the_decision_to_the_provider() {
     workers::block_on(async {
         let library = Library::new();
-        let txn = datastore::BasicTxn::new(Arc::clone(&library.store), 0, false)
+        let txn = datastore::BasicTxn::new(library.store.as_ref(), 0, false)
             .await
             .unwrap();
         let view = txn.acpstore();
