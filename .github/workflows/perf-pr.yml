@@ -38,10 +38,12 @@ env:
 
 jobs:
   # A stack is measured once, at its tip, against where the stack leaves main:
-  # the PR below the tip would hide every lower change from the comparison.
-  # Whether to run is decided on that whole diff, not the tip's own, so a tip
-  # that only touches CI still measures the code below it. The full sweep on
-  # main still measures each merge; dependabot bumps are measured there too.
+  # the PR below the tip would hide every lower change from the comparison. Its
+  # bottom, based on main, is measured too when labelled ci:full: its diff
+  # against main is its own change. Whether to run is decided on that whole diff,
+  # not the tip's own, so a tip that only touches CI still measures the code
+  # below it. The full sweep on main still measures each merge; dependabot bumps
+  # are measured there too.
   scope:
     name: Benchmark scope
     runs-on: ubuntu-latest
@@ -76,7 +78,8 @@ jobs:
               return;
             }
             const stack = pr.stack;
-            const tip = !stack || stack.position === stack.size;
+            // A stack's bottom has main as its base and is measured like its tip.
+            const tip = !stack || stack.position === stack.size || pr.base.ref === 'main';
             let run = pr.user.login !== 'dependabot[bot]' && tip;
             let base = pr.base.sha;
             if (run) {
@@ -325,7 +328,7 @@ jobs:
             const marker = '<!-- defradb-perf-quick -->';
             const { owner, repo } = context.repo;
             const issue_number = context.payload.pull_request.number;
-            const existing = (await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number }))
+            const existing = (await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number, per_page: 100 }))
               .find(c => c.body && c.body.includes(marker));
             core.setOutput('issue_number', String(issue_number));
             core.setOutput('comment_id', existing ? String(existing.id) : '');
