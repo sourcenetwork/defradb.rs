@@ -31,7 +31,8 @@ fn a_bls_identity_token_is_a_transport_error() {
         let body = crate::wire::encode(&IdentityResponse::success("challenge", token.into_bytes()))
             .unwrap();
         let answered = rt::spawn(async move {
-            let Command::Request { tag, reply, .. } = inbox.recv().await.expect("a challenge")
+            let Command::Request { tag, reply, .. } =
+                super::next_uncached(&mut inbox).await.expect("a challenge")
             else {
                 panic!("the identity challenge is a request");
             };

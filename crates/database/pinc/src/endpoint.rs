@@ -354,6 +354,9 @@ where
     pub(super) serial: u64,
     pub(super) connection: Connection<H>,
     pub(super) since: Instant,
+    /// The Defra identity the peer proved over this connection, once it has
+    /// (`None` inside: it proved it has none). It goes with the connection.
+    pub(super) proved: Option<Option<identity::Did>>,
 }
 
 /// The endpoint and everything it owns, on its one thread.
@@ -575,6 +578,7 @@ where
                 serial,
                 connection: connection.clone(),
                 since: Instant::now(),
+                proved: None,
             });
             links.len() == 1
         };
@@ -780,6 +784,14 @@ where
             }
             Command::IsPeerRevoked { peer_id, reply } => {
                 let _ = reply.send(node_id(&peer_id).map(|peer| self.ep.is_revoked(&peer)));
+            }
+            Command::KnownIdentity { peer_id, reply } => {
+                let _ = reply.send(node_id(&peer_id).map(|peer| self.known_identity(&peer)));
+            }
+            Command::RememberIdentity { peer_id, link, did } => {
+                if let Ok(peer) = node_id(&peer_id) {
+                    self.remember_identity(&peer, link, did);
+                }
             }
             Command::ConnectedPeers { reply } => {
                 let peers = self.peers.borrow().keys().map(node_to_peer_id).collect();

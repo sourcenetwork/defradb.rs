@@ -45,6 +45,7 @@ mod inbound_budget;
 mod local_link;
 mod node_carrier;
 mod protocol_stream;
+mod proved_identity;
 mod reply_table;
 mod requests;
 mod seed;

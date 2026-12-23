@@ -45,6 +45,23 @@ use p2p::transport::{P2PTransport, PeerId, TransportEvent};
 
 pub(super) const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The next command a fake endpoint is sent that is not about the identity
+/// kept on a connection: a lookup is answered as for a peer not connected.
+pub(super) async fn next_uncached(
+    inbox: &mut p2p::rt::mpsc::Receiver<super::command::Command>,
+) -> Option<super::command::Command> {
+    use super::command::{Command, KnownIdentity};
+    loop {
+        match inbox.recv().await? {
+            Command::KnownIdentity { reply, .. } => {
+                let _ = reply.send(Ok(KnownIdentity::NotConnected));
+            }
+            Command::RememberIdentity { .. } => {}
+            command => return Some(command),
+        }
+    }
+}
+
 /// Run `body` on the test edge and wait for it here.
 pub(super) fn run<F>(body: F)
 where

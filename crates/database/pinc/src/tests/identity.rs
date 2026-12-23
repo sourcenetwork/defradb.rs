@@ -9,7 +9,7 @@ use futures::FutureExt as _;
 use zeroize::Zeroizing;
 
 use super::{connect, loopback, run, seed, signed_request, TestNode, IO_TIMEOUT};
-use crate::command::Command;
+use crate::command::{Command, KnownIdentity};
 use crate::fetch_stats::FetchStats;
 use crate::services;
 use crate::topics::PublishCounters;
@@ -134,11 +134,12 @@ async fn disconnected(node: &mut TestNode, from: &PeerId) {
     .await;
 }
 
-/// Each lookup asks the peer again: a peer that restarts with the same peer
-/// key and a new node identity answers with its new DID, never a cached one,
-/// and a peer with no identity answers `None`.
+/// A lookup's answer lasts as long as the connection it was proved over: a
+/// peer that restarts with the same peer key and a new node identity answers
+/// with its new DID, never the one its closed connection proved, and a peer
+/// with no identity answers `None`.
 #[test]
-fn a_peer_identity_lookup_is_fresh_and_a_peer_without_one_is_none() {
+fn a_peer_identity_lookup_is_fresh_per_connection_and_a_peer_without_one_is_none() {
     run(async {
         let mut a = TestNode::spawn().await;
         let resolver = PincPeerIdentityResolver::new(a.transport.clone());
@@ -203,7 +204,8 @@ fn a_stalled_identity_request_releases_its_caller_and_later_ones_resolve() {
         let peer = p2p::rt::spawn(async move {
             let mut held = Vec::new();
             for answer in [false, true] {
-                let Command::Request { tag, reply, .. } = inbox.recv().await.expect("a challenge")
+                let Command::Request { tag, reply, .. } =
+                    super::next_uncached(&mut inbox).await.expect("a challenge")
                 else {
                     panic!("the identity challenge is a request");
                 };
@@ -233,6 +235,72 @@ fn a_stalled_identity_request_releases_its_caller_and_later_ones_resolve() {
         // The held challenge is let go only now, after both lookups.
         let held = peer.await;
         assert_eq!(held.len(), 1);
+        drop(running);
+    });
+}
+
+/// A peer proves its identity once per connection: the answer is kept on the
+/// connection it was asked over, and a lookup the endpoint answers from it
+/// sends no challenge.
+#[test]
+fn a_proved_identity_is_kept_on_its_connection_and_asked_once() {
+    run(async {
+        let (commands, mut inbox) = mpsc::channel(4);
+        let (running, stopped) = oneshot::channel::<()>();
+        let transport = PincTransport::new(
+            (commands, stopped.shared()),
+            &seed(),
+            Arc::new(ReplicatorRegistry::new()),
+            Arc::new(PublishCounters::default()),
+            Arc::new(FetchStats::default()),
+        );
+        let (peer_identity, did) = node_identity();
+        let token = identity::new_token(
+            peer_identity.as_ref(),
+            Duration::from_secs(3600),
+            Some(transport.local_peer_id().to_string()),
+            None,
+        )
+        .unwrap();
+        let body = crate::wire::encode(&IdentityResponse::success("challenge", token)).unwrap();
+        let proved = did.clone();
+        let endpoint = p2p::rt::spawn(async move {
+            let mut challenges = 0;
+            let mut kept: Option<Option<identity::Did>> = None;
+            for _ in 0..4 {
+                match inbox.recv().await.expect("a command") {
+                    Command::KnownIdentity { reply, .. } => {
+                        let known = match kept.clone() {
+                            Some(did) => KnownIdentity::Proved(did),
+                            None => KnownIdentity::Unproved { link: 7 },
+                        };
+                        reply.send(Ok(known)).ok().unwrap_or_default();
+                    }
+                    Command::Request { tag, reply, .. } => {
+                        assert_eq!(tag, services::STREAM_IDENTITY);
+                        challenges += 1;
+                        reply.send(Ok(body.clone())).ok().unwrap_or_default();
+                    }
+                    Command::RememberIdentity { link, did, .. } => {
+                        assert_eq!(link, 7, "kept on the connection it was asked over");
+                        assert_eq!(did.as_ref(), Some(&proved));
+                        kept = Some(did);
+                    }
+                    _ => panic!("an identity lookup sends nothing else"),
+                }
+            }
+            challenges
+        });
+        let remote = PeerId::new(hex::encode([9u8; 32]));
+        assert_eq!(
+            transport.get_peer_identity(&remote).await.unwrap(),
+            Some(did.clone())
+        );
+        assert_eq!(
+            transport.get_peer_identity(&remote).await.unwrap(),
+            Some(did)
+        );
+        assert_eq!(endpoint.await, 1, "the second lookup sends no challenge");
         drop(running);
     });
 }

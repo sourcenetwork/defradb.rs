@@ -29,7 +29,7 @@ use p2p::ExplicitReplayCapabilityCache;
 use p2p::QueryId;
 
 use super::admission::AdmissionAuthority;
-use super::command::{Command, CommandSender, EndpointStopped, Outbound, ReplyBody};
+use super::command::{Command, CommandSender, EndpointStopped, KnownIdentity, Outbound, ReplyBody};
 use super::fetch_stats::FetchStats;
 use super::hub::MAX_TOPIC_MESSAGE;
 use super::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
@@ -292,8 +292,36 @@ impl PincTransport {
     }
 
     /// Resolve a peer's Defra identity: it signs a token whose audience is
-    /// this node, over the connection pinc authenticated.
+    /// this node, over the connection pinc authenticated. The answer is kept
+    /// on that connection, so a peer proves itself once per connection.
     pub async fn get_peer_identity(&self, peer_id: &PeerId) -> PincResult<Option<identity::Did>> {
+        let link = match self
+            .send_command(|reply| Command::KnownIdentity {
+                peer_id: peer_id.clone(),
+                reply,
+            })
+            .await?
+        {
+            KnownIdentity::Proved(did) => return Ok(did),
+            KnownIdentity::Unproved { link } => Some(link),
+            KnownIdentity::NotConnected => None,
+        };
+        let did = self.challenge_identity(peer_id).await?;
+        if let Some(link) = link {
+            // Nothing waits on the answer: a lost note costs one more challenge.
+            let _ = self
+                .commands
+                .send(Command::RememberIdentity {
+                    peer_id: peer_id.clone(),
+                    link,
+                    did: did.clone(),
+                })
+                .await;
+        }
+        Ok(did)
+    }
+
+    async fn challenge_identity(&self, peer_id: &PeerId) -> PincResult<Option<identity::Did>> {
         let request = p2p::message::IdentityRequest::new(self.local_peer_id.to_string());
         let bytes = self
             .request(
@@ -830,7 +858,7 @@ fn car_request(
 }
 
 /// Resolves a peer's DID by the identity challenge, over the connection pinc
-/// authenticated. No cache: each serve-boundary check asks again.
+/// authenticated, once per connection ([`PincTransport::get_peer_identity`]).
 #[derive(Clone)]
 pub struct PincPeerIdentityResolver {
     transport: PincTransport,
@@ -848,13 +876,22 @@ pub(crate) const IDENTITY_DEADLINE: Duration = Duration::from_secs(10);
 #[async_trait]
 impl p2p::peer_identity::PeerIdentityResolver for PincPeerIdentityResolver {
     async fn resolve(&self, peer_id: &PeerId) -> Option<identity::Did> {
-        p2p::rt::time::timeout(IDENTITY_DEADLINE, self.transport.get_peer_identity(peer_id))
+        self.prove(peer_id).await.ok().flatten()
+    }
+
+    async fn prove(
+        &self,
+        peer_id: &PeerId,
+    ) -> std::result::Result<Option<identity::Did>, p2p::peer_identity::Unproved> {
+        match p2p::rt::time::timeout(IDENTITY_DEADLINE, self.transport.get_peer_identity(peer_id))
             .await
-            .ok()?
-            .inspect_err(
-                |error| tracing::debug!(%peer_id, %error, "pinc peer identity challenge failed"),
-            )
-            .ok()
-            .flatten()
+        {
+            Ok(Ok(did)) => Ok(did),
+            Ok(Err(error)) => {
+                tracing::debug!(%peer_id, %error, "pinc peer identity challenge failed");
+                Err(p2p::peer_identity::Unproved)
+            }
+            Err(_) => Err(p2p::peer_identity::Unproved),
+        }
     }
 }

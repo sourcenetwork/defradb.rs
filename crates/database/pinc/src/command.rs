@@ -93,6 +93,18 @@ pub enum Command {
     ConnectedPeers {
         reply: Reply<Vec<PeerId>>,
     },
+    /// What `peer_id` proved of its identity over a connection still open.
+    KnownIdentity {
+        peer_id: PeerId,
+        reply: Reply<KnownIdentity>,
+    },
+    /// `peer_id` proved `did` while connection `link` was its newest: kept on
+    /// that connection while it stays open.
+    RememberIdentity {
+        peer_id: PeerId,
+        link: u64,
+        did: Option<identity::Did>,
+    },
     /// The record this node holds for `peer_id`, as its record stream
     /// delivered it. Test-only: the endpoint verifies a record before it uses
     /// it, so a test can check that one crossed a connection and is signed.
@@ -182,4 +194,16 @@ pub enum Command {
     Shutdown {
         reply: Reply<()>,
     },
+}
+
+/// What a peer proved of its identity over the connections this node holds.
+#[derive(Debug)]
+pub enum KnownIdentity {
+    /// No connection to it is open.
+    NotConnected,
+    /// Connection `link`, its newest open one, carries no proof yet.
+    Unproved { link: u64 },
+    /// It proved this over a connection still open; `None` when it proved it
+    /// has no identity.
+    Proved(Option<identity::Did>),
 }
