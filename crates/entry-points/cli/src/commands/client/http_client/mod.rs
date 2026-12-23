@@ -35,7 +35,7 @@ mod view;
 
 pub use acp::{AcpAddPolicyRequest, AcpAddPolicyResponse, AcpPolicy, NacRelationshipRequest};
 pub use encrypted_index::EncryptedIndexInfo;
-pub use index::{IndexFieldInfo, IndexInfo};
+pub use index::{GoIndexDescription, GoListedIndex, IndexFieldInfo, IndexInfo};
 pub use p2p::{
     mint_manage_token, ManageQueryResultResponse, P2pReplicatorInfo, P2pReplicatorRequest,
 };

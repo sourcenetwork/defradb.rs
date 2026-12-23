@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use net::http::Method;
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use urlencoding::encode;
 
@@ -38,30 +39,148 @@ struct GoIndexedField {
     descending: bool,
 }
 
-/// Go's index description as `POST /collections/{name}/indexes` returns it.
-#[derive(Debug, Deserialize)]
-struct GoIndexDescription {
-    #[serde(rename = "Name")]
-    name: String,
-    #[serde(rename = "Fields")]
-    fields: Vec<GoIndexedField>,
+/// Go's ordered kind configuration as the server sends it: a listing omits
+/// `Fields`, a create response carries them.
+#[derive(Debug, Serialize, Deserialize)]
+struct GoOrderedIndexDescription {
     #[serde(rename = "Unique", default)]
     unique: bool,
+    #[serde(rename = "Fields", default, skip_serializing_if = "Option::is_none")]
+    fields: Option<Vec<GoIndexedField>>,
+}
+
+/// Go's vector kind configuration, `Fields` first as Go declares it.
+#[derive(Debug, Serialize, Deserialize)]
+struct GoVectorIndexDescription {
+    #[serde(rename = "Fields", default, skip_serializing_if = "Option::is_none")]
+    fields: Option<Vec<String>>,
     #[serde(flatten)]
-    kind: schema::IndexKind,
+    configuration: schema::VectorIndexDescription,
+}
+
+#[derive(Debug)]
+enum GoIndexKind {
+    Ordered(GoOrderedIndexDescription),
+    Vector(GoVectorIndexDescription),
+    FullText(schema::FullTextIndexDescription),
 }
 
 #[derive(Debug, Deserialize)]
-struct GoListIndexesResult {
+struct GoIndexDescriptionWire {
+    #[serde(rename = "Name")]
+    name: String,
+    #[serde(rename = "ID", default)]
+    id: u32,
+    #[serde(rename = "Fields")]
+    fields: Vec<GoIndexedField>,
+    #[serde(rename = "Kind", default)]
+    kind: u8,
+    #[serde(rename = "KindDescription", default)]
+    kind_description: Option<Value>,
+    #[serde(rename = "Unique", default)]
+    unique: bool,
+}
+
+/// Go's index description as `POST /collections/{name}/indexes` and the
+/// listings return it. Serialized in Go's field order: `serde_json::Map`
+/// sorts keys, so a `Value` would print them alphabetically.
+#[derive(Debug)]
+pub struct GoIndexDescription {
+    name: String,
+    id: u32,
+    fields: Vec<GoIndexedField>,
+    kind: GoIndexKind,
+    unique: bool,
+}
+
+impl Serialize for GoIndexDescription {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut output = serializer.serialize_struct("IndexDescription", 6)?;
+        output.serialize_field("Name", &self.name)?;
+        output.serialize_field("ID", &self.id)?;
+        output.serialize_field("Fields", &self.fields)?;
+        match &self.kind {
+            GoIndexKind::Ordered(configuration) => {
+                output.serialize_field("Kind", &0u8)?;
+                output.serialize_field("KindDescription", configuration)?;
+            }
+            GoIndexKind::Vector(configuration) => {
+                output.serialize_field("Kind", &1u8)?;
+                output.serialize_field("KindDescription", configuration)?;
+            }
+            GoIndexKind::FullText(configuration) => {
+                output.serialize_field("Kind", &2u8)?;
+                output.serialize_field("KindDescription", configuration)?;
+            }
+        }
+        output.serialize_field("Unique", &self.unique)?;
+        output.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for GoIndexDescription {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = GoIndexDescriptionWire::deserialize(deserializer)?;
+        let kind = match wire.kind {
+            0 => GoIndexKind::Ordered(
+                serde_json::from_value(
+                    wire.kind_description
+                        .unwrap_or_else(|| serde_json::json!({"Unique": wire.unique})),
+                )
+                .map_err(serde::de::Error::custom)?,
+            ),
+            1 => GoIndexKind::Vector(
+                serde_json::from_value(wire.kind_description.unwrap_or(Value::Null))
+                    .map_err(serde::de::Error::custom)?,
+            ),
+            2 => GoIndexKind::FullText(
+                serde_json::from_value(wire.kind_description.unwrap_or(Value::Null))
+                    .map_err(serde::de::Error::custom)?,
+            ),
+            kind => {
+                return Err(serde::de::Error::custom(format!(
+                    "unknown index kind: {kind}"
+                )))
+            }
+        };
+        Ok(Self {
+            name: wire.name,
+            id: wire.id,
+            fields: wire.fields,
+            kind,
+            unique: wire.unique,
+        })
+    }
+}
+
+/// One listed index as Go prints it: the collection, the description, and
+/// the build state, in that order.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GoListedIndex {
+    #[serde(rename = "CollectionName")]
+    pub collection_name: String,
     #[serde(rename = "Description")]
-    description: GoIndexDescription,
+    pub description: GoIndexDescription,
+    #[serde(rename = "Execution")]
+    pub execution: defra_core::ActionExecution,
 }
 
 impl GoIndexDescription {
     fn into_info(self, collection: &str) -> IndexInfo {
         let kind = match self.kind {
-            schema::IndexKind::Ordered(_) => None,
-            kind => Some(kind),
+            GoIndexKind::Ordered(_) => None,
+            GoIndexKind::Vector(configuration) => {
+                Some(schema::IndexKind::Vector(configuration.configuration))
+            }
+            GoIndexKind::FullText(configuration) => {
+                Some(schema::IndexKind::FullText(configuration))
+            }
         };
         IndexInfo {
             name: self.name,
@@ -220,8 +339,7 @@ impl HttpClient {
                 build_in_background,
             )
             .await?;
-        let created: GoIndexDescription = serde_json::from_value(response)?;
-        Ok(created.into_info(collection))
+        Ok(response.into_info(collection))
     }
 
     /// The unmodified create response, including its assigned ID and kind fields.
@@ -236,7 +354,7 @@ impl HttpClient {
         vector: Option<Value>,
         fulltext: Option<schema::FullTextIndexDescription>,
         build_in_background: bool,
-    ) -> Result<Value> {
+    ) -> Result<GoIndexDescription> {
         let request = GoIndexCreateRequest {
             name: name.map(|s| s.to_string()),
             fields,
@@ -247,12 +365,10 @@ impl HttpClient {
         };
         let path = format!("collections/{}/indexes", encode(collection));
         let body = serde_json::to_string(&request)?;
-        let created: serde_json::Map<String, Value> = self
-            .send(Method::POST, &path, &[], Some(body), txn)
+        self.send(Method::POST, &path, &[], Some(body), txn)
             .await?
             .json()
-            .await?;
-        Ok(Value::Object(created))
+            .await
     }
 
     pub async fn index_list(&self, collection: Option<&str>) -> Result<Vec<IndexInfo>> {
@@ -263,8 +379,7 @@ impl HttpClient {
                     self.base_url,
                     encode(col)
                 );
-                let results: Vec<GoListIndexesResult> =
-                    self.request_json("GET", &url, None).await?;
+                let results: Vec<GoListedIndex> = self.request_json("GET", &url, None).await?;
                 Ok(results
                     .into_iter()
                     .map(|result| result.description.into_info(col))
@@ -272,7 +387,7 @@ impl HttpClient {
             }
             None => {
                 let url = format!("{}/api/v0/collections/indexes", self.base_url);
-                let grouped: BTreeMap<String, Vec<GoListIndexesResult>> =
+                let grouped: BTreeMap<String, Vec<GoListedIndex>> =
                     self.request_json("GET", &url, None).await?;
                 Ok(grouped
                     .into_iter()
@@ -286,15 +401,27 @@ impl HttpClient {
         }
     }
 
-    /// Collection `collection`'s indexes as the node answers: Go's
-    /// `[{Description, Execution}]`, the build state included.
+    /// Collection `collection`'s indexes as the node answers and Go prints
+    /// them: `[{CollectionName, Description, Execution}]`, in Go's field order.
     pub async fn index_listing(
         &self,
         txn: Option<&str>,
         collection: &str,
-    ) -> Result<serde_json::Value> {
+    ) -> Result<Vec<GoListedIndex>> {
         let path = format!("collections/{}/indexes", encode(collection));
         self.send(Method::GET, &path, &[], None, txn)
+            .await?
+            .json()
+            .await
+    }
+
+    /// Every collection's indexes as Go prints `index list` without a
+    /// collection: an object keyed by collection name.
+    pub async fn index_listing_all(
+        &self,
+        txn: Option<&str>,
+    ) -> Result<BTreeMap<String, Vec<GoListedIndex>>> {
+        self.send(Method::GET, "collections/indexes", &[], None, txn)
             .await?
             .json()
             .await

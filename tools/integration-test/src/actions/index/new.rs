@@ -267,6 +267,8 @@ impl HttpRun for NewIndex {
                     },
                 )?
                 .map_err(|e| Failure::operation(e.to_string()))?;
+            let created =
+                serde_json::to_value(created).map_err(|e| Failure::operation(e.to_string()))?;
             // In a transaction the backfill runs once it commits; an async
             // build is left to the scenario's own wait actions.
             if wait_for_build {
@@ -309,6 +311,8 @@ fn wait_until_built(
                 },
             )?
             .map_err(Failure::operation)?;
+        let indexes =
+            serde_json::to_value(indexes).map_err(|e| Failure::operation(e.to_string()))?;
         let still_building = indexes.as_array().is_some_and(|all| {
             all.iter()
                 .any(|index| index["Description"]["Name"] == name && building(index))

@@ -160,12 +160,18 @@ impl IndexListArgs {
 
         let (client, txn) = super::document::write_client(ctx)?;
 
-        // A collection's indexes print as Go's do, with each one's build state.
-        let printed = match &self.collection {
-            Some(collection) => client.index_listing(txn.as_deref(), collection).await?,
-            None => serde_json::to_value(client.index_list(None).await?)?,
-        };
-        println!("{}", serde_json::to_string_pretty(&printed)?);
+        // Indexes print as Go's CLI prints them, in Go's field order and with
+        // each one's build state.
+        match &self.collection {
+            Some(collection) => {
+                let printed = client.index_listing(txn.as_deref(), collection).await?;
+                println!("{}", serde_json::to_string_pretty(&printed)?);
+            }
+            None => {
+                let printed = client.index_listing_all(txn.as_deref()).await?;
+                println!("{}", serde_json::to_string_pretty(&printed)?);
+            }
+        }
         Ok(())
     }
 }

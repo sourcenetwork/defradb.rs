@@ -316,9 +316,9 @@ With `type User { name: String @index(unique: true) age: Int }`, an explicit tra
 # `defra.index.cli.new-output`: `client index new` prints Go's public JSON shape
 
 - **Parents:** ["go.index.definition.create"]
-- **Scenarios:** ["index::new_output::client_index_new_prints_the_public_json_shape", "index::new_output::client_index_new_preserves_vector_configuration"]
+- **Scenarios:** ["index::new_output::client_index_new_prints_the_public_json_shape", "index::new_output::client_index_new_preserves_vector_configuration", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_new_prints_gos_key_order", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_list_prints_gos_key_order"]
 
-`defradb client index new` prints the server's index description, as Go's CLI does: `Name`, `ID`, `Fields` (each with `Name` and `Descending`), `Kind`, `KindDescription` and `Unique`. Ordered create-response kind descriptions include `Unique` and the same `Fields`; vector create responses include their field names and vector configuration.
+`defradb client index new` prints the server's index description, as Go's CLI does: `Name`, `ID`, `Fields` (each with `Name` and `Descending`), `Kind`, `KindDescription` and `Unique`, in that key order. Ordered create-response kind descriptions include `Unique` and the same `Fields`, in that order; vector create responses include their field names followed by their vector configuration, as Go declares `VectorIndexDescription`. `defradb client index list`, with or without `--collection`, prints Go's `{CollectionName, Description, Execution}` entries in that key order, matching the server's answer and not sorting its keys.
 
 # `defra.index.cli.new-directions`: `client index new` accepts field directions
 
@@ -330,7 +330,7 @@ For ordered indexes, `defradb client index new` fields accept `name`, `name:ASC`
 # `defra.index.cli.new-refusals`: `client index new` refuses malformed field directions
 
 - **Parents:** ["go.index.definition.create"]
-- **Scenarios:** ["index::new_output::malformed_index_field_directions_are_refused"]
+- **Scenarios:** ["index::new_output::malformed_index_field_directions_are_refused", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_new_refusal_echoes_the_error_prefix"]
 
 An invalid direction fails with `Error: invalid order: expected ASC or DESC. Field: <input>`; more than one colon fails with `Error: invalid or malformed field description. Field: <input>`. Neither refusal creates an index.
 
