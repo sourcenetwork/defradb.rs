@@ -9,7 +9,12 @@
 \*
 \*   * "a" made the parent and so owns it;
 \*   * "b" holds a right on it that "a" granted, a change the node still owes;
+\*   * "g" made the grandparent, the object the parent names, and holds the
+\*     right on the parent through it;
 \*   * "m" is a stranger, who may claim anything.
+\*
+\* Nothing gates the parent's own create, so its registration does not wait
+\* for the grandparent's.
 \*
 \* The parent's record may stop being worth anything: Vera refuses the
 \* registration for good, or it is stuck (Vera failed to take it, or nothing
@@ -18,13 +23,16 @@
 \*
 \* Vera then decides the child again, and a refusal there is final: the child
 \* is deleted. The records are not sent in the order they were made, so the
-\* child waits for its parent, and for the grant it was admitted on.
+\* child waits for its parent, for the grant it was admitted on, and for the
+\* grandparent it was admitted through. The child's own record names the
+\* grandparent: once the parent is settled its record, which named it, is gone.
 \*
 \* What must never happen:
 \*   1. the node admits a child for somebody whose right neither its own live
 \*      record nor Vera's state shows - INV_OnRecord;
 \*   2. a child is refused for good, and lost, though nobody refused its
-\*      parent or its grant and nobody took the grant back - INV_NoLostChild;
+\*      parent, or the grant or grandparent its maker's right came from, and
+\*      nobody took the grant back - INV_NoLostChild;
 \*   3. Vera holds a child whose parent it does not hold - INV_ChildOfHeld.
 \*
 \* What the model leaves open on purpose: a child admitted on a parent Vera
@@ -40,61 +48,75 @@ EXTENDS Naturals
 \* Bug names the one guard a RED configuration breaks; "none" breaks nothing.
 CONSTANT Bug
 
+\* grand:    the grandparent's registration, as the parent's.
 \* parent:   its registration: "none", "owed", "stuck", "refused" or "held".
 \* grant:    "a"'s grant to "b": "none", "owed", "refused" or "held".
 \* revoke:   taking it back: "none", "owed" or "held".
 \* child:    the child's registration, as the parent's.
 \* by:       who made the child, "none" before.
 \* onGrant:  whether the child was admitted on the owed grant.
+\* onGrand:  whether it was admitted through the owed grandparent.
 \* admitted: whether the child's maker had the right; kept for promise 1.
-VARIABLES parent, grant, revoke, child, by, onGrant, admitted
+VARIABLES grand, parent, grant, revoke, child, by, onGrant, onGrand, admitted
 
 \* Every variable, for stuttering steps.
-vars == <<parent, grant, revoke, child, by, onGrant, admitted>>
+vars == <<grand, parent, grant, revoke, child, by, onGrant, onGrand, admitted>>
 
-\* The creator, the one granted a right, and the stranger.
-Actors == {"a", "b", "m"}
+\* The creator, the one granted a right, the grandparent's creator, and the
+\* stranger.
+Actors == {"a", "b", "g", "m"}
 
 \* Nothing exists yet.
-Init == /\ parent = "none"
+Init == /\ grand = "none"
+        /\ parent = "none"
         /\ grant = "none"
         /\ revoke = "none"
         /\ child = "none"
         /\ by = "none"
         /\ onGrant = FALSE
+        /\ onGrand = FALSE
         /\ admitted = TRUE
 
 \* What the node's own record says while the parent waits to be sent.
 Recorded(p) == /\ parent = "owed"
                /\ \/ p = "a"
                   \/ p = "b" /\ grant = "owed" /\ revoke = "none"
+                  \/ p = "g" /\ grand \in {"owed", "held"}
 
 \* What Vera's state says, less what an owed revocation takes at once.
 Certified(p) == /\ parent = "held"
                 /\ \/ p = "a"
                    \/ p = "b" /\ grant = "held" /\ revoke = "none"
+                   \/ p = "g" /\ grand = "held"
 
 \* What Vera itself answers when the child is registered.
 VeraAdmits(p) == /\ parent = "held"
                  /\ \/ p = "a"
                     \/ p = "b" /\ grant = "held" /\ revoke # "held"
+                    \/ p = "g" /\ grand = "held"
+
+\* "g" makes the grandparent, before the parent that names it.
+CreateGrand == /\ grand = "none"
+               /\ parent = "none"
+               /\ grand' \in {"owed", "stuck"}
+               /\ UNCHANGED <<parent, grant, revoke, child, by, onGrant, onGrand, admitted>>
 
 \* "a" makes the parent. With no credential to send it, it is stuck at once.
 CreateParent == /\ parent = "none"
                 /\ parent' \in {"owed", "stuck"}
-                /\ UNCHANGED <<grant, revoke, child, by, onGrant, admitted>>
+                /\ UNCHANGED <<grand, grant, revoke, child, by, onGrant, onGrand, admitted>>
 
 \* "a" grants "b" a right on the parent.
 Grant == /\ parent \in {"owed", "held"}
          /\ grant = "none"
          /\ grant' = "owed"
-         /\ UNCHANGED <<parent, revoke, child, by, onGrant, admitted>>
+         /\ UNCHANGED <<grand, parent, revoke, child, by, onGrant, onGrand, admitted>>
 
 \* "a" takes it back.
 Revoke == /\ grant \in {"owed", "held"}
           /\ revoke = "none"
           /\ revoke' = "owed"
-          /\ UNCHANGED <<parent, grant, child, by, onGrant, admitted>>
+          /\ UNCHANGED <<grand, parent, grant, child, by, onGrant, onGrand, admitted>>
 
 \* p makes a child under the parent. The guard: the node's live record or
 \* Vera's state shows the right. Bugs: "ClaimedCreator" believes whoever asks,
@@ -110,34 +132,47 @@ CreateChild(p) ==
     /\ child' = "owed"
     /\ by' = p
     /\ onGrant' = (p = "b" /\ grant = "owed")
+    /\ onGrand' = (p = "g" /\ grand = "owed")
     /\ admitted' = (Recorded(p) \/ Certified(p))
-    /\ UNCHANGED <<parent, grant, revoke>>
+    /\ UNCHANGED <<grand, parent, grant, revoke>>
 
-\* The parent is sent: Vera takes it, refuses it for good, or it gets stuck.
+\* The grandparent is sent, as the parent is, and as often.
+SettleGrand == /\ grand = "owed"
+               /\ grand' \in {"held", "refused", "stuck"}
+               /\ UNCHANGED <<parent, grant, revoke, child, by, onGrant, onGrand, admitted>>
+
+\* A stuck grandparent gets a fresh credential.
+UnstickGrand == /\ grand = "stuck"
+                /\ grand' = "owed"
+                /\ UNCHANGED <<parent, grant, revoke, child, by, onGrant, onGrand, admitted>>
+
+\* The parent is sent, whatever its own parent came to: Vera takes it, refuses it for good, or it gets stuck.
 SettleParent == /\ parent = "owed"
                 /\ parent' \in {"held", "refused", "stuck"}
-                /\ UNCHANGED <<grant, revoke, child, by, onGrant, admitted>>
+                /\ UNCHANGED <<grand, grant, revoke, child, by, onGrant, onGrand, admitted>>
 
 \* A stuck parent gets a fresh credential and waits to be sent again.
 Unstick == /\ parent = "stuck"
            /\ parent' = "owed"
-           /\ UNCHANGED <<grant, revoke, child, by, onGrant, admitted>>
+           /\ UNCHANGED <<grand, grant, revoke, child, by, onGrant, onGrand, admitted>>
 
 \* A grant is sent once Vera holds its object.
 SettleGrant == /\ grant = "owed"
                /\ parent = "held"
                /\ grant' \in {"held", "refused"}
-               /\ UNCHANGED <<parent, revoke, child, by, onGrant, admitted>>
+               /\ UNCHANGED <<grand, parent, revoke, child, by, onGrant, onGrand, admitted>>
 
 \* The revocation is sent after the grant it takes back.
 SettleRevoke == /\ revoke = "owed"
                 /\ grant \in {"held", "refused"}
                 /\ revoke' = "held"
-                /\ UNCHANGED <<parent, grant, child, by, onGrant, admitted>>
+                /\ UNCHANGED <<grand, parent, grant, child, by, onGrant, onGrand, admitted>>
 
 \* The child is sent, and Vera decides it for good. The guard: its parent is
-\* settled, and so is the grant it was admitted on. Bug "ChildFirst" does not
-\* wait for the parent, and "GrantNotAwaited" not for the grant.
+\* settled, and so are the grant it was admitted on and the grandparent it was
+\* admitted through. Bug "ChildFirst" does not wait for the parent,
+\* "GrantNotAwaited" not for the grant, and "GrandNotAwaited" not for the
+\* grandparent.
 SettleChild ==
     /\ child = "owed"
     /\ parent \in {"held", "refused"} \/ Bug = "ChildFirst"
@@ -146,14 +181,20 @@ SettleChild ==
        \* No grant is ever sent under a refused parent.
        \/ parent = "refused"
        \/ Bug = "GrantNotAwaited"
+    /\ \/ ~onGrand
+       \/ grand \in {"held", "refused"}
+       \/ Bug = "GrandNotAwaited"
     /\ child' = IF VeraAdmits(by) THEN "held" ELSE "refused"
-    /\ UNCHANGED <<parent, grant, revoke, by, onGrant, admitted>>
+    /\ UNCHANGED <<grand, parent, grant, revoke, by, onGrant, onGrand, admitted>>
 
 \* Every step the system can take.
-Next == \/ CreateParent
+Next == \/ CreateGrand
+        \/ CreateParent
         \/ Grant
         \/ Revoke
         \/ \E p \in Actors : CreateChild(p)
+        \/ SettleGrand
+        \/ UnstickGrand
         \/ SettleParent
         \/ Unstick
         \/ SettleGrant
@@ -170,8 +211,8 @@ INV_OnRecord == admitted
 \* or taken back.
 INV_NoLostChild == child = "refused" =>
     \/ parent = "refused"
-    \/ grant = "refused"
-    \/ revoke # "none"
+    \/ by = "b" /\ (grant = "refused" \/ revoke # "none")
+    \/ by = "g" /\ grand = "refused"
 
 \* Promise 3: Vera holds no child of a parent it does not hold.
 INV_ChildOfHeld == child = "held" => parent = "held"

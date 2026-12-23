@@ -36,12 +36,12 @@ pub(super) const PROPERTIES: &[Property] = &[
         // parent's and for the grant it was admitted on: a refusal at
         // registration is final and deletes the document.
         family: "Collection create gate",
-        name: "INV_OnRecord / INV_NoLostChild / INV_ChildOfHeld: a child is made under an owed parent only by somebody a live record or Vera shows the right of, it is refused for good only when what it rests on was refused or taken back, and Vera holds no child of a parent it does not hold",
+        name: "INV_OnRecord / INV_NoLostChild / INV_ChildOfHeld: a child is made under an owed parent only by somebody a live record or Vera shows the right of, over a parent, one grant on it and one ungated grandparent the child is refused for good only when the parent or the grant or grandparent its maker's right came from was refused, or the grant taken back, and Vera holds no child of a parent it does not hold",
         axis: Tla,
         anchor: "crates/engine/acp/src/owed_create.rs OwedCreate::decide; crates/engine/acp/src/pending.rs PendingRegistration::vouches; crates/database/db/src/write/create/gate.rs create_gate; crates/engine/acp/src/external/held.rs waits_for, settle_awaited; crates/engine/acp/src/external/registration_batch.rs follows, send_group",
-        model_ref: "MC_OwedParent_{Green,Red_ClaimedCreator,Red_StuckCounts,Red_RevokedCounts,Red_ChildFirst,Red_GrantNotAwaited}.cfg",
+        model_ref: "MC_OwedParent_{Green,Red_ClaimedCreator,Red_StuckCounts,Red_RevokedCounts,Red_ChildFirst,Red_GrantNotAwaited,Red_GrandNotAwaited}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/owed_parent.rs a_child_is_created_in_the_transaction_that_creates_its_parent, a_child_is_created_while_its_committed_parent_is_still_owed, an_actor_the_creator_granted_creates_under_the_owed_parent, a_stranger_creates_nothing_under_an_owed_parent; crates/engine/acp/src/owed_create_tests.rs a_record_that_is_not_waiting_for_its_first_answer_admits_nobody, a_grant_counts_when_the_creator_made_it_and_until_it_is_taken_back, a_registration_follows_its_parents, a_registration_follows_the_grant_it_was_admitted_on, a_child_of_a_parent_refused_for_good_is_refused_for_good",
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/owed_parent.rs a_child_is_created_in_the_transaction_that_creates_its_parent, a_child_is_created_while_its_committed_parent_is_still_owed, an_actor_the_creator_granted_creates_under_the_owed_parent, a_stranger_creates_nothing_under_an_owed_parent; crates/engine/acp/src/owed_create_tests.rs a_record_that_is_not_waiting_for_its_first_answer_admits_nobody, a_grant_counts_when_the_creator_made_it_and_until_it_is_taken_back, a_registration_follows_its_parents, a_registration_follows_the_grant_it_was_admitted_on, a_registration_follows_the_house_it_was_admitted_through, a_child_of_a_parent_refused_for_good_is_refused_for_good",
     },
     Property {
         family: "Collection create gate",
