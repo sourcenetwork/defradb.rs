@@ -1,0 +1,518 @@
+//! Creates under a parent the provider was not told of yet: who the owed
+//! records admit, and the order their registrations are sent in.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use regolith::sync::{HopscotchMap, SegQueue};
+use storage::RegolithStore;
+
+use super::*;
+use crate::outbox::{NewOwedChange, OwedAuthority, OwedOp, StagedCount};
+use crate::{DocumentPermission, Error, ExternalDocumentAcp};
+
+const LIBRARY: &str = r#"
+name: library
+resources:
+  - name: house
+    relations:
+      - name: director
+        types: [actor]
+    permissions:
+      - name: run
+        expr: director
+      - name: read
+      - name: update
+      - name: delete
+  - name: author
+    relations:
+      - name: house
+        types: [house]
+      - name: writer
+        types: [actor]
+      - name: banned
+        types: [actor]
+    permissions:
+      - name: publish
+        expr: writer + house->run
+      - name: careful
+        expr: writer - banned
+      - name: both
+        expr: writer & house->run
+      - name: read
+      - name: update
+      - name: delete
+  - name: book
+    relations:
+      - name: author
+        types: [author]
+    permissions:
+      - name: read
+        expr: author->publish
+      - name: update
+      - name: delete
+    collection:
+      create: author->publish
+"#;
+
+/// A provider that registers a book only for whoever holds `publish` on its
+/// author: the author's owner, or a writer it was told of.
+#[derive(Default)]
+struct Chain {
+    sent: SegQueue<String>,
+    owners: HopscotchMap<String, Did>,
+    writers: HopscotchMap<String, Did>,
+    refuses_authors: AtomicBool,
+}
+
+impl Chain {
+    fn sent(&self) -> Vec<String> {
+        std::iter::from_fn(|| self.sent.pop()).collect()
+    }
+}
+
+#[async_trait]
+impl DocumentACP for Chain {
+    async fn register_doc_object(
+        &self,
+        actor: &Did,
+        _: &str,
+        resource: &str,
+        doc: &str,
+        links: &[DerivedRelationship],
+    ) -> Result<()> {
+        self.sent.push(doc.to_owned());
+        let refused = || {
+            Err(Error::CreateNotAuthorized {
+                doc_id: doc.to_owned(),
+                reason: "refused".into(),
+            })
+        };
+        if resource == "author" && self.refuses_authors.load(Ordering::Relaxed) {
+            return refused();
+        }
+        if resource == "book" {
+            let author = &links[0].target_doc_id;
+            let owner = self.owners.get(author).is_some_and(|did| *did == *actor);
+            let writer = self.writers.get(author).is_some_and(|did| *did == *actor);
+            if !owner && !writer {
+                return refused();
+            }
+        }
+        self.owners.insert(doc.to_owned(), actor.clone());
+        Ok(())
+    }
+
+    async fn is_doc_registered(&self, _: &str, _: &str, doc: &str) -> Result<bool> {
+        Ok(self.owners.get(&doc.to_owned()).is_some())
+    }
+
+    async fn get_doc_owner(&self, _: &str, _: &str, doc: &str) -> Result<Option<Did>> {
+        Ok(self.owners.get(&doc.to_owned()).map(|did| did.clone()))
+    }
+
+    async fn check_doc_access(
+        &self,
+        _: &Identity,
+        _: DocumentPermission,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    async fn add_actor_relationship(
+        &self,
+        _: &Did,
+        target: &Did,
+        _: &str,
+        _: &str,
+        doc: &str,
+        relation: &str,
+        _: &[String],
+    ) -> Result<bool> {
+        self.sent.push(format!("{relation} on {doc}"));
+        self.writers.insert(doc.to_owned(), target.clone());
+        Ok(false)
+    }
+
+    async fn delete_actor_relationship(
+        &self,
+        _: &Did,
+        _: &Did,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> Result<bool> {
+        Ok(true)
+    }
+
+    async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn did(name: &str) -> Did {
+    Did::new(format!("did:key:{name}")).unwrap()
+}
+
+fn link(relation: &str, id: &str) -> DerivedRelationship {
+    DerivedRelationship {
+        relation: relation.into(),
+        target_resource: relation.into(),
+        target_doc_id: id.into(),
+    }
+}
+
+struct Library {
+    chain: Arc<Chain>,
+    gate: ExternalDocumentAcp,
+    store: Arc<RegolithStore>,
+    policy: Policy,
+}
+
+impl Library {
+    fn new() -> Self {
+        let chain = Arc::new(Chain::default());
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let parsed = crate::policy_yaml::parse_policy_yaml(LIBRARY).unwrap();
+        Self {
+            gate: ExternalDocumentAcp::new(Arc::clone(&chain) as _, Arc::clone(&store)),
+            chain,
+            store,
+            policy: crate::policy_yaml::build_policy(&parsed, 0).unwrap(),
+        }
+    }
+
+    /// The author `id` that alice creates in `house`, as its record stands.
+    fn author(&self, id: &str, house: &str) -> PendingRegistration {
+        PendingRegistration::new(did("alice"), &self.policy.id, "author", id)
+            .with_relationships(vec![link("house", house)])
+            .with_authority(Ok(OwedAuthority::NodeKey), false)
+    }
+
+    fn book(&self, id: &str, creator: &str, author: &str) -> PendingRegistration {
+        PendingRegistration::new(did(creator), &self.policy.id, "book", id)
+            .with_relationships(vec![link("author", author)])
+            .gated(true)
+            .with_authority(Ok(OwedAuthority::NodeKey), false)
+    }
+
+    async fn record(&self, records: &[PendingRegistration]) {
+        let txn = datastore::BasicTxn::new(Arc::clone(&self.store), 0, false)
+            .await
+            .unwrap();
+        let view = txn.acpstore();
+        for record in records {
+            PendingRegistrations::new(&view)
+                .record(record)
+                .await
+                .unwrap();
+        }
+        drop(view);
+        txn.commit().await.unwrap();
+    }
+
+    /// `actor` stages `op` of bob's `writer` relation on the author `id`.
+    async fn stage(&self, actor: &str, id: &str, op: OwedOp) -> u64 {
+        let txn = datastore::BasicTxn::new(Arc::clone(&self.store), 0, false)
+            .await
+            .unwrap();
+        let view = txn.acpstore();
+        let changes = self.gate.owed_changes(&view, StagedCount::new());
+        let staged = changes
+            .stage(NewOwedChange {
+                txn: None,
+                tuple: OwedTuple {
+                    policy_id: self.policy.id.clone(),
+                    resource: "author".into(),
+                    object: id.into(),
+                    relation: "writer".into(),
+                    subject: OwedSubject::Actor { did: did("bob") },
+                },
+                op,
+                actor: did(actor),
+                authority: OwedAuthority::NodeKey,
+                authority_checked: true,
+            })
+            .await
+            .unwrap();
+        drop(changes);
+        drop(view);
+        txn.commit().await.unwrap();
+        staged.seq
+    }
+
+    /// Whether `actor` may create a book of the author `a` under `create`,
+    /// where the provider says `actor` runs the house `run`.
+    async fn admits(&self, create: &str, actor: &str) -> Option<Vec<u64>> {
+        let txn = datastore::BasicTxn::new(Arc::clone(&self.store), 0, false)
+            .await
+            .unwrap();
+        let view = txn.acpstore();
+        let answer = OwedCreate::new(&view, &self.gate, &self.policy, &did(actor))
+            .decide(create, &[link("author", "a")])
+            .await
+            .unwrap()
+            .expect("the author is owed");
+        answer
+            .resolve(&mut |check: &CreateCheck| {
+                Ok::<_, Error>(check.resource == "house" && check.object == "run")
+            })
+            .unwrap()
+    }
+
+    async fn drain(&self) {
+        self.gate.drain_owed_once().await.unwrap();
+    }
+
+    async fn owed(&self, resource: &str, id: &str) -> Option<PendingRegistration> {
+        let txn = datastore::BasicTxn::new(Arc::clone(&self.store), 0, true)
+            .await
+            .unwrap();
+        let view = txn.acpstore();
+        PendingRegistrations::new(&view)
+            .get(&self.policy.id, resource, id)
+            .await
+            .unwrap()
+    }
+}
+
+const PUBLISH: &str = "author->publish";
+
+#[test]
+fn the_creator_of_an_owed_object_creates_under_it_and_a_stranger_does_not() {
+    workers::block_on(async {
+        let library = Library::new();
+        library.record(&[library.author("a", "other")]).await;
+        assert_eq!(library.admits(PUBLISH, "alice").await, Some(vec![]));
+        assert_eq!(library.admits(PUBLISH, "mallory").await, None);
+    })
+    .unwrap();
+}
+
+#[test]
+fn nothing_owed_leaves_the_decision_to_the_provider() {
+    workers::block_on(async {
+        let library = Library::new();
+        let txn = datastore::BasicTxn::new(Arc::clone(&library.store), 0, false)
+            .await
+            .unwrap();
+        let view = txn.acpstore();
+        let answer = OwedCreate::new(&view, &library.gate, &library.policy, &did("alice"))
+            .decide(PUBLISH, &[link("author", "a")])
+            .await
+            .unwrap();
+        assert_eq!(answer, None);
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_owed_object_passes_on_what_the_provider_grants_on_the_object_it_names() {
+    workers::block_on(async {
+        let library = Library::new();
+        library.record(&[library.author("a", "run")]).await;
+        assert_eq!(library.admits(PUBLISH, "director").await, Some(vec![]));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_record_that_is_not_waiting_for_its_first_answer_admits_nobody() {
+    workers::block_on(async {
+        let refused = OwedState::Refused {
+            reason: "no".into(),
+        };
+        type Change = fn(&mut PendingRegistration, OwedState);
+        let broken: [(&str, Change); 6] = [
+            ("refused", |record, refused| record.state = refused),
+            ("refused as a create", |record, _| {
+                record.refuse_create("no".into());
+            }),
+            ("waiting for authority", |record, _| {
+                record.state = OwedState::AwaitingAuthority;
+            }),
+            ("without authority", |record, _| record.authority = None),
+            ("failed before", |record, _| record.attempts = 1),
+            ("of a peer's document", |record, _| {
+                record.replica_of = Some(did("carol"));
+            }),
+        ];
+        for (what, change) in broken {
+            let library = Library::new();
+            let mut author = library.author("a", "run");
+            change(&mut author, refused.clone());
+            library.record(&[author]).await;
+            for actor in ["alice", "director"] {
+                assert_eq!(library.admits(PUBLISH, actor).await, None, "{what}");
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_grant_counts_when_the_creator_made_it_and_until_it_is_taken_back() {
+    workers::block_on(async {
+        let library = Library::new();
+        library.record(&[library.author("a", "other")]).await;
+        assert_eq!(library.admits(PUBLISH, "bob").await, None);
+        let grant = library.stage("alice", "a", OwedOp::Add).await;
+        assert_eq!(library.admits(PUBLISH, "bob").await, Some(vec![grant]));
+        assert_eq!(library.admits(PUBLISH, "mallory").await, None);
+        library.stage("alice", "a", OwedOp::Delete).await;
+        assert_eq!(library.admits(PUBLISH, "bob").await, None);
+        // A later grant does not lift the revocation before it settles.
+        library.stage("alice", "a", OwedOp::Add).await;
+        assert_eq!(library.admits(PUBLISH, "bob").await, None);
+        assert_eq!(library.admits(PUBLISH, "alice").await, Some(vec![]));
+
+        let forged = Library::new();
+        forged.record(&[forged.author("a", "other")]).await;
+        forged.stage("mallory", "a", OwedOp::Add).await;
+        assert_eq!(forged.admits(PUBLISH, "bob").await, None);
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_intersection_needs_both_sides_and_a_difference_admits_only_the_owner() {
+    workers::block_on(async {
+        let library = Library::new();
+        library.record(&[library.author("a", "other")]).await;
+        library.stage("alice", "a", OwedOp::Add).await;
+        assert_eq!(library.admits("author->both", "bob").await, None);
+        assert_eq!(library.admits("author->careful", "bob").await, None);
+        assert_eq!(
+            library.admits("author->careful", "alice").await,
+            Some(vec![])
+        );
+        // What an owed object lacks cannot be subtracted.
+        assert_eq!(
+            library
+                .admits("author->publish - author->careful", "alice")
+                .await,
+            None
+        );
+
+        let runs = Library::new();
+        runs.record(&[runs.author("a", "run")]).await;
+        assert_eq!(runs.admits("author->both", "bob").await, None);
+        let second = runs.stage("alice", "a", OwedOp::Add).await;
+        assert_eq!(runs.admits("author->both", "bob").await, Some(vec![second]));
+    })
+    .unwrap();
+}
+
+/// The records are read by policy, resource and ID: the author before its
+/// house, so the order they are sent in is not the one they are read in.
+#[test]
+fn a_registration_follows_its_parents() {
+    workers::block_on(async {
+        let library = Library::new();
+        let mut child = library.author("a", "z");
+        child.gated = true;
+        let parent = PendingRegistration::new(did("alice"), &library.policy.id, "house", "z")
+            .with_authority(Ok(OwedAuthority::NodeKey), false);
+        let book = library.book("0", "alice", "a");
+        library.record(&[book, child, parent]).await;
+        library.drain().await;
+        assert_eq!(library.chain.sent(), ["z", "a", "0"]);
+        for (resource, id) in [("house", "z"), ("author", "a"), ("book", "0")] {
+            assert_eq!(library.owed(resource, id).await, None);
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_child_waits_while_its_parent_waits_for_authority() {
+    workers::block_on(async {
+        let library = Library::new();
+        let mut parent = library.author("a", "other");
+        parent.state = OwedState::AwaitingAuthority;
+        parent.authority = None;
+        library
+            .record(&[parent, library.book("b", "alice", "a")])
+            .await;
+        library.drain().await;
+        library.drain().await;
+        assert!(library.chain.sent().is_empty());
+        let child = library.owed("book", "b").await.expect("still owed");
+        assert_eq!((child.state, child.attempts), (OwedState::Staged, 0));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_child_of_a_parent_refused_for_good_is_refused_for_good() {
+    workers::block_on(async {
+        let library = Library::new();
+        library.chain.refuses_authors.store(true, Ordering::Relaxed);
+        library
+            .record(&[
+                library.author("a", "other").gated(true),
+                library.book("b", "alice", "a"),
+            ])
+            .await;
+        library.drain().await;
+        assert_eq!(library.chain.sent(), ["a", "b"]);
+        assert!(library
+            .owed("book", "b")
+            .await
+            .expect("kept until released")
+            .create_refused());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_registration_follows_the_grant_it_was_admitted_on() {
+    workers::block_on(async {
+        let library = Library::new();
+        library.record(&[library.author("a", "other")]).await;
+        let grant = library.stage("alice", "a", OwedOp::Add).await;
+        library
+            .record(&[library.book("b", "bob", "a").after(vec![grant])])
+            .await;
+        library.drain().await;
+        assert_eq!(library.chain.sent(), ["a", "writer on a", "b"]);
+        assert_eq!(library.owed("book", "b").await, None);
+    })
+    .unwrap();
+}
+
+#[test]
+fn registrations_settled_together_keep_the_order_they_name_each_other_in() {
+    workers::block_on(async {
+        let library = Library::new();
+        library
+            .record(&[
+                library.author("a", "other"),
+                library.book("b", "alice", "a"),
+                library.book("c", "bob", "a"),
+            ])
+            .await;
+        let policy = library.policy.id.as_str();
+        let outcomes = library
+            .gate
+            .redrive_registrations(&[
+                crate::AcpObject::new(policy, "author", "a"),
+                crate::AcpObject::new(policy, "book", "b"),
+                crate::AcpObject::new(policy, "book", "c"),
+            ])
+            .await;
+        assert!(outcomes[0].is_ok() && outcomes[1].is_ok(), "{outcomes:?}");
+        assert!(
+            matches!(outcomes[2], Err(Error::CreateNotAuthorized { .. })),
+            "{outcomes:?}"
+        );
+        assert_eq!(library.chain.sent(), ["a", "b", "c"]);
+    })
+    .unwrap();
+}

@@ -59,6 +59,7 @@ mod archive_tests;
 mod deadline_tests;
 mod drain;
 mod drainer;
+mod held;
 mod owed;
 mod recovery;
 mod registration;
@@ -530,13 +531,17 @@ impl ExternalDocumentAcp {
         mode: RedriveMode<'_>,
     ) -> Result<(RedriveReport, OwedSettlement, Option<Vec<u8>>)> {
         let mut failed_objects = RapidHashSet::new();
-        let (registrations, resume_startup_at) = self
-            .redrive_registrations_collecting(mode, &mut failed_objects)
+        let mut held = Vec::new();
+        let (mut registrations, resume_startup_at) = self
+            .redrive_registrations_collecting(mode, &mut failed_objects, &mut held)
             .await?;
         if registrations.provider_unavailable {
             return Ok((registrations, OwedSettlement::default(), resume_startup_at));
         }
         let changes = self.pass_with_held(None, failed_objects).await?;
+        if changes.settled > 0 && !changes.provider_unavailable {
+            registrations.settled += self.settle_held(&held).await;
+        }
         Ok((registrations, changes, resume_startup_at))
     }
 
@@ -545,19 +550,21 @@ impl ExternalDocumentAcp {
         let _pass = self.settling.lock().await;
         let mut failed_objects = RapidHashSet::new();
         let (report, _) = self
-            .redrive_registrations_collecting(mode, &mut failed_objects)
+            .redrive_registrations_collecting(mode, &mut failed_objects, &mut Vec::new())
             .await?;
         Ok(report)
     }
 
     /// One pass over owed registrations, recording into `failed_objects` every
     /// object whose registration failed in this pass so a following change
-    /// phase does not re-attempt it in the same pass. Caller holds
+    /// phase does not re-attempt it in the same pass, and into `held` those
+    /// that wait for what they were admitted on. Caller holds
     /// `self.settling` and has checked `self.owed_layout()`.
     async fn redrive_registrations_collecting(
         &self,
         mode: RedriveMode<'_>,
         failed_objects: &mut RapidHashSet<settle::ObjectKey>,
+        held: &mut Vec<PendingRegistration>,
     ) -> Result<(RedriveReport, Option<Vec<u8>>)> {
         let mut report = RedriveReport::default();
         let mut start = PENDING_PREFIX.to_vec();
@@ -613,6 +620,24 @@ impl ExternalDocumentAcp {
                             "ACP provider unavailable; owed registrations stay staged"
                         );
                         return Ok((report, resume_startup_at));
+                    }
+                    Err(registration::SettleError::Held(reason)) => {
+                        report.failed += 1;
+                        report.retryable += 1;
+                        failed_objects.insert((
+                            owed.policy_id.clone(),
+                            owed.resource_name.clone(),
+                            owed.doc_id.clone(),
+                        ));
+                        if held.len() < held::MAX_RETRIED_HELD {
+                            held.push(owed.clone());
+                        }
+                        tracing::debug!(
+                            target: "acp::audit",
+                            doc_id = %owed.doc_id,
+                            %reason,
+                            "Owed ACP registration waits for what its create was admitted on"
+                        );
                     }
                     Err(
                         registration::SettleError::Cleanup(error)

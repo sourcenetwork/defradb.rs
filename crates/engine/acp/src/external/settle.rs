@@ -775,7 +775,8 @@ impl ExternalDocumentAcp {
             }
             Err(
                 super::registration::SettleError::Cleanup(error)
-                | super::registration::SettleError::Lookup(error),
+                | super::registration::SettleError::Lookup(error)
+                | super::registration::SettleError::Held(error),
             ) => {
                 tracing::debug!(
                     target: "acp::audit",

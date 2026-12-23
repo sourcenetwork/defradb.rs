@@ -104,6 +104,10 @@ pub struct PendingRegistration {
     /// (see [`crate::replica`]): `creator` is then the node's own actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replica_of: Option<Did>,
+    /// The owed changes the create was admitted on: the registration is sent
+    /// only once they are settled ([`crate::OwedCreate`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_changes: Vec<u64>,
 }
 
 impl PendingRegistration {
@@ -125,6 +129,7 @@ impl PendingRegistration {
             attempts: 0,
             last_error: None,
             replica_of: None,
+            after_changes: Vec::new(),
         }
     }
 
@@ -232,6 +237,24 @@ impl PendingRegistration {
             Err(error) => self.park(OwedState::AwaitingAuthority, error.to_string()),
         }
         self
+    }
+
+    /// This registration of a create admitted on the owed `changes`.
+    #[must_use]
+    pub fn after(mut self, changes: Vec<u64>) -> Self {
+        self.after_changes = changes;
+        self
+    }
+
+    /// Whether the record can vouch for what it says before the provider
+    /// answers: it waits for its first answer, holds a credential of its
+    /// creator, and was made here for a create of that creator, not for a
+    /// document a peer sent.
+    pub(crate) fn vouches(&self) -> bool {
+        self.state == OwedState::Staged
+            && self.attempts == 0
+            && self.authority.is_some()
+            && self.replica_of.is_none()
     }
 
     /// This registration made by the explicit transaction `txn`.

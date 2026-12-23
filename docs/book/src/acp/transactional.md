@@ -549,6 +549,16 @@ returns a recorded credential.
   `proofs/tla/AcpOutbox.tla`). The provider may hold a change it refused on a second
   submission (see *A change submitted twice*); abandoning changes nothing on the
   provider either way.
+- **A create under a parent that is still owed.** The provider has no certified state
+  for an object it was not told of yet, so a gated create that names one is decided on
+  this node's own record of it, in the create's transaction (`acp::OwedCreate`): its
+  creator owns it, and holds or passes on what its registration's relationships and the
+  creator's own staged grants say. Only a registration waiting for its first answer with
+  its creator's credential counts, never a refused, failed, parked or peer's one, and an
+  owed revocation takes the right at once. The child's registration is sent after the
+  parent's and after the grant it was admitted on, since a create the provider refuses is
+  deleted for good. The provider decides again then: a child of a refused parent is
+  refused and released with it.
 - **A registration and its authority.** The create records what lets the node register
   the document as its creator once the request is gone: `node_key` when the node holds
   a key for the creator, else the delegation the request **itself carries** for the

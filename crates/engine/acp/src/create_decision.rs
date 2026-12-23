@@ -111,12 +111,12 @@ pub async fn authorize_create_through(
     .await
 }
 
-fn parse(create: &str) -> Result<RelationExpression> {
+pub(crate) fn parse(create: &str) -> Result<RelationExpression> {
     RelationExpression::parse(create)
         .map_err(|error| Error::InvalidPolicy(format!("collection create `{create}`: {error}")))
 }
 
-fn linked<'a>(
+pub(crate) fn linked<'a>(
     derived: &'a [DerivedRelationship],
     relation: &'a str,
 ) -> impl Iterator<Item = &'a DerivedRelationship> {

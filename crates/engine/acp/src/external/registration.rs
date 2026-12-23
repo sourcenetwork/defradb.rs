@@ -164,12 +164,18 @@ pub(super) enum SettleError {
     /// marker is never parked for a lookup. A `Refused` record is staged
     /// again first, so a later staged-only pass retries it.
     Lookup(Error),
+    /// What the registration was admitted on is not settled yet
+    /// (`held.rs`): nothing was submitted, and it is tried again.
+    Held(Error),
 }
 
 impl SettleError {
     pub(super) fn into_error(self) -> Error {
         match self {
-            Self::Provider(error) | Self::Cleanup(error) | Self::Lookup(error) => error,
+            Self::Provider(error)
+            | Self::Cleanup(error)
+            | Self::Lookup(error)
+            | Self::Held(error) => error,
         }
     }
 }
@@ -239,6 +245,9 @@ impl ExternalDocumentAcp {
                 return Err(SettleError::Provider(error));
             }
         };
+        if !registered {
+            self.settle_awaited(owed).await?;
+        }
         let submitted = async {
             let held = registered
                 || match owed.submit(self.registrar(owed, also)?.as_ref()).await {

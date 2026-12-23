@@ -30,4 +30,26 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "crates/engine/acp/src/create_decision_tests.rs an_arrow_holds_when_the_linked_object_grants_its_name, intersections_and_differences_combine_the_checks, an_arrow_through_a_relation_the_document_lacks_never_holds, a_name_that_is_not_an_arrow_never_admits; crates/engine/acp/tests/integration/link_gate.rs an_owner_links_only_objects_it_may_create_under, a_link_keeps_the_other_relations_of_the_create",
     },
+    Property {
+        // A create under a parent the node still owes Vera is decided on
+        // the node's live record of it, and its registration waits for the
+        // parent's and for the grant it was admitted on: a refusal at
+        // registration is final and deletes the document.
+        family: "Collection create gate",
+        name: "INV_OnRecord / INV_NoLostChild / INV_ChildOfHeld: a child is made under an owed parent only by somebody a live record or Vera shows the right of, it is refused for good only when what it rests on was refused or taken back, and Vera holds no child of a parent it does not hold",
+        axis: Tla,
+        anchor: "crates/engine/acp/src/owed_create.rs OwedCreate::decide; crates/engine/acp/src/pending.rs PendingRegistration::vouches; crates/database/db/src/write/create/gate.rs create_gate; crates/engine/acp/src/external/held.rs waits_for, settle_awaited; crates/engine/acp/src/external/registration_batch.rs follows, send_group",
+        model_ref: "MC_OwedParent_{Green,Red_ClaimedCreator,Red_StuckCounts,Red_RevokedCounts,Red_ChildFirst,Red_GrantNotAwaited}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/owed_parent.rs a_child_is_created_in_the_transaction_that_creates_its_parent, a_child_is_created_while_its_committed_parent_is_still_owed, an_actor_the_creator_granted_creates_under_the_owed_parent, a_stranger_creates_nothing_under_an_owed_parent; crates/engine/acp/src/owed_create_tests.rs a_record_that_is_not_waiting_for_its_first_answer_admits_nobody, a_grant_counts_when_the_creator_made_it_and_until_it_is_taken_back, a_registration_follows_its_parents, a_registration_follows_the_grant_it_was_admitted_on, a_child_of_a_parent_refused_for_good_is_refused_for_good",
+    },
+    Property {
+        family: "Collection create gate",
+        name: "admitted_holds_once_registered / a_dead_record_admits_nobody / a_difference_must_not_admit: whoever the owed records admit holds the name once those objects are registered with at least what the records say, and a record that is not live admits nobody",
+        axis: Lean,
+        anchor: "crates/engine/acp/src/owed_create.rs OwedCreate",
+        model_ref: "OwedCreate (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/acp/src/owed_create_tests.rs the_creator_of_an_owed_object_creates_under_it_and_a_stranger_does_not, an_owed_object_passes_on_what_the_provider_grants_on_the_object_it_names, an_intersection_needs_both_sides_and_a_difference_admits_only_the_owner",
+    },
 ];
