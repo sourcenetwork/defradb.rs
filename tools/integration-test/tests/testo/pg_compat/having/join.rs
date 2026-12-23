@@ -24,15 +24,37 @@ impl Session for Joined {
         .await?;
         sql(
             &mut client,
-            "INSERT INTO Persons (id,name) VALUES ('u1','Alice'),('u2','Bob'),('u3','Cara')",
+            "INSERT INTO Persons (id,name) VALUES ('1','Alice'),('u2','Bob'),('u3','Cara')",
         )
         .await?;
         sql(
             &mut client,
-            "INSERT INTO Orders (owner,amount) VALUES ('u1',10),('u1',20),('u2',30)",
+            "INSERT INTO Orders (owner,amount) VALUES ('1',10),('1',20),('u2',30)",
         )
         .await?;
         let join = "FROM Persons p LEFT JOIN Orders o ON p.id=o.owner";
+        for predicate in [
+            "p.name LIKE 'A_ice'",
+            "p.name ILIKE 'a_ICE'",
+            "p.id = CAST(1 AS TEXT)",
+        ] {
+            let sql = format!(
+                "SELECT p.name, COUNT(*) {join} WHERE {predicate} \
+                               GROUP BY p.name HAVING COUNT(*) > 0"
+            );
+            rows(&mut client, &sql, &[&[Some("Alice"), Some("2")]]).await?;
+        }
+        let page = format!(
+            "(SELECT p.name {join} GROUP BY p.name HAVING COUNT(*) > 0 \
+                            ORDER BY p.name LIMIT 2) OFFSET 1"
+        );
+        rows(&mut client, &page, &[&[Some("Bob")], &[Some("Cara")]]).await?;
+        rows(
+            &mut client,
+            &format!("SELECT 1 / COUNT(*) {join} HAVING true LIMIT 0"),
+            &[],
+        )
+        .await?;
         prepared(
             &mut client,
             &format!("SELECT p.name,COUNT(*) {join} GROUP BY p.name HAVING COUNT(*)>$1"),

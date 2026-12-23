@@ -105,15 +105,13 @@ fn only_primary(expression: &Expr, sources: &[JoinSource<'_>]) -> bool {
         Expr::InList { expr, list, .. } => {
             only_primary(expr, sources) && list.iter().all(|value| only_primary(value, sources))
         }
-        Expr::Like { expr, pattern, .. } | Expr::ILike { expr, pattern, .. } => {
-            only_primary(expr, sources) && only_primary(pattern, sources)
-        }
         Expr::Between {
             expr, low, high, ..
         } => {
             only_primary(expr, sources) && only_primary(low, sources) && only_primary(high, sources)
         }
-        Expr::Cast { expr, .. } => only_primary(expr, sources),
+        // A lossy prefilter cannot be undone by the SQL predicate after the join.
+        Expr::Cast { .. } | Expr::Like { .. } | Expr::ILike { .. } => false,
         _ => false,
     }
 }

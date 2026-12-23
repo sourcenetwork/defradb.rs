@@ -18,4 +18,6 @@ A prepared HAVING query can describe an unbound numeric threshold and returns th
 - **Parents:** ["defra"]
 - **Scenarios:** ["pg_compat::having::join::grouped_joins_keep_count_and_group_identity"]
 
+Joined HAVING queries evaluate casts and LIKE patterns with SQL semantics before grouping. Parentheses around the SELECT do not create a second page: OFFSET skips groups before LIMIT counts them. LIMIT 0 returns the bound columns without evaluating the projection.
+
 Inner and left joins apply the aggregate HAVING semantics above to complete joined groups before output pagination. COUNT(column) excludes null-extended left-join cells, COUNT(DISTINCT expression) deduplicates its non-null values, and FILTER and expression arguments retain their meanings. Grouping by input columns, output aliases, positions or supported scalar expressions keeps the correct source occurrence, even when labels repeat. HAVING can refer to an unprojected aggregate, and SUM, AVG, MIN and MAX use their actual joined values instead of the row count. Errors have the same SQLSTATE and exact text as single-table HAVING queries.

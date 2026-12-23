@@ -92,7 +92,18 @@ def patternTruth (present negated matched : Bool) : Truth :=
 theorem missing_pattern (negated matched : Bool) :
     keeps (patternTruth false negated matched) = false := by
   rfl -- The missing input branch ignores the match result.
--- An outer page can only remove rows from the completed inner page.
+-- Parentheses do not start a new page. Offset precedes the limit.
+theorem combined_page : (([1, 2, 3] : List Nat).drop 1).take 2 = [2, 3] := by
+  rfl -- Skip the first group and retain both remaining groups.
+-- An empty page needs no projection, including a fallible one.
+theorem zero_page (rows : List Nat) (project : Nat → Option Nat) :
+    (rows.take 0).map project = [] := by
+  simp -- There is no input to the projection.
+-- A SQL-only predicate must see the original rows, not a narrower candidate set.
+theorem local_filter (rows : List Nat) (matchesSql : Nat → Bool) :
+    (rows.filter (fun _ => true)).filter matchesSql = rows.filter matchesSql := by
+  simp -- Keeping every candidate preserves every SQL match.
+-- Pagination can only remove rows from the completed groups.
 theorem outer_page (rows : List Nat) (skip limit : Nat) :
     ((rows.drop skip).take limit).length ≤ rows.length := by
   simp -- Taking and dropping cannot make a list longer.

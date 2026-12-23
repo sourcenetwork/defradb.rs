@@ -32,6 +32,18 @@ Finish == /\ ~finished /\ (next > Len(Input) \/ (Bug = "window" /\ next = 2))
           /\ UNCHANGED <<next, counts>>
 \* The actors either read another row or finish the query.
 Next == Read \/ Finish
+\* Parentheses do not truncate the ordered groups before an outer offset.
+Candidates == IF Bug = "early-limit" THEN <<1, 2>> ELSE <<1, 2, 3>>
+\* Skipping one group must still leave two for LIMIT 2.
+CombinedPage == finished => Tail(Candidates) = <<2, 3>>
+\* Only a nonempty page may ask the implicit group for a projection.
+Project(limit) == limit > 0 \/ Bug = "project-zero"
+\* LIMIT 0 cannot cause an expression error in an unrequested row.
+EmptyPage == finished => ~Project(0)
+\* A cast or wildcard translated as a literal can drop the first matching row.
+Source(kind) == IF Bug = kind THEN Tail(Input) ELSE Input
+\* Both matching rows must reach the SQL filter before counting.
+SqlFilter == finished => \A kind \in {"cast", "pattern"} : SelectSeq(Source(kind), LAMBDA x : x = 1) = <<1, 1>>
 \* The outer page skips group A after HAVING, leaving no rows.
 OuterPage == IF Bug = "unwrap" THEN output ELSE IF output = <<>> THEN <<>> ELSE Tail(output)
 \* Removing parentheses must not remove the client's OFFSET.
