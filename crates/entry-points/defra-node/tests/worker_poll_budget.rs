@@ -330,24 +330,27 @@ fn pooled_queries_backup_export_and_explicit_txn_yield_cooperatively() {
         }
 
         // Block backup export streams the CAR file while yielding
-        let (file_len, export_turns) = run_with_canary(&node, |node, _| async move {
-            let mut stream = node
-                .anonymous()
-                .export_backup(db::backup::ExportOptions::default())
-                .await
-                .unwrap();
-            let mut file = Vec::new();
-            while let Some(chunk) = stream.next().await.unwrap() {
-                file.extend_from_slice(&chunk);
-            }
-            file.len()
-        })
-        .await;
-        assert!(file_len > 0);
-        assert!(
-            export_turns >= 20,
-            "export_backup yielded only {export_turns} times (expected >= 20)"
-        );
+        #[cfg(feature = "car-backup")]
+        {
+            let (file_len, export_turns) = run_with_canary(&node, |node, _| async move {
+                let mut stream = node
+                    .anonymous()
+                    .export_backup(db::backup::ExportOptions::default())
+                    .await
+                    .unwrap();
+                let mut file = Vec::new();
+                while let Some(chunk) = stream.next().await.unwrap() {
+                    file.extend_from_slice(&chunk);
+                }
+                file.len()
+            })
+            .await;
+            assert!(file_len > 0);
+            assert!(
+                export_turns >= 20,
+                "export_backup yielded only {export_turns} times (expected >= 20)"
+            );
+        }
 
         // Explicit transaction: isolate canary turns strictly to the scan phase,
         // and separately to the filtered batch update phase (excluding new_txn/commit).
