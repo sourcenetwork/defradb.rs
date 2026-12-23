@@ -19,6 +19,7 @@ mod generation {
 }
 mod sync {
     mod eligibility;
+    mod large_items;
     mod maintained;
     mod pull;
     mod push;
