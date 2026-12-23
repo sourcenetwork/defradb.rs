@@ -1,4 +1,5 @@
-use integration_test::actions::EmbeddingModel;
+use integration_test::actions::{EmbeddingModel, Outcome};
+use integration_test::m;
 use integration_test::scenario::Common;
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -34,6 +35,43 @@ fn a_large_edit_embeds_all_its_chunks_in_bounded_batches() {
                 unordered: vec!["/embedded".into()],
                 ..Default::default()
             },
+            ..Default::default()
+        }
+        .into(),
+        chunks_have_vectors(&edited, None),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.batches")]
+fn a_failed_call_of_a_write_embeds_no_text_twice() {
+    // Entries land on requests in arrival order: the only request left in
+    // flight takes all three fails, so its texts stay owed on their own.
+    let initial = chunks_of(1, "music");
+    let edited = chunks_of(512, "rivers");
+    let expected: Vec<_> = edited.iter().map(|chunk| embedding_input(chunk)).collect();
+    TestCase::from_actions(vec![
+        model_embedded(&[]),
+        add_embedded_collection(None),
+        add_article(&initial.concat(), "article"),
+        vectors_written(None),
+        model_embedded(&[embedding_input(&initial[0])]),
+        EmbeddingModel {
+            outcomes: vec![Outcome::Ok, Outcome::Fail, Outcome::Fail, Outcome::Fail],
+            ..Default::default()
+        }
+        .into(),
+        update_article("article", &edited.concat()),
+        vectors_written(None),
+        // Each text once: a failed call answered none of its texts, after
+        // the page it was asked for failed all three of its attempts.
+        EmbeddingModel {
+            counts_requests: true,
+            expected_data: m::object(json!({
+                "embedded": m::unordered(json!(expected)),
+                "failedRequests": m::length(3),
+            })),
             ..Default::default()
         }
         .into(),
