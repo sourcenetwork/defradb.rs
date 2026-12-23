@@ -14,7 +14,7 @@ deriving DecidableEq
 
 -- How the row reaches the node: moved costs nothing, a fallback copy costs one.
 def acquire (canMove : Bool) : Nat :=
-  if canMove then 0 else 1 -- `take_value` gives Some: move; None: `deep_clone`.
+  if canMove then 0 else 1 -- `take_value` moves the row or defaults to `deep_clone`.
 
 -- The shipped order: check the filter on the borrowed row, then take or copy it.
 def next (row : Nat) (keep canMove : Bool) : Step :=

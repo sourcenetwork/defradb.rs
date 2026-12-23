@@ -162,10 +162,7 @@ impl QueryRunner {
             let mut results = crate::limits::ResultRows::new(self.context().result_memory_bytes());
 
             while plan.next().await? {
-                let json = match plan.take_value() {
-                    Some(doc) => self.doc_to_json_owned(doc, &mapping)?,
-                    None => self.doc_to_json(plan.value(), &mapping)?,
-                };
+                let json = self.doc_to_json(plan.take_value(), &mapping)?;
                 results.push(json)?;
             }
 

@@ -50,6 +50,11 @@ class Grouping(unittest.TestCase):
         fast = {**SINGLE, "Lint (default)": {}, "Dependency checks": {}, "Docs": {}, "OpenAPI": {}}
         self.assertEqual(self.group(fast, True), "CI / labelled PR")
 
+    def test_a_ci_unit_tests_label_is_labelled(self):
+        # ci:unit-test runs only the unit tests: no testo and no fast checks.
+        unit = {**SINGLE, "Unit tests / linux, core": {}, "Unit tests / linux, data": {}}
+        self.assertEqual(self.group(unit, True), "CI / labelled PR")
+
     def test_a_car_format_label_stays_labelled_until_car_runs_on_every_pull_request(self):
         # Between the single-PR rollout and CAR-on-every-PR, ci:car-format was
         # the only job such a run named, so CAR format check alone is labelled.

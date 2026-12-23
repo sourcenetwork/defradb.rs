@@ -40,6 +40,8 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["http"
 defra-pinc = { path = "../../crates/database/pinc", features = ["testing"] }
 # PushCommit's pinc peer sends PushLog requests over the production transport.
 p2p = { path = "../../crates/database/p2p" }
+# ManagePeerCollections names the operations a node relays to the one it manages.
+defra-p2p-adapter = { path = "../../crates/surfaces/p2p-adapter", default-features = false }
 pinc-crypto = { workspace = true }
 async-trait = { workspace = true }
 events = { path = "../../crates/foundation/events" }
@@ -50,6 +52,7 @@ defra-http = { path = "../../crates/surfaces/http" }
 # Reads the response the in-process client gets from an HTTP handler.
 axum.workspace = true
 async-tungstenite = "0.35.0"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json"] }
 clap = "4.5"
 query = { path = "../../crates/engine/query" }
 schema = { path = "../../crates/foundation/schema" }
@@ -77,6 +80,7 @@ regolith.workspace = true
 rapidhash.workspace = true
 # A self-signed certificate for a hub started with `--ws-tls-cert`.
 rcgen = "0.14"
+http = "1"
 cid = { workspace = true }
 base64 = "0.23"
 hex = "0.4"

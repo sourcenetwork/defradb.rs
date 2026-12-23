@@ -90,39 +90,19 @@ impl Doc {
         &self.fields
     }
 
-    /// Consume the document and return its field values.
-    pub fn into_fields(self) -> DocFields {
-        self.fields
-    }
-
     /// Get the number of fields
     pub fn num_fields(&self) -> usize {
         self.fields.len()
     }
 
+    /// Move a field value out of the document, leaving `None` at its index.
+    pub fn take_field(&mut self, index: usize) -> Option<JsonValue> {
+        self.fields.get_mut(index).and_then(Option::take)
+    }
+
     /// Clone the document
     pub fn deep_clone(&self) -> Self {
         self.clone()
-    }
-
-    /// Clone the document with the field at `index` left unset.
-    ///
-    /// For a field that is large (a vector) and no longer needed downstream.
-    pub fn clone_without_field(&self, index: usize) -> Self {
-        let fields = self
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(i, field)| if i == index { None } else { field.clone() })
-            .collect();
-        Self {
-            hidden: self.hidden,
-            fields,
-            status: self.status,
-            collection_version_id: self.collection_version_id.clone(),
-            stored_field_count: self.stored_field_count,
-            unrenderable_json: self.unrenderable_json,
-        }
     }
 
     /// Mark as deleted

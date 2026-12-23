@@ -47,14 +47,14 @@ pub trait PlanNode: MaybeSend {
     /// Only valid after `next()` returns `true`.
     fn value(&self) -> &Doc;
 
-    /// Take the current document when the node can hand over ownership.
+    /// Take the current document, leaving the node without one.
     ///
-    /// A node that keeps no state the caller needs after the row is rendered
-    /// can move its current document instead of making the caller clone it.
-    /// After a successful take, the current document may be empty; do not
-    /// call `value()` again for that row.
-    fn take_value(&mut self) -> Option<Doc> {
-        None
+    /// A caller that owns the document renders it and drops it, so the row can
+    /// be handed over instead of copied. After this call `value()` is empty
+    /// until the next `next()`. The default copies, for the nodes whose row
+    /// has another reader.
+    fn take_value(&mut self) -> Doc {
+        self.value().deep_clone()
     }
 
     /// Close and release resources.
@@ -71,6 +71,18 @@ pub trait PlanNode: MaybeSend {
     fn set_vector_parent(&mut self, _field_index: usize, _doc_id: &str) -> bool {
         false
     }
+
+    /// Mark that an enclosing join is draining this plan to collect parent IDs.
+    ///
+    /// The read checks above the join have not run during the drain, so a
+    /// routed scan cannot wait on the rows they accept. A scan that honors
+    /// this reads the collection exhaustively for the drain instead of
+    /// widening a page that the drain will never fill.
+    ///
+    /// Every `true` is matched by one `false`, and drains nest: a join
+    /// initialised during an outer join's drain runs its own, so a scan must
+    /// stay in drain mode until the last one ends.
+    fn set_parent_drain(&mut self, _draining: bool) {}
 
     /// Whether a generated chunk scan can seek by source before initialization.
     fn accepts_chunk_source_ids(&self) -> bool {

@@ -238,6 +238,11 @@ impl IndexManager {
         self
     }
 
+    /// The drain a write through this manager asks, when it has one.
+    pub(crate) fn owed_requests(&self) -> Option<&crate::owed::Requests> {
+        self.asks.as_ref().map(crate::owed::Asks::requests)
+    }
+
     /// Marks this manager as maintaining indexes for a peer's writes (a
     /// merge): a deferred vector index's positive `pendingLimit` refuses none
     /// of them, since it bounds this node's own writers only.
@@ -448,6 +453,12 @@ impl IndexManager {
             return Err(Error::Other(format!(
                 "vector index must be on exactly one field, got {}",
                 fields.len()
+            )));
+        }
+        if fields[0].descending {
+            return Err(Error::Other(format!(
+                "vector index cannot have a direction. Field: {}",
+                fields[0].name
             )));
         }
         Ok(IndexKind::Vector(vector.normalized()))

@@ -258,24 +258,22 @@ impl PlanNode for SelectNode {
                 return Ok(false);
             }
 
+            let doc = self.source.value();
+
             // Apply filter if present
             if let Some(ref filter) = self.filter {
-                if !filter.matches(self.source.value().fields(), &self.document_mapping)? {
+                if !filter.matches(doc.fields(), &self.document_mapping)? {
                     continue;
                 }
             }
 
-            let doc = match self.source.take_value() {
-                Some(doc) => doc,
-                None => self.source.value().deep_clone(),
-            };
-
             // Track filter match
             self.filter_matches += 1;
 
-            // Field projection happens at render time, which can move values
-            // out of this document.
-            self.current_doc = doc;
+            // Take the row instead of copying it: the source re-fills its slot
+            // on the next pull, and field projection happens at render time,
+            // where the row is consumed anyway.
+            self.current_doc = self.source.take_value();
             return Ok(true);
         }
     }
@@ -284,8 +282,8 @@ impl PlanNode for SelectNode {
         &self.current_doc
     }
 
-    fn take_value(&mut self) -> Option<Doc> {
-        Some(std::mem::take(&mut self.current_doc))
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -372,6 +370,10 @@ impl PlanNode for SelectNode {
 
     fn set_vector_parent(&mut self, field_index: usize, doc_id: &str) -> bool {
         self.source.set_vector_parent(field_index, doc_id)
+    }
+
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.source.set_parent_drain(draining);
     }
 
     fn set_cursor_fetch_limit(&mut self, limit: u64) -> bool {
@@ -473,9 +475,9 @@ mod tests {
             &self.current
         }
 
-        fn take_value(&mut self) -> Option<Doc> {
+        fn take_value(&mut self) -> Doc {
             assert!(!self.forbid_take, "a rejected row must not be consumed");
-            None
+            std::mem::take(&mut self.current)
         }
 
         async fn close(&mut self) -> Result<()> {
