@@ -43,9 +43,9 @@ Rust anchors (planned: these change for #4401):
 * `crates/database/db/src/chunk/id.rs` `chunk_doc_id` (planned: the chunk ID as
   the hash of the parent DocID and the item ID of the chunk's first character).
   Modeled by `chunkId`.
-* `crates/database/db/src/chunk/list.rs` `derive_list`, `join_chunks` (planned:
-  the parent's ordered chunk list and the join a read does). Modeled by `cut`,
-  `listOf` and `joinByIds`.
+* the chunk list's code this issue adds (#4401), written later: `derive_list`
+  derives the parent's ordered chunk list and `join_chunks` is the join a read
+  does. Modeled by `cut`, `listOf` and `joinByIds`.
 * `crates/building-blocks/chunk-split/src/split/mod.rs` `split`, `pack` (the
   cutter's max size and greedy packing). Modeled by `cut`.
 

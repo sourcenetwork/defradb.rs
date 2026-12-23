@@ -60,9 +60,9 @@
 \*   crates/database/db/src/chunk/id.rs                    chunk_doc_id (planned: hash of the parent
 \*                                                         DocID and the item ID of the chunk's first
 \*                                                         character; ChunkListId)
-\*   crates/database/db/src/chunk/list.rs                  derive_list, join_chunks, write_chunks
-\*                                                         (planned: the parent's ordered chunk list and
-\*                                                         the join a read does)
+\*   the chunk list's code this issue adds (#4401), written later: derive_list
+\*     derives the parent's ordered chunk list, join_chunks is the join a read
+\*     does, and write_chunks stores the list beside the chunks
 \*   crates/database/db/src/chunk/rebuild.rs               reconcile (planned: cut the merged text
 \*                                                         instead of merging chunk lists)
 \*   crates/database/db/src/chunk/sync/mod.rs              ChunkWrites::sync_chunks, ChunkWrites::delete_all
