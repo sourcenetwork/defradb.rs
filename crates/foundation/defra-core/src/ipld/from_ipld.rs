@@ -8,8 +8,9 @@ use crate::block::{
     Block, ChunkOfDelta, ChunkStore, ChunkedFieldDelta, CollectionDefinitionDeltaPayload,
     CollectionDeltaPayload, CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta,
     CustomDeltaPayload, DAGLink, Encryption, FieldDefinitionDeltaPayload, ImmutableDeltaPayload,
-    JsonDeltaPayload, LwwDeltaPayload, Signature, SignatureHeader, SignatureType, TextDeltaPayload,
-    VectorEmbeddingDelta, VectorIndexDimensionsDelta, DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
+    JsonDeltaPayload, LwwDeltaPayload, PieceSettingsDelta, Signature, SignatureHeader,
+    SignatureType, TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta,
+    DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
 };
 use crate::{Error, Result};
 
@@ -426,6 +427,27 @@ impl TryFrom<&Ipld> for FieldDefinitionDeltaPayload {
             relative_id: parse_optional_i32(map, "relativeID")?,
             immutable: parse_flag(map, "immutable")?,
             policy_relation: parse_optional_string(map, "policyRelation")?,
+            pieces: parse_optional_pieces(map, "pieces")?,
+        })
+    }
+}
+
+impl TryFrom<&Ipld> for PieceSettingsDelta {
+    type Error = Error;
+
+    fn try_from(ipld: &Ipld) -> Result<Self> {
+        let Ipld::Map(map) = ipld else {
+            return Err(Error::IpldError(format!(
+                "Expected IPLD map for PieceSettingsDelta, got {}",
+                ipld_type_name(ipld)
+            )));
+        };
+        Ok(PieceSettingsDelta {
+            cutter: parse_string(map, "Cutter")?,
+            version: parse_u32(map, "Version")?,
+            min_kib: parse_u32(map, "MinKiB")?,
+            avg_kib: parse_u32(map, "AvgKiB")?,
+            max_kib: parse_u32(map, "MaxKiB")?,
         })
     }
 }
@@ -946,6 +968,17 @@ fn parse_optional_bytes(map: &BTreeMap<String, Ipld>, key: &str) -> Result<Optio
             key,
             ipld_type_name(other)
         ))),
+        None => Ok(None),
+    }
+}
+
+/// Parse an optional `@pieces` settings field.
+fn parse_optional_pieces(
+    map: &BTreeMap<String, Ipld>,
+    key: &str,
+) -> Result<Option<PieceSettingsDelta>> {
+    match map.get(key) {
+        Some(ipld) => Ok(Some(PieceSettingsDelta::try_from(ipld)?)),
         None => Ok(None),
     }
 }

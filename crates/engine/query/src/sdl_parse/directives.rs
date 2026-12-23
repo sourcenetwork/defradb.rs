@@ -6,7 +6,7 @@
 use crate::error::QueryError;
 use defra_core::ChunkStore;
 use graphql_parser::schema::Directive;
-use schema::CType;
+use schema::{CType, PieceSettings};
 
 /// Known field-level directives
 pub const KNOWN_FIELD_DIRECTIVES: &[&str] = &[
@@ -22,6 +22,7 @@ pub const KNOWN_FIELD_DIRECTIVES: &[&str] = &[
     "immutable",
     "policy", // `relation:` binds the field to a policy relation
     "chunk",
+    "pieces",
 ];
 
 /// Known type-level directives
@@ -71,6 +72,7 @@ pub fn known_directive_arguments(directive_name: &str) -> &'static [&'static str
         "fulltext" => &["language", "k1", "b"],
         "immutable" => &[],
         "chunk" => &["maxChars", "overlap", "cutter", "store"],
+        "pieces" => &["min", "avg", "max"],
         _ => &[],
     }
 }
@@ -121,12 +123,40 @@ pub fn directive_u32(
     arg_name: &str,
     value: &graphql_parser::schema::Value<'_, String>,
 ) -> Result<u32, String> {
+    read_u32(arg_name, value, false)
+}
+
+/// The same for `@pieces`, whose arguments are sizes a reader corrects by
+/// reading the number back, so the refusal names the value it was given.
+pub fn directive_u32_naming_value(
+    arg_name: &str,
+    value: &graphql_parser::schema::Value<'_, String>,
+) -> Result<u32, String> {
+    read_u32(arg_name, value, true)
+}
+
+fn read_u32(
+    arg_name: &str,
+    value: &graphql_parser::schema::Value<'_, String>,
+    name_value: bool,
+) -> Result<u32, String> {
     match value {
         graphql_parser::schema::Value::Int(number) => number
             .as_i64()
             .filter(|n| *n >= 0 && *n <= i64::from(u32::MAX))
             .map(|n| n as u32)
-            .ok_or_else(|| format!("{arg_name} must be a non-negative 32-bit integer")),
+            .ok_or_else(|| {
+                let got = number
+                    .as_i64()
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| format!("{number:?}"));
+                match name_value {
+                    true => {
+                        format!("{arg_name} must be a non-negative 32-bit integer, got {got}")
+                    }
+                    false => format!("{arg_name} must be a non-negative 32-bit integer"),
+                }
+            }),
         _ => Err(format!("{arg_name} must be an integer")),
     }
 }
@@ -214,6 +244,8 @@ pub struct ParsedDirectives {
     pub policy_relation: Option<String>,
     /// Settings from a `@chunk` directive.
     pub chunk: Option<ChunkDirective>,
+    /// How a `Blob` field's content is cut, from `@pieces`.
+    pub pieces: Option<PieceSettings>,
 }
 
 /// Settings from a `@chunk` directive.

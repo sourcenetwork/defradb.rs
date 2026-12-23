@@ -17,8 +17,9 @@ pub use crate::block_delta::{
     ChunkOfDelta, ChunkStore, ChunkedFieldDelta, CollectionDefinitionDeltaPayload,
     CollectionDeltaPayload, CollectionSetDeltaPayload, CompositeDeltaPayload, CounterDeltaPayload,
     CustomDeltaPayload, FieldDefinitionDeltaPayload, ImmutableDeltaPayload, JsonDeltaPayload,
-    LwwDeltaPayload, TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta,
-    DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION, DEFAULT_STORE, IMMUTABLE_LINK_NAME,
+    LwwDeltaPayload, PieceSettingsDelta, TextDeltaPayload, VectorEmbeddingDelta,
+    VectorIndexDimensionsDelta, DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION, DEFAULT_STORE,
+    IMMUTABLE_LINK_NAME,
 };
 
 // Re-export signature/encryption types

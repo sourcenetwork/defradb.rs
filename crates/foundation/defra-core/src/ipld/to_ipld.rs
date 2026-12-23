@@ -9,8 +9,8 @@ use crate::block::{
     ChunkedFieldDelta, CollectionDefinitionDeltaPayload, CollectionDeltaPayload,
     CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta, CustomDeltaPayload, DAGLink, Encryption,
     FieldDefinitionDeltaPayload, ImmutableDeltaPayload, JsonDeltaPayload, LwwDeltaPayload,
-    Signature, SignatureHeader, SignatureType, TextDeltaPayload, VectorEmbeddingDelta,
-    VectorIndexDimensionsDelta,
+    PieceSettingsDelta, Signature, SignatureHeader, SignatureType, TextDeltaPayload,
+    VectorEmbeddingDelta, VectorIndexDimensionsDelta,
 };
 use crate::{Error, Result};
 
@@ -316,6 +316,33 @@ impl From<&FieldDefinitionDeltaPayload> for Ipld {
         if let Some(ref relation) = payload.policy_relation {
             map.insert("policyRelation".to_string(), Ipld::String(relation.clone()));
         }
+        if let Some(ref pieces) = payload.pieces {
+            map.insert("pieces".to_string(), Ipld::from(pieces));
+        }
+        Ipld::Map(map)
+    }
+}
+
+impl From<&PieceSettingsDelta> for Ipld {
+    fn from(settings: &PieceSettingsDelta) -> Self {
+        let mut map = BTreeMap::new();
+        map.insert("Cutter".to_string(), Ipld::String(settings.cutter.clone()));
+        map.insert(
+            "Version".to_string(),
+            Ipld::Integer(settings.version as i128),
+        );
+        map.insert(
+            "AvgKiB".to_string(),
+            Ipld::Integer(settings.avg_kib as i128),
+        );
+        map.insert(
+            "MaxKiB".to_string(),
+            Ipld::Integer(settings.max_kib as i128),
+        );
+        map.insert(
+            "MinKiB".to_string(),
+            Ipld::Integer(settings.min_kib as i128),
+        );
         Ipld::Map(map)
     }
 }
