@@ -56,8 +56,9 @@ async fn run(root: &Path, args: &[&str]) -> (std::process::ExitStatus, String) {
     )
 }
 
-/// What the refusal says: the directory, what it holds, and the schema-first
-/// move Go's documents take.
+/// What the refusal says: the directory, what it holds, and the move Go's
+/// collections and documents take, by converting the stopped store into a
+/// block backup and importing it.
 fn assert_refused(stderr: &str, data: &Path) {
     assert!(
         stderr.contains(&format!(
@@ -67,13 +68,12 @@ fn assert_refused(stderr: &str, data: &Path) {
         "the refusal names the directory in:\n{stderr}"
     );
     assert!(
-        stderr.contains("add the same schema to it first"),
-        "the refusal names the schema step in:\n{stderr}"
+        stderr.contains("convert its root directory to a block backup with `defradb-convert <go-root> -o <file.car>`"),
+        "the refusal names the converter command in:\n{stderr}"
     );
     assert!(
-        stderr.contains("`defradb client backup export`")
-            && stderr.contains("`defradb client backup import`"),
-        "the refusal names the backup commands in:\n{stderr}"
+        stderr.contains("import that backup with `defradb client backup import <file.car>`"),
+        "the refusal names the import command in:\n{stderr}"
     );
 }
 
@@ -81,6 +81,7 @@ fn assert_refused(stderr: &str, data: &Path) {
 /// process, so this is the path a Go rootdir takes; `defradb storage stats`
 /// opens it read-only. Both refuse it, and neither changes a byte of it.
 #[nuclei::test]
+#[mantra_macros::req_test("defra.node.start.go_datastore")]
 async fn the_binary_refuses_a_go_datastore_before_start_and_storage_stats() {
     let root = go_rootdir();
     let data = root.path().join("data");

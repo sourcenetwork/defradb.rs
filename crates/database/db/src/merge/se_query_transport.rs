@@ -13,7 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use document::encoding::json_to_normal_value;
 use p2p::message::{QuerySEArtifactsRequest, SEFieldQuery};
-use p2p::transport::{P2PTransport, PeerId};
+use p2p::transport::{DynTransport, P2PTransport, PeerId};
 use p2p::{ReplicatorRegistry, SeQueryCorrelator};
 use serde_json::Value as JsonValue;
 
@@ -25,12 +25,9 @@ const SE_QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Transport-agnostic SE query transport. Constructed once per node when the
 /// P2P stack comes up and injected into the `QueryRunner` via
-/// `with_se_transport`. Generic over the concrete [`P2PTransport`]; the genericity is erased when boxed into `Arc<dyn SeQueryTransport>`.
-pub struct DbMergeSeQueryTransport<T>
-where
-    T: P2PTransport,
-{
-    transport: T,
+/// `with_se_transport`.
+pub struct DbMergeSeQueryTransport {
+    transport: DynTransport,
     correlator: SeQueryCorrelator,
     replicators: Arc<ReplicatorRegistry>,
     /// Lazily-read SE key material. The CLI pre-fills this; nodes
@@ -42,15 +39,12 @@ where
     network: p2p::network::Network,
 }
 
-impl<T> DbMergeSeQueryTransport<T>
-where
-    T: P2PTransport,
-{
+impl DbMergeSeQueryTransport {
     /// Create a transport. `key_handle` provides the shared 32-byte SE key
     /// lazily; the baked `identity_pubkey` must equal the value used at
     /// artifact-generation time.
     pub fn new(
-        transport: T,
+        transport: DynTransport,
         correlator: SeQueryCorrelator,
         replicators: Arc<ReplicatorRegistry>,
         key_handle: SeKeyHandle,
@@ -139,10 +133,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<T> query::SeQueryTransport for DbMergeSeQueryTransport<T>
-where
-    T: P2PTransport,
-{
+impl query::SeQueryTransport for DbMergeSeQueryTransport {
     async fn query_doc_ids(
         &self,
         collection_id: &str,
@@ -153,10 +144,7 @@ where
             .map_err(query::error::QueryError::execution)
     }
 }
-impl<T> DbMergeSeQueryTransport<T>
-where
-    T: P2PTransport,
-{
+impl DbMergeSeQueryTransport {
     async fn query_doc_ids_message(
         &self,
         collection_id: &str,

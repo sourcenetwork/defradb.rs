@@ -26,7 +26,11 @@ impl Action for Regclass {
 impl Session for Regclass {
     type Output = (Vec<String>, Vec<(&'static str, Vec<String>)>);
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         sql(&mut client, "CREATE TABLE Stores (code TEXT PRIMARY KEY)").await?;
         let keys = |table: &str| {
             format!(
@@ -67,7 +71,7 @@ impl Session for Regclass {
         ];
         let mut known = Vec::with_capacity(operands.len() + 1);
         for operand in operands {
-            known.push((operand, sql(&mut client, &keys(operand)).await?));
+            known.push((operand, sql(&mut client, &keys(operand)).await?.column()));
         }
         let probe = |predicate: &str| {
             format!(
@@ -87,8 +91,8 @@ impl Session for Regclass {
                 predicate,
             );
         }
-        known.push((reversed, sql(&mut client, &probe(reversed)).await?));
-        Ok((unknown, known))
+        known.push((reversed, sql(&mut client, &probe(reversed)).await?.column()));
+        Ok((unknown.column(), known))
     }
 }
 

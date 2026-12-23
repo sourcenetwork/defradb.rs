@@ -34,7 +34,6 @@ use super::config::PincEndpointConfig;
 use super::directory::PeerDirectory;
 use super::disconnect_gate::{DisconnectGate, PincAdmission};
 use super::fetch_stats::FetchStats;
-use super::hub::limits;
 use super::hub_ticket::hubs;
 use super::identity::pinc_identity;
 use super::inbound_budget::InboundBudget;
@@ -44,12 +43,27 @@ use super::local_link::LinkAddr;
 use super::node_carrier;
 use super::reply_table::ReplyTable;
 use super::services::ALPN_MUX;
-use super::stream_protocols::StreamProtocols;
+use super::stream_protocols::{StreamProtocols, MAX_STREAMS_PER_CONNECTION};
 use super::token::PincResponseToken;
-use super::topics::PublishCounters;
+use super::topics::{OutboundTopicBudget, PublishCounters};
 use super::transport::PincTransport;
 use super::wire::pinc_error;
 use super::{Error as PincError, Result as PincResult};
+
+pub(super) use super::services::MAX_TOPIC_MESSAGE;
+
+/// The endpoint's sizes: `connections` sessions, [`MAX_STREAMS_PER_CONNECTION`]
+/// streams per connection, room for a topic per document (pinc's ceiling), and
+/// [`MAX_TOPIC_MESSAGE`].
+pub(super) fn limits(connections: usize) -> pinc::Limits {
+    pinc::Limits {
+        connections,
+        streams: MAX_STREAMS_PER_CONNECTION,
+        topics: 4096,
+        topic_message: MAX_TOPIC_MESSAGE,
+        ..pinc::Limits::default()
+    }
+}
 
 /// Events each dispatch class may queue before its senders wait.
 const EVENT_LANE_CAPACITY: usize = 64;
@@ -165,10 +179,12 @@ pub(super) async fn spawn_endpoint_with_events(
 }
 
 /// The host's I/O for pinc: one nuclei UDP socket and nuclei's clock.
+#[cfg(any(test, feature = "hub"))]
 pub(super) struct NucleiIo {
     pub(super) socket: Rc<nuclei::Handle<std::net::UdpSocket>>,
 }
 
+#[cfg(any(test, feature = "hub"))]
 impl pinc::Io for NucleiIo {
     async fn recv(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr, usize)> {
         let (n, from) = self.socket.recv_from(buf).await?;
@@ -342,6 +358,8 @@ async fn run(
         request_write_timeout: config.request_write_timeout,
         publishes,
         fetch_stats,
+        outbound_topics: OutboundTopicBudget::new(config.outbound_topic_bytes),
+        direct_send_retry_base: config.direct_send_retry_base,
     });
     if let Some((bridge, queues)) = links {
         let linker = Rc::clone(&node);
@@ -418,6 +436,39 @@ where
     pub(super) publishes: Arc<PublishCounters>,
     /// How each peer answered this node's CAR fetches.
     pub(super) fetch_stats: Arc<FetchStats>,
+    /// Room for direct topic payloads retained by hubless publishes.
+    pub(super) outbound_topics: OutboundTopicBudget,
+    /// The base pause before a direct topic send retries a busy refusal.
+    pub(super) direct_send_retry_base: Duration,
+}
+
+/// Reap finished endpoint tasks and check whether room remains for another.
+fn has_task_room(tasks: &RefCell<JoinSet<()>>, max_tasks: usize) -> bool {
+    let mut tasks = tasks.borrow_mut();
+    while let Some(done) = tasks.try_join_next() {
+        if let Err(error) = done {
+            debug!(%error, "a pinc endpoint task ended without finishing");
+        }
+    }
+    if tasks.len() >= max_tasks {
+        warn!(
+            tasks = tasks.len(),
+            "pinc endpoint has no room for another task"
+        );
+        return false;
+    }
+    true
+}
+
+/// Spawn one type-erased local task into the endpoint's `JoinSet`.
+fn spawn_local_boxed(
+    tasks: &RefCell<JoinSet<()>>,
+    future: futures::future::LocalBoxFuture<'static, ()>,
+) -> nuclei::task::AbortHandle {
+    // This runs on the edge thread the endpoint is pinned to
+    // (Edge::spawn_pinned); its tasks are !Send and stay on it.
+    #[allow(clippy::disallowed_methods)]
+    tasks.borrow_mut().spawn_local(future)
 }
 
 impl<H> Node<H>
@@ -434,28 +485,33 @@ where
 
     /// Run `future` on this thread, owned by the endpoint: it is cancelled
     /// when the endpoint stops. `None` when too many tasks run already.
+    ///
+    /// Type-erases the future so lifecycle, connection and control tasks share
+    /// a single `nuclei::task::JoinSet` task vtable. Hot per-request spawns
+    /// use [`Self::spawn_inline`] to avoid the extra box allocation.
     pub(super) fn spawn<F>(&self, future: F) -> Option<nuclei::task::AbortHandle>
     where
-        F: std::future::Future<Output = ()> + 'static,
+        F: Future<Output = ()> + 'static,
     {
-        let mut tasks = self.tasks.borrow_mut();
-        while let Some(done) = tasks.try_join_next() {
-            if let Err(error) = done {
-                debug!(%error, "a pinc endpoint task ended without finishing");
-            }
+        if !has_task_room(&self.tasks, self.max_tasks) {
+            return None;
         }
-        if tasks.len() >= self.max_tasks {
-            warn!(
-                tasks = tasks.len(),
-                "pinc endpoint has no room for another task"
-            );
+        Some(spawn_local_boxed(&self.tasks, Box::pin(future)))
+    }
+
+    /// Run a hot-path `future` directly inside `JoinSet`'s task allocation
+    /// with no extra box, reusing [`has_task_room`] for reaping and admission.
+    pub(super) fn spawn_inline<F>(&self, future: F) -> Option<nuclei::task::AbortHandle>
+    where
+        F: Future<Output = ()> + 'static,
+    {
+        if !has_task_room(&self.tasks, self.max_tasks) {
             return None;
         }
         // This runs on the edge thread the endpoint is pinned to
         // (Edge::spawn_pinned); its tasks are !Send and stay on it.
         #[allow(clippy::disallowed_methods)]
-        let handle = tasks.spawn_local(future);
-        Some(handle)
+        Some(self.tasks.borrow_mut().spawn_local(future))
     }
 
     async fn serve(
@@ -708,8 +764,10 @@ where
         let mut to = NodeAddr::new(*peer);
         to.direct = direct;
         // A dial is handed over before the peer answers when its access was
-        // allowed lately; the peer counts as connected only once it answered,
-        // so a peer that stopped is never reported reachable.
+        // allowed lately. Waiting here keeps every application stream off a
+        // resumed connection until the peer answers, so DefraDB emits no 0-RTT
+        // application data; pinc does not expose its early_data switch yet
+        // (sourcenetwork/pinc#792).
         let dial = async {
             let connection = self.ep.connect(to, ALPN_MUX).await?;
             connection.answered().await?;
@@ -903,8 +961,10 @@ where
                 reply,
             } => {
                 let requester = Rc::clone(&self);
-                let spawned = self.spawn(async move {
-                    requester.request(peer_id, tag, body, outbound, reply).await;
+                let spawned = self.spawn_inline(async move {
+                    requester
+                        .request(peer_id, tag, body.into(), outbound, reply)
+                        .await;
                 });
                 if spawned.is_none() {
                     // The reply sender went with the refused future; the caller
@@ -920,7 +980,7 @@ where
                     )));
                     return;
                 };
-                self.spawn(async move {
+                self.spawn_inline(async move {
                     let _ = reply.send(super::serve::write_reply(stream, body).await);
                 });
             }

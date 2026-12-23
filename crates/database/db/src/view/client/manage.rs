@@ -24,7 +24,7 @@ impl DbTransactionRegistry {
                 self.refresh_views_in_txn(context, &txn.to_string(), selector)
                     .await
             }
-            None => db.refresh_views(selector).await,
+            None => db.refresh_views_as(Some(context), selector).await,
         }
         .map_err(|error| ViewError::Refresh(error).into())
     }

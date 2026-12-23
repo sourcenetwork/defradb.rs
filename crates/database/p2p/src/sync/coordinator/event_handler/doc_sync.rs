@@ -14,16 +14,13 @@ use crate::sync::doc_sync_continuation::DocSyncExpectation;
 use crate::sync::doc_sync_ids::{
     check_doc_id_limit, page_with_followers, snapshot, with_followers, DocIdPage,
 };
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynResponseToken, P2PTransport, PeerId};
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     async fn send_doc_sync_reply(
         &self,
         peer_id: &PeerId,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
         mut reply: DocSyncReply,
     ) -> Result<()> {
         sign_with_transport(&self.runtime.transport, &mut reply)?;
@@ -129,7 +126,7 @@ where
         &self,
         peer_id: PeerId,
         request: crate::message::DocSyncRequest,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
     ) -> Result<()> {
         self.check_peer_is_replicator(&peer_id).await?;
 
@@ -496,8 +493,15 @@ where
                             )
                             .with_explicit_replicator_collections(
                                 self.access.replicators.get_collections(peer_id.as_str()),
-                            );
-                            context.fill_missing_from_block(&data);
+                            )
+                            .with_collection_resolver(self.subscriptions.head_provider.clone());
+                            if let Err(error) = context.resolve_collection_from_block(&data).await {
+                                // The fetch path finds the DAG local and retries the lookup.
+                                tracing::warn!(%cid, %doc_id, %error,
+                                    "Failed to resolve DocSync head collection; retrying through the DAG fetcher");
+                                cids_to_fetch.push((cid, doc_id));
+                                continue;
+                            }
                             tracing::info!(
                                 cid = %cid,
                                 doc_id = %doc_id,
@@ -552,6 +556,7 @@ where
             let limiter = self.runtime.dag_fetch_limiter.clone();
             let diagnostics = self.manager.diagnostics();
             let completions = self.manager.block_sync_completion_tracker();
+            let head_provider = self.subscriptions.head_provider.clone();
             let source_peer = peer_id.clone();
             let explicit_replicator_collections =
                 self.access.replicators.get_collections(peer_id.as_str());
@@ -580,6 +585,7 @@ where
                     let limiter = limiter.clone();
                     let diagnostics = diagnostics.clone();
                     let completions = completions.clone();
+                    let head_provider = head_provider.clone();
 
                     async move {
                         let Some(_claim) =
@@ -604,6 +610,7 @@ where
                             event_tx,
                             root_cid,
                             DagFetchContext::new(doc_id, String::new(), String::new(), source_peer)
+                                .with_collection_resolver(head_provider)
                                 .with_haves(haves)
                                 .with_alternate_providers(alternate_providers)
                                 .with_explicit_replicator_collections(

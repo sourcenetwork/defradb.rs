@@ -12,13 +12,13 @@ use serde_json::json;
 
 const NAME: &str = "customjson";
 
-fn name() -> CrdtName {
+pub(super) fn name() -> CrdtName {
     CrdtName::new(NAME).unwrap()
 }
 
 /// [`JsonField`], named [`NAME`]: its states are of the custom kind, and
 /// read and written as Json underneath.
-struct CustomJson;
+pub(super) struct CustomJson;
 
 fn native(part: Part<'_>) -> Part<'_> {
     Part {

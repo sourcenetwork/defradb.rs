@@ -21,6 +21,8 @@ regolith.workspace = true
 workers = { path = "../../foundation/workers" }
 # The prolly tree whose nodes `stores::prolly_nodes` keeps.
 prolly = { path = "../../foundation/prolly" }
+# The hash that names a piece, and the CID it wears in a key.
+pieces = { path = "../../foundation/pieces" }
 kovan.workspace = true
 bytes.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
@@ -90,6 +92,8 @@ regolith = { workspace = true, features = ["testing"] }
 storage = { path = ".", features = ["test-suite", "testing"] }
 
 [dev-dependencies]
+# Says which requirement each test proves, in `reqs/defra/piece-layout.md`.
+mantra-macros = "0.9"
 proptest.workspace = true
 tempfile = "3.8"
 

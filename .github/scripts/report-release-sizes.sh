@@ -141,6 +141,15 @@ for archive in "$ARTIFACT_DIR"/*.tar.gz; do
         fi
       fi
       report_row "$label" "$current" "$previous_size"
+      if tar -tzf "$archive" | grep -qx 'defradb-convert'; then
+        converter=$(member_size "$archive" defradb-convert)
+        previous_converter=
+        if [ -n "$previous" ] &&
+          tar -tzf "$previous" 2>/dev/null | grep -qx 'defradb-convert'; then
+          previous_converter=$(member_size "$previous" defradb-convert)
+        fi
+        report_row "${label}_convert" "$converter" "$previous_converter"
+      fi
       cli_count=$((cli_count + 1))
       ;;
   esac

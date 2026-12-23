@@ -190,6 +190,36 @@ impl crate::database::DB {
         version_id: &str,
         inputs: Option<&PreparedInputMemo>,
     ) -> Result<CollectionVersion> {
+        self.stage_collection_version(txn, context, version_id, inputs, false)
+            .await
+    }
+
+    /// An import's activation of a stored version (`defra.backup.car.import`):
+    /// as an activation, except that a generated chunk collection is restored
+    /// with its parent, as the collection that made it serves it. A user
+    /// activates no chunk collection of its own, and is refused as
+    /// `ensure_admin_changeable` refuses, but an import restores the node the
+    /// backup was taken from, chunk collections and all.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+    pub(crate) async fn stage_restored_collection_version(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        version_id: &str,
+        inputs: Option<&PreparedInputMemo>,
+    ) -> Result<CollectionVersion> {
+        self.stage_collection_version(txn, context, version_id, inputs, true)
+            .await
+    }
+
+    async fn stage_collection_version(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        version_id: &str,
+        inputs: Option<&PreparedInputMemo>,
+        restoring: bool,
+    ) -> Result<CollectionVersion> {
         if version_id.is_empty() {
             self.check_node_access_in_txn(
                 context,
@@ -342,7 +372,9 @@ impl crate::database::DB {
             let systemstore = txn.systemstore()?;
             crate::collection::populate_collection_root_id(&systemstore, &mut target_schema)
                 .await?;
-            crate::chunk::ensure_admin_changeable(&target_schema)?;
+            if !restoring {
+                crate::chunk::ensure_admin_changeable(&target_schema)?;
+            }
             // A synced version binds its policy by CID. Rebuilt without the
             // reference, the record commits to less than its identity does,
             // and activating it would serve the collection unpoliced,
@@ -474,6 +506,14 @@ impl crate::database::DB {
                 None,
             )
             .await?;
+            crate::sync_query::refuse_filtered_field_change(&systemstore, &target_schema).await?;
+            crate::sync_query::restart_backfills(
+                &systemstore,
+                &txn.datastore()?,
+                target_schema.resolved_root_id(),
+                Some(&self.owed.requests),
+            )
+            .await?;
 
             // Find and deactivate other versions with the same collection_id
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
@@ -500,7 +540,7 @@ impl crate::database::DB {
                                 )?;
                             }
                             match other {
-                                Ok(other_schema) if other_schema.is_generated() => {
+                                Ok(other_schema) if !restoring && other_schema.is_generated() => {
                                     crate::chunk::ensure_admin_changeable(&other_schema)?;
                                 }
                                 Ok(mut other_schema) if other_schema.is_active => {
@@ -731,6 +771,7 @@ impl crate::database::DB {
             forbidden_collection_ids: self.forbidden_collection_ids.clone(),
             schema_heads: self.schema_heads.clone(),
             vector_codes: self.vector_codes.clone(),
+            requests: self.owed.requests.clone(),
         }
     }
 
@@ -826,7 +867,7 @@ impl DeleteCatalog for DbTxn {
 
     fn stage(&self, id: &str, removed_name: Option<&str>, head: Option<(cid::Cid, u64)>) {
         if let Some(name) = removed_name {
-            self.uncache_collection(name);
+            self.forget_collection(name, id);
         }
         if let Some((cid, height)) = head {
             self.stage_schema_head(id, cid, height);
@@ -866,6 +907,7 @@ pub(super) struct DeleteVersions {
     forbidden_collection_ids: Arc<HopscotchMap<String, (), RandomState>>,
     schema_heads: Arc<HopscotchMap<String, (Vec<cid::Cid>, u64), RandomState>>,
     vector_codes: Arc<CodeCaches>,
+    requests: crate::owed::Requests,
 }
 
 impl DeleteVersions {
@@ -917,6 +959,13 @@ impl DeleteVersions {
                 .delete(&collection_key.bytes())
                 .await
                 .map_err(Error::from)?;
+            let activated_key = crate::backup::activated_collection_key(&collection_id);
+            if systemstore.get(&activated_key).await?.as_deref() == Some(version_id.as_bytes()) {
+                systemstore
+                    .delete(&activated_key)
+                    .await
+                    .map_err(Error::from)?;
+            }
 
             // 2. Delete /collection/version/{collection_id}/{version_id}
             let version_index_key = CollectionVersionKey::new(&collection_id, version_id);
@@ -924,6 +973,15 @@ impl DeleteVersions {
                 .delete(&version_index_key.bytes())
                 .await
                 .map_err(Error::from)?;
+
+            if is_deleting_last_local_version {
+                crate::sync_query::forget_collection(
+                    systemstore,
+                    target_schema.resolved_root_id(),
+                    Some(&self.requests),
+                )
+                .await?;
+            }
 
             // 3. If version was active, delete /collection/name/{name}
             if target_schema.is_active {
@@ -1315,10 +1373,15 @@ impl DeleteVersions {
 }
 
 /// A document version can outlive a view under this ID. Retire their shared
-/// root on the last deletion so an old refresh cannot publish rows or errors.
+/// root, and the import-activated collection mark, on the last deletion so an
+/// old refresh cannot publish rows or errors and a collection added again
+/// under the same ID is the operator's own.
 pub(super) async fn retire_collection_root(systemstore: &NamespaceView, id: &str) -> Result<()> {
     let key = storage::keys::systemstore::CollectionID::new(id);
     systemstore.delete(&key.bytes()).await?;
+    systemstore
+        .delete(&crate::backup::activated_collection_key(id))
+        .await?;
     crate::database::action::retire_root_refresh(systemstore, id).await
 }
 

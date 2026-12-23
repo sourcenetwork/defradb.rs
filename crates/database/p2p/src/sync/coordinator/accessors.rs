@@ -10,12 +10,9 @@ use crate::access::ReplicatorRegistry;
 use crate::sync::broadcaster::Broadcaster;
 use crate::sync::manager::SyncManager;
 use crate::sync::peer_state::PeerStateTracker;
-use crate::transport::P2PTransport;
+use crate::transport::DynTransport;
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Get the replicator registry.
     pub fn replicators(&self) -> &Arc<ReplicatorRegistry> {
         &self.access.replicators
@@ -27,7 +24,7 @@ where
     }
 
     /// Get the broadcaster reference.
-    pub fn broadcaster(&self) -> &Broadcaster<T> {
+    pub fn broadcaster(&self) -> &Broadcaster {
         &self.runtime.broadcaster
     }
 
@@ -42,7 +39,7 @@ where
     }
 
     /// Get the transport reference.
-    pub fn transport(&self) -> &T {
+    pub fn transport(&self) -> &DynTransport {
         &self.runtime.transport
     }
 

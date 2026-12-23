@@ -7,7 +7,6 @@ use rapidhash::{HashSetExt, RapidHashSet};
 
 use super::SyncCoordinator;
 use crate::sync::car::MAX_HAVE_CIDS;
-use crate::transport::P2PTransport;
 
 /// Ancestor levels named in full; past them only levels at powers of two.
 const DENSE_LEVELS: usize = 4;
@@ -55,10 +54,7 @@ pub(crate) async fn haves_from_heads(blockstore: &dyn Blockstore, heads: Vec<Cid
     haves
 }
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// The have list for a fetch of `doc_id`; empty when this node holds none
     /// of the document, or the fetch is not for one document.
     pub(crate) async fn document_haves(&self, doc_id: &str) -> Vec<Cid> {

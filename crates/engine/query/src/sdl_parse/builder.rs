@@ -438,7 +438,7 @@ impl<'a> SdlParser<'a> {
         // Add implicit _docID field
         // NOTE: Go uses CType::None (0) for _docID, not LwwRegister (1)
         let doc_id_kind = FieldKind::doc_id();
-        let doc_id_field_id = generate_field_id("_docID", &doc_id_kind, CType::None);
+        let doc_id_field_id = generate_field_id("_docID", &doc_id_kind, CType::None, None);
         fields.push(FieldDescription::new(
             &doc_id_field_id,
             "_docID",
@@ -516,6 +516,17 @@ impl<'a> SdlParser<'a> {
                 CType::LwwRegister
             };
 
+            // A `Blob` records how its content is cut, whether or not the SDL
+            // said so: the defaults are written in, so a later change of them
+            // leaves this field alone. They are part of the field's identity.
+            let pieces = schema::is_blob_field(&kind).then(|| {
+                parsed_field
+                    .directives
+                    .pieces
+                    .clone()
+                    .unwrap_or_else(super::pieces::default_piece_settings)
+            });
+
             // Generate field ID using actual kind and CRDT type.
             // Go assigns empty FieldID to:
             // - Secondary (non-primary) relation object fields
@@ -524,11 +535,14 @@ impl<'a> SdlParser<'a> {
             let field_id = if is_self_ref_relation || (kind.is_relation() && !is_primary) {
                 String::new()
             } else {
-                generate_field_id(&parsed_field.name, &kind, crdt_type)
+                generate_field_id(&parsed_field.name, &kind, crdt_type, pieces.as_ref())
             };
 
             let mut field =
                 FieldDescription::new(&field_id, &parsed_field.name, kind.clone(), crdt_type);
+            if let Some(settings) = pieces {
+                field = field.with_pieces(settings);
+            }
 
             // Set is_primary based on our earlier computation
             if is_primary {
@@ -585,7 +599,7 @@ impl<'a> SdlParser<'a> {
                     // Go's Delta() skips secondary fields: RelationName.HasValue() && !IsPrimary.
                     // This applies to both self-ref and cross-type secondary FK fields.
                     let id_field_id = if is_primary {
-                        generate_field_id(&id_field_name, &id_field_kind, id_field_crdt)
+                        generate_field_id(&id_field_name, &id_field_kind, id_field_crdt, None)
                     } else {
                         String::new()
                     };
@@ -1068,6 +1082,7 @@ impl<'a> SdlParser<'a> {
                                     resident_codes: diskann
                                         .resident_codes
                                         .unwrap_or(defaults.resident_codes),
+                                    codes_only: diskann.codes_only.unwrap_or(defaults.codes_only),
                                 })
                             }
                             _ => None,

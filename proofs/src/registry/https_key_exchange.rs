@@ -2,8 +2,8 @@ use super::{Axis::*, Property, Tier::*};
 
 pub(super) const CRATES: &str = "net, defra-http, cli";
 
-const ANCHOR: &str = "crates/building-blocks/net/Cargo.toml hybrid-tls; crates/building-blocks/net/src/tls.rs provider, server_config_from_pem; crates/surfaces/http/src/tls.rs TlsConfig::from_pem_file";
-const TEST: &str = "tools/integration-test/tests/testo/node/https_key_exchange.rs https_negotiates_hybrid_and_accepts_classical_clients";
+const ANCHOR: &str = "crates/building-blocks/net/Cargo.toml prefer-post-quantum; crates/building-blocks/net/src/tls.rs provider, server_config_from_pem, client_config_with; crates/building-blocks/net/src/grpc.rs Endpoint::connect; crates/surfaces/http/src/tls.rs TlsConfig::from_pem_file";
+const TEST: &str = "tools/integration-test/tests/testo/node/https_key_exchange.rs https_negotiates_hybrid_and_accepts_classical_clients, pinc_wss_client_config_prefers_hybrid_key_exchange; crates/building-blocks/net/src/tls.rs provider_prefers_hybrid_key_exchange; crates/building-blocks/net/src/grpc.rs grpc_client_prefers_hybrid_key_exchange";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {

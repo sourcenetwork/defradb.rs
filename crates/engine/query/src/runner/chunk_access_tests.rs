@@ -95,7 +95,7 @@ fn collections() -> Vec<CollectionVersion> {
 }
 
 /// A live article with one chunk of its text, read with `known` collections.
-fn runner(known: Vec<CollectionVersion>) -> (QueryRunner<Store>, String) {
+fn runner(known: Vec<CollectionVersion>) -> (QueryRunner, String) {
     let all = collections();
     let (articles, chunks) = (&all[0], &all[1]);
     let chunked = &articles.chunked_fields[0];
@@ -134,7 +134,7 @@ fn runner(known: Vec<CollectionVersion>) -> (QueryRunner<Store>, String) {
     (QueryRunner::new(store, known), chunk_id.to_string())
 }
 
-async fn shown(runner: &QueryRunner<Store>) -> (serde_json::Value, serde_json::Value) {
+async fn shown(runner: &QueryRunner) -> (serde_json::Value, serde_json::Value) {
     let mut found = Vec::new();
     for query in [
         format!("{{ {CHUNKS} {{ _docID }} }}"),

@@ -26,7 +26,7 @@ type StackEntry = { number: number; queued: boolean; built: boolean | number; at
 async function scope(
   eventName: "pull_request" | "merge_group",
   notes: { title: string; message: string }[] = [],
-  { conclusion = "success", labels = [] as string[], stack = null as StackEntry[] | null, jobs = [] as Record<string, string>[], prStack = undefined as { number: number; position: number; size: number } | undefined } = {},
+  { conclusion = "success", labels = [] as string[], stack = null as StackEntry[] | null, jobs = [] as Record<string, string>[], prStack = undefined as { number: number; position: number; size: number } | undefined, base = "main" } = {},
 ): Promise<Scope & { reads: number }> {
   const outputs: Scope = {};
   let reads = 0;
@@ -36,7 +36,7 @@ async function scope(
       sha: "commit",
       repo: { owner: "o", repo: "r" },
       payload: {
-        pull_request: { labels: labels.map((name) => ({ name })), stack: prStack },
+        pull_request: { labels: labels.map((name) => ({ name })), stack: prStack, base: { ref: base } },
         merge_group: { head_ref: "refs/heads/gh-readonly-queue/main/pr-1-abc" },
       },
     },
@@ -106,8 +106,9 @@ function gateEnv(outputs: Scope): Record<string, string> {
     C_API: "success",
     OPENAPI_SNAPSHOT: fastJob,
     LINT: fastJob,
-    UNIT_TESTS: fullJob,
+    UNIT_TESTS: labelled("unit_tests"),
     GO_DEFRADB: asked("go"),
+    GO_CONVERT: labelled("go_convert"),
     BUILD_BINARIES: asked("binaries"),
     WIZARD: fullJob,
     BUILD: fullJob,
@@ -120,6 +121,7 @@ function gateEnv(outputs: Scope): Record<string, string> {
     TESTO_ARCHIVE: asked("testo"),
     TESTO: asked("testo"),
     TESTO_SUMMARY: asked("testo"),
+    RUN_GO_CONVERT: String(Boolean(run.go_convert)),
     ...Object.fromEntries(Object.entries(run).map(([name, value]) => [`RUN_${name.toUpperCase()}`, String(value)])),
     SINGLE: outputs.single,
     FULL: outputs.full,
@@ -141,26 +143,65 @@ function gateRun(outputs: Scope, overrides: Record<string, string> = {}) {
   return Bun.spawnSync(["bash", "-c", check.run], { env: { ...gateEnv(outputs), ...overrides } });
 }
 
-test("a single pull request runs only the checks that compile nothing", async () => {
+test("a single pull request runs the cheap checks and none of the suite", async () => {
   const outputs = await scope("pull_request");
   expect(outputs.single).toBe("true");
   for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
-  const run = gateRun(outputs);
-  expect(run.exitCode).toBe(0);
-  expect(run.stdout.toString()).toContain("::notice title=Single pull request::");
-  expect(run.stdout.toString()).not.toContain("passed::tree");
+  const run = JSON.parse(outputs.run);
+  expect(run.car_format).toBe(true);
+  for (const name of ["unit_tests", "feature_checks", "feature_tests", "wasm", "lean", "conformance", "integration", "go_convert"]) {
+    expect(run[name]).toBe(false);
+  }
+  const gate = gateRun(outputs);
+  expect(gate.exitCode).toBe(0);
+  expect(gate.stdout.toString()).toContain("::notice title=Single pull request::");
+  expect(gate.stdout.toString()).not.toContain("passed::tree");
 });
 
 test("a check that ran on a single pull request still fails the merge", async () => {
   const outputs = await scope("pull_request");
-  for (const [job, name] of [["C_API", "C API compatibility"], ["FORMAT", "Format and scripts"], ["CI_SCOPE", "CI scope"]]) {
+  for (const [job, name] of [
+    ["C_API", "C API compatibility"],
+    ["FORMAT", "Format and scripts"],
+    ["CAR_FORMAT", "CAR format check"],
+    ["CI_SCOPE", "CI scope"],
+  ]) {
     const run = gateRun(outputs, { [job]: "failure" });
     expect(run.exitCode).toBe(1);
     expect(run.stdout.toString()).toContain(`::error::${name} was failure`);
   }
   // A cancelled or skipped required job is no pass either.
   expect(gateRun(outputs, { FORMAT: "skipped" }).exitCode).toBe(1);
+  expect(gateRun(outputs, { CAR_FORMAT: "skipped" }).exitCode).toBe(1);
   expect(gateRun(outputs, { CI_SCOPE: "cancelled" }).exitCode).toBe(1);
+});
+
+test("ci:fast runs the fast checks on a single pull request", async () => {
+  const outputs = await scope("pull_request", [], { labels: ["ci:fast"] });
+  expect(outputs.single).toBe("true");
+  expect(outputs.fast).toBe("true");
+  for (const name of ["code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
+  const run = JSON.parse(outputs.run);
+  expect(run.car_format).toBe(true);
+  for (const name of ["unit_tests", "feature_checks", "feature_tests", "wasm", "lean", "conformance", "integration", "go_convert"]) {
+    expect(run[name]).toBe(false);
+  }
+  const gate = gateRun(outputs);
+  expect(gate.exitCode).toBe(0);
+  expect(gate.stdout.toString()).not.toContain("passed::tree");
+  // Every fast check is required, and skipped is no pass either.
+  for (const [job, name] of [
+    ["LINT_DEFAULT", "Lint (default)"],
+    ["DEPENDENCY_CHECKS", "Dependency checks"],
+    ["DOCS", "Docs"],
+    ["OPENAPI_SNAPSHOT", "OpenAPI snapshot"],
+    ["LINT", "Lint"],
+  ]) {
+    const failed = gateRun(outputs, { [job]: "failure" });
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stdout.toString()).toContain(`::error::${name} was failure`);
+    expect(gateRun(outputs, { [job]: "skipped" }).exitCode).toBe(1);
+  }
 });
 
 test("ci:full runs the suite on the pull request", async () => {
@@ -182,15 +223,16 @@ test("ci:full runs the suite on the pull request", async () => {
   expect((await scope("pull_request")).compiler_cache).toBe("sccache");
 });
 
-test("a pull request below the top of its stack runs no suite, whatever its labels", async () => {
+test("a middle stack member runs no suite, whatever its labels", async () => {
   // A bot's push and a queue-failure label reach the scope as the same payload:
-  // the labels stay on the pull request, and its stack position decides.
+  // the labels stay on the pull request, and its stack position decides. Its base
+  // is the branch below it, so it is tested by the top's run, not its own.
   for (const position of [1, 2]) {
-    for (const labels of [["ci:full"], ["ci:lean"], ["ci:feature-tests", "ci:macos"], []]) {
-      const outputs = await scope("pull_request", [], { labels, prStack: { number: 9, position, size: 3 } });
+    for (const labels of [["ci:full"], ["ci:lean"], ["ci:fast"], ["ci:feature-tests", "ci:macos"], []]) {
+      const outputs = await scope("pull_request", [], { labels, prStack: { number: 9, position, size: 3 }, base: "release/1.0" });
       expect(outputs.single).toBe("true");
       for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
-      expect(Object.values(JSON.parse(outputs.run)).every((wanted) => wanted === false)).toBe(true);
+      expect(Object.entries(JSON.parse(outputs.run)).every(([name, wanted]) => wanted === (name === "car_format"))).toBe(true);
       const run = gateRun(outputs);
       expect(run.exitCode).toBe(0);
       expect(run.stdout.toString()).toContain("::notice title=Single pull request::");
@@ -198,21 +240,60 @@ test("a pull request below the top of its stack runs no suite, whatever its labe
   }
 });
 
+test("the bottom of a stack with ci:full runs the suite and stamps its tree for reuse", async () => {
+  const bottom = await scope("pull_request", [], { labels: ["ci:full"], prStack: { number: 9, position: 1, size: 3 } });
+  expect(bottom.single).toBe("false");
+  expect(bottom.full).toBe("true");
+  expect(bottom.fast).toBe("true");
+  expect(bottom.code_shape).toBe("true");
+  expect(bottom.heavy).toBe("true");
+  expect(bottom.testo).toBe("true");
+  const run = gateRun(bottom);
+  expect(run.exitCode).toBe(0);
+  // Its PR run tests its head merged with main: the queue builds the same tree
+  // when it is queued alone, so the passed tree is reusable there.
+  const stamped = run.stdout.toString();
+  expect(stamped).toContain("::notice title=Heavy suite passed::tree tested");
+  expect(stamped).toContain("::notice title=Code shape passed::tree tested");
+  const notices = [...stamped.matchAll(/::notice title=([^:]+)::(.+)/g)].map(([, title, message]) => ({ title, message }));
+  // Queued alone: the stack's bottom is entry #1, with its upper entries not queued.
+  const queue = await scope("merge_group", notices, {
+    stack: [{ number: 1, queued: true, built: true }, { number: 2, queued: false, built: false }, { number: 3, queued: false, built: false }],
+  });
+  expect(queue.mirror).toBe("");
+  expect(queue.full).toBe("false");
+  expect(queue.code_shape).toBe("false");
+  expect(gateRun(queue).exitCode).toBe(0);
+  // Without the label the bottom stays lean.
+  const lean = await scope("pull_request", [], { prStack: { number: 9, position: 1, size: 3 } });
+  expect(lean.single).toBe("true");
+  for (const name of ["fast", "code_shape", "full", "heavy"]) expect(lean[name]).toBe("false");
+  expect(gateRun(lean).exitCode).toBe(0);
+  expect(gateRun(lean).stdout.toString()).toContain("::notice title=Single pull request::");
+});
+
 test("the top of a stack runs its labelled suite", async () => {
-  const top = await scope("pull_request", [], { labels: ["ci:full"], prStack: { number: 9, position: 3, size: 3 } });
+  const top = await scope("pull_request", [], { labels: ["ci:full"], prStack: { number: 9, position: 3, size: 3 }, base: "fredcarle/feat/below" });
   expect(top.single).toBe("false");
   expect(top.full).toBe("true");
   expect(top.heavy).toBe("true");
   expect(gateRun(top).exitCode).toBe(0);
   // Unlabelled, the top is a single pull request like any other.
-  expect((await scope("pull_request", [], { prStack: { number: 9, position: 3, size: 3 } })).single).toBe("true");
+  expect((await scope("pull_request", [], { prStack: { number: 9, position: 3, size: 3 }, base: "fredcarle/feat/below" })).single).toBe("true");
+  // On the top of a stack, ci:fast turns on the fast checks alone.
+  const fast = await scope("pull_request", [], { labels: ["ci:fast"], prStack: { number: 9, position: 3, size: 3 }, base: "fredcarle/feat/below" });
+  expect(fast.single).toBe("true");
+  expect(fast.fast).toBe("true");
+  expect(fast.full).toBe("false");
+  expect(fast.heavy).toBe("false");
+  expect(gateRun(fast).exitCode).toBe(0);
 });
 
 test("ci:full asks for everything and ci:<job> for one job", async () => {
   const full = await scope("pull_request", [], { labels: ["ci:full"] });
   expect(full.heavy).toBe("true");
   const labelled = JSON.parse(full.run);
-  for (const job of ["feature_checks", "feature_tests", "wasm", "car_format", "lean", "conformance", "integration"]) {
+  for (const job of ["unit_tests", "feature_checks", "feature_tests", "wasm", "car_format", "lean", "conformance", "integration"]) {
     expect(labelled[job]).toBe(true);
   }
   expect(full.testo_clients).toBe("in-process,in-process-secondary-index,rust-http,go-http,cli,legacy");
@@ -221,7 +302,9 @@ test("ci:full asks for everything and ci:<job> for one job", async () => {
   expect(wasm.heavy).toBe("false");
   const one = JSON.parse(wasm.run);
   expect(one.wasm).toBe(true);
-  for (const job of ["feature_checks", "feature_tests", "car_format", "lean", "conformance", "integration"]) {
+  // The cheap CAR check runs for every pull request.
+  expect(one.car_format).toBe(true);
+  for (const job of ["unit_tests", "feature_checks", "feature_tests", "lean", "conformance", "integration", "go_convert"]) {
     expect(one[job]).toBe(false);
   }
   // A narrow label runs no tree jobs: no in-process testo, no binaries.
@@ -231,6 +314,7 @@ test("ci:full asks for everything and ci:<job> for one job", async () => {
 
 test("a ci:<job> label runs that job alone, with only the builds it needs", async () => {
   const cases: [string, string, Record<string, string>][] = [
+    ["ci:unit-test", "UNIT_TESTS", { testo: "false", go: "false", binaries: "false" }],
     ["ci:wasm", "WASM", { testo: "false", go: "false", binaries: "false" }],
     ["ci:lean", "LEAN", { testo: "false", go: "false", binaries: "false" }],
     ["ci:conformance", "CONFORMANCE", { testo: "false", go: "false", binaries: "true" }],
@@ -240,7 +324,7 @@ test("a ci:<job> label runs that job alone, with only the builds it needs", asyn
   ];
   for (const [label, job, builds] of cases) {
     const outputs = await scope("pull_request", [], { labels: [label] });
-    // Still a single pull request: no fast checks, unit tests, benchmark or native consumer.
+    // Still a single pull request: no fast checks, suite, benchmark or native consumer.
     expect(outputs.single).toBe("true");
     for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
     for (const [name, value] of Object.entries(builds)) expect(outputs[name]).toBe(value);
@@ -312,6 +396,7 @@ test("only a successful gate stamped for the exact tree permits a skip", async (
   const reused = await scope("merge_group", notes);
   expect(reused.full).toBe("false");
   expect(reused.code_shape).toBe("false");
+  expect(JSON.parse(reused.run).car_format).toBe(false);
   expect(gateRun(reused, { CODE_SHAPE: "skipped" }).exitCode).toBe(0);
   expect(gateRun(reused, { CODE_SHAPE: "cancelled" }).exitCode).toBe(1);
   expect(gateRun(reused, { CODE_SHAPE: "failure" }).exitCode).toBe(1);
@@ -332,6 +417,7 @@ test("a stack entry below the highest built entry runs nothing and mirrors it", 
   const outputs = await scope("merge_group", [], { stack });
   expect(outputs.mirror).toBe("3");
   for (const name of ["full", "fast", "code_shape", "heavy"]) expect(outputs[name]).toBe("false");
+  expect(JSON.parse(outputs.run).car_format).toBe(false);
   const run = gateRun(outputs);
   expect(run.exitCode).toBe(0);
   expect(run.stdout.toString()).not.toContain("passed::tree");

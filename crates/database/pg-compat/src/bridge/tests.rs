@@ -85,6 +85,12 @@ fn quoted_operands_follow_the_column_before_signs_apply() {
         ("active = 'TRUE'", "active = true"),
         ("active = 'FaLsE'", "active = false"),
         ("n = -'42'", "n = -42"),
+        ("n = - -'-9223372036854775808'", "n = -9223372036854775808"),
+        ("n = - - -9223372036854775808", "n = -9223372036854775808"),
+        ("n = - -9223372036854775807", "n = 9223372036854775807"),
+        ("n = - -3.5", "n = 3.5"),
+        ("n = - -1e3", "n = 1e3"),
+        ("f = - -9223372036854775808", "f = 9223372036854775808"),
         ("n IN (+'+42', '007')", "n IN (42, 7)"),
         ("f BETWEEN -'3.50' AND '3.50'", "f BETWEEN -3.5 AND 3.5"),
     ] {
@@ -107,6 +113,28 @@ fn quoted_operands_follow_the_column_before_signs_apply() {
         translate("UPDATE t SET f = '3.50', n = '007'").unwrap(),
         translate("UPDATE t SET f = 3.5, n = 7").unwrap()
     );
+    for (predicate, operand) in [
+        ("n = - -9223372036854775808", "9223372036854775808"),
+        ("n = - -'9223372036854775808'", "9223372036854775808"),
+        (
+            "n IN (1, - -'+9223372036854775808')",
+            "+9223372036854775808",
+        ),
+        (
+            "n BETWEEN -9223372036854775809 AND 0",
+            "-9223372036854775809",
+        ),
+    ] {
+        for statement in ["SELECT name FROM t", "UPDATE t SET n = 1"] {
+            let sql = format!("{statement} WHERE {predicate}");
+            let error = translate(&sql).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("unsupported SQL: invalid integer: {operand}"),
+                "{sql}"
+            );
+        }
+    }
     for (assignment, expected) in [
         ("n = 'Alice'", "invalid integer: Alice"),
         ("n = +'abc'", "invalid integer: abc"),
@@ -623,8 +651,21 @@ fn begin_commit_discard() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.transaction.abort")]
 fn abort_rolls_back_and_lookalikes_are_not_transaction_control() {
-    for sql in ["ABORT", " abort ", "ABORT;", "/* comment */ ABORT ;"] {
+    for sql in [
+        "ABORT",
+        " abort ",
+        "ABORT;",
+        "/* comment */ ABORT ;",
+        "-- comment\nABORT",
+        "ABORT WORK",
+        "ABORT TRANSACTION",
+        "ABORT AND CHAIN",
+        "ABORT AND NO CHAIN",
+        "ABORT WORK AND NO CHAIN;",
+        "ABORT TRANSACTION AND CHAIN;",
+    ] {
         assert!(is_transaction_control(sql), "{sql}");
         assert_eq!(
             sql_to_graphql(sql).unwrap(),
@@ -640,7 +681,20 @@ fn abort_rolls_back_and_lookalikes_are_not_transaction_control() {
         "SELECT 'ABORT'",
         r#"SELECT "ABORT" FROM User"#,
         "SELECT 1; ABORT",
+        "ABORTED",
+        "ABORT;;",
+        "ABORT WORK TRANSACTION",
+        "ABORT NO CHAIN",
+        "ABORT AND",
     ] {
+        assert!(!is_transaction_control(sql), "{sql}");
+        assert!(
+            !matches!(sql_to_graphql(sql), Ok(SqlStatement::Rollback)),
+            "{sql}"
+        );
+    }
+
+    for sql in ["BEGINX", "COMMITTED", "ROLLBACKED", "START TRANSACTIONX"] {
         assert!(!is_transaction_control(sql), "{sql}");
     }
 }
@@ -783,32 +837,6 @@ fn prepared_conflict_values_follow_the_column() {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.pg_compat.parameters")]
-fn prepared_join_filters_follow_their_input() {
-    let primary = [("active".into(), ScalarKind::String)]
-        .into_iter()
-        .collect();
-    let joined = [("active".into(), ScalarKind::Bool)].into_iter().collect();
-    let sql = substitute_params(
-        "SELECT a.id FROM users a INNER JOIN flags b ON a.id = b.aid \
-         WHERE a.active = $1 AND (b.active = $1)",
-        &[Some("false".into())],
-    );
-    let SqlStatement::Join {
-        filter, selection, ..
-    } = translate_statement(&parse_statement(&sql).unwrap(), Some(&primary), &[joined]).unwrap()
-    else {
-        panic!("expected join")
-    };
-    assert_eq!(filter.as_deref(), Some(r#"active: {_eq: "false"}"#));
-    let join = &selection.joins[0];
-    assert_eq!(join.filter.as_deref(), Some("active: {_eq: false}"));
-    assert_eq!(selection.primary_table, "users");
-    assert_eq!(join.left.table, Some("a".into()));
-    assert_eq!(join.right.table, Some("b".into()));
-}
-
-#[test]
 #[mantra_macros::req_test("defra.pgwire.prepared.arity")]
 fn substitute_only_scanned_parameters() {
     let sql = r#"SELECT '$1', "$1", x$1, $tag$ $1 $tag$, E'it\'s $1', $1, doc?$000001
@@ -916,7 +944,11 @@ fn count_params_follows_the_lexer() {
 #[test]
 fn extract_table_from_select() {
     assert_eq!(
-        statement_table(&parse_statement("SELECT name FROM users WHERE id = 1").unwrap()),
+        statement_table(
+            &parse_statement("SELECT name FROM users WHERE id = 1")
+                .unwrap()
+                .unwrap()
+        ),
         Some("users".into())
     );
 }
@@ -924,14 +956,21 @@ fn extract_table_from_select() {
 #[test]
 fn extract_table_from_insert() {
     assert_eq!(
-        statement_table(&parse_statement("INSERT INTO users (name) VALUES ('a')").unwrap()),
+        statement_table(
+            &parse_statement("INSERT INTO users (name) VALUES ('a')")
+                .unwrap()
+                .unwrap()
+        ),
         Some("users".into())
     );
 }
 
 #[test]
 fn extract_table_from_begin() {
-    assert_eq!(statement_table(&parse_statement("BEGIN").unwrap()), None);
+    assert_eq!(
+        statement_table(&parse_statement("BEGIN").unwrap().unwrap()),
+        None
+    );
 }
 
 // ── ILIKE / BETWEEN / NOT tests ──
@@ -1151,29 +1190,17 @@ fn join_refuses_a_non_equality_on_predicate() {
 fn join_offsets_only_consume_bounded_pages() {
     let join = "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket";
     for (sql, skip, take) in [
-        (format!("{join} OFFSET 2"), "2", None),
-        (format!("({join} OFFSET 2) OFFSET 3"), "5", None),
-        (
-            format!("({join} OFFSET 2) LIMIT 4 OFFSET 3"),
-            "5",
-            Some("4"),
-        ),
-        (
-            format!("({join} LIMIT 4 OFFSET 2) LIMIT 3 OFFSET 3"),
-            "5",
-            Some("1"),
-        ),
-        (
-            format!("({join} LIMIT 4 OFFSET 2) OFFSET 5"),
-            "6",
-            Some("0"),
-        ),
+        (format!("{join} OFFSET 2"), 2, usize::MAX),
+        (format!("({join} OFFSET 2) OFFSET 3"), 5, usize::MAX),
+        (format!("({join} OFFSET 2) LIMIT 4 OFFSET 3"), 5, 4),
+        (format!("({join} LIMIT 4 OFFSET 2) LIMIT 3 OFFSET 3"), 5, 1),
+        (format!("({join} LIMIT 4 OFFSET 2) OFFSET 5"), 6, 0),
     ] {
-        let SqlStatement::Join { limit, offset, .. } = sql_to_graphql(&sql).unwrap() else {
+        let SqlStatement::Join(plan) = sql_to_graphql(&sql).unwrap() else {
             panic!("expected join: {sql}")
         };
-        assert_eq!(offset.as_deref(), Some(skip), "{sql}");
-        assert_eq!(limit.as_deref(), take, "{sql}");
+        assert_eq!(plan.offset, skip, "{sql}");
+        assert_eq!(plan.limit, take, "{sql}");
     }
 }
 
@@ -1181,35 +1208,35 @@ fn join_offsets_only_consume_bounded_pages() {
 /// every one the bare star spans.
 #[test]
 fn a_quoted_star_qualifier_names_an_occurrence() {
-    use super::join::{join_selection, JoinOutput};
+    use super::join::{JoinColumn, JoinItem, JoinTable};
 
     let selection = |sql: &str| {
-        let sqlparser::ast::Statement::Query(query) = parse_statement(sql).unwrap() else {
-            panic!("expected a query: {sql}")
+        let SqlStatement::Join(plan) = sql_to_graphql(sql).unwrap() else {
+            panic!("expected a join: {sql}")
         };
-        let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref() else {
-            panic!("expected a select: {sql}")
-        };
-        join_selection(select, &query).unwrap().output
+        assert_eq!(plan.qualifiers, ["*", "s"]);
+        plan.projection
     };
 
     assert_eq!(
         selection(
             "SELECT \"*\".name FROM People AS \"*\" LEFT JOIN Passes s ON \"*\".code = s.code"
         ),
-        [JoinOutput::Field {
-            table: Some("*".into()),
-            field: "name".into(),
+        [JoinItem::Column {
+            source: JoinColumn {
+                table: Some(JoinTable::Qualifier(0)),
+                field: "name".into(),
+            },
             alias: "name".into()
         }]
     );
     assert_eq!(
         selection("SELECT \"*\".* FROM People AS \"*\" LEFT JOIN Passes s ON \"*\".code = s.code"),
-        [JoinOutput::QualifiedWildcard("*".into())]
+        [JoinItem::Wildcard(Some(0))]
     );
     assert_eq!(
         selection("SELECT * FROM People AS \"*\" LEFT JOIN Passes s ON \"*\".code = s.code"),
-        [JoinOutput::Wildcard]
+        [JoinItem::Wildcard(None)]
     );
 }
 

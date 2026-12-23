@@ -54,7 +54,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "KMS key distribution",
         name: "WindowBound / PermitBound / RetriedBeforeError / OwnOutcome / AllAnswered: an inline call's chunks run at most flights_per_group at once and max_in_flight on the wire, a chunk errs only after its retries, each chunk's keys get that chunk's own outcome, and every chunk is answered",
         axis: Tla,
-        anchor: "crates/building-blocks/inputs/src/service.rs Inner::inline, Inner::round_trip, Inner::answers; crates/database/kms/src/defra_kms.rs DefraKms::with_inputs, CHUNKS_IN_FLIGHT",
+        anchor: "crates/building-blocks/inputs/src/service.rs Inner::inline, Inner::round_trip, Inner::answers; crates/building-blocks/inputs/src/service_core.rs ServiceCore::run_inline_batches, ServiceCore::run_round_trip; crates/database/kms/src/defra_kms.rs DefraKms::with_inputs, CHUNKS_IN_FLIGHT",
         model_ref: "MC_InlineBatchFlights_{Green,Red_Permit,Red_Retry,Red_Shared,Red_Window}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/kms/src/remote_tests.rs a_split_batch_keeps_few_chunks_on_the_wire_at_once, a_retryable_send_failure_of_one_chunk_is_retried",

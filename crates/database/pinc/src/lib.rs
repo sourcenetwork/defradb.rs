@@ -6,7 +6,8 @@
 //! on the request's own stream, CAR sync, urgency by service class, admission
 //! and revocation, path info, `network_change`, peer exchange (peers of a peer
 //! connect), local links to nearby devices, and topic pubsub (gossip head
-//! hints and the raw topics KMS uses) through the hubs the node names.
+//! hints and the raw topics KMS uses) through the hubs the node names, or
+//! directly between connected peers when it names none.
 //!
 //! One part is transport independent and builds for wasm32 as it does
 //! natively: address text, the hybrid identity derivation, configuration, the
@@ -31,7 +32,8 @@
 //!   id the endpoint maps to the request's `!Send` send stream. The bridge is
 //!   modeled in `proofs/tla/PincReplyBridge.tla` and its table proved in
 //!   `proofs/lean/PincReplyTable`.
-//! - Topics run through pinc hubs ([`spawn_hub`] runs one); what reaches the
+//! - Topics run through pinc hubs (`spawn_hub`, gated behind the `hub`
+//!   feature, runs one) or directly between connected peers; what reaches the
 //!   engine is modeled in `proofs/tla/PincTopicDelivery.tla`.
 //!
 //! # Lints
@@ -77,11 +79,11 @@ mod direct_push;
 mod endpoint;
 #[cfg(not(target_arch = "wasm32"))]
 mod exchange;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "hub")))]
 mod hub;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "hub")))]
 mod hub_carrier;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "hub")))]
 mod hub_members;
 #[cfg(not(target_arch = "wasm32"))]
 mod hub_ticket;
@@ -118,7 +120,8 @@ pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLE
 pub use services::{Priority, ALPN_MUX};
 pub use stream_protocols::{
     InboundStream, ProtocolRequest, StreamHandler, StreamProtocol, StreamRegistration,
-    MAX_STREAM_DEADLINE, RESERVED_TAG_PREFIX,
+    DEFAULT_MAX_STREAMS_PER_PEER, MAX_STREAMS_PER_CONNECTION, MAX_STREAM_DEADLINE,
+    RESERVED_TAG_PREFIX,
 };
 pub use token::PincResponseToken;
 
@@ -129,9 +132,9 @@ pub use addr::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use endpoint::spawn_endpoint;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "hub")))]
 pub use hub::{spawn_hub, HubConfig};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "hub")))]
 pub use hub_members::{hub_member_count, HubRefusals, MAX_COUNTED_PEERS};
 #[cfg(not(target_arch = "wasm32"))]
 pub use hub_ticket::{check_hub_count, check_hub_tickets};
@@ -166,4 +169,4 @@ where
 
 /// The sync coordinator over the pinc transport.
 #[cfg(not(target_arch = "wasm32"))]
-pub type PincSyncCoordinator = p2p::SyncCoordinator<PincTransport>;
+pub type PincSyncCoordinator = p2p::SyncCoordinator;

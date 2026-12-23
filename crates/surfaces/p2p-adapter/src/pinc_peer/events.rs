@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use defra_pinc::{PincSyncCoordinator, PincTransport};
 use p2p::sync::DispatchAdmission;
-use p2p::{P2PTransport, TransportEvent};
+use p2p::{DynTransport, P2PTransport, TransportEvent};
 
 use crate::manage::hooks::ManageHooksCell;
 
@@ -24,7 +24,7 @@ pub(super) fn spawn_event_handler(
     store: Arc<storage::DynStore>,
     retry_peers: storage::stores::Peerstore,
     event_bus: Arc<dyn events::Bus>,
-    transport: PincTransport,
+    transport: DynTransport,
     application_topics: ApplicationTopics,
     manage_hooks: ManageHooksCell,
     se_correlator: p2p::SeQueryCorrelator,
@@ -48,6 +48,7 @@ pub(super) fn spawn_event_handler(
                     let Some(event) = application_topics.route(event) else {
                         return;
                     };
+                    let event = event.into_dyn();
 
                     if admission != DispatchAdmission::Admitted {
                         if let Err(error) = coordinator

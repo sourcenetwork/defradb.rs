@@ -346,10 +346,19 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",
-        name: "INV_ObligationConservation / INV_PendingServiceable / INV_PendingHasAuthenticatedProvider / INV_SingleFlight / INV_SingleMergeWriter / INV_SenderMarkersOnly",
+        name: "ParkedHeadHints.per_origin_bounded / total_bounded / bytes_bounded / duplicate_not_parked / expired_not_replayed / oversized_refused / take_origin_only / oversized_outcome / duplicate_outcome / inserted_outcome — the parked head-hint table stays within its per-origin, total and byte bounds, never parks a duplicate, never replays expired hints, reports oversized, duplicate and inserted outcomes explicitly, and removes only the connecting origin",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/sync/coordinator/parked_hints.rs ParkedHeadHints::park, ParkedHeadHints::repark, ParkedHeadHints::take_origin, hint_bytes",
+        model_ref: "ParkedHeadHints (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_ObligationConservation / INV_PendingServiceable / INV_PendingHasAuthenticatedProvider / INV_SingleFlight / INV_SingleMergeWriter / INV_SenderMarkersOnly / INV_UnroutableHintOwned",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync coordinator + pending DAG clock; crates/database/db (merge) push replay; crates/engine/storage peerstore retry markers",
-        model_ref: "MC_SyncOwnership_{Green,Green_RelayOrigin,Red_BlockingHostEvent,Red_BusyExhaustion,Red_CancelOnProgress,Red_DocOnlyMarkers,Red_DuplicateFetch,Red_DuplicateTerminal,Red_EagerIdentityLookup,Red_EdgeTriggeredCompletion,Red_EveryRoot,Red_ParallelMerge,Red_PayloadLedger,Red_ProviderRebind,Red_RecursiveFirst,Red_RelayOnlyProvider,Red_RootOnlyHop,Red_SharedServeWorkers,Red_ShedAsStall,Red_StaleAckClears,Red_UnauthorizedOrigin,Red_UnroutableOrigin,Red_UnsignedRelayOrigin,Red_VolatileRegistration,Red_VolatileServeAuthority,Red_WorkerSaturatedCompletion}.cfg",
+        anchor: "crates/database/p2p/src/sync coordinator + pending DAG clock; crates/database/p2p/src/sync/coordinator/parked_hints.rs ParkedHeadHints; crates/database/p2p/src/sync/coordinator/event_handler/gossip.rs authorize_gossip_hint, park_gossip_hint, replay_parked_head_hints; crates/database/p2p/src/sync/coordinator/event_handler/mod.rs handle_peer_connected; crates/database/db (merge) push replay; crates/engine/storage peerstore retry markers",
+        model_ref: "MC_SyncOwnership_{Green,Green_ParkedOrigin,Green_ParkedOriginLiveness,Green_RelayOrigin,Red_BlockingHostEvent,Red_BusyExhaustion,Red_CancelOnProgress,Red_DocOnlyMarkers,Red_DroppedParkedHint,Red_DroppedParkedHintOnTransient,Red_DuplicateFetch,Red_DuplicateTerminal,Red_EagerIdentityLookup,Red_EdgeTriggeredCompletion,Red_EveryRoot,Red_ParallelMerge,Red_PayloadLedger,Red_ProviderRebind,Red_RecursiveFirst,Red_RelayOnlyProvider,Red_RootOnlyHop,Red_SharedServeWorkers,Red_ShedAsStall,Red_StaleAckClears,Red_UnauthorizedOrigin,Red_UnroutableOrigin,Red_UnsignedRelayOrigin,Red_VolatileRegistration,Red_VolatileServeAuthority,Red_WorkerSaturatedCompletion}.cfg",
         // The deterministic A/B and restart/fanout witnesses live in the
         // integration-test crate, outside this conformance binary's behavioral
         // harness. Keep this binding honest until that harness drives them.
@@ -610,7 +619,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Sync ownership transfer (head hint / receiver pull)",
         name: "INV_HeardIsOwned / INV_HeardIsOwnedOrReported / INV_NothingDropped / LIVE_AllMerged / LIVE_AllSettled: a refused gossip head is kept durably, or reported past its budget",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/event_dispatcher.rs run_event_dispatcher, kept_when_refused; crates/database/p2p/src/sync/coordinator/event_handler/mod.rs handle_transport_event, handle_transport_event_with_admission; crates/database/p2p/src/sync/coordinator/event_handler/gossip.rs handle_gossip_message, defer_refused_gossip; crates/database/p2p/src/sync/manager/process/gossip_deferral.rs defer_gossip_head, drop_gossip_head; crates/database/p2p/src/sync/pending_store/store.rs register; crates/database/p2p/src/sync/manager/process/pending_dag.rs restored_root_may_fit, resync_persisted_pending_dags; crates/database/p2p/src/sync/coordinator/mod.rs run_pending_dag_resync",
+        anchor: "crates/database/p2p/src/sync/event_dispatcher.rs run_event_dispatcher, run_event_dispatcher_erased, kept_when_refused; crates/database/p2p/src/sync/coordinator/event_handler/mod.rs handle_transport_event, handle_transport_event_with_admission; crates/database/p2p/src/sync/coordinator/event_handler/gossip.rs handle_gossip_message, defer_refused_gossip; crates/database/p2p/src/sync/manager/process/gossip_deferral.rs defer_gossip_head, drop_gossip_head; crates/database/p2p/src/sync/pending_store/store.rs register; crates/database/p2p/src/sync/manager/process/pending_dag.rs restored_root_may_fit, resync_persisted_pending_dags; crates/database/p2p/src/sync/coordinator/mod.rs run_pending_dag_resync",
         model_ref: "MC_GossipAdmission_{Green,Green_PastCap,Red_SilentShed,Red_Drop,Red_MemoryDefer,Red_NoPromote,Red_LaneDrop}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -624,7 +633,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Sync ownership transfer (head hint / receiver pull)",
         name: "INV_CommittedIsOwnedOrReported / INV_PendingBounded / INV_WindowHoldsNoSlot / INV_TasksBounded / LIVE_AllSettled: a committed write's gossip is published, or reported past a wait deadline, on one lane task",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/coordinator/mod.rs spawn_non_authoritative_broadcast_task, publish_slot, acquire_non_authoritative_broadcast_slot; crates/database/p2p/src/sync/coordinator/broadcast_room.rs BroadcastRoom::reserve, BroadcastRoom::run, lane; crates/database/p2p/src/sync/coordinator/broadcast.rs broadcast_local_update_with_creator; crates/database/db/src/merge/broadcast_mutator/broadcast.rs spawn_gossip_or_report, broadcast_with_creator",
+        anchor: "crates/database/p2p/src/sync/coordinator/mod.rs spawn_non_authoritative_broadcast_task, spawn_non_authoritative_broadcast_task_boxed, publish_slot, acquire_non_authoritative_broadcast_slot; crates/database/p2p/src/sync/coordinator/broadcast_room.rs BroadcastRoom::reserve, BroadcastRoom::run, Work, lane; crates/database/p2p/src/sync/coordinator/broadcast.rs broadcast_local_update_with_creator; crates/database/db/src/merge/broadcast_mutator/broadcast.rs spawn_gossip_or_report, broadcast_with_creator",
         model_ref: "MC_SenderBroadcast_{Green,Red_Shed,Red_SilentExpiry,Red_SlotAcrossWindow,Red_UnboundedPending,Red_TaskPerWrite}.cfg",
         tiers: &[Boundary],
         bound_by: "",

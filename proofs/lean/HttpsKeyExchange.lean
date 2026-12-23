@@ -2,8 +2,8 @@
 # HTTPS key exchange: hybrid preference and classical compatibility
 
 The node's TLS provider is `rustls::crypto::aws_lc_rs::default_provider()` in
-`crates/building-blocks/net/src/tls.rs`, and the `hybrid-tls` feature in
-`crates/building-blocks/net/Cargo.toml` enables rustls's
+`crates/building-blocks/net/src/tls.rs`. The rustls dependency in
+`crates/building-blocks/net/Cargo.toml` unconditionally enables the
 `prefer-post-quantum` group ordering. The server picks the first group in the
 client's offer that it supports: a TLS 1.3 client offering hybrid first gets
 X25519MLKEM768, a classical-only client falls back to X25519, and a TLS 1.2
@@ -19,7 +19,7 @@ namespace HttpsKeyExchange
 
 /-- The key-exchange groups relevant to the node's TLS configuration. -/
 inductive Group where
-  /-- TLS 1.3 X25519MLKEM768, enabled by `hybrid-tls`. -/
+  /-- TLS 1.3 X25519MLKEM768, preferred by the node's provider. -/
   | hybrid
   /-- TLS 1.3 classical X25519. -/
   | x25519

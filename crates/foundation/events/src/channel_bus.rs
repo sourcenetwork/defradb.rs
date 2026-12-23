@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use async_channel::{Sender, TrySendError};
 use kovan::Atom;
@@ -11,7 +11,7 @@ use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use crate::bus::Bus;
 use crate::document_changes::{ChangePublisher, DocumentChangeSubscription};
 use crate::event::{EventName, Message};
-use crate::subscription::{Subscription, SubscriptionReceiver};
+use crate::subscription::{Registration, Subscription, SubscriptionReceiver, Unregister};
 
 /// Configuration for the channel-based event bus.
 #[derive(Debug, Clone)]
@@ -131,7 +131,7 @@ pub struct ChannelBus {
     /// Counter for generating unique subscription IDs.
     next_id: AtomicU64,
     /// Active subscribers indexed by ID.
-    subscribers: Atom<RapidHashMap<u64, Subscriber>>,
+    subscribers: Arc<Atom<RapidHashMap<u64, Subscriber>>>,
     document_observers: Atom<RapidHashMap<u64, ChangePublisher>>,
     /// Whether the bus is closed.
     closed: AtomicBool,
@@ -149,7 +149,7 @@ impl ChannelBus {
     pub fn with_config(config: ChannelBusConfig) -> Self {
         Self {
             next_id: AtomicU64::new(1),
-            subscribers: Atom::new(RapidHashMap::new()),
+            subscribers: Arc::new(Atom::new(RapidHashMap::new())),
             document_observers: Atom::new(RapidHashMap::new()),
             closed: AtomicBool::new(false),
             config,
@@ -219,13 +219,7 @@ impl Bus for ChannelBus {
             }
             m
         });
-        self.subscribers.rcu(|old| {
-            let mut m = old.clone();
-            if let Some(subscriber) = m.remove(&sub_id) {
-                subscriber.queue.close();
-            }
-            m
-        });
+        self.subscribers.unregister(sub_id);
         tracing::debug!(sub_id, "Unsubscribed");
     }
 
@@ -451,7 +445,30 @@ impl ChannelBus {
             "New subscription"
         );
 
-        Subscription::with_dropped_counter(id, SubscriptionReceiver::new(rx, queued), dropped_count)
+        let table: Weak<Atom<RapidHashMap<u64, Subscriber>>> = Arc::downgrade(&self.subscribers);
+        let table: Weak<dyn Unregister> = table;
+        Subscription::with_dropped_counter(
+            id,
+            SubscriptionReceiver::new(rx, queued).registered(Registration::new(id, table)),
+            dropped_count,
+        )
+    }
+}
+
+impl Unregister for Atom<RapidHashMap<u64, Subscriber>> {
+    fn unregister(&self, id: u64) {
+        // Most callers unsubscribe explicitly before the drop: skip the map
+        // copy when the entry is already gone.
+        if !self.load().contains_key(&id) {
+            return;
+        }
+        self.rcu(|old| {
+            let mut m = old.clone();
+            if let Some(subscriber) = m.remove(&id) {
+                subscriber.queue.close();
+            }
+            m
+        });
     }
 }
 

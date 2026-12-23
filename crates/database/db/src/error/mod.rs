@@ -34,10 +34,13 @@ pub enum Error {
 
     #[error("{0}")]
     Merge(#[source] Box<crate::merge::MergeError>),
+    #[cfg(feature = "p2p")]
     #[error("{0}")]
     ReplayPush(#[from] crate::merge::push_docs_replay::ReplayPushSendError),
     #[error(transparent)]
     AddCollection(#[from] crate::AddCollectionError),
+    #[error(transparent)]
+    SyncQuery(crate::sync_query::Error),
     #[error(transparent)]
     Backup(#[from] crate::backup::BackupError),
     #[error(transparent)]
@@ -312,6 +315,7 @@ pub enum Error {
         source: std::string::FromUtf8Error,
     },
 
+    #[cfg(feature = "p2p")]
     #[error("{context}: {source}")]
     ReplicationRetryTransport {
         context: String,
@@ -319,9 +323,11 @@ pub enum Error {
         source: p2p::Error,
     },
 
+    #[cfg(feature = "p2p")]
     #[error("{0}")]
     ReplicationRetryFilter(#[source] Box<crate::merge::push_docs::FollowError>),
 
+    #[cfg(feature = "p2p")]
     #[error("{source} (parent {parent} of chunk {chunk})")]
     ReplicationRetryParent {
         parent: String,
@@ -381,6 +387,27 @@ pub enum Error {
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),
 
+    #[error("refresh materialized views error: {0}")]
+    ViewBuild(#[source] Box<Error>),
+
+    #[error("bootstrap downsample collections error: {0}")]
+    ViewBootstrap(#[source] Box<Error>),
+
+    #[doc(hidden)]
+    #[error("view collection requires external ACP registration")]
+    ViewCollectionAcpInput(crate::txn::ViewAcpRegistrationInput),
+
+    #[doc(hidden)]
+    #[error("view collection requires refresh action registration")]
+    ViewRefreshActionInput(Vec<String>),
+
+    #[doc(hidden)]
+    #[error("view ACP cleanup is in progress; retry the transaction after cleanup completes")]
+    ViewCollectionAcpCleanup(Vec<String>),
+
+    #[error("invalid downsample definition: {0}")]
+    InvalidViewDownsample(#[source] Box<Error>),
+
     #[error("unsafe policy transition blocked: {0}")]
     UnsafePolicyTransition(String),
 
@@ -403,6 +430,25 @@ impl From<crate::DacPolicyError> for Error {
         match error {
             crate::DacPolicyError::Db(source) => source,
             source => Self::DacPolicy(Box::new(source)),
+        }
+    }
+}
+
+/// A storage failure a sync query reports is the database's own storage
+/// failure, so the classifiers that read `Storage` and `Datastore` (conflict,
+/// retry, full disk, may-have-committed) see it.
+impl From<crate::sync_query::Error> for Error {
+    fn from(error: crate::sync_query::Error) -> Self {
+        match error {
+            crate::sync_query::Error::Storage(source) => Self::Storage(source),
+            crate::sync_query::Error::Datastore(source) => Self::from(source),
+            crate::sync_query::Error::Owed(crate::owed::Error::Storage(source)) => {
+                Self::Storage(source)
+            }
+            crate::sync_query::Error::Owed(crate::owed::Error::Datastore(source)) => {
+                Self::from(source)
+            }
+            source => Self::SyncQuery(source),
         }
     }
 }
@@ -530,6 +576,7 @@ impl Error {
             Self::Storage(source)
             | Self::SeArtifactStorage(source)
             | Self::Datastore(datastore::Error::Storage(source)) => source.is_storage_full(),
+            Self::Backup(error) => error.is_storage_full(),
             _ => self
                 .transaction_storage()
                 .is_some_and(storage::Error::is_storage_full),

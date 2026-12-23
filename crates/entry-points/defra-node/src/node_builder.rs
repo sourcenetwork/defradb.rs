@@ -7,7 +7,9 @@ use std::time::Duration;
 #[cfg(feature = "p2p")]
 use crate::assemble::check_access_hooks;
 use crate::assemble::{assemble, Extras};
-use crate::config::{NodeConfig, NodeSigning, Persistence, SigningKey, TransportConfig};
+use crate::config::{
+    CompiledQueryGateHandle, NodeConfig, NodeSigning, Persistence, SigningKey, TransportConfig,
+};
 #[cfg(feature = "p2p")]
 use crate::AccessHooks;
 #[cfg(feature = "vera")]
@@ -140,7 +142,7 @@ fn with_at_rest_keys(
 }
 
 impl NodeBuilder {
-    #[cfg(all(test, feature = "p2p"))]
+    #[cfg(all(test, feature = "pinc-hub"))]
     pub(crate) fn with_test_kms_transport_wrapper(
         mut self,
         wrap: crate::assemble::TestKmsTransportWrapper,
@@ -344,6 +346,13 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the interval at which the vector index sweep looks for HNSW
+    /// rebuilds and DiskANN merges; zero disables the sweep.
+    pub fn with_vector_index_sweep(mut self, every: Duration) -> Self {
+        self.config.vector_index_sweep = Some(every);
+        self
+    }
+
     /// Set the bytes vector indexes may keep in memory between searches,
     /// across every index on the node.
     pub fn with_vector_memory_budget(mut self, bytes: u64) -> Self {
@@ -380,6 +389,17 @@ impl NodeBuilder {
     #[cfg(feature = "vera")]
     pub fn with_vera(mut self, config: crate::VeraConfig) -> Self {
         self.config.document_acp = DocumentAcpConfig::Vera(config);
+        self
+    }
+
+    /// Configure remote Vera ACP with an operator-pinned ML-DSA transition.
+    #[cfg(feature = "vera")]
+    pub fn with_vera_transition(
+        mut self,
+        config: crate::VeraConfig,
+        finality: crate::Mldsa65FinalityConfig,
+    ) -> Self {
+        self.config.document_acp = DocumentAcpConfig::VeraTransition(config, finality);
         self
     }
 
@@ -509,6 +529,16 @@ impl NodeBuilder {
         self
     }
 
+    /// Hold every compiled-query round at `gate` before it runs, so a test can watch a round in
+    /// flight while the node stops.
+    pub fn with_compiled_query_gate(
+        mut self,
+        gate: Arc<dyn db::compiled_queries::CompiledQueryGate>,
+    ) -> Self {
+        self.config.compiled_query_gate = Some(CompiledQueryGateHandle(gate));
+        self
+    }
+
     /// Ask `filter` whether to keep each replicated document before its
     /// commit stores anything.
     pub fn with_replication_filter(
@@ -532,6 +562,21 @@ impl NodeBuilder {
         gate: Arc<dyn db::index::build_gate::IndexBuildGate>,
     ) -> Self {
         self.config.index_build_gate = Some(crate::IndexBuildGateHandle(gate));
+        self
+    }
+
+    /// Hold every backup export's check at `gate` before each document, and
+    /// tell it when each export's task ends, so a test can watch an export
+    /// whose caller went away stop.
+    pub fn with_backup_export_gate(mut self, gate: Arc<dyn db::backup::ExportGate>) -> Self {
+        self.config.backup_export_gate = Some(crate::BackupExportGateHandle(gate));
+        self
+    }
+
+    /// Back the store up into `dir` when asked (`defra.backup.store`). A
+    /// node with a store on disk built without one refuses store backups.
+    pub fn with_backup_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config.backup_dir = Some(dir.into());
         self
     }
 
@@ -863,6 +908,10 @@ impl NodeBuilder {
                     self.storage_profile == StoreProfile::Embedded,
                 )
                 .with_sharing(self.config.compiled_query_sharing.unwrap_or(true));
+                let options = match self.config.compiled_query_gate.take() {
+                    Some(gate) => options.with_query_gate(gate.0),
+                    None => options,
+                };
                 options.validate().map(|()| options)
             })
             .transpose()?;
@@ -921,6 +970,7 @@ impl NodeBuilder {
                 address: http_cfg.address,
                 request_timeout: crate::timeout_secs(http_cfg.request_timeout),
                 commit_timeout_ms: crate::timeout_millis(http_cfg.commit_timeout),
+                max_backup_size: http_cfg.max_backup_size,
                 query_limits,
                 no_signing: identity_only,
                 ..Default::default()
@@ -936,7 +986,6 @@ impl NodeBuilder {
             .with_pool(node.pool.clone())
             .with_client_arc(Arc::new(db::DbClient::new(
                 Arc::clone(&node.txn_registry),
-                node.runner.clone(),
                 Arc::clone(&node.document_acp),
                 query_limits,
             )));
@@ -958,7 +1007,9 @@ impl NodeBuilder {
                 // without the management routes answers 503.
                 let server = server.with_purge_arc(node.purge.clone());
                 match http_cfg.collection_management {
-                    true => server.with_collection_mgmt_arc(collections),
+                    true => server
+                        .with_collection_mgmt_arc(collections)
+                        .with_purge_arc(node.purge.clone()),
                     false => server,
                 }
             };
@@ -1002,6 +1053,15 @@ impl NodeBuilder {
                 server.with_p2p_arc(p2p)
             } else {
                 server
+            };
+
+            #[cfg(feature = "p2p")]
+            let server = match node
+                .p2p_system()
+                .and_then(|system| system.manage_requester())
+            {
+                Some(requester) => server.with_manage_arc(Arc::clone(requester)),
+                None => server,
             };
 
             let server = match http_cfg.authenticated_routes {
