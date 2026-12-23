@@ -1,7 +1,7 @@
 //! Creates under a parent the provider was not told of yet: who the owed
 //! records admit, and the order their registrations are sent in.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -25,6 +25,17 @@ resources:
       - name: read
       - name: update
       - name: delete
+  - name: folder
+    relations:
+      - name: folder
+        types: [folder]
+    permissions:
+      - name: read
+        expr: folder->read
+      - name: update
+      - name: delete
+    collection:
+      create: folder->read
   - name: author
     relations:
       - name: house
@@ -64,6 +75,13 @@ struct Chain {
     owners: HopscotchMap<String, Did>,
     writers: HopscotchMap<String, Did>,
     refuses_authors: AtomicBool,
+    /// No registration is taken: the provider goes away as it is sent one.
+    drops_registrations: AtomicBool,
+    /// The node may send for carol.
+    carols_key: AtomicBool,
+    /// For each author, the house it was registered with.
+    houses: HopscotchMap<String, String>,
+    lookups: AtomicUsize,
 }
 
 impl Chain {
@@ -83,6 +101,9 @@ impl DocumentACP for Chain {
         links: &[DerivedRelationship],
     ) -> Result<()> {
         self.sent.push(doc.to_owned());
+        if self.drops_registrations.load(Ordering::Relaxed) {
+            return Err(Error::ProviderUnavailable("away".into()));
+        }
         let refused = || {
             Err(Error::CreateNotAuthorized {
                 doc_id: doc.to_owned(),
@@ -96,15 +117,25 @@ impl DocumentACP for Chain {
             let author = &links[0].target_doc_id;
             let owner = self.owners.get(author).is_some_and(|did| did == *actor);
             let writer = self.writers.get(author).is_some_and(|did| did == *actor);
-            if !owner && !writer {
+            let runs = self
+                .houses
+                .get(author)
+                .and_then(|house| self.owners.get(&house.clone()).map(|did| did == *actor))
+                .unwrap_or(false);
+            if !owner && !writer && !runs {
                 return refused();
             }
+        }
+        if resource == "author" {
+            self.houses
+                .insert(doc.to_owned(), links[0].target_doc_id.clone());
         }
         self.owners.insert(doc.to_owned(), actor.clone());
         Ok(())
     }
 
     async fn is_doc_registered(&self, _: &str, _: &str, doc: &str) -> Result<bool> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
         Ok(self.owners.get(&doc.to_owned()).is_some())
     }
 
@@ -155,9 +186,9 @@ impl DocumentACP for Chain {
         Ok(())
     }
 
-    /// The node may send for everybody but carol.
+    /// The node may send for everybody but carol, whose key comes later.
     fn owed_authority(&self, actor: &Did) -> Result<OwedAuthority> {
-        if *actor == did("carol") {
+        if *actor == did("carol") && !self.carols_key.load(Ordering::Relaxed) {
             return Err(Error::OwedAuthorityUnavailable {
                 actor: actor.to_string(),
                 reason: "no key and no delegation".into(),
@@ -277,8 +308,36 @@ impl Library {
             .unwrap()
     }
 
-    async fn drain(&self) {
-        self.gate.drain_owed_once().await.unwrap();
+    /// The house `id` that `creator` creates.
+    fn house(&self, creator: &str, id: &str) -> PendingRegistration {
+        PendingRegistration::new(did(creator), &self.policy.id, "house", id)
+            .with_authority(Ok(OwedAuthority::NodeKey), false)
+    }
+
+    /// `creator` creates the book `id` of `author` on what is owed now.
+    async fn create_book(&self, id: &str, creator: &str, author: &str) {
+        let txn = datastore::BasicTxn::new(self.store.as_ref(), 0, false)
+            .await
+            .unwrap();
+        let view = txn.acpstore();
+        let basis = OwedCreate::new(&view, &self.gate, &self.policy, &did(creator))
+            .decide(PUBLISH, &[link("author", author)])
+            .await
+            .unwrap()
+            .expect("the author is owed")
+            .resolve(&mut |_: &CreateCheck| Ok::<_, Error>(false))
+            .unwrap()
+            .expect("admitted");
+        PendingRegistrations::new(&view)
+            .record(&self.book(id, creator, author).after(basis))
+            .await
+            .unwrap();
+        drop(view);
+        txn.commit().await.unwrap();
+    }
+
+    async fn drain(&self) -> crate::RedriveReport {
+        self.gate.drain_owed_once().await.unwrap().0
     }
 
     async fn owed(&self, resource: &str, id: &str) -> Option<PendingRegistration> {
@@ -420,20 +479,18 @@ fn an_intersection_needs_both_sides_and_a_difference_admits_only_the_owner() {
     .unwrap();
 }
 
-/// The records are read by policy, resource and ID: the author before its
-/// house, so the order they are sent in is not the one they are read in.
+/// The records are read by policy, resource and ID: the book before its
+/// author, so the order they are sent in is not the one they are read in.
 #[test]
 fn a_registration_follows_its_parents() {
     workers::block_on(async {
         let library = Library::new();
-        let mut child = library.author("a", "z");
-        child.gated = true;
-        let parent = PendingRegistration::new(did("alice"), &library.policy.id, "house", "z")
-            .with_authority(Ok(OwedAuthority::NodeKey), false);
-        let book = library.book("0", "alice", "a");
-        library.record(&[book, child, parent]).await;
+        library
+            .record(&[library.author("a", "z"), library.house("alice", "z")])
+            .await;
+        library.create_book("0", "alice", "a").await;
         library.drain().await;
-        assert_eq!(library.chain.sent(), ["z", "a", "0"]);
+        assert_eq!(library.chain.sent(), ["a", "0", "z"]);
         for (resource, id) in [("house", "z"), ("author", "a"), ("book", "0")] {
             assert_eq!(library.owed(resource, id).await, None);
         }
@@ -525,6 +582,245 @@ fn registrations_settled_together_keep_the_order_they_name_each_other_in() {
             "{outcomes:?}"
         );
         assert_eq!(library.chain.sent(), ["a", "b", "c"]);
+    })
+    .unwrap();
+}
+
+/// Authors are created by anybody, so an author's registration waits for no
+/// house. A book admitted through the house waits for both, also once the
+/// author is settled and its record is gone.
+#[test]
+fn a_registration_follows_the_house_it_was_admitted_through() {
+    workers::block_on(async {
+        let library = Library::new();
+        library
+            .record(&[library.house("dora", "z"), library.author("a", "z")])
+            .await;
+        library.create_book("0", "dora", "a").await;
+        library.drain().await;
+        assert_eq!(library.owed("book", "0").await, None, "sent and taken");
+        assert_eq!(library.chain.sent(), ["a", "z", "0"]);
+
+        let apart = Library::new();
+        apart
+            .record(&[apart.house("dora", "z"), apart.author("a", "z")])
+            .await;
+        apart.create_book("0", "dora", "a").await;
+        let policy = &apart.policy.id;
+        let author = [crate::AcpObject {
+            policy_id: policy,
+            resource: "author",
+            object_id: "a",
+        }];
+        assert!(apart.gate.redrive_registrations(&author).await[0].is_ok());
+        apart.drain().await;
+        assert_eq!(apart.owed("book", "0").await, None, "sent and taken");
+        assert_eq!(apart.chain.sent(), ["a", "z", "0"]);
+    })
+    .unwrap();
+}
+
+/// Each folder names the next, and the records are read from the deepest up.
+#[test]
+fn a_long_chain_of_owed_objects_settles_in_one_pass() {
+    const LENGTH: usize = 10_000;
+    workers::block_on(async {
+        let library = Library::new();
+        let folder = |index: usize| {
+            let record = PendingRegistration::new(
+                did("alice"),
+                &library.policy.id,
+                "folder",
+                format!("{index:05}"),
+            )
+            .with_authority(Ok(OwedAuthority::NodeKey), false);
+            if index + 1 == LENGTH {
+                record
+            } else {
+                record
+                    .with_relationships(vec![link("folder", &format!("{:05}", index + 1))])
+                    .gated(true)
+            }
+        };
+        let records: Vec<_> = (0..LENGTH).map(folder).collect();
+        library.record(&records).await;
+        library.drain().await;
+        let expected: Vec<_> = (0..LENGTH)
+            .rev()
+            .map(|index| format!("{index:05}"))
+            .collect();
+        assert!(library.chain.sent() == expected, "sent from the root down");
+    })
+    .unwrap();
+}
+
+/// No create makes such records; were they there, a pass still ends.
+#[test]
+fn objects_that_name_each_other_stay_owed() {
+    workers::block_on(async {
+        let library = Library::new();
+        let folder = |id: &str, parent: &str| {
+            PendingRegistration::new(did("alice"), &library.policy.id, "folder", id)
+                .with_authority(Ok(OwedAuthority::NodeKey), false)
+                .with_relationships(vec![link("folder", parent)])
+                .gated(true)
+        };
+        library.record(&[folder("a", "b"), folder("b", "a")]).await;
+        let report = library.drain().await;
+        assert_eq!((report.failed, report.retryable), (2, 0), "{report:?}");
+        assert!(library.chain.sent().is_empty());
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_owner_creates_under_its_owed_object_while_the_provider_is_away() {
+    workers::block_on(async {
+        let library = Library::new();
+        library.record(&[library.author("a", "run")]).await;
+        let txn = datastore::BasicTxn::new(library.store.as_ref(), 0, false)
+            .await
+            .unwrap();
+        let view = txn.acpstore();
+        for (actor, create, admitted) in [
+            ("alice", PUBLISH, true),
+            ("alice", "author->publish + author->run", true),
+            // What only the provider can tell stays unknown.
+            ("director", PUBLISH, false),
+        ] {
+            let mut asked = 0;
+            let answer = OwedCreate::new(&view, &library.gate, &library.policy, &did(actor))
+                .decide(create, &[link("author", "a")])
+                .await
+                .unwrap()
+                .expect("the author is owed")
+                .resolve(&mut |_: &CreateCheck| {
+                    asked += 1;
+                    Err(Error::ProviderUnavailable("away".into()))
+                });
+            assert_eq!(
+                answer.as_ref().is_ok_and(Option::is_some),
+                admitted,
+                "{actor}: {answer:?}"
+            );
+            assert_eq!(answer.is_err(), !admitted, "{actor}");
+            assert_eq!(asked > 0, !admitted, "{actor}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_child_behind_a_parked_parent_is_tried_again_once_the_parent_goes() {
+    workers::block_on(async {
+        let library = Library::new();
+        let mut parent = library.author("a", "other");
+        parent.creator = did("carol");
+        parent.state = OwedState::AwaitingAuthority;
+        library
+            .record(&[parent, library.book("b", "carol", "a")])
+            .await;
+        let report = library.drain().await;
+        assert_eq!(
+            report.retryable, 0,
+            "nothing the node may send now: {report:?}"
+        );
+        assert!(!report.wants_another_pass());
+
+        library.chain.carols_key.store(true, Ordering::Relaxed);
+        let entry = crate::OwedRef::Registration {
+            policy_id: library.policy.id.clone(),
+            resource: "author".into(),
+            object: "a".into(),
+        };
+        library
+            .gate
+            .reauthorize(&did("carol"), &entry)
+            .await
+            .unwrap();
+        // Ends at once: the drainer has a pass to make.
+        library.gate.staged_changes_committed().await;
+        library.drain().await;
+        assert_eq!(library.owed("book", "b").await, None);
+        assert_eq!(library.chain.sent(), ["a", "b"]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_provider_found_away_is_not_asked_for_what_waits() {
+    workers::block_on(async {
+        let library = Library::new();
+        library.record(&[library.author("a", "other")]).await;
+        library.stage("alice", "a", OwedOp::Add).await;
+        library.create_book("b", "bob", "a").await;
+        library
+            .chain
+            .drops_registrations
+            .store(true, Ordering::Relaxed);
+        let object = |resource, object_id| crate::AcpObject {
+            policy_id: &library.policy.id,
+            resource,
+            object_id,
+        };
+        let outcomes = library
+            .gate
+            .redrive_registrations(&[object("author", "a"), object("book", "b")])
+            .await;
+        for outcome in &outcomes {
+            assert!(
+                matches!(outcome, Err(Error::ProviderUnavailable(_))),
+                "{outcomes:?}"
+            );
+        }
+        assert_eq!(library.chain.sent(), ["a"]);
+        assert_eq!(library.chain.lookups.load(Ordering::Relaxed), 2);
+    })
+    .unwrap();
+}
+
+/// A takeover voids the author, bob's grant and bob's book: the book follows
+/// them again.
+#[test]
+fn a_registration_owed_again_follows_what_it_was_admitted_on() {
+    use crate::{OweAgain as _, VoidedEffect};
+    workers::block_on(async {
+        let library = Library::new();
+        let registration = |record: PendingRegistration| VoidedEffect::Registration {
+            creator: record.creator,
+            policy_id: record.policy_id,
+            resource: record.resource_name,
+            object: record.doc_id,
+            relationships: record.relationships,
+            authority: OwedAuthority::NodeKey,
+            request_bound: false,
+        };
+        let grant = VoidedEffect::Change(NewOwedChange {
+            txn: None,
+            tuple: OwedTuple {
+                policy_id: library.policy.id.clone(),
+                resource: "author".into(),
+                object: "a".into(),
+                relation: "writer".into(),
+                subject: OwedSubject::Actor { did: did("bob") },
+            },
+            op: OwedOp::Add,
+            actor: did("alice"),
+            authority: OwedAuthority::NodeKey,
+            authority_checked: true,
+        });
+        library
+            .gate
+            .owe_again(&[
+                registration(library.author("a", "other")),
+                grant,
+                registration(library.book("b", "bob", "a")),
+            ])
+            .await
+            .unwrap();
+        library.drain().await;
+        assert_eq!(library.owed("book", "b").await, None);
+        assert_eq!(library.chain.sent(), ["a", "writer on a", "b"]);
     })
     .unwrap();
 }
