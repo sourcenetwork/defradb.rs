@@ -67,7 +67,21 @@ impl PatchCollection {
         let action = self.clone();
         let child = state.clone();
         std::thread::spawn(move || {
-            let result = run(&action, &child).map_err(|e| e.to_string());
+            // A panic is the patch's result too, so `Await` reports its cause
+            // instead of timing out.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run(&action, &child).map_err(|e| e.to_string())
+            }))
+            .unwrap_or_else(|payload| {
+                let cause = payload
+                    .downcast_ref::<&str>()
+                    .map(|message| (*message).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned());
+                Err(format!(
+                    "the async patch panicked: {}",
+                    cause.as_deref().unwrap_or("non-string payload")
+                ))
+            });
             // The clone holds the node, and with it the store's directory lock:
             // dropped before the outcome shows, a finished patch holds neither.
             drop(child);
@@ -256,5 +270,20 @@ mod tests {
 
         state.pending_patch.mark_awaited();
         action.spawn(&state, |_, _| Ok(json!({}))).unwrap();
+    }
+
+    /// A patch that panics leaves its panic message as its result, for `Await`.
+    #[test]
+    fn a_panicking_async_patch_leaves_its_panic_as_the_result() {
+        let state = State::default();
+        PatchCollection::default()
+            .spawn(&state, |_, _| panic!("lens exploded"))
+            .unwrap();
+        assert!(state.pending_patch.wait());
+        let outcome = state.pending_patch.current().unwrap();
+        assert_eq!(
+            outcome.get(),
+            Some(&Err("the async patch panicked: lens exploded".to_owned()))
+        );
     }
 }

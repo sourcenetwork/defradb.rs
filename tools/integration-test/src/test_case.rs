@@ -392,7 +392,11 @@ impl State {
     pub fn stop_node(&mut self, name: &str, keep: bool) {
         // An unawaited async patch's state clone holds the node, and with it
         // the store's directory lock, until the patch finishes.
-        self.pending_patch.wait();
+        assert!(
+            self.pending_patch.wait(),
+            "async patch still running after {:?}: node {name} cannot stop",
+            PendingPatch::TIMEOUT
+        );
         let Some(slot) = self.nodes.0.remove(name) else {
             return;
         };
