@@ -53,7 +53,7 @@ impl Library {
     }
 
     async fn start(directory: &Path) -> (Node, Did, String) {
-        let node = node(directory).await;
+        let node = Box::pin(node(directory)).await;
         let vera = node.vera_acp().expect("vera.rs document ACP").clone();
         let owner = Did::new(vera.self_did().expect("actor DID")).unwrap();
         let policy = vera
