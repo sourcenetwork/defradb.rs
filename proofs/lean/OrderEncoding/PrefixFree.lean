@@ -273,8 +273,9 @@ theorem markers_ne_sep :
     [mNull, 1, 2, 3, 4, 5, mBytes, 7, mTime, mFalse, mTrue, 11, 12, 13, 14, 15, 16].all
       (fun m => decide (m ≠ 47)) = true := by decide
 
-/-- The integer band `128..253` and the descending null `0xff` miss `/` too. -/
-theorem int_markers_ne_sep (m : Nat) (hlow : 128 ≤ m) (hhigh : m ≤ 253) : m ≠ 47 := by
+/-- The integer band `128..253` and the descending null `0xff` miss `/` too:
+    every marker from 128 to 255 does. -/
+theorem int_markers_ne_sep (m : Nat) (hlow : 128 ≤ m) (hhigh : m ≤ 255) : m ≠ 47 := by
   omega
 
 /-- The bytes of a list of values: each value's codeword, back to back. -/

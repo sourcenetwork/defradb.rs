@@ -93,7 +93,8 @@ From those, the file proves:
   `Code.prefix_free`).
 * `IndexPrefixScan.dispatch_splits` — the dispatch takes the prefix-scan branch
   exactly when the value list is shorter than the index's fields, and the exact
-  branch exactly when it names them all. This one rests on nothing.
+  branch when it names them all; a longer list is refused. This one rests on
+  nothing.
 * `bytes_code_prefix_free`, `bytes_desc_code_prefix_free` and
   `marker_fixed_code_prefix_free` — the part of `Code.prefix_free` that is
   proved rather than assumed, in the shape `Code` needs: a distinct marker in
@@ -108,13 +109,17 @@ same for the domain: a code that admits `PathMax` as a stored value has two
 codewords with one the front of the other, so prefix-freedom would fail and the
 contract could not be stated without `Code.stored`.
 
-Rust owners, in the order the file relies on them:
-  crates/database/db/src/index/manager/read.rs IndexRead::get_matching (the dispatch)
-  crates/database/db/src/index/manager/read.rs IndexRead::scan_prefix, IndexRead::get
-  crates/engine/storage/src/index/range_iterator.rs RangeIterator::new_prefix
-  crates/engine/storage/src/index/eq_iterator.rs ExactMatchIterator::new_simple
-  crates/engine/storage/src/keys/datastore/index_key.rs IndexDataStoreKey::try_bytes
-  crates/engine/storage/src/field_value.rs encode_field_value
+Rust owners:
+  crates/database/db/src/index/manager/read.rs
+  `IndexRead::get_matching`, `IndexRead::scan_prefix`, `IndexRead::get`
+  crates/engine/storage/src/index/range_iterator.rs
+  `RangeIterator::new_prefix`
+  crates/engine/storage/src/index/eq_iterator.rs
+  `ExactMatchIterator::new_simple`
+  crates/engine/storage/src/keys/datastore/index_key.rs
+  `IndexDataStoreKey::try_bytes`
+  crates/engine/storage/src/field_value.rs
+  `encode_field_value`
 -/
 
 namespace IndexPrefixScan
@@ -307,19 +312,22 @@ theorem every_document_of_the_values_is_one_entry (c : Code) (fields1 fields2 : 
   exact ⟨hfields, (List.cons.inj hsuffix).2⟩
 
 -- `IndexRead::get_matching`: the read is a prefix scan when its value list is
--- shorter than the index's fields, and an exact lookup when it names them all.
+-- shorter than the index's fields, an exact lookup when it names them all, and
+-- refuses a longer list.
 def isPrefixRead (values total : Nat) : Bool := values < total
+def isExactRead (values total : Nat) : Bool := decide (values = total)
+def isRefusedRead (values total : Nat) : Bool := decide (total < values)
 
 -- The dispatch takes the prefix branch exactly when the value list is shorter
--- than the index's fields, and the exact branch exactly when it names them all
--- (`values.len() < fields.len()` in `get_matching`, the comparison and nothing
--- else).
+-- than the index's fields, the exact branch exactly when it names them all,
+-- and refuses a longer list (`values.len() < fields.len()`, the exact branch
+-- at equality, and the refusal above in `get_matching`).
 theorem dispatch_splits (values total : Nat) :
     (isPrefixRead values total = true ↔ values < total) ∧
-      (isPrefixRead values total = false ↔ total ≤ values) := by
-  -- The Boolean is the comparison itself, so `true` is `<` and `false` its
-  -- negation, `≥`.
-  simp [isPrefixRead, Nat.not_lt]
+      (isPrefixRead values total = false ↔ total ≤ values) ∧
+      (isExactRead values total = true ↔ values = total) ∧
+      (isRefusedRead values total = true ↔ total < values) := by
+  simp [isPrefixRead, isExactRead, isRefusedRead, Nat.not_lt]
 
 ------------------------------------------------------------------ what is proved
 

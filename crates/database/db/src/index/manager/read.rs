@@ -119,7 +119,8 @@ impl IndexRead<'_> {
     }
 
     /// The entries whose first `values.len()` fields equal `values`, even when
-    /// `values` does not name every indexed field.
+    /// `values` does not name every indexed field. A value list longer than the
+    /// index's fields is refused rather than silently truncated.
     ///
     /// An exact match finds the doc short ID right after the encoded values, so
     /// on a composite index a match on fewer of them names a key no entry has:
@@ -131,7 +132,15 @@ impl IndexRead<'_> {
         txn: &dyn Reader,
         values: &[NormalValue],
     ) -> Result<Box<dyn IndexIterator>> {
-        if values.len() < self.description().fields.len() {
+        let fields = self.description().fields.len();
+        if values.len() > fields {
+            return Err(crate::Error::Other(format!(
+                "index '{}' match gives {} values for its {fields} fields",
+                self.description().name,
+                values.len()
+            )));
+        }
+        if values.len() < fields {
             return Ok(Box::new(self.scan_prefix(txn, values, false).await?));
         }
         Ok(Box::new(self.get(txn, values).await?))

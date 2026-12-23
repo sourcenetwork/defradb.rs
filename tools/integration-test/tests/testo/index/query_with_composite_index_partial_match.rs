@@ -15,7 +15,7 @@ type Action = ActionInstance<Actions>;
 
 const SDL: &str = r#"
     type Author {
-        name: String
+        name: String @index
         books: [Book]
     }
 
@@ -53,7 +53,6 @@ fn authors_and_books() -> Vec<Action> {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.index.query.composite-prefix-scan")]
 fn full_key_match_on_a_non_unique_composite_index_returns_every_document_with_those_values() {
     let mut actions = authors_and_books();
     // A second book by Ann titled "a", told apart by its unindexed note: two
@@ -155,7 +154,6 @@ fn filter_through_a_relation_whose_foreign_key_leads_a_composite_index_returns_e
 }
 
 #[test]
-#[mantra_macros::req_test("defra.index.query.composite-prefix-scan")]
 fn count_of_children_read_through_a_foreign_key_that_leads_a_composite_index() {
     let mut actions = authors_and_books();
     actions.push(
@@ -179,7 +177,6 @@ fn count_of_children_read_through_a_foreign_key_that_leads_a_composite_index() {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.index.query.composite-prefix-scan")]
 fn filter_on_the_leading_field_of_a_composite_index_returns_every_match() {
     let mut actions = authors_and_books();
     actions.push(
