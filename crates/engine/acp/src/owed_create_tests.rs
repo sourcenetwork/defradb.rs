@@ -632,7 +632,7 @@ fn a_long_chain_of_owed_objects_settles_in_one_pass() {
                 did("alice"),
                 &library.policy.id,
                 "folder",
-                format!("{index:05}"),
+                &format!("{index:05}"),
             )
             .with_authority(Ok(OwedAuthority::NodeKey), false);
             if index + 1 == LENGTH {
