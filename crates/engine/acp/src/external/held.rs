@@ -179,9 +179,9 @@ impl ExternalDocumentAcp {
     pub(super) async fn settle_held(&self, held: &[PendingRegistration]) -> u64 {
         let mut settled = 0;
         for owed in held {
-            match self.settle_counted(owed, None, &mut settled).await {
-                Err(SettleError::Provider(Error::ProviderUnavailable(_))) => break,
-                Ok(()) | Err(_) => {}
+            let outcome = self.settle_counted(owed, None, &mut settled).await;
+            if let Err(SettleError::Provider(Error::ProviderUnavailable(_))) = outcome {
+                break;
             }
         }
         settled
