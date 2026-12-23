@@ -30,7 +30,6 @@ pub(super) const PROPERTIES: &[Property] = &[
             crates/engine/query/src/plan/groupby/node.rs compare_field_values; \
             crates/engine/query/src/plan/type_join/type_join_many/compare.rs compare_json_values; \
             crates/engine/query/src/runner/commits/grouping.rs compare_json_values; \
-            crates/engine/query/src/runner/commits/nested_filter.rs numeric_order, check_filter_op; \
             crates/engine/query/src/runner/query/relation_aggregate.rs order, same_value, matches_alias_condition, compute_relation_aggregates",
         model_ref: "QueryNumericComparison.number_branch_exact / scalar_order_exact / scalar_equality_exact / numeric_alias_exact / empty_max_alias / first_difference / adjacent_ints",
         tiers: &[Contract],

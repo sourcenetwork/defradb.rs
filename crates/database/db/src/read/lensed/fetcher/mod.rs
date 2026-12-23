@@ -696,20 +696,11 @@ impl DocFetcher for LensedDocFetcher {
         &self,
         options: &query::fetcher::CommitsQueryOptions,
     ) -> query::error::Result<Vec<document::CommitRow>> {
-        use crate::read::commits::{CommitsFetcher, CommitsQueryOptions as DbCommitsOptions};
-
-        let db_options = DbCommitsOptions {
-            doc_id: options.doc_id.clone(),
-            cid: options.cid.clone(),
-            depth: options.depth,
-            height_start: options.height_start,
-            height_end: options.height_end,
-            field_name: options.field_name.clone(),
-        };
+        use crate::read::commits::CommitsFetcher;
 
         let commits_fetcher = CommitsFetcher::new(self.shared_txn()?);
         commits_fetcher
-            .fetch_commits(&db_options)
+            .fetch_commits(options)
             .await
             .map_err(|e| query::error::QueryError::execution(format!("commits fetch error: {}", e)))
     }

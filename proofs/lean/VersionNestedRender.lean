@@ -31,12 +31,12 @@ rendered) or one object (`signature`, rendered as it is) — `render_nested`
 recurses the same way for both — and the fallback for a missing nested field
 (an empty list for a list field, `null` for the nullable `signature` object).
 
-What the model does not promise: how deep the commit rows go. They hold
-two levels below a commit, so a third nested level comes back empty in
-`_version` and `_commits` alike; that is the data's depth, not the
-renderer's.
+What the model does not promise: how deep the commit rows go. The load
+reads as deep as the selection asks (`CommitShape.lean`), so the data is
+never shallower than the selection where the history goes on.
 
-Rust anchors: `QueryRunner::render_commit`, `QueryRunner::render_nested` and
+Rust anchors: `QueryRunner::render_commit`, `QueryRunner::render_commit_nested`
+(shared by `_commits` and `_version`), `QueryRunner::render_nested` and
 `QueryRunner::render_nested_object` in
 `crates/engine/query/src/runner/commits/rendering.rs`.
 -/

@@ -54,12 +54,6 @@ impl QueryRunner {
         }
     }
 
-    /// Check if a JSON value matches a filter.
-    /// Used for filtering nested arrays like links and heads in commit queries.
-    pub(super) fn matches_json_filter(value: &JsonValue, filter: &crate::Filter) -> bool {
-        filter.matches_json_object(value).unwrap_or(false)
-    }
-
     /// Build a DocumentMapping for commit fields.
     pub(super) fn build_commits_mapping() -> crate::document::DocumentMapping {
         let mut mapping = crate::document::DocumentMapping::new();

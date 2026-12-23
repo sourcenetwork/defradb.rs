@@ -278,6 +278,10 @@ mod shared_owner_tests {
             let commits = CommitsFetcher::new(Arc::new(commits_txn))
                 .fetch_commits(&CommitsQueryOptions {
                     cid: Some(cid.to_string()),
+                    shape: db::read::commits::CommitShape {
+                        signature: true,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 })
                 .await

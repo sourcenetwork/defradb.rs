@@ -13,7 +13,7 @@ use crate::collection::loader::{
     get_collection_with_index_manager_query, get_collection_with_lazy_load_query,
 };
 use crate::error::{index_read_query_error, storage_query_error};
-use crate::read::commits::{CommitsFetcher, CommitsQueryOptions as DbCommitsOptions};
+use crate::read::commits::CommitsFetcher;
 use crate::read::versioned::VersionedFetcher;
 use crate::txn::held::Held;
 use crate::txn::{DbTxn, LentTxn};
@@ -329,19 +329,9 @@ impl DocFetcher for DbDocFetcher {
         &self,
         options: &CommitsQueryOptions,
     ) -> query::error::Result<Vec<document::CommitRow>> {
-        // Convert query options to db options
-        let db_options = DbCommitsOptions {
-            doc_id: options.doc_id.clone(),
-            cid: options.cid.clone(),
-            depth: options.depth,
-            height_start: options.height_start,
-            height_end: options.height_end,
-            field_name: options.field_name.clone(),
-        };
-
         let commits_fetcher = CommitsFetcher::new(self.shared_txn()?);
         commits_fetcher
-            .fetch_commits(&db_options)
+            .fetch_commits(options)
             .await
             .map_err(|e| query::error::QueryError::execution(format!("commits fetch error: {}", e)))
     }

@@ -329,3 +329,5 @@ testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_throu
 # Go also lists a parent as an orphan when its child's foreign key is indexed only
 # as the first field of a composite index, so John comes back twice; Rust once.
 testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans
+# Go ignores a nested `order` under `_commits` links and heads; Rust's `_commits` renders nested selections as `_version` does, keeping their order.
+testo query::commits::with_nested_depth::commits_nested_selections_keep_their_order_filter_and_typename
