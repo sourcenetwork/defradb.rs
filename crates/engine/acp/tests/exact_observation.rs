@@ -6,9 +6,8 @@
 use std::sync::Arc;
 
 use acp::{
-    policy_yaml::{build_policy, parse_policy_yaml},
-    ActorRelationshipObservation, DocumentACP, Error, MemoryZanzibarStore, ZanzibarDocumentACP,
-    ZanzibarStore,
+    policy_text::checked, policy_yaml::build_policy, ActorRelationshipObservation, DocumentACP,
+    Error, MemoryZanzibarStore, ZanzibarDocumentACP, ZanzibarStore,
 };
 use identity::Did;
 
@@ -35,7 +34,7 @@ fn did(name: &str) -> Did {
 }
 
 async fn acp() -> (ZanzibarDocumentACP<MemoryZanzibarStore>, String) {
-    let policy = build_policy(&parse_policy_yaml(POLICY).unwrap(), 1).unwrap();
+    let policy = build_policy(&checked(POLICY).unwrap(), 1).unwrap();
     let store = Arc::new(MemoryZanzibarStore::new());
     store.store_policy(&policy).await.unwrap();
     let acp = ZanzibarDocumentACP::new(store);

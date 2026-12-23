@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use acp::{
-    policy_yaml::{build_policy, parse_policy_yaml},
-    MemoryZanzibarStore, PermissionEngine, Policy, Relationship, ZanzibarStore,
+    policy_text::checked, policy_yaml::build_policy, MemoryZanzibarStore, PermissionEngine, Policy,
+    Relationship, ZanzibarStore,
 };
 use identity::Did;
 
@@ -15,7 +15,7 @@ fn defra_requires_read_update_and_delete_permissions() {
             &format!("      - name: {missing}\n"),
             "      - name: other\n",
         );
-        let error = build_policy(&parse_policy_yaml(&definition).unwrap(), 1).unwrap_err();
+        let error = checked(&definition).unwrap_err();
         assert!(
             error.to_string().contains(&format!(
                 "resource `file`: specification Defra requires the permission `{missing}`"
@@ -23,7 +23,7 @@ fn defra_requires_read_update_and_delete_permissions() {
             "{error}"
         );
         assert!(build_policy(
-            &parse_policy_yaml(&definition.replace("spec: defra\n", "")).unwrap(),
+            &checked(&definition.replace("spec: defra\n", "")).unwrap(),
             1
         )
         .is_ok());
@@ -39,7 +39,7 @@ fn defra_changes_no_permission_after_record_roundtrip() {
         let stranger = Did::new("did:key:stranger").unwrap();
         for spec in ["none", "defra", "DeFrA"] {
             let definition = format!("spec: {spec}\n{DEFINITION}");
-            let built = build_policy(&parse_policy_yaml(&definition).unwrap(), 1).unwrap();
+            let built = build_policy(&checked(&definition).unwrap(), 1).unwrap();
             let encoded = serde_json::to_value(&built).unwrap();
             if spec == "none" {
                 assert!(encoded.get("specification").is_none());
@@ -74,5 +74,5 @@ fn defra_changes_no_permission_after_record_roundtrip() {
 
 #[test]
 fn unknown_specification_is_rejected() {
-    assert!(parse_policy_yaml(&format!("spec: defar\n{DEFINITION}")).is_err());
+    assert!(checked(&format!("spec: defar\n{DEFINITION}")).is_err());
 }

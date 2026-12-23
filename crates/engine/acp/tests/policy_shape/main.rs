@@ -13,7 +13,8 @@ mod weak_create;
 
 use acp::policy_shape::ShapeError;
 use acp::policy_yaml::{
-    build_policy, parse_policy_yaml, validate_policy_expressions, ParsedPolicy,
+    build_parsed_policy as build_policy, parse_policy_yaml, validate_policy_expressions,
+    ParsedPolicy,
 };
 use acp::Policy;
 

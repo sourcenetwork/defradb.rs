@@ -103,6 +103,11 @@ pub enum Error {
     #[error(transparent)]
     PolicyShape(Box<crate::policy_shape::ShapeError>),
 
+    /// The document policy language refuses a policy text
+    /// ([`crate::policy_text`]).
+    #[error(transparent)]
+    PolicyText(#[from] Box<crate::policy_text::PolicyRefusal>),
+
     /// Enabling NAC that is temporarily disabled: only an authorized
     /// re-enable turns it back on.
     #[error("node acp is temporarily disabled; re-enable it instead")]

@@ -6,7 +6,8 @@
 //! declared on a relation, so a relation never accepts a subject whose type the
 //! policy did not authorise.
 
-use acp::policy_yaml::{build_policy, parse_policy_yaml};
+use acp::policy_text::checked;
+use acp::policy_yaml::build_policy;
 use acp::{Policy, Relation, Relationship, Resource, Subject};
 use zanzibar::error::Error;
 use zanzibar::Did;
@@ -107,7 +108,7 @@ resources:
 "#;
 
 fn fs_policy() -> Policy {
-    let parsed = parse_policy_yaml(FS_POLICY).unwrap();
+    let parsed = checked(FS_POLICY).unwrap();
     build_policy(&parsed, 1).unwrap()
 }
 
@@ -193,7 +194,7 @@ resources:
 "#;
 
 fn union_policy() -> Policy {
-    let parsed = parse_policy_yaml(UNION_POLICY).unwrap();
+    let parsed = checked(UNION_POLICY).unwrap();
     build_policy(&parsed, 1).unwrap()
 }
 

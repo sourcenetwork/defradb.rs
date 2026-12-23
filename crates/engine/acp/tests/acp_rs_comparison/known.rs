@@ -17,4 +17,26 @@ pub struct Known {
     pub question: &'static str,
 }
 
-pub const KNOWN: &[Known] = &[];
+pub const KNOWN: &[Known] = &[
+    Known {
+        key: "5672f446ec85",
+        policy: "a relation named `share`, like a permission every document has; testo policy_language::evaluable",
+        defradb: Summary::Accepted,
+        acp: Summary::Refused,
+        question: "S2, S3: a policy without a model is refused at publish (coordinator ruling after decision 53); defradb.rs's own copy, deleted in step 6, has no model to compile",
+    },
+    Known {
+        key: "e264e49be588",
+        policy: "`read: reader - parent->share` with `share: reader`, an exclusion the closure closes into a recursion; testo policy_language::evaluable",
+        defradb: Summary::Accepted,
+        acp: Summary::Refused,
+        question: "S2, S3: a policy without a model is refused at publish (coordinator ruling after decision 53); defradb.rs's own copy, deleted in step 6, has no model to compile",
+    },
+    Known {
+        key: "833c413f0aee",
+        policy: "`read: team->member`, an arrow to a relation of the linked document; testo policy_language::evaluable",
+        defradb: Summary::Accepted,
+        acp: Summary::Refused,
+        question: "S2, S3: a policy without a model is refused at publish (coordinator ruling after decision 53); defradb.rs's own copy, deleted in step 6, has no model to compile",
+    },
+];

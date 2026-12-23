@@ -120,14 +120,14 @@ where
             .ok_or(DocAcpError::CollectionWithoutPolicy)?;
         let previous = &lookup.records[&follows];
         let definition = &chain.revisions[&target].body.definition;
-        let engine = super::engine_policy(&policy_id, definition).map_err(|reason| {
+        let document_policy = crate::access::dac::parse(definition).map_err(|reason| {
             DacPolicyError::RevisionRefused {
                 policy_id: policy_id.clone(),
                 reason,
             }
         })?;
-        acp::validate_resource_interface(&policy_id, &policy.resource_name, Some(&engine))
-            .map_err(DacPolicyError::ResourceInterface)?;
+        acp::policy_text::document_resource(&policy_id, &document_policy, &policy.resource_name)
+            .map_err(|e| DacPolicyError::ResourceInterface(acp::Error::from(Box::new(e))))?;
         let record_body = VersionBody {
             follows: Some(follows),
             revision: target,

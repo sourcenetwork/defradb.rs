@@ -95,7 +95,7 @@ fn defradb(texts: &[String]) -> Outcome {
         Ok(parsed) => parsed,
         Err(error) => return Outcome::Refused(error),
     };
-    if let Err(error) = policy_yaml::build_policy(&parsed, 0) {
+    if let Err(error) = policy_yaml::build_parsed_policy(&parsed, 0) {
         return Outcome::Refused(error.to_string());
     }
     let earlier: Vec<&ParsedPolicy> = parsed_earlier.iter().collect();

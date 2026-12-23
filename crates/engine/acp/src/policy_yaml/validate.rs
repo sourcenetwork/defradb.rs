@@ -142,7 +142,7 @@ fn tokenize_expression(expr: &str) -> Result<Vec<ExprToken>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy_yaml::{build_policy, parse_policy_yaml};
+    use crate::policy_yaml::{build_parsed_policy as build_policy, parse_policy_yaml};
 
     fn assert_policy_loads(yaml: &str) {
         let parsed = parse_policy_yaml(yaml).unwrap();

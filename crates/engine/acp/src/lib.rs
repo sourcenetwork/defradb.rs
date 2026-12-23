@@ -55,6 +55,7 @@ pub mod projection;
 #[cfg(not(target_arch = "wasm32"))]
 mod persistent;
 pub mod policy_shape;
+pub mod policy_text;
 pub mod policy_yaml;
 pub mod read_access;
 mod relation;

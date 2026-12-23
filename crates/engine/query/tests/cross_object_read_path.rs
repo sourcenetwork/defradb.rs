@@ -14,10 +14,9 @@ use std::sync::Arc;
 
 use acp::DirectChecker;
 use acp::{
-    check_doc_read_access,
-    policy_yaml::{build_policy, parse_policy_yaml},
-    DocumentACP, DocumentPermission, Identity, LocalDocumentACP, MemoryAcpStore,
-    MemoryZanzibarStore, Subject, ZanzibarDocumentACP, ZanzibarStore, READER_RELATION,
+    check_doc_read_access, policy_text::checked, policy_yaml::build_policy, DocumentACP,
+    DocumentPermission, Identity, LocalDocumentACP, MemoryAcpStore, MemoryZanzibarStore, Subject,
+    ZanzibarDocumentACP, ZanzibarStore, READER_RELATION,
 };
 use identity::Did;
 use query::txn::check_doc_access;
@@ -79,7 +78,7 @@ fn query_gate_honours_cross_object_read_inheritance() {
         let alice = did("did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH");
         let bob = did("did:key:z6MknSLrJoTcukLrE435hVNQT4JUhbvWLX4kUzqkEStBU8Vi");
 
-        let parsed = parse_policy_yaml(FS_POLICY).unwrap();
+        let parsed = checked(FS_POLICY).unwrap();
         let policy = build_policy(&parsed, 1).unwrap();
         let policy_id = policy.id.clone();
 

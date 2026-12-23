@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use acp::policy_yaml::ParsedPolicy;
+use acp::policy_text::{self, Policy as DocumentPolicy};
 use acp::{Policy, ZanzibarStore as _};
 use cid::Cid;
 use defra_core::RequestContext;
@@ -135,7 +135,7 @@ where
         policy_id: &str,
         follows: Option<&str>,
         definition: &str,
-        parsed: &ParsedPolicy,
+        parsed: &DocumentPolicy,
     ) -> Result<Cid, DacPolicyError> {
         let chain = self
             .policy_chain(policy_id)
@@ -209,18 +209,17 @@ where
 fn check_against(
     policy_id: &str,
     history: &[&PolicyRevision],
-    parsed: &ParsedPolicy,
+    parsed: &DocumentPolicy,
 ) -> Result<(), DacPolicyError> {
     let refused = |reason: String| DacPolicyError::RevisionRefused {
         policy_id: policy_id.to_owned(),
         reason,
     };
-    let earlier: Vec<ParsedPolicy> = history
+    let earlier: Vec<DocumentPolicy> = history
         .iter()
         .map(|revision| super::parse(&revision.body.definition))
         .collect::<Result<_, _>>()
         .map_err(refused)?;
-    let earlier: Vec<&ParsedPolicy> = earlier.iter().collect();
-    acp::policy_shape::check_revision(&earlier, parsed)
-        .map_err(|e| refused(format!("invalid policy: {e}")))
+    let earlier: Vec<&DocumentPolicy> = earlier.iter().collect();
+    policy_text::check_revision(&earlier, parsed).map_err(|e| refused(e.to_string()))
 }

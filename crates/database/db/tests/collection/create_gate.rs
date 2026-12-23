@@ -1,7 +1,8 @@
 //! `db::create_gate`: the relationships a new document carries through its
 //! `@policy(relation:)` fields, and whether its collection gates creates.
 
-use acp::policy_yaml::{build_policy, parse_policy_yaml};
+use acp::policy_text::checked;
+use acp::policy_yaml::build_policy;
 use db::{create_gate, CreateGate, CreateGateError, DerivedRelationship};
 use document::Document;
 use schema::CollectionVersion;
@@ -39,7 +40,7 @@ resources:
       - name: read
 {collection}"#
     );
-    build_policy(&parse_policy_yaml(&yaml).unwrap(), 1).unwrap()
+    build_policy(&checked(&yaml).unwrap(), 1).unwrap()
 }
 
 fn book(policy_id: &str, governed: bool) -> CollectionVersion {

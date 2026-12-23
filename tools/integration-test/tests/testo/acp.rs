@@ -98,6 +98,7 @@ mod dac {
         mod common;
         mod constraints;
         mod delete;
+        mod evaluable;
         mod permissions;
         mod specification;
         mod subjects;

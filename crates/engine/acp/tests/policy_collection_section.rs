@@ -1,9 +1,8 @@
 //! The `collection` section of a policy resource: parsed, kept, never
 //! evaluated by the local engine, and invisible to policies without it.
 
-use acp::policy_yaml::{
-    build_policy, generate_policy_id, parse_policy_yaml, validate_policy_expressions,
-};
+use acp::policy_text::checked;
+use acp::policy_yaml::{build_policy, generate_policy_id};
 use acp::{validate_relation_binding, Policy};
 
 const WITHOUT: &str = r#"
@@ -39,18 +38,17 @@ fn with_create(create: &str) -> String {
 }
 
 fn built(yaml: &str) -> Policy {
-    let parsed = parse_policy_yaml(yaml).unwrap();
-    validate_policy_expressions(&parsed).unwrap();
+    let parsed = checked(yaml).unwrap();
     build_policy(&parsed, 1).unwrap()
 }
 
 #[test]
 fn a_policy_without_the_section_parses_and_builds_as_before() {
-    let parsed = parse_policy_yaml(WITHOUT).unwrap();
+    let parsed = checked(WITHOUT).unwrap();
     assert!(parsed
         .resources
         .iter()
-        .all(|resource| resource.collection.is_none()));
+        .all(|resource| resource.collection.is_empty()));
     let policy = build_policy(&parsed, 1).unwrap();
     for resource in &policy.resources {
         assert_eq!(resource.collection_create, None);
@@ -102,10 +100,10 @@ fn the_section_leaves_the_engine_model_unchanged() {
 
 #[test]
 fn a_policy_id_moves_only_with_a_present_create() {
-    let without = parse_policy_yaml(WITHOUT).unwrap();
-    let empty = parse_policy_yaml(&format!("{WITHOUT}    collection: {{}}\n")).unwrap();
-    let gated = parse_policy_yaml(&with_create("author->publish")).unwrap();
-    let open = parse_policy_yaml(&with_create(r#""*""#)).unwrap();
+    let without = checked(WITHOUT).unwrap();
+    let empty = checked(&format!("{WITHOUT}    collection: {{}}\n")).unwrap();
+    let gated = checked(&with_create("author->publish")).unwrap();
+    let open = checked(&with_create(r#""*""#)).unwrap();
     let id = |parsed| generate_policy_id(parsed, 1);
     assert_eq!(id(&without), id(&empty));
     assert_ne!(id(&without), id(&gated));
@@ -115,8 +113,7 @@ fn a_policy_id_moves_only_with_a_present_create() {
 
 #[test]
 fn an_empty_create_and_unknown_fields_are_refused() {
-    let empty = parse_policy_yaml(&with_create(r#""""#)).unwrap();
-    let err = build_policy(&empty, 1).unwrap_err().to_string();
+    let err = checked(&with_create(r#""""#)).unwrap_err().to_string();
     assert!(
         err.contains(
             "collection create of resource 'book' must not be empty: omit it or write \"*\" to let anyone create"
@@ -124,7 +121,7 @@ fn an_empty_create_and_unknown_fields_are_refused() {
         "{err}"
     );
     let unknown = format!("{WITHOUT}    collection:\n      delete: owner\n");
-    assert!(parse_policy_yaml(&unknown).is_err());
+    assert!(checked(&unknown).is_err());
 }
 
 #[test]

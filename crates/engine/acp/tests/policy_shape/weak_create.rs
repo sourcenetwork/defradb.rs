@@ -1,6 +1,6 @@
 //! `weak_create`: the shape of `create`, its relations not authority relations.
 
-use acp::policy_yaml::generate_policy_id;
+use acp::policy_yaml::generate_parsed_policy_id as generate_policy_id;
 
 use super::{accepted, parsed, publish, refusal, LIBRARY};
 

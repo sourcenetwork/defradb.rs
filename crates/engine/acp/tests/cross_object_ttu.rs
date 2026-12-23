@@ -11,9 +11,9 @@
 use std::sync::Arc;
 
 use acp::{
-    policy_yaml::{build_policy, parse_policy_yaml},
-    DocumentACP, DocumentPermission, Error, Identity, LocalDocumentACP, MemoryAcpStore,
-    MemoryZanzibarStore, Subject, ZanzibarDocumentACP, ZanzibarStore,
+    policy_text::checked, policy_yaml::build_policy, DocumentACP, DocumentPermission, Error,
+    Identity, LocalDocumentACP, MemoryAcpStore, MemoryZanzibarStore, Subject, ZanzibarDocumentACP,
+    ZanzibarStore,
 };
 use identity::Did;
 
@@ -73,7 +73,7 @@ async fn can_read(
 }
 
 async fn fs_acp() -> (ZanzibarDocumentACP<MemoryZanzibarStore>, String) {
-    let parsed = parse_policy_yaml(FS_POLICY).unwrap();
+    let parsed = checked(FS_POLICY).unwrap();
     let policy = build_policy(&parsed, 1).unwrap();
     let policy_id = policy.id.clone();
 

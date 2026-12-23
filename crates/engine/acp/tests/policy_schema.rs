@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use acp::{
-    policy_yaml::{build_policy, parse_policy_yaml, validate_policy_expressions},
-    MemoryZanzibarStore, PermissionEngine, Policy, Relationship, Subject, ZanzibarStore,
+    policy_text::checked, policy_yaml::build_policy, MemoryZanzibarStore, PermissionEngine, Policy,
+    Relationship, Subject, ZanzibarStore,
 };
 use identity::Did;
 
@@ -11,7 +11,7 @@ const POLICY: &str = "name: files\ndescription: documents\nmeta:\n  description:
 #[test]
 fn metadata_and_userset_subjects_survive_policy_roundtrip() {
     workers::block_on(async {
-        let built = build_policy(&parse_policy_yaml(POLICY).unwrap(), 1).unwrap();
+        let built = build_policy(&checked(POLICY).unwrap(), 1).unwrap();
         let policy: Policy = serde_json::from_slice(&serde_json::to_vec(&built).unwrap()).unwrap();
         assert_eq!(policy.description, "documents");
         assert_eq!(policy.attributes["description"], "user metadata");
@@ -95,7 +95,7 @@ fn rejects_unknown_duplicate_and_ambiguous_schema() {
         ),
     ] {
         assert!(
-            parse_policy_yaml(&definition)
+            checked(&definition)
                 .map_err(|error| error.to_string())
                 .and_then(|parsed| build_policy(&parsed, 1).map_err(|error| error.to_string()))
                 .is_err(),
@@ -110,7 +110,7 @@ fn an_actor_section_with_relations_is_refused() {
         "resources:\n",
         "actor:\n  relations:\n    - name: member\n      types: [actor]\nresources:\n",
     );
-    let error = build_policy(&parse_policy_yaml(&definition).unwrap(), 1).unwrap_err();
+    let error = checked(&definition).unwrap_err();
     assert!(
         error
             .to_string()
@@ -121,8 +121,7 @@ fn an_actor_section_with_relations_is_refused() {
 
 #[test]
 fn cross_object_owner_is_a_valid_permission_target() {
-    let parsed = parse_policy_yaml("name: files\nresources:\n  - name: file\n    relations:\n      - name: parent\n        types: [file]\n    permissions:\n      - name: read\n        expr: parent->owner\n").unwrap();
-    validate_policy_expressions(&parsed).unwrap();
+    let parsed = checked("name: files\nresources:\n  - name: file\n    relations:\n      - name: parent\n        types: [file]\n    permissions:\n      - name: read\n        expr: parent->owner\n").unwrap();
     build_policy(&parsed, 1).unwrap();
 }
 
@@ -133,14 +132,14 @@ fn malformed_expressions_return_errors_without_panicking() {
         format!("{}reader{}", "(".repeat(129), ")".repeat(129)),
     ] {
         let definition = POLICY.replace("expr: reader", &format!("expr: {expression}"));
-        assert!(build_policy(&parse_policy_yaml(&definition).unwrap(), 1).is_err());
+        assert!(checked(&definition).is_err(), "{definition}");
     }
 }
 
 #[test]
 fn metadata_serialization_has_a_stable_key_order() {
     let policy = build_policy(
-        &parse_policy_yaml("name: files\nmeta:\n  z: last\n  a: first\n").unwrap(),
+        &checked("name: files\nmeta:\n  z: last\n  a: first\n").unwrap(),
         1,
     )
     .unwrap();

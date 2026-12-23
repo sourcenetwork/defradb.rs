@@ -84,13 +84,13 @@ impl PolicyIdentity {
             .collect()
     }
 
-    /// The policy the engine reads for `policy_id` at `revision`, built from
-    /// that revision's definition.
+    /// The document policy of `policy_id` at `revision`, read from that
+    /// revision's definition.
     pub(crate) fn revision_policy(
         &self,
         policy_id: &str,
         revision: &Cid,
-    ) -> Result<acp::Policy, AddCollectionError> {
+    ) -> Result<acp::policy_text::Policy, AddCollectionError> {
         let held = self
             .chains
             .get(policy_id)
@@ -100,12 +100,7 @@ impl PolicyIdentity {
                     "policy {policy_id} has no revision {revision} on this node"
                 ))
             })?;
-        let parsed =
-            crate::access::dac::parse(&held.body.definition).map_err(AddCollectionError::Policy)?;
-        let mut policy = acp::policy_yaml::build_policy(&parsed, 0)
-            .map_err(|e| AddCollectionError::Policy(format!("invalid policy: {e}")))?;
-        policy.id = policy_id.to_owned();
-        Ok(policy)
+        crate::access::dac::parse(&held.body.definition).map_err(AddCollectionError::Policy)
     }
 
     /// Check every collection with a policy in `collections`, and sign its
@@ -180,10 +175,10 @@ impl PolicyIdentity {
                 )));
             }
             if revision != chain.genesis {
-                acp::validate_resource_interface(
+                acp::policy_text::document_resource(
                     &policy.id,
+                    &self.revision_policy(&policy.id, &revision)?,
                     &policy.resource_name,
-                    Some(&self.revision_policy(&policy.id, &revision)?),
                 )
                 .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
             }

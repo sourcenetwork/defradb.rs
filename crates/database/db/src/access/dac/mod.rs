@@ -12,7 +12,8 @@ pub mod revision;
 use std::sync::Arc;
 
 use acp::nac::NodePermission;
-use acp::policy_yaml::{self, ParsedPolicy};
+use acp::policy_text::{self, PolicyRefusal};
+use acp::policy_yaml;
 use acp::Policy;
 use defra_core::RequestContext;
 use storage::corekv::Store;
@@ -96,7 +97,7 @@ where
             acp: policies.kind(),
             creator: creator.to_owned(),
         };
-        let parsed = parse(policy).map_err(failed)?;
+        let parsed = policy_text::checked(policy).map_err(|e| failed(e.to_string()))?;
 
         let counter = match seed {
             IdSeed::Counter(counter) => counter,
@@ -212,17 +213,12 @@ where
     }
 }
 
-/// `policy` parsed and checked as Go's ACP checks it before storing it.
-pub(crate) fn parse(policy: &str) -> Result<ParsedPolicy, String> {
-    policy_yaml::check_duplicate_yaml_keys(policy).map_err(|error| error.to_string())?;
-    let parsed = policy_yaml::parse_policy_yaml(policy).map_err(|error| error.to_string())?;
-    if parsed.name.is_empty() {
-        return Err("name required".to_owned());
-    }
-    policy_yaml::validate_policy_expressions(&parsed).map_err(|error| error.to_string())?;
-    Ok(parsed)
+/// `policy` read as a document policy (acp.rs's language), unchecked; its
+/// refusal in the words DefraDB shows.
+pub(crate) fn parse(policy: &str) -> Result<policy_text::Policy, String> {
+    policy_text::parse(policy).map_err(|refusal: PolicyRefusal| refusal.to_string())
 }
 
-fn build(parsed: &ParsedPolicy, counter: u64) -> Result<Policy, String> {
+fn build(parsed: &policy_text::Policy, counter: u64) -> Result<Policy, String> {
     policy_yaml::build_policy(parsed, counter).map_err(|e| format!("invalid policy: {e}"))
 }

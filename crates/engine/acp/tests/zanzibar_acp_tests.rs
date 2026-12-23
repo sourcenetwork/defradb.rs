@@ -3,9 +3,8 @@
 use std::sync::Arc;
 
 use acp::{
-    policy_yaml::{build_policy, parse_policy_yaml, validate_policy_expressions},
-    DocumentACP, DocumentPermission, Error, Identity, MemoryZanzibarStore, ZanzibarDocumentACP,
-    ZanzibarStore,
+    policy_text::checked, policy_yaml::build_policy, DocumentACP, DocumentPermission, Error,
+    Identity, MemoryZanzibarStore, ZanzibarDocumentACP, ZanzibarStore,
 };
 use identity::Did;
 
@@ -28,8 +27,7 @@ fn test_did4() -> Did {
 async fn create_custom_policy_acp(
     yaml: &str,
 ) -> (ZanzibarDocumentACP<MemoryZanzibarStore>, String) {
-    let parsed = parse_policy_yaml(yaml).unwrap();
-    validate_policy_expressions(&parsed).unwrap();
+    let parsed = checked(yaml).unwrap();
 
     let policy = build_policy(&parsed, 1).unwrap();
     let policy_id = policy.id.clone();
@@ -1161,8 +1159,7 @@ resources:
   - name: update
   - name: delete
 "#;
-        let parsed = parse_policy_yaml(yaml).unwrap();
-        validate_policy_expressions(&parsed).unwrap();
+        let parsed = checked(yaml).unwrap();
         let policy = build_policy(&parsed, 1).unwrap();
         let policy_id = policy.id.clone();
         let store = Arc::new(MemoryZanzibarStore::new());

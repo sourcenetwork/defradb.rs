@@ -164,7 +164,7 @@ fn management(cid: &Cid, definition: &str) -> Result<relationship_log::Revision>
     }
     let policy = crate::access::dac::parse(definition).map_err(Error::Other)?;
     let revision =
-        acp::policy_shape::management_revision(&policy).map_err(|e| Error::Other(e.to_string()))?;
+        acp::policy_text::management_revision(&policy).map_err(|e| Error::Other(e.to_string()))?;
     Ok(parsed
         .get_or_insert(*cid, std::sync::Arc::new(revision))
         .as_ref()

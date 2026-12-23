@@ -270,16 +270,16 @@ fn judge_revision(
     }
     let parsed = match crate::access::dac::parse(&revision.body.definition) {
         Ok(parsed) => parsed,
-        Err(e) => return refused(format!("invalid policy: {e}")),
+        Err(e) => return refused(e),
     };
     match (revision.body.follows, &revision.body.nonce) {
         (None, Some(nonce)) => {
             if policy_id(cid, nonce) != policy {
                 return refused(format!("it is the genesis of another policy than {policy}"));
             }
-            match acp::policy_shape::check_revision(&[], &parsed) {
+            match acp::policy_text::check_revision(&[], &parsed) {
                 Ok(()) => Revision::Taken,
-                Err(e) => refused(format!("invalid policy: {e}")),
+                Err(e) => refused(e.to_string()),
             }
         }
         (Some(follows), _) => {
@@ -308,9 +308,9 @@ fn judge_revision(
                 Err(e) => return refused(format!("an earlier revision does not parse: {e}")),
             };
             let earlier: Vec<_> = earlier.iter().collect();
-            match acp::policy_shape::check_revision(&earlier, &parsed) {
+            match acp::policy_text::check_revision(&earlier, &parsed) {
                 Ok(()) => Revision::Taken,
-                Err(e) => refused(format!("invalid policy: {e}")),
+                Err(e) => refused(e.to_string()),
             }
         }
         (None, None) => refused("it is neither a genesis nor a revision following one".to_owned()),

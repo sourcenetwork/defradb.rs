@@ -1,10 +1,13 @@
 mod bounded_yaml;
+mod build;
 mod parse;
 mod schema;
 mod validate;
 
 pub use parse::{check_duplicate_yaml_keys, parse_policy_yaml};
 pub use validate::validate_policy_expressions;
+
+pub use build::{build_policy, generate_policy_id};
 
 use std::collections::BTreeMap;
 
@@ -19,7 +22,7 @@ use zanzibar::{
 /// Matches Go's `acp_core` `IdTransformer.Transform` + `hashPol`:
 /// 1. Inner hash: SHA256(name + sorted resources/relations/permissions)
 /// 2. Outer hash: SHA256(inner_hash_bytes + counter_as_string)
-pub fn generate_policy_id(parsed: &ParsedPolicy, counter: u64) -> String {
+pub fn generate_parsed_policy_id(parsed: &ParsedPolicy, counter: u64) -> String {
     let inner_hash = hash_policy_fields(parsed);
 
     let mut outer_hasher = Sha256::new();
@@ -247,7 +250,7 @@ impl PolicyResource {
 ///
 /// The `counter` parameter is a monotonic sequence number used together with
 /// the parsed policy fields to generate Go-compatible policy IDs.
-pub fn build_policy(parsed: &ParsedPolicy, counter: u64) -> crate::error::Result<Policy> {
+pub fn build_parsed_policy(parsed: &ParsedPolicy, counter: u64) -> crate::error::Result<Policy> {
     schema::validate(parsed)?;
     if parsed.spec == PolicySpecification::Defra {
         for resource in &parsed.resources {
@@ -261,7 +264,7 @@ pub fn build_policy(parsed: &ParsedPolicy, counter: u64) -> crate::error::Result
             }
         }
     }
-    let id = generate_policy_id(parsed, counter);
+    let id = generate_parsed_policy_id(parsed, counter);
 
     let mut resources = Vec::new();
     for res in &parsed.resources {

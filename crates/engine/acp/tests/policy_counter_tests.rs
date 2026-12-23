@@ -6,7 +6,8 @@
 
 use std::sync::Arc;
 
-use acp::policy_yaml::{generate_policy_id, parse_policy_yaml};
+use acp::policy_text::parse;
+use acp::policy_yaml::generate_policy_id;
 use acp::PersistentZanzibarStore;
 use storage::RegolithStore;
 use zanzibar::store::{MemoryZanzibarStore, ZanzibarStore};
@@ -49,7 +50,7 @@ const GO_POLICY_IDS: [&str; 3] = [
 /// counter fixes nothing.
 #[test]
 fn policy_id_matches_go_oracle() {
-    let parsed = parse_policy_yaml(GO_ORACLE_POLICY).expect("parse oracle policy");
+    let parsed = parse(GO_ORACLE_POLICY).expect("parse oracle policy");
 
     for (index, expected) in GO_POLICY_IDS.iter().enumerate() {
         let counter = index as u64 + 1;

@@ -73,7 +73,7 @@ mod tests {
                 .local_zanzibar_store
                 .expect("local ACP should expose a Zanzibar store");
 
-            let parsed = acp::policy_yaml::parse_policy_yaml(
+            let parsed = acp::policy_text::checked(
                 r#"
 name: Viewer Policy
 resources:
