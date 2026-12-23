@@ -187,13 +187,23 @@ fn scope_record(failure: &p2p::sync::PushFailure) -> Option<storage::stores::Sco
             collection_id: failure.collection_id.clone(),
             is_collection: failure.doc_id.is_empty(),
             expected_generation: failure.marker_generation,
-            acked_heads: vec![failure.cid.clone()],
+            acked_heads: acked_heads(failure).to_vec(),
         });
     }
     (!failure.create_retry).then(|| storage::stores::ScopeRecord::Observe {
         doc_id: failure.doc_id.clone(),
         collection_id: failure.collection_id.clone(),
     })
+}
+
+/// The heads an acknowledgement records as delivered: none when it names no
+/// head, as for a replicator that may not be sent the document.
+fn acked_heads(failure: &p2p::sync::PushFailure) -> &[String] {
+    if failure.cid.is_empty() {
+        &[]
+    } else {
+        std::slice::from_ref(&failure.cid)
+    }
 }
 
 /// Records a run of one peer's batchable records in one transaction and
@@ -273,7 +283,7 @@ async fn record_failure<S>(
     }
 
     let result: storage::corekv::Result<Option<u64>> = if failure.acknowledged {
-        let acked = std::slice::from_ref(&failure.cid);
+        let acked = acked_heads(&failure);
         let is_collection = failure.doc_id.is_empty();
         match failure.marker_generation {
             Some(generation) => peerstore

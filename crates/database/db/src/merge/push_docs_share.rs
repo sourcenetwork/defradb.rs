@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use p2p::access::SendDecision;
+use p2p::peer_identity::Unproved;
 use p2p::transport::PeerId;
 use storage::corekv::Store;
 
@@ -15,7 +17,7 @@ pub(crate) struct SendCheck<'a> {
     gate: Option<Arc<p2p::access::LateBoundServeAcp>>,
     network: Option<p2p::network::Network>,
     peer_id: &'a PeerId,
-    identity: Option<acp::Identity>,
+    identity: Option<Result<acp::Identity, Unproved>>,
 }
 
 impl<'a> SendCheck<'a> {
@@ -33,36 +35,41 @@ impl<'a> SendCheck<'a> {
 
     /// Whether document `doc_id` of `collection_id` may be pushed to the
     /// peer: always, unless the gate alone decides who is sent it.
-    pub(crate) async fn allows(&mut self, collection_id: &str, doc_id: &str) -> bool {
+    pub(crate) async fn allows(&mut self, collection_id: &str, doc_id: &str) -> SendDecision {
         let Some(gate) = self.gate.clone() else {
-            return true;
+            return SendDecision::Send;
         };
         let Some(serve) = gate.get() else {
-            return true;
+            return SendDecision::Send;
         };
         let Some(meta) = serve.gate.document_meta(collection_id, doc_id).await else {
-            return true;
+            return SendDecision::Send;
         };
         if self.identity.is_none() {
             self.identity = Some(self.prove(Arc::clone(&gate)).await);
         }
-        let identity = self.identity.as_ref().expect("identity set");
-        serve.gate.may_read(identity, &meta).await
+        match self.identity.as_ref().expect("identity set") {
+            Ok(identity) => SendDecision::of(serve.gate.may_read(identity, &meta).await),
+            Err(Unproved) => SendDecision::Undecided,
+        }
     }
 
     /// The identity the peer proves, asked from the edge.
-    async fn prove(&self, gate: Arc<p2p::access::LateBoundServeAcp>) -> acp::Identity {
+    async fn prove(
+        &self,
+        gate: Arc<p2p::access::LateBoundServeAcp>,
+    ) -> Result<acp::Identity, Unproved> {
         let peer = self.peer_id.clone();
         let challenge = move || async move {
             match gate.get() {
-                Some(serve) => serve.identity_of(&peer).await,
-                None => acp::Identity::Anonymous,
+                Some(serve) => serve.proved_identity(&peer).await,
+                None => Ok(acp::Identity::Anonymous),
             }
         };
         let proved = match &self.network {
             Some(network) => network.hand_off(challenge).await,
             None => Some(challenge().await),
         };
-        proved.unwrap_or(acp::Identity::Anonymous)
+        proved.unwrap_or(Err(Unproved))
     }
 }

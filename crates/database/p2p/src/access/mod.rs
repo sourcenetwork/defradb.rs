@@ -13,6 +13,6 @@ mod registry;
 pub use mode::AccessMode;
 pub use read_gate::{
     AllowAllBlockReadGate, BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate,
-    DefaultBlockClassifier, LateBoundServeAcp, ServeAcp,
+    DefaultBlockClassifier, LateBoundServeAcp, SendDecision, ServeAcp,
 };
 pub use registry::ReplicatorRegistry;

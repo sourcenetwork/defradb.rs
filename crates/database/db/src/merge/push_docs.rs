@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use acp::DocumentACP;
 use bytes::Bytes;
+use p2p::access::SendDecision;
 use p2p::message::PushLogRequest;
 use p2p::transport::PeerId;
 use p2p::P2PTransport;
@@ -245,8 +246,8 @@ where
     result
 }
 
-/// Why a document was not pushed to a peer that may not be sent it.
-const NOT_SHARED: &str = "not sent: the peer does not hold share on the document here";
+/// Why a document was not pushed to a peer whose identity is not known.
+const UNPROVED: &str = "not sent: the peer did not prove its identity";
 
 #[allow(clippy::too_many_arguments)]
 async fn push_existing_docs_owned<S, T>(
@@ -437,21 +438,51 @@ where
                 };
 
                 // A peer that may not be sent the document under its policy
-                // is pushed nothing of it; the document stays owed, so the
-                // retry sends it once this node's log gives the peer share.
-                if !send_check.allows(collection.collection_id(), doc_id).await {
-                    failures.insert(
-                        (col_name.clone(), doc_id.clone()),
-                        NOT_SHARED.to_owned(),
-                    );
-                    if let Some(marker_generation) = marker_generation {
-                        owned_replay_failures.push(OwnedReplayDocumentFailure {
-                            doc_id: doc_id.clone(),
-                            collection_id: collection.collection_id().to_string(),
-                            marker_generation,
-                        });
+                // is pushed nothing of it and owed nothing: a change in this
+                // node's log that gives it share offers the document again.
+                // One that did not prove its identity stays owed.
+                match send_check.allows(collection.collection_id(), doc_id).await {
+                    SendDecision::Send => {}
+                    SendDecision::NotShared => {
+                        if let Some(marker_generation) = marker_generation {
+                            if let Err(error) = peerstore
+                                .complete_retry_scope(
+                                    peer_id.as_str(),
+                                    doc_id,
+                                    collection.collection_id(),
+                                    false,
+                                    marker_generation,
+                                    &[],
+                                )
+                                .await
+                            {
+                                failures.insert(
+                                    (col_name.clone(), doc_id.clone()),
+                                    format!("failed to clear an unshared retry marker: {error}"),
+                                );
+                                owned_replay_failures.push(OwnedReplayDocumentFailure {
+                                    doc_id: doc_id.clone(),
+                                    collection_id: collection.collection_id().to_string(),
+                                    marker_generation,
+                                });
+                            }
+                        }
+                        continue 'documents;
                     }
-                    continue 'documents;
+                    SendDecision::Undecided => {
+                        failures.insert(
+                            (col_name.clone(), doc_id.clone()),
+                            UNPROVED.to_owned(),
+                        );
+                        if let Some(marker_generation) = marker_generation {
+                            owned_replay_failures.push(OwnedReplayDocumentFailure {
+                                doc_id: doc_id.clone(),
+                                collection_id: collection.collection_id().to_string(),
+                                marker_generation,
+                            });
+                        }
+                        continue 'documents;
+                    }
                 }
 
                 let waits_for = match waits_for {
@@ -1238,19 +1269,39 @@ where
             }
         }
     }
-    // Still owed: the next retry sends it once this node's log gives the
-    // peer share. A peer that is not connected proves no identity, and its
-    // send below fails as unreachable, so it is not asked.
+    // A peer that may not be sent the document is owed nothing: a change in
+    // this node's log that gives it share offers the document again. A peer
+    // that is not connected proves no identity, and its send below fails as
+    // unreachable, so it is not asked.
     let connected = transport
         .connected_peers()
         .await
         .is_ok_and(|peers| peers.contains(peer_id));
-    if connected
-        && !super::push_docs_share::SendCheck::new(db, peer_id)
+    if connected {
+        match super::push_docs_share::SendCheck::new(db, peer_id)
             .allows(collection_id, doc_id)
             .await
-    {
-        return Err(format!("document {doc_id}: {NOT_SHARED}").into());
+        {
+            SendDecision::Send => {}
+            SendDecision::NotShared => {
+                return db
+                    .peerstore()
+                    .complete_retry_scope(
+                        peer_id.as_str(),
+                        doc_id,
+                        collection_id,
+                        false,
+                        marker_generation,
+                        &[],
+                    )
+                    .await
+                    .map(drop)
+                    .map_err(crate::Error::from);
+            }
+            SendDecision::Undecided => {
+                return Err(format!("document {doc_id}: {UNPROVED}").into());
+            }
+        }
     }
     let creator = resolve_push_creator(document_acp, &collection, doc_id, &local_peer_id).await;
     let attempted_heads = heads

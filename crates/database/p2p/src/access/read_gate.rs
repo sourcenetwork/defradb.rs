@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use cid::Cid;
 use defra_core::{is_lens_block, Block as DefraBlock, Signature};
 
-use crate::peer_identity::PeerIdentityResolver;
+use crate::peer_identity::{PeerIdentityResolver, Unproved};
 use crate::transport::PeerId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,10 +69,18 @@ pub struct ServeAcp {
 impl ServeAcp {
     /// The identity `peer_id` proves, or anonymous.
     pub async fn identity_of(&self, peer_id: &PeerId) -> acp::Identity {
-        match self.resolver.resolve(peer_id).await {
+        self.proved_identity(peer_id)
+            .await
+            .unwrap_or(acp::Identity::Anonymous)
+    }
+
+    /// The identity `peer_id` proves, anonymous when it has none; an error
+    /// when its challenge did not complete.
+    pub async fn proved_identity(&self, peer_id: &PeerId) -> Result<acp::Identity, Unproved> {
+        Ok(match self.resolver.prove(peer_id).await? {
             Some(did) => acp::Identity::Authenticated(did),
             None => acp::Identity::Anonymous,
-        }
+        })
     }
 
     /// Whether document `doc_id` of `collection_id` may be pushed to
@@ -83,12 +91,36 @@ impl ServeAcp {
         peer_id: &PeerId,
         collection_id: &str,
         doc_id: &str,
-    ) -> bool {
+    ) -> SendDecision {
         let Some(meta) = self.gate.document_meta(collection_id, doc_id).await else {
-            return true;
+            return SendDecision::Send;
         };
-        let identity = self.identity_of(peer_id).await;
-        self.gate.may_read(&identity, &meta).await
+        match self.proved_identity(peer_id).await {
+            Ok(identity) => SendDecision::of(self.gate.may_read(&identity, &meta).await),
+            Err(Unproved) => SendDecision::Undecided,
+        }
+    }
+}
+
+/// Whether a document may be pushed to a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendDecision {
+    Send,
+    /// The peer's identity does not hold `share` on it here: nothing is
+    /// sent, and nothing is owed until the log changes for it.
+    NotShared,
+    /// The peer did not prove its identity: the push stays owed.
+    Undecided,
+}
+
+impl SendDecision {
+    /// [`Self::Send`] when `allowed`, else [`Self::NotShared`].
+    pub fn of(allowed: bool) -> Self {
+        if allowed {
+            Self::Send
+        } else {
+            Self::NotShared
+        }
     }
 }
 
@@ -113,20 +145,21 @@ impl LateBoundServeAcp {
         self.0.get()
     }
 
-    /// [`ServeAcp::may_send_document`], or `true` before the gate is bound.
+    /// [`ServeAcp::may_send_document`], or [`SendDecision::Send`] before the
+    /// gate is bound.
     pub async fn may_send_document(
         &self,
         peer_id: &PeerId,
         collection_id: &str,
         doc_id: &str,
-    ) -> bool {
+    ) -> SendDecision {
         match self.get() {
             Some(serve) => {
                 serve
                     .may_send_document(peer_id, collection_id, doc_id)
                     .await
             }
-            None => true,
+            None => SendDecision::Send,
         }
     }
 }

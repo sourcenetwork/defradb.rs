@@ -107,6 +107,32 @@ pub(super) async fn report_push_ack(
     .is_some()
 }
 
+/// Clears `job`'s marker without recording any head as delivered: the
+/// replicator may not be sent the document, so nothing is owed to it.
+async fn report_not_shared(
+    failure_tx: &Arc<AtomOption<crate::rt::mpsc::Sender<PushFailure>>>,
+    job: &PushJobSpec,
+) {
+    if job.marker_generation.is_none() {
+        return;
+    }
+    report_push_event(
+        failure_tx,
+        &job.peer_id,
+        job.doc_id.clone(),
+        job.collection_id.clone(),
+        None,
+        job.head_priority(),
+        false,
+        true,
+        None,
+        false,
+        job.marker_generation,
+        false,
+    )
+    .await;
+}
+
 /// Asks the durable recorder whether an offline push may park. `None` from
 /// the recorder is a denial, not an accepted marker; a gone recorder fails.
 async fn offline_push_admitted<T>(context: &PushWorkerContext<T>, job: &PushJobSpec) -> bool
@@ -281,29 +307,38 @@ where
     }
 
     // A replicator that may not be sent the document under its policy is
-    // sent nothing of it. The head stays owed on the retry ladder, which
-    // sends it once this node's log gives the replicator share.
-    if !job.doc_id.is_empty()
-        && !context
+    // sent nothing of it, and nothing stays owed: a change in this node's log
+    // that gives it share offers the document again. One that did not prove
+    // its identity stays owed on the retry ladder.
+    if !job.doc_id.is_empty() {
+        match context
             .serve_acp
             .may_send_document(&job.peer_id, &job.collection_id, &job.doc_id)
             .await
-    {
-        tracing::debug!(
-            peer_id = %job.peer_id,
-            doc_id = %job.doc_id,
-            "Head not pushed: the replicator does not hold share on the document"
-        );
-        report_push_failure(
-            &context.failure_tx,
-            &job.peer_id,
-            job.doc_id.clone(),
-            job.collection_id.clone(),
-            Some(job.root_cid),
-            job.head_priority(),
-        )
-        .await;
-        return JobCompletion::Failed;
+        {
+            crate::access::SendDecision::Send => {}
+            crate::access::SendDecision::NotShared => {
+                tracing::debug!(
+                    peer_id = %job.peer_id,
+                    doc_id = %job.doc_id,
+                    "Head not pushed: the replicator does not hold share on the document"
+                );
+                report_not_shared(&context.failure_tx, job).await;
+                return JobCompletion::Retired;
+            }
+            crate::access::SendDecision::Undecided => {
+                report_push_failure(
+                    &context.failure_tx,
+                    &job.peer_id,
+                    job.doc_id.clone(),
+                    job.collection_id.clone(),
+                    Some(job.root_cid),
+                    job.head_priority(),
+                )
+                .await;
+                return JobCompletion::Failed;
+            }
+        }
     }
 
     // The recorder reads the persisted peer floor, so replay-installed hints
