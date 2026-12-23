@@ -40,7 +40,7 @@ CRITERION_FILES = {
 }
 COMMANDS = [
     ('write_baseline', 'write_baseline', [],
-     {'write_baseline_creates', 'write_baseline_shared_updates', 'write_baseline_counters_indexes'}, ()),
+     {'write_baseline_pooled_creates', 'write_baseline_pooled_shared_updates', 'write_baseline_pooled_counters_indexes'}, ()),
     ('document_write', 'document_write',
      ['--bench', 'document_create/(4|16)$|document_create_branchable/14$'],
      {'document_ops'}, tuple(CRITERION_FILES)[:3]),

@@ -145,6 +145,10 @@ impl PlanNode for LensNode {
         &self.current
     }
 
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current)
+    }
+
     async fn close(&mut self) -> Result<()> {
         self.feed = None;
         self.source.close().await

@@ -23,18 +23,21 @@
 
 use std::sync::Arc;
 
-use async_graphql::dynamic::Schema;
 use kovan::Atom;
 use schema::CollectionVersion;
 
 use crate::collection_provider::{SchemaEpoch, ViewStamp};
+
+use super::schema_builder::IntrospectionSchema;
+
+type CachedSchema = Arc<IntrospectionSchema>;
 
 /// A schema, the collections it was built from, in build order, and the
 /// stamp of the view they were listed from, when it is still that view's.
 struct ViewBuild {
     stamp: Option<ViewStamp>,
     collections: Vec<Arc<CollectionVersion>>,
-    schema: Schema,
+    schema: CachedSchema,
 }
 
 /// One built schema per epoch counter, keyed by the epoch it was built for,
@@ -42,9 +45,9 @@ struct ViewBuild {
 pub(crate) struct IntrospectionSchemaCache {
     enabled: bool,
     /// Keyed by `SchemaEpoch::Process`.
-    process_head: Atom<Option<(u64, Schema)>>,
+    process_head: Atom<Option<(u64, CachedSchema)>>,
     /// Keyed by `SchemaEpoch::Committed`.
-    committed_head: Atom<Option<(u64, Schema)>>,
+    committed_head: Atom<Option<(u64, CachedSchema)>>,
     view: Atom<Option<Arc<ViewBuild>>>,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicU64,
@@ -67,14 +70,14 @@ impl IntrospectionSchemaCache {
     }
 
     /// The head slot `epoch`'s counter keys, and its value there.
-    fn head(&self, epoch: SchemaEpoch) -> (&Atom<Option<(u64, Schema)>>, u64) {
+    fn head(&self, epoch: SchemaEpoch) -> (&Atom<Option<(u64, CachedSchema)>>, u64) {
         match epoch {
             SchemaEpoch::Process(value) => (&self.process_head, value),
             SchemaEpoch::Committed(value) => (&self.committed_head, value),
         }
     }
 
-    pub(crate) fn head_get(&self, epoch: SchemaEpoch) -> Option<Schema> {
+    pub(crate) fn head_get(&self, epoch: SchemaEpoch) -> Option<CachedSchema> {
         let (head, epoch) = self.head(epoch);
         head.peek(|head| match head {
             Some((built, schema)) if *built == epoch => Some(schema.clone()),
@@ -85,7 +88,7 @@ impl IntrospectionSchemaCache {
     /// Publishes `schema`, built at `epoch`, unless a build for a newer epoch
     /// of the same counter is published already: epochs only grow, so the
     /// older build could never be served again.
-    pub(crate) fn head_put(&self, epoch: SchemaEpoch, schema: Schema) {
+    pub(crate) fn head_put(&self, epoch: SchemaEpoch, schema: CachedSchema) {
         let (head, epoch) = self.head(epoch);
         head.rcu(|head| match head {
             Some((newer, _)) if *newer > epoch => head.clone(),
@@ -94,7 +97,7 @@ impl IntrospectionSchemaCache {
     }
 
     /// The schema kept for the view stamped `stamp`.
-    pub(crate) fn view_stamped(&self, stamp: ViewStamp) -> Option<Schema> {
+    pub(crate) fn view_stamped(&self, stamp: ViewStamp) -> Option<CachedSchema> {
         self.view.peek(|view| match view {
             Some(build) if build.stamp == Some(stamp) => Some(build.schema.clone()),
             _ => None,
@@ -102,7 +105,7 @@ impl IntrospectionSchemaCache {
     }
 
     /// The schema built from exactly `collections`, in this order.
-    pub(crate) fn view_get(&self, collections: &[Arc<CollectionVersion>]) -> Option<Schema> {
+    pub(crate) fn view_get(&self, collections: &[Arc<CollectionVersion>]) -> Option<CachedSchema> {
         self.view.peek(|view| match view {
             Some(build) if build.collections.as_slice() == collections => {
                 Some(build.schema.clone())
@@ -117,7 +120,7 @@ impl IntrospectionSchemaCache {
         &self,
         stamp: Option<ViewStamp>,
         collections: Vec<Arc<CollectionVersion>>,
-        schema: Schema,
+        schema: CachedSchema,
     ) {
         self.view.store(Some(Arc::new(ViewBuild {
             stamp,
@@ -151,9 +154,9 @@ mod tests {
     use super::*;
     use crate::error::Result;
     use crate::fetcher::CollectionProvider;
+    use crate::runner::introspection::schema_model::{FieldDef, ObjectDef, TypeRef};
     use crate::test_utils::MockFetcher;
     use crate::{QueryRunner, StaticCollectionProvider};
-    use async_graphql::dynamic::{Field, FieldFuture, Object, TypeRef};
     use async_trait::async_trait;
     use schema::CollectionVersion;
     use std::sync::Arc;
@@ -162,21 +165,16 @@ mod tests {
         CollectionVersion::new("Users", version, "users", vec![])
     }
 
-    fn runner_with(
-        enabled: bool,
-        provider: Arc<dyn CollectionProvider>,
-    ) -> QueryRunner<MockFetcher> {
+    fn runner_with(enabled: bool, provider: Arc<dyn CollectionProvider>) -> QueryRunner {
         QueryRunner::with_provider(MockFetcher::new(), provider).with_introspection_cache(enabled)
     }
 
     const QUERY: &str = r#"{ __type(name: "Users") { name } }"#;
 
     /// A schema whose query type is named `name`, to tell builds apart.
-    fn schema_named(name: &str) -> Schema {
-        let query = Object::new(name).field(Field::new("ok", TypeRef::named("Boolean"), |_| {
-            FieldFuture::new(async { Ok(Some(async_graphql::Value::Null)) })
-        }));
-        Schema::build(name, None, None)
+    fn schema_named(name: &str) -> CachedSchema {
+        let query = ObjectDef::new(name).field(FieldDef::new("ok", TypeRef::named("Boolean")));
+        IntrospectionSchema::build(name, None, None)
             .register(query)
             .finish()
             .expect("a one-field schema builds")
@@ -189,7 +187,7 @@ mod tests {
 
     fn served_at(cache: &IntrospectionSchemaCache, epoch: SchemaEpoch) -> Option<&'static str> {
         cache.head_get(epoch).map(|schema| {
-            if schema.sdl().contains("type Newer") {
+            if schema.query_type() == "Newer" {
                 "Newer"
             } else {
                 "Older"
@@ -401,7 +399,7 @@ mod tests {
 
     /// The type `__type(name: <name>)` answers, or `None` when the schema
     /// the runner served does not hold it.
-    async fn served_type(runner: &QueryRunner<MockFetcher>, name: &str) -> Option<String> {
+    async fn served_type(runner: &QueryRunner, name: &str) -> Option<String> {
         let query = format!(r#"{{ __type(name: "{name}") {{ name }} }}"#);
         let result = runner.execute_introspection(&query).await.unwrap();
         result["__type"]["name"].as_str().map(str::to_string)

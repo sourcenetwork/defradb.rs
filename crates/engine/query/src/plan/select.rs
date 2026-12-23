@@ -270,14 +270,20 @@ impl PlanNode for SelectNode {
             // Track filter match
             self.filter_matches += 1;
 
-            // Copy the document (field projection happens at render time)
-            self.current_doc = doc.deep_clone();
+            // Take the row instead of copying it: the source re-fills its slot
+            // on the next pull, and field projection happens at render time,
+            // where the row is consumed anyway.
+            self.current_doc = self.source.take_value();
             return Ok(true);
         }
     }
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -364,6 +370,10 @@ impl PlanNode for SelectNode {
 
     fn set_vector_parent(&mut self, field_index: usize, doc_id: &str) -> bool {
         self.source.set_vector_parent(field_index, doc_id)
+    }
+
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.source.set_parent_drain(draining);
     }
 
     fn set_cursor_fetch_limit(&mut self, limit: u64) -> bool {

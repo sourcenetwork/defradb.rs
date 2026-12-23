@@ -7,15 +7,10 @@ use identity::Did;
 
 use crate::error::{QueryError, Result};
 use crate::prepared::PreparedMutations;
-use crate::txn::TransactionRegistry;
 
 use super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Whether this request's DAC bypass (`RequestContext::dac_bypass`)
     /// decides every document check for `identity`.
     pub(crate) fn dac_bypassed(&self, identity: &Identity) -> bool {

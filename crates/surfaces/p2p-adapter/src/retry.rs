@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use p2p::sync::{FAILURE_RECORDER_LANES, FAILURE_RECORDER_LANE_CAPACITY};
-use p2p::transport::{P2PTransport, PeerAddr, PeerId};
+use p2p::transport::{DynTransport, P2PTransport, PeerAddr, PeerId};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
 use crate::TransportDocPusher;
@@ -390,13 +390,11 @@ pub async fn activate_retry_peer(peerstore: &storage::stores::Peerstore, peer_id
     }
 }
 
-async fn redial_replicator<T>(
+async fn redial_replicator(
     peerstore: &storage::stores::Peerstore,
-    transport: &T,
+    transport: &DynTransport,
     peer_id: &PeerId,
-) where
-    T: P2PTransport,
-{
+) {
     let peer = peer_id.as_str().to_owned();
     let replicator = peerstore
         .run(move |peerstore| async move { peerstore.get_replicator(&peer).await })
@@ -466,13 +464,11 @@ impl ReconnectProbe {
 /// probe never writes the retry schedule: a successful dial raises
 /// `PeerConnected`, and that event remains the signal that activates the
 /// durable markers (`activate_retry_peer`).
-async fn run_reconnect_pass<T>(
+async fn run_reconnect_pass(
     peerstore: &storage::stores::Peerstore,
-    transport: &T,
+    transport: &DynTransport,
     probes: &mut RapidHashMap<String, ReconnectProbe>,
-) where
-    T: P2PTransport,
-{
+) {
     let Ok(peers) = retry_peers(peerstore).await else {
         return;
     };
@@ -521,6 +517,17 @@ pub async fn run_retry_pass<T>(
 ) where
     T: P2PTransport,
 {
+    let transport = DynTransport::from_transport(transport.clone());
+    run_retry_pass_erased(peerstore, &transport, doc_pusher, se_repusher, force).await
+}
+
+async fn run_retry_pass_erased(
+    peerstore: &storage::stores::Peerstore,
+    transport: &DynTransport,
+    doc_pusher: &Arc<dyn TransportDocPusher>,
+    se_repusher: Option<&Arc<dyn db::merge::SeArtifactRepusher>>,
+    force: bool,
+) {
     if let Err(error) = doc_pusher.recover_replicator_installs().await {
         tracing::warn!(%error, "failed to recover interrupted replicator installs");
     }
@@ -877,22 +884,19 @@ async fn record_peer_finished(
 /// Run the one durable retry clock used by CLI, embedded, and defra-node, on
 /// the network edge `edge`: its timers and transport waits run there, its
 /// storage calls on the pool the peerstore is placed on.
-pub fn spawn_retry_loop<T>(
+pub fn spawn_retry_loop(
     peerstore: storage::stores::Peerstore,
-    transport: T,
+    transport: DynTransport,
     doc_pusher: Arc<dyn TransportDocPusher>,
     se_repusher: Option<Arc<dyn db::merge::SeArtifactRepusher>>,
     edge: &edge::Edge,
-) -> crate::RetryTask
-where
-    T: P2PTransport,
-{
+) -> crate::RetryTask {
     let clock = edge.clone();
     let sweeps = async move {
         let replay = async {
             loop {
                 clock.sleep(p2p::sync::PERSISTED_RETRY_SWEEP_INTERVAL).await;
-                run_retry_pass(
+                run_retry_pass_erased(
                     &peerstore,
                     &transport,
                     &doc_pusher,
@@ -1265,7 +1269,12 @@ pub(crate) mod tests {
         let transport = FakeTransport::new(None);
         let mut probes = RapidHashMap::new();
 
-        run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(transport.clone()),
+            &mut probes,
+        )
+        .await;
 
         assert_eq!(transport.observations.load(Ordering::SeqCst), 1);
         assert!(
@@ -1291,7 +1300,12 @@ pub(crate) mod tests {
 
         let transport = FakeTransport::new(Some(Vec::new()));
         let mut probes = RapidHashMap::new();
-        run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(transport.clone()),
+            &mut probes,
+        )
+        .await;
 
         assert_eq!(transport.dialled().len(), 1, "the peer is still probed");
         assert_eq!(
@@ -1310,7 +1324,12 @@ pub(crate) mod tests {
         let mut probes = RapidHashMap::new();
 
         let start = p2p::rt::time::Instant::now();
-        run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(transport.clone()),
+            &mut probes,
+        )
+        .await;
 
         assert_eq!(
             transport.dialled().len(),
@@ -1336,10 +1355,20 @@ pub(crate) mod tests {
         // Each pass takes a bounded bite, and consecutive passes walk the rest
         // of the fleet rather than re-dialling the peers already probed.
         for pass in 1..=5 {
-            run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+            run_reconnect_pass(
+                &peerstore,
+                &DynTransport::from_transport(transport.clone()),
+                &mut probes,
+            )
+            .await;
             assert_eq!(transport.dialled().len(), RECONNECT_DIALS_PER_PASS * pass);
         }
-        run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(transport.clone()),
+            &mut probes,
+        )
+        .await;
         assert_eq!(
             transport.dialled().len(),
             peers,
@@ -1355,27 +1384,46 @@ pub(crate) mod tests {
         let disconnected = FakeTransport::new(Some(Vec::new()));
         let mut probes = RapidHashMap::new();
 
-        run_reconnect_pass(&peerstore, &disconnected, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(disconnected.clone()),
+            &mut probes,
+        )
+        .await;
         assert_eq!(disconnected.dialled().len(), 1);
         assert_eq!(probes["peer-a"].backoff, RECONNECT_BACKOFF_MIN * 2);
 
-        run_reconnect_pass(&peerstore, &disconnected, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(disconnected.clone()),
+            &mut probes,
+        )
+        .await;
         assert_eq!(disconnected.dialled().len(), 1, "still inside the backoff");
 
         nuclei::time::advance(RECONNECT_BACKOFF_MIN).await;
-        run_reconnect_pass(&peerstore, &disconnected, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(disconnected.clone()),
+            &mut probes,
+        )
+        .await;
         assert_eq!(disconnected.dialled().len(), 2);
         assert_eq!(probes["peer-a"].backoff, RECONNECT_BACKOFF_MIN * 4);
 
         // `PeerConnected` is what activates the durable markers. Once the peer
         // is back, the probe's only job is to forget its backoff.
         let connected = FakeTransport::new(Some(vec![PeerId::new("peer-a".to_string())]));
-        run_reconnect_pass(&peerstore, &connected, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(connected.clone()),
+            &mut probes,
+        )
+        .await;
         assert!(connected.dialled().is_empty());
         assert!(probes.is_empty());
     }
 
-    #[cfg(feature = "pinc")]
     mod pinc_probe {
         use std::future::Future;
         use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -1418,7 +1466,12 @@ pub(crate) mod tests {
                 task.await.unwrap();
 
                 let mut probes = RapidHashMap::new();
-                run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+                run_reconnect_pass(
+                    &peerstore,
+                    &DynTransport::from_transport(transport.clone()),
+                    &mut probes,
+                )
+                .await;
 
                 assert!(
                     probes.is_empty(),
@@ -1454,7 +1507,12 @@ pub(crate) mod tests {
                 let local_addr = transport.listen_addresses().await.unwrap()[0].clone();
 
                 let mut probes = RapidHashMap::new();
-                run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+                run_reconnect_pass(
+                    &peerstore,
+                    &DynTransport::from_transport(transport.clone()),
+                    &mut probes,
+                )
+                .await;
 
                 // The pass returns only after its dial failed or timed out,
                 // so the dial's first packet is already in the socket.

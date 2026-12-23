@@ -57,6 +57,10 @@ pub enum Error {
     /// valid zstd stream.
     #[error("the file is not a DefraDB backup")]
     NotABackup,
+    /// A JSON backup, from an older version or from Go: its first non-whitespace
+    /// byte is `{` or `[`, which no backup frame starts with.
+    #[error("the file is a JSON backup, which this version no longer imports: convert a Go DefraDB node's store with `defradb-convert <go-root> -o <file.car>` and import the backup it writes")]
+    JsonBackup,
     /// A record's bytes do not decode.
     #[error("backup record is not valid DAG-CBOR: {0}")]
     Cbor(#[source] CborError),
@@ -132,6 +136,9 @@ pub enum Error {
     /// The trailer's counts or digest do not match the sections before it.
     #[error("backup trailer does not match its contents")]
     TrailerMismatch,
+    /// The seal's signer refused to seal the trailer, with its own message.
+    #[error("the backup's trailer could not be sealed: {0}")]
+    Seal(String),
     /// The file ends without the seek table every backup ends with.
     #[error("backup is truncated: no seek table")]
     MissingSeekTable,

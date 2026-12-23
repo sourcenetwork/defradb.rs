@@ -1,12 +1,18 @@
 use axum::http::header::CONTENT_TYPE;
 use axum::response::IntoResponse;
+use regolith::sync::OnceCell;
 
-/// Go's document at the compatibility baseline.
+const OPENAPI_GO_ZST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openapi-go.json.zst"));
+static OPENAPI_GO_CACHE: OnceCell<String> = OnceCell::new();
+
+/// Go's document at the compatibility baseline, compressed at build time and
+/// decompressed lazily on first access.
 ///
-/// The one place the snapshot is named: `crate::openapi` merges it into the
-/// served document, and these tests hold the router to it. A baseline bump
-/// changes this file and `GO_COMPAT_COMMIT`, nothing else.
-pub(crate) const OPENAPI_GO: &str = include_str!("openapi-go-e152b5cab.json");
+/// `build.rs` names the checked-in snapshot file; `crate::openapi` merges it
+/// into the served document, and these tests hold the router to it.
+pub(crate) fn openapi_go() -> &'static str {
+    OPENAPI_GO_CACHE.get_or_init_racy(|| crate::openapi::decompress_openapi(OPENAPI_GO_ZST))
+}
 
 /// GET /openapi.json
 ///
@@ -30,7 +36,7 @@ pub async fn generated() -> impl IntoResponse {
 fn served() -> impl IntoResponse {
     (
         [(CONTENT_TYPE, "application/json")],
-        crate::openapi::OPENAPI_RS,
+        crate::openapi::openapi_rs(),
     )
 }
 
@@ -38,7 +44,7 @@ fn served() -> impl IntoResponse {
 mod tests {
     use super::*;
 
-    /// The commit [`OPENAPI_GO`] was taken from. A baseline bump changes this
+    /// The commit [`openapi_go`] was taken from. A baseline bump changes this
     /// and `GO_COMPAT_COMMIT` together; either moving alone fails the pin.
     const OPENAPI_GO_COMMIT: &str = "e152b5cab";
     use axum::body::{to_bytes, Body};
@@ -98,23 +104,32 @@ mod tests {
         assert_eq!(from_gos_name, from_alias);
     }
 
-    /// Go's operations are carried verbatim, so a client generated from this
-    /// server's document is no worse off than one generated from Go's.
+    /// Go's operations are carried verbatim, except the ones this server
+    /// answers otherwise (`crate::openapi::DIVERGED`), so a client generated
+    /// from this server's document is no worse off than one generated from
+    /// Go's.
     #[nuclei::test]
     #[mantra_macros::req_test("defra.http.openapi")]
     async fn gos_operations_survive_the_replacement() {
         let (_, _, document) = fetch("/openapi.json").await;
-        let go: Value = serde_json::from_str(OPENAPI_GO).expect("the baseline parses");
+        let go: Value = serde_json::from_str(openapi_go()).expect("the baseline parses");
         let mut compared = 0;
         for (path, item) in go["paths"].as_object().expect("paths") {
             for (method, operation) in item.as_object().expect("path item") {
                 if !is_operation(method) {
                     continue;
                 }
-                assert_eq!(
-                    &document["paths"][path][method], operation,
-                    "Go's {method} {path} did not survive"
-                );
+                if crate::openapi::DIVERGED.contains(&(method.as_str(), path.as_str())) {
+                    assert_ne!(
+                        &document["paths"][path][method], operation,
+                        "Go's diverged {method} {path} was served as Go's"
+                    );
+                } else {
+                    assert_eq!(
+                        &document["paths"][path][method], operation,
+                        "Go's {method} {path} did not survive"
+                    );
+                }
                 compared += 1;
             }
         }
@@ -160,7 +175,7 @@ mod tests {
         let app = Server::new(MockQueryExecutor::new(), edge::testing::edge())
             .router()
             .unwrap();
-        let go: Value = serde_json::from_str(OPENAPI_GO).expect("the baseline parses");
+        let go: Value = serde_json::from_str(openapi_go()).expect("the baseline parses");
 
         for (path, item) in go["paths"].as_object().expect("paths") {
             for mount in mounts(&go, item) {

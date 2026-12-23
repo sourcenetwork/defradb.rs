@@ -14,10 +14,10 @@ fn a_go_badger_datastore_is_refused_with_what_to_do() {
             go_datastore: true,
             expected_error: Some(
                 "holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; \
-                 start this node on an empty data directory (another --rootdir or \
-                 datastore.path), add the same schema to it first, then move the documents \
-                 with Go's `defradb client backup export` (run against Go DefraDB on the old \
-                 rootdir) and this node's `defradb client backup import`"
+                 stop the Go node, convert its root directory to a block backup with \
+                 `defradb-convert <go-root> -o <file.car>`, start this node on an empty data \
+                 directory (another --rootdir or datastore.path), and import that backup with \
+                 `defradb client backup import <file.car>`"
                     .into(),
             ),
             ..Default::default()

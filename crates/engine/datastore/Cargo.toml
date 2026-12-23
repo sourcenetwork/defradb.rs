@@ -8,9 +8,6 @@ license.workspace = true
 repository.workspace = true
 description = "Transaction wrapper for DefraDB providing multistore access and callbacks"
 
-[package.metadata.cargo-machete]
-ignored = ["cid"]
-
 [lib]
 bench = false
 
@@ -25,9 +22,6 @@ thiserror.workspace = true
 # Logging
 tracing.workspace = true
 
-# IPLD
-cid.workspace = true
-
 # Internal crates
 storage = { path = "../../engine/storage" }
 defra-core = { path = "../../foundation/defra-core" }
@@ -35,6 +29,8 @@ defra-core = { path = "../../foundation/defra-core" }
 [dev-dependencies]
 # Testing
 futures.workspace = true
+mantra-macros = "0.9"
+prolly = { path = "../../foundation/prolly" }
 regolith.workspace = true
 workers = { path = "../../foundation/workers" }
 

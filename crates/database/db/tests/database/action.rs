@@ -132,3 +132,64 @@ fn finalization_failure_releases_process_local_claim() {
     })
     .unwrap()
 }
+
+#[test]
+fn a_public_refresh_registration_waits_for_an_owned_recovery_batch() {
+    workers::block_on(async {
+        let db = db::DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let txn = db.new_txn(false).await.unwrap();
+        {
+            let system = txn.systemstore().unwrap();
+            db.ensure_persisted_collection_short_id(&system, "view-1")
+                .await
+                .unwrap();
+            system
+                .set(b"/view-outcome/owner/view-1", &5u64.to_be_bytes())
+                .await
+                .unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        let Err(error) = db
+            .register_action("view-1", Action::REFRESH_DATASTORE)
+            .await
+        else {
+            panic!("a public refresh registration must wait for the owned recovery batch");
+        };
+        assert!(matches!(error, Error::ActionInProgress { .. }), "{error:?}");
+        assert!(db.list_actions().await.unwrap().is_empty());
+        assert!(db.has_no_active_actions());
+        let txn = db.new_txn(true).await.unwrap();
+        assert!(txn
+            .systemstore()
+            .unwrap()
+            .get(b"/view-outcome/owner/view-1")
+            .await
+            .unwrap()
+            .is_some());
+        txn.discard().unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+fn registering_a_refresh_of_an_unknown_collection_keeps_refusing_a_missing_root() {
+    workers::block_on(async {
+        let db = db::DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let Err(error) = db
+            .register_action("unknown-collection", Action::REFRESH_DATASTORE)
+            .await
+        else {
+            panic!("a public refresh registration must refuse a collection with no persisted root");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("missing persisted collection root_id"),
+            "{error}"
+        );
+        assert!(db.list_actions().await.unwrap().is_empty());
+        assert!(db.has_no_active_actions());
+    })
+    .unwrap();
+}

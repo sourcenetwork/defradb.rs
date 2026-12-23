@@ -387,6 +387,21 @@ fn a_copy_with_no_store_beside_it_is_refused() {
     assert!(names.copy.exists());
 }
 
+#[test]
+fn encrypted_store_can_start_in_a_directory_with_host_metadata() {
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("host-metadata");
+        std::fs::write(&marker, b"preserve").unwrap();
+
+        let store = RegolithStore::open_with_options(dir.path(), keyed(KEY)).unwrap();
+        store.close().await.unwrap();
+        assert!(dir.path().join("MANIFEST").is_file());
+        assert_eq!(std::fs::read(marker).unwrap(), b"preserve");
+    })
+    .unwrap()
+}
+
 /// A store the previous release wrote without at-rest encryption is plain
 /// already: it opens as it is, with or without a key, and is not rewritten.
 #[test]

@@ -29,6 +29,7 @@ pub mod openapi;
 pub mod p2p;
 pub mod prune_history;
 pub mod schema;
+pub(crate) mod storage_backups;
 pub(crate) mod storage_stats;
 pub(crate) mod txn_header;
 pub mod utility;
@@ -36,9 +37,9 @@ pub mod views;
 
 // Re-export GraphQL handlers for backwards compatibility
 pub use graphql::{
-    graphql, graphql_get, graphql_transactional, graphql_ws_handler, health_check, schema,
-    tx_begin, tx_commit, tx_discard, tx_outcome, version, GraphqlQueryParams,
-    TransactionalQueryRequest, TxBeginQuery, TxBeginResponse, TxPathParam,
+    graphql, graphql_get, graphql_transactional, health_check, schema, tx_begin, tx_commit,
+    tx_discard, tx_outcome, version, GraphqlQueryParams, TransactionalQueryRequest, TxBeginQuery,
+    TxBeginResponse, TxPathParam,
 };
 
 // Re-export REST handlers
