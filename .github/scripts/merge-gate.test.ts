@@ -357,6 +357,16 @@ test("a ci:<job> label runs that job alone, with only the builds it needs", asyn
   }
 });
 
+test("ci:rustc-threads is read from the pull request's labels only, and starts nothing", async () => {
+  const labelled = await scope("pull_request", [], { labels: ["ci:rustc-threads"] });
+  expect(labelled.rustc_threads).toBe("true");
+  expect(labelled.single).toBe("true");
+  for (const name of ["full", "testo", "go", "binaries"]) expect(labelled[name]).toBe("false");
+  expect((await scope("pull_request", [], { labels: ["ci:full"] })).rustc_threads).toBe("false");
+  // The queue and the nightly read no labels.
+  expect((await scope("merge_group")).rustc_threads).toBe("false");
+});
+
 test("the nightly and a manual run still run the whole suite", async () => {
   for (const eventName of ["schedule", "workflow_dispatch"]) {
     const outputs = await scope(eventName as "pull_request");
