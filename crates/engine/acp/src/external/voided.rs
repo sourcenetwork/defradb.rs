@@ -26,10 +26,12 @@
 
 use async_trait::async_trait;
 use identity::Did;
+use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 
 use super::{ExternalDocumentAcp, RedriveMode};
 use crate::error::{Error, Result};
-use crate::outbox::{NewOwedChange, OwedAuthority, OwedTuple, StagedCount};
+use crate::outbox::{NewOwedChange, OwedAuthority, OwedOp, OwedTuple, StagedCount};
+use crate::owed_create::{CreateBasis, MAX_DEPTH};
 use crate::pending::{PendingRegistration, PendingRegistrations};
 
 /// A confirmed submission whose effect the deployment no longer holds.
@@ -50,6 +52,53 @@ pub enum VoidedEffect {
     },
     /// A relationship change.
     Change(NewOwedChange),
+}
+
+/// A policy, a resource and an object.
+type ObjectName<'a> = (&'a str, &'a str, &'a str);
+
+/// What one call owed again so far.
+#[derive(Default)]
+struct OwedAgain<'a> {
+    registrations: RapidHashMap<ObjectName<'a>, &'a [crate::DerivedRelationship]>,
+    grants: RapidHashMap<ObjectName<'a>, Vec<u64>>,
+}
+
+impl<'a> OwedAgain<'a> {
+    /// What a registration with `relationships` may have been admitted on:
+    /// the effects confirmed before it on every object a create's decision
+    /// could reach from it.
+    fn basis(
+        &self,
+        policy_id: &'a str,
+        relationships: &'a [crate::DerivedRelationship],
+    ) -> CreateBasis {
+        let mut basis = CreateBasis::default();
+        let mut met = RapidHashSet::new();
+        let mut names: Vec<&'a [crate::DerivedRelationship]> = vec![relationships];
+        for _ in 0..MAX_DEPTH {
+            let mut further = Vec::new();
+            for link in names.into_iter().flatten() {
+                let (resource, object) = (&link.target_resource, &link.target_doc_id);
+                let name = (policy_id, resource.as_str(), object.as_str());
+                if !met.insert(name) {
+                    continue;
+                }
+                basis
+                    .changes
+                    .extend(self.grants.get(&name).into_iter().flatten());
+                if let Some(relationships) = self.registrations.get(&name) {
+                    basis.registrations.push((resource.clone(), object.clone()));
+                    further.push(*relationships);
+                }
+            }
+            if further.is_empty() {
+                break;
+            }
+            names = further;
+        }
+        basis
+    }
 }
 
 /// Where a provider hands back what a term voided.
@@ -83,6 +132,7 @@ impl OweAgain for ExternalDocumentAcp {
         // behind the one before it, one of the second kind is passed over.
         let mut owing: Vec<&OwedTuple> = Vec::new();
         let mut superseded: Vec<&OwedTuple> = Vec::new();
+        let mut again = OwedAgain::default();
         for effect in effects {
             match effect {
                 VoidedEffect::Registration {
@@ -94,6 +144,11 @@ impl OweAgain for ExternalDocumentAcp {
                     authority,
                     request_bound,
                 } => {
+                    let after = again.basis(policy_id, relationships);
+                    again.registrations.insert(
+                        (policy_id.as_str(), resource.as_str(), object.as_str()),
+                        relationships.as_slice(),
+                    );
                     if registrations
                         .get(policy_id, resource, object)
                         .await?
@@ -109,6 +164,7 @@ impl OweAgain for ExternalDocumentAcp {
                         PendingRegistration::new(creator.clone(), policy_id, resource, object)
                             .with_relationships(relationships.clone())
                             .gated(!relationships.is_empty())
+                            .after(after)
                             .with_authority(Ok(authority.clone()), *request_bound);
                     registrations.record(&pending).await?;
                 }
@@ -124,7 +180,18 @@ impl OweAgain for ExternalDocumentAcp {
                         }
                         owing.push(tuple);
                     }
-                    changes.stage_restored(change.clone()).await?;
+                    let seq = changes.stage_restored(change.clone()).await?.seq;
+                    if change.op == OwedOp::Add {
+                        again
+                            .grants
+                            .entry((
+                                tuple.policy_id.as_str(),
+                                tuple.resource.as_str(),
+                                tuple.object.as_str(),
+                            ))
+                            .or_default()
+                            .push(seq);
+                    }
                 }
             }
             staged += 1;
