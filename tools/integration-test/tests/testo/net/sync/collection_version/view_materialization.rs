@@ -2,8 +2,8 @@
 //! non-materialized, whatever its origin node chose, and reads its source live.
 
 use integration_test::actions::{
-    AddCollection, AddDoc, AddView, ConnectPeers, GetCollections, NewNode, RefreshViews, Request,
-    SetActiveCollectionVersion, SyncCollectionVersions,
+    AddCollection, AddDoc, AddView, ConnectPeers, GetCollections, NewNode, PatchCollection,
+    RefreshViews, Request, SetActiveCollectionVersion, SyncCollectionVersions,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -152,6 +152,165 @@ fn a_synced_materialized_view_is_non_materialized() {
             .into(),
             add_user("Shahzad").into(),
             query_views(json!([{ "name": "John" }, { "name": "Shahzad" }])).into(),
+        ],
+        without_db: true,
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A patch that leaves the query alone carries no `query_select`, so the
+/// receiving node's locally held materialized predecessor is the only thing
+/// that could mark the arrived version materialized. It must not: a synced
+/// view version is non-materialized whatever the patch carries.
+#[test]
+#[mantra_macros::req_test("defra.net.sync.view_is_non_materialized")]
+fn a_synced_patched_materialized_view_is_non_materialized() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            NewNode {
+                network: true,
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            NewNode {
+                network: true,
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            // Both nodes materialize the same view locally: db1 holds the
+            // materialized predecessor the incoming patch supersedes.
+            AddView {
+                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                query: "Users { name }".into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                query: "Users { name }".into(),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                collection_name: Some("UserView".into()),
+                filtered: true,
+                expected_data: json!({
+                    "collections": [
+                        m::object(json!({
+                            "Name": "UserView",
+                            "IsActive": true,
+                            "IsMaterialized": true,
+                        })),
+                    ],
+                }),
+                common: Common {
+                    capture: captures([("version1", "/collections/0/VersionID")]),
+                    ..on("db0")
+                },
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                collection_name: Some("UserView".into()),
+                filtered: true,
+                expected_data: json!({
+                    "collections": [
+                        m::object(json!({
+                            "Name": "UserView",
+                            "VersionID": m::r("version1"),
+                            "IsActive": true,
+                            "IsMaterialized": true,
+                        })),
+                    ],
+                }),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            // A field-only patch leaves the view's query untouched, so its
+            // definition block carries no query_select.
+            PatchCollection {
+                patch: r#"[
+                    { "op": "add", "path": "/UserView/Fields/-", "value": {"Name": "note", "Kind": "String"} }
+                ]"#
+                .into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                collection_name: Some("UserView".into()),
+                filtered: true,
+                expected_data: json!({
+                    "collections": [
+                        m::object(json!({
+                            "Name": "UserView",
+                            "IsActive": true,
+                            "IsMaterialized": true,
+                        })),
+                    ],
+                }),
+                common: Common {
+                    capture: captures([("version2", "/collections/0/VersionID")]),
+                    ..on("db0")
+                },
+                ..Default::default()
+            }
+            .into(),
+            ConnectPeers {
+                target: "db1".into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            SyncCollectionVersions {
+                version_ids: vec![Text::reference("version2")],
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                collection_name: Some("UserView".into()),
+                filtered: true,
+                get_inactive: Some(true),
+                expected_data: json!({
+                    "collections": m::unordered(json!([
+                        m::object(json!({
+                            "Name": "UserView",
+                            "VersionID": m::r("version1"),
+                            "IsActive": true,
+                            "IsMaterialized": true,
+                        })),
+                        m::object(json!({
+                            "Name": "UserView",
+                            "VersionID": m::r("version2"),
+                            "IsActive": false,
+                            "IsMaterialized": false,
+                        })),
+                    ])),
+                }),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
         ],
         without_db: true,
         ..Default::default()
