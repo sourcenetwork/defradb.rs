@@ -62,6 +62,9 @@ The proofs:
 - `page_split`, `page_whole_entries`, `page_bound`, `page_nonempty`: a page is a run of whole
   entries from the front, within the byte budget unless it is one entry larger than the
   budget, never empty while entries remain;
+  the prolly pull's node fetch (`ProllyNodeRequest`, `ProllyNodeReply`), which view sync's
+  tree catch-up runs on, pages its nodes the same way and is modeled in
+  `ProllyPullMessages.lean`;
 - `preimage_omits_signature`, `preimage_ne_empty_signature`, `*.preimage_sig`: the bytes a
   signature covers leave the `Signature` key out, are not the message with an empty signature
   written in, and do not depend on the signature;
