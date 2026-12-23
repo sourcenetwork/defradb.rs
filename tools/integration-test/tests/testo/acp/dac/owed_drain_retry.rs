@@ -64,17 +64,10 @@ fn pair() -> [Paired; 2] {
         DeviceKey::generate().unwrap(),
         DeviceKey::generate().unwrap(),
     ];
-    // Hold both listeners open until both addresses are assigned so the OS
-    // cannot hand the same ephemeral port to both peers.
-    let listeners = [
-        std::net::TcpListener::bind("127.0.0.1:0").expect("free port"),
-        std::net::TcpListener::bind("127.0.0.1:0").expect("free port"),
-    ];
     let listens = [
-        listeners[0].local_addr().expect("local addr"),
-        listeners[1].local_addr().expect("local addr"),
+        edge::testing::reserved_loopback(),
+        edge::testing::reserved_loopback(),
     ];
-    drop(listeners);
     std::array::from_fn(|this| Paired {
         key: keys[this].clone(),
         listen: listens[this],

@@ -49,10 +49,10 @@ pub use block::{
     ChunkedFieldDelta, CollectionDefinitionDeltaPayload, CollectionDeltaPayload,
     CollectionSetDeltaPayload, CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta,
     CustomDeltaPayload, DAGLink, DocumentStatus, Encryption, FieldDefinitionDeltaPayload,
-    ImmutableDeltaPayload, JsonDeltaPayload, LwwDeltaPayload, Signature, SignatureHeader,
-    SignatureType, TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta,
-    DAG_CBOR_CODEC, DEFAULT_CUTTER, DEFAULT_CUTTER_VERSION, DEFAULT_SPLITTER_VERSION,
-    IMMUTABLE_LINK_NAME, SHA2_256_CODE,
+    ImmutableDeltaPayload, JsonDeltaPayload, LwwDeltaPayload, PieceSettingsDelta, Signature,
+    SignatureHeader, SignatureType, TextDeltaPayload, VectorEmbeddingDelta,
+    VectorIndexDimensionsDelta, DAG_CBOR_CODEC, DEFAULT_CUTTER, DEFAULT_CUTTER_VERSION,
+    DEFAULT_SPLITTER_VERSION, IMMUTABLE_LINK_NAME, SHA2_256_CODE,
 };
 pub use collection::collection_short_id;
 pub use commit_outcome::CommitOutcome;
@@ -64,7 +64,7 @@ pub use lens_block::{
     build_lens_ipld_blocks, is_lens_block, CidBlock, LensConfigBlock, LensKeyValue,
     LensModuleBlock, LensModuleParts, LensWasmBlock,
 };
-pub use request_context::{RequestContext, SharedTransportSentinel};
+pub use request_context::{RequestContext, SharedTransportSentinel, P2P_MANAGEMENT_REFUSED};
 pub use signing::SigningKeyType;
 pub use store_backend::{parse_store_backend, StoreBackend};
 pub use text_op::{TextEdits, TextOp};

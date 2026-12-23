@@ -59,6 +59,7 @@ defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
 storage = { path = "../../engine/storage" }
+workers = { path = "../../foundation/workers" }
 
 [lints]
 workspace = true

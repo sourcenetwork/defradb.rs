@@ -14,6 +14,10 @@ import time
 
 
 WORKFLOWS = ("ci.yml", "native-consumer.yml", "ci-macos.yml")
+# UTC date CAR format check began running on every pull request (#4547).
+# A ci:car-format-labelled run before it could show CAR format check without
+# any other labelled job, so it still says the run was labelled.
+CAR_ON_PR = date(2026, 12, 20)
 OPTIONAL_CI = (
     "Feature tests", "Feature checks", "WASM Build Check", "Lean Conformance",
     "Conformance", "Integration (", "Testo (rust-http)",
@@ -77,7 +81,7 @@ def workflow_runs(repo, workflow, start, end):
 BATCH = re.compile(r"^fredcarle/chore/batch-")
 
 
-def workflow_group(workflow, event, jobs, single_pr_ci, branch=""):
+def workflow_group(workflow, event, jobs, single_pr_ci, branch="", car_on_pr=True):
     """The group a run belongs to, by the taxonomy in force when it was created.
 
     Before single-PR CI an ordinary pull request outside the middle of a stack ran
@@ -105,24 +109,34 @@ def workflow_group(workflow, event, jobs, single_pr_ci, branch=""):
     # labelled nor a single pull request.
     if BATCH.match(branch or ""):
         return "CI / batch"
-    # A ci: label brought the suite back: whatever job it named, a labelled pull
-    # request runs the fast checks and the tree jobs, one of which always names a
-    # lane here. Naming a job was a label's doing before the rollout too.
-    if any(name.startswith(OPTIONAL_CI) for name in jobs):
+    # An optional job ran only when a label named it, before the rollout and
+    # after it: a ci:<job> label for a wasm, lean, conformance, feature, testo
+    # or integration job is what lands here. The fast checks and the in-process
+    # lane are not in OPTIONAL_CI. CAR format check runs on every pull request
+    # only from CAR_ON_PR; before that its presence alone still means a
+    # ci:car-format label. ci:fast names no lane; it is handled below.
+    if any(name.startswith(OPTIONAL_CI) and (name != "CAR format check" or not car_on_pr) for name in jobs):
         return "CI / labelled PR"
     if not single_pr_ci:
         return "CI / lean PR" if "Testo (in-process)" in jobs else "CI / stack"
-    # With no lane named, the in-process one is a labelled run's: a single pull
-    # request starts none, so its group is the one that compiles nothing.
-    return "CI / labelled PR" if "Testo (in-process)" in jobs else "CI / single PR"
+    # With no lane named, a single pull request starts the in-process lane only
+    # as a labelled run, runs the fast checks only for ci:fast, and the unit
+    # tests only for ci:unit-test. Unit tests ran on every pull request before
+    # the rollout, so they say nothing about a label until here. With none of
+    # these, it is the single-PR group: no testo lane, and only the hosted
+    # checks (Format and scripts, C API compatibility, CAR format check).
+    if "Testo (in-process)" in jobs or "Lint (default)" in jobs or any(name.startswith("Unit tests") for name in jobs):
+        return "CI / labelled PR"
+    return "CI / single PR"
 
 
 def sample(repo, entry, cutover):
     workflow, run = entry
     pages = api(f"repos/{repo}/actions/runs/{run['databaseId']}/jobs?filter=latest&per_page=100")
     jobs = {job["name"]: job for page in pages for job in page["jobs"] if job["conclusion"] == "success"}
-    group = workflow_group(workflow, run["event"], jobs, timestamp(run["createdAt"]).date() >= cutover,
-                           run.get("headBranch", ""))
+    created = timestamp(run["createdAt"])
+    group = workflow_group(workflow, run["event"], jobs, created.date() >= cutover,
+                           run.get("headBranch", ""), created.date() >= CAR_ON_PR)
     if group is None:
         return []
     rows = [(group, "Workflow", minutes(run["createdAt"], run["updatedAt"]))]

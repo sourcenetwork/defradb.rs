@@ -633,6 +633,13 @@ impl DocFetcher for ScopedFetcher {
         Err(Self::refused())
     }
 
+    async fn open_view_cache_stream(
+        &self,
+        _collection_id: u32,
+    ) -> Result<Option<Box<dyn crate::fetcher::ViewCacheStream>>> {
+        Err(Self::refused())
+    }
+
     async fn index_candidate_short_ids(
         &self,
         collection_name: &str,

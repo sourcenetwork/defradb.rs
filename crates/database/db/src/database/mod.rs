@@ -6,7 +6,7 @@
 use crate::error::{Error, Result};
 use crate::index::backfill::BACKFILL_BATCH_DOCS;
 pub use crate::search::EmbeddingClientConfig;
-use crate::txn::DbTxn;
+use crate::txn::{DbTxn, ViewAcpCleanupClaim};
 use crate::NacManagerApi;
 use cid::Cid;
 use datastore::BasicTxn;
@@ -51,6 +51,12 @@ pub struct DbOptions {
     /// - Authenticating with the ACP (Access Control Policy) system
     /// - Identifying this node in P2P interactions
     pub node_identity: Option<Arc<RawIdentity>>,
+    /// The DID of a node identity whose key this process does not hold: a
+    /// node whose identity is a registered remote signer
+    /// (`defra.backup.car.seal`). The signing store holds its signer, and a
+    /// backup's trailer is sealed through it; without one the node has no
+    /// key here to seal with.
+    pub node_identity_did: Option<String>,
     /// Fallback OpenAI-compatible embedding base URL.
     pub embedding_url: String,
     /// Fallback embedding model name.
@@ -67,6 +73,9 @@ pub struct DbOptions {
     pub replication_filter: Option<Arc<dyn crate::replication_filter::ReplicationFilter>>,
     /// How often maintenance retries deferred indexes and owed reindexes. `None` is five seconds.
     pub deferred_index_sweep: Option<std::time::Duration>,
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. `None` is sixty seconds; zero disables the sweep.
+    pub vector_index_sweep: Option<std::time::Duration>,
     /// The gate every index backfill passes before each batch. `None` lets
     /// every batch run.
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
@@ -94,6 +103,9 @@ pub struct DbOptions {
     /// or checks a field's chunks asks this set, so a node never cuts a field
     /// with another cutter than the one its definition names.
     pub cutters: chunk_split::split::Cutters,
+    /// The bytes one DiskANN merge transaction may stage. `None` is
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES).
+    pub vector_merge_budget: Option<u64>,
     /// Development mode, the node's `development` option: only then does the
     /// database serve a dump, a backup import, or a lens read from a file on
     /// the node's disk, whatever the caller. A backup export needs it unless
@@ -121,6 +133,7 @@ impl std::fmt::Debug for DbOptions {
                         .unwrap_or_else(|_| "<invalid>".to_string())
                 }),
             )
+            .field("node_identity_did", &self.node_identity_did)
             .field("embedding_url", &self.embedding_url)
             .field("embedding_model", &self.embedding_model)
             .field(
@@ -130,6 +143,7 @@ impl std::fmt::Debug for DbOptions {
             .field("pool", &self.pool)
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
+            .field("vector_index_sweep", &self.vector_index_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
             .field("backup_export_gate", &self.backup_export_gate.is_some())
             .field("action_start_gate", &self.action_start_gate.is_some())
@@ -138,6 +152,7 @@ impl std::fmt::Debug for DbOptions {
             .field("vector_memory_budget", &self.vector_memory_budget)
             .field("max_merge_depth", &self.max_merge_depth)
             .field("cutters", &self.cutters)
+            .field("vector_merge_budget", &self.vector_merge_budget)
             .field("development", &self.development);
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("store_backups", &self.store_backups.is_some());
@@ -163,6 +178,14 @@ impl DbOptions {
         self
     }
 
+    /// Sets the DID of a node identity whose key this process does not hold:
+    /// a node whose identity is a registered remote signer
+    /// (`defra.backup.car.seal`).
+    pub fn with_node_identity_did(mut self, did: impl Into<String>) -> Self {
+        self.node_identity_did = Some(did.into());
+        self
+    }
+
     /// Sets the steady-state bytes vector indexes may keep in memory between
     /// searches.
     pub fn with_vector_memory_budget(mut self, bytes: u64) -> Self {
@@ -175,6 +198,15 @@ impl DbOptions {
     pub fn vector_memory_budget(&self) -> u64 {
         self.vector_memory_budget
             .unwrap_or(crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET)
+    }
+
+    /// Bounds the bytes one DiskANN merge transaction stages to `bytes`
+    /// instead of
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES),
+    /// so a test can make a small backlog take several merges.
+    pub fn with_vector_merge_budget(mut self, bytes: u64) -> Self {
+        self.vector_merge_budget = Some(bytes);
+        self
     }
 
     /// Sets the maximum number of transaction retries.
@@ -204,6 +236,20 @@ impl DbOptions {
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
+    }
+
+    /// Sets how often the vector index sweep looks for HNSW rebuilds and
+    /// DiskANN merges.
+    pub fn with_vector_index_sweep(mut self, every: std::time::Duration) -> Self {
+        self.vector_index_sweep = Some(every);
+        self
+    }
+
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. Zero disables the sweep.
+    pub fn vector_index_sweep(&self) -> std::time::Duration {
+        self.vector_index_sweep
+            .unwrap_or(crate::index::vector::rebuild_task::DEFAULT_VECTOR_INDEX_SWEEP)
     }
 
     /// Replaces the `@chunk` cutters this node cuts with. The builder with
@@ -411,6 +457,7 @@ pub struct DB {
     remote_inputs: crate::remote_inputs::RemoteInputs,
     /// Where the database's P2P work (pushes, replays, retries) runs its
     /// network waits: the node's network runtime. Set once at startup.
+    #[cfg(feature = "p2p")]
     network: regolith::sync::OnceCell<p2p::network::Network>,
     /// Owning handle to the KMS durable blockstore. The KMS adapter
     /// (`DbEncBlockStore`) references this weakly to avoid the
@@ -463,6 +510,10 @@ pub struct DB {
     /// behind. The registry provides cancellation-safe mutual exclusion for
     /// operations running in this database instance.
     pub active_actions: Arc<crate::database::action::ActionRegistry>,
+    /// The live AddView ACP cleanups, by the collection object they own.
+    pub(crate) view_acp_cleanup_events: HopscotchMap<String, Arc<ViewAcpCleanupClaim>, RandomState>,
+    /// Names one live ACP cleanup so stale durable claims cannot be mistaken
+    /// for it.
     replication_runtime: Arc<replication::ReplicationRuntime>,
 }
 
@@ -628,6 +679,7 @@ impl DB {
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
+            #[cfg(feature = "p2p")]
             network: regolith::sync::OnceCell::new(),
             kms_blockstore: regolith::sync::OnceCell::new(),
             nac_manager: regolith::sync::OnceCell::new(),
@@ -639,6 +691,7 @@ impl DB {
             txn_broadcaster: regolith::sync::OnceCell::new(),
             peer_id: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
+            view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
             replication_runtime: Arc::default(),
         })
     }
@@ -698,9 +751,10 @@ impl DB {
     async fn finish_open(&self) -> Result<()> {
         self.check_stored_crdts().await?;
         self.load_collections().await?;
-        // Before any migration can rewrite an incompatible store, decide
-        // whether this build can read its index keys at all.
+        // Before any migration or recovery can rewrite an incompatible store,
+        // decide whether this build can read its index keys at all.
         self.check_index_format().await?;
+        self.recover_view_acp_cleanup_claims().await?;
         self.initialize_collection_roots().await?;
         self.initialize_migrations().await?;
         self.migrate_document_parts().await?;
@@ -874,17 +928,21 @@ impl DB {
     /// on-demand network runtime, and P2P work is refused
     /// ([`Error::NetworkNotSet`]).
     pub fn set_network(&self, edge: edge::Edge) {
-        let p2p = self
+        #[cfg(feature = "p2p")]
+        let already_set = self
             .network
             .set(p2p::network::Network::on(edge.clone()))
-            .is_ok();
-        if !self.remote_inputs.set_edge(edge) || !p2p {
+            .is_err();
+        #[cfg(not(feature = "p2p"))]
+        let already_set = false;
+        if !self.remote_inputs.set_edge(edge) || already_set {
             tracing::warn!("the database's network runtime was already set; keeping the first");
         }
     }
 
     /// Where the database's P2P work runs its network waits: the runtime
     /// [`set_network`](Self::set_network) set.
+    #[cfg(feature = "p2p")]
     pub fn network(&self) -> Result<p2p::network::Network> {
         self.network.get().cloned().ok_or(Error::NetworkNotSet)
     }
@@ -1256,23 +1314,16 @@ impl DB {
         F: WithTxnCallback<T>,
     {
         let txn = self.new_txn(readonly).await?;
-        let result = f(&txn);
-        match result {
+        match f(&txn) {
             Ok(value) => {
                 txn.commit().await?;
                 Ok(value)
             }
-            Err(e) => {
-                // Discard and log if it fails - return original error
-                if let Err(discard_err) = txn.discard() {
-                    tracing::warn!(
-                        error = %discard_err,
-                        original_error = %e,
-                        "Transaction discard failed after operation error"
-                    );
-                }
-                Err(e)
-            }
+            Err(error) => Err(discard_txn_on_error(
+                txn,
+                error,
+                "Transaction discard failed after operation error",
+            )),
         }
     }
 
@@ -1292,17 +1343,11 @@ impl DB {
                 txn.commit().await?;
                 Ok(value)
             }
-            Err(e) => {
-                // Discard and log if it fails - return original error
-                if let Err(discard_err) = txn.discard() {
-                    tracing::warn!(
-                        error = %discard_err,
-                        original_error = %e,
-                        "Transaction discard failed after async operation error"
-                    );
-                }
-                Err(e)
-            }
+            Err(error) => Err(discard_txn_on_error(
+                txn,
+                error,
+                "Transaction discard failed after async operation error",
+            )),
         }
     }
 
@@ -1417,6 +1462,13 @@ impl DB {
             .and_then(|id| id.did().ok())
     }
 
+    /// The DID a node identity's key is registered under, when this process
+    /// holds no key for it: the node whose backup trailer a remote signer
+    /// seals (`defra.backup.car.seal`).
+    pub fn node_identity_did(&self) -> Option<&str> {
+        self.options.node_identity_did.as_deref()
+    }
+
     /// The lens transform store this database runs its migrations on.
     /// The database's lens store: its epoch ticks run on `pool`'s deadline
     /// queue, or on a thread of their own without one.
@@ -1465,6 +1517,17 @@ where
     Fut: Future<Output = T>,
     CallbackImplementation: FnOnce(crate::txn::LentTxn) -> Fut + ?Sized,
 {
+}
+
+fn discard_txn_on_error(txn: DbTxn, error: Error, message: &'static str) -> Error {
+    if let Err(discard_err) = txn.discard() {
+        tracing::warn!(
+            error = %discard_err,
+            original_error = %error,
+            "{message}"
+        );
+    }
+    error
 }
 
 pub trait WithTxnCallback<T>: FnOnce(&DbTxn) -> Result<T> {}

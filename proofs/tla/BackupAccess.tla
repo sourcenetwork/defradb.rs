@@ -69,7 +69,7 @@
 \*   crates/surfaces/http/src/route_table.rs  the backup and store backup
 \*     routes, `Dynamic`:
 \*     no permission checked at the route
-\*   crates/database/db/src/backup/car_import/run.rs allowed_in  the check
+\*   crates/database/db/src/backup/access.rs allowed_in  the check
 \*     again inside each write transaction of the import: Restore::flush in
 \*     car_import/restore.rs, and the definition, policy, activation and
 \*     relationship writes in car_import/state.rs

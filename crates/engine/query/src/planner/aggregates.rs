@@ -12,6 +12,7 @@ use crate::plan::{
     MinNode, MinSourceMeta, SimilarityNode, SumNode, SumSourceMeta,
 };
 use crate::planner::PlanNode;
+use schema::{FieldKind, ScalarArrayKind};
 
 use super::builder::Planner;
 
@@ -67,6 +68,17 @@ impl Planner {
                         sim.metric,
                     )
                     .engine_metric(),
+                    collection
+                        .field_by_name(&sim.target_field)
+                        .is_some_and(|field| {
+                            matches!(
+                                field.kind,
+                                FieldKind::ScalarArray(
+                                    ScalarArrayKind::Float32Array
+                                        | ScalarArrayKind::NillableFloat32Array
+                                )
+                            )
+                        }),
                 ));
             }
         }

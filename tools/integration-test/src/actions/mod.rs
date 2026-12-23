@@ -27,6 +27,7 @@ mod storage_stats;
 pub mod stream;
 pub mod topic;
 mod txn;
+mod vector_codes_only;
 mod view;
 mod wait;
 
@@ -65,6 +66,7 @@ pub use stream::{
 };
 pub use topic::{PublishP2pTopic, ReceiveP2pTopic, SubscribeP2pTopic};
 pub use txn::*;
+pub use vector_codes_only::{NodeLayout, VectorNodeLayout};
 pub use view::*;
 pub use wait::Wait;
 
@@ -152,6 +154,8 @@ client_actions! {
         AddReplicator,
         AddView,
         ChangeNACSourcePermission,
+        CompactBackup,
+        CompareBackups,
         ConfigureMigration,
         ConnectPeers,
         DeleteCollection,
@@ -183,6 +187,7 @@ client_actions! {
         ListP2PCollections,
         ListP2PDocuments,
         ListReplicators,
+        ManagePeerCollections,
         NewEncryptedIndex,
         NewIndex,
         NodeOptions,
@@ -234,10 +239,14 @@ client_actions! {
         PurgeStoreBackups,
         RestoreStoreBackup,
         CutStoreRestoreShort,
+        VectorNodeLayout,
         CompiledQueryFiles,
         CompiledQueryReport,
         Connect,
         Parallel,
+        HoldReplicatorChange,
+        WhileReplicatorChangeHeld,
+        AbandonReplicatorRemoval,
         AllowStreamPeer,
         DenyStreamPeer,
         PublishP2pTopic,
@@ -266,6 +275,8 @@ client_actions! {
         ReleaseCommit,
         Purge,
         WaitMergeHeld,
+        WaitCompiledQueryHeld,
+        ExpectHeldCompiledQueryRan,
         ExpectHeldMergesEnded,
         ReleaseMerges,
         SaveDocs,
@@ -292,6 +303,12 @@ impl Actions {
                 actions: group.actions.iter().map(|a| a.for_client(client)).collect(),
                 ..group.clone()
             }),
+            Self::WhileReplicatorChangeHeld(held) => {
+                Self::WhileReplicatorChangeHeld(WhileReplicatorChangeHeld {
+                    actions: held.actions.iter().map(|a| a.for_client(client)).collect(),
+                    ..held.clone()
+                })
+            }
             other => other.swap(client).unwrap_or_else(|| other.clone()),
         }
     }

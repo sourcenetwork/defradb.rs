@@ -686,6 +686,13 @@ A document whose rooted DAG carries more than the 60 MiB single-reply budget rep
 
 A node serves at most `max_active_car_serves` CAR requests at once. A request that finds the lane full waits up to 500 ms in a room the size of the lane; one requester may fill at most one quarter of that room, with a minimum of one place. A freed slot goes to the waiting request whose requester has the fewest active serves, oldest first among equals. A request past its wait, or with no room, is answered busy, or has its stream closed if no rejection worker is free, and the requester retries another provider. Active serves are not capped per requester: the requester's `max_concurrent_dag_fetches` (four by default) bounds how many it starts, and only a released slot is granted fairly. With a one-serve hub and several spokes catching up together, every spoke converges and the hub reports a CAR-serve capacity of one.
 
+# `defra.p2p.completion_lane`: A node handles a configured number of completion events at once
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::completion_lane::the_configured_completion_capacity_reaches_the_node", "net::completion_lane::a_completion_capacity_out_of_range_is_brought_into_it", "a_document_sync_asks_as_many_peers_at_once_as_configured", "a_branchable_sync_asks_as_many_peers_at_once_as_configured", "max_active_completions_reaches_the_started_peer", "p2p_tests::sync_tuning_max_active_completions_reaches_node_dispatch_status"]
+
+A node handles at most `max_active_completions` completion events (fetch completions, replies, peers connecting and leaving) at once, 16 by default, and a document or branchable collection sync asks at most as many peers at once: with a limit of one, the second peer is asked only once the first has replied. Replies to management requests are handled in the same slots, so under a low limit a busy node can report one as timed out after 30 seconds although the peer applied it. The limit is `--p2p-max-active-completions` (`DEFRA_P2P_MAX_ACTIVE_COMPLETIONS`), `net.p2p_max_active_completions` in `config.yaml`, which the flag wins over, the FFI's `max_active_completions`, where 0 keeps the default, and `SyncTuning::max_active_completions` for a `defra-node` embedder. The node's sync status reports the limit it runs with as `request_dispatch.completion_capacity`. No value is refused: outside the FFI a value of 0 runs as 1, and a value above 288230376151711743 (2^58 - 1; 2^26 - 1 on a 32-bit node) runs as that limit.
+
 # `defra.p2p.large_update`: An update too large for gossip still replicates
 
 - **Parents:** ["defra"]

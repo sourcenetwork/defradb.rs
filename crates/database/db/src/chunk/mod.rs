@@ -14,6 +14,7 @@ pub use user_writes::ensure_admin_changeable;
 pub mod access;
 mod config;
 mod cutters;
+#[cfg(feature = "p2p")]
 pub(crate) mod follow;
 pub mod guard;
 pub mod id;

@@ -40,6 +40,13 @@ A collection with a relation to itself gets a plain self kind with no base ID; c
 
 Patching an older (non-active) version creates a sibling branch of versions: each branch keeps its own fields (`Cannot query field "phone" on type "Users".` on the other branch), either branch can be activated and patched further, and `GetCollections` returns every version in the tree.
 
+# `defra.collection_version.patch.inactive_branch`: An inactive derivative does not displace the selected version
+
+- **Parents:** ["go.collection_version.version_branches"]
+- **Scenarios:** ["collection_version::updates::inactive_branch::patching_an_inactive_version_without_is_active_keeps_the_selected_version_active", "collection_version::updates::inactive_branch::patching_an_inactive_version_with_explicit_inactivity_keeps_the_selected_version_active", "collection_version::updates::inactive_branch::copying_is_active_onto_an_inactive_version_stores_the_validated_activity"]
+
+When a patch derives from an inactive version, the new version stays inactive when the patch omits `IsActive` or sets `IsActive: false`. The version selected by the collection name remains the only active version; deriving from an inactive branch never activates a second version alongside it.
+
 # `go.collection_version.patch.add_field.basic`: Added fields become queryable
 
 - **Parents:** ["go.collection_version.patch.add_field"]
@@ -122,7 +129,7 @@ Adding a `Boolean`, `String`, `DateTime` or `ID` (DocID) field by kind ID or by 
 - **Parents:** ["go.collection_version.patch.add_field.kind"]
 - **Scenarios:** ["collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob-substitution-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json-substitution-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json-with-add"]
 
-Adding a `Blob` or `JSON` field by kind ID or by name makes it queryable, and documents created afterwards store and return hex blobs and JSON values.
+Adding a `JSON` field by kind ID or by name makes it queryable, and documents created afterwards store and return JSON values. A patch adding a `Blob` field without piece settings is refused: every `Blob` field states how it is cut (`defra.blob.pieces.enforced`), so a patch naming one with no `Pieces` fails with `@pieces is required on a Blob field` and nothing is stored.
 
 # `go.collection_version.patch.add_field.kind.invalid`: Invalid kinds
 
@@ -484,7 +491,106 @@ A view's items are not indexed, so a unique index a view declares refuses nothin
 - **Parents:** ["go.view"]
 - **Scenarios:** ["view::simple::with_policy::add_view_with_an_unknown_policy_fails_and_creates_no_view", "view::simple::with_multiple_sources::add_view_with_two_source_selections_fails_and_creates_no_view"]
 
-`AddView`, `RefreshViews` and the downsample GC answer the same through the embedded node, FFI, the CLI, the embedded node's HTTP server and the HTTP server `defradb start` runs. `AddView` checks, in this order, and stops at the first refusal: the caller holds `add-view`; the SDL parses against the known collections, those the transaction created included (`view SDL parse error: <reason>`); the source query parses and selects exactly one source (`view query parse error: <reason>`, `invalid view query: no selections found`, `invalid view query: multiple selections found`); a lens CID, when given, is not blank (`cid too short`); no view field is a chunk; each downsample definition is valid (`invalid downsample definition: <reason>`); on a node with document ACP, each `@policy` names a policy and resource the node holds (`schema policy validation error: policyID specified does not exist with acp` for an unknown policy); and the acting identity is a DID (`malformed acting identity: <reason>`). It then creates every view of the SDL or none (`create view collection error: <reason>`; a lens CID the node holds no lens for fails with `lens CID not found: <cid>`), and builds the materialized views and bootstraps the downsamples once that commit lands (`refresh materialized views error: <reason>`, `bootstrap downsample collections error: <reason>`). `RefreshViews` checks `refresh-view` and fails with `refresh materialized views error: <reason>`; the GC checks `gc-view`.
+`AddView`, `RefreshViews` and the downsample GC answer the same through the embedded node, FFI, the CLI, the embedded node's HTTP server and the HTTP server `defradb start` runs. `AddView` checks, in this order, and stops at the first refusal: the caller holds `add-view`; the SDL parses against the known collections, those the transaction created included (`view SDL parse error: <reason>`); the source query parses and selects exactly one source (`view query parse error: <reason>`, `invalid view query: no selections found`, `invalid view query: multiple selections found`); a lens CID, when given, is not blank (`cid too short`); no view field is a chunk; on a node with document ACP, each `@policy` names a policy and resource the node holds (`schema policy validation error: policyID specified does not exist with acp` for an unknown policy); and the acting identity is a DID (`malformed acting identity: <reason>`). In the write transaction it validates each downsample definition (`invalid downsample definition: <reason>`). It then creates every view of the SDL or none (`create view collection error: <reason>`; a lens CID the node holds no lens for fails with `lens CID not found: <cid>`), and builds the materialized views and bootstraps the downsamples before commit (`refresh materialized views error: <reason>`, `bootstrap downsample collections error: <reason>`). `RefreshViews` checks `refresh-view` and fails with `refresh materialized views error: <reason>`; the GC checks `gc-view`.
+
+# `defra.view.add_checks.acp_cleanup.storage_failure`: An unwritable cleanup marker returns its error
+
+- **Parents:** ["defra.view.add_checks"]
+- **Scenarios:** ["access::external_view_stale_cleanup::an_unwritable_cleanup_tombstone_returns_its_error_without_spinning"]
+- **Scope:** "crate test: testo clients cannot inject persistent private ACP cleanup tombstone write failures"
+
+When the waiter cannot write the tombstone for a released cleanup claim, AddView returns the storage error through recovery. It does not retry the unchanged marker indefinitely, and cleanup retains any obligation it cannot finish. The injected failure answers `view cleanup tombstone write failed`.
+
+# `defra.view.add_checks.acp_cleanup.live_recovery`: A landed live view is visible without restart
+
+- **Parents:** ["defra.view.atomic_materialization.actions.indeterminate"]
+- **Scenarios:** ["access::external_view_cleanup::an_unknown_commit_of_a_live_view_restores_its_catalog_entry"]
+- **Scope:** "crate test: testo clients cannot suppress commit callbacks and lose a commit answer"
+
+When a live AddView commit lands without its reply or catalog callbacks, the retired standalone cleanup obligation proves it landed. Recovery reloads the catalog before returning the original indeterminate error, even though no refresh action exists. A reload failure is reported without undoing the landed registration.
+
+# `defra.view.add_checks.acp_cleanup.partial`: A failed AddView undoes the registrations it created
+
+- **Parents:** ["defra.view.add_checks"]
+- **Scenarios:** ["access::external_view_cleanup::a_view_list_refused_part_way_undoes_the_registrations_before_it", "access::external_view_cleanup::a_request_bound_add_view_keeps_its_delegation_for_cleanup", "access::external_view_cleanup::a_lost_registration_answer_undoes_every_object_the_provider_holds", "access::external_view_cleanup::a_refused_view_registration_does_not_undo_a_same_actor_registration_from_a_twin", "access::external_view_cleanup::a_partial_twin_keeps_only_the_object_its_view_uses", "access::external_view_retry::an_owned_registration_survives_a_cleanup_wait_until_failure", "access::external_view_snapshot::discarding_an_explicit_add_view_undoes_its_registration", "access::external_view_snapshot::committing_an_explicit_add_view_keeps_its_registration", "access::external_view_outcome::a_legacy_view_attempt_survives_a_miss_but_accepts_its_exact_handoff", "access::external_view_outcome::a_deleted_worker_handoff_is_retired_from_its_durable_db_receipt_after_reopen", "access::external_view_outcome::a_live_view_keeps_unattributed_cleanup_owed_without_a_refresh_action", "access::external_view_outcome::explicit_view_abort_keeps_cleanup_owed_if_the_provider_cannot_undo_it"]
+- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs, external_view_retry.rs, external_view_snapshot.rs and external_view_outcome.rs: testo clients cannot inject these external ACP and transaction-cleanup faults or seed a legacy private recovery checkpoint"
+
+Cleanup uses provider evidence that identifies the registrations created by this AddView, not the creator DID or an error's failure index. An object the provider attributes to this request is owed cleanup unless a committed view now uses it. A provider that registers the first view and refuses the second, or one that applies the whole list and loses the answer, must clean up all of this request's registrations when its evidence and cleanup authority are available. A same-creator twin's registration is not evidence of this request's creation and must not be removed on that basis. A request-bound delegation reaches the provider as request-bound for both the registration and the cleanup that undoes it.
+
+Waiting for cleanup invalidates prepared provider answers, not the request's record of objects it registered. If a later provider check skips an already-owned object and the request then fails, that earlier registration is still undone. If settling a stale cleanup marker fails, AddView returns that storage error through its recovery path rather than repeatedly retrying the unchanged marker; cleanup keeps its durable obligation.
+
+When an explicit AddView statement succeeds, its transaction owns the prepared registrations until commit. Discarding or aborting that transaction undoes its registrations unless a committed view uses them. Committing keeps those registrations.
+
+Every external AddView registration records its cleanup obligation before the provider call, including live-only and explicit AddView without a refresh action. A provider result without attribution keeps the corresponding obligation, and a failed cleanup does not clear it. Live autocommit retires the obligation with the view commit; an explicit commit retires it from a commit callback, so losing that callback does not lose the obligation.
+
+# `defra.view.add_checks.acp_cleanup.twin`: Cleanup cannot take an object from a committed twin AddView
+
+- **Parents:** ["defra.view.add_checks"]
+- **Scenarios:** ["access::external_view_cleanup::a_losing_add_view_keeps_the_object_its_committed_twin_uses", "access::external_view_cleanup::a_twin_add_view_started_during_cleanup_keeps_its_object", "access::external_view_cleanup::a_stale_cleanup_claim_does_not_hang_the_next_add_view", "access::external_view_retry::a_provider_answer_from_before_cleanup_is_checked_again_before_commit", "access::external_view_generations::a_legacy_tombstone_cannot_make_a_delayed_owner_answer_current", "access::external_view_generations::a_view_cleanup_generation_is_not_reused_after_reopening_the_store"]
+- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs, external_view_retry.rs and external_view_generations.rs: no testo client orders a second AddView between cleanup's catalog read and provider unregistration"
+
+An AddView writes a per-view ACP registration claim in the transaction that defines the view. Cleanup changes the same claim to `cleaning` only after a validated catalog scan shows no active view uses the object. A twin AddView that races the claim conflicts, waits for cleanup to finish, registers the object again, and commits its own claim. A finished cleanup leaves a tombstone that makes the next AddView check the provider again, and an unreachable claim left by a stopped process is settled as a tombstone rather than waited on forever. Cleanup therefore never unregisters an object a committed twin depends on.
+
+Cleanup generations come from the engine's durable allocator and do not repeat after the store is reopened. Their encoding is distinct from legacy process-local tokens, so an old tombstone cannot match a new cleanup. A delayed provider answer is checked again after cleanup even if it observed a legacy tombstone before the call. Prepared inputs retain only the latest answer for each requested schema list, without forgetting registrations the request owns.
+
+# `defra.view.atomic_materialization`: View materialization is part of the statement
+
+- **Parents:** ["go.view", "go.txn.definitions"]
+- **Scenarios:** ["txn::view_materialization::add_view_builds_from_the_callers_pending_writes", "txn::view_materialization::refresh_replaces_the_cache_at_the_statement_and_can_be_discarded", "txn::view_materialization::downsample_bootstrap_sees_a_source_created_in_the_transaction", "txn::view_materialization::explicit_refresh_conflict_preserves_the_newer_cache", "txn::view_materialization::a_downsample_added_in_the_transaction_checks_its_later_source_writes"]
+
+`AddView` builds materialized caches and bootstraps downsample windows from the caller's transaction, including its prior writes. `RefreshViews` replaces every selected cache together, from the state at the statement, not from writes made later before commit. Both operations are visible to later requests in the same transaction and invisible outside it until commit. A later write in the same transaction to the source of a downsample that transaction added is checked against that downsample as it is after commit: a sample in a bucket the bootstrap closed is refused with `late data is not accepted for downsample source '<source>': timestamp '<time>' falls in closed bucket '<bucket>'`, and a sample in a later bucket is accepted. Discard leaves the old state. Autocommit conflicts retry the whole operation from fresh reads; explicit commit conflicts are returned to the caller as a transaction conflict. No materialization runs after commit.
+
+# `defra.view.atomic_materialization.downsample_lifecycle`: Source writes follow the live staged downsample
+
+- **Parents:** ["defra.view.atomic_materialization"]
+- **Scenarios:** ["txn::view_materialization::downsample_lifecycle::patching_a_downsample_off_stops_checking_source_writes", "txn::view_materialization::downsample_lifecycle::patching_a_downsample_back_on_checks_source_writes", "txn::view_materialization::downsample_lifecycle::deleting_a_staged_downsample_stops_checking_source_writes", "txn::view_materialization::downsample_lifecycle::deleting_a_renamed_staged_downsample_stops_checking_source_writes", "txn::view_materialization::downsample_lifecycle::deactivating_a_staged_downsample_stops_checking_source_writes", "txn::view_materialization::downsample_lifecycle::uncaching_a_staged_downsample_keeps_checking_source_writes"]
+
+Within one explicit transaction, source writes use the latest active definitions of downsamples the transaction created. Patching the downsample directives off, deleting the view, or setting `IsActive` to false stops enforcing that view's source-write rules. A value-only update to its source is then allowed. Patching the directives back on restores the check and its `downsample source '<source>': '<time field>' and '<value field>' must be updated together` error. Cache invalidation, including creating an index on the staged view, keeps the current definition and its closed buckets: a write into a bucket the bootstrap closed still fails with `late data is not accepted for downsample source '<source>'`. Rolling back a statement restores the staged definitions along with the collection cache.
+
+# `defra.view.atomic_materialization.failure`: Failed view materialization restores the statement
+
+- **Parents:** ["defra.view.atomic_materialization"]
+- **Scenarios:** ["txn::view_materialization::failed_autocommit_refresh_keeps_the_previous_cache", "txn::view_materialization::failed_refresh_in_txn_keeps_the_cache_and_earlier_writes"]
+
+A build, refresh or bootstrap error leaves the previous definitions and caches intact. In an explicit transaction it does not undo earlier successful statements.
+
+# `defra.view.atomic_materialization.actions`: View refresh actions report independent outcomes
+
+- **Parents:** ["defra.view.atomic_materialization"]
+- **Scenarios:** ["txn::view_materialization::autocommit_add_view_completes_its_refresh_action", "txn::view_materialization::failed_refresh_in_txn_leaves_a_visible_action", "txn::view_materialization::failed_autocommit_add_view_leaves_a_visible_action", "collection::refresh::list_actions::refresh_collection_list_action_records_error_against_refresh_action"]
+
+Refresh action records are visible outside the caller transaction. A refresh reports IN_PROGRESS while building a view, clears its record on success, and retains an error (including `collection not found`) when that view fails. Discarding the caller transaction rolls back cache changes and leaves the action outcome intact. If autocommit cannot register every selected action, no new action records are published. An autocommit AddView registers one refresh action per materialized view across all attempts and publishes COMPLETED once the view and its cache commit. A terminal failure after registration retains an ERRORED action without publishing COMPLETED.
+
+# `defra.view.atomic_materialization.actions.refusal`: A refused refresh preserves its previous action
+
+- **Parents:** ["defra.view.atomic_materialization.actions"]
+- **Scenarios:** ["txn::view_materialization::a_refused_inactive_refresh_preserves_the_previous_action", "view::ops::a_refused_inactive_selection_keeps_the_previous_action_record"]
+
+Refresh validates its selector and the caller's refresh permission before claiming any action, in the transaction that claims it. An inactive selection still returns `refreshing inactive collection version <version> is not supported: the view cache is rebuilt from the active schema, so it would not hold the requested version`. A refused selector or permission check leaves every previous action status and reason unchanged, because the request never began a build.
+
+# `defra.view.add_checks.acp_cleanup.explicit_snapshot`: An explicit AddView does not wait on its own snapshot
+
+- **Parents:** ["defra.view.add_checks.acp_cleanup.twin"]
+- **Scenarios:** ["access::external_view_snapshot::an_explicit_add_view_returns_when_its_snapshot_holds_a_cleanup_claim"]
+- **Scope:** "crate tests in crates/database/db/tests/access/external_view_snapshot.rs: no testo client can seed an external ACP cleanup claim inside a caller-owned transaction snapshot"
+
+An AddView whose explicit transaction snapshot holds a cleanup claim returns the typed cleanup error `view ACP cleanup is in progress; retry the transaction after cleanup completes`. It does not wait and retry the unchanged snapshot, and never requests provider registration while that claim is visible. The failed statement leaves no view or registration and restores its savepoint, so the caller can still commit its earlier statements. Autocommit can wait and try a fresh transaction.
+
+# `defra.view.atomic_materialization.actions.indeterminate`: An uncertain AddView does not leave an unfinished refresh action
+
+- **Parents:** ["defra.view.atomic_materialization.actions"]
+- **Scenarios:** ["access::external_view_cleanup::an_add_view_whose_commit_is_unknown_keeps_its_registration", "access::external_view_cleanup::an_add_view_whose_commit_did_not_land_ends_its_refresh_action", "access::external_view_cleanup::a_refresh_whose_commit_landed_leaves_no_failed_action", "access::external_view_outcome::a_landed_add_view_is_not_failed_when_its_action_read_fails", "access::external_view_outcome::an_unlanded_add_view_settles_when_its_action_read_fails", "access::external_view_outcome::a_landed_refresh_is_not_failed_when_its_action_read_fails", "access::external_view_outcome::an_unlanded_refresh_settles_when_its_action_read_fails", "access::external_view_outcome::a_landed_add_view_reports_completion_without_commit_callbacks", "access::external_view_outcome::a_landed_refresh_reports_completion_without_commit_callbacks", "access::external_view_outcome::a_replaced_or_older_journal_cannot_forget_a_released_view_attempt", "access::external_view_outcome::an_unlanded_add_view_recovers_after_both_outcome_paths_fail", "access::external_view_outcome::an_unlanded_refresh_recovers_after_both_outcome_paths_fail", "access::external_view_outcome::a_landed_add_view_recovers_after_both_outcome_paths_fail", "access::external_view_outcome::a_landed_refresh_recovers_after_both_outcome_paths_fail", "access::external_view_outcome::view_maintenance_leaves_a_live_action_batch_alone", "access::view_outcome_delivery::embedded_recovery_reaches_a_batch_behind_four_active_leases", "access::view_outcome_delivery::a_landed_acknowledgment_with_a_lost_reply_does_not_repeat_completion", "access::view_outcome_delivery::an_acknowledgment_failure_does_not_publish_a_second_completion", "access::view_checkpoint_failure::a_failed_initial_refresh_checkpoint_settles_the_action", "access::view_checkpoint_failure::a_failed_registration_plan_cancellation_settles_the_action"]
+- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs, external_view_outcome.rs, view_outcome_delivery.rs and view_checkpoint_failure.rs: testo cannot inject lost commit answers and action-state read failures, recovery leases and acknowledgment failures, or replace a private provider journal while retaining the database checkpoint. The checkpoint and cancellation cases are internal storage-fault tests using private injection inaccessible to testo. Client-visible action lifecycles are tested in testo under the parent requirement."
+
+If an AddView or RefreshViews commit answers indeterminate, its durable refresh-action record decides whether the commit landed. When the record is gone, the commit that deleted it landed, so the view, cache replacement and ACP registration stay. When the record is still present, the view commit did not land; cleanup removes the ACP registration and changes the refresh action to ERRORED, never leaving IN_PROGRESS work nobody is doing.
+
+A transient failure reading that outcome is not evidence of a failed commit. Both operations must resolve the actual durable outcome: a landed commit must not acquire an ERRORED record, and an unlanded one must still settle its action and undo its own ACP registration.
+
+A failed initial refresh checkpoint or registration-plan cancellation must also reconcile the existing refresh action, rather than leave it IN_PROGRESS with no execution responsible for it. If reconciliation cannot finish, the durable obligation remains available for recovery.
+
+If both the outcome read and its reconciliation transaction fail, the durable batch remains owed. Once storage recovers, node maintenance can settle the action, including after restart, without taking an active request's lease or letting a new execution reuse the unsettled action keys. When the interrupted request's error was not recorded, an unlanded action retains `view execution was interrupted before its outcome could be recorded`. ACP cleanup is separate from that status: the batch records ownership information before attempting materialization. A provider call whose receipt was lost remains unresolved unless evidence identifies this attempt's registration. Provider cleanup still requires authority for the exact command; neither a matching owner DID nor an unsupported unregister operation proves cleanup.
+
+When an indeterminate commit landed without dispatching its commit callbacks, both operations restore the collection cache from durable state before publishing COMPLETED for every recovered action, including when the first outcome read fails. A missing durable action record must not silently suppress completion events. A failed cache reload does not announce completion or undo the landed operation.
 
 # `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
 
@@ -499,6 +605,13 @@ and leaves the previous rows visible.
 Concurrent refreshes can evaluate different source snapshots. An older
 evaluation can still publish after a newer one, including when its cache write
 retries. Preserving source snapshot order at publication is follow-up work.
+
+# `defra.view.query.streaming_cache`: Query a materialized view a page at a time
+
+- **Scenarios:** ["view::simple::streaming_cache::materialized_view_filters_orders_and_limits_a_large_cache", "view::simple::streaming_cache::a_view_orders_by_a_field_it_does_not_return", "view::simple::streaming_cache::a_materialized_view_query_reads_its_cache_a_bounded_page_at_a_time", "view::simple::streaming_cache::a_corrupt_materialized_view_cache_row_fails_the_query"]
+- **Scope:** "The corrupt-row case and the paging instrumentation run on an in-process node because no client write path can create a malformed cache row and no client configures a counting store."
+
+A query of a materialized view reads its cache a bounded page at a time, with one storage boundary crossing per page, and applies its filter, order and limit without first collecting the whole cache. An ordered query without a limit buffers every matching row before sorting, so it may hold the whole cache when every row matches; an ordered query with a limit and offset retains at most `limit + offset` rows while scanning. A cached row that cannot be decoded fails the query with `materialized view '<view>' cache row <position> could not be decoded: <reason>` instead of disappearing from the result.
 
 # `defra.wasm.collection_objects`: The wasm client returns Go-shaped collection version objects
 
@@ -590,7 +703,7 @@ Deleting, deactivating or dematerializing the active view removes its refresh ac
 
 An old refresh cannot block a new version's refresh or overwrite or clear its action record. This holds both for a replacement and when `PatchCollection` adds a field to a view, keeping the collection ID and making a new version active. If the selected version is no longer active at registration or publication, the refresh fails with `collection not found. collection version: <version ID>` naming the selected version.
 
-Activating a version retires the previous refresh even when the patch starts from an inactive sibling or the activated version is not materialized. If the displaced refresh queries a field absent from the sibling, it fails (for example, `Cannot query field "note" on type "UserView".`) without restoring its action. Deactivating and reactivating the same version also invalidates a refresh that already selected its generation but has not yet recorded its start.
+Activating a version retires the previous refresh even when the patch starts from an inactive sibling (by setting `IsActive: true` in the patch) or the activated version is not materialized. Patching an inactive sibling without writing `IsActive` keeps the derived version inactive and does not retire the active version's refresh. If the displaced refresh queries a field absent from the sibling, it fails (for example, `Cannot query field "note" on type "UserView".`) without restoring its action. Deactivating and reactivating the same version also invalidates a refresh that already selected its generation but has not yet recorded its start.
 
 # `defra.collection_version.transaction_branch_ids`: Branch IDs are stable inside a transaction
 
@@ -652,7 +765,9 @@ A node with no background job configured refreshes every `@downsample` view on
 its own: once a window closes, the view's rows appear without `RefreshViews`.
 The job idles when no cached collection declares a downsample interval, and a
 collection that starts declaring one — added after a period with none — is
-picked up by the running job, not only by a node that started with it.
+picked up by the running job, not only by a node that started with it. This
+downsample job is the only automatic view refresh path; there is no separate
+`RefreshViews` scheduler for downsampled views.
 
 # `defra.downsample.sum.integer_window`: Integer downsample sums use the completed window total
 

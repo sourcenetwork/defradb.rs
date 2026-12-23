@@ -148,8 +148,8 @@ pub struct NodeInitOptions {
     /// Comma-separated pinc hubs topics run through, each
     /// `<peer id>@<address>` with one address (`<ip>:<port>` for the hub's
     /// UDP socket, `tcp://`, `ws://` or `wss://` for a stream carrier), at
-    /// most four. Topic broadcasts and the KMS key exchange reach peers only
-    /// through a hub.
+    /// most four. With none, topic broadcasts and the KMS key exchange go
+    /// directly to connected peers.
     pub pinc_hubs: *const c_char,
     /// Comma-separated peer ids allowed to open an inbound connection. Empty
     /// admits every peer.
@@ -397,6 +397,9 @@ pub struct NodeInitOptions {
     /// The Ed25519 public key of the home's creator, 32 bytes in hex (an `0x`
     /// prefix is allowed), which holds term 0.
     pub vera_home_creator: *const c_char,
+    /// Maximum completion events handled at once by the event dispatcher.
+    /// Zero means use the default (16).
+    pub max_active_completions: usize,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -490,6 +493,7 @@ impl Default for NodeInitOptions {
             vera_home_activation_commitment: ptr::null(),
             vera_home_committee: ptr::null(),
             vera_home_creator: ptr::null(),
+            max_active_completions: 0,
         }
     }
 }
