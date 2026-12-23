@@ -6,7 +6,8 @@ import ViewBlockEncoding
 /-
 # ViewSyncMessages: the view sync messages, their byte forms, and the group fetch's pages
 
-The story, in plain words. Stage 2 moves a view between nodes with six messages:
+The story, in plain words. Stage 2 moves a view between nodes with eight messages. Six are
+written here, field by field:
 - `ViewPush`: the view (its collection ID and definition CID), a group header's bytes, the
   view items' bytes in output-index order when their total is within the inline budget, and
   `deferred`, true when the items were left out because they pass it;
@@ -22,11 +23,18 @@ The story, in plain words. Stage 2 moves a view between nodes with six messages:
 - `ViewLeafSetRequest`: the view, the grouping ID, and the leaf hash whose set the asker lacks;
 - `ViewLeafSetReply`: the CIDs of the leaf's set, or none when the responder keeps no set for
   that leaf.
+Two more are signed the same way, and their fields are the existing ones, so they are named
+and not written out here:
+- the view pull request, naming the view whose output the puller asks for, which the pull
+  answer above answers;
+- the reply to a direct push: an acknowledgement, or a refusal naming its reason
+  (`ArrivalRefusal`). The pusher counts it as an answer only when its signer is the
+  replicator the push was addressed to, since a refusal stops the push's retries.
 Each is a DAG-CBOR map, and each carries its sender's peer ID, its public key and a signature
-over the message's bytes written with the signature empty, under the keys `SenderID`, `Pubkey`
+over the message's bytes written without the `Signature` key (`preimage`), under the keys `SenderID`, `Pubkey`
 and `Signature` that `PushLogRequest` and `DocSyncRequest` use (`Signer`): the receiver knows
 which peer sent it. Unlike theirs, the signature is required: a view message without one is
-refused (`defra.view.sync.messages_signed`). That is not the
+taken as never received, dropped without a reply (`defra.view.sync.messages_signed`). That is not the
 version's attestation, which stage 2 leaves out: the versions a message carries are unsigned
 (#4055).
 
@@ -54,6 +62,14 @@ The proofs:
 - `page_split`, `page_whole_entries`, `page_bound`, `page_nonempty`: a page is a run of whole
   entries from the front, within the byte budget unless it is one entry larger than the
   budget, never empty while entries remain;
+- `preimage_omits_signature`, `preimage_ne_empty_signature`, `*.preimage_sig`: the bytes a
+  signature covers leave the `Signature` key out, are not the message with an empty signature
+  written in, and do not depend on the signature;
+- `heard_binds_sender`, `heard_needs_signature`, `forged_sender_not_heard`: a message is heard
+  only when its signature is present and verifies over the preimage, its key derives its
+  `SenderID`, and that is the transport peer it came from; RED witness
+  `red_unbound_key_hears_forgery`: a check of the signature alone hears a peer that signs
+  with a key of its own under another node's `SenderID`;
 - `fetch_all`: asking from 0 and then from each reply's `next` returns every entry of the
   group exactly once, in index order.
 
@@ -64,13 +80,15 @@ Rust this stands for:
   message shapes these follow;
 - `crates/database/p2p/src/message/signed.rs` `SignedMessage`, `encode_signed`,
   `signing_bytes`, and `crates/database/pinc/src/message_signer.rs`
-  `MessageSigner::sign`, `verify_signed`: `Signer`, the bytes it signs (the
-  message written with the signature empty), and the receiver's refusal of a
-  missing, empty or failing signature;
-- `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a refused push gets;
+  `MessageSigner::sign`, `verify_signed`: `Signer`, the bytes it signs (`preimage`: the
+  message written without its `Signature` key), the receiver's refusal of a missing, empty
+  or failing signature, and the binding of the key to the `SenderID` and the transport
+  peer, which `heard` follows, as `crates/database/pinc/src/serve.rs` `verify_signed_sender`
+  checks for `PushLogRequest`;
+- `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a signed push the receiver will not take gets;
 - `crates/database/p2p/src/message/view.rs` `ViewRef` (`ViewRef`) and `ViewPullAnswer`
   (`PullAnswer`, its `Served` read back by `ViewPullAnswer::served`), with `ViewPullRequest`,
-  the request the pull's stream opens with, which this model does not cover;
+  the request the pull's stream opens with, signed and verified as every view message is;
 - `crates/database/p2p/src/message/view_push.rs` `ViewPush` (`ViewPush`), built by
   `ViewPush::of_version` (`mkPush`) within the inline budget `VIEW_PUSH_INLINE_BUDGET`
   (`inlineBudget`);
@@ -363,7 +381,7 @@ structure ViewRef where
   defn : CidV1
 
 -- Who sent a message, as every P2P message says: its peer ID, its public key, and its
--- signature over the message's bytes written with the signature empty.
+-- signature over the message's bytes written without the `Signature` key (`preimage`).
 structure Signer where
   -- The sender's peer ID, as text.
   sender : Text
@@ -1238,5 +1256,170 @@ theorem fetch_all (budget : Nat) (l : List Entry) (hs : l.Pairwise (fun a b => a
       simp only [List.head?_cons, Option.map_some']
       -- By the same claim, one request fewer.
       rw [fetch_all budget l hs fuel x.1 hlen', hnext, hsplit]
+
+/-! ## The signing preimage: the message without its `Signature` key -/
+
+-- The bytes a signature covers: the message's map with the `Signature` entry left out, not
+-- written with empty bytes. Rust's `sign_with_transport` sets the signature to `None` and the
+-- field is skipped when `None`; Go's `omitempty` leaves it out the same way.
+def preimage : Wire → Wire
+  -- A map: every entry but the signature's.
+  | .map es => .map (es.filter (fun e => e.1 ≠ kSignature))
+  -- Anything else: no message is anything else, so it stays as it is.
+  | w => w
+
+-- No `Signature` entry survives in the entries the preimage keeps.
+theorem field_signature_filter (es : List (Text × Wire)) :
+    field kSignature (es.filter (fun e => e.1 ≠ kSignature)) = none := by
+  -- One entry at a time.
+  induction es with
+  -- None: nothing to find.
+  | nil => rfl
+  -- A first entry: dropped if it is the signature, kept and passed over otherwise.
+  | cons e rest ih =>
+    -- Put the rest's claim in the same form the goal takes.
+    simp only [ne_eq, decide_not] at ih
+    -- Split on whether the entry is the signature.
+    by_cases h : e.1 = kSignature
+    -- It is: the filter drops it, and the rest holds none.
+    · simpa [List.filter, h] using ih
+    -- It is not: the lookup passes over it to the rest, which holds none.
+    · simpa [List.filter, h, field] using ih
+
+-- The preimage of a map holds no `Signature` key at all.
+theorem preimage_omits_signature (es : List (Text × Wire)) :
+    ∃ es', preimage (.map es) = .map es' ∧ field kSignature es' = none :=
+  -- The kept entries, which hold no signature.
+  ⟨_, rfl, field_signature_filter es⟩
+
+-- The preimage is not the message written with an empty signature: that map holds one
+-- entry more, a `Signature` key with empty bytes, which the preimage leaves out.
+theorem preimage_ne_empty_signature (es : List (Text × Wire)) :
+    preimage (.map es) ≠ .map (es.filter (fun e => e.1 ≠ kSignature) ++ [(kSignature, .bytes ⟨[], rfl⟩)]) := by
+  -- Suppose they were the same map.
+  intro h
+  -- Then they hold the same entries.
+  simp only [preimage, Wire.map.injEq] at h
+  -- But one list is the other with an entry more, so their lengths differ.
+  have hl := congrArg List.length h
+  -- One more than itself: impossible.
+  simp at hl
+
+-- A push's preimage does not depend on its signature: the signer signs bytes that are fixed
+-- before the signature exists.
+theorem ViewPush.preimage_sig (p : ViewPush) (g : ByteStr) :
+    preimage ({ p with signer := { p.signer with sig := g } } : ViewPush).toWire = preimage p.toWire := by
+  -- The signature is the one entry the preimage drops.
+  simp [preimage, ViewPush.toWire, List.filter, kSignature, kView, kItems, kPubkey, kHeader,
+    kSender, kDeferred]
+
+-- A pull answer's preimage does not depend on its signature.
+theorem PullAnswer.preimage_sig (a : PullAnswer) (g : ByteStr) :
+    preimage ({ a with signer := { a.signer with sig := g } } : PullAnswer).toWire =
+      preimage a.toWire := by
+  -- Whatever it serves, the signature is the one entry dropped.
+  cases h : a.serves <;>
+    simp [preimage, PullAnswer.toWire, h, List.filter, kSignature, kView, kRoot, kCount,
+      kPubkey, kSender]
+
+-- A group request's preimage does not depend on its signature.
+theorem GroupRequest.preimage_sig (q : GroupRequest) (g : ByteStr) :
+    preimage ({ q with signer := { q.signer with sig := g } } : GroupRequest).toWire =
+      preimage q.toWire := by
+  -- The signature is the one entry dropped.
+  simp [preimage, GroupRequest.toWire, List.filter, kSignature, kFrom, kView, kGroup, kPubkey,
+    kHeader, kSender]
+
+-- A group reply's preimage does not depend on its signature.
+theorem GroupReply.preimage_sig (r : GroupReply) (g : ByteStr) :
+    preimage ({ r with signer := { r.signer with sig := g } } : GroupReply).toWire =
+      preimage r.toWire := by
+  -- Whether it serves the group or not, the signature is the one entry dropped.
+  cases h : r.page <;>
+    simp [preimage, GroupReply.toWire, h, List.filter, kSignature, kNext, kItems, kPubkey,
+      kHeader, kSender]
+
+-- A leaf-set request's preimage does not depend on its signature.
+theorem LeafSetRequest.preimage_sig (q : LeafSetRequest) (g : ByteStr) :
+    preimage ({ q with signer := { q.signer with sig := g } } : LeafSetRequest).toWire =
+      preimage q.toWire := by
+  -- The signature is the one entry dropped.
+  simp [preimage, LeafSetRequest.toWire, List.filter, kSignature, kLeaf, kView, kGroup, kPubkey,
+    kSender]
+
+-- A leaf-set reply's preimage does not depend on its signature.
+theorem LeafSetReply.preimage_sig (r : LeafSetReply) (g : ByteStr) :
+    preimage ({ r with signer := { r.signer with sig := g } } : LeafSetReply).toWire =
+      preimage r.toWire := by
+  -- The signature is the one entry dropped.
+  simp [preimage, LeafSetReply.toWire, List.filter, kSignature, kSet, kPubkey, kSender]
+
+/-! ## Whether a receiver hears a message: the signature, bound to the sender -/
+
+-- What checking a signature needs, as parameters: the signature check, and the peer ID a
+-- public key derives. Neither is proved here: they are the crypto library's.
+structure Crypto where
+  -- Whether a signature by a key verifies over some bytes' value.
+  verify : ByteStr → Wire → ByteStr → Bool
+  -- The peer ID a public key derives.
+  peerOf : ByteStr → Text
+
+-- Whether a receiver hears message `w` signed by `s` that arrived from transport peer `from`:
+-- the signature is there, verifies against the key over the preimage, the key derives the
+-- `SenderID`, and the `SenderID` is the peer it came from. Anything else is taken as never
+-- received.
+def heard (c : Crypto) (fromPeer : Text) (w : Wire) (s : Signer) : Bool :=
+  -- A signature, not an empty one.
+  !s.sig.val.isEmpty &&
+  -- That verifies over the bytes without the `Signature` key.
+  c.verify s.pubkey (preimage w) s.sig &&
+  -- A key that derives the sender's peer ID.
+  decide (c.peerOf s.pubkey = s.sender) &&
+  -- A sender that is the peer the message came from.
+  decide (s.sender = fromPeer)
+
+-- A heard message's key derives the peer it came from, and its `SenderID` names that peer.
+theorem heard_binds_sender (c : Crypto) (fromPeer : Text) (w : Wire) (s : Signer)
+    (h : heard c fromPeer w s = true) : c.peerOf s.pubkey = fromPeer ∧ s.sender = fromPeer := by
+  -- Each check passed.
+  simp only [heard, Bool.and_eq_true, decide_eq_true_eq] at h
+  -- The key derives the sender, which is the peer.
+  exact ⟨h.1.2.trans h.2, h.2⟩
+
+-- A heard message carries a signature that verifies over its preimage.
+theorem heard_needs_signature (c : Crypto) (fromPeer : Text) (w : Wire) (s : Signer)
+    (h : heard c fromPeer w s = true) :
+    s.sig.val ≠ [] ∧ c.verify s.pubkey (preimage w) s.sig = true := by
+  -- Each check passed.
+  simp only [heard, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at h
+  -- The first two are these.
+  exact ⟨h.1.1.1, h.1.1.2⟩
+
+-- A message whose key does not derive its `SenderID` is not heard, however well it is signed.
+theorem forged_sender_not_heard (c : Crypto) (fromPeer : Text) (w : Wire) (s : Signer)
+    (hf : c.peerOf s.pubkey ≠ s.sender) : heard c fromPeer w s = false := by
+  -- The key check fails.
+  simp [heard, hf]
+
+-- The check without the binding: the signature alone, as a receiver that skipped it would run.
+def heardSigOnly (c : Crypto) (w : Wire) (s : Signer) : Bool :=
+  -- A signature that verifies, and nothing about who holds the key.
+  !s.sig.val.isEmpty && c.verify s.pubkey (preimage w) s.sig
+
+-- RED (signature only): a peer that signs with a throwaway key of its own and names another
+-- node in `SenderID` is heard by a check of the signature alone, though its key derives
+-- neither that node nor, here, the `SenderID` it claims.
+theorem red_unbound_key_hears_forgery :
+    ∃ (c : Crypto) (w : Wire) (s : Signer),
+      heardSigOnly c w s = true ∧ c.peerOf s.pubkey ≠ s.sender ∧ heard c s.sender w s = false := by
+  -- Every signature verifies; every key derives the peer ID "a"; the message claims "b".
+  refine ⟨⟨fun _ _ _ => true, fun _ => ⟨[97], by decide⟩⟩, .null,
+    ⟨⟨[98], by decide⟩, ⟨[1], by decide⟩, ⟨[1], by decide⟩⟩, ?_, ?_, ?_⟩
+  -- The signature alone passes.
+  · rfl
+  -- The key derives "a", not "b".
+  · decide
+  -- The bound check does not hear it.
+  · decide
 
 end ViewSyncMessages

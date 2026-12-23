@@ -94,23 +94,18 @@ impl ViewPuller {
         .await
     }
 
-    /// `SyncDocuments` naming the view `view`: pulls from `peers` in turn,
-    /// round after round, until one pull completes, within `timeout`. A call
-    /// whose time runs out keeps what it admitted, and fails only if it
-    /// admitted nothing (`defra.view.sync.pull.sync_documents`).
+    /// `SyncDocuments` naming the view `view`, whose docIDs its caller
+    /// refused first (`refuse_doc_ids`): pulls from `peers` in turn, round
+    /// after round, until one pull completes, within `timeout`. A call whose
+    /// time runs out keeps what it admitted, and fails only if it admitted
+    /// nothing (`defra.view.sync.pull.sync_documents`).
     pub async fn sync(
         &self,
         view: &PulledView,
         name: &str,
-        doc_ids: &[String],
         peers: Vec<PeerId>,
         timeout: Duration,
     ) -> P2PResult<()> {
-        if !doc_ids.is_empty() {
-            return Err(P2PError::invalid_input(format!(
-                "view {name} is synced whole: SyncDocuments takes no docIDs for a view"
-            )));
-        }
         if peers.is_empty() {
             return Err(P2PError::transport("no connected peers to sync with"));
         }
@@ -318,6 +313,19 @@ impl ViewPuller {
 /// The worker a view's admissions and switch transactions run on.
 fn admission_target(view: u32) -> Target {
     Target::Key(u64::from(view).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+}
+
+/// Refuses a `SyncDocuments` naming the view `name` with docIDs: a view is
+/// synced whole. The first of its errors, before the view listing's `Sync`
+/// reason and before the view being maintained here
+/// (`ViewEligibilityRule`'s `syncDocumentsError`).
+pub fn refuse_doc_ids(name: &str, doc_ids: &[String]) -> P2PResult<()> {
+    if doc_ids.is_empty() {
+        return Ok(());
+    }
+    Err(P2PError::invalid_input(format!(
+        "view {name} is synced whole: SyncDocuments takes no docIDs for a view"
+    )))
 }
 
 /// One pull's walk, from its first page of differences to its last.
