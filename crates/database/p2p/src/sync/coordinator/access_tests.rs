@@ -3022,10 +3022,18 @@ async fn a_doc_sync_follower_failure_reaches_the_requester() {
         );
         let replies = handle.doc_sync_replies();
         assert_eq!(replies.len(), before + 1, "paged={paged}");
+        let err_message = replies.last().unwrap().err_message.as_deref();
         assert_eq!(
-            replies.last().unwrap().err_message.as_deref(),
-            Some("head provider error: cutter hash mismatch"),
+            err_message,
+            Some(crate::error::DOC_SYNC_FAILED_MESSAGE),
             "paged={paged}: requester must be told the follower lookup failed"
+        );
+        let message = err_message.unwrap();
+        assert!(
+            !message.contains("cutter hash mismatch")
+                && !message.contains("head provider")
+                && !message.contains("Article"),
+            "paged={paged}: reply must not leak internal detail: {message:?}"
         );
     }
 }

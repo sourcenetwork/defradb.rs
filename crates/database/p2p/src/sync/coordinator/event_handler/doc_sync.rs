@@ -7,7 +7,7 @@ use futures::future::join_all;
 use super::super::authorizer::AccessAuthorizer;
 use super::super::dag_context::{block_context_from_data, DagFetchContext};
 use super::super::SyncCoordinator;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, DOC_SYNC_FAILED_MESSAGE};
 use crate::message::{DocSyncItem, DocSyncReply, DocSyncRequest, MAX_DOC_IDS};
 use crate::signing::sign_with_transport;
 use crate::sync::doc_sync_continuation::DocSyncExpectation;
@@ -175,7 +175,7 @@ impl SyncCoordinator {
                         error = %error,
                         "Failed to find documents following a DocSync document"
                     );
-                    let reply = DocSyncReply::error(&request.message_id, &error.to_string());
+                    let reply = DocSyncReply::error(&request.message_id, DOC_SYNC_FAILED_MESSAGE);
                     self.send_doc_sync_reply(&peer_id, token, reply).await?;
                     return Err(error);
                 }
@@ -208,7 +208,7 @@ impl SyncCoordinator {
                                 "Failed to find documents following a DocSync document"
                             );
                             let reply =
-                                DocSyncReply::error(&request.message_id, &error.to_string());
+                                DocSyncReply::error(&request.message_id, DOC_SYNC_FAILED_MESSAGE);
                             self.send_doc_sync_reply(&peer_id, token, reply).await?;
                             return Err(error);
                         }
