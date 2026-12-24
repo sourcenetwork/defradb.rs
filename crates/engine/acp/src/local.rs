@@ -245,6 +245,7 @@ impl LocalDocumentACP {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn add_actor_relationship(
         &self,
         requestor: &Did,
@@ -318,6 +319,7 @@ impl LocalDocumentACP {
         Ok(true)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn delete_actor_relationship(
         &self,
         requestor: &Did,

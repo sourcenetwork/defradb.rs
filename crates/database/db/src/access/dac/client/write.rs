@@ -86,57 +86,55 @@ where
                     "transaction-bound document authorization is unavailable",
                 )
             })?;
-        {
-            let changed = acp
-                .decide_relationship_change(
-                    &actor,
-                    resolved.target.clone(),
-                    &resolved.policy_id,
-                    &resolved.resource_name,
-                    doc_id,
-                    relation,
-                    *delete,
-                )
-                .await
-                .map_err(|error| wrap(error.into()))?;
-            if changed {
-                let prepared = match prepared {
-                    Some(Ok(prepared)) => prepared,
-                    Some(Err(reason)) => return Err(wrap(DocAcpError::Unprepared(reason.clone()))),
-                    None => {
-                        return Err(wrap(DocAcpError::Unprepared(
-                            "no operation was prepared for it".to_owned(),
-                        )))
-                    }
-                };
-                let systemstore = fetcher.transaction_systemstore().await?.ok_or_else(|| {
-                    query::QueryError::execution(
-                        "the transaction's system store is unavailable to record the change",
-                    )
-                })?;
-                let node = database.node_did().map(|did| did.to_string());
-                record_change(
-                    &systemstore,
-                    &resolved.policy_id,
-                    prepared,
-                    node.as_deref(),
-                    Some(&database.owed.requests),
-                )
-                .await
-                .map_err(wrap)?;
-                if !*delete {
-                    let collection_id = resolved.collection_id.clone();
-                    let doc = doc_id.clone();
-                    ctx.on_commit(OnCommit::Async(Box::new(move || {
-                        Box::pin(async move {
-                            publish_document_update(&database, &collection_id, &doc).await
-                        })
-                    })))?;
+        let changed = acp
+            .decide_relationship_change(
+                &actor,
+                resolved.target.clone(),
+                &resolved.policy_id,
+                &resolved.resource_name,
+                doc_id,
+                relation,
+                *delete,
+            )
+            .await
+            .map_err(|error| wrap(error.into()))?;
+        if changed {
+            let prepared = match prepared {
+                Some(Ok(prepared)) => prepared,
+                Some(Err(reason)) => return Err(wrap(DocAcpError::Unprepared(reason.clone()))),
+                None => {
+                    return Err(wrap(DocAcpError::Unprepared(
+                        "no operation was prepared for it".to_owned(),
+                    )))
                 }
+            };
+            let systemstore = fetcher.transaction_systemstore().await?.ok_or_else(|| {
+                query::QueryError::execution(
+                    "the transaction's system store is unavailable to record the change",
+                )
+            })?;
+            let node = database.node_did().map(|did| did.to_string());
+            record_change(
+                &systemstore,
+                &resolved.policy_id,
+                prepared,
+                node.as_deref(),
+                Some(&database.owed.requests),
+            )
+            .await
+            .map_err(wrap)?;
+            if !*delete {
+                let collection_id = resolved.collection_id.clone();
+                let doc = doc_id.clone();
+                ctx.on_commit(OnCommit::Async(Box::new(move || {
+                    Box::pin(async move {
+                        publish_document_update(&database, &collection_id, &doc).await
+                    })
+                })))?;
             }
-            return Ok(RelationshipChange {
-                existed: if *delete { changed } else { !changed },
-            });
         }
+        Ok(RelationshipChange {
+            existed: if *delete { changed } else { !changed },
+        })
     }
 }
