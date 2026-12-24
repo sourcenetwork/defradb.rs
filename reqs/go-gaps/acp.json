@@ -250,12 +250,8 @@
   {
     "id": "go.acp.dac.branchable.commits",
     "verdict": "partial",
-    "rust_tests": [
-      "crates/engine/query/tests/cross_object_read_path.rs::overlay_checker_applies_branchable_collection_fallback",
-      "crates/database/db/tests/collection/acp.rs::branchable_permissioned_with_identity_registers_collection_object_owned_by_creator",
-      "crates/database/db/tests/collection/acp.rs::branchable_permissioned_no_identity_registers_nothing_public"
-    ],
-    "evidence": "cross_object_read_path.rs:166-169 a public doc in a private branchable collection is denied to a stranger through the collection object; collection/acp.rs:243-247 a branchable collection created with identity registers a collection object owned by the creator",
+    "rust_tests": [],
+    "evidence": "none: the tests that showed it decided document access outside the policy's relationship log and were deleted with that evaluation",
     "note": "No query-level test: the commit counts (owner 4, stranger 0), a collection `reader` grant revealing public docs' commits while private docs stay hidden, and an identity-less branchable collection being public are not asserted."
   },
   {

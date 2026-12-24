@@ -11,8 +11,10 @@ arrives again after the document was registered.
 Only a collection the host opted in is registered on a receiver whose
 provider is its own; any other replica stays unregistered there.
 
-The code: `genesis_reader` and `register_signed_genesis` in
-`crates/database/db/src/merge/merge_handler/genesis_access.rs`, and the opt-in
+The code: `genesis_reader` in
+`crates/database/db/src/merge/merge_handler/genesis_access.rs` (the
+registration it fed was deleted: the relationship log alone writes access
+state, so this model is stale), and the opt-in
 check in `persist_merged_document` in
 `crates/database/db/src/merge/merge_handler/composite_persist.rs`. -/
 namespace EnrollmentGenesis

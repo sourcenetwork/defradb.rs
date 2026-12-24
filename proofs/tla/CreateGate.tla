@@ -20,8 +20,8 @@
 \* The code:
 \*   crates/database/db/src/write/autocommit/helpers.rs   register_created_doc (the
 \*       engine decides in the create's transaction)
-\*   crates/engine/acp/src/create_decision.rs             authorize_create_through (the
-\*       decision; Lean proves it equal to acp-rs's, proofs/lean/CreateDecision.lean)
+\*   (the local decision, deleted: the policy's relationship log decides a
+\*       create now, so this model is stale)
 \*   crates/database/db/src/write/create/gate.rs          create_gate (the anonymous
 \*       refusal)
 \*   crates/database/db/src/write/create.rs               record_create (on a node

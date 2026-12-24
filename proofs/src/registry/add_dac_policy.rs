@@ -8,7 +8,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Add DAC policy",
         name: "INV_NoPolicyWithoutPermission / INV_NoPolicyWithoutCreator / INV_NoInvalidPolicy / INV_NoPolicyWithoutAcp / INV_NoSilentFailure / INV_GoOrder",
         axis: Tla,
-        anchor: "crates/database/db/src/access/dac/mod.rs DB::add_dac_policy_as, DB::add_dac_policy_with_counter_as, DB::add_policy, parse, build; crates/database/db/src/access/dac/policies.rs DacPolicies::keep, DacPolicies::get",
+        anchor: "crates/database/db/src/access/dac/mod.rs DB::add_dac_policy_as, DB::add_dac_policy_with_counter_as, DB::add_policy, parse; crates/database/db/src/access/dac/policies.rs DacPolicies::get_in, DacPolicies::record",
         model_ref: "MC_DacPolicyAdd_{Green,Red_*}.cfg",
         tiers: &[Boundary],
         bound_by: "",

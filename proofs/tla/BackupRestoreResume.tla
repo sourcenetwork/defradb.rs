@@ -181,10 +181,10 @@
 \*   crates/engine/storage/src/stores/blockstore.rs write_blocks, where a put
 \*     of a block already stored changes nothing and a merged mark of a
 \*     missing block changes nothing;
-\*   crates/engine/acp/src/zanzibar/acp/document_acp.rs add_relationship, the
-\*     DocumentACP implementation on ZanzibarDocumentACP, which asks
-\*     has_relationship first and answers Ok(false) for a tuple that is
-\*     already there, so installing a relationship is idempotent; and
+\*   crates/engine/acp/src/zanzibar/acp/document_acp.rs decide_relationship_change,
+\*     which answers that a change changes nothing for a tuple that is
+\*     already there, so recording a relationship is idempotent (the
+\*     provider no longer writes tuples itself: this part is stale); and
 \*     delete_relationship, which checks the requestor's manage relation and
 \*     removes the tuple, and is the revoke the reconciliation replays;
 \*     crates/engine/acp/src/zanzibar/store/persistent.rs store_relationship,

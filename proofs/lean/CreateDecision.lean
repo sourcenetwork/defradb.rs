@@ -20,9 +20,9 @@ refused. Also: an arrow whose relation the document does not carry (its field
 was null) never holds, and a name that is not an arrow (which acp-rs refuses
 in `create`) never admits anything.
 
-Rust owner: `authorize_create` and `admits` in
-`crates/engine/acp/src/create_decision.rs`, over `RelationExpression` in
-`crates/building-blocks/zanzibar/src/expression/mod.rs`.
+Rust owner: none any more. The local create decision this models was deleted
+when the policy's relationship log became the only judge of a create; this
+model is stale.
 -/
 namespace CreateDecision
 

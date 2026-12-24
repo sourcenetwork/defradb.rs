@@ -26,9 +26,10 @@
 \* reader tuple gates the replica here; a branchable collection's own access
 \* decision still applies to it.
 \*
-\* The code: genesis_reader and register_signed_genesis in
-\* `crates/database/db/src/merge/merge_handler/genesis_access.rs`; the opt-in
-\* check before register_signed_genesis in persist_merged_document.
+\* The code: genesis_reader in
+\* `crates/database/db/src/merge/merge_handler/genesis_access.rs`; the
+\* registration after the opt-in check was deleted (the relationship log alone
+\* writes access state), so this model is stale.
 \* process_linked_field_blocks is in
 \* `crates/database/db/src/merge/merge_handler/composite_fields.rs`.
 \* persist_merged_document is in

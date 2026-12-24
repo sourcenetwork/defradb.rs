@@ -30,8 +30,8 @@
 \* Code it models:
 \*   crates/database/db/src/access/dac/client/mod.rs DocumentRelationships::add_as,
 \*     delete_as, change_as, apply
-\*   crates/database/db/src/access/dac/client/checks.rs DocumentRelationships::requestor,
-\*     requestor_in_txn, collection_policy, relationship_target
+\*   crates/database/db/src/access/dac/client/checks.rs DocumentRelationships::requestor_in_txn,
+\*     collection_policy, relationship_target
 \*   crates/database/db/src/access/dac/client/in_txn.rs DocumentRelationships::autocommit,
 \*     in_txn; crates/database/db/src/access/dac/client/write.rs RelationshipWrite::run
 \*   crates/database/db/src/access/dac/client/settle.rs publish_document_update
