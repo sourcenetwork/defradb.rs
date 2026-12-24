@@ -728,7 +728,7 @@ impl ExternalDocumentAcp {
                     .rewrite(&owed, |record| {
                         record.authority = Some(authority);
                         record.request_bound = request_bound;
-                        record.state = OwedState::Staged;
+                        record.restage();
                         record.attempts = 0;
                         record.last_error = None;
                     })

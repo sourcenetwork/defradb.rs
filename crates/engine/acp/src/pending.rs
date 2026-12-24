@@ -68,6 +68,11 @@ pub struct PendingRegistration {
     /// it is never sent again. Set only beside a refused state.
     #[serde(default, skip_serializing_if = "is_plain")]
     pub create_refused: bool,
+    /// Whether the provider ever refused this gated registration. Kept while
+    /// the registration is sent again, so its document stays hidden until the
+    /// provider holds it.
+    #[serde(default, skip_serializing_if = "is_plain")]
+    pub was_refused: bool,
     /// The local row created with this registration, if cleanup may remove it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_create_short_id: Option<u64>,
@@ -116,6 +121,7 @@ impl PendingRegistration {
             relationships: Vec::new(),
             gated: false,
             create_refused: false,
+            was_refused: false,
             local_create_short_id: None,
             authority: None,
             request_bound: false,
@@ -206,13 +212,14 @@ impl PendingRegistration {
     /// Whether the document is hidden from every reader, its creator
     /// included, while the provider does not hold its registration: the
     /// provider refused it as a create, or its collection gates creates and
-    /// the provider refused it for any reason, or this record is not of a
+    /// the provider ever refused it for any reason, or this record is not of a
     /// create on this node, as for one a takeover voided. Otherwise a gated
     /// create is its creator's to use while it waits, like an ungated one.
     pub fn hidden(&self) -> bool {
         self.create_refused()
             || (self.gated
                 && (self.local_create_short_id.is_none()
+                    || self.was_refused
                     || matches!(self.state, OwedState::Refused { .. })))
     }
 
@@ -248,10 +255,22 @@ impl PendingRegistration {
         self
     }
 
+    /// Have this registration sent again. A refusal it had is remembered,
+    /// also one recorded before refusals were.
+    pub(crate) fn restage(&mut self) {
+        self.remember_refusal();
+        self.state = OwedState::Staged;
+    }
+
+    fn remember_refusal(&mut self) {
+        self.was_refused |= self.gated && matches!(self.state, OwedState::Refused { .. });
+    }
+
     /// Record what a submission came to and why, the reason cut to what a
     /// record keeps.
     pub(crate) fn park(&mut self, state: OwedState, reason: String) {
         self.create_refused = false;
+        self.remember_refusal();
         let cut = |mut text: String| {
             let mut keep = text.len().min(MAX_REASON_BYTES);
             while !text.is_char_boundary(keep) {
@@ -429,6 +448,39 @@ mod tests {
         };
         assert!(!parked.create_refused());
         assert!(parked.hidden(), "refused for another reason");
+    }
+
+    #[test]
+    fn a_refused_registration_staged_again_stays_hidden() {
+        let refused = |gated| {
+            let mut owed = PendingRegistration::new(
+                Did::new("did:key:creator").unwrap(),
+                "policy",
+                "books",
+                "document",
+            )
+            .gated(gated)
+            .with_local_create(1);
+            owed.state = OwedState::Refused {
+                reason: "relation not found".into(),
+            };
+            PendingRegistration::decode(&owed.encode().unwrap()).unwrap()
+        };
+        let mut staged = refused(true);
+        staged.restage();
+        assert_eq!(staged.state, OwedState::Staged);
+        assert!(staged.hidden());
+        assert!(PendingRegistration::decode(&staged.encode().unwrap())
+            .unwrap()
+            .hidden());
+
+        let mut waiting = refused(true);
+        waiting.park(OwedState::AwaitingAuthority, "expired".into());
+        assert!(waiting.hidden());
+
+        let mut ungated = refused(false);
+        ungated.restage();
+        assert!(!ungated.hidden(), "an ungated create is its creator's");
     }
 
     #[test]

@@ -20,7 +20,8 @@
 \* While Vera does not hold the registration of a document in such a
 \* collection, only the creator the node admitted reads it, so a program can
 \* read back what it just wrote. A refusal at registration is final and never
-\* sent again, and hides the document from its creator too. A takeover can
+\* sent again, and hides the document from its creator too. A refusal for
+\* another reason may be sent again, and hides it until Vera holds it. A takeover can
 \* void a registration Vera held; it is owed again, and hidden from everyone.
 \*
 \* A document that arrives from a peer (a replica) is owed as this node's own
@@ -72,19 +73,21 @@ CONSTANTS Bug, Remote, MaxReplicaSends
 \* holder:    who holds the document's ID on this node, "none" before.
 \* admitted:  whether the holder was admitted by the rights the node decided
 \*            on when it committed; kept only to state promise 1.
-\* reg:       the registration: "none", "owed", "refused" or "held".
+\* reg:       the registration: "none", "owed", "refused" (as a create, final),
+\*            "rejected" (for another reason, may be sent again) or "held".
 \* hidden:    whether the owed record hides the document from its creator.
 \* voided:    whether a takeover voided the registration.
+\* rejected:  whether Vera ever refused the registration for another reason.
 \* resent:    turns TRUE when a refused registration is sent again.
 \* replica:   a replica's record: "none", "owed", "parked" or "cleared".
 \* replicaSends: how often the replica's registration was sent.
 \* origin:    the creator's own registration of the replica on its node:
 \*            "pending", "held" or "refused".
-VARIABLES rights, certified, holder, admitted, reg, hidden, voided, resent,
+VARIABLES rights, certified, holder, admitted, reg, hidden, voided, rejected, resent,
           replica, replicaSends, origin
 
 \* Every variable, for stuttering steps.
-vars == <<rights, certified, holder, admitted, reg, hidden, voided, resent,
+vars == <<rights, certified, holder, admitted, reg, hidden, voided, rejected, resent,
           replica, replicaSends, origin>>
 
 \* The two people who may try to create the same document.
@@ -98,6 +101,7 @@ Init == /\ rights \in SUBSET People
         /\ reg = "none"
         /\ hidden = FALSE
         /\ voided = FALSE
+        /\ rejected = FALSE
         /\ resent = FALSE
         /\ replica = "none"
         /\ replicaSends = 0
@@ -111,13 +115,13 @@ Rights(view) == IF Remote THEN view ELSE rights
 ChangeRights == /\ rights' \in SUBSET People
                 \* The local engine reads the rights themselves.
                 /\ certified' = IF Remote THEN certified ELSE rights'
-                /\ UNCHANGED <<holder, admitted, reg, hidden, voided, resent,
+                /\ UNCHANGED <<holder, admitted, reg, hidden, voided, rejected, resent,
                                replica, replicaSends, origin>>
 
 \* The node reads a newer certified state from Vera.
 Certify == /\ Remote
            /\ certified' = rights
-           /\ UNCHANGED <<rights, holder, admitted, reg, hidden, voided, resent,
+           /\ UNCHANGED <<rights, holder, admitted, reg, hidden, voided, rejected, resent,
                           replica, replicaSends, origin>>
 
 \* Person p creates the document. The guard: p is admitted by the rights the
@@ -139,7 +143,7 @@ Create(p) ==
     /\ reg' = IF Remote THEN "owed" ELSE "held"
     \* The owed record is of this node's own create: its creator reads it.
     /\ hidden' = FALSE
-    /\ UNCHANGED <<rights, certified, voided, resent, replica, replicaSends, origin>>
+    /\ UNCHANGED <<rights, certified, voided, rejected, resent, replica, replicaSends, origin>>
 
 \* A create without an identity: nobody can be checked, so it is refused in
 \* the transaction. Bug "AnonymousAdmitted" lets it commit.
@@ -150,14 +154,31 @@ CreateAnonymous ==
     /\ admitted' = FALSE
     /\ reg' = IF Remote THEN "owed" ELSE "held"
     /\ hidden' = FALSE
-    /\ UNCHANGED <<rights, certified, voided, resent, replica, replicaSends, origin>>
+    /\ UNCHANGED <<rights, certified, voided, rejected, resent, replica, replicaSends, origin>>
 
 \* The node sends the owed registration; Vera decides `create` on the rights
 \* as they are now. Admitted: Vera holds it. Refused: the refusal is final.
 Settle == /\ reg = "owed"
           /\ reg' = IF holder \in rights THEN "held" ELSE "refused"
+          /\ UNCHANGED <<rights, certified, holder, admitted, hidden, voided, rejected, resent,
+                         replica, replicaSends, origin>>
+
+\* Vera refuses the registration for a reason that is not the create rule.
+Reject == /\ Remote
+          /\ reg = "owed"
+          /\ reg' = "rejected"
+          /\ rejected' = TRUE
           /\ UNCHANGED <<rights, certified, holder, admitted, hidden, voided, resent,
                          replica, replicaSends, origin>>
+
+\* Such a registration is staged to be sent again, by its creator with a new
+\* authority or after a failed lookup. The record goes on hiding the document;
+\* Bug "RestageForgetsRefusal" loses that.
+Restage == /\ reg = "rejected"
+           /\ reg' = "owed"
+           /\ hidden' = (hidden \/ Bug # "RestageForgetsRefusal")
+           /\ UNCHANGED <<rights, certified, holder, admitted, voided, rejected, resent,
+                          replica, replicaSends, origin>>
 
 \* A refused registration is sent again. Only Bug "ResendRefused" does it.
 Resend == /\ reg = "refused"
@@ -165,7 +186,7 @@ Resend == /\ reg = "refused"
           /\ resent' = TRUE
           /\ reg' = IF holder \in rights THEN "held" ELSE "refused"
           /\ UNCHANGED <<rights, certified, holder, admitted, hidden,
-                         voided, replica, replicaSends, origin>>
+                         voided, rejected, replica, replicaSends, origin>>
 
 \* A takeover voids a registration Vera held: it is owed again. The record
 \* hides the document; Bug "VoidDropsGated" loses that.
@@ -174,7 +195,7 @@ Void == /\ Remote
         /\ reg' = "owed"
         /\ hidden' = (Bug # "VoidDropsGated")
         /\ voided' = TRUE
-        /\ UNCHANGED <<rights, certified, holder, admitted, resent,
+        /\ UNCHANGED <<rights, certified, holder, admitted, rejected, resent,
                        replica, replicaSends, origin>>
 
 \* Who reads the document. Vera holding the registration lets the policy
@@ -191,13 +212,13 @@ Reads(x) == \/ reg = "held"
 ReceiveReplica == /\ replica = "none"
                   /\ replica' = "owed"
                   /\ UNCHANGED <<rights, certified, holder, admitted, reg,
-                                 hidden, voided, resent, replicaSends, origin>>
+                                 hidden, voided, rejected, resent, replicaSends, origin>>
 
 \* The creator's own registration of the replica, on its node, settles.
 OriginSettles == /\ origin = "pending"
                  /\ origin' \in {"held", "refused"}
                  /\ UNCHANGED <<rights, certified, holder, admitted, reg,
-                                hidden, voided, resent, replica, replicaSends>>
+                                hidden, voided, rejected, resent, replica, replicaSends>>
 
 \* The node settles the replica's record. Held by its creator: cleared,
 \* nothing sent. Otherwise it is sent and refused as a create; once it was
@@ -212,7 +233,7 @@ SettleReplica ==
             /\ replica' = IF replicaSends + 1 >= MaxReplicaSends
                              /\ Bug # "ReplicaUnbounded"
                           THEN "parked" ELSE "owed"
-    /\ UNCHANGED <<rights, certified, holder, admitted, reg, hidden, voided, resent,
+    /\ UNCHANGED <<rights, certified, holder, admitted, reg, hidden, voided, rejected, resent,
                    origin>>
 
 \* A parked replica is cleared, unsent, once its creator's registration is
@@ -221,7 +242,7 @@ ClearParked == /\ replica = "parked"
                /\ origin = "held"
                /\ replica' = "cleared"
                /\ UNCHANGED <<rights, certified, holder, admitted, reg, hidden,
-                              voided, resent, replicaSends, origin>>
+                              voided, rejected, resent, replicaSends, origin>>
 
 \* Every step the system can take.
 Next == \/ ChangeRights
@@ -229,6 +250,8 @@ Next == \/ ChangeRights
         \/ \E p \in People : Create(p)
         \/ CreateAnonymous
         \/ Settle
+        \/ Reject
+        \/ Restage
         \/ Resend
         \/ Void
         \/ ReceiveReplica
@@ -251,7 +274,7 @@ INV_NoAnonymous == holder # "anonymous"
 INV_HiddenUntilRegistered ==
     Remote => \A x \in People : Reads(x) =>
         \/ reg = "held"
-        \/ reg = "owed" /\ ~voided /\ x = holder /\ admitted
+        \/ reg = "owed" /\ ~voided /\ ~rejected /\ x = holder /\ admitted
 
 \* Promise 4: a refused registration is never sent again.
 INV_RefusalFinal == ~resent
