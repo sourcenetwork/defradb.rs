@@ -388,9 +388,24 @@ impl VectorNodeStore for KvNodeStore<'_> {
         Ok(self.txn.get(&self.aux_key(kind, key)).await?)
     }
 
+    async fn get_aux_advisory(&self, kind: u8, key: &[u8]) -> Result<Option<Bytes>> {
+        self.read();
+        Ok(self.txn.get_parts(&self.aux_key(kind, key), &[]).await?)
+    }
+
     async fn put_aux(&mut self, kind: u8, key: &[u8], value: &[u8]) -> Result<()> {
         let full = self.aux_key(kind, key);
         self.txn.set(&full, value).await?;
+        Ok(())
+    }
+
+    async fn add_aux_counter(&mut self, kind: u8, key: &[u8], delta: i64) -> Result<()> {
+        self.txn
+            .merge(
+                &self.aux_key(kind, key),
+                &storage::merge::counter_i64(delta),
+            )
+            .await?;
         Ok(())
     }
 

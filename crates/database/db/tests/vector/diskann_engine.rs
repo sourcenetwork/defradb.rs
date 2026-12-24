@@ -102,6 +102,102 @@ fn an_untrained_index_is_exact() {
 }
 
 #[test]
+fn an_untrained_index_checks_the_threshold_without_rescanning() {
+    workers::block_on(async {
+        let mut corpus = crate::support::Corpus::new(SEED);
+        let vectors = corpus.vectors(TRAIN_THRESHOLD as usize, DIMENSIONS);
+        let store = Counting::new(MemoryNodeStore::new());
+        let mut index = DiskAnn::try_new(store, Metric::Cosine, params(), SEED).unwrap();
+        for (i, vector) in vectors.iter().enumerate() {
+            index.insert(NodeId(i as u64 + 1), vector).await.unwrap();
+            let due = index.should_build_inline().await.unwrap();
+            assert_eq!(
+                due,
+                i as u64 + 1 == TRAIN_THRESHOLD,
+                "training is due at exactly the threshold, after {} inserts",
+                i + 1
+            );
+        }
+        assert!(index.should_build_inline().await.unwrap());
+        index.insert(NodeId(1), &vectors[0]).await.unwrap();
+        assert!(
+            index.should_build_inline().await.unwrap(),
+            "replacing a live vector does not change the live count"
+        );
+        assert!(index.delete(NodeId(1)).await.unwrap());
+        assert!(
+            !index.should_build_inline().await.unwrap(),
+            "deleting one live vector takes the count below the threshold"
+        );
+        index.insert(NodeId(1), &vectors[0]).await.unwrap();
+        assert!(
+            index.should_build_inline().await.unwrap(),
+            "inserting a new live id reaches the threshold again"
+        );
+        let visits = index.store().node_visits();
+        let scans = index.store().node_scans();
+        assert!(
+            scans <= 1,
+            "untrained writes scanned nodes {scans} times over {TRAIN_THRESHOLD} inserts"
+        );
+        assert!(
+            visits <= TRAIN_THRESHOLD as usize,
+            "untrained threshold checks visited {visits} nodes over {TRAIN_THRESHOLD} inserts; \
+             every write must check the threshold in O(1)"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_store_without_a_live_count_initializes_it_from_its_nodes() {
+    workers::block_on(async {
+        let live = TRAIN_THRESHOLD as usize - 1;
+        let mut corpus = crate::support::Corpus::new(SEED);
+        let vectors = corpus.vectors(live, DIMENSIONS);
+        let mut inner = MemoryNodeStore::new();
+        for (i, vector) in vectors[..live].iter().enumerate() {
+            inner
+                .put_node(db::index::vector::store::Node {
+                    id: NodeId(i as u64 + 1),
+                    vector: vector.clone(),
+                    layers: Vec::new(),
+                    deleted: false,
+                })
+                .await
+                .unwrap();
+        }
+        inner
+            .put_node(db::index::vector::store::Node {
+                id: NodeId(1_000_000),
+                vector: Vec::new(),
+                layers: Vec::new(),
+                deleted: true,
+            })
+            .await
+            .unwrap();
+
+        let mut index = DiskAnn::try_new(inner, Metric::Cosine, params(), SEED).unwrap();
+        assert!(
+            !index.should_build_inline().await.unwrap(),
+            "legacy live nodes below the threshold are counted"
+        );
+        let fresh = crate::support::Corpus::new(0x1E6A).vector(DIMENSIONS);
+        index.insert(NodeId(live as u64 + 1), &fresh).await.unwrap();
+        assert!(
+            index.should_build_inline().await.unwrap(),
+            "the legacy count plus one reaches the threshold"
+        );
+        assert!(index.delete(NodeId(live as u64 + 1)).await.unwrap());
+        assert!(
+            !index.should_build_inline().await.unwrap(),
+            "deleting the new node takes the initialized count back below"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_trained_graph_meets_the_recall_gate() {
     workers::block_on(async {
         let (vectors, queries) = corpus();
@@ -312,6 +408,8 @@ pub struct Counting {
     pub record_hits: std::sync::atomic::AtomicUsize,
     code_visits: std::sync::atomic::AtomicUsize,
     code_reads: std::sync::atomic::AtomicUsize,
+    node_scans: std::sync::atomic::AtomicUsize,
+    node_visits: std::sync::atomic::AtomicUsize,
 }
 
 impl Counting {
@@ -322,7 +420,18 @@ impl Counting {
             record_hits: Default::default(),
             code_visits: Default::default(),
             code_reads: Default::default(),
+            node_scans: Default::default(),
+            node_visits: Default::default(),
         }
+    }
+
+    /// Node scans and the nodes they visited.
+    pub(super) fn node_scans(&self) -> usize {
+        self.node_scans.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(super) fn node_visits(&self) -> usize {
+        self.node_visits.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Point reads of a node's code.
@@ -363,10 +472,25 @@ impl VectorNodeStore for Counting {
         limit: usize,
         visit: &mut dyn db::index::vector::store::IterateNodesCallback,
     ) -> db::index::error::Result<bool> {
-        self.inner.scan_nodes(limit, visit).await
+        self.node_scans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner
+            .scan_nodes(limit, &mut |node| {
+                self.node_visits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                visit(node)
+            })
+            .await
     }
     async fn clear(&mut self) -> db::index::error::Result<()> {
         self.inner.clear().await
+    }
+    async fn get_aux_advisory(
+        &self,
+        kind: u8,
+        key: &[u8],
+    ) -> db::index::error::Result<Option<bytes::Bytes>> {
+        self.inner.get_aux_advisory(kind, key).await
     }
     async fn get_aux(
         &self,
