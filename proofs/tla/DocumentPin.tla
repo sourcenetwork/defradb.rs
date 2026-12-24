@@ -35,8 +35,9 @@
 \* heads, passing over refused and, unless kept, attested operations);
 \* crates/database/db/src/access/documents/write.rs DB::block_access
 \* (updates, deletes, finalize); crates/database/db/src/access/documents/
-\* auto_stamp.rs apply, sign_stamps (automatic stamps); the judge is
-\* sourcenetwork-acp-log:src/document/judge.rs judge (Refusal::PinShrinks).
+\* auto_stamp.rs apply, sign_stamps (automatic stamps); the judge is in the
+\* acp-rs repository, crate sourcenetwork-acp-log, module document::judge, function
+\* judge (Refusal::PinShrinks), unchanged by this model's guards.
 \* The pinned view is the causal past of the pin; here the log is flat, so
 \* a pin's view is the pin itself, and "pins less" is "is not a superset".
 EXTENDS Naturals, FiniteSets
