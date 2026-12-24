@@ -85,12 +85,12 @@ pub(super) const PROPERTIES: &[Property] = &[
         // often local writes touch it; and the sweep reads a deadline past
         // the longest rung, left by a backward clock step, as due. A document
         // the peer holds no share on is never sent, live or replayed, and its
-        // refusal completes its marker with no acknowledged heads. As built a
-        // refused replay counts as progress in its pass, so a pass with a
-        // refusal and a failure restarts the clock: Red_RefusalIsProgress is
-        // the code, not a planted bug.
+        // refusal completes its marker with no acknowledged heads and counts
+        // in its pass as neither progress nor failure. Red_RefusalIsProgress
+        // plants the old rule, under which a pass with a refusal and a failure
+        // restarted the clock.
         family: "Retry input and marker fencing",
-        name: "ACT_DeliveryRestarts / ACT_SilentPeerBacksOff / INV_HeldWithinLongestRung / ACT_SentOnlyWithShare — a delivery restarts the peer clock, nothing else does but a pass that counts a share refusal as progress, no deadline holds past the longest rung, and nothing reaches a peer without share",
+        name: "ACT_DeliveryRestarts / ACT_SilentPeerBacksOff / INV_HeldWithinLongestRung / ACT_SentOnlyWithShare — a delivery restarts the peer clock and nothing else does, a share refusal included, no deadline holds past the longest rung, and nothing reaches a peer without share",
         axis: Tla,
         anchor: "crates/engine/storage/src/stores/retry_info.rs RetryInfo::restart_after_delivery, RetryInfo::bounded_by, RetryInfo::bump_with_schedule; crates/engine/storage/src/stores/peerstore.rs PeerstoreRetryAttempt::{CompleteMarker, Reschedule, Restart, Activate}, RegisterScopeMarkerAttempt, Peerstore::load_scope_markers; crates/surfaces/p2p-adapter/src/retry.rs run_retry_pass, record_failure; crates/database/p2p/src/sync/coordinator/push_worker.rs run_push_job, report_not_shared; crates/database/db/src/merge/push_docs_common.rs complete_document_retry_if_current; crates/database/db/src/merge/push_docs.rs retry_doc",
         model_ref: "MC_RetrySchedule_{Green,Green_Share,Red_KeepRung,Red_SupersededKeepsRung,Red_ReplayKeepsRung,Red_RegisterRestarts,Red_ActivateRestarts,Red_ClockBackHolds,Red_NoShareGate,Red_RefusalIsProgress}.cfg",
@@ -108,9 +108,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Retry input and marker fencing",
-        name: "refusal_keeps_clock / last_completion_deletes / ack_restarts / failed_pass_climbs / refused_pass_restarts",
+        name: "refusal_keeps_clock / last_completion_deletes / ack_restarts / failed_pass_climbs / refusal_is_neutral / refused_pass_climbs / refusal_and_failure_climb",
         axis: Lean,
-        anchor: "crates/engine/storage/src/stores/peerstore.rs PeerstoreRetryAttempt::{CompleteMarker, Restart}; crates/surfaces/p2p-adapter/src/retry.rs run_retry_pass; crates/database/db/src/merge/push_docs.rs retry_doc; crates/database/p2p/src/sync/coordinator/push_worker.rs report_not_shared",
+        anchor: "crates/engine/storage/src/stores/peerstore.rs PeerstoreRetryAttempt::{CompleteMarker, Restart}; crates/surfaces/p2p-adapter/src/retry.rs run_retry_pass, Replayed; crates/database/db/src/merge/push_docs.rs retry_doc, RetryOutcome; crates/database/p2p/src/sync/coordinator/push_worker.rs report_not_shared",
         model_ref: "RetrySchedule (lake build)",
         tiers: &[Boundary],
         bound_by: "",

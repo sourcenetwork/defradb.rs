@@ -21,6 +21,8 @@ use storage::backends::RegolithStore;
 use storage::stores::retry_info::RETRY_INTERVALS_SECS;
 use storage::stores::{Peerstore, RetryInfo};
 
+use db::merge::RetryOutcome;
+
 use crate::retry::run_retry_pass;
 use crate::transport_doc_pusher::TransportDocPusher;
 use crate::{P2PError, P2PErrorExt as _, P2PResult};
@@ -38,6 +40,7 @@ const RATE_LIMITED: &str =
 #[derive(Clone)]
 pub(super) enum Outcome {
     Delivered,
+    NotShared,
     Failed(&'static str),
     RateLimited(u64),
     WaitForAck(Arc<p2p::rt::Notify>, Arc<p2p::rt::Notify>),
@@ -82,7 +85,7 @@ impl TransportDocPusher for ScriptedPusher {
         doc_id: &str,
         _collection_id: &str,
         generation: u64,
-    ) -> P2PResult<()> {
+    ) -> P2PResult<RetryOutcome> {
         self.attempted.rcu(|attempted| {
             let mut next = attempted.clone();
             next.push(doc_id.to_string());
@@ -96,7 +99,14 @@ impl TransportDocPusher for ScriptedPusher {
         {
             Outcome::Delivered => {
                 self.complete(peer_id, doc_id, generation).await;
-                Ok(())
+                Ok(RetryOutcome::Replayed)
+            }
+            Outcome::NotShared => {
+                self.peerstore
+                    .complete_retry_scope(peer_id.as_str(), doc_id, "", false, generation, &[])
+                    .await
+                    .unwrap();
+                Ok(RetryOutcome::NotShared)
             }
             Outcome::Failed(message) => Err(P2PError::internal(message)),
             Outcome::RateLimited(millis) => {
@@ -111,7 +121,7 @@ impl TransportDocPusher for ScriptedPusher {
                 started.notify_one();
                 finish.notified().await;
                 self.complete(peer_id, doc_id, generation).await;
-                Ok(())
+                Ok(RetryOutcome::Replayed)
             }
             Outcome::Hangs => std::future::pending().await,
         }
@@ -779,5 +789,36 @@ async fn a_truncated_pass_that_delivered_returns_the_peer_to_the_first_rung() {
     assert!(
         due_in <= RETRY_INTERVALS_SECS[1],
         "the peer took {bound} replays, yet the timeout after them was charged from the escalated rung: due in {due_in} s"
+    );
+}
+
+/// A replay the share gate refused delivered nothing: it clears its marker but
+/// is neither progress nor failure, so a pass that also failed on another
+/// document climbs one rung instead of returning the peer to the first.
+#[nuclei::test]
+async fn a_share_refusal_in_a_failed_pass_is_not_progress() {
+    let sweep = Sweep::with_markers(
+        &["a-unshared", "b-failing"],
+        &[
+            ("a-unshared", Outcome::NotShared),
+            ("b-failing", Outcome::Failed(DOCUMENT_FAILURE)),
+        ],
+    )
+    .await;
+    sweep.escalate(2).await;
+    let rung_before = sweep.retry_info().await.num_retries;
+
+    sweep.run().await;
+
+    assert_eq!(sweep.remaining_markers().await, ["b-failing"]);
+    assert_eq!(
+        sweep.retry_info().await.num_retries,
+        rung_before + 1,
+        "a pass that delivered nothing did not climb one rung"
+    );
+    let due_in = sweep.seconds_until_due().await;
+    assert!(
+        due_in > RETRY_INTERVALS_SECS[0],
+        "a share refusal put a peer that delivered nothing back on the first rung: due in {due_in} s"
     );
 }

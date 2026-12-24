@@ -337,11 +337,12 @@ reconnect, or honor the stepped-back deadline.
 abstract and which marker a bounded pass reaches first is out of scope.
 A document the peer holds no `share` on is never sent, live or replayed
 (`ACT_SentOnlyWithShare`); its refusal completes the marker with no
-acknowledged heads, which keeps the clock (`RetrySchedule.Refusal`). As built,
-`run_retry_pass` counts a refused replay as progress, so a pass with a refusal
-and a failure restarts the clock though nothing was delivered:
-`MC_RetrySchedule_Red_RefusalIsProgress` is that code, not a planted mutant, and
-`MC_RetrySchedule_Green_Share` checks the other promises beside it.
+acknowledged heads, which keeps the clock (`RetrySchedule.Refusal`), and
+`run_retry_pass` counts it as neither progress nor failure, so a pass with a
+refusal and a failure climbs a rung. `MC_RetrySchedule_Red_RefusalIsProgress`
+plants the code before that fix, which counted the refusal as progress and
+restarted the clock though nothing was delivered; `MC_RetrySchedule_Green_Share`
+checks every promise with a peer that holds no share on one document.
 
 The adapter-owned `Ssi.tla` and `SsiRange.tla` families and their eight TLC
 configurations are retired. They modeled the removed `ConflictTracker`, including

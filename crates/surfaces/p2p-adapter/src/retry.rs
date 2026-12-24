@@ -671,6 +671,7 @@ pub async fn run_retry_pass<S, T>(
                     doc_pusher
                         .retry_collection_commit(&peer_id, &marker.collection_id, marker.generation)
                         .await
+                        .map(|()| Replayed::Done)
                 } else {
                     doc_pusher
                         .retry_doc(
@@ -680,10 +681,15 @@ pub async fn run_retry_pass<S, T>(
                             marker.generation,
                         )
                         .await
+                        .map(Replayed::of)
                 }
             };
             match p2p::rt::time::timeout(REPLAY_TIMEOUT, replay).await {
-                Ok(Ok(())) => {
+                Ok(Ok(Replayed::NotShared)) => {
+                    // Nothing reached the peer, so this is no evidence it is
+                    // healthy; nothing failed, so it charges no rung either.
+                }
+                Ok(Ok(Replayed::Done)) => {
                     progressed = true;
                     // The PushLog acknowledgement already made the marker
                     // transition durable.  SE fan-out is network work and must
@@ -764,6 +770,23 @@ pub async fn run_retry_pass<S, T>(
             .await
             .is_ok_and(|markers| markers.is_empty());
         finish_peer(peerstore, &peer_id_str, incarnation, complete).await;
+    }
+}
+
+/// What one marker's replay counts as in its pass.
+enum Replayed {
+    /// The marker's work is done: progress.
+    Done,
+    /// The peer holds no `share` on the document: neither progress nor failure.
+    NotShared,
+}
+
+impl Replayed {
+    fn of(outcome: db::merge::RetryOutcome) -> Self {
+        match outcome {
+            db::merge::RetryOutcome::Replayed => Self::Done,
+            db::merge::RetryOutcome::NotShared => Self::NotShared,
+        }
     }
 }
 

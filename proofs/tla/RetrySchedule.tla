@@ -19,8 +19,9 @@
 \* them in this node's log. Before a connected peer is sent a document, live or
 \* replayed, the node asks; a document the peer holds no share on is sent
 \* nothing, and its marker is cleared without an acknowledgement, so it is no
-\* delivery and moves no clock. A refused replay still returns success to the
-\* pass, and the pass counts it as progress, just as it counts one that landed.
+\* delivery and moves no clock. A refused replay tells the pass it was refused,
+\* and the pass counts it as neither progress nor failure: only a replay that
+\* landed is progress.
 \*
 \* Who acts: local writes and their live pushes, the sweep (a pass over a due
 \* peer), the wall clock (ticks toward the deadline, or a step back), and the
@@ -46,18 +47,17 @@
 \*   - a document reaches a peer that holds no share on it
 \*     (ACT_SentOnlyWithShare).
 \*
-\* Found by this model, and kept (MC_RetrySchedule_Red_RefusalIsProgress): a
-\* pass in which one replay was refused for want of share and another failed
-\* restarts the peer at the first rung, as if something had landed, though
-\* nothing was delivered. ACT_SilentPeerBacksOff fails on it. A real node does
-\* this whenever a marker for a document the peer may not be sent is still
-\* owed when a pass runs: a write registers its marker before its live push
-\* runs, so a pass that comes first finds it (TLC's shortest trace), and a push
-\* parked while the peer was offline leaves one too. Each such marker brings
-\* the clock of a connected peer that keeps failing on another document back to
-\* the first rung once (the pass clears it), so a writer who keeps writing
-\* documents the peer may not be sent keeps that failing document on the first
-\* rung (30 s in the code) instead of letting it climb to the last (32 min).
+\* Found by this model and fixed (MC_RetrySchedule_Red_RefusalIsProgress now
+\* plants the old code): a pass in which one replay was refused for want of
+\* share and another failed used to restart the peer at the first rung, as if
+\* something had landed, though nothing was delivered, and
+\* ACT_SilentPeerBacksOff failed on it. A real node did this whenever a marker
+\* for a document the peer may not be sent was still owed when a pass ran (a
+\* write registers its marker before its live push runs, so a pass that comes
+\* first finds it), so a writer who kept writing documents the peer may not be
+\* sent kept a connected peer's failing document on the first rung (30 s)
+\* instead of letting it climb to the last (32 min). Now retry_doc returns
+\* RetryOutcome::NotShared for a refusal, and run_retry_pass does not count it.
 \*
 \* Every promise is safety; no action is given fairness. Time passes only
 \* while the peer is not due: the sweep runs every two seconds, so a due peer
@@ -95,14 +95,15 @@
 \*   crates/database/p2p/src/sync/coordinator/push_worker.rs  run_push_job (a superseded push reports its acknowledgement)
 \*   crates/database/db/src/merge/push_docs_common.rs  complete_document_retry_if_current (replay acknowledgements)
 \*   crates/database/db/src/merge/push_docs.rs  retry_doc (SendCheck::allows; a refusal is complete_retry_scope with
-\*                                            no acknowledged heads, and returns success to the pass)
+\*                                            no acknowledged heads, and returns RetryOutcome::NotShared to the pass)
 \*   crates/database/p2p/src/sync/coordinator/push_worker.rs  run_push_job, report_not_shared (a live refusal: the
 \*                                            recorder completes the marker with no acknowledged heads)
 \* Rust tests: crates/surfaces/p2p-adapter/src/retry_sweep_tests.rs
 \*   a_live_ack_returns_an_escalated_peer_to_the_first_rung,
 \*   a_superseded_live_ack_returns_an_escalated_peer_to_the_first_rung,
 \*   a_truncated_pass_that_delivered_returns_the_peer_to_the_first_rung,
-\*   a_failed_live_push_alone_keeps_the_escalated_rung;
+\*   a_failed_live_push_alone_keeps_the_escalated_rung,
+\*   a_share_refusal_in_a_failed_pass_is_not_progress;
 \* crates/database/p2p/src/sync/coordinator/push_worker_tests.rs superseded_acknowledged_push_reports_its_delivery;
 \* crates/engine/storage/tests/retry_schedule.rs a_backward_clock_step_cannot_hold_a_ladder_deadline_past_its_longest_rung.
 EXTENDS Naturals, Sequences
@@ -118,7 +119,8 @@ CONSTANTS
   Steps,          \* how far the wall clock can step back, in ticks; none in the restart REDs
   BoundDeadlines, \* the sweep reads a deadline past the longest rung as due (RetryInfo::bounded_by)
   Unshared,       \* documents the peer holds no share on in this node's log
-  ShareGate       \* every send asks share first (FALSE: the mutant sends anyway)
+  ShareGate,      \* every send asks share first (FALSE: the mutant sends anyway)
+  RefusalIsProgress \* the pass counts a refused replay as progress (TRUE: the mutant, the old code)
 
 \* The ladder has at least one rung, and every rung waits some time.
 ASSUME Ladder \in Seq(Nat \ {0}) /\ Len(Ladder) >= 1
@@ -136,6 +138,8 @@ ASSUME BoundDeadlines \in BOOLEAN
 ASSUME Unshared \subseteq Scopes
 \* The share gate is on or off.
 ASSUME ShareGate \in BOOLEAN
+\* A refusal counts as progress, or it does not.
+ASSUME RefusalIsProgress \in BOOLEAN
 
 \* The last rung's number.
 Top == Len(Ladder)
@@ -349,12 +353,17 @@ Redial ==
   \* Nothing else changes.
   /\ UNCHANGED <<up, markers, sending, stale>>
 
+\* The refused replays a pass counts as progress: none, or all of them in the
+\* mutant.
+Progress(refused) == IF RefusalIsProgress THEN refused ELSE {}
+
 \* The sweep replays the due, reachable peer's markers (run_retry_pass): those
 \* in `landed` land, those in `refused` are refused by the share gate and
 \* cleared with no acknowledged heads (retry_doc), and the pass ends. Every
 \* marker was done, or a replay failed or hung (`stopped`), or the cap cut the
-\* pass short with nothing failed. A refused replay returns success, so the
-\* pass counts it as progress, as it counts one that landed.
+\* pass short with nothing failed. A refused replay returns NotShared, which
+\* the pass counts as neither progress nor failure; the mutant counts it as
+\* progress, as the old code did.
 Replay(landed, refused, stopped) ==
   \* There is a clock, it is due, and the peer is reachable.
   /\ markers # {}
@@ -372,14 +381,14 @@ Replay(landed, refused, stopped) ==
           /\ wait' = 0
      ELSE IF stopped
           \* A replay failed or hung (failed in run_retry_pass).
-          THEN IF landed \cup refused # {}
-               \* Some returned success: back to the first rung (Restart).
+          THEN IF landed \cup Progress(refused) # {}
+               \* Some made progress: back to the first rung (Restart).
                THEN /\ rung' = 1
                     /\ wait' = First
-               \* None did: one rung up.
+               \* None did, a refusal included: one rung up.
                ELSE Charge
           \* Cut short with nothing failed. The cap is reached only after
-          \* replays, and none failed, so some returned success; the pass
+          \* replays, and none failed, so some landed or were refused; the pass
           \* itself leaves the clock, and only its replays' acknowledgements
           \* move it: a refusal acknowledges nothing.
           ELSE /\ landed \cup refused # {}

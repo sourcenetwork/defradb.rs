@@ -99,13 +99,16 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
         ))
     }
 
+    /// Replay one document's retry marker. [`db::merge::RetryOutcome::NotShared`]
+    /// says the peer holds no `share` on it: its marker is cleared, and the
+    /// retry pass counts it as neither progress nor failure.
     async fn retry_doc(
         &self,
         peer_id: &PeerId,
         doc_id: &str,
         collection_id: &str,
         generation: u64,
-    ) -> P2PResult<()>;
+    ) -> P2PResult<db::merge::RetryOutcome>;
 
     /// Replay a failed collection scope by rederiving current collection heads.
     ///
@@ -404,7 +407,7 @@ where
         doc_id: &str,
         collection_id: &str,
         generation: u64,
-    ) -> P2PResult<()> {
+    ) -> P2PResult<db::merge::RetryOutcome> {
         let peer_id_str = peer_id.to_string();
         let peerstore = self.db.peerstore();
         let stored = peerstore
@@ -435,7 +438,7 @@ where
                         &[],
                     )
                     .await
-                    .map(drop)
+                    .map(|_| db::merge::RetryOutcome::Replayed)
                     .map_err(|error| {
                         P2PError::persistence(format!(
                             "failed to clear retry marker of {doc_id}: {error}"

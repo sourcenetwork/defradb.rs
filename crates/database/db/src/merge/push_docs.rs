@@ -1109,6 +1109,17 @@ where
     Ok(())
 }
 
+/// What one document's retry did, as the retry pass counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryOutcome {
+    /// The marker's work is done: its heads were sent, or nothing is owed.
+    Replayed,
+    /// The peer holds no `share` on the document here: nothing was sent and
+    /// its marker is cleared. The pass counts this as neither progress nor
+    /// failure.
+    NotShared,
+}
+
 /// Retry pushing a single document's composite heads to a replicator peer.
 #[allow(clippy::too_many_arguments)]
 pub async fn retry_doc<S, T>(
@@ -1122,7 +1133,7 @@ pub async fn retry_doc<S, T>(
     replicator: &p2p::ReplicatorInfo,
     matcher: &dyn p2p::replicator::ReplicationFilterMatcher,
     car_authority: &p2p::sync::HeadHintCarAuthority,
-) -> crate::Result<()>
+) -> crate::Result<RetryOutcome>
 where
     S: Store + 'static,
     T: P2PTransport,
@@ -1143,6 +1154,7 @@ where
                     marker_generation,
                 )
                 .await
+                .map(|()| RetryOutcome::Replayed)
                 .map_err(crate::Error::from);
             }
         }
@@ -1178,7 +1190,7 @@ where
                 &[],
             )
             .await
-            .map(drop)
+            .map(|_| RetryOutcome::Replayed)
             .map_err(crate::Error::from);
     }
     let collection = db
@@ -1223,7 +1235,7 @@ where
                     &[],
                 )
                 .await
-                .map(drop)
+                .map(|_| RetryOutcome::Replayed)
                 .map_err(crate::Error::from);
         }
         follow::Decision::TakeWithParent(parent) => {
@@ -1264,7 +1276,7 @@ where
                         &[],
                     )
                     .await
-                    .map(drop)
+                    .map(|_| RetryOutcome::Replayed)
                     .map_err(crate::Error::from);
             }
         }
@@ -1295,7 +1307,7 @@ where
                         &[],
                     )
                     .await
-                    .map(drop)
+                    .map(|_| RetryOutcome::NotShared)
                     .map_err(crate::Error::from);
             }
             SendDecision::Undecided => {
@@ -1318,6 +1330,7 @@ where
         marker_generation,
     )
     .await
+    .map(|()| RetryOutcome::Replayed)
 }
 
 /// Sends the parent's heads unless the peer already acknowledged them.

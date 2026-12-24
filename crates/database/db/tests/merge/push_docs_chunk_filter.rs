@@ -269,7 +269,10 @@ async fn retry_through(
         regolith::sync::BoundedReceiver<p2p::PushLogRequest>,
     ),
     replicated: &[String],
-) -> (db::Result<()>, Vec<p2p::PushLogRequest>) {
+) -> (
+    db::Result<db::merge::RetryOutcome>,
+    Vec<p2p::PushLogRequest>,
+) {
     let mut replicator = node.replicator.clone();
     if !replicated.is_empty() {
         replicator.collections = replicated.to_vec();
@@ -296,7 +299,10 @@ async fn retry_marker(
         regolith::sync::BoundedReceiver<p2p::PushLogRequest>,
     ),
     replicator: &p2p::ReplicatorInfo,
-) -> (db::Result<()>, Vec<p2p::PushLogRequest>) {
+) -> (
+    db::Result<db::merge::RetryOutcome>,
+    Vec<p2p::PushLogRequest>,
+) {
     let generation = node
         .db
         .peerstore()

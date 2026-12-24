@@ -195,7 +195,7 @@ impl TransportDocPusher for PooledDocPusher {
         doc_id: &str,
         collection_id: &str,
         generation: u64,
-    ) -> P2PResult<()> {
+    ) -> P2PResult<db::merge::RetryOutcome> {
         let (peer_id, doc_id, collection_id) =
             (peer_id.clone(), doc_id.to_owned(), collection_id.to_owned());
         self.on_pool(move |inner| async move {
@@ -361,8 +361,14 @@ mod tests {
         ) -> P2PResult<()> {
             self.note()
         }
-        async fn retry_doc(&self, _: &PeerId, _: &str, _: &str, _: u64) -> P2PResult<()> {
-            self.note()
+        async fn retry_doc(
+            &self,
+            _: &PeerId,
+            _: &str,
+            _: &str,
+            _: u64,
+        ) -> P2PResult<db::merge::RetryOutcome> {
+            self.note().map(|()| db::merge::RetryOutcome::Replayed)
         }
         async fn retry_collection_commit(&self, _: &PeerId, _: &str, _: u64) -> P2PResult<()> {
             self.note()
