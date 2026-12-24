@@ -84,6 +84,19 @@ macro_rules! registry {
             })*
             Err(format!("no action for op {}", step.op))
         }
+
+        /// The action a scenario step is.
+        pub fn action_from_wire(step: &WireStep) -> crate::Result<Actions> {
+            $({
+                let variants: Vec<Variant> = vec![$($variant),+];
+                if variants.iter().any(|v| v.op == step.op) {
+                    return from_wire_harness::<$op>(step, &variants)
+                        .map(Actions::$op)
+                        .map_err(crate::Error::operation);
+                }
+            })*
+            Err(crate::Error::operation(format!("no action for op {}", step.op)))
+        }
     };
 }
 
@@ -156,6 +169,9 @@ registry! {
     NodeVersion => [v("node.version")],
     ObserveDocumentAccess => [v("dac.observeDocumentAccess")],
     OpenApiDocument => [v("http.openapiAlias").all(&["alias"]).implied(&[("alias", "true")]), v("http.openapi")],
+    HoldReplicatorChange => [v("replicator.holdChange")],
+    WhileReplicatorChangeHeld => [v("replicator.whileChangeHeld")],
+    AbandonReplicatorRemoval => [v("replicator.abandonRemoval")],
     Parallel => [v("scenario.expectPending").all(&["expectPending"]).implied(&[("expectPending", "true")]), v("action.parallel").when(all_safe), v("document.parallel")],
     PatchCollection => [v("schema.patchWhileCreating").all(&["collection", "document"]), v("schema.patchWithLensAsync").all(&["lens", "async"]).implied(&[("async", "true")]), v("schema.patchWithLens").all(&["lens"]), v("schema.patch")],
     PeerInfo => [v("peer.infoValidated").all(&["validated"]).implied(&[("validated", "true")]), v("peer.id").all(&["idOnly"]).implied(&[("idOnly", "true")]), v("peer.info")],
@@ -182,6 +198,7 @@ registry! {
     SyncBranchableCollection => [v("collection.syncBranchable")],
     SyncCollectionVersions => [v("collection.syncVersions")],
     SyncDocs => [v("document.sync")],
+    StageDocSync => [v("block.stageDocSync")],
     Truncate => [v("collection.truncate")],
     TxnBegin => [v("transaction.begin")],
     TxnCommit => [v("transaction.commit")],

@@ -22,6 +22,7 @@ mod dac {
     mod bind_existing_deactivate;
     mod bind_existing_pinned;
     mod bls_identity;
+    mod yubikey_identity;
     mod branchable {
         mod collection_commits;
         mod collection_mutation;
@@ -104,6 +105,7 @@ mod dac {
     mod relation_objects;
     mod remote_dac_cli;
     mod similarity;
+    mod similarity_routes;
     mod vera03;
     mod vera_revocation_visibility;
     mod relationship {

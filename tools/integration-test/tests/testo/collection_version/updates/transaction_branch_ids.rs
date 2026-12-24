@@ -323,6 +323,13 @@ fn rename_patch_keeps_the_registered_lookup_name() {
                 ..Default::default()
             }
             .into(),
+            // A patch keeps its parent's activity, so activate the renamed
+            // version before deriving from it.
+            SetActiveCollectionVersion {
+                version_id: Text::reference("renamed"),
+                ..Default::default()
+            }
+            .into(),
             PatchCollection {
                 patch: Text::concat([
                     Text::from(r#"[{"op":"add","path":"/"#),

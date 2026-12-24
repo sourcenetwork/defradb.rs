@@ -189,7 +189,7 @@ impl CursorNode {
                         return Ok(false);
                     }
                     if self.inner.next().await? {
-                        let doc = self.inner.value().deep_clone(); // ONE clone per row
+                        let doc = self.inner.take_value();
                         let map = self.inner.document_map();
                         if self.first_snapshot.is_none() {
                             self.first_snapshot =
@@ -283,7 +283,7 @@ impl CursorNode {
         let window_size = self.limit.map(|lim| lim as usize + 1);
         let mut collected: Vec<Doc> = Vec::new();
         while self.inner.next().await? {
-            let doc = self.inner.value().deep_clone();
+            let doc = self.inner.take_value();
             collected.push(doc);
             if window_size.is_some_and(|w| collected.len() >= w) {
                 break;
@@ -318,14 +318,13 @@ impl CursorNode {
         // +1 to detect has_prev; `None` means unbounded (return all rows).
         let window_size = self.limit.map(|lim| lim as usize + 1);
         while self.inner.next().await? {
-            let value = self.inner.value();
             if let Some(boundary) = before_doc_id.as_deref() {
                 // The `before` doc itself is excluded; stop on exact match.
-                if value.doc_id() == Some(boundary) {
+                if self.inner.value().doc_id() == Some(boundary) {
                     break;
                 }
             }
-            let doc = value.deep_clone();
+            let doc = self.inner.take_value();
             self.buffer.push_back(doc);
             if window_size.is_some_and(|w| self.buffer.len() > w) {
                 self.buffer.pop_front();
@@ -407,6 +406,10 @@ impl PlanNode for CursorNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

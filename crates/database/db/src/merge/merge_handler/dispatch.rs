@@ -347,14 +347,14 @@ impl DbMergeHandler {
         };
         let kms_context = Self::kms_request_context(Some(&retry_metadata));
         if let Some(block) = decoded_block.as_ref() {
-            let cids = self.merge_key_cids(&block).await;
+            let cids = self.merge_key_cids(block).await;
             self.prefill_retry_keys(&kms_context, &cids, &retry_deks)
                 .await;
         }
         let result = loop {
             if prepare_history_keys && history_rejection.is_none() {
                 if let Some(block) = decoded_block.as_ref() {
-                    let cids = self.history_key_cids(&block, cid).await?;
+                    let cids = self.history_key_cids(block, cid).await?;
                     self.prefill_retry_keys(&kms_context, &cids, &retry_deks)
                         .await;
                 }

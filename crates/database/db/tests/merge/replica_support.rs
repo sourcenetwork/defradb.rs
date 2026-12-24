@@ -838,9 +838,19 @@ impl Receiver {
             .unwrap()
             .unwrap()
             .doc_short_id;
-        let mut head = storage::keys::headstore::HeadstoreDocKey::field_prefix(short, "C");
-        head.extend_from_slice(composite.0.to_string().as_bytes());
-        txn.headstore().unwrap().has(&head).await.unwrap()
+        let prefix = storage::keys::headstore::HeadstoreDocKey::field_prefix(short, "C");
+        let mut heads = db::block::heads::document::iterator(
+            &txn.headstore().unwrap(),
+            storage::corekv::IterOptions::new().with_prefix(prefix),
+        )
+        .await
+        .unwrap();
+        let mut found = false;
+        while let Some(pair) = heads.next().await.unwrap() {
+            found |= pair.key.ends_with(composite.0.to_string().as_bytes());
+        }
+        heads.close().await.unwrap();
+        found
     }
 
     async fn copy_blocks(&self, from: &Source, composite: &Composite) {

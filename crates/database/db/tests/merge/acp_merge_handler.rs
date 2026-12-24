@@ -211,7 +211,6 @@ fn did(signer: &str) -> Did {
 fn update(signer: Option<&Did>) -> CompositeFrame<'_> {
     CompositeFrame {
         is_genesis: false,
-        is_restore: false,
         status: 1,
         signer,
     }
