@@ -140,7 +140,9 @@ where
         };
         let message = match message {
             Some(Ok(message)) => message,
-            Some(Err(mut error @ PgWireError::UserError(_))) => {
+            Some(Err(
+                mut error @ (PgWireError::UserError(_) | PgWireError::MessageTooLarge(..)),
+            )) => {
                 // Invalid framing leaves no reliable boundary for recovery.
                 errors.on_error(&connection, &mut error);
                 report(&mut connection, error, true).await?;
@@ -223,6 +225,10 @@ async fn refuse_ssl<S>(connection: &mut Connection<S>) -> io::Result<bool> {
                 gss_done = true;
             }
             Some(Ok(_)) => break,
+            Some(Err(error @ (PgWireError::UserError(_) | PgWireError::MessageTooLarge(..)))) => {
+                report(connection, error, true).await?;
+                return Ok(false);
+            }
             Some(Err(error)) => return Err(io::Error::other(error)),
             None => return Ok(false),
         }

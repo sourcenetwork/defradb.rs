@@ -34,6 +34,9 @@ pub struct PgServer {
 }
 
 impl PgServer {
+    /// The maximum number of live connections per listener, including startup.
+    pub const MAX_CONNECTIONS: usize = 64;
+
     /// A server whose connections run on `edge`.
     pub fn new(
         address: SocketAddr,
@@ -78,11 +81,17 @@ impl PgServer {
         let mut closing = pin!(self.edge.closing());
         loop {
             let accepted = nuclei::select! {
-                accepted = listener.accept() => accepted,
-                Some(_) = connections.join_next() => continue,
+                biased;
                 () = closing.as_mut() => break,
+                Some(_) = connections.join_next() => continue,
+                accepted = listener.accept() => accepted,
             };
             let (socket, peer) = accepted?;
+            // Reap completed tasks first. This loop is the only task producer.
+            if connections.len() >= Self::MAX_CONNECTIONS {
+                tracing::debug!(%peer, "Postgres connection limit reached");
+                continue;
+            }
             info!("PG connection from {}", peer);
 
             let factory = factory.clone();

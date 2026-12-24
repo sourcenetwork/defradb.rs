@@ -28,21 +28,34 @@ use pgwire::messages::{
 use rapidhash::{HashMapExt, RapidHashMap};
 use rustls::pki_types::CertificateDer;
 
+/// Includes the tag, if any, and the length word.
+const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
 /// The signed length includes itself but not the tag. Never count bytes of
 /// a pipelined message toward the current message's mandatory fields.
-fn check_frame_length(buf: &[u8]) -> PgWireResult<()> {
-    let Some(header) = buf.first_chunk::<5>() else {
+fn check_frame_length(buf: &[u8], startup: bool) -> PgWireResult<()> {
+    let offset = usize::from(!startup);
+    if buf.len() < offset + 4 {
         return Ok(());
+    }
+    let declared = (&buf[offset..]).get_i32();
+    let limit = MAX_FRAME_BYTES - offset;
+    if declared > limit as i32 {
+        return Err(PgWireError::MessageTooLarge(limit, declared as usize));
+    }
+    let fields = if startup {
+        4 // Protocol version or negotiation code.
+    } else {
+        match buf[0] {
+            b'P' => 4, // Two strings and a parameter count.
+            b'B' => 8, // Two strings and three counts.
+            b'C' | b'D' => 2,
+            b'E' => 5,
+            b'Q' | b'f' => 1,
+            _ => 0, // Empty bodies are legal; pgwire checks the tag.
+        }
     };
-    let fields = match header[0] {
-        b'P' => 4, // Two strings and a parameter count.
-        b'B' => 8, // Two strings and three counts.
-        b'C' | b'D' => 2,
-        b'E' => 5,
-        b'Q' | b'f' => 1,
-        _ => 0, // Empty bodies are legal; pgwire checks the tag.
-    };
-    if (&header[1..]).get_i32() < 4 + fields {
+    if declared < 4 + fields {
         return Err(PgWireError::UserError(Box::new(ErrorInfo::new(
             "FATAL".into(),
             "08P01".into(),
@@ -182,17 +195,20 @@ impl<S> Connection<S> {
                 state,
                 PgWireConnectionState::AwaitingSslRequest | PgWireConnectionState::AwaitingStartup
             );
-            if !self.decode.awaiting_frontend_startup {
-                if let Err(error) = check_frame_length(&self.read) {
-                    return Some(Err(error));
-                }
+            if let Err(error) =
+                check_frame_length(&self.read, self.decode.awaiting_frontend_startup)
+            {
+                return Some(Err(error));
             }
             match PgWireFrontendMessage::decode(&mut self.read, &self.decode) {
                 Ok(Some(message)) => return Some(Ok(message)),
                 Ok(None) => {}
                 Err(error) => return Some(Err(error)),
             }
-            match futures::AsyncReadExt::read(&mut self.socket, &mut self.chunk).await {
+            // Decode first so an exact fit never consumes the next frame's space.
+            let room = MAX_FRAME_BYTES - self.read.len();
+            let chunk = &mut self.chunk[..room.min(READ_CHUNK)];
+            match futures::AsyncReadExt::read(&mut self.socket, chunk).await {
                 Ok(0) => return None,
                 Ok(read) => self.read.extend_from_slice(&self.chunk[..read]),
                 Err(error) => return Some(Err(error.into())),
@@ -326,7 +342,22 @@ impl<S> ClientPortalStore for Connection<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::check_frame_length;
+    use super::{check_frame_length, MAX_FRAME_BYTES};
+
+    #[test]
+    #[mantra_macros::req_test("defra.pgwire.frame.budget")]
+    fn the_frame_limit_includes_the_tag_only_after_startup() {
+        for startup in [true, false] {
+            let offset = usize::from(!startup);
+            let max = (MAX_FRAME_BYTES - offset) as i32;
+            let mut header = [b'Q'; 5];
+            for declared in [max, max + 1] {
+                header[1..].copy_from_slice(&declared.to_be_bytes());
+                let buf = &header[1 - offset..];
+                assert_eq!(check_frame_length(buf, startup).is_ok(), declared == max);
+            }
+        }
+    }
 
     #[test]
     #[mantra_macros::req_test("defra.pgwire.frame.length")]
@@ -349,9 +380,9 @@ mod tests {
             bytes[0] = tag;
             for length in [i32::MIN, -1, minimum - 1, minimum, minimum + 1] {
                 bytes[1..5].copy_from_slice(&length.to_be_bytes());
-                assert!(check_frame_length(&bytes[..4]).is_ok());
+                assert!(check_frame_length(&bytes[..4], false).is_ok());
                 assert_eq!(
-                    check_frame_length(&bytes).is_ok(),
+                    check_frame_length(&bytes, false).is_ok(),
                     length >= minimum,
                     "tag {tag}, length {length}"
                 );
