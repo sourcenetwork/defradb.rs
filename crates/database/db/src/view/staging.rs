@@ -9,8 +9,7 @@
 use std::sync::Arc;
 
 use cid::Cid;
-use defra_core::view_block::GroupHeader;
-use storage::keys::view::GroupingIdBytes;
+use defra_core::view_block::{GroupHeader, GroupingId};
 use views::sync::{Admitted, GroupPage, ReceivedVersion, Staged, StagedMarker};
 
 use crate::database::DB;
@@ -174,7 +173,7 @@ impl DB {
     pub async fn view_group_page(
         &self,
         collection_id: &str,
-        grouping_id: GroupingIdBytes,
+        grouping_id: GroupingId,
         from: u32,
         budget: usize,
     ) -> Result<Option<GroupPage>> {

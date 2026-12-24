@@ -78,15 +78,12 @@ fn checked(
             expected: definition,
         }));
     }
-    let grouping_id = header
-        .grouping_id()
-        .map_err(|error| {
-            Box::new(Refusal::Header {
-                cid: header_cid,
-                reason: error.to_string(),
-            })
-        })?
-        .0;
+    let grouping_id = header.grouping_id().map_err(|error| {
+        Box::new(Refusal::Header {
+            cid: header_cid,
+            reason: error.to_string(),
+        })
+    })?;
     if deferred {
         return Ok(PushedVersion::HeaderOnly { header_cid, header });
     }

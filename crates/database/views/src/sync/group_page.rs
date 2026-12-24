@@ -6,9 +6,9 @@
 
 use cid::Cid;
 use datastore::NamespaceView;
-use defra_core::view_block::ViewItem;
+use defra_core::view_block::{GroupingId, ViewItem};
 use storage::corekv::{IterOptions, Key};
-use storage::keys::view::{GroupingIdBytes, ViewGenerationKey, ViewPositionKey};
+use storage::keys::view::{ViewGenerationKey, ViewPositionKey};
 use storage::namespace::Namespace;
 
 use crate::error::{Error, Result};
@@ -37,7 +37,7 @@ pub async fn group_page(
     headstore: &NamespaceView,
     datastore: &NamespaceView,
     view: u32,
-    grouping_id: GroupingIdBytes,
+    grouping_id: GroupingId,
     from: u32,
     budget: usize,
 ) -> Result<Option<GroupPage>> {
