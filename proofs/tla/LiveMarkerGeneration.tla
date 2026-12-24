@@ -44,16 +44,17 @@
 \* live ack, fenced by is_whole_frontier on both the current and the retired
 \* branch) and report_push_ack; crates/engine/storage/src/stores/peerstore.rs
 \* Attempt::CompleteMarker (the clear, fenced by the job's marker generation).
-\* The share gate: run_push_job asks ServeAcp::may_send_document and, on
-\* SendDecision::NotShared, report_not_shared clears the job's marker; the
-\* replay and the retry ask SendCheck::allows
-\* (crates/database/db/src/merge/push_docs_share.rs) and clear their marker at
-\* its generation (push_existing_docs_owned and retry_doc in
-\* crates/database/db/src/merge/push_docs.rs); offer_again in
-\* crates/database/db/src/access/documents/offer.rs offers the heads again
-\* after a change in the log owes the document a judgement. A peer that has not
-\* proved its identity (SendDecision::Undecided) stays owed; that case is the
-\* plain failure path here.
+\* The share gate:
+\*   crates/database/p2p/src/sync/coordinator/push_worker.rs run_push_job,
+\*     report_not_shared (the live push: a peer without share is sent nothing
+\*     and the job's marker is cleared)
+\*   crates/database/db/src/merge/push_docs.rs push_existing_docs_owned, retry_doc
+\*     (the replay and the retry clear their marker at its generation)
+\*   crates/database/db/src/merge/push_docs_share.rs SendCheck::allows (their gate)
+\*   crates/database/db/src/access/documents/offer.rs offer_again (a change in
+\*     the log that owes the document a judgement offers its heads again)
+\* A peer that has not proved its identity stays owed; that case is the plain
+\* failure path here.
 EXTENDS Naturals
 \* LiveMode: "covered" treats a superseded live write as owed by the newer
 \* marker (the design); "fail" reports it undurable (main before #2902).
