@@ -41,6 +41,14 @@ pub enum Error {
         /// What replaced the build.
         reason: AbandonReason,
     },
+    /// A view's lens declares a scope this node refuses
+    /// (`defra.view.grouping.invalid_shared_state`,
+    /// `defra.view.grouping.missing_group`), or could not be read.
+    #[error(transparent)]
+    LensScope(lens::Error),
+    /// A collection with no query was taken for a view.
+    #[error("collection {0} is not a view")]
+    NotAView(String),
     /// A build that a request joined failed with this error.
     #[error("{0}")]
     BuildFailed(String),
