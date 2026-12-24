@@ -178,8 +178,8 @@ impl Library {
 
 fn refusal(result: acp::Result<bool>) -> String {
     match result {
-        Err(error @ Error::PermissionDenied(_)) => error.to_string(),
-        other => panic!("expected a permission refusal, got {other:?}"),
+        Err(error @ Error::LinkNotAuthorized(_)) => error.to_string(),
+        other => panic!("expected a refused link, got {other:?}"),
     }
 }
 
@@ -287,14 +287,23 @@ fn a_manager_of_the_relation_needs_the_right_as_well() {
 }
 
 #[test]
-fn a_userset_of_an_object_is_no_link() {
+fn only_an_object_is_a_link() {
     run(async {
         let library = Library::new("author->publish").await;
         library
             .register("writer", "book", "dune", &[derived("author", "own")])
             .await;
-        let subject = Subject::entity_set("author", "own", "publisher");
-        assert!(library.link("writer", "author", subject).await.is_err());
+        for subject in [
+            Subject::entity_set("author", "own", "publisher"),
+            Subject::entity(did("writer")),
+            Subject::entity(Did::wildcard()),
+        ] {
+            assert_eq!(
+                refusal(library.link("writer", "author", subject).await),
+                "permission denied: did:key:writer may not link book/dune through relation \
+                 'author': its collection's create requires 'author->publish'"
+            );
+        }
     });
 }
 

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use regolith::sync::{HopscotchMap, SegQueue};
 use storage::RegolithStore;
+use zanzibar::ZanzibarStore as _;
 
 use super::*;
 use crate::outbox::{NewOwedChange, OwedAuthority, OwedOp, StagedCount};
@@ -258,6 +259,14 @@ impl Library {
         }
     }
 
+    /// Keep the policy in the node's store, as a create under it does.
+    async fn hold_policy(&self) {
+        crate::PersistentZanzibarStore::from_store(Arc::clone(&self.store))
+            .store_policy(&self.policy)
+            .await
+            .unwrap();
+    }
+
     /// The author `id` that alice creates in `house`, as its record stands.
     fn author(&self, id: &str, house: &str) -> PendingRegistration {
         PendingRegistration::new(did("alice"), &self.policy.id, "author", id)
@@ -289,28 +298,30 @@ impl Library {
 
     /// `actor` stages `op` of bob's `writer` relation on the author `id`.
     async fn stage(&self, actor: &str, id: &str, op: OwedOp) -> u64 {
+        self.stage_change(NewOwedChange {
+            txn: None,
+            tuple: OwedTuple {
+                policy_id: self.policy.id.clone(),
+                resource: "author".into(),
+                object: id.into(),
+                relation: "writer".into(),
+                subject: to("bob"),
+            },
+            op,
+            actor: did(actor),
+            authority: OwedAuthority::NodeKey,
+            authority_checked: true,
+        })
+        .await
+    }
+
+    async fn stage_change(&self, change: NewOwedChange) -> u64 {
         let txn = datastore::BasicTxn::new(self.store.as_ref(), 0, false)
             .await
             .unwrap();
         let view = txn.acpstore();
         let changes = self.gate.owed_changes(&view, StagedCount::new());
-        let staged = changes
-            .stage(NewOwedChange {
-                txn: None,
-                tuple: OwedTuple {
-                    policy_id: self.policy.id.clone(),
-                    resource: "author".into(),
-                    object: id.into(),
-                    relation: "writer".into(),
-                    subject: OwedSubject::Actor { did: did("bob") },
-                },
-                op,
-                actor: did(actor),
-                authority: OwedAuthority::NodeKey,
-                authority_checked: true,
-            })
-            .await
-            .unwrap();
+        let staged = changes.stage(change).await.unwrap();
         drop(changes);
         drop(view);
         txn.commit().await.unwrap();
@@ -578,6 +589,144 @@ fn a_registration_follows_the_grant_it_was_admitted_on() {
         library.record(&[library.author("a", "other")]).await;
         library.stage("alice", "a", OwedOp::Add).await;
         library.create_book("b", "bob", "a").await;
+        let report = library.drain().await;
+        assert_eq!(library.chain.sent(), ["a", "writer on a", "b"]);
+        assert_eq!(
+            (report.settled, report.failed, report.retryable),
+            (2, 0, 0),
+            "{report:?}"
+        );
+        assert!(!report.wants_another_pass());
+        assert_eq!(library.owed("book", "b").await, None);
+    })
+    .unwrap();
+}
+
+/// A provider that takes what the node sends without a delegation, or under
+/// any but `old`.
+struct Delegated {
+    chain: Arc<Chain>,
+    token: Option<String>,
+}
+
+#[async_trait]
+impl DocumentACP for Delegated {
+    fn bind_request(&self, context: &defra_core::RequestContext) -> Option<Arc<dyn DocumentACP>> {
+        Some(Arc::new(Self {
+            chain: Arc::clone(&self.chain),
+            token: context.bearer_token_for(did("bob").as_str()),
+        }))
+    }
+
+    fn owed_authority(&self, actor: &Did) -> Result<OwedAuthority> {
+        match &self.token {
+            Some(token) if token == "old" => Err(Error::OwedAuthorityUnavailable {
+                actor: actor.to_string(),
+                reason: "expired".into(),
+            }),
+            _ => Ok(OwedAuthority::NodeKey),
+        }
+    }
+
+    async fn register_doc_object(
+        &self,
+        actor: &Did,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+        links: &[DerivedRelationship],
+    ) -> Result<()> {
+        self.chain
+            .register_doc_object(actor, policy, resource, doc, links)
+            .await
+    }
+
+    async fn is_doc_registered(&self, policy: &str, resource: &str, doc: &str) -> Result<bool> {
+        self.chain.is_doc_registered(policy, resource, doc).await
+    }
+
+    async fn check_doc_access(
+        &self,
+        _: &Identity,
+        _: DocumentPermission,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    async fn add_actor_relationship(
+        &self,
+        actor: &Did,
+        target: &Did,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+        relation: &str,
+        managing: &[String],
+    ) -> Result<bool> {
+        self.chain
+            .add_actor_relationship(actor, target, policy, resource, doc, relation, managing)
+            .await
+    }
+
+    async fn delete_actor_relationship(
+        &self,
+        _: &Did,
+        _: &Did,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> Result<bool> {
+        Ok(true)
+    }
+
+    async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The book's own delegation expired while it waited; bob owes a change of it
+/// under a later one.
+#[test]
+fn a_registration_tried_again_is_sent_under_its_creators_later_delegation() {
+    workers::block_on(async {
+        let mut library = Library::new();
+        library.gate = ExternalDocumentAcp::new(
+            Arc::new(Delegated {
+                chain: Arc::clone(&library.chain),
+                token: None,
+            }),
+            Arc::clone(&library.store),
+        );
+        let under = |token: &str| OwedAuthority::Delegation {
+            token: token.into(),
+        };
+        library.record(&[library.author("a", "other")]).await;
+        library.stage("alice", "a", OwedOp::Add).await;
+        library.create_book("b", "bob", "a").await;
+        let mut book = library.owed("book", "b").await.unwrap();
+        book.authority = Some(under("old"));
+        library.record(&[book]).await;
+        library
+            .stage_change(NewOwedChange {
+                txn: None,
+                tuple: OwedTuple {
+                    policy_id: library.policy.id.clone(),
+                    resource: "book".into(),
+                    object: "b".into(),
+                    relation: "reader".into(),
+                    subject: to("dave"),
+                },
+                op: OwedOp::Add,
+                actor: did("bob"),
+                authority: under("new"),
+                authority_checked: true,
+            })
+            .await;
         library.drain().await;
         assert_eq!(library.chain.sent(), ["a", "writer on a", "b"]);
         assert_eq!(library.owed("book", "b").await, None);
@@ -885,6 +1034,7 @@ fn a_registration_owed_again_follows_what_it_was_admitted_on() {
 fn a_registration_owed_again_follows_the_membership_it_was_admitted_on() {
     workers::block_on(async {
         let library = Library::new();
+        library.hold_policy().await;
         let members = OwedSubject::EntitySet {
             resource: "team".into(),
             object: "t".into(),
@@ -926,6 +1076,54 @@ fn a_registration_owed_again_does_not_wait_for_a_grant_to_another() {
         library.drain().await;
         assert_eq!(library.owed("book", "b").await, None);
         assert_eq!(library.chain.sent(), ["a", "writer on a", "b"]);
+    })
+    .unwrap();
+}
+
+/// A grant of a relation the book's `create` never asks for.
+#[test]
+fn a_registration_owed_again_does_not_wait_for_a_grant_its_create_never_asks_for() {
+    workers::block_on(async {
+        let library = Library::new();
+        library.hold_policy().await;
+        library
+            .gate
+            .owe_again(&[
+                voided(library.author("a", "other")),
+                library.voided_grant("carol", ("author", "a", "banned"), to("bob")),
+                library.voided_grant("alice", WRITER_OF_A, to("bob")),
+                voided(library.book("b", "bob", "a")),
+            ])
+            .await
+            .unwrap();
+        library.drain().await;
+        assert_eq!(library.owed("book", "b").await, None);
+        assert_eq!(library.chain.sent(), ["a", "writer on a", "b"]);
+    })
+    .unwrap();
+}
+
+/// Nothing gates an author: it did not wait for its house when it was made.
+#[test]
+fn an_ungated_registration_owed_again_waits_for_nothing() {
+    workers::block_on(async {
+        let library = Library::new();
+        library.hold_policy().await;
+        library
+            .gate
+            .owe_again(&[
+                voided(library.house("carol", "h")),
+                library.voided_grant("carol", ("house", "h", "director"), to("alice")),
+                voided(library.author("a", "h")),
+                voided(library.book("b", "alice", "a")),
+            ])
+            .await
+            .unwrap();
+        assert!(library.owed("book", "b").await.unwrap().hidden());
+        let author = library.owed("author", "a").await.unwrap();
+        assert!(!author.hidden());
+        assert_eq!(author.follows().count(), 0);
+        assert!(author.after.is_empty());
     })
     .unwrap();
 }

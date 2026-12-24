@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use datastore::NamespaceView;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use identity::Did;
+use rapidhash::{HashSetExt, RapidHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::create_decision::{linked, CreateCheck};
@@ -197,6 +198,57 @@ impl OwedAnswer {
             Self::Any(parts) | Self::All(parts) => parts.iter().all(Self::is_certified),
             Self::Except(base, subtract) => base.is_certified() && subtract.is_certified(),
         }
+    }
+}
+
+/// Every name a decision of `create` may ask of an object, the holders of the
+/// relations `usersets` included: a grant of any other name admitted nobody
+/// (`an_unasked_name_changes_nothing` in `proofs/lean/OwedCreate.lean`).
+pub(crate) fn asked_names<'a, I>(
+    policy: &Policy,
+    create: &str,
+    usersets: I,
+) -> Result<RapidHashSet<String>>
+where
+    I: Iterator<Item = &'a str>,
+{
+    let mut left: Vec<String> = usersets.map(str::to_owned).collect();
+    name_all(&crate::create_decision::parse(create)?, &mut left);
+    let mut asked = RapidHashSet::new();
+    while let Some(name) = left.pop() {
+        if asked.contains(&name) {
+            continue;
+        }
+        for resource in &policy.resources {
+            if let Some(declared) = resource.get_relation(&name) {
+                name_all(&declared.expression, &mut left);
+            }
+        }
+        asked.insert(name);
+    }
+    Ok(asked)
+}
+
+fn name_all(expression: &RelationExpression, out: &mut Vec<String>) {
+    match expression {
+        RelationExpression::ComputedUserset { relation } => out.push(relation.clone()),
+        RelationExpression::TupleToUserset {
+            tuple_relation,
+            computed_relation,
+        } => out.extend([tuple_relation.clone(), computed_relation.clone()]),
+        RelationExpression::FixedTargetUserset {
+            computed_relation, ..
+        } => out.push(computed_relation.clone()),
+        RelationExpression::Union(parts) | RelationExpression::Intersection(parts) => {
+            for part in parts {
+                name_all(part, out);
+            }
+        }
+        RelationExpression::Difference { base, subtract } => {
+            name_all(base, out);
+            name_all(subtract, out);
+        }
+        _ => {}
     }
 }
 

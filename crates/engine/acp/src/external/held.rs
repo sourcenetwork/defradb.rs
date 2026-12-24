@@ -14,13 +14,20 @@
 use rapidhash::{HashSetExt, RapidHashSet};
 
 use super::registration::{is_registration_retryable, SettleError};
-use super::ExternalDocumentAcp;
+use super::{ExternalDocumentAcp, RedriveReport};
 use crate::error::{Error, Result};
 use crate::outbox::{OwedChange, OwedState, StagedCount};
 use crate::pending::PendingRegistration;
 
 /// The most registrations one pass keeps to try again after its changes.
 pub(super) const MAX_RETRIED_HELD: usize = 256;
+
+/// A registration a pass counted as failed because it waits.
+pub(super) struct Held {
+    pub(super) owed: PendingRegistration,
+    /// Whether it was counted as one another pass may settle.
+    pub(super) sendable: bool,
+}
 
 /// Whether settling one of `page` may settle another record first.
 pub(super) fn settles_others(page: &[PendingRegistration]) -> bool {
@@ -175,15 +182,32 @@ impl ExternalDocumentAcp {
     }
 
     /// Try again the registrations a pass found waiting, now that its changes
-    /// are settled: how many settled.
-    pub(super) async fn settle_held(&self, held: &[PendingRegistration]) -> u64 {
-        let mut settled = 0;
-        for owed in held {
-            let outcome = self.settle_counted(owed, None, &mut settled).await;
-            if let Err(SettleError::Provider(Error::ProviderUnavailable(_))) = outcome {
-                break;
+    /// are settled. One that is no longer owed leaves `report`'s counts of
+    /// those that are.
+    pub(super) async fn settle_held(
+        &self,
+        held: &[Held],
+        report: &mut RedriveReport,
+    ) -> Result<()> {
+        for Held { owed, sendable } in held {
+            // One tried before it may have settled this one first.
+            if let Some(owed) = self
+                .owed(&owed.policy_id, &owed.resource_name, &owed.doc_id)
+                .await?
+            {
+                let also = self.creators_delegation(&owed).await?;
+                match self
+                    .settle_counted(&owed, also.as_deref(), &mut report.settled)
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(SettleError::Provider(Error::ProviderUnavailable(_))) => break,
+                    Err(_) => continue,
+                }
             }
+            report.failed -= 1;
+            report.retryable -= u64::from(*sendable);
         }
-        settled
+        Ok(())
     }
 }

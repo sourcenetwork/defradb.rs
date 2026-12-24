@@ -15,7 +15,14 @@ difference does that, so on an owed object it admits nobody. And a record that
 is not live (Vera refused it, or it lacks a credential) must admit nobody,
 whatever it says.
 
-Rust owner: `OwedCreate` in `crates/engine/acp/src/owed_create.rs`. The order
+When a takeover voids what Vera had confirmed, the node sends it all again, and
+a document waits for the grants its creator may have been admitted on. What
+must never happen: a grant that counted is left out, for Vera would then refuse
+the document for good. A grant of a name the decision never asks for cannot
+count, so it may be left out.
+
+Rust owner: `OwedCreate` in `crates/engine/acp/src/owed_create.rs`; for the
+names a decision asks for, `asked_names` there. The order
 in which the registrations are then sent is `proofs/tla/OwedParent.tla`.
 -/
 namespace OwedCreate
@@ -173,5 +180,81 @@ theorem a_difference_must_not_admit :
   -- Somebody banned meanwhile.
   ⟨⟨true, [], []⟩, ⟨true, ["banned"], []⟩, .diff .owner (.direct "banned"),
     ⟨id, by simp, by simp⟩, by decide, by decide⟩
+
+/-- The names an expression asks for: the relations it reads and, through an
+arrow, the name it computes on the linked object. -/
+def names : Expr → List String
+  -- Ownership asks for no name.
+  | .owner => []
+  | .direct r => [r]
+  -- The relation it follows, and the name it computes there.
+  | .arrow r p => [r, p]
+  -- Both sides, whatever joins them.
+  | .union a b => names a ++ names b
+  | .inter a b => names a ++ names b
+  | .diff a b => names a ++ names b
+
+/-- `f` and `g` differ at most in names that are not `asked`. -/
+def SameAsked (asked : String → Prop) (f g : Facts) : Prop :=
+  f.owns = g.owns ∧
+  (∀ r, asked r → f.holds.contains r = g.holds.contains r) ∧
+  (∀ r, asked r → ∀ q : String → Bool,
+    f.links.any (fun l => l.1 == r && q l.2) = g.links.any (fun l => l.1 == r && q l.2))
+
+/-- One expression answers the same over facts that differ only in names it
+does not ask for. -/
+theorem eval_asked (minus : Bool → Bool → Bool) (next next' : String → String → Bool)
+    (asked : String → Prop) (f g : Facts) (same : SameAsked asked f g)
+    (nexts : ∀ o p, asked p → next o p = next' o p) :
+    ∀ e, (∀ n ∈ names e, asked n) → eval minus next f e = eval minus next' g e := by
+  obtain ⟨owns, holds, links⟩ := same
+  -- By the shape of the expression.
+  intro e
+  induction e with
+  | owner => intro _; exact owns
+  | direct r => intro h; exact holds r (h r (by simp [names]))
+  | arrow r p =>
+    -- The computed name is asked for, so linked objects answer the same.
+    intro h
+    have computed : (fun o => next o p) = (fun o => next' o p) :=
+      funext fun o => nexts o p (h p (by simp [names]))
+    have followed := links r (h r (by simp [names])) (fun o => next o p)
+    simp only [eval]
+    rw [followed]
+    simp only [congrFun computed]
+  | union a b iha ihb =>
+    intro h
+    simp only [names, List.mem_append] at h
+    simp only [eval, iha fun n m => h n (.inl m), ihb fun n m => h n (.inr m)]
+  | inter a b iha ihb =>
+    intro h
+    simp only [names, List.mem_append] at h
+    simp only [eval, iha fun n m => h n (.inl m), ihb fun n m => h n (.inr m)]
+  | diff a b iha ihb =>
+    intro h
+    simp only [names, List.mem_append] at h
+    simp only [eval, iha fun n m => h n (.inl m), ihb fun n m => h n (.inr m)]
+
+/-- Leaving out a grant of a name never asked for changes no answer: `asked`
+holds with a name every name its expression asks for, on any object. -/
+theorem an_unasked_name_changes_nothing (policy : String → String → Expr)
+    (vera : String → String → Bool) (records : String → Option Record)
+    (all fewer : String → Facts) (asked : String → Prop)
+    (closed : ∀ o p, asked p → ∀ n ∈ names (policy o p), asked n)
+    (same : ∀ o, SameAsked asked (all o) (fewer o)) :
+    ∀ n o p, asked p →
+      settled policy vera records all n o p = settled policy vera records fewer n o p := by
+  -- By the depth still allowed.
+  intro n
+  induction n with
+  | zero => intro o p _; rfl
+  | succ n ih =>
+    intro o p h
+    unfold settled
+    split
+    · -- Vera holds the object: the same answer.
+      rfl
+    · -- Sent again: its expression asks only for names in `asked`.
+      exact eval_asked _ _ _ asked _ _ (same o) (fun o p h => ih o p h) _ (closed o p h)
 
 end OwedCreate

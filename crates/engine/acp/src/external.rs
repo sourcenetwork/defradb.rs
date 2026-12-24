@@ -540,7 +540,7 @@ impl ExternalDocumentAcp {
         }
         let changes = self.pass_with_held(None, failed_objects).await?;
         if changes.settled > 0 && !changes.provider_unavailable {
-            registrations.settled += self.settle_held(&held).await;
+            self.settle_held(&held, &mut registrations).await?;
         }
         Ok((registrations, changes, resume_startup_at))
     }
@@ -564,7 +564,7 @@ impl ExternalDocumentAcp {
         &self,
         mode: RedriveMode<'_>,
         failed_objects: &mut RapidHashSet<settle::ObjectKey>,
-        held: &mut Vec<PendingRegistration>,
+        held: &mut Vec<held::Held>,
     ) -> Result<(RedriveReport, Option<Vec<u8>>)> {
         let mut report = RedriveReport::default();
         let mut start = PENDING_PREFIX.to_vec();
@@ -644,7 +644,10 @@ impl ExternalDocumentAcp {
                             owed.doc_id.clone(),
                         ));
                         if held.len() < held::MAX_RETRIED_HELD {
-                            held.push(owed.clone());
+                            held.push(held::Held {
+                                owed: owed.clone(),
+                                sendable,
+                            });
                         }
                         tracing::debug!(
                             target: "acp::audit",

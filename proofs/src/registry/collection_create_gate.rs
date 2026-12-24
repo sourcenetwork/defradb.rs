@@ -45,11 +45,11 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Collection create gate",
-        name: "admitted_holds_once_registered / a_dead_record_admits_nobody / a_difference_must_not_admit: whoever the owed records admit holds the name once those objects are registered with at least what the records say, and a record that is not live admits nobody",
+        name: "admitted_holds_once_registered / a_dead_record_admits_nobody / a_difference_must_not_admit / an_unasked_name_changes_nothing: whoever the owed records admit holds the name once those objects are registered with at least what the records say, a record that is not live admits nobody, and a grant of a name the decision never asks for changes no answer",
         axis: Lean,
-        anchor: "crates/engine/acp/src/owed_create.rs OwedCreate",
+        anchor: "crates/engine/acp/src/owed_create.rs OwedCreate, asked_names; crates/engine/acp/src/external/voided.rs OwedAgain::basis",
         model_ref: "OwedCreate (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/engine/acp/src/owed_create_tests.rs the_creator_of_an_owed_object_creates_under_it_and_a_stranger_does_not, an_owed_object_passes_on_what_the_provider_grants_on_the_object_it_names, an_intersection_needs_both_sides_and_a_difference_admits_only_the_owner",
+        bound_by: "crates/engine/acp/src/owed_create_tests.rs the_creator_of_an_owed_object_creates_under_it_and_a_stranger_does_not, an_owed_object_passes_on_what_the_provider_grants_on_the_object_it_names, an_intersection_needs_both_sides_and_a_difference_admits_only_the_owner, a_registration_owed_again_does_not_wait_for_a_grant_its_create_never_asks_for",
     },
 ];

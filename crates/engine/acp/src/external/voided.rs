@@ -27,13 +27,16 @@
 use async_trait::async_trait;
 use identity::Did;
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
+use zanzibar::ZanzibarStore as _;
 
 use super::{ExternalDocumentAcp, RedriveMode};
+use crate::create_decision::is_gated;
 use crate::error::{Error, Result};
 use crate::outbox::{NewOwedChange, OwedAuthority, OwedOp, OwedSubject, OwedTuple, StagedCount};
-use crate::owed_create::{CreateBasis, MAX_DEPTH};
+use crate::owed_create::{asked_names, CreateBasis, MAX_DEPTH};
 use crate::pending::{PendingRegistration, PendingRegistrations};
 use crate::replica::ReplicaMarkers;
+use crate::zanzibar::store::TransactionZanzibarStore;
 
 /// A confirmed submission whose effect the deployment no longer holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +64,7 @@ type ObjectName<'a> = (&'a str, &'a str, &'a str);
 /// An add owed again.
 struct Grant<'a> {
     seq: u64,
+    relation: &'a str,
     subject: &'a OwedSubject,
     /// The canonical DID of the one actor it is for.
     actor: Option<Did>,
@@ -78,12 +82,14 @@ impl<'a> OwedAgain<'a> {
     /// the effects confirmed before it on every object a create's decision
     /// could reach from it, through the objects one was registered with and
     /// those whose holders were granted a relation on it. A grant to an actor
-    /// other than `creator` admitted nothing.
+    /// other than `creator`, or of a relation not `asked` for, admitted
+    /// nothing; without `asked`, any relation may have.
     fn basis(
         &self,
         creator: &Did,
         policy_id: &'a str,
         relationships: &'a [crate::DerivedRelationship],
+        asked: Option<&RapidHashSet<String>>,
     ) -> CreateBasis {
         let mut basis = CreateBasis::default();
         let mut met = RapidHashSet::new();
@@ -104,7 +110,9 @@ impl<'a> OwedAgain<'a> {
                     continue;
                 }
                 for grant in self.grants.get(&name).into_iter().flatten() {
-                    if grant.actor.as_ref().is_some_and(|actor| actor != creator) {
+                    if grant.actor.as_ref().is_some_and(|actor| actor != creator)
+                        || asked.is_some_and(|names| !names.contains(grant.relation))
+                    {
                         continue;
                     }
                     basis.changes.push(grant.seq);
@@ -128,6 +136,17 @@ impl<'a> OwedAgain<'a> {
             names = further;
         }
         basis
+    }
+
+    /// The relations whose holders were granted something.
+    fn usersets(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.grants
+            .values()
+            .flatten()
+            .filter_map(|grant| match grant.subject {
+                OwedSubject::EntitySet { relation, .. } => Some(relation.as_str()),
+                _ => None,
+            })
     }
 }
 
@@ -156,6 +175,7 @@ impl OweAgain for ExternalDocumentAcp {
         view.set_scans_validated(true);
         let registrations = PendingRegistrations::new(&view);
         let markers = ReplicaMarkers::new(&view);
+        let policies = TransactionZanzibarStore::new(view.clone());
         let changes = self.owed_changes(&view, StagedCount::new());
         let mut staged = 0u64;
         // Tuples this call owes again, and tuples that already owed a later
@@ -176,7 +196,28 @@ impl OweAgain for ExternalDocumentAcp {
                     request_bound,
                 } => {
                     let registrant = self.provider.canonical_actor(creator);
-                    let after = again.basis(&registrant, policy_id, relationships);
+                    let policy = policies.get_policy(policy_id).await?;
+                    let create = policy
+                        .as_ref()
+                        .and_then(|policy| policy.get_resource(resource))
+                        .and_then(|resource| resource.collection_create.as_deref());
+                    // A registration the provider held in a collection that
+                    // gates creates passed `create`, which only an arrow over
+                    // a derived relationship admits, so it carries some: it
+                    // is owed again hidden, as it was first. Under a policy
+                    // this node does not hold, any that carries some is.
+                    let gated = !relationships.is_empty() && (policy.is_none() || is_gated(create));
+                    let after = if gated {
+                        let asked = match (&policy, create) {
+                            (Some(policy), Some(create)) => {
+                                asked_names(policy, create, again.usersets()).ok()
+                            }
+                            _ => None,
+                        };
+                        again.basis(&registrant, policy_id, relationships, asked.as_ref())
+                    } else {
+                        CreateBasis::default()
+                    };
                     again.registrations.insert(
                         (policy_id.as_str(), resource.as_str(), object.as_str()),
                         relationships.as_slice(),
@@ -188,14 +229,10 @@ impl OweAgain for ExternalDocumentAcp {
                     {
                         continue;
                     }
-                    // A registration the provider held in a collection that
-                    // gates creates passed `create`, which only an arrow over
-                    // a derived relationship admits, so it carries some: it
-                    // is owed again hidden, as it was first.
                     let mut pending =
                         PendingRegistration::new(creator.clone(), policy_id, resource, object)
                             .with_relationships(relationships.clone())
-                            .gated(!relationships.is_empty())
+                            .gated(gated)
                             .after(after)
                             .with_authority(Ok(authority.clone()), *request_bound);
                     // Made as this node for a peer's document, as the marker
@@ -230,6 +267,7 @@ impl OweAgain for ExternalDocumentAcp {
                             .or_default()
                             .push(Grant {
                                 seq,
+                                relation: tuple.relation.as_str(),
                                 subject: &tuple.subject,
                                 actor: match &tuple.subject {
                                     OwedSubject::Actor { did } if !did.is_wildcard() => {
@@ -245,6 +283,7 @@ impl OweAgain for ExternalDocumentAcp {
         }
         drop(changes);
         drop(registrations);
+        drop(policies);
         drop(view);
         txn.commit()
             .await

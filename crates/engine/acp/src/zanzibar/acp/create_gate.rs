@@ -89,7 +89,7 @@ impl ZanzibarDocumentACP {
         if admitted {
             return Ok(());
         }
-        Err(Error::PermissionDenied(format!(
+        Err(Error::LinkNotAuthorized(format!(
             "{actor} may not link {}/{} through relation '{}': its collection's create requires \
              '{create}'",
             link.resource, link.object_id, link.relation
