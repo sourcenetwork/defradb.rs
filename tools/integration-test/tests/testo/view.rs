@@ -23,6 +23,7 @@ mod settings {
 }
 mod simple {
     mod downsample_background;
+    mod encrypted_skip;
     mod lens_scope;
     mod materialized;
     mod refresh_atomic;

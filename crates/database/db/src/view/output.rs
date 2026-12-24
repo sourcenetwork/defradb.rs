@@ -1,0 +1,66 @@
+//! What a view's build writes: its output rows, or for a Single view its
+//! outputs grouped by source document with each document's read heads, so
+//! the build writes view blocks too (`views::single`).
+
+use std::sync::Arc;
+
+use rapidhash::RapidHashSet;
+use schema::CollectionVersion;
+use views::single::SourceGroup;
+
+use super::member_heads::StoreHeads;
+use crate::error::Result;
+use crate::txn::LentTxn;
+
+/// A view's output, computed on one snapshot.
+pub(super) enum BuildOutput {
+    /// A view of any scope but Single: its rows, in order.
+    Rows(Vec<Vec<u8>>),
+    /// A Single view: its groups, encrypted source documents left out.
+    Groups(Vec<SourceGroup>),
+}
+
+impl crate::database::DB {
+    /// Runs `view`'s query on `txn`'s snapshot and reads what its build
+    /// writes, with the lenses `lenses` holds. The read heads of a Single view's members come from the same
+    /// snapshot as its outputs.
+    pub(super) async fn build_output(
+        &self,
+        txn: &LentTxn,
+        view: &CollectionVersion,
+        collections: &[CollectionVersion],
+        registered: &RapidHashSet<String>,
+        lenses: Arc<dyn lens::TransformStore>,
+    ) -> Result<BuildOutput> {
+        let fetcher = crate::read::doc::DbDocFetcher::lent(txn);
+        let Some(source) = view.query.as_ref() else {
+            return Ok(BuildOutput::Rows(Vec::new()));
+        };
+        if !views::grouping::view_scope(view, lenses.as_ref())
+            .await?
+            .is_single()
+        {
+            return Ok(BuildOutput::Rows(
+                Box::pin(views::run_view_query(
+                    fetcher,
+                    view,
+                    collections,
+                    registered,
+                    lenses,
+                ))
+                .await?,
+            ));
+        }
+        let outputs =
+            views::run_view_query_by_source(fetcher, view, collections, registered, lenses).await?;
+        let fields = views::single::read_fields(&source.query)?;
+        let heads = StoreHeads {
+            systemstore: txn.systemstore()?,
+            headstore: txn.headstore()?,
+            blockstore: txn.blockstore()?,
+        };
+        Ok(BuildOutput::Groups(
+            Box::pin(views::single::source_groups(&heads, &fields, outputs)).await?,
+        ))
+    }
+}

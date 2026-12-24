@@ -13,12 +13,15 @@ bench = false
 
 [dependencies]
 datastore = { path = "../../engine/datastore" }
+defra-core = { path = "../../foundation/defra-core" }
 lens = { path = "../../foundation/lens", default-features = false }
+prolly = { path = "../../foundation/prolly" }
 query = { path = "../../engine/query" }
 schema = { path = "../../foundation/schema" }
 storage = { path = "../../engine/storage" }
 
 async-trait.workspace = true
+cid.workspace = true
 rapidhash.workspace = true
 regolith.workspace = true
 serde_json.workspace = true

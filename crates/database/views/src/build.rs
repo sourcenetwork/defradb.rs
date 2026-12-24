@@ -5,6 +5,7 @@ use std::sync::Arc;
 use query::{DocFetcher, QueryRunner};
 use rapidhash::RapidHashSet;
 use schema::CollectionVersion;
+use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
 
@@ -25,6 +26,65 @@ pub async fn run_view_query<F>(
 where
     F: DocFetcher + 'static,
 {
+    let rows = run(fetcher, view, collections, registered, lenses, false).await?;
+    rows.iter()
+        .map(serde_json::to_vec)
+        .collect::<serde_json::Result<_>>()
+        .map_err(Error::SerializeItem)
+}
+
+/// Runs `view`'s query as [`run_view_query`] does, and returns each output
+/// with the docID of the source document it came from. Only a Single view's
+/// outputs each come from one source document.
+pub async fn run_view_query_by_source<F>(
+    fetcher: F,
+    view: &CollectionVersion,
+    collections: &[CollectionVersion],
+    registered: &RapidHashSet<String>,
+    lenses: Arc<dyn lens::TransformStore>,
+) -> Result<Vec<(String, Vec<u8>)>>
+where
+    F: DocFetcher + 'static,
+{
+    let rows = run(fetcher, view, collections, registered, lenses, true).await?;
+    rows.into_iter()
+        .map(|row| {
+            let Value::Object(fields) = row else {
+                return Err(Error::OutputWithoutSource(view.name.clone()));
+            };
+            let mut source = None;
+            let output: Map<String, Value> = fields
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    if key == SOURCE {
+                        source = value.as_str().map(str::to_string);
+                        None
+                    } else {
+                        Some((key, value))
+                    }
+                })
+                .collect();
+            let source = source.ok_or_else(|| Error::OutputWithoutSource(view.name.clone()))?;
+            let bytes = serde_json::to_vec(&Value::Object(output)).map_err(Error::SerializeItem)?;
+            Ok((source, bytes))
+        })
+        .collect()
+}
+
+/// The key a source document's docID is returned under.
+const SOURCE: &str = "_docID";
+
+async fn run<F>(
+    fetcher: F,
+    view: &CollectionVersion,
+    collections: &[CollectionVersion],
+    registered: &RapidHashSet<String>,
+    lenses: Arc<dyn lens::TransformStore>,
+    sources: bool,
+) -> Result<Vec<Value>>
+where
+    F: DocFetcher + 'static,
+{
     let Some(query_source) = &view.query else {
         return Ok(Vec::new());
     };
@@ -41,25 +101,27 @@ where
         })
         .collect();
 
-    let query_str = format!(
-        "query {{ {} {{ {} }} }}",
-        view.name,
-        crate::selection::cache_selection(view, &query_source.query)?
-    );
+    let mut selection = crate::selection::cache_selection(view, &query_source.query)?;
+    if sources {
+        selection.push(' ');
+        selection.push_str(SOURCE);
+    }
+    let query_str = format!("query {{ {} {{ {} }} }}", view.name, selection);
 
-    let runner = QueryRunner::new(fetcher, live_collections).with_lens_store(lenses);
+    let mut runner = QueryRunner::new(fetcher, live_collections).with_lens_store(lenses);
+    if sources {
+        runner = runner.with_view_sources();
+    }
     let results = runner
         .execute_query(&query_str)
         .await
         .map_err(Error::Query)?;
 
-    let rows = results
-        .get(&view.name)
-        .and_then(|value| value.as_array())
-        .ok_or_else(|| Error::InvalidResult(view.name.clone()))?
-        .iter()
-        .map(serde_json::to_vec)
-        .collect::<serde_json::Result<_>>()
-        .map_err(Error::SerializeItem)?;
-    Ok(rows)
+    match results {
+        Value::Object(mut results) => match results.remove(&view.name) {
+            Some(Value::Array(rows)) => Ok(rows),
+            _ => Err(Error::InvalidResult(view.name.clone())),
+        },
+        _ => Err(Error::InvalidResult(view.name.clone())),
+    }
 }

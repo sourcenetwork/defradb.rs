@@ -6,7 +6,9 @@ pub(crate) mod builds;
 mod cache_replace;
 mod client;
 mod lens_scope;
+mod member_heads;
 pub(crate) mod ops;
+mod output;
 mod paged;
 pub(crate) mod sweep;
 

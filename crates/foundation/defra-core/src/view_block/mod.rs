@@ -7,6 +7,7 @@ mod error;
 mod grouping;
 mod header;
 mod item;
+mod leaf;
 mod output;
 
 #[cfg(test)]
@@ -16,4 +17,5 @@ pub use error::ViewBlockError;
 pub use grouping::{DocIdBytes, GroupKey, GroupKind, GroupShape, GroupingId};
 pub use header::{check_parents, sort_parents, GroupHeader};
 pub use item::ViewItem;
+pub use leaf::{member_entry, ReadHeads};
 pub use output::OutputDocument;

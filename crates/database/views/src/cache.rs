@@ -30,6 +30,25 @@ pub async fn replace_cache_rows(
     generation::complete_build(headstore, view, name, id).await
 }
 
+/// [`replace_cache_rows`] for a Single view: `groups` are written into the
+/// new generation as a build page writes them, rows and view blocks both.
+pub async fn replace_single_groups(
+    headstore: &NamespaceView,
+    datastore: &NamespaceView,
+    view: u32,
+    name: &str,
+    generation: Generation,
+    groups: &[crate::single::SourceGroup],
+) -> crate::Result<()> {
+    let id = generation.id;
+    generation::start_build(headstore, view, generation).await?;
+    Box::pin(crate::single::write_single_page(
+        headstore, datastore, view, name, id, 0, groups,
+    ))
+    .await?;
+    generation::complete_build(headstore, view, name, id).await
+}
+
 /// The key prefix of the generation the view serves, or `None` when it
 /// serves none yet.
 async fn serving_prefix(

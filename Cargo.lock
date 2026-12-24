@@ -11419,9 +11419,12 @@ name = "views"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "cid",
  "datastore",
+ "defra-core",
  "futures",
  "lens",
+ "prolly",
  "query",
  "rapidhash",
  "regolith",

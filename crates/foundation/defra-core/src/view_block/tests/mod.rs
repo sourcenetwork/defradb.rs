@@ -1,6 +1,7 @@
 mod grouping;
 mod header;
 mod item;
+mod leaf;
 mod output;
 
 use cid::Cid;

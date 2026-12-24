@@ -7,7 +7,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Materialized view cache replacement",
         name: "CompleteCache",
         axis: Tla,
-        anchor: "crates/database/db/src/view/paged.rs DB::view_rows; crates/database/views/src/build.rs run_view_query; crates/database/views/src/cache.rs replace_cache_rows",
+        anchor: "crates/database/db/src/view/paged.rs DB::view_output; crates/database/views/src/build.rs run_view_query; crates/database/views/src/cache.rs replace_cache_rows",
         model_ref: "MC_ViewCacheReplacement_{Green,Red_SeparatePublication,Red_ClearOnFailure,Red_SkipValidation}.cfg",
         tiers: &[Boundary],
         bound_by: "",
