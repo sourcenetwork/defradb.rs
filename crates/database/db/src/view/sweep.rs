@@ -50,6 +50,22 @@ impl DB {
     pub(crate) fn sweep_view_generations(&self) {
         self.owed.requests.request(TARGET);
     }
+
+    /// Sweeps every view generation nothing serves or builds now, to the
+    /// end, a page per transaction, without waiting for the drain task; how
+    /// many keys it removed. The drain task does the same in the background.
+    pub async fn drain_view_sweep(&self) -> Result<usize> {
+        let (mut after, mut removed) = (None, 0);
+        loop {
+            let mut size = PAGE_ITEMS;
+            let page = self.run_page(SweepPage { after }, &mut size).await?;
+            removed += page.removed;
+            if page.exhausted {
+                return Ok(removed);
+            }
+            after = page.last;
+        }
+    }
 }
 
 impl Drive for ViewSweepDrive {

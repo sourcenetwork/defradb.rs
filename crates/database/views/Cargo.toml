@@ -21,6 +21,7 @@ schema = { path = "../../foundation/schema" }
 storage = { path = "../../engine/storage" }
 
 async-trait.workspace = true
+bytes.workspace = true
 cid.workspace = true
 rapidhash.workspace = true
 regolith.workspace = true

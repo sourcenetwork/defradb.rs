@@ -1,4 +1,6 @@
-use super::read::{generation_prefix, grouping_id, separator, uvarint_u32, view_and_generation};
+use super::read::{
+    generation_prefix, grouping_id, separator, uvarint_u32, view_and_generation, view_prefix,
+};
 use super::GroupingIdBytes;
 use crate::corekv::Key;
 use crate::keys::utils::{encode_uvarint_ascending, SEPARATOR};
@@ -42,6 +44,11 @@ impl ViewPositionKey {
             grouping_id,
             output_index,
         }
+    }
+
+    /// Every position key of one view, whatever its generation.
+    pub fn view_prefix(view_collection: u32) -> Vec<u8> {
+        view_prefix(Self::START, view_collection)
     }
 
     /// Every position key of one generation of one view.

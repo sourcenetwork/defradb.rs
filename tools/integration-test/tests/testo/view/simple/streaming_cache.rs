@@ -22,6 +22,7 @@ use storage::corekv::{
     IterOptions, Iterator, Key, KvPair, Reader, Result as KvResult, Store, Txn, Writer,
 };
 use storage::keys::datastore::ViewCacheKey;
+use storage::keys::view::ViewPositionKey;
 use storage::RegolithStore;
 use testo::prelude::*;
 
@@ -397,11 +398,14 @@ impl Reader for PagingTxn {
     }
 
     async fn iterator(&self, opts: IterOptions) -> KvResult<Box<dyn Iterator>> {
-        let mut view_cache_prefix = vec![storage::namespace::Namespace::Datastore.prefix()];
+        let datastore = storage::namespace::Namespace::Datastore.prefix();
+        let mut view_cache_prefix = vec![datastore];
         view_cache_prefix.extend_from_slice(&ViewCacheKey::view_cache_prefix());
-        let tracked = opts
-            .prefix()
-            .is_some_and(|prefix| prefix.starts_with(&view_cache_prefix));
+        let mut position_prefix = vec![datastore];
+        position_prefix.extend_from_slice(ViewPositionKey::START);
+        let tracked = opts.prefix().is_some_and(|prefix| {
+            prefix.starts_with(&view_cache_prefix) || prefix.starts_with(&position_prefix)
+        });
         if tracked {
             self.counts.iterators_opened.fetch_add(1, Ordering::SeqCst);
         }

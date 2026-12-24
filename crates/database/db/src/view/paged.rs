@@ -134,18 +134,14 @@ impl crate::database::DB {
         Ok(())
     }
 
-    /// A Single view's pages: each writes its groups' rows and view blocks.
+    /// A Single view's pages: each writes its groups' view blocks and
+    /// position keys.
     async fn fill_groups(
         self: &Arc<Self>,
         build: &Build,
         groups: Arc<Vec<SourceGroup>>,
     ) -> Result<()> {
-        let mut first = 0u64;
         for page in single_pages(&groups) {
-            let rows: usize = groups[page.clone()]
-                .iter()
-                .map(|group| group.rows.len())
-                .sum();
             let groups = groups.clone();
             let build = build.clone();
             self.transact_db_with_txn(move |txn| {
@@ -159,7 +155,6 @@ impl crate::database::DB {
                         build.view.root_id,
                         &build.view.name,
                         build.generation,
-                        first,
                         &groups[page],
                     ))
                     .await?;
@@ -167,7 +162,6 @@ impl crate::database::DB {
                 })
             })
             .await?;
-            first += rows as u64;
         }
         Ok(())
     }

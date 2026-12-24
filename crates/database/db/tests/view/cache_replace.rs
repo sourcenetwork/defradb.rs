@@ -513,20 +513,21 @@ fn a_view_selected_before_an_in_place_query_change_cannot_claim_the_new_generati
         db.refresh_views(crate::CollectionSelector::all()).await.unwrap();
         assert!(db.list_actions().await.unwrap().is_empty());
         let txn = db.new_txn(true).await.unwrap();
-        let cache = txn.datastore().unwrap();
-        let row = cache
-            .get(&serving_key(&txn, selected.root_id, 0).await)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&row).unwrap(),
-            serde_json::json!({"value": 11})
-        );
-        assert!(!cache
-            .has(&serving_key(&txn, selected.root_id, 1).await)
-            .await
-            .unwrap());
+        let mut stream = views::CacheStream::open(
+            &txn.headstore().unwrap(),
+            &txn.datastore().unwrap(),
+            selected.root_id,
+        )
+        .await
+        .unwrap();
+        let page = stream.next_page(usize::MAX, usize::MAX).await.unwrap();
+        assert!(page.exhausted);
+        let rows: Vec<serde_json::Value> = page
+            .items
+            .iter()
+            .map(|item| serde_json::from_slice(&item.bytes).unwrap())
+            .collect();
+        assert_eq!(rows, vec![serde_json::json!({"value": 11})]);
     })
     .unwrap();
 }

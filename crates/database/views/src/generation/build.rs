@@ -58,13 +58,26 @@ pub async fn write_page(
     first: u64,
     rows: &[Vec<u8>],
 ) -> Result<()> {
-    let record = read_record(headstore, view).await?;
-    still_building(&record, name, generation)?;
+    building_record(headstore, view, name, generation).await?;
     for (offset, row) in rows.iter().enumerate() {
         let key = ViewCacheKey::new(view, generation, first + offset as u64);
         datastore.set(&key.bytes(), row).await?;
     }
     Ok(())
+}
+
+/// The record of the view `name` (`view`), read with a validated get, when
+/// `generation` is still its running build; why the build was abandoned
+/// otherwise.
+pub async fn building_record(
+    headstore: &NamespaceView,
+    view: u32,
+    name: &str,
+    generation: u64,
+) -> Result<GenerationRecord> {
+    let record = read_record(headstore, view).await?;
+    still_building(&record, name, generation)?;
+    Ok(record)
 }
 
 /// Switches the view to serve `generation`, whose build has written every

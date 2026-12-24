@@ -1387,9 +1387,17 @@ async fn has_document_rows(datastore: &NamespaceView, collection_id: &str) -> Re
 }
 
 async fn has_view_rows(datastore: &NamespaceView, root_id: u32) -> Result<bool> {
-    has_rows(
+    if has_rows(
         datastore,
         storage::keys::datastore::ViewCacheKey::collection_prefix(root_id),
+    )
+    .await?
+    {
+        return Ok(true);
+    }
+    has_rows(
+        datastore,
+        storage::keys::view::ViewPositionKey::view_prefix(root_id),
     )
     .await
 }
