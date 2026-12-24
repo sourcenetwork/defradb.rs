@@ -1,6 +1,7 @@
 //! A revoked writer's void writes leave nothing behind, in any kind of
-//! field: a last-writer-wins string, a JSON field, a text field and a
-//! counter all read, on every node, as they did before those writes.
+//! field: a last-writer-wins string, a JSON field, a text field, a counter
+//! and a chunked string, with its chunks, all read, on every node, as they
+//! did before those writes.
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
@@ -40,7 +41,7 @@ resources:
 
 /// One field of each kind.
 const FIELDS: &str = "{ name: String meta: JSON @crdt(type: json) \
-                      body: String @crdt(type: text) count: Int @crdt(type: pncounter) }";
+                      body: String @crdt(type: text) count: Int @crdt(type: pncounter) long: String @chunk(maxChars: 64) }";
 
 const OWNER: u64 = 1;
 const WRITER: u64 = 2;
@@ -153,6 +154,19 @@ fn reads(node: &str, note: Value) -> Actions {
     .into()
 }
 
+fn chunks(node: &str, text: &str) -> Actions {
+    Request {
+        request: "query { Notes__long_chunk { text } }".into(),
+        expected_data: json!({ "Notes__long_chunk": [{"text": text}] }),
+        common: Common {
+            eventually: eventually(),
+            ..as_on(node, OWNER)
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
 fn holds_operations(node: &str, count: u64) -> Actions {
     GetRelationshipOperations {
         policy_id: Text::reference(&format!("policy_{node}")),
@@ -211,8 +225,8 @@ fn replicate(from: &str, to: &str) -> Actions {
 }
 
 /// The owner revokes the writer on db0 while the writer, cut off, sets the
-/// name, adds a key to `meta`, edits the body and increments the counter on
-/// db1. Once the nodes meet, both judge those writes void and read the note
+/// name, adds a key to `meta`, edits the body, increments the counter and
+/// replaces the chunked text on db1. Once the nodes meet, both judge those writes void and read the note
 /// as the owner created it. The owner's next JSON write then reads the same
 /// on both: no void edit is left in the field for it to race.
 #[test]
@@ -224,13 +238,15 @@ fn a_revoked_writers_void_writes_leave_every_field_kind_as_it_was() {
         "body": "draft",
         "count": 1,
     });
+    let mut doc = created.clone();
+    doc["long"] = json!("first");
     let mut actions = vec![node("db0", 10), node("db1", 11)];
     actions.extend(notes_on("db0"));
     actions.extend(notes_on("db1"));
     actions.extend([
         AddDoc {
             collection: "Notes".into(),
-            doc_map: Some(created.clone()),
+            doc_map: Some(doc),
             common: Common {
                 capture: captures([("n", "/docID")]),
                 retry: true,
@@ -271,6 +287,7 @@ fn a_revoked_writers_void_writes_leave_every_field_kind_as_it_was() {
                 "meta": { "topic": "plans", "hidden": true },
                 "body": "draft, edited",
                 "count": 5,
+                "long": "second",
             }),
         ),
         reads(
@@ -282,6 +299,7 @@ fn a_revoked_writers_void_writes_leave_every_field_kind_as_it_was() {
                 "count": 6,
             }),
         ),
+        chunks("db1", "second"),
         connect("db1", "db0"),
         holds_operations("db0", 5),
         holds_operations("db1", 5),
@@ -290,6 +308,8 @@ fn a_revoked_writers_void_writes_leave_every_field_kind_as_it_was() {
         judged("db1"),
         reads("db0", created.clone()),
         reads("db1", created),
+        chunks("db0", "first"),
+        chunks("db1", "first"),
         write("db0", OWNER, json!({ "meta": { "topic": "dates" } })),
         reads(
             "db0",
