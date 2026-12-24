@@ -1,5 +1,6 @@
 //! The family table against the keys the store writes.
 
+use defra_core::view_block::GroupingId;
 use proptest::prelude::*;
 
 use super::{entity_len, family_of, keys, Class, Shape, FAMILIES};
@@ -197,7 +198,7 @@ proptest! {
 /// collection alone for an entry count, and never takes in the grouping ID.
 #[test]
 fn view_keys_are_their_own_families() {
-    for id in [[b'/'; 32], [0; 32], [0xff; 32]] {
+    for id in [[b'/'; 32], [0; 32], [0xff; 32]].map(GroupingId) {
         for (view, generation) in [(0u32, 0u64), (47, 47), (240, 2288), (u32::MAX, u64::MAX)] {
             let head = stored(b"h", &ViewGroupHeadKey::new(view, generation, id).bytes());
             let head_entity = stored(b"h", &ViewGroupHeadKey::generation_prefix(view, generation));
