@@ -290,6 +290,13 @@ A disconnect does not revoke the peer. Disconnecting before or after an operator
 
 A node's pinc identity is Ed25519 plus ML-DSA-65, and neither half alone authenticates it: a peer signature whose Ed25519 or ML-DSA-65 half does not verify is refused through DefraDB's signed-sender verification. Its peer ID is pinc's tagged hybrid node ID, `04.` followed by 64 lowercase hex digits. Two hybrid-identity nodes connect and replicate a document. An existing 32-byte Ed25519 peer seed is migrated deterministically to the hybrid seed on every start, so the same store keeps the same identity from one start to the next. The first start on this release changes the node's peer ID from the legacy 64-hex Ed25519 ID to the `04.` hybrid ID, so peer IDs stored in replica configuration, allowlists and hub tickets must be updated once. A hybrid node accepts an older node's Ed25519 origins and signed senders that still identify themselves by the legacy key; an older node cannot verify a hybrid node's tagged signatures or origins, so mixed-version connectivity is one-way during the upgrade. A relayed hybrid origin must carry `SourcePublicKey`, because the tagged node ID is a digest rather than the public key.
 
+# `defra.net.peers.pinc_no_early_data`: No application data before a pinc peer answers
+
+- **Parents:** ["go.net.peers"]
+- **Scenarios:** ["defra_pinc::tests::redial::a_resumed_connection_does_not_write_application_data_before_the_peer_answers"]
+
+A DefraDB node sends no application stream or datagram on a pinc connection until the peer has answered the handshake, including a resumed connection whose prior access and ticket pinc still holds. Opening a stream to a peer that stopped therefore fails before any request is written, and the peer is not counted as connected.
+
 # `defra.net.peers.pinc_address`: Peer addresses are pinc addresses, not multiaddrs
 
 - **Parents:** ["go.net.peers"]
@@ -469,6 +476,13 @@ An upsert on a `@crdt(type: text)` field that finds no document adds it with the
 
 When `SyncCollectionVersions` fetches a view version whose query source names a lens, the receiving node commits that lens's config as if it had added the lens itself, then registers it. A view on the receiving node can then name the lens with `AddView(transform_cid)`, before and after the node restarts; it never fails with `lens CID not found`.
 
+# `defra.net.sync.view_is_non_materialized`: A synced view arrives non-materialized
+
+- **Parents:** ["go.net.sync.collection_version_view"]
+- **Scenarios:** ["net::sync::collection_version::view_materialization::a_synced_materialized_view_is_non_materialized", "net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized"]
+
+A collection definition block carries a view's query, not whether the view was materialized on its origin node. As in Go, every view version received over P2P, a patch included, is inactive and non-materialized even when the source node materialized it. Once activated, the view reads its source live, so a source document committed afterwards appears without `RefreshViews`; refreshing the view is a successful no-op until a local patch materializes it.
+
 # `defra.net.migrated_counter_merge`: An old-version counter update merges through a lens once
 
 - **Parents:** ["defra"]
@@ -550,6 +564,13 @@ A node holding none of a document with 31 updates hears of five new heads of it 
 `SyncDocuments` on a node, asking one peer over pinc for six documents the node lacks, returns only after all six have merged: a query on the node right after the call returns all six. A merge reported more than once does not stand in for another document, and once every asked document has merged the call does not wait for more reports. A composite terminally refused without being applied is not reported as merged, so it cannot complete the sync early.
 
 The wait is per document, not per head, and in that it differs from Go. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync returns once each asked document has merged at least one head, so when two peers hold different heads of one document it can return after the first merges, with the second still on its way. A sync that ends on its timeout returns `Ok` with documents still missing, as before.
+
+# `defra.net.sync.documents_remerge_collection`: A DocSync re-merge names the stable collection
+
+- **Parents:** ["defra.net.sync.documents_complete"]
+- **Scenarios:** ["net::sync::remerge_collection::schema_patch_remerge_with_complete_dags", "net::sync::remerge_collection::schema_patch_remerge_with_incomplete_dags"]
+
+When a DocSync reply names a head the node already holds but has not merged, the re-merge carries the stable collection ID, not the schema version ID stored in the block. Heads produced before and after a schema patch of the same collection both re-merge under that one stable ID, while a head of another collection keeps its own ID. This holds whether the DAG is complete locally or missing blocks must first be fetched. A version-lookup storage error holds back that head, which is retried rather than dropped, and does not prevent fetching unrelated heads or requesting the next page. Empty versions and placeholder definitions do not supply a stable identity; a cached real definition needs no storage lookup.
 
 # `defra.net.sync.documents_already_held`: A document already held does not hold up a sync
 
@@ -867,6 +888,47 @@ The native scenario fills one and then two root slots using ordinary documents t
 - **Scenarios:** ["net::simple::replicator::with_offline_push::a_push_to_a_stopped_peer_is_parked_until_it_restarts"]
 
 A replicator pushes a document to a stopped target without treating the offline target as a failed job: before the target starts again, the source's `push_backlog.failed_total` is no more than zero and `push_backlog.parked_total` is at least one. When the target restarts with its data, it receives the document.
+
+# `defra.net.governed`: A node with a merge validator judges every collection that declares a governance root
+
+- **Parents:** ["defra"]
+
+A collection whose definition carries `@governed(root: "<identifier>")` is judged by the merge validator of every node that embeds one: a document replicated into it there merges only once the validator has accepted it. The node names no collection for this, so a collection defined after the node started is judged from its first document. A node with no merge validator handles such a collection exactly as before: it merges replicated documents into it unless it named the collection, in which case it merges none of them. A collection that declares no governance root replicates as it always did, and a node's own writes are not judged here. A collection whose local definition also carries `@policy` is left to access control: its declared root does not make it judged, and a node judges it only if it named the collection. A version that holds only the policy's CID, not the policy itself, is not policied and stays judged by the validator until a local definition holds the policy, because access control does nothing without it. Because a policy belongs to a collection version and not to the collection ID, validating nodes are guaranteed to agree only when their definitions agree on `@policy`; differing policy versions can take different merge paths.
+
+# `defra.net.governed.no_validator`: A node with no merge validator replicates a governed collection as before
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["net::governed::a_node_with_no_merge_validator_merges_a_governed_collection_as_before"]
+
+Two nodes with no merge validator hold `type Ledger @governed(root: "root-a") { entry: String }`, and the first replicates it to the second. A `Ledger` document written on the first appears in `query { Ledger { entry } }` on the second.
+
+# `defra.net.governed.judged`: A merge validator judges a governed collection it was never told of
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["net::governed::a_merge_validator_judges_a_governed_collection_defined_after_it_started"]
+
+A node that embeds a merge validator and claims no collection by name is given `type Ledger @governed(root: "root-a") { entry: String }` after it started. Of the `Ledger` documents replicated to it, one the validator rejects is never merged, even once its blocks are held there, and one it accepts is.
+
+# `defra.net.governed.agreement`: Validating nodes that agree on a governed definition take the same path
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["net::governed::validating_nodes_agree_when_one_claims_a_governed_collection_and_the_other_does_not"]
+
+Two validating nodes hold the same `type Ledger @governed(root: "root-a") { entry: String }` definition. One claims `Ledger` by name and the other claims nothing. A rejected document is held by neither node, and an accepted document appears on both.
+
+# `defra.net.governed.policy_left_to_acp`: A rooted collection that carries `@policy` is left to access control unless claimed
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["db::merge::governance::rooted::a_rooted_collection_with_a_policy_is_not_judged_unless_claimed", "db::merge::governance::rooted::a_claimed_collection_with_a_policy_is_judged_as_before"]
+
+A validating node that claims no collection by name is given `type Ledger @governed(root: "root-a") @policy(id: "policy-1", resource: "ledger") { entry: String }`. A replicated `Ledger` document merges without asking the validator. When the node claims `Ledger` by name, its validator judges the document instead.
+
+# `defra.net.governed.policy_cid_judged`: A rooted collection that holds only its policy CID stays judged
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["db::merge::governance::rooted::a_rooted_collection_with_only_a_policy_cid_is_judged", "db::merge::governance::rooted::a_local_policy_cid_patch_keeps_a_rooted_collection_judged", "db::merge::governance::rooted::a_peer_policy_cid_patch_keeps_a_rooted_collection_judged"]
+
+A validating node that claims no collection by name holds a rooted `Ledger` version whose definition carries a policy CID but no held policy, whether from a local definition patch or a peer's definition patch. A replicated `Ledger` document is then asked of the validator and held when it is rejected, rather than merging as an access-controlled collection.
 
 # `defra.net.upsert_counter_merge`: A peer receives the sums of upserted counters
 

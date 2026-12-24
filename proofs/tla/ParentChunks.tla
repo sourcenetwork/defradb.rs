@@ -43,6 +43,7 @@
 \*     because it sent its text back unchanged (INV_ValidWritesSucceed).
 \*
 \* Code it models (crates/database/db/src/chunk/sync):
+\*   crates/database/db/src/chunk/config.rs verified_cut (plan_chunks cuts through it)
 \*   crates/database/db/src/chunk/sync/mod.rs plan_chunks (the chunks a write's text needs), keep_written (an unchanged
 \*               text has no plan), ChunkWrites::sync_chunks,
 \*               ChunkWrites::delete_all (missing and unused chunks, and the cascade on delete)
