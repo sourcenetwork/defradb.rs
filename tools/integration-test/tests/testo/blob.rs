@@ -12,6 +12,7 @@ mod max;
 mod min;
 mod negative;
 mod order;
+mod pieces;
 mod read;
 mod support;
 mod value;

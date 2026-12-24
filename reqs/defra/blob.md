@@ -22,21 +22,21 @@ A value's identity never depends on cutting, on the field's piece sizes or on wh
 # `defra.blob.identity.stored`: Inline, cut or cut another way, the pair is the same
 
 - **Parents:** ["defra.blob.identity"]
-- **Scenarios:** ["blob::identity::a_cut_value_reports_one_pair_however_it_was_cut"]
+- **Scenarios:** ["blob::identity::a_cut_value_reports_one_pair_however_it_was_cut", "blob::pieces::equal_large_values_in_fields_cut_differently_report_one_identity"]
 
 The pair a value reads back does not say how the node stored it. A 10-byte value, which is always inline (`defra.blob.inline`), answers `{"hash": "<hash>", "size": 10}`, and a 131072-byte value answers `{"hash": "<hash>", "size": 131072}` whether its field cuts it at the default sizes or at `@pieces(min: 4, avg: 4, max: 4)`, with `bytes` the same in each case: the pieces the default sizes cut are not the 32 pieces of 4096 bytes the other cut makes, and the pair is one.
 
 # `defra.blob.read`: A Blob field reads back as `{hash size bytes}`
 
 - **Parents:** ["defra.blob"]
-- **Scenarios:** ["blob::value::a_blob_field_reads_back_as_its_hash_size_and_bytes", "blob::value::a_null_blob_reads_back_as_null", "blob::value::a_blob_field_selected_without_its_members_is_refused", "blob::lens::a_copied_blob_reads_back_with_the_same_identity"]
+- **Scenarios:** ["blob::value::a_blob_field_reads_back_as_its_hash_size_and_bytes", "blob::value::a_null_blob_reads_back_as_null", "blob::value::a_blob_field_selected_without_its_members_is_refused", "blob::lens::a_copied_blob_reads_back_with_the_same_identity", "blob::pieces::a_large_value_reads_through_a_related_record_a_group_and_a_view"]
 
 A Blob field is never a scalar and never a handle alone: `query { Recording { audio { hash size bytes } } }` answers `{"audio": {"hash": "bafkr4i...", "size": 5, "bytes": "aGVsbG8="}}`. `bytes` is standard base64, padded, of the whole value (`defra.blob.read.cap`, `defra.blob.read.slice`). `local` is always selectable on a Blob field, complete or not, whether the value sits here or elsewhere (`defra.blob.partial.local`), and this shape adds it beside `hash` and `size` rather than making it appear. A document whose field holds no value reads back `"audio": null`, and selecting `hash`, `size`, `bytes` or `local` on that null answers null rather than an error. This replaces `go.query.inline_array.non-nillable.scalar-required` once the Blob code lands: a `Blob!` value reads back as this object where that requirement has a hex string.
 
 # `defra.blob.read.bytes`: `bytes` is base64 of the whole value
 
 - **Parents:** ["defra.blob.read"]
-- **Scenarios:** ["blob::read::bytes_alone_is_the_whole_value_in_padded_base64", "blob::read::a_long_value_reads_back_as_its_whole_base64_with_no_line_breaks"]
+- **Scenarios:** ["blob::read::bytes_alone_is_the_whole_value_in_padded_base64", "blob::read::a_long_value_reads_back_as_its_whole_base64_with_no_line_breaks", "blob::pieces::a_large_value_reads_back_whole_with_its_hash_and_size", "blob::pieces::a_large_value_survives_a_restart"]
 
 Selecting `bytes` on its own returns the whole value, base64, padded, with no line breaks: a 307200-byte value answers a `bytes` string of 409600 characters whose decoded bytes are the value, and the empty value answers `""`. `bytes` is read from the field block that carries an inline value or from the pieces, so the answer holds whatever the node stored, and a field holding no value answers `"bytes": null`.
 
@@ -50,7 +50,7 @@ No selected `bytes` field answers more than the node's cap of value bytes, 10485
 # `defra.blob.read.slice`: `bytes(offset: length:)` reads a slice
 
 - **Parents:** ["defra.blob.read"]
-- **Scenarios:** ["blob::value::bytes_reads_only_the_slice_it_names", "blob::value::a_slice_whose_length_passes_the_end_is_served_to_the_end", "blob::value::an_offset_past_the_end_is_refused", "blob::value::a_negative_offset_is_refused"]
+- **Scenarios:** ["blob::value::bytes_reads_only_the_slice_it_names", "blob::value::a_slice_whose_length_passes_the_end_is_served_to_the_end", "blob::value::an_offset_past_the_end_is_refused", "blob::value::a_negative_offset_is_refused", "blob::pieces::a_range_across_pieces_answers_exactly_its_bytes"]
 
 `bytes(offset: <byte>, length: <bytes>)` answers the base64 of that slice of the value, caps and all: on a 4 GiB value, `query { Recording { audio { bytes(offset: 1048576, length: 1024) } } }` answers the base64 of bytes 1048576 to 1049599, with no refusal under the cap. `offset` counts from the value's first byte, and a `length` past the value's end is served to the end, as a byte range is. An `offset` at or past `size` fails with `bytes offset is past the end. Field: Recording.audio, Offset: 4294967296, Size: 4294967296`, and a negative `offset` or `length` is refused as `bytes offset must not be negative. Field: Recording.audio, Offset: -1`, or with `length` and `Length` in that place.
 
@@ -70,7 +70,7 @@ A base64 write takes the decoded bytes as the value: `mutation { add_Recording(i
 # `defra.blob.write.update`: A new hash is a normal field update
 
 - **Parents:** ["defra.blob.write"]
-- **Scenarios:** ["blob::write::an_update_to_another_value_reads_back_that_value_and_null_leaves_none"]
+- **Scenarios:** ["blob::write::an_update_to_another_value_reads_back_that_value_and_null_leaves_none", "blob::pieces::an_update_from_a_large_value_to_another_reads_the_new_one"]
 
 An update that names another value reads back that value's pair. After `mutation { update_Recording(docID: "bae-<id>", input: {title: "talk", audio: {hash: "<B>", size: 409600}}) { audio { hash size } } }` from `{hash: "<A>", size: 307200}`, the answer is `{"audio": {"hash": "<B>", "size": 409600}}`, `query { Recording { audio { hash size } } }` answers the same pair, and `query { Recording { _version { delta } } }` still holds the commit that named `<A>` and the one that named `<B>`. Setting the field to null leaves no value, and `<A>` stays in the history too. A value change deletes nothing: the pieces `<A>` reaches go only when no version that names them is kept (`defra.piece.gc`).
 
@@ -98,7 +98,7 @@ A document's ID is `defra.document.id` unchanged: a `bae-` UUIDv5 of the CID of 
 # `defra.blob.inline`: A small value is stored inline in the document
 
 - **Parents:** ["defra.blob"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::pieces::a_value_at_the_inline_limit_and_one_byte_over_read_the_same_way"]
 
 A value of no more than 65536 plain bytes — the node's inline limit, counted on `size` — is always written into its field's block: in a field in the clear that block carries the value's bytes and, in an encrypted field, its stored bytes, the plain bytes with a 12-byte nonce in front and a 16-byte tag behind, at most 65564 bytes (`defra.piece.access.encrypted`); in both cases the block carries the value's `{hash, size}`, whether the write sends the bytes or names an uploaded `{hash, size}` (`defra.piece.gc`); in a field in the clear both writes therefore give the same field block and the same ID (`defra.blob.doc_id`), while an encrypted field writes a fresh nonce with each write, so its two writes report one `{hash, size}` but have different stored bytes, field blocks and IDs. A peer gets the bytes with the block as it gets any field value, and an inline value is always local where its block is. A node that receives or uses a field block carrying an inline value in the clear checks that those bytes hash to the block's `hash` and have the length `size`, and refuses the block otherwise, as it refuses a block whose bytes do not match its CID (`defra.p2p.cid_check`): a field block whose 10 inline bytes are not those of hash `<hash>` of size 10 is refused with `inline Blob bytes do not match the value. Field: Recording.audio, Hash: <hash>, Size: 10` and nothing of it is stored. A node that holds the field's key checks an encrypted inline block the same way over the plain bytes it decrypts, and the plain length is the value's `size`. An update carries the new value's bytes, stored bytes for an encrypted field, in its own block, so each kept version keeps its own bytes. It is never cut, no piece is written, and `GET /api/v0/collections/Recording/document/<docID>/blob/audio/pieces` lists no entry for it. Writing the 10 bytes `0123456789` to a field with the default sizes in the clear answers `{"audio": {"hash": "<hash>", "size": 10, "bytes": "MDEyMzQ1Njc4OQ=="}}` and lists no piece. A longer value is cut (`defra.piece`), and both forms read back through `defra.blob.read` alone, so a client never learns which one it read. A value within that limit is cut into no piece and no list, whichever way it was written: `POST /api/v0/blobs` with `{"collection": "Recording", "field": "audio", "size": 10}`, its part and its commit write no piece and no list, so the piece sweep removes nothing for them (`defra.piece.gc.sweep` answers 200 `{"removed": 0}`), and the 10 bytes wait with the upload, held as a committed upload's pieces are held (`defra.piece.gc.committed`), until a write that names that hash writes them into its field's block, or the upload is aborted or its idle age passes; a base64 write sends the same bytes and names no hash, so it ends no hold.
 
