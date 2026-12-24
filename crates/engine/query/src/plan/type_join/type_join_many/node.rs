@@ -15,7 +15,6 @@ pub(super) struct IndexedChildFetch {
     pub collection_name: String,
     pub fk_field_name: String,
     pub index_name: String,
-    pub index_fields: usize,
 }
 
 /// TypeJoinMany implements one-to-many relation joins.
@@ -329,20 +328,11 @@ impl TypeJoinMany {
         fk_field_name: impl Into<String>,
         index_name: impl Into<String>,
     ) -> Self {
-        let index_name = index_name.into();
-        let index_fields = self
-            .child_side
-            .collection()
-            .indexes
-            .iter()
-            .find(|index| index.name == index_name)
-            .map_or(1, |index| index.fields.len());
         self.indexed_child_fetch = Some(IndexedChildFetch {
             fetcher,
             collection_name: collection_name.into(),
             fk_field_name: fk_field_name.into(),
-            index_name,
-            index_fields,
+            index_name: index_name.into(),
         });
         self
     }

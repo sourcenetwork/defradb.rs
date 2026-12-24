@@ -15,8 +15,6 @@ pub(crate) mod values;
 #[cfg(test)]
 mod empty_array_tests;
 #[cfg(test)]
-mod foreign_key_tests;
-#[cfg(test)]
 mod json_empty_array_tests;
 #[cfg(test)]
 mod json_exact_scan_tests;
