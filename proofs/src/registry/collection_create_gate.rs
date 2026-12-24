@@ -18,4 +18,18 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/acp/dac/create_gate/local_gate.rs a_refused_create_stores_nothing_and_an_admitted_one_takes_its_id, an_anonymous_create_is_the_nodes_and_is_judged_as_the_nodes",
     },
+    Property {
+        // The operations one request writes form a chain: the first on the
+        // heads its transaction read, each later one after the request of the
+        // one before it, signed by a wave in chain order outside any
+        // transaction, with every form kept in the memo so a retried attempt
+        // signs nothing twice.
+        family: "Collection create gate",
+        name: "INV_EarlierLinkSeen / INV_Chain / INV_OneHeadPerRequest / INV_SignedOnce / INV_LaterLinkRefused / LIVE_Ends: a create may link to a document created earlier in the same request and never to one created after it, the request's operations form one chain with one head, and nothing is signed twice",
+        axis: Tla,
+        anchor: "crates/database/db/src/access/relationships/chain.rs request, Wave::ready, Wave::sign; crates/database/db/src/access/relationships/create.rs DB::record_create",
+        model_ref: "MC_RequestChain_{Green,Green_Backward,Red_NoChain,Red_NoMemo}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];
