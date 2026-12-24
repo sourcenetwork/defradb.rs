@@ -23,7 +23,9 @@ pub use priority::{Priorities, Priority, QosClass, RealTimePolicy, ThreadClass};
 pub enum Workers {
     /// Linux: the allowed physical cores (logical CPUs with [`Smt::All`]),
     /// within the cgroup CPU quota, minus the edge's and compaction's threads.
-    /// macOS: the performance cores. Elsewhere: the available parallelism.
+    /// macOS: the performance cores less any set-aside cores the efficiency
+    /// cores cannot hold, within the quota. Elsewhere: the available
+    /// parallelism.
     /// A placed pool counts only the cores no other placed pool holds, and
     /// what those hold counts against the quota; with none free it is one
     /// unpinned worker, and its report says so.
