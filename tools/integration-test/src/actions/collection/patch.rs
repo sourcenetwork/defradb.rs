@@ -54,13 +54,21 @@ impl Op for PatchCollection {
     }
 }
 
+/// Runs a patch on its own thread: in-process or over HTTP.
+trait PatchValueFn: Fn(&PatchCollection, &State) -> crate::Result<Value> + Send + 'static {}
+
+impl<CallbackImplementation> PatchValueFn for CallbackImplementation where
+    CallbackImplementation: Fn(&PatchCollection, &State) -> crate::Result<Value> + Send + 'static
+{
+}
+
 impl PatchCollection {
     /// Runs the patch on its own thread, leaving its result for the `Await`.
     /// Fails at once, as the sync patch would, on arguments no client supports,
     /// and while an earlier async patch has not been awaited.
     fn spawn<F>(&self, state: &State, run: F) -> crate::Result<()>
     where
-        F: Fn(&Self, &State) -> crate::Result<Value> + Send + 'static,
+        F: PatchValueFn,
     {
         self.check_arguments()?;
         let outcome = state.pending_patch.start()?;
