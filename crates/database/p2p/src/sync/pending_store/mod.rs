@@ -25,6 +25,7 @@
 //! no remote retry state is destroyed by their acks, so restart loss is
 //! recoverable by re-issuing the pull.
 
+mod bytes;
 mod meta;
 mod pooled;
 mod shares;
@@ -45,6 +46,7 @@ use crate::error::{Error, Result};
 use crate::ExplicitReplayAuthorization;
 
 pub use pooled::pooled_pending_store;
+#[cfg(test)]
 pub(crate) use store::footprint as record_footprint;
 pub use store::PendingDagStore;
 #[cfg(test)]
@@ -182,9 +184,9 @@ pub enum Admission {
         /// The parent this root retired as its sender scope's current head.
         retired: Option<Cid>,
     },
-    /// No slot is available to this registration: nothing was written.
+    /// No slot or global byte capacity is available: nothing was written.
     AtCapacity,
-    /// The root's announcing peer holds its share: nothing was written.
+    /// The source would exceed its slot or byte share: nothing was written.
     AtPeerCapacity,
 }
 
@@ -198,6 +200,8 @@ pub trait PendingDagStorage: MaybeSendSync {
     /// durable current head when the root links it as a parent, and, for a
     /// root new to the store that retires none, a free slot under the
     /// capacity and a charge to its peer's share.
+    /// Every registration, rewrites and slotless gossip included, must fit
+    /// both durable byte allowances after crediting any retired rows.
     async fn register(
         &self,
         registration: Registration<'_>,

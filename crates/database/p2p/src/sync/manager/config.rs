@@ -89,12 +89,12 @@ pub const DEFAULT_MAX_PENDING_DAGS: usize = 1000;
 /// peer chooses the size of an index that outlives its connection.
 pub const DEFAULT_MAX_PENDING_FRONTIER_PER_ROOT: usize = 1024;
 
-/// Default byte budget for one peer's deferred gossip heads: room for a
+/// Default durable pending-DAG budget for one source: room for a
 /// million Shinzo Log heads, measured at 653 bytes each (record key and value
 /// plus its sender scope's head entry, #2489).
 pub const DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES: u64 = 640 * 1024 * 1024;
 
-/// Default byte budget for every peer's deferred gossip heads together.
+/// Default durable pending-DAG byte budget across all sources.
 pub const DEFAULT_GOSSIP_DEFERRAL_TOTAL_BYTES: u64 = 4 * DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES;
 
 /// Default bound on relayed head hints parked per unroutable origin.
@@ -195,13 +195,12 @@ pub struct SyncConfig {
     /// expires. Values below one second are normalized to one second.
     pub pending_dag_ttl: Duration,
 
-    /// Bytes of durable pending records one source peer may hold for gossip
-    /// heads refused at admission (#2489). Past it a refused head is dropped,
-    /// counted, logged and reported as a node event.
+    /// Durable pending-DAG bytes per source. Pushes, updates and deferred
+    /// gossip share this allowance; retained evidence also counts against it.
+    /// Zero admits no growth.
     pub gossip_deferral_peer_bytes: u64,
 
-    /// Bytes of durable pending records all peers together may hold for
-    /// refused gossip heads; keeps many peers from filling the disk.
+    /// Durable pending-DAG byte allowance across all sources.
     pub gossip_deferral_total_bytes: u64,
 
     /// How long a committed write's gossip waits for room in the pending set

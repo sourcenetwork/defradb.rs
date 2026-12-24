@@ -38,8 +38,7 @@ pub struct AdmissionSpec {
     /// CAR serves this node runs at once; `None` keeps the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_active_car_serves: Option<usize>,
-    /// The byte budget for one peer's deferred gossip heads; `None` keeps
-    /// the default.
+    /// Durable pending-DAG admission bytes per source; `None` keeps the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferral_peer_bytes: Option<u64>,
     /// The most documents one doc sync request may cover; `None` keeps the default.

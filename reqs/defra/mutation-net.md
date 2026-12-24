@@ -739,6 +739,22 @@ A node fetching a document's DAG from the peer that pushed it has, while the fet
 
 A node holding none of a document with 11 updates, told of its next head, fetches the whole DAG from its peer (the peer's `car_served_cids` is at least one) and converges on it. Its `pending_dag_fetch_slots.limit` is then 4, and `pending_dag_fetch_slots.held` comes back to zero.
 
+# `defra.net.sync.pending_bytes`: Recovery records share one byte budget
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["net::gossip_admission::a_gossip_head_past_the_deferral_budget_is_reported", "p2p::sync::manager::process::gossip_deferral::tests::push_and_provider_updates_share_the_deferral_budget", "p2p::sync::pending_store::tests::bytes::a_replacement_spends_only_the_difference", "p2p::sync::pending_store::tests::bytes::retained_evidence_and_a_repush_both_count_until_removed", "p2p::sync::pending_store::tests::bytes::concurrent_sources_cannot_spend_the_same_remaining_bytes", "p2p::sync::pending_store::tests::bytes::an_upgrade_that_does_not_fit_still_restores_the_original"]
+
+A receiver admits a pushed head, an update to its recovery providers or authorization, or a deferred gossip head against the same per-source (`gossip_deferral_peer_bytes`) and total (`gossip_deferral_total_bytes`) limits. Zero leaves no room for new records. Stored keys and values count, including sender-scope heads and retained quarantine evidence. A replacement can reuse the space it actually frees; an exact fit succeeds. A record with no source counts against the shared limit and the allowance for unknown sources.
+
+When growth would exceed either limit, the receiver replies `at capacity: receiver is saturated, back off` to a push or reports a dropped gossip head. The previous obligation remains recoverable, including across restart. Quarantine has its own retention limits; moving a root there does not make the retained bytes available for another admission. Removing one of two records for the same root only returns that record's space. Store-level scenarios measure the exact stored sizes and exercise concurrent admission and older records, which the client cannot select.
+
+# `defra.net.sync.push_identifiers`: PushLog identifiers have individual byte limits
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["p2p::message::pushlog::tests::push_identifiers_are_bounded_in_each_encoding"]
+
+Each of `DocID`, `CollectionID` and `Creator` can occupy up to 4,096 UTF-8 bytes in a PushLog request or gossip announcement. The receiver rejects a longer field at decoding with `PushLog identifier exceeds 4096 bytes`. The decoder tests cover request, broadcast and legacy encodings because the client cannot choose those encodings or supply arbitrary identifiers.
+
 # `defra.net.sync.quarantine`: Retained P2P merge rejection evidence
 
 - **Parents:** ["defra.net"]

@@ -155,9 +155,10 @@ fn a_gossip_burst_over_the_admission_limits_loses_no_document() {
 
 #[test]
 #[mantra_macros::req_test("defra.p2p.gossip_admission")]
+#[mantra_macros::req_test("defra.net.sync.pending_bytes")]
 fn a_gossip_head_past_the_deferral_budget_is_reported() {
-    // One token and no refill: the first head is admitted, every other one is
-    // refused for rate, and with no deferral budget each is dropped.
+    // One token and no refill: the first head reaches ordinary admission.
+    // With no durable bytes even that head is dropped and reported.
     const LOGS: i64 = 10;
     let mut actions = burst(
         AdmissionSpec {
@@ -172,16 +173,16 @@ fn a_gossip_head_past_the_deferral_budget_is_reported() {
     );
     actions.extend([
         WaitForPeersEvents {
-            gossip_dropped: Some((LOGS - 1) as usize),
+            gossip_dropped: Some(LOGS as usize),
             millis: Some(30_000),
-            expected_data: json!({ "dropped": LOGS - 1, "peers": 1 }),
+            expected_data: json!({ "dropped": LOGS, "peers": 1 }),
             common: on(RECEIVER),
             ..Default::default()
         }
         .into(),
         Request {
             request: "query { COUNT(Log: {}) }".into(),
-            expected_data: json!({ "COUNT": 1 }),
+            expected_data: json!({ "COUNT": 0 }),
             common: Common {
                 node: Some(RECEIVER.into()),
                 eventually: Some(Eventually {
