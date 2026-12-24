@@ -18,7 +18,7 @@ use defra_core::{LensWasmBlock, RequestContext};
 use ipld_core::ipld::Ipld;
 use query::error::QueryError;
 use query::prepared::PreparedInputMemo;
-use rapidhash::RapidHashSet;
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use schema::{
     CType, CollectionSetDescription, CollectionVersion, FieldDescription, FieldKind,
     FullTextIndexDescription, IndexedFieldDescription, OrderedIndexDescription, PolicyDescription,
@@ -1007,6 +1007,116 @@ async fn created(
     Ok(false)
 }
 
+/// Removes every owner `store` holds for the document `object_id`.
+async fn remove_owners<S>(
+    store: &S,
+    policy_id: &str,
+    resource: &str,
+    object_id: &str,
+) -> Result<(), zanzibar::error::Error>
+where
+    S: ZanzibarStore,
+{
+    let owners = store
+        .get_relation_subjects(policy_id, resource, object_id, acp::OWNER_RELATION)
+        .await?;
+    for owner in owners {
+        let relationship =
+            zanzibar::types::Relationship::new(resource, object_id, acp::OWNER_RELATION, owner);
+        store.delete_relationship(policy_id, &relationship).await?;
+    }
+    Ok(())
+}
+
+/// How many created documents one transaction of [`release_unowned`] settles.
+const RELEASED: usize = 1024;
+
+/// Leaves without an owner each document the backup `header` created for
+/// `caller` and gives none. Its merge registered the genesis's signer, so a
+/// document whose owner the file still held back was never public meanwhile;
+/// a document outside `owned` had no owner where the backup was taken, and
+/// everyone it was readable to there reads it here
+/// (`defra.backup.car.import.access_control`,
+/// `proofs/tla/BackupRestoreOwner.tla`). Runs once the whole file has checked
+/// out, a page of documents to a transaction.
+pub(super) async fn release_unowned(
+    caller: &RequestContext,
+    database: &Arc<DB>,
+    header: Cid,
+    owned: RapidHashSet<String>,
+) -> crate::Result<()> {
+    let mut policies = RapidHashMap::new();
+    for name in database.list_collections()? {
+        let Some(collection) = database.get_collection(&name)? else {
+            continue;
+        };
+        if let Some(policy) = &collection.schema().policy {
+            policies.insert(
+                collection.resolved_root_id(),
+                (policy.id.clone(), policy.resource_name.clone()),
+            );
+        }
+    }
+    if policies.is_empty() {
+        return Ok(());
+    }
+    let (policies, owned) = (Arc::new(policies), Arc::new(owned));
+    let prefix = super::record::doc_marks(&header);
+    let mut next = Some(prefix.clone());
+    while let Some(start) = next.take() {
+        let (policies, owned) = (Arc::clone(&policies), Arc::clone(&owned));
+        let (caller, checking, prefix) = (caller.clone(), Arc::clone(database), prefix.clone());
+        next = database
+            .transact_db(move |txn| {
+                let (policies, owned) = (Arc::clone(&policies), Arc::clone(&owned));
+                let (caller, checking) = (caller.clone(), Arc::clone(&checking));
+                let (prefix, start) = (prefix.clone(), start.clone());
+                Box::pin(async move {
+                    crate::backup::allowed_in(&caller, &checking, txn).await?;
+                    let systemstore = txn.systemstore()?;
+                    let store =
+                        acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
+                    let caller_value = super::record::caller_value(&caller);
+                    let mut marks = systemstore
+                        .iterator(
+                            datastore::IterOptions::new()
+                                .with_prefix(prefix.clone())
+                                .with_start(start),
+                        )
+                        .await?;
+                    for _ in 0..RELEASED {
+                        let Some(mark) = marks.next().await? else {
+                            return Ok(None);
+                        };
+                        if mark.value.as_ref() != caller_value.as_slice() {
+                            continue;
+                        }
+                        let doc_id = String::from_utf8_lossy(&mark.key[prefix.len()..]);
+                        if owned.contains(doc_id.as_ref()) {
+                            continue;
+                        }
+                        let Some(doc) =
+                            crate::docid::map::get_doc_ref(&systemstore, &doc_id).await?
+                        else {
+                            continue;
+                        };
+                        if let Some((policy_id, resource)) = policies.get(&doc.collection_short_id)
+                        {
+                            remove_owners(&store, policy_id, resource, &doc_id)
+                                .await
+                                .map_err(|error| {
+                                    crate::Error::Backup(BackupError::Corrupt(error.to_string()))
+                                })?;
+                        }
+                    }
+                    Ok(marks.next().await?.map(|mark| mark.key.to_vec()))
+                })
+            })
+            .await?;
+    }
+    Ok(())
+}
+
 /// Adds `relationships` to the node's document access control, in one
 /// transaction that first checks the caller may still import. Each must be
 /// on a document the backup `header` created, or on one an earlier file of
@@ -1115,27 +1225,14 @@ pub(super) async fn store_relationships(
                     // policy does not declare is refused too.
                     relationship.validate(&policy).map_err(corrupt)?;
                     if relationship.relation == acp::OWNER_RELATION {
-                        let previous_owners = store
-                            .get_relation_subjects(
-                                policy_id,
-                                &relationship.resource,
-                                &relationship.object_id,
-                                acp::OWNER_RELATION,
-                            )
-                            .await
-                            .map_err(corrupt)?;
-                        for owner in previous_owners {
-                            let previous = zanzibar::types::Relationship::new(
-                                &relationship.resource,
-                                &relationship.object_id,
-                                acp::OWNER_RELATION,
-                                owner,
-                            );
-                            store
-                                .delete_relationship(policy_id, &previous)
-                                .await
-                                .map_err(corrupt)?;
-                        }
+                        remove_owners(
+                            &store,
+                            policy_id,
+                            &relationship.resource,
+                            &relationship.object_id,
+                        )
+                        .await
+                        .map_err(corrupt)?;
                     }
                     store
                         .store_relationship(policy_id, relationship)

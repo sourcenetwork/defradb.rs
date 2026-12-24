@@ -53,6 +53,11 @@ pub(super) fn doc_mark(header: &Cid, doc_id: &str) -> Vec<u8> {
     format!("{CREATED}{header}/doc/{doc_id}").into_bytes()
 }
 
+/// What the marks of every document the backup `header` created begin with.
+pub(super) fn doc_marks(header: &Cid) -> Vec<u8> {
+    doc_mark(header, "")
+}
+
 /// The mark that the backup `header` created the collection `collection_id`.
 pub(super) fn collection_mark(header: &Cid, collection_id: &str) -> Vec<u8> {
     format!("{CREATED}{header}/collection/{collection_id}").into_bytes()

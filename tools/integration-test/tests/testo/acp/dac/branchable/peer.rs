@@ -517,6 +517,20 @@ resources:
                 ..Default::default()
             }
             .into(),
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc0_0"),
+                relation: "reader".into(),
+                target_identity_node: Some("db1".into()),
+                expected_data: json!({ "existedAlready": false }),
+                common: Common {
+                    node: Some("db0".into()),
+                    identity_seed: Some(2),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
             WaitForSync {
                 doc_id: Some(Text::reference("doc0_0")),
                 cid: Some(Text::reference("doc0_0Head")),
@@ -880,6 +894,20 @@ resources:
                 common: Common {
                     node: Some("db0".into()),
                     capture: captures([("collection0Head", "/cids/1"), ("doc0_0Head", "/cids/0")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc0_0"),
+                relation: "reader".into(),
+                target_identity_node: Some("db1".into()),
+                expected_data: json!({ "existedAlready": false }),
+                common: Common {
+                    node: Some("db0".into()),
+                    identity_seed: Some(2),
                     ..Default::default()
                 },
                 ..Default::default()

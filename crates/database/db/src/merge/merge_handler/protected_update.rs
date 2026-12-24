@@ -12,6 +12,14 @@ pub(crate) enum Refusal {
     Parked(MergeOutcome),
 }
 
+/// Where a change is judged, and for whom.
+pub(crate) struct CheckScope {
+    /// The merge transaction's access-control view, or `None` before it.
+    pub(crate) view: Option<datastore::NamespaceView>,
+    /// The change comes from a backup rather than from a peer.
+    pub(crate) is_restore: bool,
+}
+
 /// What a held document's stored genesis says about an owner the provider does
 /// not know.
 enum HeldOwner {
@@ -24,8 +32,11 @@ enum HeldOwner {
     Signer(identity::Did),
 }
 
-fn unsigned_refusal() -> MergeOutcome {
-    MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_LOCAL_POLICY)
+/// The refusal of a change to a document whose stored genesis is unsigned. A
+/// backup may hold such documents, and their owners come at its end, so a
+/// restore goes on to judge the change as one to a document without an owner.
+fn unsigned_refusal(is_restore: bool) -> Option<MergeOutcome> {
+    (!is_restore).then(|| MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_LOCAL_POLICY))
 }
 
 impl Refusal {
@@ -47,12 +58,12 @@ impl DbMergeHandler {
         payload: &defra_core::block::CompositeDeltaPayload,
         doc_id: &str,
         collection: &CollectionVersion,
-        view: Option<datastore::NamespaceView>,
+        scope: CheckScope,
     ) -> std::result::Result<Option<Refusal>, MergeError> {
         if block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
             return Ok(None);
         }
-        self.check_signed_update(cid, block, payload.status, doc_id, collection, view)
+        self.check_signed_update(cid, block, payload.status, doc_id, collection, scope)
             .await
     }
 
@@ -66,8 +77,9 @@ impl DbMergeHandler {
         status: u8,
         doc_id: &str,
         collection: &CollectionVersion,
-        view: Option<datastore::NamespaceView>,
+        scope: CheckScope,
     ) -> std::result::Result<Option<Refusal>, MergeError> {
+        let CheckScope { view, is_restore } = scope;
         let Some(hook) = self.composite_merge_hook() else {
             return Ok(None);
         };
@@ -79,7 +91,10 @@ impl DbMergeHandler {
             return Ok(None);
         }
         if let Some(view) = &view {
-            if let Some(refused) = self.register_held_owner(doc_id, collection, view).await? {
+            if let Some(refused) = self
+                .register_held_owner(doc_id, collection, view, is_restore)
+                .await?
+            {
                 return Ok(Some(Refusal::Outcome(refused)));
             }
         }
@@ -125,6 +140,7 @@ impl DbMergeHandler {
         block: &Block,
         doc_id: &str,
         collection_id: Option<&str>,
+        is_restore: bool,
     ) -> std::result::Result<Option<MergeOutcome>, MergeError> {
         if !self
             .composite_merge_hook()
@@ -162,7 +178,7 @@ impl DbMergeHandler {
         txn.discard().map_err(MergeError::Database)?;
         let signer = match owner {
             HeldOwner::Settled => return Ok(None),
-            HeldOwner::Unsigned => return Ok(Some(unsigned_refusal())),
+            HeldOwner::Unsigned => return Ok(unsigned_refusal(is_restore)),
             HeldOwner::Signer(signer) => signer,
         };
 
@@ -207,6 +223,7 @@ impl DbMergeHandler {
         doc_id: &str,
         collection: &CollectionVersion,
         view: &datastore::NamespaceView,
+        is_restore: bool,
     ) -> std::result::Result<Option<MergeOutcome>, MergeError> {
         let Some((provider, policy)) = self.registers_locally(collection, doc_id) else {
             return Ok(None);
@@ -219,7 +236,7 @@ impl DbMergeHandler {
             .await?
         {
             HeldOwner::Settled => Ok(None),
-            HeldOwner::Unsigned => Ok(Some(unsigned_refusal())),
+            HeldOwner::Unsigned => Ok(unsigned_refusal(is_restore)),
             HeldOwner::Signer(signer) => {
                 super::genesis_access::register_signed_genesis(
                     &*scoped,

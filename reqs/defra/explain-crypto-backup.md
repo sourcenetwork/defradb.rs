@@ -473,26 +473,26 @@ After a successful response, the client may send another Start frame on the same
 
 On a DAC-protected collection, verifying a doc's block as an identity without access fails with `missing permission`, while the owner verifies it; on a private `@branchable` collection the collection-level block (no docID) is verifiable only by an identity with read access to the collection object.
 
-# `defra.encryption.peer.registered_identity`: A peer whose node identity the host registered fetches keys from a node with no identity
+# `defra.encryption.peer.registered_identity`: A peer whose node identity the host registered fetches the keys it was granted
 
 - **Parents:** ["go.encryption.peer"]
-- **Scenarios:** ["encryption::peer_registered_identity::a_registered_identity_peer_fetches_an_encrypted_doc_from_a_node_with_no_identity"]
+- **Scenarios:** ["encryption::peer_registered_identity::a_registered_identity_peer_fetches_an_encrypted_doc_it_was_granted"]
 
-A node can take its node identity from the process's signing registry, where the embedding host registered it before starting the node (the FFI's `identity_ptr`, defradb.rs's `NodeBuilder::with_node_identity_did`), instead of loading it from a key it is given. The key-holding node needs no node identity of its own (started with signing disabled and no key) to serve it, and its KMS authenticates that peer's key request against the registered DID exactly as against a loaded one: on a private `@branchable` collection whose owner grants `reader` on the collection to the peer's node identity, a document the key-holding node creates anonymously with `encrypt: true` reaches the subscribed peer, and the owner reads `{name: "Fred"}` there.
+A node can take its node identity from the process's signing registry, where the embedding host registered it before starting the node (the FFI's `identity_ptr`, defradb.rs's `NodeBuilder::with_node_identity_did`), instead of loading it from a key it is given. The key-holding node's KMS authenticates that peer's key request against the registered DID exactly as against a loaded one: on a private `@branchable` collection whose owner grants `reader` on the collection and on its document to the peer's node identity, a document the owner creates and signs on the key-holding node with `encrypt: true` reaches the subscribed peer, and the owner reads `{name: "Fred"}` there. A key-holding node with no node identity cannot sign, so under Local ACP no peer merges its documents of such a collection (`defra.acp.vera_mode.unsigned_refused`).
 
 # `defra.encryption.peer.node_identity_grant`: A granted peer obtains a policy-bound document's key
 
 - **Parents:** ["go.encryption.peer"]
 - **Scenarios:** ["encryption::peer_node_identity_grant::a_granted_peer_obtains_the_key"]
 
-The key-holding node's KMS releases a document's key to the node identity the pinc handshake authenticated. With two nodes, the key holder started with no node identity and the peer with one the host registered, a private `@branchable` collection whose owner grants `reader` on the collection to the peer's node identity, and both nodes subscribed to it: a document the key holder creates anonymously with `encrypt: true` reaches the peer, and the owner reads `{name: "Fred"}` there.
+The key-holding node's KMS releases a document's key to the node identity the pinc handshake authenticated. With two nodes, the peer with a node identity its host registered, a private `@branchable` collection whose owner grants `reader` on the collection and on its document to that identity, and both nodes subscribed to it: a document the owner creates and signs on the key holder with `encrypt: true` reaches the peer, and the owner reads `{name: "Fred"}` there.
 
 # `defra.encryption.peer.node_identity_no_grant`: An ungranted peer receives the blocks but not the key
 
 - **Parents:** ["go.encryption.peer"]
 - **Scenarios:** ["encryption::peer_node_identity_grant::an_ungranted_peer_receives_the_blocks_but_not_the_key"]
 
-The same two nodes and collection with no `reader` grant to the peer: the encrypted document's blocks still replicate to the subscribed peer, but the key holder's KMS withholds the key, so the owner querying `Users { name }` on the peer gets `[]`, and still gets `[]` after the peer has had time to fetch the key.
+The same two nodes and collection, with no node identity on the key holder, whose document is then anonymous, and no `reader` grant to the peer: the encrypted document's blocks still replicate to the subscribed peer, but the key holder's KMS withholds the key, so the owner querying `Users { name }` on the peer gets `[]`, and still gets `[]` after the peer has had time to fetch the key.
 
 # `defra.encryption.peer.pending_key_arrival`: A pending merge appears when its key arrives
 

@@ -47,7 +47,7 @@ pub struct PushCommit {
     pub owner_seed: Option<u64>,
     /// Push a change on top of that genesis, signed by this scenario
     /// identity, and withhold the genesis. The pusher serves the change's
-    /// own blocks and leaves a fetch of the genesis unanswered.
+    /// own blocks and answers a fetch of the genesis with nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_seed: Option<u64>,
     #[serde(default, skip_serializing_if = "Value::is_null")]

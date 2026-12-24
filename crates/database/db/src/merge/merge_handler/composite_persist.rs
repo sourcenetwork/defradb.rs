@@ -1,4 +1,5 @@
 use super::composite::{CompositeMergeContext, CompositeMergeState};
+use super::protected_update::CheckScope;
 use super::*;
 use crate::collection::value::same_register_field;
 use crate::merge::replica::ReplicaStep;
@@ -200,7 +201,10 @@ impl DbMergeHandler {
                     context.payload,
                     context.doc_id_str,
                     collection.schema(),
-                    Some(systemstore.sibling(storage::namespace::Namespace::Acpstore)),
+                    CheckScope {
+                        view: Some(systemstore.sibling(storage::namespace::Namespace::Acpstore)),
+                        is_restore: context.metadata.is_restore,
+                    },
                 )
                 .await?
             {

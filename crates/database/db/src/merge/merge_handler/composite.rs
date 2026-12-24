@@ -3,7 +3,7 @@ use super::batch::{
     PendingPostCommitAction,
 };
 use super::frame_source::FrameSource;
-use super::protected_update::Refusal;
+use super::protected_update::{CheckScope, Refusal};
 use super::*;
 use crate::merge::governance::{Deferral, GovernedFrame, Judgement, WaitKey};
 use crate::merge::replica::ReplicaStep;
@@ -326,11 +326,15 @@ impl DbMergeHandler {
             }
 
             if let Some(hook) = self.composite_merge_hook() {
-                if crate::merge::unsigned::refuses_unsigned(
-                    hook.refuses_unsigned(collection.schema()),
-                    collection.schema(),
-                    block,
-                ) {
+                // A restore gives back a backup's unsigned documents; an
+                // unsigned change to a document with an owner is refused below.
+                if !metadata.is_restore
+                    && crate::merge::unsigned::refuses_unsigned(
+                        hook.refuses_unsigned(collection.schema()),
+                        collection.schema(),
+                        block,
+                    )
+                {
                     tracing::warn!(
                         %cid,
                         %doc_id,
@@ -407,7 +411,10 @@ impl DbMergeHandler {
                                 payload,
                                 doc_id,
                                 collection.schema(),
-                                None,
+                                CheckScope {
+                                    view: None,
+                                    is_restore: metadata.is_restore,
+                                },
                             )
                             .await?
                         {

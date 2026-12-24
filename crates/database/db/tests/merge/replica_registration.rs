@@ -953,7 +953,9 @@ fn a_restore_judges_a_change_to_a_held_unregistered_document_as_a_peers() {
             receiver
                 .receive_restore(&source, &doc, &unsigned, owner.did.as_str())
                 .await,
-            MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_LOCAL_POLICY)
+            MergeOutcome::rejected(format!(
+                "signer unsigned lacks update permission on protected document {doc}"
+            ))
         );
         let refused = source.update(&stranger, &doc, "Mallory").await;
         assert_eq!(

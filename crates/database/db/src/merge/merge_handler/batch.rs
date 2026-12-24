@@ -457,6 +457,7 @@ impl DbMergeHandler {
                     &decoded,
                     &block.doc_id,
                     Some(&block.collection_id),
+                    restore,
                 )
                 .await?
                 .is_some()

@@ -317,7 +317,7 @@ fn a_replica_checks_updates_against_its_owner_policy() {
 /// without showing anything, and is tried again once the genesis arrives.
 /// `counter` is the outcome db1 then records for it.
 fn change_before_genesis(writer: u64, counter: &str) -> Vec<Actions> {
-    let push = |update_seed, capture| -> Actions {
+    let push = |update_seed, captured: Common| -> Actions {
         PushCommit {
             target: "db1".into(),
             collection_id: Text::reference("collection"),
@@ -333,10 +333,7 @@ fn change_before_genesis(writer: u64, counter: &str) -> Vec<Actions> {
                 "docID": m::doc_id(),
                 "cid": m::cid(),
             }),
-            common: Common {
-                capture: captures([("doc", "/docID"), (capture, "/cid")]),
-                ..on("db1")
-            },
+            common: captured,
             ..Default::default()
         }
         .into()
@@ -367,12 +364,24 @@ fn change_before_genesis(writer: u64, counter: &str) -> Vec<Actions> {
             ..Default::default()
         }
         .into(),
-        push(Some(writer), "updateHead"),
+        push(
+            Some(writer),
+            Common {
+                capture: captures([("doc", "/docID"), ("updateHead", "/cid")]),
+                ..on("db1")
+            },
+        ),
         counted("pending_dags"),
         reads(Some(OWNER), json!([])),
         reads(Some(writer), json!([])),
         reads(None, json!([])),
-        push(None, "genesisHead"),
+        push(
+            None,
+            Common {
+                capture: captures([("genesisHead", "/cid")]),
+                ..on("db1")
+            },
+        ),
         counted(counter),
     ]);
     actions
@@ -416,7 +425,7 @@ fn a_non_owner_update_that_arrives_before_its_genesis_is_refused_after_it() {
             request: Text::concat([
                 "query { _commits(docID: \"".into(),
                 Text::reference("doc"),
-                "\", fieldName: \"_C\") { cid } }".into(),
+                "\", filter: {fieldName: {_eq: \"_C\"}}) { cid } }".into(),
             ]),
             expected_data: json!({ "_commits": [{ "cid": Text::reference("genesisHead") }] }),
             common: as_seed("db1", Some(OWNER)),

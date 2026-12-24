@@ -42,6 +42,7 @@ use crate::error::Result as DbResult;
 use crate::event::emission::{FollowedParent, TxnBroadcastEvent};
 use crate::index::IndexManager;
 use crate::merge::governance::{Deferral, WaitKey};
+use crate::merge::merge_handler::protected_update::CheckScope;
 use crate::merge::merge_handler::{
     CidSet, DbMergeHandler, MergeError, OrderedBroadcast, PendingFieldBlockFinalization,
     PendingMergeEvent, PendingPostCommitAction,
@@ -189,7 +190,10 @@ impl DbMergeHandler {
                         1,
                         &fields.parent_id,
                         parent_col.schema(),
-                        Some(view),
+                        CheckScope {
+                            view: Some(view),
+                            is_restore: metadata.is_restore,
+                        },
                     )
                     .await?
                 {
