@@ -46,6 +46,9 @@
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_embedding_switch.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/dispatch_retry.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/batch_retry.rs" },
+            // The governed-root policy clauses: testo cannot install the merge
+            // validator or drive the local and peer policy-CID patch paths.
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/governance/rooted.rs" },
             // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
             // The embedded node's tests are already covered by crates/engine/vera-embedded/.
             { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },

@@ -198,9 +198,8 @@ fn a_rooted_collection_on_a_node_without_governance_merges_as_before() {
     .unwrap()
 }
 
-/// A name claim with no validator holds every composite unmerged, as it did
-/// before a root governed anything, whether or not the collection declares
-/// a root.
+/// A name claim with no validator holds every composite unmerged, whether or
+/// not the collection declares a root.
 #[test]
 fn a_claimed_rooted_collection_with_no_validator_is_held_as_before() {
     workers::block_on(async {
@@ -228,8 +227,9 @@ fn a_claimed_rooted_collection_with_no_validator_is_held_as_before() {
 
 /// ACP takes precedence over a declared root: a rooted collection that also
 /// carries `@policy` is not judged on a node that did not claim its name, so
-/// it keeps the ACP merge path it had before a root governed anything.
+/// it takes the ACP merge path.
 #[test]
+#[mantra_macros::req_test("defra.net.governed.policy_left_to_acp")]
 fn a_rooted_collection_with_a_policy_is_not_judged_unless_claimed() {
     workers::block_on(async {
         let validator = Counting::giving(MergeVerdict::reject("no"));
@@ -250,6 +250,7 @@ fn a_rooted_collection_with_a_policy_is_not_judged_unless_claimed() {
 /// the policy itself is held. No ACP gate treats that version as protected,
 /// since they read the held policy, so its declared root keeps it judged.
 #[test]
+#[mantra_macros::req_test("defra.net.governed.policy_cid_judged")]
 fn a_rooted_collection_with_only_a_policy_cid_is_judged() {
     let validator = Counting::giving(MergeVerdict::reject("no"));
     let governance = claiming_nothing().with_validator(validator);
@@ -262,6 +263,7 @@ fn a_rooted_collection_with_only_a_policy_cid_is_judged() {
 /// A local patch can put only the policy CID on a rooted collection. Access
 /// control does not act on that field, so the collection stays judged.
 #[test]
+#[mantra_macros::req_test("defra.net.governed.policy_cid_judged")]
 fn a_local_policy_cid_patch_keeps_a_rooted_collection_judged() {
     workers::block_on(async {
         let validator = Counting::giving(MergeVerdict::reject("no"));
@@ -278,6 +280,10 @@ fn a_local_policy_cid_patch_keeps_a_rooted_collection_judged() {
             .await
             .unwrap();
 
+        let patched = node.db.get_collection("Ledger").unwrap().unwrap();
+        assert!(patched.schema().policy_cid.is_some());
+        assert!(patched.schema().policy.is_none());
+
         let entry = genesis(&node.target("Ledger"), "entry", "x", &writer);
         assert_eq!(
             entry.merge(&node, &writer.did).await,
@@ -293,6 +299,7 @@ fn a_local_policy_cid_patch_keeps_a_rooted_collection_judged() {
 /// policy CID. The version is not policied for access control, so its
 /// composites stay judged rather than merging unjudged.
 #[test]
+#[mantra_macros::req_test("defra.net.governed.policy_cid_judged")]
 fn a_peer_policy_cid_patch_keeps_a_rooted_collection_judged() {
     use defra_core::block::CollectionDefinitionDeltaPayload;
     workers::block_on(async {
@@ -323,6 +330,10 @@ fn a_peer_policy_cid_patch_keeps_a_rooted_collection_judged() {
                 .unwrap(),
             MergeOutcome::Merged
         );
+
+        let patched = node.db.get_collection("Ledger").unwrap().unwrap();
+        assert!(patched.schema().policy_cid.is_some());
+        assert!(patched.schema().policy.is_none());
 
         let entry = genesis(&rooted, "entry", "x", &writer);
         assert_eq!(
@@ -372,9 +383,9 @@ fn validating_nodes_with_different_policy_definitions_can_split() {
     .unwrap();
 }
 
-/// A name claim still governs a collection that carries `@policy`, as it did
-/// before a root governed anything.
+/// A name claim still governs a collection that carries `@policy`.
 #[test]
+#[mantra_macros::req_test("defra.net.governed.policy_left_to_acp")]
 fn a_claimed_collection_with_a_policy_is_judged_as_before() {
     workers::block_on(async {
         let validator = Counting::giving(MergeVerdict::reject("no"));
