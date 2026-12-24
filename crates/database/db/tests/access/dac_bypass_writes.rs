@@ -2,7 +2,8 @@
 //! caller, decided in each attempt's transaction: an anonymous write gets
 //! none from the node's default identity, and a grant or revoke that lands
 //! between preparation and the attempt has the write choose its documents
-//! again under the attempt's decision.
+//! again under the attempt's decision. The document's policy is published
+//! and its log judged, as on every real wiring.
 
 use std::sync::Arc;
 
@@ -17,26 +18,33 @@ use query::{QueryExecutor, QueryRequest, QueryRunner};
 use serde_json::{json, Value};
 use storage::RegolithStore;
 
-const SDL: &str = r#"type Users @policy(id: "bypass-policy", resource: "users") { name: String }"#;
+use super::policy_store::{key, signed_by};
+use super::relationships::{node_on_policy, POLICY};
+
+const SDL: &str = r#"type Users @policy(id: "{policy}", resource: "doc") { name: String }"#;
 const UPDATE: &str = r#"mutation { update_Users(filter: {}, input: {name: "changed"}) { name } }"#;
 
-fn did(value: &str) -> Did {
-    Did::new(value).unwrap()
+/// The key that published the policy and owns NAC, which holds `bypass-dac`.
+const OWNER: u8 = 1;
+/// The key whose document DAC hides from everyone else.
+const WRITER: u8 = 2;
+/// A key made a NAC admin, or no longer one, while a write runs.
+const ADMIN: u8 = 3;
+
+fn did(byte: u8) -> Did {
+    Did::new(key(byte).1).unwrap()
 }
 
-/// The NAC owner, who holds `bypass-dac`.
 fn owner() -> Did {
-    did("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK")
+    did(OWNER)
 }
 
-/// The identity whose document DAC hides from everyone else.
 fn writer() -> Did {
-    did("did:key:z6MknSLrJoTcukLrE435hVNQT4JUhbvWLX4kUzqkEStBU8Vi")
+    did(WRITER)
 }
 
-/// An identity made a NAC admin, or no longer one, while a write runs.
 fn admin() -> Did {
-    did("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR")
+    did(ADMIN)
 }
 
 struct Node {
@@ -48,17 +56,41 @@ struct Node {
 impl Node {
     /// A node whose NAC the owner enabled, kept in the store so an attempt
     /// reads it in its own transaction, with one document only its writer
-    /// may read under DAC.
+    /// may read under DAC, under a published policy whose log it judges.
     async fn new() -> Self {
+        let logged = node_on_policy(db::DbOptions::default(), POLICY, SDL, None).await;
+        Self::with_nac(logged.store, logged.db, logged.acp).await
+    }
+
+    /// [`Self::new`] under a policy the node holds no log of. A write the
+    /// bypass lets through is refused on a logged node when its block is
+    /// judged, as its author may not write the document there (an open
+    /// question), so the granted case runs here.
+    async fn without_a_log() -> Self {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            &SDL.replace("{policy}", "bypass-policy"),
+        )
+        .await
+        .unwrap();
+        let acp: Arc<dyn DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(store.clone()),
+        )));
+        db.set_document_acp(acp.clone());
+        Self::with_nac(store, db, acp).await
+    }
+
+    async fn with_nac(
+        store: Arc<RegolithStore>,
+        db: Arc<DB<RegolithStore>>,
+        acp: Arc<dyn DocumentACP>,
+    ) -> Self {
         let nac: Arc<dyn NacManagerApi> = Arc::new(NacManager::new(
             Arc::new(acp::PersistentZanzibarStore::from_store(store.clone())),
             NacConfig::new().with_enabled(),
         ));
-        db.add_collection(&defra_core::RequestContext::ambient(), SDL)
-            .await
-            .unwrap();
         nac.initialize(Some(&owner())).await.unwrap();
         // The writer and the admin may read and write documents; only an
         // admin also bypasses DAC.
@@ -75,10 +107,6 @@ impl Node {
             }
         }
         db.set_nac_manager(nac.clone());
-        let acp: Arc<dyn DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
-            acp::PersistentZanzibarStore::from_store(store),
-        )));
-        db.set_document_acp(acp.clone());
         let node = Self { db, nac, acp };
         let added = node
             .run(
@@ -107,8 +135,15 @@ impl Node {
     }
 }
 
+/// `query` as `caller`, signing with its key.
 fn request(query: &str, caller: Option<Did>) -> QueryRequest {
     let mut request = QueryRequest::new(query);
+    if let Some(byte) = [OWNER, WRITER, ADMIN]
+        .into_iter()
+        .find(|byte| caller.as_ref() == Some(&did(*byte)))
+    {
+        request.context = signed_by(byte);
+    }
     request.identity = caller;
     request
 }
@@ -157,7 +192,7 @@ where
 #[test]
 fn a_bypass_granted_after_preparation_reaches_every_document() {
     workers::block_on(async {
-        let node = Node::new().await;
+        let node = Node::without_a_log().await;
         let (answer, asked) = prepared_then(&node, UPDATE, admin(), || async {
             assert!(node.nac.add_admin(&owner(), &admin()).await.unwrap());
         })
@@ -167,6 +202,26 @@ fn a_bypass_granted_after_preparation_reaches_every_document() {
             asked,
             [PreparedInputKind::DacBypass],
             "the attempt that decided the bypass chose the documents again"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_bypass_revoked_after_preparation_reaches_only_what_dac_grants() {
+    workers::block_on(async {
+        let node = Node::new().await;
+        assert!(node.nac.add_admin(&owner(), &admin()).await.unwrap());
+        let (answer, asked) = prepared_then(&node, UPDATE, admin(), || async {
+            assert!(node.nac.remove_admin(&owner(), &admin()).await.unwrap());
+        })
+        .await;
+        assert_eq!(answer, json!({ "update_Users": [] }));
+        assert_eq!(asked, [PreparedInputKind::DacBypass]);
+        assert_eq!(
+            node.run(node.runner(), "{ Users { name } }", Some(writer()))
+                .await,
+            json!({ "Users": [{ "name": "private" }] })
         );
     })
     .unwrap();

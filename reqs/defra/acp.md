@@ -46,7 +46,7 @@ The bypass belongs to the identity that made the request: an anonymous write, ex
 # `defra.acp.nac_admin_dac_bypass_attempt`: A write decides its DAC bypass again in each attempt
 
 - **Parents:** ["defra.acp.nac_admin_dac_bypass_paths"]
-- **Scenarios:** ["access::dac_bypass_writes::a_bypass_granted_after_preparation_reaches_every_document"]
+- **Scenarios:** ["access::dac_bypass_writes::a_bypass_granted_after_preparation_reaches_every_document", "access::dac_bypass_writes::a_bypass_revoked_after_preparation_reaches_only_what_dac_grants"]
 
 A write decides the DAC bypass in each attempt's own transaction. A grant or revoke that lands after the write picked its documents and before its attempt does not leave the write changing only the documents picked under the old bypass: the write picks them again under the bypass its attempt decided.
 

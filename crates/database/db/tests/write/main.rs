@@ -26,4 +26,5 @@ mod size_constraint;
 mod stale_doc_scope;
 mod unchanged_fields;
 mod update;
+mod upsert_visibility;
 mod version_key;
