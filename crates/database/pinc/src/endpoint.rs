@@ -758,16 +758,10 @@ where
         }
         if let Some(connection) = self.link(peer) {
             if matches!(check, AdmissionCheck::Serving) {
-                if let Err(error) =
-                    confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await
-                {
-                    // A slow or garbled probe says nothing against a link
-                    // already carrying traffic; only a refusal ends it.
-                    if matches!(error, Error::Unauthorized(_)) {
-                        connection.close(0).await;
-                    }
-                    return Err(error);
-                }
+                // A failed probe never closes a held link: the peer's refusal
+                // already ended it, and any other failure says nothing
+                // against a link already carrying traffic.
+                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await?;
             }
             return Ok(connection);
         }
