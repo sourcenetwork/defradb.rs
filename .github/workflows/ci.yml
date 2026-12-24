@@ -452,6 +452,8 @@ jobs:
       io_variants: ${{ steps.decide.outputs.io_variants }}
       run: ${{ steps.decide.outputs.run }}
       compiler_cache: ${{ steps.decide.outputs.compiler_cache }}
+      rustc_threads: ${{ steps.decide.outputs.rustc_threads }}
+      peak_mem: ${{ steps.decide.outputs.peak_mem }}
       kache_pr: ${{ steps.decide.outputs.kache_pr }}
       mirror: ${{ steps.decide.outputs.mirror }}
     steps:
@@ -615,6 +617,13 @@ jobs:
             // The `cache:kache` label runs this pull request's builds through kache
             // instead of sccache; the COMPILER_CACHE variable switches every run.
             core.setOutput('compiler_cache', labels.includes('cache:kache') ? 'kache' : (process.env.COMPILER_CACHE || 'sccache'));
+            // The `ci:rustc-threads` label builds the PR's Linux Rust jobs with rustc's
+            // parallel frontend (-Z threads=8) and prints each job's peak memory;
+            // `ci:peak-mem` prints the peak memory alone, as the baseline to compare
+            // it with. Prototypes for a PR only: the queue reads no labels, so it
+            // never builds this way.
+            core.setOutput('rustc_threads', labels.includes('ci:rustc-threads') ? 'true' : 'false');
+            core.setOutput('peak_mem', labels.includes('ci:rustc-threads') || labels.includes('ci:peak-mem') ? 'true' : 'false');
             core.setOutput('heavy', heavy ? 'true' : 'false');
             // Every pull request, including one in the middle of its stack, checks
             // the CAR backup sample on a hosted runner, so a stale sample fails the
@@ -732,7 +741,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts ./.github/scripts/cancel-pr-ci.test.ts ./.github/scripts/cargo-deps-prune.test.ts ./.github/scripts/path-labels.test.ts ./.github/scripts/cargo-closure.test.ts
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts ./.github/scripts/cancel-pr-ci.test.ts ./.github/scripts/cargo-deps-prune.test.ts ./.github/scripts/path-labels.test.ts ./.github/scripts/cargo-closure.test.ts ./.github/scripts/rustc-threads.test.ts
       - run: python3 .github/scripts/test-ci-timings.py
       - run: python3 .github/scripts/test-kache-promote.py
       - run: cargo fmt --all -- --check
@@ -759,6 +768,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -782,6 +792,10 @@ jobs:
         run: >-
           cargo clippy --lib --no-deps --workspace --exclude edge
           -- -A clippy::all -D clippy::disallowed_methods
+      - if: ${{ always() && needs.ci-scope.outputs.peak_mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: ${{ github.job }}-${{ strategy.job-index }}
 
   feature-checks:
     name: Feature checks (${{ matrix.group }})
@@ -859,6 +873,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -867,6 +882,10 @@ jobs:
       - uses: ./.github/actions/cargo-deps
       - name: Run feature checks
         run: ${{ matrix.commands }}
+      - if: ${{ always() && needs.ci-scope.outputs.peak_mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: ${{ github.job }}-${{ strategy.job-index }}
 
   dependency-checks:
     name: Dependency checks
@@ -898,6 +917,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -908,6 +928,10 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps --keep-going
+      - if: ${{ always() && needs.ci-scope.outputs.peak_mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: ${{ github.job }}-${{ strategy.job-index }}
 
   # Mirrors `just check-c-api`: defra.h as this change generates it against the
   # one its base generates. It runs on a queue entry that reuses its pull
@@ -1038,6 +1062,8 @@ jobs:
     with:
       os: linux
       compiler-cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+      rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
+      peak-mem: ${{ needs.ci-scope.outputs.peak_mem }}
 
   # The go-compat suite and the go-http testo client both run this binary, so a
   # run builds it at most once.
@@ -1140,6 +1166,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: actions/download-artifact@v8
         with:
@@ -1171,6 +1198,10 @@ jobs:
           name: go-convert-fixtures
           path: ${{ runner.temp }}/fixtures
           retention-days: 1
+      - if: ${{ always() && needs.ci-scope.outputs.peak_mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: ${{ github.job }}-${{ strategy.job-index }}
 
   build-binaries:
     name: Build integration binaries
@@ -1185,6 +1216,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1204,6 +1236,10 @@ jobs:
           name: defra-ci-binaries
           path: artifacts/ci
           retention-days: 1
+      - if: ${{ always() && needs.ci-scope.outputs.peak_mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: ${{ github.job }}-${{ strategy.job-index }}
 
   # `defradb wizard` run through a terminal on the binary just built, from the
   # first screen to the health check (Go's check-wizard-health workflow).
@@ -1263,6 +1299,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1303,6 +1340,10 @@ jobs:
       - if: matrix.group == 'p2p'
         run: |
           cargo nextest run --cargo-profile super-dev -p defra-node --features p2p,pinc-hub
+      - if: ${{ always() && needs.ci-scope.outputs.peak_mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: ${{ github.job }}-${{ strategy.job-index }}
 
   wasm-check:
     name: WASM Build Check
@@ -1320,6 +1361,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1379,6 +1421,10 @@ jobs:
             exit 1
           fi
           grep -qE "^test result: ok\. [1-9][0-9]* passed" wasm-embedding-lean-test.log
+      - if: ${{ always() && needs.ci-scope.outputs.peak_mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: ${{ github.job }}-${{ strategy.job-index }}
 
   # A backup file is a CAR a go-car reader must accept and a zstd reader must
   # decompress: the sample the crate writes is decompressed with `zstd -d` and
@@ -1510,6 +1556,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1557,6 +1604,10 @@ jobs:
               | binary_id(acp::projection_scope)
               | binary_id(conformance)
               | binary_id(conformance::lean_conformance)'
+      - if: ${{ always() && needs.ci-scope.outputs.peak_mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: ${{ github.job }}-${{ strategy.job-index }}
 
   conformance:
     name: Conformance${{ matrix.io.name }}
@@ -1586,6 +1637,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1607,6 +1659,10 @@ jobs:
           path: target/e2e/**/logs/*.log
           retention-days: 7
           if-no-files-found: ignore
+      - if: ${{ always() && needs.ci-scope.outputs.peak_mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: ${{ github.job }}-${{ strategy.job-index }}
 
   integration:
     name: Integration (${{ matrix.suite }})
@@ -1635,6 +1691,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1731,6 +1788,10 @@ jobs:
           path: target/e2e/**/logs/*.log
           retention-days: 7
           if-no-files-found: ignore
+      - if: ${{ always() && needs.ci-scope.outputs.peak_mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: ${{ github.job }}-${{ strategy.job-index }}
 
   # Every testo scenario binary under every client, plus the legacy binaries no
   # other job runs. A test that stops at an action its client does not
@@ -1757,6 +1818,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1773,6 +1835,10 @@ jobs:
           path: testo.tar.zst
           retention-days: 1
           compression-level: 0
+      - if: ${{ always() && needs.ci-scope.outputs.peak_mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: ${{ github.job }}-${{ strategy.job-index }}
 
   testo:
     name: ${{ matrix.client == 'legacy' && 'Legacy integration binaries' || format('Testo ({0})', matrix.client) }}

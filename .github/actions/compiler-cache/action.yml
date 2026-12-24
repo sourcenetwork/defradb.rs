@@ -13,6 +13,13 @@ inputs:
       kache's manifest key: one per build variant, so jobs that build
       different crate sets do not overwrite each other's prefetch list.
     required: true
+  rustc-threads:
+    description: >-
+      'true' builds with rustc's parallel frontend (-Z threads=8) on the pinned
+      stable toolchain, through RUSTC_BOOTSTRAP. ci.yml passes it for a pull
+      request labelled ci:rustc-threads; any other value changes nothing.
+    required: false
+    default: 'false'
 
 runs:
   using: composite
@@ -57,3 +64,23 @@ runs:
         max-size: 40GiB
         manifest-key: ${{ inputs.key }}
         pr-comment: 'false'
+
+    # The flags go on the host triple's target rustflags, never on RUSTFLAGS: a
+    # RUSTFLAGS environment variable replaces .cargo/config.toml's wasm32 table,
+    # and the wasm builds would lose their getrandom backend. Cargo applies the
+    # host triple's flags to build scripts and proc macros only without a
+    # --target, so wasm32 builds are untouched. Anything a job already put in the
+    # variable stays.
+    - if: inputs.rustc-threads == 'true'
+      shell: bash
+      run: |
+        case "$(uname -m)" in
+          x86_64) var=CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS ;;
+          aarch64) var=CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS ;;
+          *) echo "::error::rustc-threads has no host triple for $(uname -m)"; exit 1 ;;
+        esac
+        existing="${!var:-}"
+        {
+          echo "RUSTC_BOOTSTRAP=1"
+          echo "$var=${existing:+$existing }-Z threads=8"
+        } >> "$GITHUB_ENV"
