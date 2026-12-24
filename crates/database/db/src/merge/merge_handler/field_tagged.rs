@@ -32,6 +32,7 @@ impl DbMergeHandler {
         tagged: &dyn TaggedCrdt,
         collection: &Collection,
         field: &FieldDescription,
+        exact_version_held: bool,
         delta: &FieldDelta<'_>,
         doc_short_id: u64,
         parents: Option<&[Cid]>,
@@ -95,7 +96,6 @@ impl DbMergeHandler {
         // bytes fail identically on every replay. A declaration conflict is
         // only intrinsic when the field's exact schema version is held; a
         // fallback declaration may differ until the block's version arrives.
-        let exact_version = collection.version_id() == delta.collection_version_id;
         let effect_failed = |error: crdt::FieldCrdtError| match error {
             crdt::FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. })
             | crdt::FieldCrdtError::InvalidSetInput(_) => {
@@ -104,7 +104,7 @@ impl DbMergeHandler {
             crdt::FieldCrdtError::InvalidSetBlock { .. } => {
                 MergeError::BlockDecode(error.to_string())
             }
-            crdt::FieldCrdtError::InvalidSetDeclaration(_) if !exact_version => {
+            crdt::FieldCrdtError::InvalidSetDeclaration(_) if !exact_version_held => {
                 MergeError::MergeFailed(error.to_string())
             }
             crdt::FieldCrdtError::InvalidSetDeclaration(_) => {

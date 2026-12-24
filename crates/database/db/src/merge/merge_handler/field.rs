@@ -179,9 +179,35 @@ impl DbMergeHandler {
         let collection = self
             .block_collection(field_delta.collection_version_id, fallback_collection_id)
             .await?;
-        let declared = collection
-            .as_ref()
-            .and_then(|collection| collection.schema().field_by_name(field_delta.field_name));
+        // A block names its own schema version. When this node holds that
+        // version, even if it is inactive, its stored declaration is the one
+        // that decides family and field compatibility. An unheld version can
+        // only be judged against the active fallback declaration, where a
+        // conflict may disappear once the block's own definition arrives.
+        let systemstore = datastore.sibling(storage::namespace::Namespace::Systemstore);
+        let exact_is_active = collection.as_ref().is_some_and(|collection| {
+            collection.version_id() == field_delta.collection_version_id
+                && !collection.schema().is_placeholder
+        });
+        let exact_schema = if exact_is_active {
+            None
+        } else {
+            self.exact_collection_version(field_delta.collection_version_id, Some(&systemstore))
+                .await?
+                .filter(|schema| {
+                    !schema.is_placeholder
+                        && collection.as_ref().is_none_or(|collection| {
+                            schema.collection_id == collection.collection_id()
+                        })
+                })
+        };
+        let exact_version_held = exact_is_active || exact_schema.is_some();
+        let declared = match &exact_schema {
+            Some(schema) => schema.field_by_name(field_delta.field_name),
+            None => collection
+                .as_ref()
+                .and_then(|collection| collection.schema().field_by_name(field_delta.field_name)),
+        };
         let crdt = match self
             .db
             .crdts()
@@ -199,6 +225,9 @@ impl DbMergeHandler {
                     superseded: false,
                     active_result: false,
                 })
+            }
+            Err(error @ crdt::FieldCrdtError::MismatchedBlock { .. }) if !exact_version_held => {
+                return Err(MergeError::MergeFailed(error.to_string()))
             }
             Err(error) => return Err(MergeError::UnsupportedDelta(error.to_string())),
         };
@@ -250,6 +279,7 @@ impl DbMergeHandler {
                     tagged,
                     collection,
                     field,
+                    exact_version_held,
                     &field_delta,
                     doc_short_id,
                     parents,

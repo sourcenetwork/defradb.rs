@@ -5388,3 +5388,122 @@ fn a_set_operation_from_an_unloaded_schema_version_stays_retryable() {
     })
     .unwrap();
 }
+
+/// A wrong-kind set operation naming a schema version this node still holds,
+/// even though that version is no longer active, is terminal.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_wrong_kind_set_operation_for_a_held_inactive_version_is_terminal() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        let (old_collection, doc_id_string, _short_id, created_cid) =
+            prepare_set_items(&handler).await;
+        let old_version = old_collection.version_id().to_string();
+        handler
+            .db()
+            .patch_collection(
+                &defra_core::RequestContext::ambient(),
+                r#"[{"op":"add","path":"/Items/Fields/-","value":{"Name":"extra","Kind":"Int"}}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        let active = handler.db().get_collection("Items").unwrap().unwrap();
+        assert_ne!(active.version_id(), old_version);
+        assert_eq!(active.collection_id(), old_collection.collection_id());
+        let metadata = BlockMetadata::normal(
+            &doc_id_string,
+            old_collection.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+        let element = ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Int".into()),
+            ciborium::Value::Integer(1.into()),
+        )]);
+        let (cid, block, payload) = add_set_peer(
+            &blockstore,
+            old_version,
+            created_cid,
+            2,
+            set_peer_operation("Int", vec![element]),
+        )
+        .await;
+        let error = MergeError::from(
+            handler
+                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                .await
+                .unwrap_err(),
+        );
+        assert!(matches!(error, MergeError::BlockDecode(_)), "{error}");
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Terminal
+        );
+    })
+    .unwrap();
+}
+
+/// A set block from a schema version this node does not hold yet may belong
+/// to a future declaration, even when the active declaration has another CRDT
+/// family, so the merge stays retryable.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_operation_from_an_unheld_version_with_another_family_stays_retryable() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        handler
+            .db()
+            .add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type Items { floats: [Float64!] }",
+            )
+            .await
+            .unwrap();
+        let collection = handler.db().get_collection("Items").unwrap().unwrap();
+        let version = collection.version_id().to_string();
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set("floats", NormalValue::Float64Array(vec![1.0]))
+            .unwrap();
+        doc.set_collection_version_id(version);
+        let (doc_id, _short_id, created) =
+            create_doc_locally(&handler, &collection, &mut doc).await;
+        let doc_id = doc_id.to_string();
+        let metadata = BlockMetadata::normal(
+            &doc_id,
+            collection.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+        let element = ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Float64".into()),
+            ciborium::Value::Float(1.0),
+        )]);
+        let (cid, block, payload) = add_set_peer(
+            &blockstore,
+            "unknown-schema-version".into(),
+            created.cid,
+            2,
+            set_peer_operation("Float64", vec![element]),
+        )
+        .await;
+        let error = MergeError::from(
+            handler
+                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                .await
+                .unwrap_err(),
+        );
+        assert!(
+            matches!(&error, MergeError::MergeFailed(message)
+                if message.contains("'floats'") && message.contains("LwwRegister")),
+            "{error}"
+        );
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Retryable
+        );
+    })
+    .unwrap();
+}
