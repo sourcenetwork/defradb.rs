@@ -240,7 +240,7 @@ impl StartProcess {
             keys.push(("searchable-encryption-key", key.to_vec()));
         }
         for (name, key) in &keys {
-            add_key(&options.path, &rootdir, name, key)?;
+            add_key(&options.path, options.binary, &rootdir, name, key)?;
         }
         let mut command = Command::new(&options.path);
         if let Some(dir) = &options.action_gate_dir {
@@ -583,12 +583,24 @@ fn ready_url(line: &str) -> Option<String> {
 }
 
 /// Store `key` under `name` in the keyring of the node rooted at `rootdir`,
-/// as `defradb keyring add` stores an external key.
-fn add_key(binary: &Path, rootdir: &Path, name: &str, key: &[u8]) -> Result<(), StartError> {
-    let output = Command::new(binary)
+/// as `defradb keyring add` stores an external key. This workspace's binary
+/// adds a key only in development mode.
+fn add_key(
+    binary: &Path,
+    kind: ProcessBinary,
+    rootdir: &Path,
+    name: &str,
+    key: &[u8],
+) -> Result<(), StartError> {
+    let mut command = Command::new(binary);
+    command
         .arg("--rootdir")
         .arg(rootdir)
-        .args(["keyring", "add", name, &hex::encode(key)])
+        .args(["keyring", "add", name, &hex::encode(key)]);
+    if kind == ProcessBinary::Rust {
+        command.arg("--development");
+    }
+    let output = command
         .env("DEFRA_KEYRING_SECRET", KEYRING_SECRET)
         .stdin(Stdio::null())
         .output()?;

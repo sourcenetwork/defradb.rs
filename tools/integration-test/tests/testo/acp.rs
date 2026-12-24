@@ -82,6 +82,7 @@ mod dac {
         mod reject_missing_resource_on_dri;
     }
     mod p2p {
+        mod embedded_flow;
         mod eventually_consistent_demo;
         mod exchange;
         mod fork;

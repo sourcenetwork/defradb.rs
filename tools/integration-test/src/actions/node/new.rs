@@ -1018,6 +1018,9 @@ impl NewNode {
             database_dir: self.database_dir.clone(),
             development: self.development,
             keyring: self.keyring,
+            // The node's identity goes to its keyring, as `defradb start`
+            // reads it, for either binary.
+            node_identity_seed: self.node_identity_seed,
             // A Rust node signs as the binary does unless its flags say
             // otherwise; Go's node takes its signing, key type and
             // searchable-encryption key from the harness.

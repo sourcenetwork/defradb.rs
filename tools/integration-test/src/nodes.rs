@@ -450,8 +450,10 @@ impl TestNode {
             identity: spec
                 .nac_owner
                 .map(crate::scenario::identity::private_key_hex),
-            // The Rust binary makes its own identity in its keyring.
-            node_key: go_node_key(&spec).filter(|_| binary == ProcessBinary::Go),
+            // A Rust node given an identity takes it from its keyring too, so
+            // a scenario can act as it; otherwise it makes its own.
+            node_key: go_node_key(&spec)
+                .filter(|_| binary == ProcessBinary::Go || spec.node_identity.is_some()),
             signing: spec.signing.is_some(),
             se_key: spec.se_key,
             development: spec.development.unwrap_or(false),
