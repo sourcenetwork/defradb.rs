@@ -62,6 +62,8 @@ pub struct NodeSpec {
     pub max_merge_depth: Option<usize>,
     /// The model URL the node embeds with when an `@embedding` gives none.
     pub embedding_url: Option<String>,
+    /// The credential sent only to the node's trusted embedding endpoint.
+    pub embedding_api_key: Option<String>,
     pub accept_truncate: Option<bool>,
     pub expected_truncate_filters: Vec<serde_json::Value>,
     /// The node was configured through the Rust CLI's loader, from a
@@ -94,9 +96,14 @@ pub struct NodeSpec {
     /// The node names `RELAY_HUB` in place of `PINC_HUB`: a Rust node
     /// under every client.
     pub relay_hub: bool,
-    /// The hubs the node names in place of the process's shared ones: a
-    /// Rust node under every client.
+    /// The node's pinc hubs, if overriding the process's shared ones.
     pub pinc_hubs: Vec<String>,
+    /// The most topics the node's pinc endpoint tracks at once; `None` keeps
+    /// the default.
+    pub pinc_max_topics: Option<usize>,
+    /// Whether local document broadcasts also publish on per-document topics;
+    /// `None` keeps the default (`true`).
+    pub publish_document_topics: Option<bool>,
     /// The certificate the node trusts besides the system's roots for a
     /// `wss://` hub carrier, as a PEM path.
     pub pinc_hub_ca: Option<std::path::PathBuf>,
@@ -330,6 +337,7 @@ impl NodeSpec {
             || self.go_datastore
             || self.refused_reads.is_some()
             || self.embedding_url.is_some()
+            || self.embedding_api_key.is_some()
             || self.genesis_read_access.is_some()
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
@@ -606,6 +614,7 @@ impl TestNode {
             EventName::TopicPeerEvent,
             EventName::PeerConnection,
             EventName::P2PGossipHeadDropped,
+            EventName::P2PBroadcastDropped,
             EventName::SEArtifactReceived,
             EventName::PeersLearned,
             EventName::ReplicatorCompleted,
@@ -791,6 +800,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(url) = &spec.embedding_url {
         builder = builder.with_embedding_url(url.clone());
     }
+    if let Some(key) = &spec.embedding_api_key {
+        builder = builder.with_embedding_api_key(key.clone());
+    }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
     }
@@ -961,6 +973,12 @@ fn pinc_transport(
     };
     if let Some(timeout) = spec.block_sync_timeout {
         config.block_sync_timeout = timeout;
+    }
+    if let Some(max_topics) = spec.pinc_max_topics {
+        config.max_topics = max_topics;
+    }
+    if let Some(publish_document_topics) = spec.publish_document_topics {
+        config.sync.publish_document_topics = publish_document_topics;
     }
     if let Some(depth) = spec.max_merge_depth {
         config.max_merge_depth = depth;
@@ -1139,6 +1157,8 @@ struct EventLog {
     disconnected: VecDeque<String>,
     /// Gossip heads the node dropped past a deferral budget, not yet awaited.
     gossip_dropped: VecDeque<events::P2PGossipHeadDroppedData>,
+    /// Committed writes whose gossip broadcast was dropped or failed, not yet awaited.
+    broadcast_dropped: VecDeque<events::P2PBroadcastDroppedData>,
     /// The peers whose lists the node read and settled the dials of, not yet
     /// awaited, oldest first.
     peers_learned: VecDeque<String>,
@@ -1235,6 +1255,9 @@ impl Events {
             }
             MessageData::P2PGossipHeadDropped(event) => {
                 self.update(|log| log.gossip_dropped.push_back(event))
+            }
+            MessageData::P2PBroadcastDropped(event) => {
+                self.update(|log| log.broadcast_dropped.push_back(event))
             }
             MessageData::SEArtifactReceived(event) => self.update(|log| {
                 log.se_synced.insert(event.doc_id);
@@ -1370,6 +1393,28 @@ impl Events {
                     "{} of {count} dropped gossip heads: {reason}",
                     dropped.len()
                 )
+            })?;
+        }
+        Ok(dropped)
+    }
+
+    pub(crate) fn broadcast_dropped_harness(
+        &self,
+        count: usize,
+        deadline: Duration,
+    ) -> Result<Vec<events::P2PBroadcastDroppedData>, String> {
+        let end = std::time::Instant::now() + deadline;
+        let mut dropped = Vec::with_capacity(count);
+        while dropped.len() < count {
+            let mut log = self.log.load_clone();
+            if let Some(event) = log.broadcast_dropped.pop_front() {
+                self.log.store(log);
+                dropped.push(event);
+                continue;
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            self.receive(left).map_err(|reason| {
+                format!("{} of {count} dropped broadcasts: {reason}", dropped.len())
             })?;
         }
         Ok(dropped)

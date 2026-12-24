@@ -51,7 +51,7 @@ pub use coordinator::{
     CreateReplicatorResult, FollowedDocuments, HeadHintCarAuthority, HeadHintCarGrant,
     LoadReplicatorsResult, PeerDetails, PendingDagFetchSlot, PendingDagFetchSlots, PendingFetch,
     PushFailure, PushFailureReceiver, QuarantinedRoot, SyncCoordinator, SyncShutdownHandle,
-    SyncStatus,
+    SyncStatus, BROADCAST_FAILURE_SUMMARY_WINDOW,
 };
 pub use dag_sync::{DagSync, DagSyncConfig, DagSyncState, NeedsFetchData, SyncPlan};
 pub use dispatch_queue::{
