@@ -168,6 +168,17 @@ const pinned: [string, string[]][] = [
   ["tools/defra-harness/src/lib.rs", ["ci:integration", "ci:feature-tests", "ci:testo-cli", "ci:testo-go-http", "ci:testo-in-process", "ci:testo-legacy", "ci:testo-rust-http"]],
 ];
 
+test("a cargo -p name@version spec resolves to the workspace package with that name", async () => {
+  const builds = buildsOf({ run: "cargo check -p keyring@0.5.0 --features yubikey" });
+  expect(builds.map((build) => build.name)).toEqual(["keyring@0.5.0"]);
+  expect(await closure(builds)).toContain("crates/foundation/keyring");
+  // The feature-checks job's keyring commands name the workspace 0.5.0 package
+  // explicitly, beside the registry keyring 3.6.3 the CLI depends on.
+  const jobBuilds = buildsOf(jobs["feature-checks"]);
+  expect(jobBuilds.map((build) => build.name)).toContain("keyring@0.5.0");
+  expect(await closure(jobBuilds)).toContain("crates/foundation/keyring");
+});
+
 test("each pinned path requests the jobs that run it", async () => {
   for (const [file, wanted] of pinned) {
     expect(await Bun.file(file).exists()).toBe(true);
