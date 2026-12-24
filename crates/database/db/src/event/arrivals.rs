@@ -1,9 +1,12 @@
+use std::sync::Arc;
+
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
 use datastore::NamespaceView;
 use query::fetcher::{
     DocumentArrival, DocumentArrivalOptions, DocumentArrivalPage, DocumentReader,
 };
+use storage::corekv::AppendLog;
 
 fn head_key(collection: u32) -> Vec<u8> {
     format!("/arrival/{collection}/head").into_bytes()
@@ -11,34 +14,99 @@ fn head_key(collection: u32) -> Vec<u8> {
 fn row_key(collection: u32, cursor: u64) -> Vec<u8> {
     format!("/arrival/{collection}/row/{cursor:020}").into_bytes()
 }
-fn doc_key(collection: u32, doc: &str) -> Vec<u8> {
-    format!("/arrival/{collection}/doc/{doc}").into_bytes()
+fn log(collection: u32) -> AppendLog {
+    AppendLog::new(
+        head_key(collection),
+        format!("/arrival/{collection}/row/").into_bytes(),
+    )
+}
+
+/// The last cursor retired by a full truncate. This is ordinary metadata,
+/// not a Log key: an append must validate the generation it chose.
+fn floor_key(collection: u32) -> Vec<u8> {
+    format!("/arrival-floor/{collection}").into_bytes()
+}
+
+/// The first ticket for each DocID uses the historical key. A returning
+/// DocID uses the current cutoff only once its first ticket is retired.
+fn doc_key(collection: u32, floor: u64, doc: &str) -> Vec<u8> {
+    if floor == 0 {
+        format!("/arrival/{collection}/doc/{doc}").into_bytes()
+    } else {
+        format!("/arrival/{collection}/generation/{floor}/{doc}").into_bytes()
+    }
+}
+
+fn decode_cursor(bytes: &[u8]) -> Result<u64> {
+    Ok(u64::from_be_bytes(bytes.try_into().map_err(|_| {
+        Error::Serialization("invalid arrival cursor".into())
+    })?))
 }
 
 async fn number(store: &NamespaceView, key: &[u8]) -> Result<u64> {
-    match store.get(key).await {
-        Ok(Some(bytes)) => {
-            Ok(u64::from_be_bytes(bytes.as_ref().try_into().map_err(
-                |_| Error::Serialization("invalid arrival cursor".into()),
-            )?))
-        }
-        Ok(None) => Ok(0),
-        Err(error) => Err(error.into()),
+    store
+        .get(key)
+        .await?
+        .as_deref()
+        .map_or(Ok(0), decode_cursor)
+}
+
+pub(crate) async fn head(store: &NamespaceView, collection: u32) -> Result<u64> {
+    number(store, &head_key(collection)).await
+}
+
+/// Retire the marked snapshot, never a newer head. Concurrent truncates
+/// serialize on the ordinary floor key; an older cut cannot move it back.
+pub(crate) async fn retire(store: &NamespaceView, collection: u32, through: u64) -> Result<()> {
+    let key = floor_key(collection);
+    if through > number(store, &key).await? {
+        store.set(&key, &through.to_be_bytes()).await?;
     }
+    Ok(())
+}
+
+/// A returning DocID may arrive while an earlier snapshot is being marked.
+/// Keep its generation with the append so a later cut below its ticket does
+/// not hide it from by-ID readers or allow a second ticket.
+fn generation_key(collection: u32, doc: &str) -> Vec<u8> {
+    format!("/arrival-generation/{collection}/{doc}").into_bytes()
+}
+
+/// Reclaim only the retired prefix, even if new documents have arrived.
+pub(crate) async fn drop_rows(
+    db: &Arc<crate::database::DB>,
+    collection: u32,
+    through: u64,
+) -> Result<()> {
+    super::update_retention::drop_through(db, log(collection), through).await
 }
 
 /// Queue an arrival in the document transaction. Its cursor is assigned in
 /// commit order and cannot be read until that transaction commits.
 pub(crate) async fn record(store: &NamespaceView, collection: u32, doc: &str) -> Result<()> {
+    let mut key = doc_key(collection, 0, doc);
+    let first = number(store, &key).await?;
+    // A transaction creating a new DocID may commit after a concurrent
+    // truncate. Its first ticket cannot be in the retired prefix, so avoid
+    // registering a read of the shared cutoff for that transaction.
+    if first != 0 {
+        let floor = number(store, &floor_key(collection)).await?;
+        if first <= floor {
+            let pointer = generation_key(collection, doc);
+            let previous = number(store, &pointer).await?;
+            if previous != floor {
+                if previous != 0
+                    && number(store, &doc_key(collection, previous, doc)).await? > floor
+                {
+                    return Ok(());
+                }
+                store.set(&pointer, &floor.to_be_bytes()).await?;
+            }
+            key = doc_key(collection, floor, doc);
+        }
+    }
     store
-        .append(
-            &storage::corekv::AppendLog::new(
-                head_key(collection),
-                format!("/arrival/{collection}/row/").into_bytes(),
-            ),
-            doc.as_bytes(),
-            Some(&doc_key(collection, doc)),
-        )
+        .append(&log(collection), doc.as_bytes(), Some(&key))
         .await
         .map_err(Error::from)
 }
@@ -98,13 +166,36 @@ async fn rows(
             "arrival cursor is beyond this node's collection head".into(),
         ));
     }
+    let floor = store
+        .get_parts(&floor_key(collection), &[])
+        .await?
+        .as_deref()
+        .map_or(Ok(0), decode_cursor)?;
+    let after = options.after.max(floor);
     let limit = options.limit.min(1024);
     let mut entries = Vec::new();
     let next;
-    if let Some(ids) = &options.doc_ids {
+    if after == head {
+        next = head;
+    } else if let Some(ids) = &options.doc_ids {
         for id in ids {
-            let cursor = number(&store, &doc_key(collection, id)).await?;
-            if cursor > options.after && cursor <= head {
+            let first = number(&store, &doc_key(collection, 0, id)).await?;
+            let cursor = if first != 0 && first <= floor {
+                // Like the floor, the pointer only shapes this snapshot's page.
+                // A later append must not invalidate an unrelated write.
+                let generation = store
+                    .get_parts(&generation_key(collection, id), &[])
+                    .await?
+                    .as_deref()
+                    .map_or(Ok(0), decode_cursor)?;
+                if generation == 0 {
+                    continue;
+                }
+                number(&store, &doc_key(collection, generation, id)).await?
+            } else {
+                first
+            };
+            if cursor > after && cursor <= head {
                 entries.push(DocumentArrival {
                     cursor,
                     doc_id: id.clone(),
@@ -116,8 +207,8 @@ async fn rows(
         entries.truncate(limit as usize);
         next = entries.last().map_or(head, |entry| entry.cursor);
     } else {
-        next = head.min(options.after.saturating_add(limit));
-        for cursor in options.after.saturating_add(1)..=next {
+        next = head.min(after.saturating_add(limit));
+        for cursor in after + 1..=next {
             let bytes = store
                 .get(&row_key(collection, cursor))
                 .await?
