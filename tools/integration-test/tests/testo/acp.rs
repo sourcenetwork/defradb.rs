@@ -93,6 +93,7 @@ mod dac {
         mod regrant;
         mod replicator;
         mod revoked_finalizer;
+        mod rollback;
         mod share;
         mod subscribe;
         mod subscribe_denied_doc;

@@ -17,11 +17,10 @@ use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::{Block, CrdtDelta};
 use document::DocID;
-use rapidhash::{HashMapExt as _, RapidHashMap};
+use rapidhash::RapidHashMap;
 use storage::namespace::Namespace;
 
 use super::error::{store, Result};
-use crate::collection::value::FieldOrder;
 use crate::collection::Collection;
 use crate::index::IndexManager;
 
@@ -178,7 +177,7 @@ pub(crate) async fn rebuild(
             datastore.delete(&deleted_key).await.map_err(store)?;
         }
     } else {
-        let (mut new, priorities) = crate::read::versioned::replay_with_priorities(
+        let (mut new, states) = crate::read::versioned::replay_with_states(
             collection.crdts(),
             &collection.schema_arc(),
             &blocks,
@@ -187,18 +186,8 @@ pub(crate) async fn rebuild(
         new.set_deleted(false);
         new.set_collection_version_id(collection.version_id());
         datastore.delete(&deleted_key).await.map_err(store)?;
-        let mut orders = RapidHashMap::with_capacity(priorities.len());
-        for (name, priority) in priorities {
-            orders.insert(
-                name,
-                FieldOrder {
-                    priority,
-                    raw_value: None,
-                },
-            );
-        }
         collection
-            .put_document_value(datastore, doc_short_id, &new, false, Some(&orders))
+            .put_replayed_value(datastore, doc_short_id, &new, &states)
             .await?;
         match &old {
             Some(old) => index

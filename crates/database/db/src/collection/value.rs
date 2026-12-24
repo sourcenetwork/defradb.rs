@@ -2,7 +2,7 @@
 use super::*;
 use crdt::stored::{Part, StoredDocument, StoredField, StoredParts};
 use document::FieldOp;
-use rapidhash::RapidHashMap;
+use rapidhash::{HashMapExt as _, RapidHashMap};
 use storage::namespace::Namespace;
 
 pub(crate) struct FieldOrder {
@@ -82,6 +82,16 @@ fn tagged_put(
     Ok(Some(part))
 }
 
+/// Where a tagged field's put finds the part it builds on.
+#[derive(Clone, Copy)]
+enum TaggedBase<'states> {
+    /// The part already stored.
+    Stored,
+    /// A replay's state, by field name, standing for the whole field: what
+    /// is stored is not read, and a field the replay left out has none.
+    Replayed(&'states RapidHashMap<String, StoredField>),
+}
+
 impl Collection {
     pub(crate) async fn put_document_value(
         &self,
@@ -90,6 +100,58 @@ impl Collection {
         doc: &Document,
         creating: bool,
         priorities: Option<&Priorities>,
+    ) -> Result<()> {
+        self.put_value(
+            datastore,
+            doc_short_id,
+            doc,
+            creating,
+            priorities,
+            TaggedBase::Stored,
+        )
+        .await
+    }
+
+    /// Replace the stored value of an existing document with `doc`, the
+    /// replay of a set of its blocks, whose field states are `states`. Each
+    /// field takes its replayed priority, and a tagged field its replayed
+    /// state whole, so no operation outside the set stays recorded in it.
+    pub(crate) async fn put_replayed_value(
+        &self,
+        datastore: &NamespaceView,
+        doc_short_id: u64,
+        doc: &Document,
+        states: &RapidHashMap<String, StoredField>,
+    ) -> Result<()> {
+        let mut orders = RapidHashMap::with_capacity(states.len());
+        for (name, state) in states {
+            orders.insert(
+                name.clone(),
+                FieldOrder {
+                    priority: state.priority,
+                    raw_value: None,
+                },
+            );
+        }
+        self.put_value(
+            datastore,
+            doc_short_id,
+            doc,
+            false,
+            Some(&orders),
+            TaggedBase::Replayed(states),
+        )
+        .await
+    }
+
+    async fn put_value(
+        &self,
+        datastore: &NamespaceView,
+        doc_short_id: u64,
+        doc: &Document,
+        creating: bool,
+        priorities: Option<&Priorities>,
+        tagged_base: TaggedBase<'_>,
     ) -> Result<()> {
         let Some(ids) = self.part_ids(datastore).await? else {
             // Low-level collection fixtures may bypass definition installation.
@@ -112,6 +174,7 @@ impl Collection {
             )
         };
         let previous = if !creating
+            && matches!(tagged_base, TaggedBase::Stored)
             && self.def.fields.iter().any(|field| {
                 self.crdts
                     .field(field.crdt_type)
@@ -149,9 +212,12 @@ impl Collection {
                     })
             };
             if let Some(tagged) = crdt.tagged() {
-                let base = previous
-                    .as_ref()
-                    .and_then(|previous| previous.fields.get(id));
+                let base = match tagged_base {
+                    TaggedBase::Stored => previous
+                        .as_ref()
+                        .and_then(|previous| previous.fields.get(id)),
+                    TaggedBase::Replayed(states) => states.get(&field.name),
+                };
                 if let Some(part) = tagged_put(tagged, field, doc, priority_of(field), base)? {
                     stored.fields.insert(*id, part);
                 }

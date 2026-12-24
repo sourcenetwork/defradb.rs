@@ -919,17 +919,18 @@ fn replay_deltas(
     blocks: &[(Cid, Block)],
     doc_id: &str,
 ) -> Result<Document> {
-    replay_with_priorities(crdts, collection, blocks, doc_id).map(|(document, _)| document)
+    replay_with_states(crdts, collection, blocks, doc_id).map(|(document, _)| document)
 }
 
-/// The document `blocks` replay to, in the order given, and the priority
-/// each field's replayed state carries.
-pub(crate) fn replay_with_priorities(
+/// The document `blocks` replay to, in the order given, and each field's
+/// replayed state: its priority, and for a tagged field the operations that
+/// made it, which its materialized value does not carry.
+pub(crate) fn replay_with_states(
     crdts: &crdt::Crdts,
     collection: &Arc<CollectionVersion>,
     blocks: &[(Cid, Block)],
     doc_id: &str,
-) -> Result<(Document, RapidHashMap<String, u64>)> {
+) -> Result<(Document, RapidHashMap<String, StoredField>)> {
     let mut fields: RapidHashMap<String, StoredField> = RapidHashMap::new();
     let mut histories: RapidHashMap<String, Vec<CausalBlock>> = RapidHashMap::new();
     let mut tagged: RapidHashMap<String, Vec<TaggedBlock>> = RapidHashMap::new();
@@ -1019,17 +1020,13 @@ pub(crate) fn replay_with_priorities(
 
     // Build document from collected field values
     let mut document = Document::new(collection.clone());
-    let priorities = fields
-        .iter()
-        .map(|(name, state)| (name.clone(), state.priority))
-        .collect();
-    for (field_name, state) in fields {
+    for (field_name, state) in &fields {
         // A deleted value (a tombstone) leaves the field unset.
         if state.value.is_empty() {
             continue;
         }
         match state.materialize(crdts) {
-            Some(value) => document.set_unchecked(field_name, value),
+            Some(value) => document.set_unchecked(field_name.clone(), value),
             None => tracing::warn!(
                 field_name = %field_name,
                 "Undecodable field state during replay"
@@ -1047,7 +1044,7 @@ pub(crate) fn replay_with_priorities(
         document.set_deleted(true);
     }
 
-    Ok((document, priorities))
+    Ok((document, fields))
 }
 
 /// Add a field block to its field's history when the field is causal, and

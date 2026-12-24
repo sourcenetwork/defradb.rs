@@ -37,8 +37,12 @@ count, or another stored block that does not count carries data
 proves the ordinary merge is used only when every stored data block counts
 (`ordinary_merge_only_when_all_count`), and gives the stage 6c witness: reseeding
 against a void head's priority loses a counting write that the counting set keeps
-(`void_head_priority_breaks_reseed`). That the rebuilt state is a function of the
-counting blocks alone is not proved here (no repository model states it).
+(`void_head_priority_breaks_reseed`). The section after it shows that what a
+rebuild stores for a tagged field (JSON) is the replay of the counting blocks
+whatever was stored before (`rebuilt_tagged_is_the_replay`), and that the
+ordinary put would keep a void block's operation (`ordinary_put_keeps_a_void_operation`).
+That the replay itself is a function of the counting blocks alone is not proved
+here (no repository model states it).
 -/
 
 namespace DefraConvergence.PriorityReconcile
@@ -263,6 +267,60 @@ theorem void_head_priority_breaks_reseed :
     lwwMerge (reconcile ⟨3, 5⟩ ⟨1, 5⟩) ⟨3, 2⟩ = ⟨3, 5⟩ ∧
     -- and what the counting blocks alone give.
     lwwMerge ⟨1, 5⟩ ⟨3, 2⟩ = ⟨3, 2⟩ := by
+  -- Both sides compute.
+  decide
+
+/-! ## What a rebuild stores for a tagged field
+
+A tagged field (the JSON field is one) stores, beside its value, the
+operations that made it, each named by the block that wrote it: a list of
+block names here. A local write reads those names to know what it replaces.
+An ordinary put keeps the stored operations when there are any, because a
+document value alone cannot carry them (`tagged_put` in
+`crates/database/db/src/collection/value.rs`). A rebuild replays the counting
+blocks into a state of its own, and must store that state, not the one a void
+block helped make (`put_replayed_value`, called from `rebuild` in
+`crates/database/db/src/access/documents/rebuild.rs`). -/
+
+-- What a tagged field stores: the names of the blocks whose operations it
+-- records. An empty list records nothing.
+abbrev Tagged := List Nat
+
+-- The ordinary put: with operations already stored, keep them; with none,
+-- take what the value gives (`fresh`).
+def ordinaryPut (stored fresh : Tagged) : Tagged :=
+  -- Anything stored wins over the fresh state.
+  if stored ≠ [] then stored else fresh
+
+-- The rebuild's put: the replayed state, whatever is stored.
+def replayedPut (_stored replayed : Tagged) : Tagged :=
+  -- The stored state is not looked at.
+  replayed
+
+-- Promise: what a rebuild stores for a tagged field depends only on the
+-- replay of the counting blocks, never on what was stored before.
+theorem rebuilt_tagged_is_the_replay (stored₁ stored₂ replayed : Tagged) :
+    replayedPut stored₁ replayed = replayedPut stored₂ replayed := by
+  -- Both sides are the replay itself.
+  rfl
+
+-- Promise: a block's operation is recorded after the rebuild exactly when the
+-- replay of the counting blocks records it, so a void block's operation,
+-- which that replay never sees, is gone.
+theorem void_operation_gone_after_rebuild (stored replayed : Tagged) (void : Nat)
+    (h : void ∉ replayed) : void ∉ replayedPut stored replayed := by
+  -- The rebuild stores the replay, which does not hold `void`.
+  simpa [replayedPut] using h
+
+-- The F22 witness: the create (block 1) counts, a revoked writer's block 2
+-- does not. The stored state recorded both; the replay of the counting
+-- blocks records only block 1. The ordinary put keeps block 2's operation,
+-- so the field still shows the void write; the rebuild's put does not.
+theorem ordinary_put_keeps_a_void_operation :
+    -- The ordinary put keeps the void block's operation,
+    2 ∈ ordinaryPut [1, 2] [1] ∧
+    -- and the rebuild's put leaves it out.
+    2 ∉ replayedPut [1, 2] [1] := by
   -- Both sides compute.
   decide
 

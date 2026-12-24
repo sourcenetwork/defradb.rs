@@ -33,4 +33,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        // A tagged field (JSON) stores the operations that made it beside its
+        // value, and an ordinary put keeps the stored ones. A rebuild stores the
+        // replay of the counting blocks whole, so a void block's operation does
+        // not survive it.
+        family: "Document materialization status convergence",
+        name: "rebuilt_tagged_is_the_replay / void_operation_gone_after_rebuild / ordinary_put_keeps_a_void_operation",
+        axis: Lean,
+        anchor: "crates/database/db/src/collection/value.rs put_replayed_value, tagged_put; crates/database/db/src/access/documents/rebuild.rs rebuild",
+        model_ref: "DefraConvergence.PriorityReconcile (lake build)",
+        tiers: &[Behavioral],
+        bound_by: "tools/integration-test/tests/testo/acp/dac/p2p/rollback.rs a_revoked_writers_void_writes_leave_every_field_kind_as_it_was",
+    },
 ];
