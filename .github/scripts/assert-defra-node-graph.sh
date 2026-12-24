@@ -228,6 +228,13 @@ for target in all x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
     "${VERA_DELEGATION_FORBIDDEN[@]}"
 done
 
+# The shipped browser keeps fetch; only the explicit lean build omits it.
+assert_present defra-wasm reqwest --target wasm32-unknown-unknown
+assert_present defra-wasm reqwest --target wasm32-unknown-unknown --no-default-features --features embedding-http
+for pkg in reqwest url idna; do
+  assert_absent defra-wasm "$pkg" --target wasm32-unknown-unknown --no-default-features
+done
+
 # Default cli uses vera-delegation only for caller_delegation / DelegationSigner;
 # the EVM ABI and policy-command stack stays behind vera-delegation/policy-cmd (#4588).
 assert_absent cli vera-modules

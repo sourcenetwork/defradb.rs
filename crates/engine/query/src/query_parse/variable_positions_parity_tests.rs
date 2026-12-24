@@ -54,7 +54,9 @@ fn browser_operator_positions_match_every_native_operator_field() {
         for field in &names {
             assert_eq!(
                 positions.input_field(input, field),
-                fields.input_field(field).map(|field| field.ty.to_graphql_string()),
+                fields
+                    .input_field(field)
+                    .map(|field| field.ty.to_graphql_string()),
                 "{input}.{field}",
             );
         }
@@ -142,9 +144,7 @@ fn browser_object_positions_match_every_native_object_field() {
             let name = &field.name;
             if !name.starts_with("__")
                 && matches!(
-                    registry
-                        .types
-                        .get(field.ty.concrete_typename()),
+                    registry.types.get(field.ty.concrete_typename()),
                     Some(TypeDef::Scalar(_) | TypeDef::Enum(_))
                 )
             {

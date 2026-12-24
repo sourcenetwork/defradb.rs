@@ -62,7 +62,9 @@ pub(crate) fn execute_introspection_query(
             .iter()
             .copied()
             .find(|op| op_name(op) == Some(name))
-            .ok_or_else(|| QueryError::introspection(format!("Unknown operation named \"{name}\".")))?
+            .ok_or_else(|| {
+                QueryError::introspection(format!("Unknown operation named \"{name}\"."))
+            })?
     } else {
         match operations.as_slice() {
             [] => return Err(QueryError::introspection("No operation found in query.")),

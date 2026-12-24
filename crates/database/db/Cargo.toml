@@ -10,8 +10,9 @@ description = "DefraDB database and collection management"
 
 [features]
 default = ["native", "wasmtime-runtime", "machine-code", "car-backup", "graphql-introspection"]
-native = ["acp/native", "graphql-introspection"]
+native = ["acp/native", "embedding-http", "graphql-introspection"]
 graphql-introspection = ["query/introspection"]
+embedding-http = ["inputs/embedding-http"]
 # Portable block archives (CAR export, import and offline verification).
 car-backup = ["dep:car", "dep:age", "dep:nuclei", "dep:tempfile"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
@@ -96,7 +97,7 @@ defra-core = { path = "../../foundation/defra-core" }
 kms = { path = "../../database/kms" }
 # Remote signatures and embeddings: single-flight, waves, deadlines, retries,
 # and the embedding requests themselves.
-inputs = { path = "../../building-blocks/inputs" }
+inputs = { path = "../../building-blocks/inputs", default-features = false }
 # The network runtime those round trips run on.
 edge = { path = "../../foundation/edge" }
 identity = { path = "../../building-blocks/identity" }
