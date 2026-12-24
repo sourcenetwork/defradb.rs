@@ -93,8 +93,9 @@ use crate::fetcher::{CollectionProvider, StaticCollectionProvider};
 use crate::limits::QueryLimits;
 use crate::mutator::CollectionTruncator;
 use crate::mutator::DocMutator;
-use crate::planner::Doc;
+use crate::planner::{Doc, Planner};
 use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, TransactionRegistry};
+use fetcher::FetcherWrapper;
 
 // Re-export for backwards compatibility
 pub use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
@@ -650,6 +651,29 @@ impl QueryRunner {
             return doctor(walked.backstop());
         }
         walked.backstop()
+    }
+
+    /// A planner for `collections` reading through `fetcher`, configured with
+    /// this request's access settings and limits. Every planning path builds
+    /// its planner here, so that a plan is accepted or refused under the same
+    /// rules whether it is executed, predicted or only explained.
+    pub(crate) fn planner(
+        &self,
+        collections: Vec<CollectionVersion>,
+        identity: Option<Did>,
+        fetcher: &dyn DocFetcher,
+    ) -> Planner {
+        Planner::new(collections)
+            .with_query_limits(self.query_limits)
+            .with_fetcher(Arc::new(FetcherWrapper::new(fetcher)))
+            .with_acp(self.acp.clone(), identity)
+            .with_dac_bypass(self.context().dac_bypass())
+            .with_strict_access(self.context().strict_access_reads())
+            .with_acp_registration_projection(self.acp_registration_projection.clone())
+            .with_read_validator(self.read_validator.clone())
+            .with_retry_inputs(self.retry_inputs.clone())
+            .with_chunk_cut_cache(self.chunk_cuts.clone())
+            .with_cutters(self.cutters.clone())
     }
 
     /// The fetcher this request's reads go through: this runner's own, or the

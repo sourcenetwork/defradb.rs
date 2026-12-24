@@ -38,7 +38,7 @@
 \*   crates/foundation/schema/src/index.rs keeps_pending_writes (VectorAlgorithm,
 \*     VectorIndexDescription)
 \*   crates/database/db/src/index/vector/index.rs search_counted
-\*   crates/database/db/src/index/vector/engine/diskann/mod.rs search_where_with_pending
+\*   crates/database/db/src/index/vector/engine/diskann/mod.rs search_prepared_with_pending
 \*   crates/database/db/src/index/vector/engine/diskann/graph.rs search_graph
 \*   crates/engine/query/src/plan/scan.rs open_vector_stream, open_vector_fallback_scan, init
 \*   crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::init

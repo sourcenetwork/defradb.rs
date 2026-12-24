@@ -370,6 +370,90 @@ fn a_graph_only_query_the_index_does_not_answer_is_refused() {
     );
 }
 
+/// A child under an app read validator does not route through its vector index:
+/// the validator sits above the scan, so routing would hide its check. A
+/// graph-only selection there is refused like any other unrouted shape, while
+/// the top level of the same collection still routes, and a child leaving
+/// `includePending` at its default runs the exhaustive path.
+///
+/// Testo installs the validator with `NewNode { refuse_reads }`, which only
+/// an in-process node takes, so the scenario runs under `ClientType::InProcess`
+/// alone and every other client is filtered out before it starts.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.answered_by_the_index")]
+fn a_graph_only_child_under_an_app_read_validator_is_refused() {
+    let actions: Vec<Actions> = vec![
+        NewNode {
+            refuse_reads: Some("Book".to_owned()),
+            ..Default::default()
+        }
+        .into(),
+        collection(
+            r#"type User {
+                name: String
+                books: [Book]
+            }
+            type Book {
+                name: String
+                author: User
+                vector: [Float32!] @index(vector: {
+                    dimensions: 2,
+                    diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
+                })
+            }"#,
+        ),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": "reader" })),
+            common: Common {
+                capture: captures([("reader", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({
+                "name": "graph-near",
+                "vector": [0.9, 0.1],
+                "_authorID": m::r("reader"),
+            })),
+            ..Default::default()
+        }
+        .into(),
+        // The top level of the same collection routes and returns the reader's
+        // page, which the validator leaves empty.
+        Request {
+            request: "query { Book(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }".into(),
+            expected_data: json!({ "Book": [] }),
+            ..Default::default()
+        }
+        .into(),
+        // A child leaving the option at its default runs, the validator hiding
+        // its books.
+        Request {
+            request: "query { User { name books(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0]}) } } }".into(),
+            expected_data: json!({ "User": [{ "name": "reader", "books": [] }] }),
+            ..Default::default()
+        }
+        .into(),
+        // A graph-only child is refused.
+        Request {
+            request: "query { User { name books(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } } }".into(),
+            expected_error: Some(UNROUTED_ERROR.into()),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess]),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
 /// A direct `docID` query may route through the field's own vector index, but
 /// it does not answer the graph-only shape the requirement permits.
 #[test]

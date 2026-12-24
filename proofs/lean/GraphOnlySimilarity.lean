@@ -32,7 +32,7 @@ Rust anchors: `route` and `refuse_unrouted_graph_only` in
 `crates/foundation/schema/src/index.rs`
 `keeps_pending_writes`, `VectorAlgorithm`, `VectorIndexDescription`;
 `VectorIndex::search_counted` in `crates/database/db/src/index/vector/index.rs`;
-`DiskAnn::search_where_with_pending` and `DiskAnn::search_graph` in
+`DiskAnn::search_prepared_with_pending` and `DiskAnn::search_graph` in
 `crates/database/db/src/index/vector/engine/diskann/`; and the fallbacks in
 `crates/engine/query/src/plan/scan.rs` and
 `crates/engine/query/src/plan/chunk_similarity/routed.rs`. Lists stand for the
