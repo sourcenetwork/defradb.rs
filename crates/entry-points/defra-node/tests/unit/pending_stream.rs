@@ -55,11 +55,25 @@ fn a_pending_handler_resets_before_install_and_serves_afterwards() {
         // The test deadline must beat the protocol deadline: a hung handler
         // would otherwise produce the same reset as an unfinished reply.
         edge.timeout(Duration::from_secs(10), async {
-            let (_send, mut recv) = client
+            let (mut send, mut recv) = client
                 .open_p2p_stream(&address, &protocol, vec![])
                 .await
                 .unwrap();
             let error = recv.read_to_end(32).await.unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    defra_pinc::Error::StreamReset {
+                        code: RESET_CANCELLED,
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+            let error = send
+                .finish()
+                .await
+                .expect_err("an upload no handler took read as handled");
             assert!(
                 matches!(
                     error,

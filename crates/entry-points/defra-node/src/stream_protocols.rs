@@ -162,8 +162,10 @@ impl PendingStreamHandler {
 #[async_trait]
 impl StreamHandler for PendingStreamHandler {
     async fn handle(&self, stream: &mut InboundStream) {
-        if let Some(handler) = self.handler.load_clone() {
-            handler.handle(stream).await;
+        match self.handler.load_clone() {
+            Some(handler) => handler.handle(stream).await,
+            // Returning alone would tell the opener its upload was handled.
+            None => stream.recv.refuse().await,
         }
     }
 }

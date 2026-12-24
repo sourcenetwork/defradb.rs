@@ -23,7 +23,8 @@
 \* shutdown first.
 \*
 \* What must never happen: a stream reaches a handler that is not installed
-\* (INV_ServedNeedsInstalledHandler); the context gives out a usable node
+\* (INV_ServedNeedsInstalledHandler); a stream nothing handled is acknowledged
+\* as handled (INV_RefusedNotAcknowledged); the context gives out a usable node
 \* handle once the node is shutting down or dropped (INV_ContextNeedsLiveNode);
 \* a previously held handle starts a new request during or after teardown
 \* (INV_HeldNeedsLiveNode); or dropping the node leaves a handler and node alive
@@ -32,7 +33,8 @@
 \* Code this models:
 \*   crates/entry-points/defra-node/src/stream_protocols.rs NodeHandle,
 \*     NodeHandle::is_shutdown, NodeHandle::execute_request, StopOnDrop,
-\*     StreamContext, StreamContext::node, PendingStreamHandler::handle,
+\*     StreamContext, StreamContext::node, PendingStreamHandler::handle
+\*     (refusing through defra-pinc's ProtocolRecvStream::refuse),
 \*     BuilderStreamProtocol, DeferredStreamProtocol, BuiltStreamProtocol;
 \*   crates/entry-points/defra-node/src/node_builder.rs
 \*     NodeBuilder::with_stream_protocol_with, NodeBuilder::build;
@@ -44,7 +46,7 @@ EXTENDS Naturals
 
 CONSTANTS
   HandlerMode,    \* "Weak": handler uses the weak context; "CapturesNode": it also keeps the node strongly
-  PendingMode,    \* "Reset": a stream handled before install is reset; "Serve": the bug serves it anyway
+  PendingMode,    \* "Reset": a stream handled before install is reset; "Serve" serves it anyway; "Acknowledge" says it was handled
   ContextMode,    \* "NoFilter" lets the context upgrade after stop.
   CheckHeld,      \* FALSE lets an old handle execute without checking stop.
   DropMode        \* "NoStop" misses the flag, "LateStop" sets it last, "LastPeer" waits for the final P2P reference.
@@ -59,7 +61,7 @@ VARIABLES
   handlerHoldsNode, \* whether a misbehaving handler keeps a strong Arc<Node>
   handleHeld,     \* whether someone holds a NodeHandle taken from the context
   outsideDropped, \* whether the embedder dropped its last outside node handle
-  stream          \* the stream's state: none, arrived, reset or served
+  stream          \* the stream's state: none, arrived, reset, served, or acked (the opener was told its upload was handled, but nothing took it)
 
 \* All the variables, for stuttering steps.
 vars == <<peerRetained, nodeAlive, shuttingDown, stopFlag, installed, handlerAlive,
@@ -103,12 +105,14 @@ StreamArrives == /\ nodeAlive
 
 \* The placeholder's task runs and loads the installed handler at that
 \* moment: with one it serves the stream; without one it resets it in green,
-\* while the bug serves it with no handler behind it.
+\* while one bug serves it with no handler behind it and another returns as a
+\* handler does, which tells the opener its upload was handled.
 HandleStream == /\ nodeAlive
                 /\ ~shuttingDown
                 /\ stream = "arrived"
-                /\ stream' = IF installed \/ PendingMode = "Serve"
-                             THEN "served" ELSE "reset"
+                /\ stream' = CASE installed \/ PendingMode = "Serve" -> "served"  \* The handler, or the bug, takes it.
+                               [] ~installed /\ PendingMode = "Acknowledge" -> "acked"  \* The bug only returns.
+                               [] OTHER -> "reset"  \* ProtocolRecvStream::refuse stops the upload as cancelled.
                 /\ UNCHANGED <<nodeAlive, shuttingDown, stopFlag, installed,
                                  handlerAlive, handlerHoldsNode, handleHeld,
                                  outsideDropped>>
@@ -194,11 +198,14 @@ INV_TypeOK == /\ peerRetained \in BOOLEAN  \* Retained or not.
               /\ handlerHoldsNode \in BOOLEAN
               /\ handleHeld \in BOOLEAN
               /\ outsideDropped \in BOOLEAN
-              /\ stream \in {"none", "arrived", "reset", "served"}
+              /\ stream \in {"none", "arrived", "reset", "served", "acked"}
 
 \* A served stream has an installed, live handler behind it; the placeholder
 \* resets streams it handles before installation instead of serving them.
 INV_ServedNeedsInstalledHandler == stream = "served" => installed /\ handlerAlive
+
+\* An opener is never told that an upload no handler took was handled.
+INV_RefusedNotAcknowledged == stream /= "acked"
 
 \* The context only gives out a usable node while the node
 \* is alive and not shutting down.

@@ -270,6 +270,19 @@ impl ProtocolRecvStream {
         Ok(out)
     }
 
+    /// Stops this half with [`RESET_CANCELLED`], for a handler that takes
+    /// nothing from the stream: the opener's finish fails, where a handler
+    /// that merely returns lets it hold. Unread bytes are thrown away.
+    /// Returns once the stop has gone out, so a reply half dropped after it
+    /// resets second and an opener that saw the reset has the stop too.
+    pub async fn refuse(&mut self) {
+        self.stop = None;
+        self.pending.clear();
+        self.read = 0;
+        // The receive pump lets go of its end once it has stopped the half.
+        while self.chunks.recv().await.is_some() {}
+    }
+
     /// Drops this half as a handler that returned: the stream stops with
     /// [`STOP_HANDLED`] rather than [`RESET_CANCELLED`].
     pub(super) fn handled(mut self) {
