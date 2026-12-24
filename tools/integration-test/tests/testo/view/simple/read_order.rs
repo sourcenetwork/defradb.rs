@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use db::{AutoCommitMutator, CollectionSelector, DbCollectionProvider, DbTransactionRegistry, DB};
 use defra_core::doc_id::ParsedDocId;
-use defra_core::view_block::GroupKey;
+use defra_core::view_block::{GroupKey, GroupingId};
 use defra_core::RequestContext;
 use document::Document;
 use integration_test::actions::{AddCollection, AddDoc, AddView, Request};
@@ -70,7 +70,7 @@ async fn view_order(db: &Arc<DB>) -> Vec<Value> {
 /// The users' names in the grouping ID order of their documents' groups.
 async fn grouping_id_order(db: &Arc<DB>) -> Vec<Value> {
     let users = query(db, "query { User { _docID name } }").await;
-    let mut users: Vec<([u8; 32], Value)> = users["User"]
+    let mut users: Vec<(GroupingId, Value)> = users["User"]
         .as_array()
         .unwrap()
         .iter()
@@ -78,7 +78,7 @@ async fn grouping_id_order(db: &Arc<DB>) -> Vec<Value> {
             let doc_id = user["_docID"].as_str().unwrap();
             let doc = *ParsedDocId::from_string(doc_id).unwrap().uuid().as_bytes();
             (
-                GroupKey::Source(doc).grouping_id().0,
+                GroupKey::Source(doc).grouping_id(),
                 json!({ "name": user["name"] }),
             )
         })

@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 
 use cid::Cid;
 use datastore::NamespaceView;
+use defra_core::view_block::GroupingId;
 use storage::corekv::Key;
-use storage::keys::view::{GroupingIdBytes, ViewEntryCountKey, ViewPositionKey};
+use storage::keys::view::{ViewEntryCountKey, ViewPositionKey};
 use storage::merge::counter_i64;
 
 use crate::error::Result;
@@ -90,7 +91,7 @@ pub async fn serve_winner(
     datastore: &NamespaceView,
     view: u32,
     generation: u64,
-    grouping_id: GroupingIdBytes,
+    grouping_id: GroupingId,
     old: Option<&Served>,
     new: Option<&Served>,
     tree: &mut TreeEdits,
