@@ -302,6 +302,23 @@ test("a unit test queue failure labels ci:unit-test, and a green pull request ru
   expect(green.removed).toEqual(["ci:unit-test"]);
 });
 
+test("a queue failure in Code shape labels ci:code-shape, and a green pull request run removes it", async () => {
+  const failed = await run({
+    event: "merge_group",
+    conclusion: "failure",
+    head_branch: "gh-readonly-queue/main/pr-77-abc",
+    jobs: [{ name: "Code shape / Code shape (wasm)", conclusion: "failure" }, passed("Code shape / Code shape (native)")],
+  });
+  expect(failed.added).toEqual([["ci:code-shape"]]);
+  const green = await run({
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [passed("Code shape / Code shape (native)"), passed("Code shape / Code shape (wasm)"), passed("Code shape / Code shape (tools)")],
+    events: [botLabel("ci:code-shape")],
+  });
+  expect(green.removed).toEqual(["ci:code-shape"]);
+});
+
 for (const lane of ["Testo (in-process)", "Testo (in-process-secondary-index)"]) {
   test(`a queue failure in ${lane} labels ci:testo-in-process`, async () => {
     const calls = await run({
