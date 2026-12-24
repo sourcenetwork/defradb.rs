@@ -133,7 +133,7 @@ fn one_index_read_answers_each_parent_and_hash_on_its_own() {
             vec![parent],
         ];
         let found = LensedAutoCommitFetcher::new(Arc::clone(&db))
-            .index_prefix_entries(CHUNKS, &index, &prefixes)
+            .index_prefix_entries(CHUNKS, &index, &prefixes, None)
             .await
             .unwrap()
             .unwrap();

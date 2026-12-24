@@ -33,8 +33,11 @@ pub(super) async fn read_index_prefix(
         systemstore,
         Some(lens_store),
         collection,
-        index_name,
-        &[prefix_values.to_vec()],
+        crate::read::index_entries::PrefixRead {
+            index_name,
+            prefixes: &[prefix_values.to_vec()],
+            limit: None,
+        },
     )
     .await?
     .ok_or_else(|| QueryError::IndexOwed(collection.schema().name.clone()))?;

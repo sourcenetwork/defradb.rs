@@ -265,41 +265,36 @@ impl VectorIndex {
     where
         E: Element,
     {
+        self.search_where_counted(txn, query, k, effort, &super::engine::ann::AdmitAll)
+            .await
+    }
+
+    /// The counted search with a predicate on candidate IDs.
+    pub(crate) async fn search_where_counted<E>(
+        &self,
+        txn: &mut dyn ReaderWriter,
+        query: &[E],
+        k: usize,
+        effort: Option<usize>,
+        admit: &dyn Admit,
+    ) -> Result<(Vec<Neighbor>, u64)>
+    where
+        E: Element,
+    {
         let prepared = if k == 0 {
             Vec::new()
         } else {
             self.metric.prepare(query)
         };
-        self.search_counted_prepared(txn, &prepared, k, effort)
-            .await
-    }
-
-    async fn search_counted_prepared(
-        &self,
-        txn: &mut dyn ReaderWriter,
-        query: &[f32],
-        k: usize,
-        effort: Option<usize>,
-    ) -> Result<(Vec<Neighbor>, u64)> {
         let pending = self.pending_entries(txn).await?;
         let reads = AtomicU64::new(0);
         let store = self.store(txn).counting_reads(&reads);
         let engine = self.engine_over(store)?;
         let hits = if pending.is_empty() {
-            engine
-                .search_prepared(query, k, effort, &super::engine::ann::AdmitAll)
-                .await?
+            engine.search_prepared(&prepared, k, effort, admit).await?
         } else {
-            pending::merge_pending(
-                &engine,
-                &pending,
-                self.metric,
-                query,
-                k,
-                effort,
-                &super::engine::ann::AdmitAll,
-            )
-            .await?
+            pending::merge_pending(&engine, &pending, self.metric, &prepared, k, effort, admit)
+                .await?
         };
         drop(engine);
         Ok((hits, reads.into_inner()))
