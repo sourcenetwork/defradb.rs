@@ -527,6 +527,9 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         DbError::Backup(db::backup::BackupError::CollectionNotFound(_)) => {
             HttpError::BadRequest(message)
         }
+        DbError::View(error) if matches!(**error, db::ViewError::NotFound(_)) => {
+            HttpError::NotFound(message)
+        }
         DbError::View(_)
         | DbError::Backup(_)
         | DbError::Block(_)
@@ -912,6 +915,10 @@ mod tests {
             ),
             (
                 DbError::CollectionNotFound("Users".into()),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                DbError::from(db::ViewError::NotFound("UserView".into())),
                 StatusCode::NOT_FOUND,
             ),
             (

@@ -293,6 +293,7 @@ client_actions! {
         AddViewToSync,
         ExpectViewPushRefused,
         ExpectViewStatus,
+        ListViews,
         ReceiveView,
         SyncView,
         WaitForViewBuild,

@@ -19,6 +19,8 @@ pub enum ViewCommand {
     Add(ViewAddArgs),
     /// Refresh views
     Refresh(ViewRefreshArgs),
+    /// List the views with an active version, with their build and status
+    List(ViewListArgs),
     /// Run explicit downsample history GC for views
     Gc(ViewGcArgs),
 }
@@ -81,6 +83,14 @@ impl ViewRefreshArgs {
     }
 }
 
+/// Arguments for view list command
+#[derive(Args, Debug)]
+pub struct ViewListArgs {
+    /// List only the view of this name
+    #[arg(long)]
+    pub name: Option<String>,
+}
+
 /// Arguments for manual downsample GC command
 #[derive(Args, Debug)]
 pub struct ViewGcArgs {
@@ -94,6 +104,7 @@ impl ViewArgs {
         match &self.command {
             ViewCommand::Add(args) => args.execute(ctx).await,
             ViewCommand::Refresh(args) => args.execute(ctx).await,
+            ViewCommand::List(args) => args.execute(ctx).await,
             ViewCommand::Gc(args) => args.execute(ctx).await,
         }
     }
@@ -141,6 +152,17 @@ impl ViewRefreshArgs {
         client
             .view_refresh(txn.as_deref(), &self.selectors())
             .await?;
+        Ok(())
+    }
+}
+
+impl ViewListArgs {
+    pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
+        let client = HttpClient::new(&ctx.url, &ctx.edge)?
+            .with_auth_token(ctx.auth_token.clone())
+            .with_verbose(ctx.verbose);
+        let listed = client.view_list(self.name.as_deref()).await?;
+        println!("{}", serde_json::to_string_pretty(&listed)?);
         Ok(())
     }
 }

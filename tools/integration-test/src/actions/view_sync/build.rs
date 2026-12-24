@@ -20,7 +20,13 @@ pub enum ViewBuildStatus {
     InProgress,
     /// Failed: `Status` 2.
     Errored,
-    /// No longer listed: completed, abandoned or replaced.
+    /// No longer listed: completed, abandoned or replaced. It also holds
+    /// before a build is staged, so it waits on something only after a
+    /// trigger that has staged or finished its build by the time it returns:
+    /// `AddView` (staged in its commit), or a local `RefreshViews` or
+    /// activation, which return once the build completes or the switch is
+    /// staged. After a switch a push, a pull or a received definition starts,
+    /// wait with [`super::ExpectViewStatus::serving`] instead.
     NotListed,
 }
 

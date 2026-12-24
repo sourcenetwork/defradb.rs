@@ -184,6 +184,15 @@ impl db::Client for MockClient {
         Ok(())
     }
 
+    async fn list_views(
+        &self,
+        context: &RequestContext,
+        name: Option<&str>,
+    ) -> Result<Vec<db::ViewListing>> {
+        self.record("list_views", context, &[name]);
+        Ok(Vec::new())
+    }
+
     async fn gc_downsample_histories(
         &self,
         context: &RequestContext,

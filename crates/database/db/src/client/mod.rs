@@ -49,6 +49,14 @@ pub trait Client: MaybeSendSync {
         selector: CollectionSelector,
     ) -> crate::Result<()>;
 
+    /// The view listing (`defra.view.status.listing`): every view with an
+    /// active version, or only the one `name` names.
+    async fn list_views(
+        &self,
+        context: &RequestContext,
+        name: Option<&str>,
+    ) -> crate::Result<Vec<crate::ViewListing>>;
+
     /// The retention clean-up of the downsample views `names` lists, or of
     /// every one.
     async fn gc_downsample_histories(

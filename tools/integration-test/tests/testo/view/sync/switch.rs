@@ -7,7 +7,7 @@
 use integration_test::actions::shared::{Lens, LensModule};
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddLens, AddView, ConnectPeers, DisconnectPeers,
-    GetCollections, NewNode, PatchCollection, ReceiveView, RefreshViews, Request,
+    ExpectViewStatus, GetCollections, NewNode, PatchCollection, ReceiveView, RefreshViews, Request,
     SetActiveCollectionVersion, Truncate, ViewBuildStatus, WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
@@ -146,6 +146,17 @@ fn build(node: &str, status: ViewBuildStatus) -> WaitForViewBuild {
     }
 }
 
+/// `node`'s switch to the definition captured as `definition` completed: the
+/// view serves it and no build runs (`defra.view.status.listing.fields`).
+fn switched(node: &str, definition: &str) -> Action {
+    ExpectViewStatus {
+        timeout_millis: Some(SWITCH_MILLIS),
+        common: on(node),
+        ..ExpectViewStatus::serving("UserView", json!({ "$ref": definition }))
+    }
+    .into()
+}
+
 /// db0 holds `Users` (John, Fred) and `Authors` (Ada) and computes
 /// `UserView` over `Users` through a `Single` lens; db1, connected to it and
 /// holding neither source, receives the view's definition (`first`) and
@@ -233,12 +244,12 @@ fn a_view_only_peer_switches_to_each_definition_it_activates() {
     let mut actions = producer_and_view_only_peer();
     actions.extend([
         comes_to_serve("db1", &["Fred", "John"]),
-        build("db1", ViewBuildStatus::NotListed).into(),
+        switched("db1", "first"),
     ]);
     actions.extend(definition_change());
     actions.extend([
         comes_to_serve("db1", &["Ada"]),
-        build("db1", ViewBuildStatus::NotListed).into(),
+        switched("db1", "second"),
         served("db0", &["Ada"]),
     ]);
     run(actions);
@@ -289,7 +300,7 @@ fn a_switch_no_peer_serves_waits_and_completes_once_one_does() {
         connect("db1", "db0"),
         refresh("db1"),
         served("db1", &["John"]),
-        build("db1", ViewBuildStatus::NotListed).into(),
+        switched("db1", "first"),
     ]);
 }
 
@@ -310,7 +321,7 @@ fn activating_the_served_definition_abandons_a_running_switch() {
         .into(),
         served("db1", &["Ada"]),
         activate("db1", "second"),
-        build("db1", ViewBuildStatus::NotListed).into(),
+        switched("db1", "second"),
         served("db1", &["Ada"]),
         refresh("db1"),
         served("db1", &["Ada"]),
@@ -331,7 +342,7 @@ fn a_refresh_on_a_view_only_peer_is_a_full_pull_that_returns_once_complete() {
         served("db0", &["Fred", "John", "Zed"]),
         refresh("db1"),
         served("db1", &["Fred", "John", "Zed"]),
-        build("db1", ViewBuildStatus::NotListed).into(),
+        switched("db1", "first"),
     ]);
     run(actions);
 }

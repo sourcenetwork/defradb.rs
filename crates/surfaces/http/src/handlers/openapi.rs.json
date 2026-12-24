@@ -4108,6 +4108,28 @@
       }
     },
     "/view": {
+      "get": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "get_view",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "view"
+        ],
+        "x-defra-permission": "dynamic"
+      },
       "post": {
         "description": "Manage database views.",
         "operationId": "view",

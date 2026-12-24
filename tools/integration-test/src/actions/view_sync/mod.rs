@@ -5,6 +5,7 @@
 mod add_to_sync;
 mod build;
 mod children;
+mod listing;
 mod poll;
 mod push_refused;
 mod receive;
@@ -14,6 +15,7 @@ mod sync;
 
 pub use add_to_sync::AddViewToSync;
 pub use build::{ViewBuildStatus, WaitForViewBuild};
+pub use listing::ListViews;
 pub use push_refused::ExpectViewPushRefused;
 pub use receive::ReceiveView;
 pub use refusal::{eligible_sync, ViewGrouping, ViewPushRefusal, ViewSyncRefusal};

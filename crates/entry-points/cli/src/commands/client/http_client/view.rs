@@ -113,6 +113,16 @@ impl HttpClient {
             .map(drop)
     }
 
+    /// The view listing (`defra.view.status.listing`): every view with an
+    /// active version, or only the view `name` names.
+    pub async fn view_list(&self, name: Option<&str>) -> Result<Vec<db::ViewListing>> {
+        let query = name
+            .map(|name| format!("?name={}", urlencoding::encode(name)))
+            .unwrap_or_default();
+        let url = format!("{}{query}", self.view_add_url());
+        self.request_json("GET", &url, None).await
+    }
+
     pub async fn view_gc(&self, names: Option<Vec<String>>) -> Result<JsonValue> {
         let url = format!("{}/api/v0/views/gc", self.base_url());
         let body = ViewNamesRequest { names };

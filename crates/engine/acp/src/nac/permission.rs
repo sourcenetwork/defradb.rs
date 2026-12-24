@@ -200,6 +200,9 @@ pub enum NodePermission {
     /// Add a view (used by POST /api/v0/view)
     ViewAdd,
 
+    /// List views with their status (used by GET /api/v0/view)
+    ViewList,
+
     // =========================================================================
     // Migration Operations
     // =========================================================================
@@ -291,6 +294,7 @@ impl NodePermission {
             Self::ViewRefresh => "refresh-view",
             Self::ViewGc => "gc-view",
             Self::ViewAdd => "add-view",
+            Self::ViewList => "list-view",
 
             // Migration
             Self::MigrationSet => "set-migration",
@@ -384,6 +388,7 @@ impl NodePermission {
             Self::ViewRefresh,
             Self::ViewGc,
             Self::ViewAdd,
+            Self::ViewList,
             // Migration
             Self::MigrationSet,
             // Backup
@@ -457,6 +462,7 @@ impl NodePermission {
             "refresh-view" => Self::ViewRefresh,
             "gc-view" => Self::ViewGc,
             "add-view" => Self::ViewAdd,
+            "list-view" => Self::ViewList,
             // Migration
             "set-migration" => Self::MigrationSet,
             // Backup
@@ -488,7 +494,7 @@ mod tests {
 
     #[test]
     fn test_all_permissions_count() {
-        assert_eq!(NodePermission::all().len(), 55);
+        assert_eq!(NodePermission::all().len(), 56);
     }
 
     #[test]

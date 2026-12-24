@@ -12,8 +12,9 @@
 //! earlier push of that producer was admitted.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, AddView, AddViewToSync, ConnectPeers, GetCollections, NewNode,
-    ReceiveView, RefreshViews, Request, UpdateDoc, ViewBuildStatus, WaitForViewBuild,
+    view_status_field as field, Actions, AddCollection, AddDoc, AddView, AddViewToSync,
+    ConnectPeers, ExpectViewStatus, GetCollections, NewNode, ReceiveView, RefreshViews, Request,
+    UpdateDoc, ViewBuildStatus, WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -159,6 +160,17 @@ fn comes_to_serve(node: &str, names: &[&str]) -> Actions {
     .into()
 }
 
+/// `node`'s view lists `count` groups whose versions compete.
+fn split_groups(node: &str, count: u64) -> Actions {
+    ExpectViewStatus {
+        view: "UserView".into(),
+        status: [(field::SPLIT_GROUPS.to_owned(), json!(count))].into(),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
 /// db0 and db1 maintain `UserView`, both over the same `John`; db2 is a
 /// view-only peer serving it, replicated to by both.
 fn setup() -> Vec<Actions> {
@@ -253,12 +265,14 @@ fn competing_pushes_serve_the_head_choice_when_the_lagging_one_arrives_first() {
 #[mantra_macros::req_test("defra.view.sync.merge.head_choice")]
 #[mantra_macros::req_test("defra.view.sync.admission.existence")]
 #[mantra_macros::req_test("defra.view.sync.push.replicator")]
+#[mantra_macros::req_test("defra.view.status.listing.fields")]
 fn competing_pushes_serve_the_head_choice_when_the_lagging_one_arrives_last() {
     let mut actions = setup();
     actions.extend(db0_writes());
     actions.push(comes_to_serve("db2", &["Jonathan"]));
     actions.extend(db1_writes());
     actions.push(comes_to_serve("db2", &["Jonathan", "Zed"]));
+    actions.push(split_groups("db2", 1));
     run(integration_test::scenario_id!(), RUST_CLIENTS, actions);
 }
 

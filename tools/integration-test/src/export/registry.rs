@@ -200,6 +200,7 @@ registry! {
     AddViewToSync => [v("viewSync.addView")],
     ExpectViewPushRefused => [v("viewSync.expectPushRefused")],
     ExpectViewStatus => [v("viewSync.awaitStatus")],
+    ListViews => [v("viewSync.listViews")],
     ReceiveView => [v("viewSync.receiveView")],
     SyncView => [v("viewSync.syncView")],
     WaitForViewBuild => [v("viewSync.awaitBuild")],
