@@ -12,7 +12,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Document topic ingress",
         name: "INV_NoApplyAfterUnsubscribe / INV_FollowedApplies: no update is applied after the document's unsubscribe returned unless its collection is followed, and none taken while followed is dropped",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/coordinator/event_handler/gossip.rs handle_gossip_message; crates/database/p2p/src/sync/coordinator/access.rs is_followed_document; crates/surfaces/p2p-adapter/src/pinc.rs PincP2PAdapter::add_documents, remove_documents; crates/surfaces/p2p-adapter/src/restore.rs restore_p2p_state",
+        anchor: "crates/database/p2p/src/sync/coordinator/event_handler/gossip.rs handle_gossip_message; crates/database/p2p/src/sync/coordinator/access.rs is_followed_document; crates/surfaces/p2p-adapter/src/pinc.rs PincP2PAdapter::add_documents, remove_documents; crates/surfaces/p2p-adapter/src/restore.rs restore_document_subscriptions",
         model_ref: "MC_DocTopicIngress_{Green,Red_NoCheck,Red_OwnSet,Red_NoCollection}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/p2p/src/sync/coordinator/access_tests.rs gossip_document_topic_dropped_after_document_unfollowed",
