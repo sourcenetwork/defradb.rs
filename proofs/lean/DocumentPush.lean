@@ -17,6 +17,14 @@ send deadline, a disconnect or caller drop stops scheduling; started sends
 still drain. SelectedPushIsolation.tla models the concurrency and the per-head
 pause budget; this owner binds attempt outcomes to exact completion.
 Rust: crates/database/db/src/merge/push_docs.rs, push_docs/selected.rs and push_docs/stop.rs.
+
+The documents are under a policy. Before a document is granted or sent the node
+asks whether the peer holds `share` on it in this node's log
+(`SendCheck::allows` in crates/database/db/src/merge/push_docs_share.rs). A
+document it does not hold share on is withheld: nothing is granted or sent, and
+a replay's marker for it is cleared. A replay owes nothing for a withheld
+document; an explicit selection that named one cannot succeed
+(`canSendShared`, `owedDocument`, the theorems after them).
 -/
 namespace DocumentPush
 
@@ -89,6 +97,41 @@ theorem selected_failure_is_not_deferred (retryRetained : Bool) :
 
 theorem replay_without_retry_cannot_defer :
     completion .replicator false false = .failed := rfl
+
+-- The share gate in front of `canSend`: a document the peer holds no share on
+-- is never sent, whatever else allows it.
+def canSendShared (owner : Ownership) (present insideSelection hasGrant shared : Bool) : Bool :=
+  shared && canSend owner present insideSelection hasGrant
+
+-- Whether a document still counts toward the call's success after the share
+-- gate: a selection still owes a withheld document (it asked for it, so the
+-- call fails); a replay owes nothing for one.
+def owedDocument (owner : Ownership) (shared : Bool) : Bool :=
+  shared || owner == .selected
+
+-- Promise: a document the peer holds no share on is never sent.
+theorem unshared_cannot_send (owner : Ownership) (present insideSelection hasGrant : Bool) :
+    canSendShared owner present insideSelection hasGrant false = false := by
+  -- The share half of the conjunction is false.
+  simp [canSendShared]
+
+-- Promise: with share, the gate adds nothing to the other rules.
+theorem shared_send_is_canSend (owner : Ownership) (present insideSelection hasGrant : Bool) :
+    canSendShared owner present insideSelection hasGrant true =
+      canSend owner present insideSelection hasGrant := by
+  -- `true && b` is `b`.
+  simp [canSendShared]
+
+-- Promise: a selection still owes a document the gate withheld, so it cannot
+-- be acknowledged without it.
+theorem selected_owes_withheld : owedDocument .selected false = true := rfl
+
+-- Promise: a replay owes nothing for a document the gate withheld.
+theorem replay_excuses_withheld : owedDocument .replicator false = false := rfl
+
+-- Promise: a selected call that owes an unacknowledged document fails.
+theorem selected_withheld_fails (retryRetained : Bool) :
+    completion .selected false retryRetained = .failed := rfl
 
 /-- One reply or the expiry of the current head's pause allowance. -/
 inductive SendOutcome where
