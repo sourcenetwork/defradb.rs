@@ -22,6 +22,7 @@ mod sync {
     mod large_items;
     mod maintained;
     mod pull;
+    mod push;
     mod switch;
     mod view_only;
 }

@@ -50,15 +50,26 @@
 \* dropped, never staged for good (PROP_StagedResolves), as long as fetch
 \* pages eventually get through (fairness: eventual connectivity).
 \*
-\* RUST CORRESPONDENCE. Planned (#3647 stage 2, #3725, #3726). The push
-\* mirrors crates/database/p2p/src/message/pushlog.rs PushLogRequest and is
-\* sent by crates/database/p2p/src/sync/coordinator/push_worker.rs
-\* run_push_job. Planned, as modules not yet written: p2p message::view_push
-\* ViewPush (Commit, Arrive); p2p sync::view::group_fetch
+\* RUST CORRESPONDENCE. The push is
+\* crates/database/p2p/src/message/view_push.rs ViewPush, built by
+\* ViewPush::of_version (inline within VIEW_PUSH_INLINE_BUDGET, else its
+\* header alone) and following PushLogRequest in
+\* crates/database/p2p/src/message/pushlog.rs. Commit is a build page's
+\* commit in crates/database/db/src/view/paged.rs fill_groups, whose commit
+\* callback hands the versions it wrote to crates/database/db/src/view/push.rs
+\* DB::queue_view_versions and on to
+\* crates/surfaces/p2p-adapter/src/view_push/sender.rs ViewPusher::send,
+\* which checks the view is still eligible (DB::view_versions_send, Leave's
+\* send check: an ineligible view sends nothing), then pushes to
+\* replicators and broadcasts on the view's topic. Arrive is
+\* crates/surfaces/p2p-adapter/src/view_push/receiver.rs
+\* ViewPushReceiver::receive, judged by DB::view_push_arrival, with every
+\* block checked before anything is stored by
+\* crates/database/views/src/sync/pushed.rs check_pushed. Planned, as
+\* modules not yet written (#4711): p2p sync::view::group_fetch
 \* fetch_deferred_group (Page: the ViewGroupRequest loop, its moved-on
-\* answer and its not-served answer); p2p sync::view::eligibility (Leave: the
-\* send check); db view::staging stage_version and admit_version (the d/vt/
-\* marker, its item records and Admit's check).
+\* answer and its not-served answer); db view::staging stage_version and
+\* admit_version (the d/vt/ marker, its item records and Admit's check).
 
 \* Integers for positions and counts, FiniteSets for set sizes.
 EXTENDS Integers, FiniteSets

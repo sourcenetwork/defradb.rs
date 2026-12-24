@@ -78,9 +78,10 @@
 \* the marker is a planned view arm beside the per-document ScopeRecord of
 \* crates/engine/storage/src/stores/peerstore/scope_batch.rs (record_scopes,
 \* compare-delete on marker_generation, as RetryMarkerGeneration.tla models),
-\* the refusals are planned variants ViewNotSyncable, ViewMaintainedHere,
+\* the refusals are the variants ViewNotSyncable, ViewMaintainedHere,
 \* ViewDefinitionNotServed and ViewBlockInvalid of crates/database/p2p/src/sync/receive_gate.rs
-\* ArrivalRefusal. Planned, as modules not yet written: p2p-adapter
+\* ArrivalRefusal, counted by crates/surfaces/p2p-adapter/src/view_push/refusals.rs
+\* ViewPushRefusals::record. Planned, as modules not yet written: p2p-adapter
 \* retry::view replay_view_group (Replay: the heads of the serving and
 \* building generations, and the AckCovers check on an answer), and a view
 \* arm of crates/database/p2p/src/sync/coordinator/push_worker.rs

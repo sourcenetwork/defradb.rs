@@ -92,9 +92,12 @@ Rust this stands for:
 - `crates/database/p2p/src/message/view.rs` `ViewRef` (`ViewRef`) and `ViewPullAnswer`
   (`PullAnswer`, its `Served` read back by `ViewPullAnswer::served`), with `ViewPullRequest`,
   the request the pull's stream opens with, signed and verified as every view message is;
-- planned: in the same module, `ViewPush`, `ViewGroupRequest`, `ViewGroupReply`,
-  `ViewLeafSetRequest`, `ViewLeafSetReply`, the inline budget `VIEW_PUSH_INLINE_BUDGET`, and
-  the responder's page reader over `d/vi/` position keys (#4710, #4711, #4717).
+- `crates/database/p2p/src/message/view_push.rs` `ViewPush` (`ViewPush`), built by
+  `ViewPush::of_version` (`mkPush`) within the inline budget `VIEW_PUSH_INLINE_BUDGET`
+  (`inlineBudget`);
+- planned: in `crates/database/p2p/src/message/view.rs`, `ViewGroupRequest`, `ViewGroupReply`,
+  `ViewLeafSetRequest`, `ViewLeafSetReply`, and the responder's page reader over `d/vi/`
+  position keys (#4711, #4717).
 -/
 namespace ViewSyncMessages
 

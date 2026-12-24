@@ -117,6 +117,7 @@ pub struct PincP2PAdapter {
     nac_checker: Option<Arc<dyn db::NodeAccessChecker>>,
     network: p2p::network::Network,
     view_puller: Option<Arc<crate::view_pull::ViewPuller>>,
+    view_pusher: Option<Arc<crate::view_push::ViewPusher>>,
     /// The switch pull loops' driver, which the database holds only weakly.
     switch_pull: Option<Arc<dyn db::ViewSwitchDriver>>,
 }
@@ -269,8 +270,16 @@ impl PincP2PAdapter {
             nac_checker: Some(nac_checker),
             network,
             view_puller: None,
+            view_pusher: None,
             switch_pull: None,
         }
+    }
+
+    /// Subscribes to the topics of views added to the P2P collections, and
+    /// lists its pushes' refusals in the sync status, with `pusher`.
+    pub fn with_view_pusher(mut self, pusher: Arc<crate::view_push::ViewPusher>) -> Self {
+        self.view_pusher = Some(pusher);
+        self
     }
 
     /// Keeps the driver of this node's switch pull loops alive with the adapter.
@@ -425,6 +434,7 @@ impl P2POperations for PincP2PAdapter {
                 .map(|checker| db::bound_node_access_checker(Arc::clone(checker), context.clone())),
             network: self.network.clone(),
             view_puller: self.view_puller.clone(),
+            view_pusher: self.view_pusher.clone(),
             switch_pull: self.switch_pull.clone(),
         }))
     }
@@ -478,6 +488,17 @@ impl P2POperations for PincP2PAdapter {
                 "push_retry_markers".to_string(),
                 serde_json::to_value(pusher.push_retry_marker_stats().await?)
                     .map_err(|error| P2PError::transport(error.to_string()))?,
+            );
+        }
+        if let (Some(pusher), Some(object)) = (self.view_pusher.as_ref(), status.as_object_mut()) {
+            object.insert(
+                "view_push_refused".to_string(),
+                serde_json::to_value(pusher.refusals())
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+            );
+            object.insert(
+                "view_push_pending_bytes".to_string(),
+                serde_json::Value::from(pusher.pending_bytes()),
             );
         }
         Ok(status)
@@ -722,19 +743,20 @@ impl P2POperations for PincP2PAdapter {
         let addr_str = addr.ok_or_else(|| P2PError::invalid_input("address is required"))?;
         let (peer_id, direct_addrs) = parse_public_peer_addr(addr_str)
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
-        if let Some(ref pusher) = self.doc_pusher {
-            pusher.refuse_unsyncable_views(&collections).await?;
-        }
-
         let effective_collections = if collections.is_empty() {
             if let Some(ref pusher) = self.doc_pusher {
-                pusher.list_collections()?
+                pusher
+                    .without_unsyncable_views(pusher.list_collections()?)
+                    .await?
             } else {
                 return Err(P2PError::unsupported(
                     "no database context to list collections",
                 ));
             }
         } else {
+            if let Some(ref pusher) = self.doc_pusher {
+                pusher.refuse_unsyncable_views(&collections).await?;
+            }
             collections
         };
         let effective_collections =
@@ -1053,6 +1075,9 @@ impl P2POperations for PincP2PAdapter {
                 .subscribe_collections(&topic_ids)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
+            if let Some(pusher) = self.view_pusher.as_ref() {
+                pusher.subscribe_views(&topic_ids).await?;
+            }
 
             Ok(())
         } else {
@@ -1087,6 +1112,9 @@ impl P2POperations for PincP2PAdapter {
                 .unsubscribe_collections(&topic_ids)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
+            if let Some(pusher) = self.view_pusher.as_ref() {
+                pusher.unsubscribe_views(&topic_ids).await?;
+            }
 
             Ok(())
         } else {

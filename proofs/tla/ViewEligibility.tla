@@ -106,7 +106,10 @@
 \*                                                  into an ineligible generation)
 \*   crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs refuse_unsyncable_views,
 \*                                                  refuse_unsyncable_view_pull (the add and
-\*                                                  SyncDocuments refusals)
+\*                                                  SyncDocuments refusals), without_unsyncable_views
+\*                                                  (a replicator set for every collection leaves out
+\*                                                  each view a named add would refuse, so it is never
+\*                                                  sent there; the send check still guards every send)
 \*   crates/database/views/src/sync/maintained.rs  taking_generations, maintained_here (HeldBack:
 \*                                                  only a live view-only generation takes other
 \*                                                  nodes' versions, and a node every live
@@ -115,10 +118,18 @@
 \*   crates/database/db/src/view/pull.rs            DB::view_to_pull (the node's role for a pull)
 \*   crates/surfaces/p2p-adapter/src/pinc.rs        sync_documents (SyncDocuments of a view this
 \*                                                  node maintains fails)
-\*   crates/database/views/src/sync/arrival.rs     Arrival::verdict (the receive gate's verdict,
-\*                                                  for the push to call)
+\*   crates/database/views/src/sync/arrival.rs     Arrival::verdict (the receive gate's verdict)
+\*   crates/database/db/src/view/push.rs           DB::view_versions_send (the push and broadcast
+\*                                                  send check: an ineligible view sends nothing),
+\*                                                  DB::view_push_arrival (the receive gate's
+\*                                                  inputs, read on one snapshot)
+\*   crates/surfaces/p2p-adapter/src/view_push/receiver.rs ViewPushReceiver::receive,
+\*                                                  receive_broadcast, refusal_of (a direct push
+\*                                                  refused, a broadcast dropped)
+\*   crates/surfaces/p2p-adapter/src/view_push/sender.rs ViewPusher::subscribe_views (the view's
+\*                                                  topic, subscribed with its P2P collection)
 \* Planned code, named by module path as no file exists yet:
-\*   planned: p2p::sync::view_push (the push, broadcast and fetch send checks)
+\*   planned: p2p::sync::view_push (the deferred group fetch's send check)
 \*   planned: p2p::sync::view_admit (the admission check)
 \*   planned: p2p::sync::view_topic (unsubscribing and resubscribing at the activating commit)
 EXTENDS Naturals, FiniteSets

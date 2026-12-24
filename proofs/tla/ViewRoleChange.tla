@@ -87,10 +87,11 @@
 \*                                              receiving generation's role decides: a version
 \*                                              goes only to live view-only generations, and
 \*                                              is refused only when every live one maintains)
+\*   crates/database/db/src/view/push.rs          DB::view_push_arrival (a direct push's verdict
+\*                                              reads taking_generations and maintained_here)
 \* Planned code, named by module path as no file exists yet:
 \*   planned: db::owed::view_note::append_view_note (the note, after a validated read of h/vg/)
 \*   planned: db::view::maintenance::drain::drain_view_notes
-\*   planned: the push receiver's verdict, DB::view_push_arrival (#4710)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
