@@ -16,7 +16,7 @@ defra-core = { path = "../../foundation/defra-core", default-features = false }
 query = { path = "../../engine/query" }
 schema = { path = "../../foundation/schema" }
 identity = { path = "../../building-blocks/identity" }
-net = { path = "../../building-blocks/net", default-features = false, features = ["hybrid-tls"] }
+net = { path = "../../building-blocks/net", default-features = false }
 
 # Postgres wire protocol
 pgwire = { version = "0.38", default-features = false, features = ["server-api-aws-lc-rs", "pg-ext-types"] }
