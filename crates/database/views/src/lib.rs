@@ -15,6 +15,7 @@ pub mod queue;
 mod selection;
 pub mod single;
 mod targets;
+pub mod tree;
 
 pub use build::{run_view_query, run_view_query_by_source};
 pub use cache::{replace_cache_rows, replace_single_groups, CacheStream};

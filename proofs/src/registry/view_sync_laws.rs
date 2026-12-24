@@ -16,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View sync laws (#3647 stage 2)",
         name: "treeKey_inj / item_ne_empty / treeKey_order / empty_sorts_last / entries_keys_nodup / entry_count / same_positions_same_root",
         axis: Lean,
-        anchor: "crates/foundation/prolly/src/tree.rs Tree; crates/foundation/prolly/src/node.rs Node::encode; crates/foundation/prolly/src/diff.rs diff",
+        anchor: "crates/foundation/prolly/src/tree.rs Tree; crates/foundation/prolly/src/node.rs Node::encode; crates/foundation/prolly/src/diff.rs diff; crates/database/views/src/tree/tree_key.rs tree_key; crates/database/views/src/tree/edits.rs TreeEdits::apply; crates/database/views/src/tree/from_positions.rs build_in_memory; crates/database/views/src/single/winner.rs serve_winner",
         model_ref: "ViewTreeEntry (lake build)",
         tiers: &[Boundary],
         bound_by: "",

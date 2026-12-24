@@ -7,7 +7,7 @@ use crate::corekv::Key;
 use crate::keys::utils::InstanceType;
 use crate::keys::{
     deleted_doc_key, doc_key, encode_doc_short_id, DataStoreKey, HeadstorePriorityKey,
-    IndexDataStoreKey, ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey,
+    IndexDataStoreKey, ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewTreeRootKey,
 };
 
 /// `namespace` and a key's bytes, as a store namespace writes them.
@@ -53,6 +53,7 @@ fn every_entity_ends_where_its_key_builder_ends_it() {
             ));
         }
         entities.push(stored(b"h", &ViewEntryCountKey::view_prefix(view)));
+        entities.push(stored(b"h", &ViewTreeRootKey::view_prefix(view)));
     }
     entities.push(b"a/zanzibar/7/rel/users/bae-1/".to_vec());
     entities.push(b"a/acp/users/bae-1/".to_vec());
@@ -71,7 +72,7 @@ fn every_entity_ends_where_its_key_builder_ends_it() {
 /// with is the key's family.
 #[test]
 fn the_first_family_a_key_starts_with_is_its_family() {
-    let cases: [(&[u8], Class); 23] = [
+    let cases: [(&[u8], Class); 24] = [
         (b"bm\x01\x55", Class::Ordinary),
         (b"b\x01\x55", Class::ContentAddressed(Shape::Cid)),
         (b"t\x01\x55", Class::ContentAddressed(Shape::Cid)),
@@ -92,6 +93,7 @@ fn the_first_family_a_key_starts_with_is_its_family() {
         (b"d/v/users/", Class::Ordinary),
         (b"h/vh/\x07/\x03/", Class::Ordinary),
         (b"h/vn/\x07/\x03", Class::Ordinary),
+        (b"h/vp/\x07/\x03", Class::Ordinary),
         (b"d/vi/\x07/\x03/", Class::Ordinary),
         (b"d/\x01/\x02/", Class::Ordinary),
         (b"d/index/\x01/\x02/", Class::Ordinary),
@@ -215,6 +217,15 @@ fn view_keys_are_their_own_families() {
             assert_eq!(entity_len(&count), Some(count_entity.len()));
             assert!(count.starts_with(&count_entity));
 
+            let root = stored(b"h", &ViewTreeRootKey::new(view, generation).bytes());
+            let root_entity = stored(b"h", &ViewTreeRootKey::view_prefix(view));
+            assert_eq!(
+                family_of(&root).map(|family| family.start),
+                Some(&b"h/vp/"[..])
+            );
+            assert_eq!(entity_len(&root), Some(root_entity.len()));
+            assert!(root.starts_with(&root_entity));
+
             for index in [0, 47, ViewPositionKey::EMPTY_GROUP_INDEX] {
                 let position = stored(
                     b"d",
@@ -248,7 +259,7 @@ fn the_position_row_comes_before_document_values() {
     assert!(position < values);
     // No other row's start begins any of the view rows' starts, so nothing
     // else can take their keys.
-    for start in [b"h/vh/".as_slice(), b"h/vn/", b"d/vi/"] {
+    for start in [b"h/vh/".as_slice(), b"h/vn/", b"h/vp/", b"d/vi/"] {
         for family in FAMILIES.iter().filter(|family| family.start != start) {
             assert!(
                 !start.starts_with(family.start) || family.start == b"d/",

@@ -25,7 +25,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View laws (#3647 stage 1)",
         name: "partial_exact / fold_perm / zero_identity / run_exact / split_delta",
         axis: Lean,
-        anchor: "crates/engine/storage/src/backends/regolith/merge/mod.rs counter_i64, add_legacy, DefraMergeOperator::partial_merge, DefraMergeOperator::full_merge",
+        anchor: "crates/engine/storage/src/backends/regolith/merge/mod.rs counter_i64, add_legacy, DefraMergeOperator::partial_merge, DefraMergeOperator::full_merge; crates/database/views/src/single/winner.rs serve_winner",
         model_ref: "ViewCounters (lake build)",
         tiers: &[Boundary],
         bound_by: "",

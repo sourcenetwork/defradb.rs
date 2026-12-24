@@ -1,7 +1,8 @@
 //! The serving-the-winner step (`ViewGroupState`): every transaction that
 //! changes a group's heads ends by making the group's position keys `d/vi/`
-//! hold the outputs of exactly one head, the winner, and by moving the
-//! generation's entry count `h/vn/` by the keys it added and removed.
+//! hold the outputs of exactly one head, the winner, by moving the
+//! generation's entry count `h/vn/` by the keys it added and removed, and by
+//! recording the same changes for the generation's view-level tree.
 
 use std::collections::BTreeMap;
 
@@ -12,6 +13,7 @@ use storage::keys::view::{GroupingIdBytes, ViewEntryCountKey, ViewPositionKey};
 use storage::merge::counter_i64;
 
 use crate::error::Result;
+use crate::tree::TreeEdits;
 
 /// One head of a group: its header's CID, priority and member root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,7 +64,10 @@ impl Served {
 /// `new` in place of `old`, what it served as the heads the caller read
 /// said: puts for the new winner's positions, deletes for the positions
 /// only the old one had, and one blind merge of the entry count by the
-/// keys added less the keys removed. It reads no position key.
+/// keys added less the keys removed. It reads no position key. Each put
+/// and delete is recorded in `tree`, which the caller applies to the
+/// generation's persisted view-level tree before the transaction commits.
+#[allow(clippy::too_many_arguments)]
 pub async fn serve_winner(
     headstore: &NamespaceView,
     datastore: &NamespaceView,
@@ -71,6 +76,7 @@ pub async fn serve_winner(
     grouping_id: GroupingIdBytes,
     old: Option<&Served>,
     new: Option<&Served>,
+    tree: &mut TreeEdits,
 ) -> Result<()> {
     let old = old.map(Served::entries).unwrap_or_default();
     let new = new.map(Served::entries).unwrap_or_default();
@@ -82,10 +88,12 @@ pub async fn serve_winner(
         }
         if old.get(index) != Some(item) {
             datastore.set(&key(*index), &item.to_bytes()).await?;
+            tree.put(&grouping_id, *index, item);
         }
     }
     for index in old.keys().filter(|index| !new.contains_key(index)) {
         datastore.delete(&key(*index)).await?;
+        tree.delete(&grouping_id, *index);
         delta -= 1;
     }
     if delta != 0 {

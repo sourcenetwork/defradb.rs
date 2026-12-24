@@ -3,7 +3,7 @@ use crate::index::pages::PAGE_ITEMS;
 use crate::DB;
 use storage::corekv::{IterOptions, Key};
 use storage::keys::datastore::ViewCacheKey;
-use storage::keys::view::{ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey};
+use storage::keys::view::{ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewTreeRootKey};
 use storage::RegolithStore;
 use views::generation::{self, row_place, Generation, RowPlace};
 
@@ -25,8 +25,8 @@ async fn open() -> DB {
     DB::open(RegolithStore::in_memory().unwrap()).await.unwrap()
 }
 
-/// Builds `view` whole into `id` and serves it, as a refresh in one
-/// transaction does.
+/// Builds `view` whole into `id` and serves it, keeping no view-level tree,
+/// as a refresh in one transaction does.
 async fn refresh(db: &DB, view: u32, id: u64, count: usize) {
     let txn = db.new_txn(false).await.unwrap();
     views::replace_cache_rows(
@@ -35,6 +35,7 @@ async fn refresh(db: &DB, view: u32, id: u64, count: usize) {
         view,
         "View",
         generation(id),
+        schema::ViewStorage::MaterializedPerPull,
         &rows(count),
     )
     .await
@@ -204,13 +205,15 @@ async fn write_local_keys(db: &DB, view: u32, id: u64) {
     }
     let count = ViewEntryCountKey::new(view, id).bytes();
     headstore.set(&count, b"2").await.unwrap();
+    let root = ViewTreeRootKey::new(view, id).bytes();
+    headstore.set(&root, b"").await.unwrap();
     drop((headstore, datastore));
     txn.commit().await.unwrap();
 }
 
 /// The generations whose local keys of each family are left, in key order:
-/// positions, group heads, entry counts.
-async fn local_generations(db: &DB) -> [Vec<(u32, u64)>; 3] {
+/// positions, group heads, entry counts, tree roots.
+async fn local_generations(db: &DB) -> [Vec<(u32, u64)>; 4] {
     let txn = db.new_txn(true).await.unwrap();
     let (headstore, datastore) = (txn.headstore().unwrap(), txn.datastore().unwrap());
     let keys = |store: datastore::NamespaceView, prefix: &'static [u8]| async move {
@@ -237,15 +240,21 @@ async fn local_generations(db: &DB) -> [Vec<(u32, u64)>; 3] {
         .map(|key| ViewGroupHeadKey::parse(key).unwrap())
         .map(|key| (key.view_collection, key.generation))
         .collect();
-    let counts: Vec<(u32, u64)> = keys(headstore, ViewEntryCountKey::START)
+    let counts: Vec<(u32, u64)> = keys(headstore.clone(), ViewEntryCountKey::START)
         .await
         .iter()
         .map(|key| ViewEntryCountKey::parse(key).unwrap())
         .map(|key| (key.view_collection, key.generation))
         .collect();
+    let roots: Vec<(u32, u64)> = keys(headstore, ViewTreeRootKey::START)
+        .await
+        .iter()
+        .map(|key| ViewTreeRootKey::parse(key).unwrap())
+        .map(|key| (key.view_collection, key.generation))
+        .collect();
     positions.dedup();
     heads.dedup();
-    [positions, heads, counts]
+    [positions, heads, counts, roots]
 }
 
 #[test]
@@ -260,10 +269,10 @@ fn a_swept_generation_takes_its_local_keys_with_it() {
         start(&db, VIEW, 5, 1).await;
         write_local_keys(&db, VIEW, 5).await;
         let kept = vec![(VIEW, 3), (VIEW, 5), (OTHER_VIEW, 4)];
-        assert_eq!(sweep(&db, 1).await, 2 * 2 + 2 * (2 + 2 + 1));
+        assert_eq!(sweep(&db, 1).await, 2 * 2 + 2 * (2 + 2 + 1 + 1));
         assert_eq!(
             local_generations(&db).await,
-            [kept.clone(), kept.clone(), kept]
+            [kept.clone(), kept.clone(), kept.clone(), kept]
         );
         assert_eq!(sweep(&db, PAGE_ITEMS).await, 0);
     })

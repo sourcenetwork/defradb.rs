@@ -3,7 +3,9 @@
 
 use proptest::prelude::*;
 
-use super::{GroupingIdBytes, ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey};
+use super::{
+    GroupingIdBytes, ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewTreeRootKey,
+};
 use crate::corekv::Key;
 use crate::keys::utils::{InstanceType, SEPARATOR};
 use crate::keys::DataStoreKey;
@@ -52,6 +54,14 @@ proptest! {
         let key = ViewEntryCountKey::new(view, generation);
         prop_assert_eq!(ViewEntryCountKey::parse(&key.bytes()), Some(key));
         prop_assert!(key.bytes().starts_with(&ViewEntryCountKey::view_prefix(view)));
+    }
+
+    #[test]
+    fn a_tree_root_key_reads_back(view in collections(), generation in ids()) {
+        let key = ViewTreeRootKey::new(view, generation);
+        prop_assert_eq!(ViewTreeRootKey::parse(&key.bytes()), Some(key));
+        prop_assert!(key.bytes().starts_with(&ViewTreeRootKey::view_prefix(view)));
+        prop_assert!(ViewEntryCountKey::parse(&key.bytes()).is_none());
     }
 
     #[test]
