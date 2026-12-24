@@ -29,6 +29,7 @@ impl Node {
         acp_store: Arc<dyn acp::AcpStore>,
         zanzibar_store: Arc<dyn acp::ZanzibarStore>,
         node_identity: Option<Arc<identity::RawIdentity>>,
+        hardware_owner: Option<&identity::Did>,
         se_key: Option<[u8; 32]>,
         store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
@@ -172,6 +173,7 @@ impl Node {
 
         let nac = Self::setup_nac_manager(
             config,
+            hardware_owner,
             user_did.as_ref(),
             database.store().clone(),
             database.pool(),

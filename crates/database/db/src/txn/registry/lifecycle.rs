@@ -677,6 +677,21 @@ impl TransactionRegistry for DbTransactionRegistry {
             .map_err(operation_error)
     }
 
+    async fn all_indexes_in_txn_as(
+        &self,
+        context: &RequestContext,
+    ) -> query::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let id = context_txn(context)?;
+        self.all_indexes_in_txn(context, &id)
+            .await
+            .map_err(operation_error)
+    }
+
     async fn truncate_collection_as(
         &self,
         context: &RequestContext,

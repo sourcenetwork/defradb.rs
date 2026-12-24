@@ -148,6 +148,7 @@ impl Node {
     /// owned by `--node-acp-owner` or else the `--identity` starting the node.
     pub(super) async fn setup_nac_manager<S>(
         config: &Config,
+        hardware_owner: Option<&Did>,
         user_did: Option<&Did>,
         store: Arc<S>,
         pool: Option<&workers::Pool>,
@@ -161,7 +162,10 @@ impl Node {
         if enable {
             nac_config = nac_config.with_enabled();
         }
-        let owner = config.acp.node_owner_did()?.or_else(|| user_did.cloned());
+        let owner = config
+            .acp
+            .node_owner_did()?
+            .or_else(|| hardware_owner.or(user_did).cloned());
         // Bound to the database's store: the collection `owner` tuples this
         // manager writes run in the transaction that creates the collection,
         // and a deciding scan runs in the transaction that clears it.
@@ -403,9 +407,15 @@ mod nac_tests {
         async fn start(&self, node_enable: bool, owner: Option<&Did>) -> NacSetup {
             let mut config = Config::default();
             config.acp.node_enable = node_enable;
-            Node::setup_nac_manager(&config, owner, Arc::clone(&self.store), Some(&self.pool))
-                .await
-                .unwrap()
+            Node::setup_nac_manager(
+                &config,
+                None,
+                owner,
+                Arc::clone(&self.store),
+                Some(&self.pool),
+            )
+            .await
+            .unwrap()
         }
 
         /// One `defradb start --node-acp-owner <owner_flag>` on this store,
@@ -413,9 +423,15 @@ mod nac_tests {
         async fn start_owned(&self, owner_flag: &Did, user: Option<&Did>) -> NacSetup {
             let mut config = Config::default();
             config.acp.node_owner = Some(owner_flag.to_string());
-            Node::setup_nac_manager(&config, user, Arc::clone(&self.store), Some(&self.pool))
-                .await
-                .unwrap()
+            Node::setup_nac_manager(
+                &config,
+                None,
+                user,
+                Arc::clone(&self.store),
+                Some(&self.pool),
+            )
+            .await
+            .unwrap()
         }
     }
 
@@ -424,6 +440,30 @@ mod nac_tests {
             .unwrap()
             .did()
             .unwrap()
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.identity.yubikey.owner")]
+    fn a_card_initializes_nac_without_an_inline_identity() {
+        let fixture = Fixture::new();
+        let owner = Did::new(OWNER).unwrap();
+        let mut config = Config::default();
+        config.acp.node_enable = true;
+        workers::block_on(async {
+            let setup = Node::setup_nac_manager(
+                &config,
+                Some(&owner),
+                None,
+                Arc::clone(&fixture.store),
+                Some(&fixture.pool),
+            )
+            .await
+            .unwrap();
+            assert_eq!(setup.manager.owner().await.as_ref(), Some(&owner));
+            assert!(!setup.manager.is_owner(&stranger()).await);
+        })
+        .unwrap();
+        fixture.pool.shutdown_blocking().unwrap();
     }
 
     #[test]

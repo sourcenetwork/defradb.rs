@@ -15,6 +15,16 @@ use schema::VectorAlgorithm;
 /// fires is anything but.
 pub const DEFAULT_VECTOR_INDEX_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Yields between indexes so the rest of the core can run. On wasm a worker
+/// wake is only a microtask, which never lets a timer, worker message or UI
+/// event run, so the page waits for the next browser task instead.
+async fn yield_between_indexes() {
+    #[cfg(target_arch = "wasm32")]
+    n0_future::time::sleep(n0_future::time::Duration::ZERO).await;
+    #[cfg(not(target_arch = "wasm32"))]
+    workers::yield_now().await;
+}
+
 /// Logs and counts a DiskANN merge that did not commit, and returns the
 /// reason it counted it under: `conflict` for a conflict with a concurrent
 /// update, logged at `warn`, which the next sweep retries, and `failed` for
@@ -102,6 +112,26 @@ impl DB {
         .into()
     }
 
+    /// The same sweep on the page's one worker: sweep now, then once per
+    /// `DEFAULT_VECTOR_INDEX_SWEEP` on the page's timer, until the database is dropped.
+    /// The driver differs from the native one; the sweep does not.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn run_vector_rebuild_sweep<T>(db: std::sync::Weak<Self>, mut sleep: T)
+    where
+        T: crate::owed::PageSleep,
+    {
+        loop {
+            let Some(handle) = db.upgrade() else {
+                return;
+            };
+            if let Err(error) = handle.rebuild_due_vector_indexes().await {
+                tracing::warn!(error = %error, "Vector index rebuild sweep failed");
+            }
+            drop(handle);
+            sleep(DEFAULT_VECTOR_INDEX_SWEEP).await;
+        }
+    }
+
     /// Rebuilds every HNSW index whose engine says a rebuild is due, and
     /// merges every DiskANN index with anything pending.
     ///
@@ -118,6 +148,9 @@ impl DB {
                 let Some(vector) = desc.vector() else {
                     continue;
                 };
+                // Done before the work, so every path through this index
+                // yields, including the ones that skip it.
+                yield_between_indexes().await;
                 if !matches!(
                     vector.algorithm,
                     VectorAlgorithm::Hnsw | VectorAlgorithm::DiskAnn

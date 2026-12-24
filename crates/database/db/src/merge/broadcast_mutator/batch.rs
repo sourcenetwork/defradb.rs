@@ -6,11 +6,11 @@ use document::{DocID, Document};
 use kovan_queue::seg_queue::SegQueue;
 use p2p::sync::SyncCoordinator;
 use query::mutator::{
-    BroadcastStatus, CreateResult, DeleteResult, DocMutator, MutationBatchController, UpdateResult,
+    CreateResult, DeleteResult, DocMutator, MutationBatchController, UpdateResult,
 };
 use rapidhash::RapidHashSet;
 use std::sync::Arc;
-use tracing::{error, warn};
+use tracing::warn;
 
 use crate::block::builder::BlockResult;
 use crate::database::DB;
@@ -327,14 +327,7 @@ impl BroadcastBatchMutator {
         )
         .await;
 
-        if let BroadcastStatus::Failed(error) = &broadcast_status {
-            error!(
-                doc_id = %doc_id,
-                collection = %collection_name,
-                error = %error,
-                "Deferred batch broadcast failed — document committed locally but NOT replicated"
-            );
-        }
+        super::broadcast::log_broadcast_failure(sync, &broadcast_status);
 
         if let (Some(col_cid), Some(col_block)) = (broadcast_cid, broadcast_block) {
             let col_block_result = BlockResult {
@@ -354,14 +347,7 @@ impl BroadcastBatchMutator {
             )
             .await;
 
-            if let BroadcastStatus::Failed(error) = &collection_broadcast_status {
-                error!(
-                    doc_id = %col_block_result.doc_id,
-                    collection = %collection_name,
-                    error = %error,
-                    "Deferred branchable collection broadcast failed — NOT replicated"
-                );
-            }
+            super::broadcast::log_broadcast_failure(sync, &collection_broadcast_status);
         }
     }
 }

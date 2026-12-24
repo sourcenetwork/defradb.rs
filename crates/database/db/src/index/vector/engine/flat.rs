@@ -2,8 +2,8 @@
 //!
 //! The oracle a differential test needs: an approximate index cannot be checked
 //! against another approximate one. It also keeps [`VectorIndexEngine`] honest,
-//! since a trait with one implementor is a guess. Not exposed as a
-//! user-selectable kind.
+//! since a trait with one implementor is a guess. Exposed as Rust's `flat`
+//! vector-index kind; Go has no Flat algorithm.
 
 use super::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
 use crate::index::error::Result;
