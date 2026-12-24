@@ -435,6 +435,17 @@ fn remote_ml_dsa_signatures_are_verified_before_emission() {
             error.to_string().contains("signature verification failed"),
             "unexpected error: {error}"
         );
+
+        let mut unnamed = signer(None);
+        unnamed.public_key_bytes = Vec::new();
+        unnamed.public_key_hex = String::new();
+        assert!(
+            matches!(
+                compute_signature(&block, &unnamed),
+                Err(db::Error::SignatureVerification(_))
+            ),
+            "a signature nobody can check must be refused before emission"
+        );
     })
     .unwrap();
 }

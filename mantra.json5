@@ -8,7 +8,8 @@
         ],
         annotations: [
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
-            // Only the builder fixtures can inject invalid signer and memo results.
+            // Only the builder fixtures can hand a write a bad memoized signature,
+            // or a remote signer registered without its public key.
             { path: "crates/database/db/src/block/builder/", source: "content", pattern: "**/builder/mod.rs" },
             { path: "crates/database/db/tests/block/", source: "content", pattern: "**/builder_tests.rs" },
             // Testo covers an unrelated update and backfill lookup. The DB

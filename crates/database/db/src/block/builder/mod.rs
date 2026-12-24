@@ -195,6 +195,9 @@ pub(crate) fn encrypt_delta_prepared(
         .to_vec())
 }
 
+/// Check a remote signer's ML-DSA-65 signature under the public key its
+/// signature block will name. A signer registered without one is refused:
+/// nobody could verify the block it signs.
 fn verify_ml_dsa_signature(
     signer: &SigningConfig,
     data: &[u8],
@@ -203,13 +206,8 @@ fn verify_ml_dsa_signature(
     if signer.key_type != defra_core::signing::SigningKeyType::MlDsa65 {
         return Ok(());
     }
-    let public_key = if !signer.public_key_hex.is_empty() {
-        crypto::public_key_from_string(crypto::KeyType::MlDsa65, &signer.public_key_hex)?
-    } else if !signer.public_key_bytes.is_empty() {
-        crypto::public_key_from_bytes(crypto::KeyType::MlDsa65, &signer.public_key_bytes)?
-    } else {
-        return Ok(());
-    };
+    let public_key =
+        crypto::public_key_from_string(crypto::KeyType::MlDsa65, &signer.public_key_hex)?;
     if public_key.verify(data, signature)? {
         Ok(())
     } else {
@@ -660,10 +658,27 @@ mod prepared_signature_tests {
         assert_ne!(request, changed_request);
     }
 
+    /// Forgets the process-wide signing policy when the test ends, panicking
+    /// or not. No other test of this binary sets it.
+    struct RustOnlySigning;
+
+    impl RustOnlySigning {
+        fn allow() -> Self {
+            defra_core::block::go_verifiable_policy::allow_non_go_verifiable_signing(true);
+            Self
+        }
+    }
+
+    impl Drop for RustOnlySigning {
+        fn drop(&mut self) {
+            defra_core::block::go_verifiable_policy::reset_for_test();
+        }
+    }
+
     #[test]
     #[mantra_macros::req_test("defra.signature.ml_dsa_verified")]
     fn memoized_bad_ml_dsa_signature_is_refused_before_emission() {
-        defra_core::block::go_verifiable_policy::allow_non_go_verifiable_signing(true);
+        let _policy = RustOnlySigning::allow();
         let signer_key = crypto::keys::ml_dsa::MlDsa65PrivateKey::from_bytes(&[31; 32]).unwrap();
         let public = signer_key.public_key().raw_owned();
         let remote = std::sync::Arc::new(CountingSigner(AtomicUsize::new(0)));
@@ -696,7 +711,6 @@ mod prepared_signature_tests {
                 query::error::QueryError::SignatureVerification(identity::Error::Crypto(_))
             ));
         }
-        defra_core::block::go_verifiable_policy::reset_for_test();
     }
 
     #[test]
