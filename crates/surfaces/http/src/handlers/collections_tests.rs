@@ -1,9 +1,7 @@
 use super::*;
 use crate::identity_extractor::ExtractIdentity;
-use crate::mock::{
-    FailingMockExecutor, MockCollectionManagementOperations, MockQueryExecutor, MockRestOperations,
-};
-use crate::router::{AppStateBuilder, CollectionManagementOperations};
+use crate::mock::{FailingMockExecutor, MockClient, MockQueryExecutor, MockRestOperations};
+use crate::router::AppStateBuilder;
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use query::executor::QueryExecutor;
@@ -18,7 +16,6 @@ fn create_state() -> AppState {
         edge::testing::edge(),
     )
     .with_rest(Arc::new(MockRestOperations::new()) as Arc<dyn RestOperations>)
-    .with_collection_mgmt(Arc::new(MockCollectionManagementOperations::new()))
     .build()
 }
 
@@ -43,8 +40,7 @@ async fn test_list_collections() {
     .await;
     assert!(result.is_ok());
     let response = result.unwrap();
-    // The listing reads the stored versions, which is what the collection
-    // management mock serves.
+    // The executor's mock serves the stored versions.
     assert!(response
         .iter()
         .any(|version| version.name == "MockCollection"));
@@ -65,17 +61,16 @@ async fn test_list_collections_error() {
 }
 
 fn router_with_collection_mgmt() -> axum::Router {
-    router_with_collection_mgmt_operations(Arc::new(MockCollectionManagementOperations::new()))
+    router_with_collection_mgmt_client(Arc::new(MockClient::new()))
 }
 
-fn router_with_collection_mgmt_operations(
-    operations: Arc<dyn CollectionManagementOperations>,
-) -> axum::Router {
+fn router_with_collection_mgmt_client(client: Arc<MockClient>) -> axum::Router {
     let state = AppStateBuilder::new(
         Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>,
         edge::testing::edge(),
     )
-    .with_collection_mgmt(operations)
+    .with_client(client)
+    .with_collection_management(true)
     .build();
     crate::router::create_router_with_state(state)
 }
@@ -223,7 +218,8 @@ async fn collection_doc_ids_rejects_limit_above_max() {
 
 #[nuclei::test]
 async fn delete_collections_by_query_returns_ok_for_single_name() {
-    let router = router_with_collection_mgmt();
+    let client = Arc::new(MockClient::new());
+    let router = router_with_collection_mgmt_client(client.clone());
     let response = router
         .oneshot(
             Request::builder()
@@ -235,11 +231,16 @@ async fn delete_collections_by_query_returns_ok_for_single_name() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        client.calls_to("delete_collections")[0].arguments,
+        vec![Some("Users".to_owned()), Some("false".to_owned())]
+    );
 }
 
 #[nuclei::test]
 async fn delete_collections_by_query_returns_ok_for_csv_names() {
-    let router = router_with_collection_mgmt();
+    let client = Arc::new(MockClient::new());
+    let router = router_with_collection_mgmt_client(client.clone());
     let response = router
         .oneshot(
             Request::builder()
@@ -251,6 +252,14 @@ async fn delete_collections_by_query_returns_ok_for_csv_names() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        client.calls_to("delete_collections")[0].arguments,
+        vec![
+            Some("Users".to_owned()),
+            Some("Books".to_owned()),
+            Some("true".to_owned())
+        ]
+    );
 }
 
 #[nuclei::test]
@@ -283,4 +292,92 @@ async fn delete_collections_by_query_rejects_invalid_active_only() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+/// The status and message `request` is refused with, read from the router.
+fn refusal(router: axum::Router, request: Request<Body>) -> (StatusCode, String) {
+    let response = edge::testing::edge()
+        .block_on(router.oneshot(request))
+        .unwrap()
+        .unwrap();
+    let status = response.status();
+    let body = edge::testing::edge()
+        .block_on(to_bytes(response.into_body(), usize::MAX))
+        .unwrap()
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    (status, body["error"].as_str().unwrap().to_owned())
+}
+
+fn naming_an_invalid_transaction(method: Method, uri: &str, body: &'static str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("x-defradb-tx", "invalid")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+#[test]
+fn a_truncate_or_purge_wrong_in_itself_is_refused_before_its_transaction_is_read() {
+    let executor = Arc::new(MockQueryExecutor::new());
+    let router = router_with_executor(executor.clone());
+
+    let truncate = naming_an_invalid_transaction(
+        Method::DELETE,
+        "/api/v0/collections/Users/truncate",
+        r#"{"filter":null}"#,
+    );
+    assert_eq!(
+        refusal(router.clone(), truncate),
+        (StatusCode::BAD_REQUEST, "filter is required".to_owned())
+    );
+
+    let purge = naming_an_invalid_transaction(
+        Method::DELETE,
+        "/api/v0/collections/Users/documents/purge",
+        r#"{"docIDs":["not a document"]}"#,
+    );
+    let (status, message) = refusal(router.clone(), purge);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message, "malformed document ID");
+
+    let valid = naming_an_invalid_transaction(
+        Method::DELETE,
+        "/api/v0/collections/Users/truncate",
+        r#"{"filter":{"name":{"_eq":"Alice"}}}"#,
+    );
+    assert_eq!(
+        refusal(router, valid),
+        (StatusCode::BAD_REQUEST, "invalid transaction id".to_owned())
+    );
+    assert!(executor.truncated_collections().is_empty());
+}
+
+#[test]
+fn a_deletion_that_names_no_collection_is_refused_whether_or_not_collections_are_managed() {
+    let unmanaged = AppStateBuilder::new(
+        Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>,
+        edge::testing::edge(),
+    )
+    .with_client(Arc::new(MockClient::new()))
+    .with_collection_management(false)
+    .build();
+    let unmanaged = crate::router::create_router_with_state(unmanaged);
+
+    for router in [router_with_collection_mgmt(), unmanaged] {
+        let request = Request::builder()
+            .method(Method::DELETE)
+            .uri("/api/v0/collections?name=,")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            refusal(router, request),
+            (
+                StatusCode::BAD_REQUEST,
+                "'name' query parameter must contain at least one non-empty name".to_owned()
+            )
+        );
+    }
 }

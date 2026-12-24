@@ -273,6 +273,9 @@ where
         };
         return match_envelope(state, common, &envelope, expected.as_ref());
     }
+    if let Err(failure @ Failure::Contradicted(_)) = &outcome {
+        return Err(failure.to_string());
+    }
     if let Some(code) = action.expected_error_code() {
         let Some(wanted) = action.expected_error() else {
             return Err(format!(

@@ -9,11 +9,11 @@
 \* Rust: crates/entry-points/cli/src/commands/client/index.rs IndexNewArgs::execute;
 \* crates/entry-points/cli/src/commands/client/http_client/index.rs
 \* HttpClient::index_create_description_with_build_mode;
-\* crates/surfaces/http/src/handlers/index/go_description.rs
-\* GoIndexDescription::serialize.
+\* crates/database/db/src/client/wire/index.rs
+\* IndexAnswer::serialize.
 \* Stored fields pass through handlers/index/go_api.rs go_create_index and
-\* index_adapter.rs IndexAdapter::create_index. Listed descriptions use
-\* handlers/index/go_description.rs serialize_listed_description.
+\* db/src/client/serve/indexes.rs create_index. Listed descriptions use
+\* db/src/client/wire/index.rs serialize_listed.
 EXTENDS Naturals, Sequences
 \* Each flag is a guard removed by one RED configuration.
 CONSTANTS KeepId, KeepKind, KeepKindFields, KeepDirection, KeepListingShape, KeepTopFields

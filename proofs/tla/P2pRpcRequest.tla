@@ -33,6 +33,10 @@
 \*   crates/surfaces/p2p-adapter/src/rpc/dispatch.rs RpcService: its context
 \*     (Resolve: the identity is the token's or no one's, with no signer) and
 \*     its run (Decide to Commit);
+\*   crates/surfaces/p2p-adapter/src/rpc/schema.rs run_schema (the same run for
+\*     the collection, index, lens and view operations: each calls the function
+\*     HTTP calls, which asks its permission in the transaction or read snapshot
+\*     of its own work, so the check does not rest on the serving rule alone);
 \*   crates/building-blocks/identity/src/auth/authenticate.rs
 \*     authenticate_signing_key_only (Resolve: the rules of a bare token; the
 \*     HTTP check, authenticate, also takes BLS12-381 tokens, which the RPC refuses);

@@ -2,20 +2,20 @@
 //!
 //! Route pattern: /api/v0/collections/{name}/encrypted-indexes
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
 
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
+use db::client::serve;
+use db::client::wire::EncryptedIndexAnswer;
 use serde::Deserialize;
 
-use crate::error::{internal_operation, HttpError};
 use crate::handlers::txn_header::call_context;
 use crate::identity_extractor::ExtractIdentity;
-use crate::router::{AppState, EncryptedIndexInfo};
-use crate::validation::validate_identifier;
+use crate::router::AppState;
 
 /// Go-compatible request to add an encrypted index.
 #[derive(Debug, Deserialize)]
@@ -23,15 +23,6 @@ pub struct GoAddEncryptedIndexRequest {
     /// Field name to create the encrypted index on.
     #[serde(rename = "FieldName")]
     pub field_name: Option<String>,
-}
-
-/// An encrypted index as Go lists it: every one is an equality index.
-fn equality(collection: &str, field_name: String) -> EncryptedIndexInfo {
-    EncryptedIndexInfo {
-        collection: collection.to_owned(),
-        field_name,
-        index_type: "equality".to_owned(),
-    }
 }
 
 /// Add an encrypted index (Go-compatible route).
@@ -43,27 +34,13 @@ pub async fn go_add_encrypted_index(
     headers: HeaderMap,
     Path(collection): Path<String>,
     body: Option<Json<GoAddEncryptedIndexRequest>>,
-) -> crate::Result<Json<EncryptedIndexInfo>> {
+) -> crate::Result<Json<EncryptedIndexAnswer>> {
     let client = state.require_encrypted_index()?;
     let context = call_context(&identity, &headers)?;
-
-    validate_identifier(&collection).map_err(|_| {
-        HttpError::BadRequest(format!(
-            "invalid collection name '{}': must match [A-Za-z_][A-Za-z0-9_]*",
-            collection
-        ))
-    })?;
-
-    // Field name can come from body or path segment
-    let field_name = body
-        .and_then(|b| b.field_name.clone())
-        .ok_or_else(|| HttpError::BadRequest("field_name is required".into()))?;
-
-    client
-        .add_encrypted_index(&context, &collection, &field_name)
-        .await?;
-
-    Ok(Json(equality(&collection, field_name)))
+    let field_name = body.and_then(|body| body.field_name.clone());
+    Ok(Json(
+        serve::add_encrypted_index(client.as_ref(), &context, &collection, field_name).await?,
+    ))
 }
 
 /// List encrypted indexes for a collection (Go-compatible route).
@@ -74,24 +51,11 @@ pub async fn go_list_encrypted_indexes(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Path(collection): Path<String>,
-) -> crate::Result<Json<Vec<EncryptedIndexInfo>>> {
+) -> crate::Result<Json<Vec<EncryptedIndexAnswer>>> {
     let client = state.require_encrypted_index()?;
     let context = call_context(&identity, &headers)?;
-
-    validate_identifier(&collection).map_err(|_| {
-        HttpError::BadRequest(format!(
-            "invalid collection name '{}': must match [A-Za-z_][A-Za-z0-9_]*",
-            collection
-        ))
-    })?;
-
-    let fields = client.encrypted_indexes(&context, &collection).await?;
-
     Ok(Json(
-        fields
-            .into_iter()
-            .map(|field| equality(&collection, field))
-            .collect(),
+        serve::encrypted_indexes(client.as_ref(), &context, &collection).await?,
     ))
 }
 
@@ -103,25 +67,12 @@ pub async fn go_list_all_encrypted_indexes(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
-) -> crate::Result<Json<std::collections::BTreeMap<String, Vec<EncryptedIndexInfo>>>> {
+) -> crate::Result<Json<BTreeMap<String, Vec<EncryptedIndexAnswer>>>> {
     let client = state.require_encrypted_index()?;
     let context = call_context(&identity, &headers)?;
-
-    let indexes = client
-        .all_encrypted_indexes(&context)
-        .await
-        .map_err(|error| internal_operation(HttpError::Database(Arc::new(error))))?;
-
-    // Go answers with the indexes by collection name.
-    let mut by_collection = std::collections::BTreeMap::<String, Vec<EncryptedIndexInfo>>::new();
-    for (collection, fields) in indexes {
-        let infos = fields.into_iter().map(|field| equality(&collection, field));
-        by_collection
-            .entry(collection.clone())
-            .or_default()
-            .extend(infos);
-    }
-    Ok(Json(by_collection))
+    Ok(Json(
+        serve::all_encrypted_indexes(client.as_ref(), &context).await?,
+    ))
 }
 
 /// Delete an encrypted index (Go-compatible route).
@@ -135,17 +86,6 @@ pub async fn go_delete_encrypted_index(
 ) -> crate::Result<StatusCode> {
     let client = state.require_encrypted_index()?;
     let context = call_context(&identity, &headers)?;
-
-    validate_identifier(&collection).map_err(|_| {
-        HttpError::BadRequest(format!(
-            "invalid collection name '{}': must match [A-Za-z_][A-Za-z0-9_]*",
-            collection
-        ))
-    })?;
-
-    client
-        .delete_encrypted_index(&context, &collection, &field)
-        .await?;
-
+    serve::delete_encrypted_index(client.as_ref(), &context, &collection, &field).await?;
     Ok(StatusCode::OK)
 }

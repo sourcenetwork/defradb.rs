@@ -1,6 +1,7 @@
 //! The messages of the P2P RPC: each a four-byte big-endian length and a CBOR
 //! body, at most [`MAX_MESSAGE`] bytes.
 
+use db::client::wire::CreateIndexBody;
 use defra_pinc::{ProtocolRecvStream, ProtocolSendStream};
 use query::error::ErrorAnswer;
 use query::txn::WriteOutcome;
@@ -61,10 +62,175 @@ pub enum Operation {
     CommitTransaction,
     DiscardTransaction,
     TransactionOutcome,
+    /// The collections an SDL defines; `if_missing` keeps one that exists
+    /// with the same definition.
+    AddCollection {
+        sdl: String,
+        #[serde(default)]
+        if_missing: bool,
+    },
+    /// The collection versions the selectors pick.
+    GetCollections {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        version_id: Option<String>,
+        #[serde(default)]
+        collection_id: Option<String>,
+        #[serde(default)]
+        get_inactive: Option<bool>,
+    },
+    /// `patch` is the JSON patch as its text or as the array itself.
+    PatchCollections {
+        patch: serde_json::Value,
+        #[serde(default)]
+        migration: Option<lens::LensConfig>,
+    },
+    SetActiveCollection {
+        version_id: String,
+    },
+    TruncateCollection {
+        name: String,
+        #[serde(default)]
+        filter: Truncation,
+    },
+    PurgeDocuments {
+        name: String,
+        doc_ids: Vec<String>,
+    },
+    CollectionExists {
+        name: String,
+    },
+    DeleteCollectionVersions {
+        version_ids: Vec<String>,
+    },
+    DeleteCollections {
+        names: Vec<String>,
+        #[serde(default)]
+        active_only: bool,
+    },
+    PruneHistory {
+        name: String,
+    },
+    ListActions,
+    CreateIndex {
+        collection: String,
+        index: CreateIndexBody,
+    },
+    /// One collection's indexes, or every collection's.
+    ListIndexes {
+        #[serde(default)]
+        collection: Option<String>,
+    },
+    DeleteIndex {
+        collection: String,
+        name: String,
+    },
+    AddEncryptedIndex {
+        collection: String,
+        #[serde(default)]
+        field_name: Option<String>,
+    },
+    ListEncryptedIndexes {
+        collection: String,
+    },
+    ListAllEncryptedIndexes,
+    DeleteEncryptedIndex {
+        collection: String,
+        field: String,
+    },
+    /// `config` is Go's `LensConfig` as JSON text.
+    SetMigration {
+        config: String,
+    },
+    /// `lens` is Go's `model.Lens`.
+    AddLens {
+        lens: serde_json::Value,
+    },
+    ListLenses,
+    AddView {
+        query: String,
+        sdl: String,
+        #[serde(default)]
+        transform: Option<String>,
+    },
+    /// Restricted to `names`, `name` and the selectors; none of them refreshes
+    /// every view.
+    RefreshViews {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        names: Option<Vec<String>>,
+        #[serde(default)]
+        version_id: Option<String>,
+        #[serde(default)]
+        collection_id: Option<String>,
+        #[serde(default)]
+        get_inactive: Option<bool>,
+    },
+    GcDownsampleHistories {
+        #[serde(default)]
+        names: Option<Vec<String>>,
+    },
+}
+
+/// Which documents a truncate removes. A filter that is null is a filter the
+/// node refuses; it must not read as no filter, which removes every document.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Truncation {
+    #[default]
+    All,
+    Matching(serde_json::Value),
+}
+
+impl Truncation {
+    pub(crate) fn into_filter(self) -> Option<serde_json::Value> {
+        match self {
+            Self::All => None,
+            Self::Matching(filter) => Some(filter),
+        }
+    }
 }
 
 impl Operation {
-    /// Whether losing the answer to this operation leaves something undecided.
+    /// Whether the HTTP route of this operation is one a node serves only
+    /// with collection management on.
+    pub(super) fn manages_collections(&self) -> bool {
+        match self {
+            Self::CollectionExists { .. }
+            | Self::DeleteCollectionVersions { .. }
+            | Self::DeleteCollections { .. }
+            | Self::PruneHistory { .. }
+            | Self::ListActions => true,
+            Self::Graphql { .. }
+            | Self::BeginTransaction { .. }
+            | Self::CommitTransaction
+            | Self::DiscardTransaction
+            | Self::TransactionOutcome
+            | Self::AddCollection { .. }
+            | Self::GetCollections { .. }
+            | Self::PatchCollections { .. }
+            | Self::SetActiveCollection { .. }
+            | Self::TruncateCollection { .. }
+            | Self::PurgeDocuments { .. }
+            | Self::CreateIndex { .. }
+            | Self::ListIndexes { .. }
+            | Self::DeleteIndex { .. }
+            | Self::AddEncryptedIndex { .. }
+            | Self::ListEncryptedIndexes { .. }
+            | Self::ListAllEncryptedIndexes
+            | Self::DeleteEncryptedIndex { .. }
+            | Self::SetMigration { .. }
+            | Self::AddLens { .. }
+            | Self::ListLenses
+            | Self::AddView { .. }
+            | Self::RefreshViews { .. }
+            | Self::GcDownsampleHistories { .. } => false,
+        }
+    }
+
+    /// Whether this operation may write: losing its answer leaves something
+    /// undecided, and a node in Vera mode refuses it unless the caller signs.
     pub(crate) fn may_write(&self) -> bool {
         match self {
             Self::Graphql {
@@ -75,10 +241,34 @@ impl Operation {
                 let named = operation_name.as_deref().filter(|name| !name.is_empty());
                 query::write_outcome::graphql_is_write(query, named)
             }
-            Self::CommitTransaction => true,
-            Self::BeginTransaction { .. } | Self::DiscardTransaction | Self::TransactionOutcome => {
-                false
-            }
+            Self::CommitTransaction
+            | Self::AddCollection { .. }
+            | Self::PatchCollections { .. }
+            | Self::SetActiveCollection { .. }
+            | Self::TruncateCollection { .. }
+            | Self::PurgeDocuments { .. }
+            | Self::DeleteCollectionVersions { .. }
+            | Self::DeleteCollections { .. }
+            | Self::PruneHistory { .. }
+            | Self::CreateIndex { .. }
+            | Self::DeleteIndex { .. }
+            | Self::AddEncryptedIndex { .. }
+            | Self::DeleteEncryptedIndex { .. }
+            | Self::SetMigration { .. }
+            | Self::AddLens { .. }
+            | Self::AddView { .. }
+            | Self::RefreshViews { .. }
+            | Self::GcDownsampleHistories { .. } => true,
+            Self::BeginTransaction { .. }
+            | Self::DiscardTransaction
+            | Self::TransactionOutcome
+            | Self::GetCollections { .. }
+            | Self::CollectionExists { .. }
+            | Self::ListActions
+            | Self::ListIndexes { .. }
+            | Self::ListEncryptedIndexes { .. }
+            | Self::ListAllEncryptedIndexes
+            | Self::ListLenses => false,
         }
     }
 }

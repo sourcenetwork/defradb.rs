@@ -4,6 +4,7 @@ use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
 use cli::commands::client::http_client::mint_manage_token;
 use defra_node::QueryRequest;
+use defra_p2p_adapter::rpc::frame::Operation;
 use defra_p2p_adapter::rpc::CallError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,6 +21,9 @@ pub enum PeerOperation {
     Commit,
     Discard,
     Outcome,
+    /// Any other operation of the node API: collections, indexes, lenses
+    /// and views. It answers its body as JSON, `null` when it has none.
+    Api(Box<Operation>),
 }
 
 /// Runs `operation` on `target` over P2P, from this node, as the client
@@ -44,6 +48,20 @@ pub struct CallPeer {
     /// An array names the values a field may have.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_refusal: Value,
+    /// An `Api` operation is asked of the target's HTTP API too, as nobody,
+    /// and the action fails unless the status, the body and, on a refusal,
+    /// the message, code and outcome are the same. A difference fails the
+    /// test whatever error it expects. In a transaction the HTTP side runs in
+    /// one of its own, opened for the call and discarded, so the operation is
+    /// the first of its transaction. A write that succeeds runs twice on one
+    /// node outside a transaction: name `http_node` for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub same_as_http: bool,
+    /// The node whose HTTP API `same_as_http` asks, the target unless another
+    /// is named. A second node that the same steps prepared answers a write
+    /// that would change the target's answer to a second run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_node: Option<String>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -58,6 +76,8 @@ impl Default for CallPeer {
             expected_data: Value::Null,
             expected_error: None,
             expected_refusal: Value::Null,
+            same_as_http: false,
+            http_node: None,
             common: Common::default(),
         }
     }
@@ -206,6 +226,28 @@ impl Op for CallPeer {
                 .block_on(client.discard_transaction(named()?))
                 .map(|()| json!({}))
                 .map_err(|error| self.refused(error)),
+            PeerOperation::Api(operation) => {
+                let answer = state.block_on(client.call(txn, (**operation).clone()));
+                if self.same_as_http {
+                    let peer = match &answer {
+                        Ok(body) => Ok(body.as_slice()),
+                        Err(CallError::Refused(refusal)) => Err(refusal),
+                        Err(other) => return Err(failed(other)),
+                    };
+                    super::http_twin::same_as_http(
+                        state,
+                        self.http_node.as_deref().unwrap_or(&self.target),
+                        operation,
+                        txn.is_some(),
+                        peer,
+                    )?;
+                }
+                let body = answer.map_err(|error| self.refused(error))?;
+                match body.is_empty() {
+                    true => Ok(Value::Null),
+                    false => serde_json::from_slice(&body).map_err(failed),
+                }
+            }
             PeerOperation::Outcome => state
                 .block_on(client.transaction_outcome(named()?))
                 .map(|outcome| json!({ "outcome": outcome }))

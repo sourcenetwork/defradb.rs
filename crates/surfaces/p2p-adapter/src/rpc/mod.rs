@@ -4,11 +4,14 @@
 mod client;
 mod dispatch;
 pub mod frame;
+mod schema;
+mod schema_client;
 mod serve;
 mod stream;
 
 pub use client::{CallError, RpcClient};
 pub use dispatch::{RpcService, NODE_DOES_NOT_SIGN, VERA_NEEDS_SIGNATURE};
+pub use schema_client::CollectionSelection;
 pub(crate) use serve::registrations;
 pub use serve::{call_deadline, RpcSlot, DEFAULT_CALL_DEADLINE};
 pub use stream::{Item, RpcSubscription, StreamOperation, WRITE_LIMIT};

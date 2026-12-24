@@ -3,16 +3,12 @@
 use kovan::Atom;
 
 mod client;
-mod collections;
-mod index;
 mod nac;
 mod p2p;
 mod query;
 mod rest;
 
 pub use client::{MockCall, MockClient, StoreBackupGate, MOCK_BLOCK, MOCK_SIGNATURE};
-pub use collections::MockCollectionManagementOperations;
-pub use index::{FailingMockIndexOperations, MockIndexOperations};
 pub use nac::{FailingMockNodeAcpOperations, MockNodeAcpOperations};
 pub use p2p::{FailingMockP2POperations, MockP2POperations};
 pub use query::{FailingMockExecutor, MockQueryExecutor};

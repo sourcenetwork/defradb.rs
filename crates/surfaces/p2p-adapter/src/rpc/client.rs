@@ -129,7 +129,11 @@ impl RpcClient {
         Ok(outcome.outcome)
     }
 
-    async fn json<T>(&self, txn: Option<TxnId>, operation: Operation) -> Result<T, CallError>
+    pub(super) async fn json<T>(
+        &self,
+        txn: Option<TxnId>,
+        operation: Operation,
+    ) -> Result<T, CallError>
     where
         T: serde::de::DeserializeOwned,
     {

@@ -82,7 +82,17 @@ impl NodeCore<'_> {
     ) -> Result<IndexDescription> {
         let caller = self.node.admitted_caller(context)?;
         if caller.txn().is_some() {
-            let kind = IndexManager::requested_kind(&fields, unique, vector, fulltext)?;
+            let kind = match IndexManager::requested_kind(&fields, unique, vector, fulltext) {
+                Ok(kind) => kind,
+                Err(refusal) => {
+                    self.node
+                        .txn_registry()
+                        .check_index_create_in_txn_as(&caller, collection)
+                        .await
+                        .map_err(transaction_error)?;
+                    return Err(refusal.into());
+                }
+            };
             return self
                 .node
                 .runner()

@@ -54,7 +54,7 @@ pub mod backup;
 pub mod block;
 pub mod chunk;
 pub mod client;
-pub use client::{Client, DbClient};
+pub use client::{Client, CreateIndex, DbClient};
 pub mod collection;
 pub mod compiled_queries;
 pub use collection::stream::BackfillSource;

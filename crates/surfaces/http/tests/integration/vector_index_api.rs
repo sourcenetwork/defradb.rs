@@ -2,7 +2,7 @@
 //! client's `Vector` config is silently dropped and an ordinary index is built
 //! over the vector field instead.
 
-use defra_http::handlers::index::{GoCreateIndexRequest, GoIndexDescription};
+use db::client::wire::{CreateIndexBody, IndexAnswer};
 use schema::{DistanceMetric, HnswParams, IndexKind, VectorAlgorithm, VectorIndexDescription};
 
 #[test]
@@ -17,7 +17,7 @@ fn a_vector_request_round_trips_gos_field_names() {
             "HNSW": {"M": 32, "EfConstruction": 200, "EfSearch": 100}
         }
     }"#;
-    let request: GoCreateIndexRequest = serde_json::from_str(json).unwrap();
+    let request: CreateIndexBody = serde_json::from_str(json).unwrap();
 
     let vector = request.vector.expect("the vector config must survive");
     assert_eq!(vector.algorithm, VectorAlgorithm::Hnsw);
@@ -35,7 +35,7 @@ fn a_vector_request_round_trips_gos_field_names() {
 #[test]
 fn an_ordinary_request_carries_no_vector() {
     let json = r#"{"Fields": [{"Name": "name"}], "Unique": true}"#;
-    let request: GoCreateIndexRequest = serde_json::from_str(json).unwrap();
+    let request: CreateIndexBody = serde_json::from_str(json).unwrap();
     assert!(request.vector.is_none());
     assert!(request.unique);
 }
@@ -44,10 +44,10 @@ fn an_ordinary_request_carries_no_vector() {
 /// than assuming its request was honoured.
 #[test]
 fn the_response_reports_the_kind() {
-    let described = GoIndexDescription {
+    let described = IndexAnswer {
         name: "by_embedding".to_string(),
         id: 3,
-        fields: vec![defra_http::handlers::index::GoIndexedFieldDescription {
+        fields: vec![db::client::wire::IndexedFieldBody {
             name: "embedding".into(),
             descending: false,
         }],
@@ -74,7 +74,7 @@ fn the_response_reports_the_kind() {
         serde_json::json!(["embedding"])
     );
 
-    let ordinary = GoIndexDescription {
+    let ordinary = IndexAnswer {
         kind: IndexKind::Ordered(schema::OrderedIndexDescription { unique: false }),
         ..described
     };
@@ -86,10 +86,10 @@ fn the_response_reports_the_kind() {
 
 #[test]
 fn an_ordered_response_keeps_the_go_wire_shape() {
-    let described = GoIndexDescription {
+    let described = IndexAnswer {
         name: "Book_title_ASC".to_string(),
         id: 1,
-        fields: vec![defra_http::handlers::index::GoIndexedFieldDescription {
+        fields: vec![db::client::wire::IndexedFieldBody {
             name: "title".to_string(),
             descending: false,
         }],

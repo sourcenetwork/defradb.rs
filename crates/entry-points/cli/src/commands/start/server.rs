@@ -328,6 +328,7 @@ impl Node {
                 client: client.clone(),
                 local_peer_id: p2p_setup.local_peer_id.clone(),
                 signed_writes_only: config.acp.document_type.is_vera(),
+                collection_management: true,
                 query_limits: query_limits(config),
             })
             .await;

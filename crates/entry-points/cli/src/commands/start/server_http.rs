@@ -157,15 +157,12 @@ impl Node {
         }
         info!("Schema, view, dump, encrypted index, backup and block HTTP endpoints enabled");
 
-        let collection_mgmt_adapter =
-            defra_http::collection_mgmt_adapter::CollectionManagementAdapter::new_arc(
+        server = server
+            .with_collection_lookup_arc(defra_http::collection_lookup::DbCollections::new_arc(
                 database.clone(),
-            );
-        server = server.with_collection_mgmt_arc(collection_mgmt_adapter);
+            ))
+            .with_collection_management(true);
         info!("Collection management HTTP endpoints enabled");
-
-        let index_adapter = defra_http::index_adapter::IndexAdapter::new_arc(database.clone());
-        server = server.with_index_arc(index_adapter);
         info!("Index HTTP endpoints enabled");
 
         server = server.with_storage_stats(database.clone());

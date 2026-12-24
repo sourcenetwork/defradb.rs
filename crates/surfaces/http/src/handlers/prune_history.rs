@@ -3,18 +3,12 @@
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
-use serde::Serialize;
+use db::client::serve;
+use db::client::wire::CountAnswer;
 
 use super::txn_header::call_context;
 use crate::identity_extractor::ExtractIdentity;
-use crate::request_scope::bound;
 use crate::router::AppState;
-
-/// How many commits a history prune removed.
-#[derive(Serialize)]
-pub struct PruneHistoryResponse {
-    pub count: usize,
-}
 
 /// Prune each document's history in the collection to the collection's
 /// `@retention(maxDepth: N)`. Checked against the node permission of a
@@ -27,9 +21,10 @@ pub async fn prune_history(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Path(name): Path<String>,
-) -> crate::Result<Json<PruneHistoryResponse>> {
+) -> crate::Result<Json<CountAnswer>> {
     let context = call_context(&identity, &headers)?;
-    let collection_mgmt = bound(state.require_collection_mgmt()?, &context);
-    let count = collection_mgmt.prune_history(&name).await?;
-    Ok(Json(PruneHistoryResponse { count }))
+    let client = state.require_collection_mgmt()?;
+    Ok(Json(
+        serve::prune_history(client.as_ref(), &context, &name).await?,
+    ))
 }

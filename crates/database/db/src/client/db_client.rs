@@ -169,6 +169,83 @@ impl Client for DbClient {
         crate::backup::purge_store_backups_as(context, self.registry.db(), keep).await
     }
 
+    async fn has_collection(&self, context: &RequestContext, name: &str) -> crate::Result<bool> {
+        self.registry.db().has_collection_as(context, name).await
+    }
+
+    async fn list_actions(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<Vec<defra_core::ActionExecution>> {
+        self.registry.db().list_actions_as(context).await
+    }
+
+    async fn delete_collection_versions(
+        &self,
+        context: &RequestContext,
+        version_ids: Vec<String>,
+    ) -> crate::Result<()> {
+        self.registry
+            .db()
+            .delete_collection_versions_batch_as(context, version_ids)
+            .await
+    }
+
+    async fn delete_collections(
+        &self,
+        context: &RequestContext,
+        names: Vec<String>,
+        active_only: bool,
+    ) -> crate::Result<()> {
+        self.registry
+            .db()
+            .delete_collections_as(context, names, active_only)
+            .await
+    }
+
+    async fn prune_history(&self, context: &RequestContext, name: &str) -> crate::Result<usize> {
+        let database = self.registry.db();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (run, context, name) = (Arc::clone(database), context.clone(), name.to_owned());
+            workers::run_on(
+                database.pool(),
+                workers::Target::LeastLoaded,
+                move || async move { run.prune_history_as(&context, &name).await },
+            )
+            .await?
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            database.prune_history_as(context, name).await
+        }
+    }
+
+    async fn create_index(
+        &self,
+        context: &RequestContext,
+        request: super::CreateIndex<'_>,
+    ) -> crate::Result<schema::IndexDescription> {
+        super::index::create(&self.registry, context, request).await
+    }
+
+    async fn list_indexes(
+        &self,
+        context: &RequestContext,
+        collection: Option<&str>,
+    ) -> crate::Result<Vec<crate::index::ClientIndexListing>> {
+        super::index::list(&self.registry, context, collection).await
+    }
+
+    async fn delete_index(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        name: &str,
+    ) -> crate::Result<()> {
+        super::index::delete(&self.registry, context, collection, name).await
+    }
+
     async fn print_dump(&self, context: &RequestContext) -> crate::Result<Vec<String>> {
         self.registry.db().print_dump_as(context).await
     }

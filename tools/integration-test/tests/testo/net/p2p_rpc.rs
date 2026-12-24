@@ -23,7 +23,7 @@ const NODE: u64 = NODE_IDENTITY_BASE + 1;
 const READ: &str = "query { Users { name } }";
 const WRITE: &str = r#"mutation { add_Users(input: [{ name: "Ada" }]) { name } }"#;
 
-fn on(node: &str, identity: Option<u64>) -> Common {
+pub(super) fn on(node: &str, identity: Option<u64>) -> Common {
     Common {
         node: Some(node.into()),
         identity_seed: identity,
@@ -37,7 +37,7 @@ fn nodes(development: bool) -> Vec<Actions> {
 }
 
 /// [`nodes`], the rest of the target as `target` says.
-fn nodes_with(development: bool, target: NewNode) -> Vec<Actions> {
+pub(super) fn nodes_with(development: bool, target: NewNode) -> Vec<Actions> {
     let caller = |name: &str| {
         NewNode {
             network: true,
@@ -80,7 +80,7 @@ fn enable_nac() -> Vec<Actions> {
     ]
 }
 
-fn add_users(author: Option<u64>) -> Actions {
+pub(super) fn add_users(author: Option<u64>) -> Actions {
     AddCollection {
         sdl: "type Users { name: String }".into(),
         common: on("target", author),
@@ -89,7 +89,7 @@ fn add_users(author: Option<u64>) -> Actions {
     .into()
 }
 
-fn ask(identity: Option<u64>, operation: PeerOperation) -> CallPeer {
+pub(super) fn ask(identity: Option<u64>, operation: PeerOperation) -> CallPeer {
     CallPeer {
         target: "target".into(),
         operation,
@@ -132,7 +132,7 @@ fn all_refused() -> Vec<Actions> {
 }
 
 /// What the target holds, read on the target itself.
-fn holds(reader: Option<u64>, query: &str, data: Value) -> Actions {
+pub(super) fn holds(reader: Option<u64>, query: &str, data: Value) -> Actions {
     Request {
         request: query.into(),
         expected_data: data,
@@ -147,7 +147,7 @@ fn users(names: &[&str]) -> Value {
     json!({ "Users": users })
 }
 
-fn run(steps: Vec<Vec<Actions>>) {
+pub(super) fn run(steps: Vec<Vec<Actions>>) {
     let mut case = TestCase::from_actions(steps.into_iter().flatten().collect());
     case.client_types = Some(&[ClientType::InProcess]);
     case.execute();

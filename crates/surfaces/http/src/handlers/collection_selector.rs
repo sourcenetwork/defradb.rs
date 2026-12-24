@@ -72,19 +72,12 @@ impl CollectionSelectorQuery {
     /// `name` mean "restrict to these", so they union. Neither one widens the
     /// selection back out to everything.
     pub fn into_selector_with(self, extra_names: Option<Vec<String>>) -> db::CollectionSelector {
-        let mut names = extra_names;
-        if let Some(name) = self.name {
-            let names = names.get_or_insert_with(Vec::new);
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-
-        db::CollectionSelector {
-            names,
-            version_id: self.version_id,
-            collection_id: self.collection_id,
-            get_inactive: self.get_inactive.unwrap_or(false),
-        }
+        db::CollectionSelector::selecting(
+            extra_names,
+            self.name,
+            self.version_id,
+            self.collection_id,
+            self.get_inactive.unwrap_or(false),
+        )
     }
 }

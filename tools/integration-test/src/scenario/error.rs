@@ -12,6 +12,10 @@ pub enum ScenarioError {
     Filter(#[from] query::documents::Error),
     #[error("invalid expectation matcher: {0}")]
     Matcher(String),
+    /// An answer the action rules out by itself; never the expected error,
+    /// whatever its text holds.
+    #[error("{0}")]
+    Contradicted(String),
     #[error("{0}")]
     Path(String),
     #[error("{0}")]

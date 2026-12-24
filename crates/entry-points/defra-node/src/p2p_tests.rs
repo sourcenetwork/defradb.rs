@@ -1,5 +1,7 @@
 #[path = "../tests/unit/peer_calls.rs"]
 mod peer_calls;
+#[path = "../tests/unit/peer_schema.rs"]
+mod peer_schema;
 #[path = "../tests/unit/peer_streams.rs"]
 mod peer_streams;
 #[path = "../tests/unit/peer_transactions.rs"]

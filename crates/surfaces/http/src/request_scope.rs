@@ -15,7 +15,7 @@ use axum::http::request::Parts;
 use defra_core::RequestContext;
 use query::rest::RestOperations;
 
-use crate::router::{CollectionManagementOperations, IndexOperations, P2POperations};
+use crate::router::P2POperations;
 
 /// The context of the request a handler serves: the one the auth middleware
 /// built, or [`RequestContext::ambient`] on a route served without it.
@@ -58,12 +58,7 @@ macro_rules! for_request {
     };
 }
 
-for_request!(
-    CollectionManagementOperations,
-    IndexOperations,
-    P2POperations,
-    RestOperations,
-);
+for_request!(P2POperations, RestOperations);
 
 /// `handle` serving the request `context` serves.
 pub fn bound<T>(handle: &Arc<T>, context: &RequestContext) -> Arc<T>

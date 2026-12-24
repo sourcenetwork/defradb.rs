@@ -6,10 +6,10 @@
 
 use std::sync::Arc;
 
+use acp::{LocalDocumentACP, MemoryAcpStore};
 use axum::body::Body;
 use axum::http::{header::CONTENT_TYPE, Method, Request, StatusCode};
-use db::{DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB};
-use defra_http::index_adapter::IndexAdapter;
+use db::{DbClient, DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB};
 use defra_http::{Server, ServerConfig};
 use query::pooled::PooledExecutor;
 use query::QueryRunner;
@@ -47,7 +47,11 @@ async fn router() -> (axum::Router, Arc<DB>, workers::Pool) {
     let runner = PooledExecutor::wrap(Arc::new(runner), Some(&pool));
     let router =
         Server::from_arc_with_config(runner, ServerConfig::default(), edge::testing::edge())
-            .with_index_arc(IndexAdapter::new_arc(Arc::clone(&database)))
+            .with_client_arc(Arc::new(DbClient::new(
+                Arc::clone(&registry),
+                Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new()))),
+                query::QueryLimits::default(),
+            )))
             .with_pool(Some(pool.clone()))
             .router()
             .unwrap();

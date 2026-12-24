@@ -1,18 +1,19 @@
-//! Version IDs travel together through DELETE and the real management adapter.
+//! Version IDs travel together through DELETE and the real client API.
 
 use std::sync::Arc;
 
+use acp::{LocalDocumentACP, MemoryAcpStore};
 use axum::body::{to_bytes, Body};
 use axum::http::{header::CONTENT_TYPE, Request, StatusCode};
 use axum::Router;
 use db::{
-    AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB,
+    AutoCommitMutator, DbClient, DbCollectionProvider, DbTransactionRegistry,
+    LensedAutoCommitFetcher, DB,
 };
 use defra_core::RequestContext;
-use defra_http::collection_mgmt_adapter::CollectionManagementAdapter;
 use defra_http::router::AppStateBuilder;
 use document::Document;
-use query::{DocMutator, QueryRunner};
+use query::{DocMutator, QueryLimits, QueryRunner};
 use serde_json::{json, Value};
 use storage::RegolithStore;
 use tower::ServiceExt;
@@ -25,13 +26,20 @@ async fn setup() -> (Arc<DB>, Router) {
     )
     .await
     .unwrap();
+    let registry = Arc::new(DbTransactionRegistry::new(db.clone()));
     let runner = QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(db.clone()),
         DbCollectionProvider::new_arc(db.clone()),
-        Arc::new(DbTransactionRegistry::new(db.clone())),
+        registry.clone(),
+    );
+    let client = DbClient::new(
+        registry,
+        Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new()))),
+        QueryLimits::default(),
     );
     let state = AppStateBuilder::new(Arc::new(runner), edge::testing::edge())
-        .with_collection_mgmt(CollectionManagementAdapter::new_arc(db.clone()))
+        .with_client(Arc::new(client))
+        .with_collection_management(true)
         .build();
     (db, defra_http::create_router_with_state(state))
 }

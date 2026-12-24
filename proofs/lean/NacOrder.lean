@@ -33,6 +33,13 @@ _message helpers. Their trait methods wrap only the existing message into
 HttpError::Operation; the route unwraps that relay before its original status
 classifier. The caller, transaction binding, authority, permission order and
 side effects are unchanged. This model continues to own those decisions.
+The collection, index, lens and view operations no longer go through such a
+wrapper: crates/database/db/src/client/serve/collections.rs,
+crates/database/db/src/client/serve/indexes.rs and
+crates/database/db/src/client/serve/lenses.rs call the core directly, for the
+HTTP handlers and for the P2P operations of
+crates/surfaces/p2p-adapter/src/rpc/schema.rs alike, and the core asks the
+permissions of this model in the transaction or snapshot of its own work.
 NodeACP::transact in crates/engine/acp/src/nac/node_acp/transaction.rs owns only
 the outer ACP error and forwards the caller's typed value or refusal. The
 same callback, future and payload boxes move from crates/database/db/src/nac/write.rs

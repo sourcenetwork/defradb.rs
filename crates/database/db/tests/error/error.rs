@@ -265,3 +265,27 @@ fn se_storage_boundary_keeps_retry_merge_and_wire_classification() {
         }
     }
 }
+
+/// HTTP and P2P render the same answer, so a conflict has one text on both.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.same_results")]
+fn a_conflict_answers_in_one_text_whatever_it_was() {
+    let answer = query::error::ErrorAnswer::from(&Error::Storage(storage::Error::TxnConflict));
+    assert_eq!(answer.message, query::executor::TXN_CONFLICT_MESSAGE);
+    assert_eq!(answer.kind.status(), 409);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.http.worker_failure")]
+fn work_that_did_not_finish_on_its_worker_is_the_nodes_failure() {
+    let answer = |error| query::error::ErrorAnswer::from(&Error::Worker(error));
+    let stopping = answer(workers::Error::ShutDown);
+    assert_eq!(stopping.kind.status(), 503);
+    assert_eq!(stopping.message, "the node is shutting down; try again");
+    let failed = answer(workers::Error::TimedOut);
+    assert_eq!(failed.kind.status(), 500);
+    assert_eq!(
+        failed.message,
+        "the request failed on an internal error; see the node's log"
+    );
+}

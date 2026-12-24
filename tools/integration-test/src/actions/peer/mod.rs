@@ -9,6 +9,7 @@ mod disconnect;
 mod documents_add;
 mod documents_list;
 mod documents_remove;
+mod http_twin;
 mod info;
 mod manage;
 mod push_commit;

@@ -284,13 +284,9 @@ mod tests {
     }
 
     fn server(collection_mgmt: bool) -> Server {
-        let server = Server::new(MockQueryExecutor::new(), edge::testing::edge());
-        match collection_mgmt {
-            true => server.with_collection_mgmt_arc(Arc::new(
-                crate::mock::MockCollectionManagementOperations::new(),
-            )),
-            false => server,
-        }
+        Server::new(MockQueryExecutor::new(), edge::testing::edge())
+            .with_client_arc(Arc::new(crate::mock::MockClient::new()))
+            .with_collection_management(collection_mgmt)
     }
 
     struct Refusing(PurgeRefusal);

@@ -9,6 +9,9 @@
 //! texts are Go's.
 
 mod db_client;
+mod index;
+pub mod serve;
+pub mod wire;
 
 use defra_core::thread_bounds::MaybeSendSync;
 use defra_core::RequestContext;
@@ -18,6 +21,7 @@ use schema::{CollectionSelector, CollectionVersion};
 use crate::{DocRelationship, RelationshipChange};
 
 pub use db_client::DbClient;
+pub use index::CreateIndex;
 
 /// The operations a client asks a node for.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
@@ -105,6 +109,61 @@ pub trait Client: MaybeSendSync {
     #[cfg(not(target_arch = "wasm32"))]
     async fn purge_store_backups(&self, context: &RequestContext, keep: usize)
         -> crate::Result<()>;
+
+    /// Go's `HasCollection`: whether the active collection `name` exists.
+    async fn has_collection(&self, context: &RequestContext, name: &str) -> crate::Result<bool>;
+
+    /// The actions that have not completed successfully.
+    async fn list_actions(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<Vec<defra_core::ActionExecution>>;
+
+    /// Go's `DeleteCollectionVersions`: the versions `version_ids` name, in
+    /// one batch.
+    async fn delete_collection_versions(
+        &self,
+        context: &RequestContext,
+        version_ids: Vec<String>,
+    ) -> crate::Result<()>;
+
+    /// Go's `DeleteCollections`: with `active_only`, the active head version
+    /// of each collection `names` names; without it, every version.
+    async fn delete_collections(
+        &self,
+        context: &RequestContext,
+        names: Vec<String>,
+        active_only: bool,
+    ) -> crate::Result<()>;
+
+    /// Prunes each document's history in the collection `name` to the
+    /// collection's `@retention(maxDepth: N)`, on the worker pool; how many
+    /// commits went. Refused in a transaction.
+    async fn prune_history(&self, context: &RequestContext, name: &str) -> crate::Result<usize>;
+
+    /// Go's `CreateIndex`: defines the index, in the context's transaction
+    /// when it carries one.
+    async fn create_index(
+        &self,
+        context: &RequestContext,
+        request: CreateIndex<'_>,
+    ) -> crate::Result<schema::IndexDescription>;
+
+    /// Go's `GetIndexes`: the indexes of `collection`, or those of every
+    /// collection, in the context's transaction when it carries one.
+    async fn list_indexes(
+        &self,
+        context: &RequestContext,
+        collection: Option<&str>,
+    ) -> crate::Result<Vec<crate::index::ClientIndexListing>>;
+
+    /// Go's `DropIndex`, in the context's transaction when it carries one.
+    async fn delete_index(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        name: &str,
+    ) -> crate::Result<()>;
 
     /// Go's `PrintDump`: every key and value of the store, one line each.
     async fn print_dump(&self, context: &RequestContext) -> crate::Result<Vec<String>>;

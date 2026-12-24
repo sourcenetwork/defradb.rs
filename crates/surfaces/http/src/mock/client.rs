@@ -259,6 +259,87 @@ impl db::Client for MockClient {
         Ok(())
     }
 
+    async fn has_collection(&self, context: &RequestContext, name: &str) -> Result<bool> {
+        self.record("has_collection", context, &[Some(name)]);
+        Ok(true)
+    }
+
+    async fn list_actions(
+        &self,
+        context: &RequestContext,
+    ) -> Result<Vec<defra_core::ActionExecution>> {
+        self.record("list_actions", context, &[]);
+        Ok(Vec::new())
+    }
+
+    async fn delete_collection_versions(
+        &self,
+        context: &RequestContext,
+        version_ids: Vec<String>,
+    ) -> Result<()> {
+        let ids: Vec<_> = version_ids.iter().map(|id| Some(id.as_str())).collect();
+        self.record("delete_collection_versions", context, &ids);
+        Ok(())
+    }
+
+    async fn delete_collections(
+        &self,
+        context: &RequestContext,
+        names: Vec<String>,
+        active_only: bool,
+    ) -> Result<()> {
+        let active_only = active_only.to_string();
+        let mut arguments: Vec<_> = names.iter().map(|name| Some(name.as_str())).collect();
+        arguments.push(Some(&active_only));
+        self.record("delete_collections", context, &arguments);
+        Ok(())
+    }
+
+    async fn prune_history(&self, context: &RequestContext, name: &str) -> Result<usize> {
+        self.record("prune_history", context, &[Some(name)]);
+        Ok(0)
+    }
+
+    /// Answers with the index named as asked, else `idx_<collection>_1`.
+    async fn create_index(
+        &self,
+        context: &RequestContext,
+        request: db::CreateIndex<'_>,
+    ) -> Result<schema::IndexDescription> {
+        self.record(
+            "create_index",
+            context,
+            &[Some(request.collection), request.name.as_deref()],
+        );
+        let name = request
+            .name
+            .unwrap_or_else(|| format!("idx_{}_1", request.collection.to_lowercase()));
+        let mut index = schema::IndexDescription::new(name);
+        index.id = 1;
+        index.unique = request.unique;
+        index.fields = request.fields;
+        Ok(index)
+    }
+
+    async fn list_indexes(
+        &self,
+        context: &RequestContext,
+        collection: Option<&str>,
+    ) -> Result<Vec<db::index::ClientIndexListing>> {
+        self.record("list_indexes", context, &[collection]);
+        Ok(Vec::new())
+    }
+
+    async fn delete_index(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        name: &str,
+    ) -> Result<()> {
+        self.record("delete_index", context, &[Some(collection), Some(name)]);
+        Ok(())
+    }
+
     async fn print_dump(&self, context: &RequestContext) -> Result<Vec<String>> {
         self.record("print_dump", context, &[]);
         Ok(Vec::new())

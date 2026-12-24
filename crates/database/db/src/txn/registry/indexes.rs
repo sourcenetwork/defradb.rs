@@ -37,6 +37,24 @@ impl DbTransactionRegistry {
         .await
     }
 
+    pub(super) async fn check_index_create_in_txn(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        collection: &str,
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let acting = context.clone();
+        let collection = collection.to_owned();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let txn = owned.alone()?;
+                check_access_in(&db, &acting, txn, &collection, NodePermission::IndexCreate).await
+            })
+        })
+        .await
+    }
+
     /// Go's `Collection.DropIndex` in transaction `txn_id`: the index leaves
     /// the definition the transaction sees, and its entries go once it
     /// commits.

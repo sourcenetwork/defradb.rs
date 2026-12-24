@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+mod answer;
+
 /// Errors that can occur in the database layer.
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -148,6 +150,10 @@ pub enum Error {
     /// explicit transaction cannot hold it.
     #[error("history prune cannot run in a transaction")]
     HistoryPruneInTransaction,
+
+    /// A request body the client API refuses before the core sees it.
+    #[error(transparent)]
+    Wire(#[from] crate::client::wire::WireError),
 
     /// A versioned read reached a commit a history prune deleted, so the
     /// version cannot be rebuilt.
