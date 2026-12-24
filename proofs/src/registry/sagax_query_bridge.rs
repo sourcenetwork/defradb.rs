@@ -361,7 +361,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/read/sagax_raw.rs raw_stream_matches, AutocommitScope::begin; crates/engine/query/src/sagax_bridge/exec.rs execute_lowered",
         model_ref: "SagaxBridgeLowering (lake build)",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/sagax_security_boundaries.rs pinned_version_and_toctou_cannot_bypass_acp_via_sagax, a_stale_version_never_answers_on_sagax_and_a_current_one_does",
+        bound_by: "crates/database/db/tests/sagax_security_boundaries.rs a_stale_version_never_answers_on_sagax_and_a_current_one_does",
     },
     Property {
         family: "Sagax query bridge",
@@ -378,8 +378,12 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Lean,
         anchor: "crates/engine/query/src/runner/query/select.rs QueryRunner::execute_select_attempt",
         model_ref: "SagaxBridgeLowering (lake build)",
-        tiers: &[Contract],
-        bound_by: "crates/database/db/tests/sagax_security_boundaries.rs pinned_version_on_the_registry_runner_never_answers_on_sagax",
+        // The tests that bound the pinned-version gate built a policy-less
+        // version a patch later bound to a policy; that path was removed
+        // (a collection's ID commits to its policy), and the tests with it.
+        // The gate is unchanged and no test binds it now.
+        tiers: &[Boundary],
+        bound_by: "",
     },
     Property {
         family: "Sagax query bridge",
@@ -388,7 +392,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/read/sagax_raw.rs raw_stream_matches, AutocommitScope::begin, RawIndexStream::open",
         model_ref: "MC_SagaxAdmission_{Green,Red_NoVersionCheck}.cfg",
         tiers: &[Behavioral],
-        bound_by: "crates/database/db/tests/sagax_security_boundaries.rs a_stale_version_never_answers_on_sagax_and_a_current_one_does, pinned_version_on_the_registry_runner_never_answers_on_sagax",
+        bound_by: "crates/database/db/tests/sagax_security_boundaries.rs a_stale_version_never_answers_on_sagax_and_a_current_one_does",
     },
     Property {
         family: "Sagax query bridge",
@@ -396,8 +400,12 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Tla,
         anchor: "crates/engine/query/src/runner/query/select.rs QueryRunner::execute_select_attempt; crates/database/db/src/read/sagax_raw.rs raw_stream_matches; crates/engine/query/src/runner/remembered.rs QueryRunner::serves_request",
         model_ref: "MC_SagaxAdmission_{Green,Red_NoPinnedGate}.cfg",
-        tiers: &[Behavioral],
-        bound_by: "crates/database/db/tests/sagax_security_boundaries.rs pinned_version_on_the_registry_runner_never_answers_on_sagax, pinned_version_and_toctou_cannot_bypass_acp_via_sagax",
+        // The tests that bound the pinned-version gate built a policy-less
+        // version a patch later bound to a policy; that path was removed
+        // (a collection's ID commits to its policy), and the tests with it.
+        // The gate is unchanged and no test binds it now.
+        tiers: &[Boundary],
+        bound_by: "",
     },
     Property {
         family: "Sagax query bridge",
