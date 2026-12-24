@@ -5,6 +5,24 @@ pub(super) const CRATES: &str = "pg-compat";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        family: "Postgres wire connection loop",
+        name: "body_fits: the signed length covers both its header and all required fields",
+        axis: Lean,
+        anchor: "crates/database/pg-compat/src/wire/connection.rs check_frame_length",
+        model_ref: "PgFrameLength.body_fits",
+        tiers: &[Contract],
+        bound_by: "crates/database/pg-compat/src/wire/connection.rs typed_lengths_include_their_own_header",
+    },
+    Property {
+        family: "Postgres wire connection loop",
+        name: "INV_Length: only the declared message length can admit a typed header",
+        axis: Tla,
+        anchor: "crates/database/pg-compat/src/wire/connection.rs check_frame_length, Connection::next; crates/database/pg-compat/src/wire/process.rs run",
+        model_ref: "MC_PgFrameLength_{Green,Red_HeaderOnly,Red_Buffered}.cfg",
+        tiers: &[Behavioral],
+        bound_by: "tools/integration-test/tests/testo/pg_compat/frames.rs frontend_lengths_cover_the_required_fields",
+    },
+    Property {
         // One task serves a pg-compat connection: one deadline read at the
         // accept bounds the peek, the SSL and GSS refusals and the startup;
         // an extended-protocol error skips to the Sync; a fatal error or a
