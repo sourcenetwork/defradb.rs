@@ -6,6 +6,7 @@ mod aggregates {
     mod top_level;
 }
 mod branchable_directive;
+mod builtin_type_names;
 mod client;
 mod introspection_golden;
 mod client_introspection {

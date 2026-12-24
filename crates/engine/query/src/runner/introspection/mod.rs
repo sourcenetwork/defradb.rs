@@ -780,3 +780,49 @@ mod tests {
         .unwrap()
     }
 }
+
+#[cfg(test)]
+mod reserved_name_tests {
+    use super::*;
+
+    /// Every type the schema registers on its own, beside those a collection
+    /// brings (named after it), is a name a collection may not take; else a
+    /// collection of that name would replace the built-in type.
+    #[test]
+    fn every_built_in_type_name_is_reserved() {
+        let users = CollectionVersion::new(
+            "Users",
+            "v1",
+            "users",
+            vec![
+                schema::FieldDescription::new(
+                    "1",
+                    "name",
+                    schema::FieldKind::string(),
+                    schema::CType::LwwRegister,
+                ),
+                // a numeric array brings the similarity selector and its metric enum
+                schema::FieldDescription::new(
+                    "2",
+                    "embedding",
+                    schema::FieldKind::ScalarArray(schema::ScalarArrayKind::Float32Array),
+                    schema::CType::LwwRegister,
+                ),
+            ],
+        );
+        for collections in [Vec::new(), vec![Arc::new(users)]] {
+            let schema = build_introspection_schema(&collections).unwrap();
+            let unreserved: Vec<&str> = schema
+                .types
+                .keys()
+                .map(String::as_str)
+                .filter(|name| !name.starts_with("Users"))
+                .filter(|name| !schema::definition_validation::is_reserved_collection_name(name))
+                .collect();
+            assert!(
+                unreserved.is_empty(),
+                "built-in types not reserved: {unreserved:?}"
+            );
+        }
+    }
+}

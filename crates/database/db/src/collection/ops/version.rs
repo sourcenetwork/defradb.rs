@@ -396,6 +396,7 @@ impl crate::database::DB {
             // holder first so an unauthorized caller cannot probe its existence
             // or hijack its name binding.
             let name_key = CollectionNameKey::new(&name);
+            let mut held_by_this_collection = false;
             if let Some(holder_bytes) = systemstore.get(&name_key.bytes()).await? {
                 // A binding holds either a version ID or, from before the
                 // binding pointed at one, the holder's serialized schema: read
@@ -417,6 +418,8 @@ impl crate::database::DB {
                     _ => serde_json::from_slice::<CollectionVersion>(&holder_bytes).ok(),
                 };
                 if let Some(holder_schema) = holder_schema {
+                    held_by_this_collection = holder_schema.collection_id == collection_id
+                        && !holder_schema.is_placeholder;
                     if holder_schema.collection_id != collection_id {
                         let holder_cid = (!holder_schema.is_placeholder
                             && !holder_schema.collection_id.is_empty())
@@ -431,6 +434,20 @@ impl crate::database::DB {
                         return Err(Error::CollectionAlreadyExists(name));
                     }
                 }
+            }
+
+            // A synced or restored version reaches here without the checks a
+            // new collection passes; activating one under a built-in type's
+            // name would replace that type in the schema. A concrete
+            // collection that already holds the name from before this check
+            // may still switch between its own versions.
+            if !target_schema.is_active
+                && !held_by_this_collection
+                && schema::definition_validation::is_reserved_collection_name(&name)
+            {
+                return Err(Error::SchemaValidation(
+                    schema::definition_validation::reserved_name_error(&name).into(),
+                ));
             }
 
             // Binding is an activation step, not a temporary patch. Moving
