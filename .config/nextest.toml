@@ -21,6 +21,13 @@ command = { command-line = ".config/build-test-binaries.sh conformance", relativ
 [profile.default]
 slow-timeout = { period = "60s" }
 
+# A Benchmark compares two sub-millisecond queries by their median over 10
+# runs; measured beside the parallel node tests, a busy core flips the result.
+# It takes every test slot, so it runs alone.
+[[profile.default.overrides]]
+filter = "package(integration-test) & binary(testo) & test(/^index::query_performance::/)"
+threads-required = "num-test-threads"
+
 [[profile.default.overrides]]
 filter = "package(integration-test) & binary(testo) & (test(/^node::vector_memory_budget::/) | test(/^node::vector_cache_reclamation::/))"
 test-group = "diskann-nodes"

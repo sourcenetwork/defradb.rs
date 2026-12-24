@@ -57,6 +57,7 @@ pub(crate) async fn write_local(
         target.collection,
         doc,
         Some(modified_fields),
+        stores.staged_downsamples,
     )
     .await
     .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
@@ -114,6 +115,7 @@ pub(crate) async fn write_blocks(
         stores.headstore,
         &built,
         context.batch_session(),
+        Some(&db.owed.requests),
     )
     .await
     .map_err(|error| {

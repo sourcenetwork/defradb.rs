@@ -505,6 +505,13 @@ A string that is not a CID fails with `invalid cid: selected encoding not suppor
 
 Within `_version`, `links` and `heads` can be selected several times under different aliases with different sub-fields, interleaved, and `links(filter: {fieldName: {_eq: "Age"}})` returns only the matching links.
 
+# `defra.query.simple.version.nested_selections`: `_version` renders nested selections and the signature
+
+- **Parents:** ["go.query.simple.version"]
+- **Scenarios:** ["query::simple::with_version_nested::version_renders_selections_nested_in_heads_and_links", "query::simple::with_version_nested::version_filters_and_aliases_a_nested_selection_at_its_own_level", "query::simple::with_version_nested::version_renders_a_missing_nested_signature_as_null", "query::simple::with_version_nested::version_renders_the_commit_signature", "query::simple::with_version_nested::version_orders_a_nested_selection_and_names_its_type"]
+
+A selection nested inside `_version`'s `links` or `heads` is returned as `_commits` returns it, with its own aliases and filter. After a create of `{name: "John", age: 21}` and an update of `age`, `_version { height heads { height heads { height } links { fieldName } } links { fieldName heads { height } } }` returns the height-2 commit with its head at height 1 (no heads, linking `age` and `name`) and its `age` link heading to the height-1 `age` commit, then the height-1 commit with no heads and links to `age` and `name` that have no heads. `heads { ages: links(filter: {fieldName: {_eq: "age"}}) { fieldName } }` returns only the `age` link under `ages`. `heads { asc: links(order: {cid: ASC}) { cid } desc: links(order: {cid: DESC}) { cid } }` returns the same links in opposite orders. `__typename` is `Commit` on a `_version` entry and on its `links` and `heads`, and `Signature` on its `signature`. On a signing node, `_version { signature { type identity } }` returns the commit's signature object (`type: "ES256K"` for a secp256k1 key), not null. A nested `signature` selection under `links` or `heads` returns null when the item holds no signature, while the list-typed `links` and `heads` return an empty list when the item holds none.
+
 # `go.query.simple.similarity.full-scan`: `SIMILARITY` values without an index
 
 - **Parents:** ["go.query.simple.similarity"]
@@ -576,6 +583,13 @@ When an HNSW index's recorded live nodes and deletion waste fit within its searc
 
 Under a local policy, with only Alice's note holding a 3-dimension `vec`, `SIMILARITY(vec: {vector: [1, 0]})` in `Note { ... }` returns no notes to Bob, and in `Author { notes { ... } }` returns the author with no notes, with no error. For Alice both fail with `source and vector must be of the same length. Source: 3, Vector: 2`. The scores are computed after the access check, so a hidden document never changes the answer.
 
+# `defra.query.simple.similarity.protected_vector`: A protected collection's similarity query uses the vector index
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["acp::dac::similarity_routes::a_protected_page_is_the_readers_nearest_notes", "acp::dac::similarity_routes::a_revoked_grant_leaves_the_page_at_the_next_query", "acp::dac::similarity_routes::a_protected_page_after_an_offset_is_the_readers_next_rows", "acp::dac::similarity_routes::a_page_wider_than_the_readers_rows_comes_from_the_collection_read", "acp::dac::similarity_routes::a_protected_fallback_returns_a_readable_note_the_index_never_held", "acp::dac::similarity_routes::an_hnsw_index_returns_the_same_page_as_the_exhaustive_scan", "acp::dac::similarity_routes::an_anonymous_explain_reveals_nothing_about_hidden_documents", "acp::dac::similarity_routes::an_app_read_validator_refuses_every_row_without_a_warning", "acp::dac::similarity_routes::a_protected_root_join_drains_without_waiting_on_a_hidden_page", "acp::dac::similarity_routes::a_joined_explain_counts_only_the_rows_the_reader_may_read", "acp::dac::similarity_routes::a_fallen_back_explain_does_not_count_the_hidden_index_entries", "acp::dac::similarity_routes::a_point_read_explain_does_not_count_a_hidden_index_entry"]
+
+A top-level `SIMILARITY` query on a collection under a document policy, or under an app read validator, that meets the vector-index routing conditions (no non-empty filter, a present limit, ordered descending by its one similarity field, no `showDeleted`, and not a chunk-embedded similarity on a protected collection) uses the collection's vector index like an unprotected one: it returns up to the `limit` (after `offset`) documents the reader may read, exactly the `limit` when that many readable documents remain after the offset, ordered by similarity as an unprotected query of the same shape orders them, and carries no `VECTOR_INDEX_UNUSED` warning. A query that fails a routing condition does not route and, when a selected similarity field has a vector index, carries `VECTOR_INDEX_UNUSED` with that field and the condition's reason as an unprotected query does; a protected chunk-embedded similarity carries reason `filter`. When the reader may read some of the collection, the search widens past the hidden documents the index returns until the page is full; it falls back to scoring every document only when the index runs out of candidates. A reader who may read nothing gets an empty page, and a reader who may read everything gets the same page as on an unprotected collection. Under `@explain(type: execute)` a routed scan reports `indexFetches` equal to the entries of the rows the read check let through, never the raw count across widening passes, so hidden vectors leave no trace. A scan that read the collection instead (the index ran out of candidates, or the query is a point read by `docID`) reports `indexFetches` 0 and names no `vectorIndex`, however many hidden documents the index held. The access decision is taken at the query's snapshot: a grant or revoke that commits before the query changes what it returns. The ordered page follows the index as it does on an unprotected collection: an approximate index can differ from the exhaustive one exactly as it can there, and a Flat index scores vectors normalized and narrowed to `f32` and omits cosine vectors with no usable direction (a zero vector or squared length below 1e-30) as it does there.
+
 # `defra.query.filter.input-validation`: Filters are checked against their generated input types
 
 - **Parents:** ["go.query.simple.filter"]
@@ -611,3 +625,17 @@ This also applies inside explicit transactions. Malformed GraphQL still reports
 `Syntax Error GraphQL` when the request contains variables. Rust reports the
 first variable-position mismatch; Go may report several. The Go baseline
 does not recognize the executable `@skip` directive.
+
+# `defra.query.aggregate.sum.signed_boundary`: Top-level sums keep the signed boundary
+
+- **Parents:** ["go.query.simple.aggregate"]
+- **Scenarios:** ["query::float_json_boundary::top_level_sum_signed_boundary", "query::float_json_boundary::top_level_sum_signed_boundary_volcano"]
+
+A top-level `SUM` over a Float value of `2^63` returns that finite value rather than `i64::MAX`. An Int sum of `i64::MAX` remains that exact integer. Whole Float totals inside the signed range and empty Float sums retain integer JSON spelling.
+
+# `defra.query.simple.similarity.stored_values`: `SIMILARITY` scores the 32-bit values a `[Float32!]` field stores
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_stored_values::a_filtered_score_is_the_stored_value", "query::simple::with_similarity_stored_values::selecting_the_vector_does_not_change_the_score", "query::simple::with_similarity_stored_values::a_search_the_index_answers_scores_the_stored_value", "query::simple::with_similarity_stored_values::a_filter_on_the_vector_matches_its_decimal_values"]
+
+`SIMILARITY` over a `[Float32!]` field reads each element as the 32-bit value the field stores, as Go does (`float64` of the `float32`), not as the shortest decimal that value renders as. A `[0.1, 0, 0]` embedding scored against `[1, 0, 0]` under `DOT` is `0.10000000149011612`, not `0.1`. The score is the same whether the query filters (so the scan scores it), is answered by the vector index, or also selects the vector, which still renders as `[0.1, 0, 0]`; a filter on the vector's elements still compares them as the decimals they render as (`embedding: {_any: {_eq: 0.3}}` matches a stored `0.3`). The same holds for a chunked embedding, for the article ranked by its chunks and for each passage (`defra.chunk.rank.stored_values`).

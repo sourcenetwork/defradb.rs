@@ -134,6 +134,17 @@ fn p2_p_document_add_and_remove_multiple() {
                 ..Default::default()
             }
             .into(),
+            // Peerless writes do not publish or hold a pinc fanout join, so
+            // db0 joins doc0_0 to observe db1's JOINED and LEFT topic events.
+            AddDocumentSubscription {
+                doc_ids: vec![Text::reference("doc0_0")],
+                common: Common {
+                    node: Some("db0".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
             AddDocumentSubscription {
                 doc_ids: vec![Text::reference("doc0_0"), Text::reference("doc0_1")],
                 common: Common {
@@ -433,6 +444,17 @@ fn p2_p_document_add_and_remove_single() {
                 target: "db0".into(),
                 common: Common {
                     node: Some("db1".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            // Peerless writes do not publish or hold a pinc fanout join, so
+            // db0 joins doc0_0 to observe db1's JOINED and LEFT topic events.
+            AddDocumentSubscription {
+                doc_ids: vec![Text::reference("doc0_0")],
+                common: Common {
+                    node: Some("db0".into()),
                     ..Default::default()
                 },
                 ..Default::default()

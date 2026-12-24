@@ -12,9 +12,6 @@
 mod batch;
 pub mod broadcast;
 mod heads;
-mod pooled_repusher;
-
-pub use pooled_repusher::pooled_se_repusher;
 
 use async_trait::async_trait;
 use defra_core::RequestContext;
@@ -40,6 +37,7 @@ use crate::block::builder::{build_blocks_from_document, BlockResult};
 use crate::block::reader::read_latest_composite_block;
 use crate::database::DB;
 use crate::event::emission::FollowedParent;
+use crate::merge::se_repusher::SeArtifactRepusher;
 use crate::write::autocommit::AutoCommitMutator;
 
 trait ResolveFollowedParent: FnOnce() -> FollowedParent {}
@@ -100,23 +98,6 @@ fn marker_broadcast_status(error: Option<String>) -> BroadcastStatus {
 pub struct BroadcastSeOptions {
     pub encryption_key: Option<Zeroizing<Vec<u8>>>,
     pub identity_pubkey: Option<Vec<u8>>,
-}
-
-/// Regenerates and re-pushes searchable-encryption artifacts for a document to
-/// the collection's replicators.
-///
-/// Mirrors Go's `Coordinator.retrySEArtifacts` (`internal/se/coordinator_retry.go`):
-/// the producer never stores SE artifacts locally, so on reconnect it regenerates
-/// them from the document's current field values and re-pushes. Object-safe so the
-/// embedded retry loop and the `defra_p2p_replicator_retry` FFI call can drive SE
-/// re-push without naming the transport type.
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-pub trait SeArtifactRepusher: defra_core::thread_bounds::MaybeSendSync {
-    /// Regenerate SE artifacts for `doc_id` in `collection_id` and push them to
-    /// the collection's replicators. A no-op when the collection has no encrypted
-    /// indexes, no SE key is provisioned, or the document is absent.
-    async fn regenerate_and_push_se_artifacts(&self, collection_id: &str, doc_id: &str);
 }
 
 /// Document mutator that broadcasts changes to P2P network.
@@ -400,6 +381,7 @@ impl BroadcastMutator {
             async move {
                 for (block, collection_id, collection_name) in blocks {
                     log_broadcast_failure(
+                        &sync,
                         &broadcast_with_creator(
                             &sync,
                             bus.as_ref(),
@@ -525,6 +507,7 @@ impl BroadcastMutator {
                 )
                 .await;
                 log_broadcast_failure(
+                    &sync,
                     &broadcast_with_creator(
                         &sync,
                         bus.as_ref(),
@@ -538,6 +521,7 @@ impl BroadcastMutator {
 
                 if let Some(col_block_result) = branchable_data {
                     log_broadcast_failure(
+                        &sync,
                         &broadcast_with_creator(
                             &sync,
                             bus.as_ref(),
@@ -865,6 +849,7 @@ impl DocMutator for BroadcastMutator {
 
                 // Announce the composite on its topics, once, as Go does
                 log_broadcast_failure(
+                    &sync,
                     &broadcast_with_creator(
                         &sync,
                         bus.as_ref(),
@@ -879,6 +864,7 @@ impl DocMutator for BroadcastMutator {
                 // For branchable collections, also broadcast the collection block.
                 if let Some(col_block_result) = branchable_data {
                     log_broadcast_failure(
+                        &sync,
                         &broadcast_with_creator(
                             &sync,
                             bus.as_ref(),
@@ -1116,6 +1102,7 @@ impl DocMutator for BroadcastMutator {
                                 .await;
 
                                 log_broadcast_failure(
+                                    sync,
                                     &broadcast_with_creator(
                                         sync,
                                         bus.as_ref(),
@@ -1129,6 +1116,7 @@ impl DocMutator for BroadcastMutator {
 
                                 if let Some(col_block_result) = branchable_data {
                                     log_broadcast_failure(
+                                        sync,
                                         &broadcast_with_creator(
                                             sync,
                                             bus.as_ref(),
@@ -1360,6 +1348,7 @@ impl DocMutator for BroadcastMutator {
 
                 // Announce on the topics, once, as Go does
                 log_broadcast_failure(
+                    &sync,
                     &broadcast_with_creator(
                         &sync,
                         bus.as_ref(),
@@ -1374,6 +1363,7 @@ impl DocMutator for BroadcastMutator {
                 // For branchable collections, also broadcast the collection block.
                 if let Some(col_block_result) = branchable_data {
                     log_broadcast_failure(
+                        &sync,
                         &broadcast_with_creator(
                             &sync,
                             bus.as_ref(),

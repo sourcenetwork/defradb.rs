@@ -120,14 +120,13 @@ fn selected_actor_nac_revocation_conflicts_with_node_owned_grant() {
         let (node, node_did, doc) = fixture().await;
         let manager = node.nac_manager().clone();
         let owner_did = Did::new(&node_did).unwrap();
-        node.on_acp(move || async move {
-            manager
-                .enable(&owner_did)
-                .await
-                .map_err(crate::Error::NacInit)?;
-            Ok(())
-        })
+        workers::run_on(
+            node.acp_pool(),
+            workers::Target::LeastLoaded,
+            move || async move { manager.enable(&owner_did).await },
+        )
         .await
+        .unwrap()
         .unwrap();
         node.with_identity(Did::new(&node_did).unwrap())
             .add_nac_actor_relationship(acp::NodePermission::CollectionGet.as_str(), OWNER)

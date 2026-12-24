@@ -31,19 +31,13 @@ use tracing::{debug, info, warn};
 use p2p::rt::oneshot;
 
 use super::addr::advertised;
-use super::config::PincAllowlistConfig;
-use super::endpoint::NucleiIo;
+use super::config::{PincAllowlistConfig, PincEndpointConfig};
+use super::endpoint::{limits, NucleiIo};
 use super::hub_carrier::{accept_until, HubCarriers, Serves};
 use super::hub_members::{HubMembers, HubRefusals};
 use super::identity::pinc_identity;
 use super::services::ALPN_MUX;
 use super::{Error, Result};
-
-/// The largest payload one topic message carries: pinc's default, and
-/// gossipsub's too. A publish over it fails with `GossipTooLarge`, and the
-/// KMS splits a key batch whose reply would be larger
-/// ([`PincTransport::max_raw_publish`](super::PincTransport)).
-pub(super) const MAX_TOPIC_MESSAGE: usize = 64 * 1024;
 
 /// The most stream carriers the relay holds at once. The closure form of the
 /// host's carriers ([`pinc::relay::CarrierFns`]) costs a poll per operation
@@ -51,17 +45,6 @@ pub(super) const MAX_TOPIC_MESSAGE: usize = 64 * 1024;
 /// pinc's own table divided by four, and a hub past it closes a carrier
 /// after its handshake while the carriers that are up keep working.
 const MAX_CARRIERS: usize = 256;
-
-/// The endpoint's sizes: `connections` sessions, room for a topic per
-/// document (pinc's ceiling), and [`MAX_TOPIC_MESSAGE`].
-pub(super) fn limits(connections: usize) -> pinc::Limits {
-    pinc::Limits {
-        connections,
-        topics: 4096,
-        topic_message: MAX_TOPIC_MESSAGE,
-        ..pinc::Limits::default()
-    }
-}
 
 /// How a hub runs.
 #[derive(Clone)]
@@ -326,7 +309,10 @@ pub async fn spawn_hub(
                     .identity(identity)
                     .alpn(ALPN_MUX)
                     .local_addr(local)
-                    .limits(limits(pinc::Limits::default().connections))
+                    .limits(limits(
+                        pinc::Limits::default().connections,
+                        PincEndpointConfig::MAX_TOPICS,
+                    ))
                     .acp(members.clone())
                     .hub(),
                 Err(error) => {
@@ -334,7 +320,7 @@ pub async fn spawn_hub(
                     return;
                 }
             };
-            if config.relaying() {
+            let relay = if config.relaying() {
                 let opened = config
                     .carriers_opened
                     .clone()
@@ -351,29 +337,21 @@ pub async fn spawn_hub(
                 let relay = pinc::relay::Relay::builder()
                     .access(members)
                     .limits(relay_limits());
-                let built = base.relay_role(relay, carriers.carrier_fns()).build_io(io);
-                serve_hub(
-                    built,
-                    direct,
-                    config.public_addrs.clone(),
-                    listeners,
-                    config.relaying(),
-                    ready_tx,
-                    closing,
-                )
-                .await;
+                Some((relay, carriers.carrier_fns()))
             } else {
-                serve_hub(
-                    base.build_io(io),
-                    direct,
-                    config.public_addrs.clone(),
-                    listeners,
-                    config.relaying(),
-                    ready_tx,
-                    closing,
-                )
-                .await;
-            }
+                None
+            };
+            let built = base.optional_relay_role(relay).build_io(io);
+            serve_hub(
+                built,
+                direct,
+                config.public_addrs.clone(),
+                listeners,
+                config.relaying(),
+                ready_tx,
+                closing,
+            )
+            .await;
         })
         .within(Duration::MAX);
     let (ticket, carriers) = ready_rx.await.map_err(|_| {
@@ -423,20 +401,22 @@ async fn serve_hub<H, D>(
         false => Vec::new(),
     };
     let _ = ready.send(Ok((addr.ticket(), carriers)));
-    let runner = ep.clone();
-    // The hub's !Send endpoint lives on this pinned edge thread; its run
-    // loop, which also drives the relay role, stays on it too.
-    #[allow(clippy::disallowed_methods)]
-    let run = nuclei::spawn_local(async move {
-        if let Err(error) = runner.run().await {
-            warn!(%error, "pinc hub failed");
+    // Only run() drives relay I/O, including the shutdown grace period.
+    // Keep both futures scoped to the hub so joining it releases the socket.
+    let shutdown = async {
+        closing.closing().await;
+        if let Some(stats) = ep.relay_stats() {
+            info!(?stats, "pinc hub relay stopping");
         }
-    });
-    closing.closing().await;
-    if let Some(stats) = ep.relay_stats() {
-        info!(?stats, "pinc hub relay stopping");
+        ep.close().await;
+    };
+    nuclei::select! {
+        result = ep.run() => {
+            if let Err(error) = result {
+                warn!(%error, "pinc hub failed");
+            }
+        },
+        _ = shutdown => {}
     }
-    ep.close().await;
-    drop(run);
     debug!(relaying, "pinc hub stopped");
 }

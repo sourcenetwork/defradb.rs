@@ -125,7 +125,18 @@ fn an_export_writes_a_block_backup_in_the_only_format() {
     let path = cstr(&file.to_string_lossy());
     let car = cstr("car");
     ok(unsafe {
-        crate::backup::defra_backup_export(source, path.as_ptr(), ptr::null(), car.as_ptr(), 0, 0)
+        crate::backup::defra_backup_export(
+            source,
+            path.as_ptr(),
+            ptr::null(),
+            car.as_ptr(),
+            0,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+        )
     });
     assert_eq!(
         crate::test_support::backup_collections(&file),
@@ -142,6 +153,10 @@ fn an_export_writes_a_block_backup_in_the_only_format() {
             ptr::null(),
             xml.as_ptr(),
             0,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
             0,
         )
     });

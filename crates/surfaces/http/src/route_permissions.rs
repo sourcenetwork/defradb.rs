@@ -132,9 +132,7 @@ mod tests {
         let without = |path: &str, method: &str| -> Vec<Route> {
             ROUTES
                 .iter()
-                .filter(|row| {
-                    !(row.path == path && row.method.as_ref().map(Method::as_str) == Some(method))
-                })
+                .filter(|row| !(row.path == path && row.method.as_str() == method))
                 .cloned()
                 .collect()
         };
@@ -210,8 +208,8 @@ mod tests {
                     let listed = rows.iter().any(|row| {
                         row.path == path
                             && match method {
-                                None => row.method.is_none(),
-                                Some(method) => row.method.as_ref() == Some(method),
+                                None => false,
+                                Some(method) => row.method == *method,
                             }
                     });
                     if !listed {
@@ -392,20 +390,6 @@ mod tests {
                     row.method
                 );
             }
-        }
-    }
-
-    /// Only the GraphQL websocket takes every method; every other row names
-    /// one, so the document can list an operation per method.
-    #[test]
-    fn only_the_websocket_route_takes_every_method() {
-        for row in ROUTES {
-            assert_eq!(
-                row.method.is_none(),
-                row.path == "/api/v0/graphql/ws",
-                "{} has an unexpected method wildcard",
-                row.path
-            );
         }
     }
 }

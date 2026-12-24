@@ -31,14 +31,14 @@ identity = { path = "../../building-blocks/identity" }
 vera-delegation = { path = "../../engine/vera-delegation" }
 kms = { path = "../../database/kms" }
 p2p = { path = "../../database/p2p", features = ["kms"] }
-defra-pinc = { path = "../../database/pinc" }
+defra-pinc = { path = "../../database/pinc", features = ["hub"] }
 defra-p2p-adapter = { path = "../../surfaces/p2p-adapter", default-features = false, features = ["pinc"] }
 defra-http = { path = "../../surfaces/http" }
 edge = { path = "../../foundation/edge" }
 # The worker pool the node's data path runs on.
 workers = { path = "../../foundation/workers" }
 query = { path = "../../engine/query" }
-db = { path = "../../database/db" }
+db = { path = "../../database/db", features = ["p2p"] }
 schema = { path = "../../foundation/schema" }
 events = { path = "../../foundation/events" }
 lens = { path = "../../foundation/lens" }
@@ -62,7 +62,7 @@ async-trait = { workspace = true }
 # Serialization
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml = "0.9"
+serde-saphyr = { workspace = true, features = ["serialize"] }
 
 # Logging
 tracing = { workspace = true }
@@ -113,6 +113,7 @@ rlimit = "0.11"
 libc = "0.2"
 
 [features]
+yubikey = ["keyring/yubikey", "identity/keyring-signing"]
 default = []
 release-full = ["postgres", "vera", "orbis"]
 postgres = ["dep:pg-compat"]

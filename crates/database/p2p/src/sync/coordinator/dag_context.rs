@@ -8,6 +8,15 @@ use crate::sync::manager::SyncEvent;
 use crate::transport::PeerId;
 use crate::ExplicitReplayAuthorization;
 
+#[derive(Clone)]
+struct CollectionResolver(Arc<dyn crate::sync::head_provider::DocumentHeadProvider>);
+
+impl std::fmt::Debug for CollectionResolver {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CollectionResolver")
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct BlockContext {
     pub(crate) collection_id: Option<String>,
@@ -35,6 +44,7 @@ pub(crate) struct DagFetchContext {
     alternate_providers: Vec<PeerId>,
     pub(crate) is_explicit_replicator: bool,
     explicit_replicator_collections: Option<Vec<String>>,
+    collection_resolver: Option<CollectionResolver>,
     pub(crate) explicit_replay_authorization: Option<ExplicitReplayAuthorization>,
     pending_lease: Option<crate::sync::manager::PendingDagLease>,
     peer_permit: crate::sync::DagFetchPeerPermit,
@@ -45,9 +55,18 @@ pub(crate) struct DagFetchContext {
     discovered_prefix: usize,
     /// The tracker a fetch looks providers up in, when its caller has one.
     peer_state: Option<Arc<crate::sync::peer_state::PeerStateTracker>>,
-    /// Merged blocks of this document held here, named to providers so
-    /// they leave out history this node already holds.
+    /// Blocks of this document held here with their whole closures, named to
+    /// providers so they leave out history this node already holds.
     haves: Vec<Cid>,
+    /// Blocks of this document held here without their whole closures,
+    /// named so providers walk through them without sending them.
+    present: Vec<Cid>,
+    /// Once a root-named reply lands Complete or Partial, later requests of
+    /// this fetch ask for the missing frontier at a cut instead: a capped
+    /// root-named reply would make them traverse the same prefix again. A
+    /// shed, deferred, size-limited or failed window leaves the flag clear so
+    /// the retry or next provider can still name the root.
+    rooted_frontier_only: bool,
 }
 
 impl DagFetchContext {
@@ -65,6 +84,7 @@ impl DagFetchContext {
             alternate_providers: Vec::new(),
             is_explicit_replicator: false,
             explicit_replicator_collections: None,
+            collection_resolver: None,
             explicit_replay_authorization: None,
             pending_lease: None,
             peer_permit: Default::default(),
@@ -73,6 +93,8 @@ impl DagFetchContext {
             peer_state: None,
             discovered_prefix: 0,
             haves: Vec::new(),
+            present: Vec::new(),
+            rooted_frontier_only: false,
         }
     }
 
@@ -81,8 +103,69 @@ impl DagFetchContext {
         self
     }
 
+    pub(crate) fn with_collection_resolver(
+        mut self,
+        provider: Arc<dyn crate::sync::head_provider::DocumentHeadProvider>,
+    ) -> Self {
+        self.collection_resolver = Some(CollectionResolver(provider));
+        self
+    }
+
+    pub(crate) async fn resolve_collection_from_block(
+        &mut self,
+        data: &[u8],
+    ) -> crate::error::Result<()> {
+        let Some(resolver) = self.collection_resolver.as_ref() else {
+            self.fill_missing_from_block(data);
+            return Ok(());
+        };
+        let version = block_context_from_data(data)
+            .collection_id
+            .unwrap_or_default();
+        let stable = if version.is_empty() {
+            None
+        } else {
+            resolver.0.collection_id_for_version(&version).await?
+        };
+        if let Some(stable) = stable.filter(|id| !id.is_empty()) {
+            self.set_collection_id(stable);
+        } else {
+            if self.collection_id.is_empty() {
+                self.collection_id = version;
+            }
+            // An unknown definition can still be merged, but proves no grant.
+            self.is_explicit_replicator = false;
+        }
+        Ok(())
+    }
+
     pub(crate) fn haves(&self) -> &[Cid] {
         &self.haves
+    }
+
+    pub(crate) fn with_held(mut self, held: crate::message::HeldCids) -> Self {
+        self.haves = held.haves;
+        self.present = held.present;
+        self
+    }
+
+    pub(crate) fn present(&self) -> &[Cid] {
+        &self.present
+    }
+
+    pub(crate) fn rooted_frontier_only(&self) -> bool {
+        self.rooted_frontier_only
+    }
+
+    pub(crate) fn set_rooted_frontier_only(&mut self) {
+        self.rooted_frontier_only = true;
+    }
+
+    pub(crate) fn held(&self) -> crate::message::HeldCids {
+        crate::message::HeldCids {
+            haves: self.haves.clone(),
+            present: self.present.clone(),
+        }
     }
 
     pub(crate) fn with_alternate_providers(mut self, providers: Vec<PeerId>) -> Self {
@@ -284,6 +367,11 @@ impl DagFetchContext {
                 self.collection_id = collection_id;
             }
         }
+        self.refresh_explicit_replicator_from_collection();
+    }
+
+    pub(crate) fn set_collection_id(&mut self, collection_id: String) {
+        self.collection_id = collection_id;
         self.refresh_explicit_replicator_from_collection();
     }
 

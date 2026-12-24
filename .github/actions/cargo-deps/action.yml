@@ -1,0 +1,160 @@
+name: Cargo dependency cache
+description: >-
+  Restores the crates.io index and .crate archives and every git dependency
+  the job's lockfiles name, fetches only what is missing once, then makes
+  later cargo steps run offline so a build never depends on GitHub or
+  crates.io. Separate from kache: this caches sources, not build outputs.
+
+inputs:
+  save:
+    description: Whether to save the cache on a miss (only main does)
+    required: false
+    default: 'false'
+  offline:
+    description: >-
+      Set CARGO_NET_OFFLINE for later steps. Off where a cargo subcommand
+      fetches crates outside any lockfile (cargo-dylint's driver).
+    required: false
+    default: 'true'
+  lockfiles:
+    description: >-
+      Newline-separated Cargo.lock paths whose contents key the cache. Every
+      listed lockfile must exist, and the Cargo.toml beside each is fetched
+      on every run (offline first, online fallback). Jobs that build other
+      workspaces add their lockfiles; a job whose trees are not at the
+      workspace root (perf-pr) passes the prefixed paths so the hash still
+      matches main's.
+    required: false
+    default: |
+      Cargo.lock
+      tools/lenses/Cargo.lock
+      tools/integration-test/test-lenses/set_default/Cargo.lock
+  extra-manifests:
+    description: >-
+      Newline-separated Cargo.toml paths, every one of which must exist,
+      fetched on every run (hit or miss) but not in the cache key: trees
+      built beside the workspace whose lockfile may differ from the keyed
+      ones (perf-pr's base, c-api's extracted base).
+    required: false
+    default: ''
+  cache-group:
+    description: >-
+      Name of the lockfile set this job caches, part of the key and the
+      stream the main-only prune keeps newest per OS and cache group. Jobs
+      that save their own lockfile set pass a distinct group so pruning
+      keeps that set's newest entry too.
+    required: false
+    default: default
+
+runs:
+  using: composite
+  steps:
+    # Jobs fetching the same lockfiles use the same key, so a lockfile bump
+    # restores the newest older cache through restore-keys and fetches only
+    # the delta. Only main saves (SAVE_CACHE), as with the other caches in
+    # ci.yml, and every job on a platform that uses the default lockfile set
+    # shares one cache group, so the main-only prune in
+    # .github/workflows/cargo-deps-prune.yml keeps one entry per OS and group.
+    # git/checkouts is kept too: a git dependency's submodules (commonware's
+    # forge-std) live only in its checkout, and cargo cannot fetch them offline.
+    #
+    # This runs after Swatinem/rust-cache so the complete set wins over the
+    # cleaned registry and git cache rust-cache restores. It saves before the
+    # build, so rust-cache's post-job cleaning never touches what is saved
+    # here. Keep it in front of every cargo step that compiles.
+    #
+    # Separate from kache and sccache: those cache compiled artifacts, this
+    # caches sources under its own key and version in the same runner cache
+    # service. kache-promote copies S3 objects under ci/kache and never
+    # touches these entries, so the two cannot race or duplicate each other.
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ~/.cargo/git/checkouts
+        key: cargo-deps-v3-${{ runner.os }}-${{ inputs.cache-group }}-${{ hashFiles(inputs.lockfiles) }}
+        restore-keys: |
+          cargo-deps-v3-${{ runner.os }}-${{ inputs.cache-group }}-
+
+    # Every tree is checked offline first, so a hit costs no network; a miss,
+    # a partial restore or anything the cache lacks fetches online.
+    - name: Fetch Cargo dependencies
+      shell: bash
+      env:
+        CARGO_NET_OFFLINE: 'false'
+        CARGO_NET_RETRY: '5'
+        LOCKFILES: ${{ inputs.lockfiles }}
+        EXTRA_MANIFESTS: ${{ inputs.extra-manifests }}
+      run: |
+        set -euo pipefail
+        # The sources come from GitHub and crates.io; a transient 502 must not
+        # fail the job before the offline build even starts.
+        fetch() {
+          local attempt
+          for attempt in 1 2 3; do
+            if "$@"; then
+              return 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::$* failed (attempt $attempt/3); retrying in $((attempt * 10))s"
+              sleep $((attempt * 10))
+            fi
+          done
+          return 1
+        }
+        # Root first, then the other workspaces this checkout has; one git
+        # db and one registry index serve them all. Extra manifests are not
+        # in the key: a base tree whose lockfile changed fetches its delta.
+        # Collected in the main shell so a failure propagates to the step and
+        # cargo does not inherit the manifest list on stdin.
+        manifests=()
+        while IFS= read -r lockfile; do
+          lockfile="${lockfile%$'\r'}"
+          [ -n "$lockfile" ] || continue
+          if [ ! -f "$lockfile" ]; then
+            echo "::error::cargo-deps: lockfile not found: $lockfile" >&2
+            exit 1
+          fi
+          manifest="$(dirname -- "$lockfile")/Cargo.toml"
+          if [ ! -f "$manifest" ]; then
+            echo "::error::cargo-deps: no Cargo.toml beside lockfile $lockfile" >&2
+            exit 1
+          fi
+          manifests+=("$manifest")
+        done <<< "$LOCKFILES"
+        while IFS= read -r manifest; do
+          manifest="${manifest%$'\r'}"
+          [ -n "$manifest" ] || continue
+          if [ ! -f "$manifest" ]; then
+            echo "::error::cargo-deps: extra manifest not found: $manifest" >&2
+            exit 1
+          fi
+          manifests+=("$manifest")
+        done <<< "$EXTRA_MANIFESTS"
+        if [ "${#manifests[@]}" -gt 0 ]; then
+          for manifest in "${manifests[@]}"; do
+            if CARGO_NET_OFFLINE=true cargo fetch --locked --manifest-path "$manifest"; then
+              continue
+            fi
+            fetch cargo fetch --locked --manifest-path "$manifest"
+          done
+        fi
+
+    - name: Save Cargo dependency cache
+      if: inputs.save == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ~/.cargo/git/checkouts
+        key: ${{ steps.restore.outputs.cache-primary-key }}
+
+    - name: Build offline
+      if: inputs.offline == 'true'
+      shell: bash
+      run: echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"

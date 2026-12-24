@@ -91,7 +91,7 @@ impl Node {
         node
     }
 
-    fn runner(&self) -> QueryRunner<LensedAutoCommitFetcher> {
+    fn runner(&self) -> QueryRunner {
         QueryRunner::with_provider(
             LensedAutoCommitFetcher::new(self.db.clone()),
             DbCollectionProvider::new_arc(self.db.clone()),

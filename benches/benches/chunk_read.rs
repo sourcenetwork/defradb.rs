@@ -56,7 +56,7 @@ const SDL: &str = r#"
     }
 "#;
 
-type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
+type Runner = QueryRunner;
 
 #[derive(Clone, Copy)]
 enum Shape {

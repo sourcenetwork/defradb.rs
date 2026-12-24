@@ -141,6 +141,7 @@ pub(super) async fn export(database: &Arc<DB>, include_keys: bool) -> db::Result
     let options = ExportOptions {
         collections: Vec::new(),
         include_keys,
+        ..Default::default()
     };
     let mut stream = db::backup::export_backup(database, options).await?;
     let mut file = Vec::new();
@@ -156,6 +157,7 @@ async fn refused(database: &Arc<DB>, include_keys: bool) -> db::Error {
     let options = ExportOptions {
         collections: Vec::new(),
         include_keys,
+        ..Default::default()
     };
     match db::backup::export_backup(database, options).await {
         Ok(_) => panic!("the export is refused before its first byte"),
@@ -375,6 +377,7 @@ fn an_export_writes_blocks_links_first_and_reads_one_moment() {
         let options = ExportOptions {
             collections: Vec::new(),
             include_keys: false,
+            ..Default::default()
         };
         let mut stream = db::backup::export_backup(&database, options).await.unwrap();
         // Written once the export has begun: not in its snapshot.
@@ -441,6 +444,7 @@ fn an_export_of_an_unknown_collection_is_refused_before_any_byte() {
         let options = ExportOptions {
             collections: vec!["Invalid".into()],
             include_keys: false,
+            ..Default::default()
         };
         let Err(error) = db::backup::export_backup(&database, options).await else {
             panic!("an unknown collection is refused");
@@ -560,9 +564,9 @@ fn an_export_refuses_a_document_the_downsample_gc_pruned() {
     .unwrap();
 }
 
-/// A `@branchable` collection's version records say so: without a governance
-/// root its definition block does not, so an import has nothing else to
-/// learn it from. A plain collection's records leave the key out.
+/// A `@branchable` collection's version records say so, as a file written
+/// before its definition block carried the flag needs. A plain collection's
+/// records leave the key out.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.format.state")]
 fn an_export_marks_a_branchable_collections_versions_branchable() {
