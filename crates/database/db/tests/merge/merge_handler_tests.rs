@@ -37,8 +37,13 @@ use document::NormalValue;
 use events::Bus;
 use events::ChannelBus;
 use events::EventName;
+use futures::StreamExt;
+use lens::{
+    LensConfig, LensDoc, LensDocResultStream, LensDocStream, LensModule, MemoryTransformStore,
+    TransformId, TransformStore,
+};
 use query::txn::TransactionRegistry;
-use rapidhash::{HashSetExt, RapidHashSet};
+use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -5506,4 +5511,263 @@ fn a_set_operation_from_an_unheld_version_with_another_family_stays_retryable() 
         );
     })
     .unwrap();
+}
+
+/// A lens that follows the rename `hits` -> `total` in both directions.
+#[derive(Default)]
+struct RenamingHitsLensStore {
+    inner: MemoryTransformStore,
+}
+
+#[async_trait]
+impl TransformStore for RenamingHitsLensStore {
+    fn new_isolated_store(&self) -> Arc<dyn TransformStore> {
+        Arc::new(MemoryTransformStore::new())
+    }
+
+    async fn add(&self, config: LensConfig) -> lens::Result<TransformId> {
+        self.inner.add(config).await
+    }
+
+    async fn add_with_id(&self, id: TransformId, config: LensConfig) -> lens::Result<()> {
+        self.inner.add_with_id(id, config).await
+    }
+
+    async fn list(&self) -> lens::Result<RapidHashMap<String, Vec<LensModule>>> {
+        self.inner.list().await
+    }
+
+    fn transform(
+        &self,
+        _id: &TransformId,
+        docs: LensDocStream,
+    ) -> lens::Result<LensDocResultStream> {
+        Ok(Box::pin(docs.map(|mut doc: LensDoc| {
+            if let Some(value) = doc.remove("hits") {
+                doc.insert("total".to_string(), value);
+            }
+            Ok(doc)
+        })))
+    }
+
+    fn inverse(&self, id: &TransformId, docs: LensDocStream) -> lens::Result<LensDocResultStream> {
+        let _ = id;
+        Ok(Box::pin(docs.map(|mut doc: LensDoc| {
+            if let Some(value) = doc.remove("total") {
+                doc.insert("hits".to_string(), value);
+            }
+            Ok(doc)
+        })))
+    }
+
+    fn has_transform(&self, id: &TransformId) -> bool {
+        self.inner.has_transform(id)
+    }
+
+    async fn remove(&self, id: &TransformId) -> lens::Result<()> {
+        self.inner.remove(id).await
+    }
+}
+
+/// A counter increment from a held schema version must not merge silently when
+/// the field was renamed afterwards: the old field cannot land on the active
+/// document, and dropping it would lose the increment.
+#[test]
+fn a_counter_increment_after_a_field_rename_does_not_merge_silently() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let mut raw = DB::from_arc(store.clone()).unwrap();
+        raw.set_lens_store(Arc::new(RenamingHitsLensStore::default()));
+        let db = Arc::new(raw);
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            r#"type Counters { hits: Int @crdt(type: "pncounter") }"#,
+        )
+        .await
+        .unwrap();
+        let v1 = db.get_collection("Counters").unwrap().unwrap();
+        let v1_id = v1.version_id().to_string();
+        db.patch_collection(
+            &defra_core::RequestContext::default(),
+            r#"[{"op":"replace","path":"/Counters/Fields/hits/Name","value":"total"}]"#,
+            Some(LensConfig::new(
+                "",
+                "",
+                LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
+            )),
+        )
+        .await
+        .unwrap();
+        let v2 = db.get_collection("Counters").unwrap().unwrap();
+        assert_ne!(v2.version_id(), v1.version_id());
+
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let handler = DbMergeHandler::new(db.clone(), blockstore.clone());
+        let mut doc = Document::new(v2.schema_arc());
+        doc.set("total", NormalValue::Int(10)).unwrap();
+        doc.set_collection_version_id(v2.version_id());
+        let (doc_id, _short_id, created) = create_doc_locally(&handler, &v2, &mut doc).await;
+        let doc_id_string = doc_id.to_string();
+
+        let mut data = Vec::new();
+        ciborium::into_writer(&5_i64, &mut data).unwrap();
+        let field = Block::new(
+            CrdtDelta::Counter(CounterDeltaPayload {
+                field_name: "hits".into(),
+                collection_version_id: v1_id.clone(),
+                priority: 2,
+                data,
+                nonce: 1,
+            }),
+            vec![created.cid],
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        blockstore
+            .put(&field_cid, &field.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let payload = CompositeDeltaPayload {
+            collection_version_id: v1_id,
+            priority: 2,
+            status: 1,
+        };
+        let composite = Block::new(
+            CrdtDelta::Composite(payload.clone()),
+            vec![created.cid],
+            vec![DAGLink::new("hits", field_cid)],
+        );
+        let cid = composite.generate_cid().unwrap();
+        blockstore
+            .put(&cid, &composite.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let metadata = BlockMetadata::normal(
+            &doc_id_string,
+            v2.collection_id(),
+            "did:key:z6MkrCounterRename",
+            Some("peer"),
+            false,
+        );
+
+        let result = handler
+            .process_composite_delta(&cid, &composite, &payload, &metadata, false, 0)
+            .await;
+        let error = match result {
+            Ok(outcome) => {
+                panic!("a v1 counter increment after a field rename merged silently: {outcome:?}")
+            }
+            Err(error) => MergeError::from(error),
+        };
+        assert!(
+            matches!(&error, MergeError::MissingMetadata(message) if message.contains("'hits'")),
+            "{error}"
+        );
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Retryable
+        );
+
+        let reader = db.new_txn(true).await.unwrap();
+        let stored = v2
+            .get_by_doc_id(
+                &reader.datastore().unwrap(),
+                &reader.systemstore().unwrap(),
+                &DocID::from_string(&doc_id_string).unwrap(),
+            )
+            .await
+            .unwrap()
+            .expect("the document exists");
+        assert_eq!(stored.get("total"), Some(&NormalValue::Int(10)));
+    })
+    .unwrap();
+}
+
+async fn assert_set_block_on_lww_field_is_terminal(inactive: bool) {
+    let (handler, blockstore) = make_handler();
+    handler
+        .db()
+        .add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Items { floats: [Float64!] }",
+        )
+        .await
+        .unwrap();
+    let original = handler.db().get_collection("Items").unwrap().unwrap();
+    let collection_id = original.collection_id().to_string();
+    let version = original.version_id().to_string();
+    let mut doc = Document::new(original.schema_arc());
+    doc.set("floats", NormalValue::Float64Array(vec![1.0]))
+        .unwrap();
+    doc.set_collection_version_id(version.clone());
+    let (doc_id, _short_id, created) = create_doc_locally(&handler, &original, &mut doc).await;
+    let doc_id = doc_id.to_string();
+
+    if inactive {
+        handler
+            .db()
+            .patch_collection(
+                &defra_core::RequestContext::default(),
+                r#"[{"op":"add","path":"/Items/Fields/-","value":{"Name":"extra","Kind":"Int"}}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        let active = handler.db().get_collection("Items").unwrap().unwrap();
+        assert_ne!(active.version_id(), version);
+        assert_eq!(active.collection_id(), collection_id);
+    }
+
+    let metadata = BlockMetadata::normal(
+        &doc_id,
+        &collection_id,
+        "did:key:z6MkrSetMerge",
+        Some("peer"),
+        false,
+    );
+    let element = ciborium::Value::Map(vec![(
+        ciborium::Value::Text("Float64".into()),
+        ciborium::Value::Float(1.0),
+    )]);
+    let (cid, block, payload) = add_set_peer(
+        &blockstore,
+        version,
+        created.cid,
+        2,
+        set_peer_operation("Float64", vec![element]),
+    )
+    .await;
+    let error = MergeError::from(
+        handler
+            .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+            .await
+            .unwrap_err(),
+    );
+    assert!(
+        matches!(&error, MergeError::UnsupportedDelta(message)
+            if message.contains("'floats'")
+                && message.contains("LwwRegister")
+                && message.contains("set")),
+        "{error}"
+    );
+    assert_eq!(
+        handler.error_disposition(&error),
+        MergeErrorDisposition::Terminal
+    );
+}
+
+/// A Set block against a held active LWW declaration is a terminal family
+/// conflict.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_block_on_a_held_active_lww_field_is_terminal() {
+    workers::block_on(assert_set_block_on_lww_field_is_terminal(false)).unwrap();
+}
+
+/// A Set block against a held inactive LWW declaration is a terminal family
+/// conflict.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_block_on_a_held_inactive_lww_field_is_terminal() {
+    workers::block_on(assert_set_block_on_lww_field_is_terminal(true)).unwrap();
 }

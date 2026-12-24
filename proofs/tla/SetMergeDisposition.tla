@@ -45,11 +45,14 @@
 \*   "active"       RED: only the active version counts as held, so a held
 \*                  inactive version retries forever.
 \*   "familyUnheld" RED: an unheld CRDT-family mismatch is terminal.
+\*   "retryCompatible" RED: a compatible block retries instead of applying.
+\*   "retryIntrinsic"  RED: an intrinsically invalid block retries instead
+\*                      of being terminal.
 EXTENDS Naturals, TLC
 
 CONSTANTS Mode
 \* Which design or planted bug the run uses.
-ASSUME Mode \in {"exact", "active", "familyUnheld"}
+ASSUME Mode \in {"exact", "active", "familyUnheld", "retryCompatible", "retryIntrinsic"}
 
 Versions == {"active", "inactive", "unheld"}
 Ops == {"sameKind", "wrongKind", "wrongFamily", "malformed", "invalidElement"}
@@ -88,7 +91,7 @@ Decision(version, op, exact, activeDecl, state) ==
       decl == IF understoodHeld THEN exact ELSE activeDecl
   IN
   IF Intrinsic(op)
-    THEN "terminalBlock"
+    THEN IF Mode = "retryIntrinsic" THEN "retry" ELSE "terminalBlock"
     \* A family mismatch is terminal only when held, or in the planted bug
     \* that does not distinguish an unheld future declaration.
     ELSE IF decl = "wrongFamily"
@@ -101,6 +104,8 @@ Decision(version, op, exact, activeDecl, state) ==
       THEN IF understoodHeld THEN "terminalBlock" ELSE "retry"
     \* Stored state that changed kind can be made consistent later.
     ELSE IF state = "wrongKind"
+      THEN "retry"
+    ELSE IF Mode = "retryCompatible"
       THEN "retry"
     ELSE "apply"
 
@@ -162,5 +167,18 @@ INV_ApplyOnlyCompatible ==
              THEN input.exact
              ELSE input.activeDecl) = "sameKind"
        /\ input.state /= "wrongKind"
+
+\* A block whose effective declaration and stored state match applies.
+INV_CompatibleApplies ==
+  outcome /= "idle" /\ ~Intrinsic(input.op)
+    /\ (IF Held(input.version)
+          THEN input.exact
+          ELSE input.activeDecl) = "sameKind"
+    /\ input.state /= "wrongKind"
+    => outcome = "apply"
+
+\* A block invalid by itself is terminal.
+INV_IntrinsicTerminal ==
+  outcome /= "idle" /\ Intrinsic(input.op) => outcome = "terminalBlock"
 
 =============================================================================

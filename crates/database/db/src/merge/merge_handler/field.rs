@@ -202,11 +202,20 @@ impl DbMergeHandler {
                 })
         };
         let exact_version_held = exact_is_active || exact_schema.is_some();
-        let declared = match &exact_schema {
-            Some(schema) => schema.field_by_name(field_delta.field_name),
-            None => collection
-                .as_ref()
-                .and_then(|collection| collection.schema().field_by_name(field_delta.field_name)),
+        let exact_declared = exact_schema
+            .as_ref()
+            .and_then(|schema| schema.field_by_name(field_delta.field_name));
+        let active_declared = collection
+            .as_ref()
+            .and_then(|collection| collection.schema().field_by_name(field_delta.field_name));
+        // The block's own held version decides which CRDT family and field
+        // compatibility it claims. The active declaration is what an update is
+        // applied under, so a block naming a field the active collection no
+        // longer declares cannot silently land under the old field's name.
+        let declared = if exact_schema.is_some() {
+            exact_declared
+        } else {
+            active_declared
         };
         let crdt = match self
             .db
@@ -232,9 +241,20 @@ impl DbMergeHandler {
             Err(error) => return Err(MergeError::UnsupportedDelta(error.to_string())),
         };
 
+        // A field the block's held version declared but the active collection
+        // has renamed or removed cannot apply under the active layout. Applying
+        // under the old field name would let the composite drop the update
+        // silently, so leave it retryable instead.
+        if exact_declared.is_some() && active_declared.is_none() {
+            return Err(MergeError::MissingMetadata(format!(
+                "Field '{}' not found in collection",
+                field_delta.field_name
+            )));
+        }
+
         if !crdt.replicates_ops() {
             let undeclared_field;
-            let field = match declared {
+            let field = match active_declared {
                 Some(field) => field,
                 None => {
                     undeclared_field = undeclared(field_delta.field_name, crdt.ctype());
@@ -263,14 +283,16 @@ impl DbMergeHandler {
                 field_delta.collection_version_id
             ))
         })?;
-        let field = declared.ok_or_else(|| {
-            MergeError::MissingMetadata(format!(
-                "Field '{}' not found in collection",
-                field_delta.field_name
-            ))
-        })?;
         if let Some(tagged) = crdt.tagged() {
             debug_assert!(!standalone, "a tagged field block merges via its composite");
+            // A held version's exact declaration decides the set element kind
+            // check, while the active declaration would apply the operand.
+            let field = declared.ok_or_else(|| {
+                MergeError::MissingMetadata(format!(
+                    "Field '{}' not found in collection",
+                    field_delta.field_name
+                ))
+            })?;
             return self
                 .merge_field_tagged(
                     datastore,
@@ -288,6 +310,12 @@ impl DbMergeHandler {
                 )
                 .await;
         }
+        let field = active_declared.ok_or_else(|| {
+            MergeError::MissingMetadata(format!(
+                "Field '{}' not found in collection",
+                field_delta.field_name
+            ))
+        })?;
         if let Some(causal) = crdt.causal() {
             return self
                 .merge_field_causal(
