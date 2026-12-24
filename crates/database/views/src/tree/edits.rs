@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use cid::Cid;
 use datastore::NamespaceView;
+use defra_core::view_block::GroupingId;
 use prolly::tree::{Tree, DEFAULT_TARGET};
-use storage::keys::view::GroupingIdBytes;
 
 use super::node_store::TxnNodes;
 use super::root_key::{persisted_root, write_root, PersistedRoot};
@@ -32,13 +32,13 @@ impl TreeEdits {
 
     /// Records that the position `output_index` of `grouping_id` now holds
     /// `cid`.
-    pub fn put(&mut self, grouping_id: &GroupingIdBytes, output_index: u32, cid: &Cid) {
+    pub fn put(&mut self, grouping_id: &GroupingId, output_index: u32, cid: &Cid) {
         self.changes
             .insert(tree_key(grouping_id, output_index), Some(cid.to_bytes()));
     }
 
     /// Records that the position `output_index` of `grouping_id` is gone.
-    pub fn delete(&mut self, grouping_id: &GroupingIdBytes, output_index: u32) {
+    pub fn delete(&mut self, grouping_id: &GroupingId, output_index: u32) {
         self.changes
             .insert(tree_key(grouping_id, output_index), None);
     }

@@ -12,9 +12,9 @@
 
 use cid::Cid;
 use datastore::NamespaceView;
-use defra_core::view_block::GroupHeader;
+use defra_core::view_block::{GroupHeader, GroupingId};
 use storage::corekv::{IterOptions, Key};
-use storage::keys::view::{GroupingIdBytes, ViewGroupHeadKey, ViewPositionKey};
+use storage::keys::view::{ViewGroupHeadKey, ViewPositionKey};
 use storage::merge::head_set::{Set, Write};
 use storage::namespace::Namespace;
 
@@ -108,7 +108,7 @@ struct Group<'stores> {
     datastore: &'stores NamespaceView,
     view: u32,
     generation: u64,
-    grouping_id: GroupingIdBytes,
+    grouping_id: GroupingId,
 }
 
 impl Group<'_> {
