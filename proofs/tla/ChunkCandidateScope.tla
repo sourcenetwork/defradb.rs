@@ -8,9 +8,10 @@
 \* lookup's entries, the excluded set, fallback and errors. SkipFound
 \* abstracts skipping a found parent's chunks, RequireValid abstracts the
 \* chunk checks, and SettleTies abstracts the passed_kth stop rule of a search
-\* that has scoped. Once a search has scoped, or its lookup was cut short
-\* after it began scoping, it keeps settling ties even after it continues
-\* unscoped; a search that never scoped stops as soon as enough books qualify. The lookup that lists a found book's chunks is capped: when it
+\* settling ties. Once a hit places a book while the search scopes, the
+\* search settles ties, and keeps doing so even after a cut-short lookup ends
+\* scoping; a search that never scoped does not settle ties.
+\* The lookup that lists a found book's chunks is capped: when it
 \* comes back cut short it lists only the chunks up to the one that found the
 \* book. A search that kept skipping from that list would get the book's
 \* other chunks back, in searches sized for the books it still needs, so the
@@ -21,15 +22,16 @@
 \* Found::take, Found::skip of crates/engine/query/src/plan/chunk_similarity/search.rs.
 \* passed_kth itself, best_per_parent and top_with_ties are in best.rs.
 EXTENDS Naturals, Sequences, FiniteSets
-\* Break any guard to exercise its failure mode.
-\* WholeLookup says whether the capped lookup lists every chunk of a found
-\* book, and EndOnPartial is the guard that ends skipping when it does not.
+\* Break any guard to exercise its failure mode. SkipFound is the guard that
+\* skips a found book's listed chunks. WholeLookup says whether the capped
+\* lookup lists every chunk of a found book, and EndOnPartial is the guard
+\* that ends skipping when it does not.
 CONSTANTS SkipFound, RequireValid, SettleTies, WholeLookup, EndOnPartial
 \* next is the cursor, found is the set on the page, read counts reads, and
 \* seen holds the positions of the hits the search read. scoped says whether
-\* the search still skips found books, listed holds the positions the lookups
-\* listed for skipping, and reread counts the chunks of a book already on the
-\* page that a skipping search read all the same.
+\* the search still scopes candidate searches, listed holds the positions the
+\* lookups listed, and reread counts the chunks of a book already on the page
+\* that a scoped search read all the same.
 VARIABLES next, found, read, seen, scoped, listed, reread, settling
 \* An invalid hit, two good hits of book 1, books 2 and 3 tied at 7, and
 \* book 4 below them.
@@ -53,9 +55,9 @@ Best(b) == CHOOSE s \in {Hits[i].score : i \in {j \in ValidRead : Hits[j].book =
 Cut == CHOOSE s \in {Best(b) : b \in found} :
          /\ Cardinality({b \in found : Best(b) > s}) < 2
          /\ Cardinality({b \in found : Best(b) >= s}) >= 2
-\* Two books qualified and, under SettleTies once the search has scoped (or
-\* its lookup was cut short), a read hit scored below the cut. A search that
-\* never scoped still stops as soon as two books qualify.
+\* Two books qualified and, under SettleTies once a book was placed while the
+\* search scoped, a read hit scored below the cut. A search that never scoped
+\* stops as soon as two books qualify.
 Settled == /\ Cardinality(found) >= 2
            /\ (~SettleTies \/ ~settling \/ \E i \in ValidRead : Hits[i].score < Cut)
 \* The search has stopped: it settled or the index ran out.
@@ -65,20 +67,21 @@ Init == /\ next = 1
         /\ found = {}
         /\ read = 0
         /\ seen = {}
-        \* The search skips found books when it can, and no lookup has run.
-        /\ scoped = SkipFound
+        \* The search has a source index, so it can scope, and no lookup has run.
+        /\ scoped = TRUE
         /\ listed = {}
         \* Nothing was read yet, so no found book was read again.
         /\ reread = 0
-        \* The search has not scoped yet, so it has no ties to settle.
+        \* No book is on the page yet, so it has no ties to settle.
         /\ settling = FALSE
 \* Take the next hit until the search settles or the input ends.
 Step == /\ next <= Len(Hits)
         /\ ~Settled
         /\ LET hit == Hits[next]
-               \* A skipping search does not get a listed chunk back. A chunk
-               \* of a found book that no lookup listed still comes back.
-               skip == scoped /\ next \in listed
+               \* A scoped search with SkipFound set does not get a listed chunk
+               \* back. A chunk of a found book that no lookup listed still
+               \* comes back, and with SkipFound broken every chunk comes back.
+               skip == SkipFound /\ scoped /\ next \in listed
                \* This hit puts a new book on the page, so its chunks are looked up.
                placed == ~skip /\ (hit.valid \/ ~RequireValid) /\ hit.book \notin found
                \* The lookup came back cut short.
@@ -86,9 +89,11 @@ Step == /\ next <= Len(Hits)
            IN /\ next' = next + 1
               \* A cut-short lookup ends skipping for good under the guard.
               /\ scoped' = IF short /\ EndOnPartial THEN FALSE ELSE scoped
-              \* Once a search has scoped, or its scoping lookup was cut short,
-              \* it keeps settling ties even after it continues unscoped.
-              /\ settling' = (settling \/ scoped)
+              \* Once a hit places a book while the search scopes, the search
+              \* settles the page's ties, and keeps doing so after a cut-short
+              \* lookup ends scoping. A search that never scoped has no cut to
+              \* settle.
+              /\ settling' = (settling \/ (placed /\ scoped))
               \* Under the guard a cut-short lookup drops the whole list.
               \* Otherwise a skipping search adds what the lookup listed,
               \* which without the guard may be an incomplete list.

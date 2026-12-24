@@ -288,11 +288,13 @@ where
         let Some(index) = &self.search.target.source_index else {
             return Ok((None, 0));
         };
-        if remaining == 0 {
-            return Ok((None, 0));
-        }
+        // Nothing placed this batch leaves nothing to look up: the budget
+        // running out does not end scoping.
         if self.placed.is_empty() {
             return Ok((Some(RapidHashSet::new()), 0));
+        }
+        if remaining == 0 {
+            return Ok((None, 0));
         }
         let prefixes: Vec<_> = self
             .placed

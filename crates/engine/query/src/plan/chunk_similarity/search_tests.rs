@@ -919,7 +919,7 @@ fn a_cut_short_exclusion_lookup_still_settles_ties_of_the_page() {
         chunk("C", 0.8),
         chunk("D", 0.6),
     ];
-    // A's stored list is over the remaining budget although only four of its
+    // A's stored list is over the remaining budget although only three of its
     // chunks are indexed, so the lookup is cut short before C is reached.
     chunks.extend((0..8200).map(|i| IndexedChunk {
         indexed: false,
@@ -956,6 +956,22 @@ fn a_cut_short_exclusion_lookup_does_not_force_nothing_new_fallback() {
     assert_eq!(
         search(&index, 2, &AnyParent).unwrap(),
         vec![("A", 0.9), ("B", 0.8)]
+    );
+}
+
+#[test]
+fn budget_zero_from_exclusion_lookup_keeps_exclusions() {
+    let mut chunks = vec![chunk("A", 0.9)];
+    chunks.extend((0..7999).map(|i| superseded("A", 0.89 - i as f64 * 0.000001)));
+    chunks.extend((0..300).map(|i| superseded("C", 0.5 - i as f64 * 0.000001)));
+    chunks.push(chunk("B", 0.7));
+    let mut index = Index::new(chunks);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.7)]
     );
 }
 
@@ -1005,6 +1021,10 @@ fn a_scoped_search_reaches_every_parent_tied_with_the_kth() {
         search(&index, 2, &AnyParent).unwrap(),
         vec![("A", 0.9), ("B", 0.7), ("C", 0.7), ("D", 0.7)]
     );
+    // Once the page is full the next scoped batch asks for twice as many, so
+    // the ties are settled in one wider search rather than one per parent.
+    assert_eq!(index.searches.load(Ordering::Relaxed), 3);
+    assert_eq!(index.widest.load(Ordering::Relaxed), 4);
 }
 
 #[test]
