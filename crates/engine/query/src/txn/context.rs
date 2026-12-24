@@ -223,9 +223,8 @@ async fn owed_creator(
 }
 
 /// Who may access a document whose registration is owed: `Some(None)` when
-/// nobody may, as the provider refused its registration as a create its
-/// creator may not make; `Some(Some(creator))` while it waits; `None` when
-/// nothing is owed.
+/// nobody may ([`acp::PendingRegistration::hidden`]); `Some(Some(creator))`
+/// while it waits; `None` when nothing is owed.
 async fn owed_reader(
     acp: &dyn DocumentACP,
     projection: Option<&AcpRegistrationProjection>,

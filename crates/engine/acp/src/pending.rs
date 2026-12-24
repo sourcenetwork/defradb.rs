@@ -59,8 +59,8 @@ pub struct PendingRegistration {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relationships: Vec<crate::DerivedRelationship>,
     /// Whether the document's collection gates creates: until the provider
-    /// holds the registration the document is hidden from everyone, its
-    /// creator included.
+    /// holds the registration, at most its creator on this node reads the
+    /// document ([`Self::hidden`]).
     #[serde(default, skip_serializing_if = "is_plain")]
     pub gated: bool,
     /// Whether the provider refused this registration as a create its
@@ -160,8 +160,8 @@ impl PendingRegistration {
     }
 
     /// This registration of a document in a collection whose policy gates
-    /// creates (`gated`): the document is not valid until the provider
-    /// holds the registration.
+    /// creates (`gated`): nobody but its creator on this node reads the
+    /// document until the provider holds the registration.
     #[must_use]
     pub fn gated(mut self, gated: bool) -> Self {
         self.gated = gated;
@@ -204,10 +204,16 @@ impl PendingRegistration {
     }
 
     /// Whether the document is hidden from every reader, its creator
-    /// included: its collection gates creates and the provider does not hold
-    /// its registration yet, or refused it as a create.
+    /// included, while the provider does not hold its registration: the
+    /// provider refused it as a create, or its collection gates creates and
+    /// the provider refused it for any reason, or this record is not of a
+    /// create on this node, as for one a takeover voided. Otherwise a gated
+    /// create is its creator's to use while it waits, like an ungated one.
     pub fn hidden(&self) -> bool {
-        self.gated || self.create_refused()
+        self.create_refused()
+            || (self.gated
+                && (self.local_create_short_id.is_none()
+                    || matches!(self.state, OwedState::Refused { .. })))
     }
 
     /// This registration made by the receiving node for a replicated
@@ -393,6 +399,36 @@ mod tests {
 
         refused.local_create_short_id = None;
         assert!(!refused.needs_create_cleanup());
+    }
+
+    #[test]
+    fn only_a_waiting_local_create_is_shown_to_its_creator() {
+        let gated = || {
+            PendingRegistration::new(
+                Did::new("did:key:creator").unwrap(),
+                "policy",
+                "books",
+                "document",
+            )
+            .gated(true)
+        };
+        assert!(gated().hidden(), "no create of this node");
+
+        let mut local = gated().with_local_create(1);
+        assert!(!local.hidden());
+        assert!(!PendingRegistration::decode(&local.encode().unwrap())
+            .unwrap()
+            .hidden());
+
+        local.refuse_create("create refused".into());
+        assert!(local.hidden(), "a refused create");
+
+        let mut parked = gated().with_local_create(1);
+        parked.state = OwedState::Refused {
+            reason: "relation not found".into(),
+        };
+        assert!(!parked.create_refused());
+        assert!(parked.hidden(), "refused for another reason");
     }
 
     #[test]

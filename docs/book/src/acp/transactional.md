@@ -667,9 +667,9 @@ stored relationships plus the derived ones and stores the owner and the derived
 relationships in one execution. The local engine accepts the section and gates
 nothing with it. Under Vera a create without an identity in a gated collection
 is refused before anything is written. The registration runs after the commit:
-until Vera holds it the document is hidden from everyone, and a registration Vera
-refuses is final, its document stays unregistered and hidden, its creator
-included. After creation the bound relation is discretionary: the owner may
+until Vera holds it only the document's creator reads or changes it, and a
+registration Vera refuses is final, its document stays unregistered and is
+hidden, from its creator too. After creation the bound relation is discretionary: the owner may
 change it through the relationship API like any other.
 
 A receiver sharing the creator's Vera deployment waits for the object's

@@ -104,7 +104,8 @@ impl OweAgain for ExternalDocumentAcp {
                     // A registration the provider held in a collection that
                     // gates creates passed `create`, which only an arrow over
                     // a derived relationship admits, so it carries some: it
-                    // is owed again hidden, as it was first.
+                    // is owed again as gated, hidden from its creator too,
+                    // as no create of this node decided it now.
                     let pending =
                         PendingRegistration::new(creator.clone(), policy_id, resource, object)
                             .with_relationships(relationships.clone())

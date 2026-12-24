@@ -18,9 +18,10 @@
 \*     decides `create` again on the rights as they are then, which is final.
 \*
 \* While Vera does not hold the registration of a document in such a
-\* collection, nobody reads it, its creator included. A refusal at
-\* registration is final and never sent again. A takeover can void a
-\* registration Vera held; it is owed again, and still hidden.
+\* collection, only the creator the node admitted reads it, so a program can
+\* read back what it just wrote. A refusal at registration is final and never
+\* sent again, and hides the document from its creator too. A takeover can
+\* void a registration Vera held; it is owed again, and hidden from everyone.
 \*
 \* A document that arrives from a peer (a replica) is owed as this node's own
 \* registration with no relationships, which Vera refuses as a create; it
@@ -32,8 +33,9 @@
 \*      node decided on when it committed (the certified state for Vera, the
 \*      rights themselves for the local engine) - INV_NoSquat;
 \*   2. a create without an identity commits - INV_NoAnonymous;
-\*   3. anyone reads the document before Vera holds its registration
-\*      - INV_HiddenUntilRegistered;
+\*   3. before Vera holds its registration, anyone but a creator the node
+\*      admitted reads the document, or anyone at all after a refusal or a
+\*      void - INV_HiddenUntilRegistered;
 \*   4. a registration Vera refused as a create is sent again
 \*      - INV_RefusalFinal;
 \*   5. a replica's registration is sent more than MaxReplicaSends times
@@ -41,7 +43,7 @@
 \*
 \* What the model leaves open on purpose: someone admitted when the node
 \* decided, whose right was revoked before Vera checked, holds the ID of a
-\* document that stays hidden. That case is the product's to decide.
+\* document that its creator reads until Vera refuses it, and nobody after.
 \*
 \* The code: the decision before the transaction is the CreateDecision input
 \* resolved by resolve_create_decision in crates/database/db/src/write/
@@ -49,8 +51,8 @@
 \* src/create_decision.rs, and the create refuses on it in create_gate,
 \* crates/database/db/src/write/create/gate.rs. The local engine decides in
 \* the create's transaction in register_created_doc, crates/database/db/src/
-\* write/autocommit/helpers.rs. Hidden while owed: PendingRegistration::hidden
-\* in crates/engine/acp/src/pending.rs; kept on a void: owe_again in
+\* write/autocommit/helpers.rs. Who reads while owed: PendingRegistration::hidden
+\* in crates/engine/acp/src/pending.rs; hidden on a void: owe_again in
 \* crates/engine/acp/src/external/voided.rs; the final refusal:
 \* PendingRegistration::create_refused and note_failure in crates/engine/acp/
 \* src/external/registration.rs; the replica bound and its clearing:
@@ -71,17 +73,18 @@ CONSTANTS Bug, Remote, MaxReplicaSends
 \* admitted:  whether the holder was admitted by the rights the node decided
 \*            on when it committed; kept only to state promise 1.
 \* reg:       the registration: "none", "owed", "refused" or "held".
-\* hidden:    whether the owed record says the document is hidden.
+\* hidden:    whether the owed record hides the document from its creator.
+\* voided:    whether a takeover voided the registration.
 \* resent:    turns TRUE when a refused registration is sent again.
 \* replica:   a replica's record: "none", "owed", "parked" or "cleared".
 \* replicaSends: how often the replica's registration was sent.
 \* origin:    the creator's own registration of the replica on its node:
 \*            "pending", "held" or "refused".
-VARIABLES rights, certified, holder, admitted, reg, hidden, resent,
+VARIABLES rights, certified, holder, admitted, reg, hidden, voided, resent,
           replica, replicaSends, origin
 
 \* Every variable, for stuttering steps.
-vars == <<rights, certified, holder, admitted, reg, hidden, resent,
+vars == <<rights, certified, holder, admitted, reg, hidden, voided, resent,
           replica, replicaSends, origin>>
 
 \* The two people who may try to create the same document.
@@ -93,7 +96,8 @@ Init == /\ rights \in SUBSET People
         /\ holder = "none"
         /\ admitted = TRUE
         /\ reg = "none"
-        /\ hidden = TRUE
+        /\ hidden = FALSE
+        /\ voided = FALSE
         /\ resent = FALSE
         /\ replica = "none"
         /\ replicaSends = 0
@@ -107,13 +111,13 @@ Rights(view) == IF Remote THEN view ELSE rights
 ChangeRights == /\ rights' \in SUBSET People
                 \* The local engine reads the rights themselves.
                 /\ certified' = IF Remote THEN certified ELSE rights'
-                /\ UNCHANGED <<holder, admitted, reg, hidden, resent,
+                /\ UNCHANGED <<holder, admitted, reg, hidden, voided, resent,
                                replica, replicaSends, origin>>
 
 \* The node reads a newer certified state from Vera.
 Certify == /\ Remote
            /\ certified' = rights
-           /\ UNCHANGED <<rights, holder, admitted, reg, hidden, resent,
+           /\ UNCHANGED <<rights, holder, admitted, reg, hidden, voided, resent,
                           replica, replicaSends, origin>>
 
 \* Person p creates the document. The guard: p is admitted by the rights the
@@ -133,9 +137,9 @@ Create(p) ==
     /\ admitted' = (p \in Rights(certified))
     \* Vera is owed the registration; the local engine registers at once.
     /\ reg' = IF Remote THEN "owed" ELSE "held"
-    \* The owed record says the document is hidden.
-    /\ hidden' = TRUE
-    /\ UNCHANGED <<rights, certified, resent, replica, replicaSends, origin>>
+    \* The owed record is of this node's own create: its creator reads it.
+    /\ hidden' = FALSE
+    /\ UNCHANGED <<rights, certified, voided, resent, replica, replicaSends, origin>>
 
 \* A create without an identity: nobody can be checked, so it is refused in
 \* the transaction. Bug "AnonymousAdmitted" lets it commit.
@@ -145,14 +149,14 @@ CreateAnonymous ==
     /\ holder' = "anonymous"
     /\ admitted' = FALSE
     /\ reg' = IF Remote THEN "owed" ELSE "held"
-    /\ hidden' = TRUE
-    /\ UNCHANGED <<rights, certified, resent, replica, replicaSends, origin>>
+    /\ hidden' = FALSE
+    /\ UNCHANGED <<rights, certified, voided, resent, replica, replicaSends, origin>>
 
 \* The node sends the owed registration; Vera decides `create` on the rights
 \* as they are now. Admitted: Vera holds it. Refused: the refusal is final.
 Settle == /\ reg = "owed"
           /\ reg' = IF holder \in rights THEN "held" ELSE "refused"
-          /\ UNCHANGED <<rights, certified, holder, admitted, hidden, resent,
+          /\ UNCHANGED <<rights, certified, holder, admitted, hidden, voided, resent,
                          replica, replicaSends, origin>>
 
 \* A refused registration is sent again. Only Bug "ResendRefused" does it.
@@ -161,36 +165,39 @@ Resend == /\ reg = "refused"
           /\ resent' = TRUE
           /\ reg' = IF holder \in rights THEN "held" ELSE "refused"
           /\ UNCHANGED <<rights, certified, holder, admitted, hidden,
-                         replica, replicaSends, origin>>
+                         voided, replica, replicaSends, origin>>
 
 \* A takeover voids a registration Vera held: it is owed again. The record
-\* keeps the document hidden; Bug "VoidDropsGated" loses that.
+\* hides the document; Bug "VoidDropsGated" loses that.
 Void == /\ Remote
         /\ reg = "held"
         /\ reg' = "owed"
         /\ hidden' = (Bug # "VoidDropsGated")
+        /\ voided' = TRUE
         /\ UNCHANGED <<rights, certified, holder, admitted, resent,
                        replica, replicaSends, origin>>
 
 \* Who reads the document. Vera holding the registration lets the policy
 \* decide (anyone here, the policy's readers being beside the point). Owed,
-\* a record that is not hidden lets its creator read (the ungated overlay).
+\* a record that is not hidden lets its creator read. Refused, nobody reads.
 Reads(x) == \/ reg = "held"
             \/ reg = "owed" /\ ~hidden /\ x = holder
-            \* Bug "CreatorReadsOwed": the creator reads while it is owed.
-            \/ Bug = "CreatorReadsOwed" /\ reg = "owed" /\ x = holder
+            \* Bug "OthersReadOwed": someone else reads while it is owed.
+            \/ Bug = "OthersReadOwed" /\ reg = "owed" /\ x # holder
+            \* Bug "CreatorReadsRefused": the creator reads what Vera refused.
+            \/ Bug = "CreatorReadsRefused" /\ reg = "refused" /\ x = holder
 
 \* A replica arrives from a peer and is owed as this node's registration.
 ReceiveReplica == /\ replica = "none"
                   /\ replica' = "owed"
                   /\ UNCHANGED <<rights, certified, holder, admitted, reg,
-                                 hidden, resent, replicaSends, origin>>
+                                 hidden, voided, resent, replicaSends, origin>>
 
 \* The creator's own registration of the replica, on its node, settles.
 OriginSettles == /\ origin = "pending"
                  /\ origin' \in {"held", "refused"}
                  /\ UNCHANGED <<rights, certified, holder, admitted, reg,
-                                hidden, resent, replica, replicaSends>>
+                                hidden, voided, resent, replica, replicaSends>>
 
 \* The node settles the replica's record. Held by its creator: cleared,
 \* nothing sent. Otherwise it is sent and refused as a create; once it was
@@ -205,7 +212,7 @@ SettleReplica ==
             /\ replica' = IF replicaSends + 1 >= MaxReplicaSends
                              /\ Bug # "ReplicaUnbounded"
                           THEN "parked" ELSE "owed"
-    /\ UNCHANGED <<rights, certified, holder, admitted, reg, hidden, resent,
+    /\ UNCHANGED <<rights, certified, holder, admitted, reg, hidden, voided, resent,
                    origin>>
 
 \* A parked replica is cleared, unsent, once its creator's registration is
@@ -214,7 +221,7 @@ ClearParked == /\ replica = "parked"
                /\ origin = "held"
                /\ replica' = "cleared"
                /\ UNCHANGED <<rights, certified, holder, admitted, reg, hidden,
-                              resent, replicaSends, origin>>
+                              voided, resent, replicaSends, origin>>
 
 \* Every step the system can take.
 Next == \/ ChangeRights
@@ -239,9 +246,12 @@ INV_NoSquat == holder \in People => admitted
 \* Promise 2: no create without an identity commits.
 INV_NoAnonymous == holder # "anonymous"
 
-\* Promise 3: under Vera nobody reads the document before Vera holds it.
+\* Promise 3: under Vera nobody reads the document before Vera holds it, but
+\* the creator the node admitted, while its create waits for Vera's answer.
 INV_HiddenUntilRegistered ==
-    Remote => \A x \in People : Reads(x) => reg = "held"
+    Remote => \A x \in People : Reads(x) =>
+        \/ reg = "held"
+        \/ reg = "owed" /\ ~voided /\ x = holder /\ admitted
 
 \* Promise 4: a refused registration is never sent again.
 INV_RefusalFinal == ~resent
