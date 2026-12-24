@@ -40,6 +40,7 @@ mod migrations {
         mod with_p2p_no_write_back;
         mod with_restart;
         mod with_set_default;
+        mod with_several_collections;
         mod with_txn;
         mod with_txn_concurrent_read;
         mod with_unique_index;
