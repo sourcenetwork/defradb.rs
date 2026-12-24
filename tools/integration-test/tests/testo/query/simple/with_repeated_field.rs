@@ -38,9 +38,9 @@ fn answers(request: &str, expected_data: Value) -> Actions {
     .into()
 }
 
-fn run(actions: Vec<Actions>) {
+fn run(id: &'static str, actions: Vec<Actions>) {
     TestCase {
-        id: integration_test::scenario_id!(),
+        id,
         actions: actions.into_iter().map(Into::into).collect(),
         ..Default::default()
     }
@@ -50,7 +50,7 @@ fn run(actions: Vec<Actions>) {
 #[test]
 #[mantra_macros::req_test("go.query.simple.select.alias")]
 fn a_field_selected_under_two_aliases_answers_both() {
-    run(vec![
+    run(integration_test::scenario_id!(), vec![
         schema(),
         author(),
         answers(
@@ -63,20 +63,23 @@ fn a_field_selected_under_two_aliases_answers_both() {
 #[test]
 #[mantra_macros::req_test("go.query.simple.select.alias")]
 fn a_doc_id_selected_under_two_aliases_answers_both() {
-    run(vec![
-        schema(),
-        author(),
-        answers(
-            "query { Author { a: _docID b: _docID } }",
-            json!({ "Author": [{ "a": m::r("author"), "b": m::r("author") }] }),
-        ),
-    ]);
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            schema(),
+            author(),
+            answers(
+                "query { Author { a: _docID b: _docID } }",
+                json!({ "Author": [{ "a": m::r("author"), "b": m::r("author") }] }),
+            ),
+        ],
+    );
 }
 
 #[test]
 #[mantra_macros::req_test("go.query.simple.select.alias")]
 fn a_mutation_answers_a_field_under_two_aliases() {
-    run(vec![
+    run(integration_test::scenario_id!(), vec![
         schema(),
         answers(
             "mutation { add_Author(input: {name: \"Ann\", age: 30}) { a: name b: name } }",
@@ -96,41 +99,60 @@ fn a_mutation_answers_a_field_under_two_aliases() {
 #[test]
 #[mantra_macros::req_test("go.query.simple.select.alias")]
 fn a_related_record_answers_a_field_under_two_aliases() {
-    run(vec![
-        schema(),
-        author(),
-        AddDoc {
-            collection: "Book".into(),
-            doc_map: Some(json!({ "title": "Sea", "author": m::r("author") })),
-            ..Default::default()
-        }
-        .into(),
-        answers(
-            "query { Author { books { a: title b: title } } }",
-            json!({ "Author": [{ "books": [{ "a": "Sea", "b": "Sea" }] }] }),
-        ),
-        answers(
-            "query { Book { author { a: name b: name } } }",
-            json!({ "Book": [{ "author": { "a": "John", "b": "John" } }] }),
-        ),
-    ]);
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            schema(),
+            author(),
+            AddDoc {
+                collection: "Book".into(),
+                doc_map: Some(json!({ "title": "Sea", "author": m::r("author") })),
+                ..Default::default()
+            }
+            .into(),
+            answers(
+                "query { Author { books { a: title b: title } } }",
+                json!({ "Author": [{ "books": [{ "a": "Sea", "b": "Sea" }] }] }),
+            ),
+            answers(
+                "query { Book { author { a: name b: name } } }",
+                json!({ "Book": [{ "author": { "a": "John", "b": "John" } }] }),
+            ),
+        ],
+    );
 }
 
 #[test]
 #[mantra_macros::req_test("go.query.simple.select.alias")]
 fn a_view_over_two_aliases_of_a_field_answers_both() {
-    run(vec![
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            schema(),
+            author(),
+            AddView {
+                query: "Author { a: name b: name }".into(),
+                sdl: "type AuthorView @materialized(if: false) { a: String b: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            answers(
+                "query { AuthorView { a b } }",
+                json!({ "AuthorView": [{ "a": "John", "b": "John" }] }),
+            ),
+        ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("go.query.simple.select.alias")]
+fn a_delete_answers_its_status_under_two_aliases() {
+    run(integration_test::scenario_id!(), vec![
         schema(),
         author(),
-        AddView {
-            query: "Author { a: name b: name }".into(),
-            sdl: "type AuthorView @materialized(if: false) { a: String b: String }".into(),
-            ..Default::default()
-        }
-        .into(),
         answers(
-            "query { AuthorView { a b } }",
-            json!({ "AuthorView": [{ "a": "John", "b": "John" }] }),
+            "mutation { delete_Author(filter: {name: {_eq: \"John\"}}) { a: _deleted b: _deleted x: name y: name } }",
+            json!({ "delete_Author": [{ "a": true, "b": true, "x": "John", "y": "John" }] }),
         ),
     ]);
 }
