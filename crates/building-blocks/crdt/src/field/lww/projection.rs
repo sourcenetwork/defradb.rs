@@ -149,7 +149,7 @@ fn json(item: Value) -> Option<serde_json::Value> {
 }
 
 fn time(text: &str) -> Option<NormalValue> {
-    if let Some(time) = document::parse_rfc3339(text) {
+    if let Some(time) = document::rfc3339::parse_rfc3339_or_signed_year_utc(text) {
         return Some(NormalValue::Time(time));
     }
     // Legacy leap seconds read as the last representable second, preserving
@@ -157,7 +157,12 @@ fn time(text: &str) -> Option<NormalValue> {
     if text.get(16..19) != Some(":60") {
         return None;
     }
-    document::parse_rfc3339(&format!("{}:59{}", &text[..16], &text[19..])).map(NormalValue::Time)
+    document::rfc3339::parse_rfc3339_or_signed_year_utc(&format!(
+        "{}:59{}",
+        &text[..16],
+        &text[19..]
+    ))
+    .map(NormalValue::Time)
 }
 
 type Convert<T> = fn(Value) -> Option<T>;

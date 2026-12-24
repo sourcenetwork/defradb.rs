@@ -1782,9 +1782,13 @@ fn a_set_operation_refuses_elements_of_another_kind() {
     );
 }
 
-/// Encode a set operation naming `kind` that adds `add`, the way a peer block
-/// carries it.
-fn set_op(kind: &str, add: Vec<ciborium::Value>) -> Vec<u8> {
+/// Encode a set operation naming `kind` that adds `add` and removes `remove`,
+/// the way a peer block carries it.
+fn set_op_with_remove(
+    kind: &str,
+    add: Vec<ciborium::Value>,
+    remove: Vec<ciborium::Value>,
+) -> Vec<u8> {
     let mut bytes = Vec::new();
     ciborium::into_writer(
         &ciborium::Value::Map(vec![
@@ -1798,7 +1802,7 @@ fn set_op(kind: &str, add: Vec<ciborium::Value>) -> Vec<u8> {
             ),
             (
                 ciborium::Value::Text("remove".into()),
-                ciborium::Value::Array(Vec::new()),
+                ciborium::Value::Array(remove),
             ),
             (
                 ciborium::Value::Text("nonce".into()),
@@ -1811,10 +1815,17 @@ fn set_op(kind: &str, add: Vec<ciborium::Value>) -> Vec<u8> {
     bytes
 }
 
-/// The peer path runs the same element checks as a local write: a non-finite
-/// float, an instant outside the representable range, and a leap second are
-/// all refused before they land.
+/// Encode a set operation naming `kind` that adds `add`, the way a peer block
+/// carries it.
+fn set_op(kind: &str, add: Vec<ciborium::Value>) -> Vec<u8> {
+    set_op_with_remove(kind, add, Vec::new())
+}
+
+/// The peer path runs the same element checks as a local write on both its add
+/// and remove lists: a non-finite float, an instant outside the representable
+/// range, and a leap second are all refused before they land.
 #[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
 fn a_set_operation_refuses_invalid_elements() {
     let set = crdt(CType::Set);
     let tagged = set.tagged().unwrap();
@@ -1833,6 +1844,14 @@ fn a_set_operation_refuses_invalid_elements() {
         assert!(
             error.to_string().contains("non-finite number"),
             "{value} is refused, got {error}"
+        );
+        let remove = set_op_with_remove("Float64", Vec::new(), vec![non_finite(value)]);
+        let error = tagged
+            .effect(&float_field, None, &remove, b"id", 1, &|_| true)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("non-finite number"),
+            "{value} is refused in remove, got {error}"
         );
     }
 
@@ -1885,6 +1904,7 @@ fn a_set_operation_refuses_invalid_elements() {
 /// The peer path folds `-0.0` and `0.0` into one element, matching a local
 /// write, so a remove written either way addresses it.
 #[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
 fn a_set_operation_folds_negative_zero_into_positive_zero() {
     let field = field(FieldKind::float64_array(), CType::Set);
     let set = crdt(CType::Set);
@@ -1904,6 +1924,33 @@ fn a_set_operation_folds_negative_zero_into_positive_zero() {
     };
     assert_eq!(values.len(), 1, "both zero spellings are one element");
     assert_eq!(values[0].to_bits(), 0.0_f64.to_bits(), "the sign is folded");
+
+    // A remove written with the other zero spelling removes the added element.
+    let added = tagged
+        .effect(
+            &field,
+            None,
+            &set_op("Float64", vec![element(0.0)]),
+            b"add",
+            1,
+            &|_| true,
+        )
+        .unwrap();
+    let removed = tagged
+        .effect(
+            &field,
+            Some(added.part()),
+            &set_op_with_remove("Float64", Vec::new(), vec![element(-0.0)]),
+            b"remove",
+            2,
+            &|_| true,
+        )
+        .unwrap();
+    assert_eq!(
+        set.materialize(removed.part()),
+        Some(NormalValue::Float64Array(Vec::new())),
+        "a -0.0 remove addresses the added 0.0"
+    );
 }
 
 /// Neither starting state names an operation, so merging two of them leaves
@@ -1976,6 +2023,38 @@ fn a_typed_empty_set_keeps_its_type_beside_the_starting_state() {
     assert_eq!(typed_over_starting.priority, 3);
     assert_eq!(
         set.materialize(typed_over_starting.part()),
+        Some(NormalValue::StringArray(Vec::new()))
+    );
+
+    // The reverse priority assignment pins the same-bytes incoming-higher arm:
+    // a starting state at 3 over a typed empty set at 1 keeps the typed bytes
+    // and raises the priority.
+    let low_typed = set
+        .state(&field, 1, &NormalValue::StringArray(Vec::new()))
+        .unwrap();
+    let high_starting = crdt::stored::StoredField {
+        name: "value".into(),
+        kind: crdt::stored::ValueKind::Set,
+        priority: 3,
+        value: Vec::new(),
+    };
+    let mut low_typed_then_high_starting = low_typed.clone();
+    let applied = set
+        .merge(&mut low_typed_then_high_starting, high_starting.clone())
+        .unwrap();
+    let mut high_starting_then_low_typed = high_starting;
+    let applied_other = set
+        .merge(&mut high_starting_then_low_typed, low_typed)
+        .unwrap();
+    assert_eq!(applied, MergeResult::Applied);
+    assert_eq!(applied_other, MergeResult::Applied);
+    assert_eq!(
+        low_typed_then_high_starting, high_starting_then_low_typed,
+        "both orders keep the typed bytes at priority 3"
+    );
+    assert_eq!(low_typed_then_high_starting.priority, 3);
+    assert_eq!(
+        set.materialize(low_typed_then_high_starting.part()),
         Some(NormalValue::StringArray(Vec::new()))
     );
 }

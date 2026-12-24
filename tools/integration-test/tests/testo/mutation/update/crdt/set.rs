@@ -460,3 +460,138 @@ fn a_set_left_out_of_the_create_reads_null() {
     actions.push(read("nums tags", json!({ "nums": null, "tags": [] })));
     run(integration_test::scenario_id!(), actions);
 }
+
+/// Direct create and update through the set CRDT refuse non-finite floats and
+/// leap seconds, and fold the two zero spellings into one positive zero.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_create_and_update_refuse_invalid_elements() {
+    use db::{AutoCommitMutator, DB};
+    use document::{Document, NormalValue};
+    use query::mutator::DocMutator;
+    use rapidhash::RapidHashSet;
+    use std::sync::Arc;
+    use storage::RegolithStore;
+
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Item { name: String floats: [Float64!] @crdt(type: set) times: [DateTime!] @crdt(type: set) }",
+        )
+        .await
+        .unwrap();
+        let schema = db.require_collection("Item").unwrap().schema_arc();
+        let auto = AutoCommitMutator::new(db);
+
+        let doc = |floats: NormalValue, times: NormalValue| {
+            let mut doc = Document::new(schema.clone());
+            doc.set("name", "one").unwrap();
+            doc.set("floats", floats).unwrap();
+            doc.set("times", times).unwrap();
+            doc
+        };
+        let stamp = document::parse_rfc3339("2024-01-01T00:00:00Z").unwrap();
+        let fine = NormalValue::TimeArray(vec![stamp]);
+        let leap = chrono::DateTime::parse_from_rfc3339("2016-12-31T23:59:60Z").unwrap();
+
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let error = auto
+                .create(
+                    "Item",
+                    doc(NormalValue::Float64Array(vec![value]), fine.clone()),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("cannot hold a non-finite number"),
+                "{value} create error: {error}"
+            );
+        }
+        let error = auto
+            .create(
+                "Item",
+                doc(
+                    NormalValue::Float64Array(vec![1.0]),
+                    NormalValue::TimeArray(vec![leap]),
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("cannot hold a leap second"),
+            "leap second create error: {error}"
+        );
+
+        let created = auto
+            .create(
+                "Item",
+                doc(
+                    NormalValue::Float64Array(vec![-0.0, 0.0]),
+                    fine.clone(),
+                ),
+            )
+            .await
+            .unwrap();
+        let id = created.doc_id;
+        let stored_created = auto.get_for_update("Item", &id).await.unwrap().unwrap();
+        let Some(NormalValue::Float64Array(values)) = stored_created.get("floats") else {
+            panic!("a float set reads as floats");
+        };
+        assert_eq!(values.len(), 1, "both zero spellings are one element");
+        assert_eq!(values[0].to_bits(), 0.0_f64.to_bits(), "the sign is folded");
+        let fields = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect::<RapidHashSet<_>>()
+        };
+
+        for (floats, times, expected) in [
+            (
+                NormalValue::Float64Array(vec![f64::NAN]),
+                fine.clone(),
+                "cannot hold a non-finite number",
+            ),
+            (
+                NormalValue::Float64Array(vec![1.0]),
+                NormalValue::TimeArray(vec![leap]),
+                "cannot hold a leap second",
+            ),
+        ] {
+            let mut patch = auto.get_for_update("Item", &id).await.unwrap().unwrap();
+            patch.set("floats", floats).unwrap();
+            patch.set("times", times).unwrap();
+            let error = auto
+                .update("Item", patch, fields(&["floats", "times"]))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(expected), "update error: {error}");
+        }
+        let stored = auto.get_for_update("Item", &id).await.unwrap().unwrap();
+        assert_eq!(
+            stored.get("floats"),
+            Some(&NormalValue::Float64Array(vec![0.0])),
+            "a refused update leaves the stored set unchanged"
+        );
+
+        let mut patch = stored;
+        patch
+            .set(
+                "floats",
+                NormalValue::Float64Array(vec![1.0, 0.0, -0.0]),
+            )
+            .unwrap();
+        auto.update("Item", patch, fields(&["floats"]))
+            .await
+            .unwrap();
+        let updated = auto.get_for_update("Item", &id).await.unwrap().unwrap();
+        let Some(NormalValue::Float64Array(values)) = updated.get("floats") else {
+            panic!("a float set reads as floats");
+        };
+        assert_eq!(values.len(), 2, "both zero spellings are one element");
+        assert_eq!(values[0], 0.0);
+        assert_eq!(values[1], 1.0);
+    })
+    .unwrap();
+}
