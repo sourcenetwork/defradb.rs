@@ -41,15 +41,21 @@
 \* own, is never routed: it is scored from its current chunks, after its
 \* access check. A chunk its own app check refuses never adds to a score.
 \*
-\* A peer may also ask this node for a chunk's block. A chunk can arrive before
-\* its article, and an article this node has never seen counts as public under
-\* local access rules. So a block is served only for an article that has
-\* arrived, under that article's rules.
+\* A peer may also ask this node for a chunk's block. Whether a block crosses
+\* to a peer is decided by `share` on the article in this node's relationship
+\* log, and the closure gives `share` to every reader of the article; the peer
+\* here may read only what the reader may, so it holds `share` exactly when
+\* the reader is granted. (A relay that holds `share` and not `read` is served
+\* too; it is outside this model.) A chunk can arrive before its article, and
+\* an article whose create this node's log does not hold is nobody's: no peer
+\* holds `share` on it, so nothing of it is served.
 \*
-\* To find those rules, the node must also know the chunk's collection and the
-\* article collection that chunks it. A node that can't find them would see a
-\* collection with no rules, which counts as public. So it serves nothing
-\* until it finds them. Releasing a chunk's key and pushing a chunk's event
+\* To find the article, the node must also know the chunk's collection and the
+\* article collection that chunks it. A node that can't find them finds no
+\* article, so it serves nothing until it finds them. The CheckMerged and
+\* CheckResolved switches stand for those two halves of the rule; their RED
+\* configurations plant the rule as it was, where an unknown article or a
+\* collection with no rules counted as public. Releasing a chunk's key and pushing a chunk's event
 \* follow the same rule as serving its block.
 \*
 \* A peer may also ask for a key while replaying for the reader, under a
@@ -94,7 +100,8 @@
 \*   crates/database/db/src/chunk/access.rs         read_owners (each owner keeps its block's collection)
 \*   crates/database/kms/src/defra_kms.rs           DefraKms::local_release_decision (a delegated key release)
 \*   crates/database/kms/src/nac_dac_policy.rs      Delegation::covers (the delegation's collection against the block's)
-\*   crates/surfaces/p2p-adapter/src/read_gate.rs    DbBlockReadGate::may_read, DbBlockClassifier::classify (chunk block serving)
+\*   crates/surfaces/p2p-adapter/src/read_gate.rs    DbBlockReadGate::may_read, DbBlockClassifier::classify (chunk block serving:
+\*                                          share in the log, through shares_for, for a policy this node judges)
 \*   crates/database/db/src/block/verify.rs          load_authorized_block_signature (the chunk branch)
 \*   crates/surfaces/http/src/handlers/events.rs     can_observe_document_event (an unknown collection's event)
 \*   crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info (rows_rejected_above_the_scan: no route under read rules)
@@ -254,9 +261,9 @@ HashOK(c) == CheckHash => c.honest
 CutOK(c, d) == CheckCut => c.hash \in d.hashes
 
 \* Whether serving a chunk's block is allowed: the owner is the article, which
-\* with the guard must have arrived. An article that hasn't arrived has no
-\* access rules here, so it counts as public. The same holds when the node
-\* can't find the collections, since then it finds no rules at all.
+\* must have arrived and whose collections must be known, and the peer must
+\* hold share on it, which here it does when the reader is granted. Without
+\* a guard the rule reads an unknown article as public, as it did before.
 ServeAllowed ==
   /\ CheckResolved => resolved                       \* the guard: the collections are known
   /\ CheckMerged => merged                           \* the guard: the owner is known
