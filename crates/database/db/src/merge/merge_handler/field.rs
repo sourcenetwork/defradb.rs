@@ -241,17 +241,6 @@ impl DbMergeHandler {
             Err(error) => return Err(MergeError::UnsupportedDelta(error.to_string())),
         };
 
-        // A field the block's held version declared but the active collection
-        // has renamed or removed cannot apply under the active layout. Applying
-        // under the old field name would let the composite drop the update
-        // silently, so leave it retryable instead.
-        if exact_declared.is_some() && active_declared.is_none() {
-            return Err(MergeError::MissingMetadata(format!(
-                "Field '{}' not found in collection",
-                field_delta.field_name
-            )));
-        }
-
         if !crdt.replicates_ops() {
             let undeclared_field;
             let field = match active_declared {
@@ -274,6 +263,18 @@ impl DbMergeHandler {
                     reads,
                 )
                 .await;
+        }
+
+        // An operation on a field the block's held version declared but the
+        // active collection has renamed or removed cannot apply under the
+        // active layout. Dropping it would lose the update, so leave it
+        // retryable. A state-based field above merges under its old name, so
+        // a document written before the rename still syncs.
+        if exact_declared.is_some() && active_declared.is_none() {
+            return Err(MergeError::MissingMetadata(format!(
+                "Field '{}' not found in collection",
+                field_delta.field_name
+            )));
         }
 
         // An operation is read as its field's kind declares it.
