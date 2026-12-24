@@ -103,7 +103,7 @@ impl Target<'_> {
     /// serving-the-winner step. The generation is new to the build and holds
     /// no heads for the group yet, so the step starts from serving nothing.
     async fn write_group(&self, group: &SourceGroup) -> Result<()> {
-        let grouping_id = group.grouping_id().0;
+        let grouping_id = group.grouping_id();
         let members = group.member_tree().await?;
         let current = match self.earlier {
             Some(earlier) => {
