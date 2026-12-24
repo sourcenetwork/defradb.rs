@@ -1,7 +1,7 @@
 //! The node API over P2P, below the client: raw messages, and every operation.
 
 use super::*;
-use defra_p2p_adapter::rpc::frame::{Call, Failure, Operation, Reply};
+use defra_p2p_adapter::rpc::frame::{Call, Failure, Operation, Reply, Truncation};
 use defra_p2p_adapter::rpc::{CallError, RpcClient};
 use defra_pinc::DefraProtocol;
 
@@ -17,8 +17,18 @@ async fn node(development: bool) -> Node {
         .unwrap()
 }
 
-/// Every operation; a new one does not compile until it is listed.
-fn operations() -> Vec<Operation> {
+/// A document ID that names nothing, for an operation that takes one.
+const NO_DOCUMENT: &str = "bae-00000000-0000-0000-0000-000000000000";
+
+const LENS: &str =
+    r#"{"SourceCollectionVersionID":"a","DestinationCollectionVersionID":"b","Lenses":[]}"#;
+
+/// Every operation, with arguments that pass the checks made before the core
+/// is reached; a new one does not compile until it is listed.
+pub(super) fn operations() -> Vec<Operation> {
+    let index = || -> db::client::wire::CreateIndexBody {
+        serde_json::from_str(r#"{"Name":"by_name","Fields":[{"Name":"name"}]}"#).unwrap()
+    };
     let listed = vec![
         Operation::Graphql {
             query: "query { __typename }".into(),
@@ -30,6 +40,89 @@ fn operations() -> Vec<Operation> {
         Operation::CommitTransaction,
         Operation::DiscardTransaction,
         Operation::TransactionOutcome,
+        Operation::AddCollection {
+            sdl: "type Users { name: String }".into(),
+            if_missing: false,
+        },
+        Operation::GetCollections {
+            name: Some("Users".into()),
+            version_id: None,
+            collection_id: None,
+            get_inactive: None,
+        },
+        Operation::PatchCollections {
+            patch: serde_json::json!([]),
+            migration: None,
+        },
+        Operation::SetActiveCollection {
+            version_id: "bafy".into(),
+        },
+        Operation::TruncateCollection {
+            name: "Users".into(),
+            filter: Truncation::All,
+        },
+        Operation::PurgeDocuments {
+            name: "Users".into(),
+            doc_ids: vec![NO_DOCUMENT.into()],
+        },
+        Operation::CollectionExists {
+            name: "Users".into(),
+        },
+        Operation::DeleteCollectionVersions {
+            version_ids: vec!["bafy".into()],
+        },
+        Operation::DeleteCollections {
+            names: vec!["Users".into()],
+            active_only: false,
+        },
+        Operation::PruneHistory {
+            name: "Users".into(),
+        },
+        Operation::ListActions,
+        Operation::CreateIndex {
+            collection: "Users".into(),
+            index: index(),
+        },
+        Operation::ListIndexes {
+            collection: Some("Users".into()),
+        },
+        Operation::ListIndexes { collection: None },
+        Operation::DeleteIndex {
+            collection: "Users".into(),
+            name: "by_name".into(),
+        },
+        Operation::AddEncryptedIndex {
+            collection: "Users".into(),
+            field_name: Some("name".into()),
+        },
+        Operation::ListEncryptedIndexes {
+            collection: "Users".into(),
+        },
+        Operation::ListAllEncryptedIndexes,
+        Operation::DeleteEncryptedIndex {
+            collection: "Users".into(),
+            field: "name".into(),
+        },
+        Operation::SetMigration {
+            config: LENS.into(),
+        },
+        Operation::AddLens {
+            lens: serde_json::from_str(LENS).unwrap(),
+        },
+        Operation::ListLenses,
+        Operation::AddView {
+            query: "Users { name }".into(),
+            sdl: "type UserNames @materialized(if: false) { name: String }".into(),
+            transform: None,
+        },
+        Operation::RefreshViews {
+            name: None,
+            names: None,
+            version_id: None,
+            collection_id: None,
+            get_inactive: None,
+        },
+        Operation::GcDownsampleHistories { names: None },
     ];
     for operation in &listed {
         match operation {
@@ -37,7 +130,31 @@ fn operations() -> Vec<Operation> {
             | Operation::BeginTransaction { .. }
             | Operation::CommitTransaction
             | Operation::DiscardTransaction
-            | Operation::TransactionOutcome => {}
+            | Operation::TransactionOutcome
+            | Operation::AddCollection { .. }
+            | Operation::GetCollections { .. }
+            | Operation::PatchCollections { .. }
+            | Operation::SetActiveCollection { .. }
+            | Operation::TruncateCollection { .. }
+            | Operation::PurgeDocuments { .. }
+            | Operation::CollectionExists { .. }
+            | Operation::DeleteCollectionVersions { .. }
+            | Operation::DeleteCollections { .. }
+            | Operation::PruneHistory { .. }
+            | Operation::ListActions
+            | Operation::CreateIndex { .. }
+            | Operation::ListIndexes { .. }
+            | Operation::DeleteIndex { .. }
+            | Operation::AddEncryptedIndex { .. }
+            | Operation::ListEncryptedIndexes { .. }
+            | Operation::ListAllEncryptedIndexes
+            | Operation::DeleteEncryptedIndex { .. }
+            | Operation::SetMigration { .. }
+            | Operation::AddLens { .. }
+            | Operation::ListLenses
+            | Operation::AddView { .. }
+            | Operation::RefreshViews { .. }
+            | Operation::GcDownsampleHistories { .. } => {}
         }
     }
     listed

@@ -10,16 +10,16 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use query::documents;
+use db::client::serve;
+use db::client::wire::{CountAnswer, ExistsAnswer, PurgeDocumentsBody};
 use query::rest::{CollectionDocIdsPage, CollectionDocIdsPagination};
 use rapidhash::RapidHashMap;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{http_error_from_operation, HttpError};
+use crate::error::HttpError;
 use crate::handlers::collection_selector::CollectionSelectorQuery;
 use crate::handlers::txn_header::{call_context, rest_for_request};
 use crate::identity_extractor::ExtractIdentity;
-use crate::request_scope::bound;
 use crate::router::AppState;
 
 const DEFAULT_DOC_IDS_LIMIT: usize = 100;
@@ -89,10 +89,8 @@ pub async fn list_collections(
     query: CollectionSelectorQuery,
 ) -> crate::Result<Json<Vec<schema::CollectionVersion>>> {
     let context = call_context(&identity, &headers)?;
-    let collections = state
-        .executor
-        .get_collections_as(&context, &query.into_selector())
-        .await?;
+    let collections =
+        serve::get_collections(state.executor.as_ref(), &context, &query.into_selector()).await?;
     Ok(Json(collections))
 }
 
@@ -145,14 +143,13 @@ pub async fn patch_collection(
     Json(body): Json<PatchCollectionRequest>,
 ) -> crate::Result<StatusCode> {
     let context = call_context(&identity, &headers)?;
-    let patch = match body.patch {
-        serde_json::Value::String(text) => text,
-        ops => ops.to_string(),
-    };
-    state
-        .executor
-        .patch_collection_as(&context, &patch, body.migration)
-        .await?;
+    serve::patch_collections(
+        state.executor.as_ref(),
+        &context,
+        body.patch,
+        body.migration,
+    )
+    .await?;
     Ok(StatusCode::OK)
 }
 
@@ -168,10 +165,7 @@ pub async fn set_active(
     let context = call_context(&identity, &headers)?;
     let version_id = String::from_utf8(body.to_vec())
         .map_err(|_| HttpError::BadRequest("invalid UTF-8".into()))?;
-    state
-        .executor
-        .set_active_collection_version_as(&context, version_id.trim())
-        .await?;
+    serve::set_active_collection(state.executor.as_ref(), &context, &version_id).await?;
     Ok(StatusCode::OK)
 }
 
@@ -199,32 +193,13 @@ pub async fn truncate_collection(
     } else {
         let request: TruncateCollectionRequest = serde_json::from_slice(&body)
             .map_err(|error| HttpError::BadRequest(format!("invalid request body: {error}")))?;
-        match request.filter {
-            Some(serde_json::Value::Null) | None => {
-                return Err(HttpError::BadRequest("filter is required".into()))
-            }
-            Some(filter) => Some(documents::Filter::from(filter)),
-        }
+        Some(request.filter.unwrap_or(serde_json::Value::Null))
     };
 
-    state
-        .executor
-        .truncate_collection_as(&call_context(&identity, &headers)?, &name, filter.as_ref())
-        .await?;
+    let context = call_context(&identity, &headers)?;
+    serve::truncate_collection(state.executor.as_ref(), &context, &name, filter).await?;
 
     Ok(Json(()))
-}
-
-#[derive(Deserialize)]
-struct PurgeDocumentsRequest {
-    #[serde(rename = "docIDs")]
-    doc_ids: Vec<String>,
-}
-
-/// How many documents a purge removed.
-#[derive(Serialize)]
-pub struct PurgeDocumentsResponse {
-    pub count: usize,
 }
 
 /// Hard-delete documents by DocID, in the request's transaction when it names
@@ -239,20 +214,12 @@ pub async fn purge_documents(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> crate::Result<Json<PurgeDocumentsResponse>> {
-    let request: PurgeDocumentsRequest = serde_json::from_slice(&body)
+) -> crate::Result<Json<CountAnswer>> {
+    let request: PurgeDocumentsBody = serde_json::from_slice(&body)
         .map_err(|error| HttpError::BadRequest(format!("invalid request body: {error}")))?;
-    let doc_ids = request
-        .doc_ids
-        .iter()
-        .map(|id| document::DocID::from_string(id))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| HttpError::BadRequest(error.to_string()))?;
-    let count = state
-        .executor
-        .purge_by_doc_ids_as(&call_context(&identity, &headers)?, &name, &doc_ids)
-        .await?;
-    Ok(Json(PurgeDocumentsResponse { count }))
+    let context = call_context(&identity, &headers)?;
+    let answer = serve::purge_documents(state.executor.as_ref(), &context, &name, &request).await?;
+    Ok(Json(answer))
 }
 
 /// Check if a collection exists.
@@ -266,15 +233,11 @@ pub async fn collection_exists(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Path(name): Path<String>,
-) -> crate::Result<Json<serde_json::Value>> {
-    let collection_mgmt = bound(state.require_collection_mgmt()?, &identity.context());
-
-    let exists = collection_mgmt
-        .has_collection(&name)
-        .await
-        .map_err(http_error_from_operation)?;
-
-    Ok(Json(serde_json::json!({ "exists": exists })))
+) -> crate::Result<Json<ExistsAnswer>> {
+    let client = state.require_collection_mgmt()?;
+    Ok(Json(
+        serve::collection_exists(client.as_ref(), &identity.context(), &name).await?,
+    ))
 }
 
 /// Delete multiple collection versions.
@@ -289,12 +252,8 @@ pub async fn delete_collection_versions(
     identity: ExtractIdentity,
     Json(version_ids): Json<Vec<String>>,
 ) -> crate::Result<Json<serde_json::Value>> {
-    let collection_mgmt = bound(state.require_collection_mgmt()?, &identity.context());
-
-    collection_mgmt
-        .delete_collection_versions(version_ids)
-        .await
-        .map_err(http_error_from_operation)?;
+    let client = state.require_collection_mgmt()?;
+    serve::delete_collection_versions(client.as_ref(), &identity.context(), version_ids).await?;
 
     Ok(Json(serde_json::json!({})))
 }
@@ -318,17 +277,7 @@ pub async fn delete_collections_by_names(
         .get("name")
         .ok_or_else(|| HttpError::BadRequest("missing required 'name' query parameter".into()))?;
 
-    let names: Vec<String> = raw_names
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    if names.is_empty() {
-        return Err(HttpError::BadRequest(
-            "'name' query parameter must contain at least one non-empty name".into(),
-        ));
-    }
+    let names: Vec<String> = raw_names.split(',').map(str::to_owned).collect();
 
     let active_only = match params.get("active-only") {
         Some(raw) => raw.parse::<bool>().map_err(|_| {
@@ -340,11 +289,8 @@ pub async fn delete_collections_by_names(
         None => false,
     };
 
-    let collection_mgmt = bound(state.require_collection_mgmt()?, &identity.context());
-    collection_mgmt
-        .delete_collections(names, active_only)
-        .await
-        .map_err(http_error_from_operation)?;
+    let client = state.require_collection_mgmt()?;
+    serve::delete_collections(client.as_ref(), &identity.context(), names, active_only).await?;
 
     Ok(StatusCode::OK)
 }

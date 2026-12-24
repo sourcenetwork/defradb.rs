@@ -14,6 +14,7 @@ mod multipart_car;
 mod nac_bootstrap;
 mod p2p_merge_shutdown;
 mod p2p_rpc;
+mod p2p_rpc_schema;
 mod parked_head_hint;
 mod peerless_writes;
 mod pinc_bind;

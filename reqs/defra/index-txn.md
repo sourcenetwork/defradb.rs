@@ -330,9 +330,9 @@ With `type User { name: String @index(unique: true) age: Int }`, an explicit tra
 # `defra.index.cli.new-directions`: `client index new` accepts field directions
 
 - **Parents:** ["go.index.definition.create"]
-- **Scenarios:** ["index::new_output::client_index_new_preserves_descending_fields", "index::new_output::client_index_new_accepts_explicit_case_insensitive_directions"]
+- **Scenarios:** ["index::new_output::client_index_new_preserves_descending_fields", "index::new_output::client_index_new_accepts_explicit_case_insensitive_directions", "net::p2p_rpc_schema::an_index_made_over_p2p_keeps_its_descending_fields"]
 
-For ordered indexes, `defradb client index new` fields accept `name`, `name:ASC` or `name:DESC`, with case-insensitive directions and ASC as the default. A direction reaches the stored definition, including through autocommit HTTP, and subsequent listings retain it. A descending vector field is refused as in `defra.index.vector.direction`.
+For ordered indexes, `defradb client index new` fields accept `name`, `name:ASC` or `name:DESC`, with case-insensitive directions and ASC as the default. A direction reaches the stored definition, outside a transaction as in one, through autocommit HTTP and over P2P, and the created index's answer and subsequent listings retain it. A descending vector field is refused as in `defra.index.vector.direction`.
 
 # `defra.index.cli.new-refusals`: `client index new` refuses malformed field directions
 

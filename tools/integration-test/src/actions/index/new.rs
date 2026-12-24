@@ -67,26 +67,7 @@ impl Op for NewIndex {
             )),
         };
         let created = created.map_err(|e| Failure::operation(e.to_string()))?;
-        let description = defra_http::handlers::index::GoIndexDescription {
-            name: created.name,
-            id: created.id,
-            fields: created
-                .fields
-                .into_iter()
-                .map(
-                    |field| defra_http::handlers::index::GoIndexedFieldDescription {
-                        name: field.name,
-                        descending: field.descending,
-                    },
-                )
-                .collect(),
-            kind: created.kind.unwrap_or(schema::IndexKind::Ordered(
-                schema::OrderedIndexDescription {
-                    unique: created.unique,
-                },
-            )),
-            unique: created.unique,
-        };
+        let description = db::client::wire::IndexAnswer::new(created);
         serde_json::to_value(description).map_err(|error| Failure::operation(error.to_string()))
     }
 }

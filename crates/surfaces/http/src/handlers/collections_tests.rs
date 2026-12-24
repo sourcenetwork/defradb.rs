@@ -1,9 +1,7 @@
 use super::*;
 use crate::identity_extractor::ExtractIdentity;
-use crate::mock::{
-    FailingMockExecutor, MockCollectionManagementOperations, MockQueryExecutor, MockRestOperations,
-};
-use crate::router::{AppStateBuilder, CollectionManagementOperations};
+use crate::mock::{FailingMockExecutor, MockClient, MockQueryExecutor, MockRestOperations};
+use crate::router::AppStateBuilder;
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use query::executor::QueryExecutor;
@@ -18,7 +16,6 @@ fn create_state() -> AppState {
         edge::testing::edge(),
     )
     .with_rest(Arc::new(MockRestOperations::new()) as Arc<dyn RestOperations>)
-    .with_collection_mgmt(Arc::new(MockCollectionManagementOperations::new()))
     .build()
 }
 
@@ -43,8 +40,7 @@ async fn test_list_collections() {
     .await;
     assert!(result.is_ok());
     let response = result.unwrap();
-    // The listing reads the stored versions, which is what the collection
-    // management mock serves.
+    // The executor's mock serves the stored versions.
     assert!(response
         .iter()
         .any(|version| version.name == "MockCollection"));
@@ -65,17 +61,16 @@ async fn test_list_collections_error() {
 }
 
 fn router_with_collection_mgmt() -> axum::Router {
-    router_with_collection_mgmt_operations(Arc::new(MockCollectionManagementOperations::new()))
+    router_with_collection_mgmt_client(Arc::new(MockClient::new()))
 }
 
-fn router_with_collection_mgmt_operations(
-    operations: Arc<dyn CollectionManagementOperations>,
-) -> axum::Router {
+fn router_with_collection_mgmt_client(client: Arc<MockClient>) -> axum::Router {
     let state = AppStateBuilder::new(
         Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>,
         edge::testing::edge(),
     )
-    .with_collection_mgmt(operations)
+    .with_client(client)
+    .with_collection_management(true)
     .build();
     crate::router::create_router_with_state(state)
 }
@@ -223,7 +218,8 @@ async fn collection_doc_ids_rejects_limit_above_max() {
 
 #[nuclei::test]
 async fn delete_collections_by_query_returns_ok_for_single_name() {
-    let router = router_with_collection_mgmt();
+    let client = Arc::new(MockClient::new());
+    let router = router_with_collection_mgmt_client(client.clone());
     let response = router
         .oneshot(
             Request::builder()
@@ -235,11 +231,16 @@ async fn delete_collections_by_query_returns_ok_for_single_name() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        client.calls_to("delete_collections")[0].arguments,
+        vec![Some("Users".to_owned()), Some("false".to_owned())]
+    );
 }
 
 #[nuclei::test]
 async fn delete_collections_by_query_returns_ok_for_csv_names() {
-    let router = router_with_collection_mgmt();
+    let client = Arc::new(MockClient::new());
+    let router = router_with_collection_mgmt_client(client.clone());
     let response = router
         .oneshot(
             Request::builder()
@@ -251,6 +252,14 @@ async fn delete_collections_by_query_returns_ok_for_csv_names() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        client.calls_to("delete_collections")[0].arguments,
+        vec![
+            Some("Users".to_owned()),
+            Some("Books".to_owned()),
+            Some("true".to_owned())
+        ]
+    );
 }
 
 #[nuclei::test]

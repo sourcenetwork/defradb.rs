@@ -6,25 +6,12 @@
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
-use serde::Serialize;
+use db::client::serve;
+use db::client::wire::{LensIdAnswer, LensesAnswer};
 
-use crate::error::HttpError;
 use crate::handlers::txn_header::call_context;
 use crate::identity_extractor::ExtractIdentity;
 use crate::router::AppState;
-
-/// The ID of a stored lens.
-#[derive(Debug, Serialize)]
-pub struct SetMigrationResponse {
-    #[serde(rename = "lensId")]
-    pub lens_id: String,
-}
-
-/// A lens configuration from the wire.
-fn lens_config(body: &str) -> crate::Result<lens::LensConfig> {
-    serde_json::from_str(body)
-        .map_err(|e| HttpError::BadRequest(format!("invalid lens config JSON: {e}")))
-}
 
 /// Set the migration between two collection versions: Go's `LensConfig`.
 ///
@@ -34,11 +21,11 @@ pub async fn set_migration(
     identity: ExtractIdentity,
     headers: HeaderMap,
     body: String,
-) -> crate::Result<Json<SetMigrationResponse>> {
+) -> crate::Result<Json<LensIdAnswer>> {
     let context = call_context(&identity, &headers)?;
-    lens_config(&body)?;
-    let lens_id = state.executor.set_migration_as(&context, &body).await?;
-    Ok(Json(SetMigrationResponse { lens_id }))
+    Ok(Json(
+        serve::set_migration(state.executor.as_ref(), &context, &body).await?,
+    ))
 }
 
 /// Go's request body for storing a lens.
@@ -55,11 +42,11 @@ pub async fn add_lens(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(body): Json<AddLensRequest>,
-) -> crate::Result<Json<SetMigrationResponse>> {
+) -> crate::Result<Json<LensIdAnswer>> {
     let context = call_context(&identity, &headers)?;
-    let config = lens_config(&body.lens.to_string())?;
-    let lens_id = state.executor.add_lens_as(&context, config).await?;
-    Ok(Json(SetMigrationResponse { lens_id }))
+    Ok(Json(
+        serve::add_lens(state.executor.as_ref(), &context, &body.lens).await?,
+    ))
 }
 
 /// Every stored lens, by content ID: `{"lenses": {...}}`.
@@ -69,12 +56,11 @@ pub async fn list_lenses(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
-) -> crate::Result<Json<serde_json::Value>> {
+) -> crate::Result<Json<LensesAnswer>> {
     let context = call_context(&identity, &headers)?;
-    let listed = state.executor.list_lenses_as(&context).await?;
-    let lenses: serde_json::Value =
-        serde_json::from_str(&listed).map_err(|e| HttpError::Internal(e.to_string()))?;
-    Ok(Json(serde_json::json!({ "lenses": lenses })))
+    Ok(Json(
+        serve::list_lenses(state.executor.as_ref(), &context).await?,
+    ))
 }
 
 #[cfg(test)]
@@ -89,16 +75,6 @@ mod tests {
     use crate::identity_extractor::ExtractIdentity;
     use crate::mock::MockQueryExecutor;
     use crate::router::AppStateBuilder;
-
-    #[test]
-    fn test_set_migration_response_serialize() {
-        let response = SetMigrationResponse {
-            lens_id: "lens-123".to_string(),
-        };
-        let json = serde_json::to_string(&response).unwrap();
-        assert!(json.contains("lensId"));
-        assert!(json.contains("lens-123"));
-    }
 
     #[test]
     fn set_migration_uses_tx_header_without_global_lens_ops() {

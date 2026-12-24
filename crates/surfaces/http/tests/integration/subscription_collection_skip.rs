@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{body::Body, http::Request};
-use defra_http::router::{AppStateBuilder, CollectionLookup, CollectionManagementOperations};
+use defra_http::router::{AppStateBuilder, CollectionLookup};
 use events::{Bus, ChannelBus, Message, Update};
 use futures::StreamExt;
 use query::error::{QueryError, TransactionError};
@@ -68,35 +68,6 @@ impl CollectionLookup for Collections {
         version_id: &str,
     ) -> defra_http::Result<Option<schema::CollectionVersion>> {
         Ok(self.0.iter().find(|c| c.version_id == version_id).cloned())
-    }
-}
-
-#[async_trait::async_trait]
-impl CollectionManagementOperations for Collections {
-    async fn list_actions(&self) -> defra_http::Result<Vec<defra_core::ActionExecution>> {
-        Ok(Vec::new())
-    }
-    async fn has_collection(&self, name: &str) -> defra_http::Result<bool> {
-        Ok(self.0.iter().any(|c| c.name == name))
-    }
-    async fn delete_collection_versions(
-        &self,
-        _version_ids: Vec<String>,
-    ) -> defra_http::Result<()> {
-        Ok(())
-    }
-    async fn delete_collection(&self, _name: &str) -> defra_http::Result<()> {
-        Ok(())
-    }
-    async fn delete_collections(
-        &self,
-        _names: Vec<String>,
-        _active_only: bool,
-    ) -> defra_http::Result<()> {
-        Ok(())
-    }
-    async fn prune_history(&self, _name: &str) -> defra_http::Result<usize> {
-        Ok(0)
     }
 }
 

@@ -937,6 +937,13 @@ impl NodeBuilder {
             transaction_cleanup,
             #[cfg(feature = "http")]
             serves_http,
+            #[cfg(all(feature = "p2p", feature = "http"))]
+            collection_management: self
+                .http_config
+                .as_ref()
+                .is_some_and(|http| http.collection_management),
+            #[cfg(all(feature = "p2p", not(feature = "http")))]
+            collection_management: false,
             #[cfg(feature = "p2p")]
             access_hooks: self.access_hooks.take(),
             #[cfg(feature = "p2p")]
@@ -1006,28 +1013,16 @@ impl NodeBuilder {
             )));
 
             #[cfg(not(target_arch = "wasm32"))]
-            let server = server.with_index_arc(defra_http::index_adapter::IndexAdapter::new_arc(
-                Arc::clone(node.database()),
-            ));
-            #[cfg(not(target_arch = "wasm32"))]
-            let server = {
-                let collections =
-                    defra_http::collection_mgmt_adapter::CollectionManagementAdapter::new_arc(
-                        Arc::clone(node.database()),
-                    );
+            let server = server
                 // The event stream gates chunk events by collection even without the management routes.
-                let server = server.with_collection_lookup_arc(collections.clone());
+                .with_collection_lookup_arc(defra_http::collection_lookup::DbCollections::new_arc(
+                    Arc::clone(node.database()),
+                ))
                 // The gate is always wired: the route asks the node's own
                 // development option before collection management, which
                 // without the management routes answers 503.
-                let server = server.with_purge_arc(node.purge.clone());
-                match http_cfg.collection_management {
-                    true => server
-                        .with_collection_mgmt_arc(collections)
-                        .with_purge_arc(node.purge.clone()),
-                    false => server,
-                }
-            };
+                .with_purge_arc(node.purge.clone())
+                .with_collection_management(http_cfg.collection_management);
             // With node ACP configured, the routes that check permissions at
             // the edge (events, P2P, `/node/*`) check them, as `defradb
             // start` does. Configured covers a store a previous run enabled

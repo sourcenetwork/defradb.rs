@@ -82,12 +82,13 @@ impl ErrorAnswer {
             message: message.into(),
             commit: None,
         }
+        .in_its_words()
     }
 
     /// The answer to a failure known only by its message.
     pub fn of_message(message: String) -> Self {
         let kind = classify_message(&message).unwrap_or(AnswerKind::BadRequest);
-        Self::new(kind, message).in_its_words()
+        Self::new(kind, message)
     }
 
     /// This answer with the outcome its commit decided.
@@ -180,7 +181,7 @@ impl From<&QueryError> for ErrorAnswer {
             }
             _ => AnswerKind::BadRequest,
         };
-        Self::new(kind, error.to_string()).in_its_words()
+        Self::new(kind, error.to_string())
     }
 }
 
@@ -200,9 +201,7 @@ impl From<&TransactionError> for ErrorAnswer {
             TransactionError::Storage(_)
             | TransactionError::LockPoisoned(_)
             | TransactionError::NeedsInput(_) => Self::new(AnswerKind::Internal, message()),
-            TransactionError::Conflict(_) => {
-                Self::new(AnswerKind::TransactionConflict, message()).in_its_words()
-            }
+            TransactionError::Conflict(_) => Self::new(AnswerKind::TransactionConflict, message()),
             TransactionError::NotSupported(_) => Self::new(AnswerKind::BadRequest, message()),
             TransactionError::UnsupportedFieldType(refusals) => {
                 Self::refused_or_message(Some(refusals.code()), message())
@@ -239,8 +238,7 @@ impl From<&RestError> for ErrorAnswer {
             RestError::Internal(message) => Self::new(
                 classify_message(message).unwrap_or(AnswerKind::Internal),
                 message,
-            )
-            .in_its_words(),
+            ),
         }
     }
 }
@@ -266,7 +264,7 @@ impl From<&crate::documents::Error> for ErrorAnswer {
                 return Self::from(source.as_ref()).with_commit(*outcome)
             }
         };
-        Self::new(kind, error.to_string()).in_its_words()
+        Self::new(kind, error.to_string())
     }
 }
 

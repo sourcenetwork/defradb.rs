@@ -3,8 +3,8 @@
 \* background. The server commits the definition, runs its backfill and
 \* responds. Background requests may respond after the definition commits;
 \* synchronous requests wait for backfill. Build mode must not change kind.
-\* Rust: handlers/index/go_api.rs go_create_index; index_adapter.rs
-\* IndexAdapter::create_index forwards to db/src/index/client.rs DB::create_index_as;
+\* Rust: handlers/index/go_api.rs go_create_index; db/src/client/serve/indexes.rs
+\* create_index (the call the P2P create-index operation also makes) forwards to db/src/index/client.rs DB::create_index_as;
 \* db/src/index/create.rs create_index/start_index own the build.
 EXTENDS Naturals
 \* Background and Vector describe the request. DropVector plants the bug

@@ -28,8 +28,7 @@ use serde_json::Map;
 use crate::error::Result;
 use crate::router::{
     create_router_with_state_and_body_limits, AppState, AppStateBuilder, BodyLimits,
-    CollectionLookup, CollectionManagementOperations, IndexOperations, ManageRequester,
-    NodeAcpOperations, P2POperations, PurgeOperations,
+    CollectionLookup, ManageRequester, NodeAcpOperations, P2POperations, PurgeOperations,
 };
 
 /// Default server-side bound on waiting for a transaction commit: disabled.
@@ -212,11 +211,10 @@ pub struct Server {
     rest: Option<Arc<dyn RestOperations>>,
     p2p: Option<Arc<dyn P2POperations>>,
     manage: Option<Arc<dyn ManageRequester>>,
-    index: Option<Arc<dyn IndexOperations>>,
     client: Option<Arc<dyn db::Client>>,
     storage_stats: Option<Arc<crate::handlers::storage_stats::StorageStatsScans>>,
     nac: Option<Arc<dyn NodeAcpOperations>>,
-    collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
+    collection_management: bool,
     collection_lookup: Option<Arc<dyn CollectionLookup>>,
     purge: Option<Arc<dyn PurgeOperations>>,
     event_bus: Option<Arc<dyn events::Bus>>,
@@ -276,11 +274,10 @@ impl Server {
             rest: None,
             p2p: None,
             manage: None,
-            index: None,
             client: None,
             storage_stats: None,
             nac: None,
-            collection_mgmt: None,
+            collection_management: false,
             collection_lookup: None,
             purge: None,
             event_bus: None,
@@ -374,12 +371,6 @@ impl Server {
         self
     }
 
-    /// Set index operations from an Arc.
-    pub fn with_index_arc(mut self, index: Arc<dyn IndexOperations>) -> Self {
-        self.index = Some(index);
-        self
-    }
-
     /// Serve the core's client API: collections, views, backups, dumps,
     /// encrypted indexes, blocks and document ACP.
     pub fn with_client_arc(mut self, client: Arc<dyn db::Client>) -> Self {
@@ -401,16 +392,14 @@ impl Server {
         self
     }
 
-    /// Set collection management operations from an Arc.
-    pub fn with_collection_mgmt_arc(
-        mut self,
-        collection_mgmt: Arc<dyn CollectionManagementOperations>,
-    ) -> Self {
-        self.collection_mgmt = Some(collection_mgmt);
+    /// Serve the collection management routes (collection and action
+    /// operations, history prunes and purges) through the client API.
+    pub fn with_collection_management(mut self, served: bool) -> Self {
+        self.collection_management = served;
         self
     }
 
-    /// Set the collection lookup the event stream uses, for a host without the management routes.
+    /// Set the collection lookup the event stream uses.
     pub fn with_collection_lookup_arc(
         mut self,
         collection_lookup: Arc<dyn CollectionLookup>,
@@ -493,9 +482,6 @@ impl Server {
         if let Some(ref manage) = self.manage {
             builder = builder.with_manage(Arc::clone(manage));
         }
-        if let Some(ref index) = self.index {
-            builder = builder.with_index(Arc::clone(index));
-        }
         if let Some(client) = &self.client {
             builder = builder.with_client(Arc::clone(client));
         }
@@ -505,9 +491,7 @@ impl Server {
         if let Some(ref nac) = self.nac {
             builder = builder.with_nac(Arc::clone(nac));
         }
-        if let Some(ref collection_mgmt) = self.collection_mgmt {
-            builder = builder.with_collection_mgmt(Arc::clone(collection_mgmt));
-        }
+        builder = builder.with_collection_management(self.collection_management);
         if let Some(ref collection_lookup) = self.collection_lookup {
             builder = builder.with_collection_lookup(Arc::clone(collection_lookup));
         }

@@ -46,7 +46,7 @@ pub use graphql::{
 pub use collections::{
     collection_exists, delete_collection_versions, delete_collections_by_names,
     get_collection_doc_ids, list_collections, patch_collection, purge_documents, set_active,
-    truncate_collection, CollectionDocIdsResponse, PurgeDocumentsResponse,
+    truncate_collection, CollectionDocIdsResponse,
 };
 pub use documents::{
     add_document, delete_document, delete_documents_with_filter, get_document, update_document,

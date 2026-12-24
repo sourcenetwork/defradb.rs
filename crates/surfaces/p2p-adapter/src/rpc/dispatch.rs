@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use db::client::serve::COLLECTION_MANAGEMENT_OFF;
 use defra_core::{RequestContext, TxnId, P2P_API_REFUSED};
 use identity::auth::{authenticate_signing_key_only, Caller, DelegationCheck, Rejection};
 use p2p::transport::PeerId;
@@ -36,6 +37,8 @@ pub struct RpcService {
     pub local_peer_id: String,
     /// The node is in Vera mode, where every block is signed.
     pub signed_writes_only: bool,
+    /// The node serves collection management, as its HTTP API is set to.
+    pub collection_management: bool,
     /// The limits a subscription's text is held to, as over HTTP.
     pub query_limits: query::QueryLimits,
 }
@@ -116,6 +119,26 @@ impl RpcService {
             telemetry::record_p2p_rpc_unguarded_request();
         }
         self.run(&context, call.txn, call.operation).await
+    }
+
+    /// The result of `operation` as the caller `context` names, without the
+    /// check `answer` makes first of whether this node serves the peer. It
+    /// lets a test show that the core refuses a peer's call by itself.
+    #[doc(hidden)]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "the refusal a peer is sent as the node writes it, which a test reads as it is"
+        )
+    )]
+    pub async fn run_in_core(
+        &self,
+        context: &RequestContext,
+        txn: Option<String>,
+        operation: Operation,
+    ) -> Result<Vec<u8>, Failure> {
+        Ok(self.run(context, txn, operation).await?.body)
     }
 
     /// Who acts: the identity `token` proves, or no one. Marked as sent by
@@ -211,6 +234,35 @@ impl RpcService {
                 };
                 Ok(json(&serde_json::json!({ "outcome": outcome }))?.into())
             }
+            // On a worker, where one that started runs to its end: a caller
+            // that leaves does not stop it between its commit and what follows.
+            operation => {
+                live(context)?;
+                self.serves(&operation)?;
+                let (service, context) = (self.clone(), context.clone());
+                workers::run_on(
+                    self.database.pool(),
+                    workers::Target::LeastLoaded,
+                    move || async move { service.run_schema(&context, txn, operation).await },
+                )
+                .await
+                .map_err(|error| Failure::from(ErrorAnswer::from(&db::Error::from(error))))?
+                .map(Answer::from)
+            }
+        }
+    }
+
+    /// Refuses a schema operation this node is not set to run for a peer.
+    fn serves(&self, operation: &Operation) -> Result<(), Failure> {
+        if !self.collection_management && operation.manages_collections() {
+            return Err(Failure::new(503, COLLECTION_MANAGEMENT_OFF));
+        }
+        match self.signed_writes_only && operation.may_write() {
+            true => Err(Failure {
+                outcome: Some(WriteOutcome::Aborted),
+                ..Failure::new(400, VERA_NEEDS_SIGNATURE)
+            }),
+            false => Ok(()),
         }
     }
 
@@ -283,11 +335,11 @@ pub(super) fn refused(text: String) -> Failure {
     ErrorAnswer::of_message(text).into()
 }
 
-fn bad_txn_id() -> Failure {
+pub(super) fn bad_txn_id() -> Failure {
     Failure::new(400, "invalid transaction id")
 }
 
-fn txn_id(id: &str) -> Result<TxnId, Failure> {
+pub(super) fn txn_id(id: &str) -> Result<TxnId, Failure> {
     id.parse().map_err(|_| bad_txn_id())
 }
 
@@ -300,7 +352,7 @@ fn named(txn: Option<String>) -> Result<TransactionHandle, Failure> {
 /// Refuses a call whose token expired since it was accepted: one accepted
 /// within the clock skew still acts only before its `exp`. A query is refused
 /// the same way where it is run.
-fn live(context: &RequestContext) -> Result<(), Failure> {
+pub(super) fn live(context: &RequestContext) -> Result<(), Failure> {
     match context.authorization_valid_now() {
         true => Ok(()),
         false => Err(Failure::new(
@@ -310,7 +362,7 @@ fn live(context: &RequestContext) -> Result<(), Failure> {
     }
 }
 
-fn json<T>(value: &T) -> Result<Vec<u8>, Failure>
+pub(super) fn json<T>(value: &T) -> Result<Vec<u8>, Failure>
 where
     T: serde::Serialize,
 {

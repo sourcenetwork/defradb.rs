@@ -15,6 +15,7 @@ mod backup_import;
 #[cfg(feature = "car-backup")]
 mod backup_incremental;
 mod client_block;
+mod client_schema;
 mod db;
 mod encryption;
 mod storage_stats;

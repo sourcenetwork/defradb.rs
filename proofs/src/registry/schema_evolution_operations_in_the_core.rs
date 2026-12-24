@@ -103,7 +103,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Schema-evolution operations in the core",
         name: "INV_KindPreserved / INV_SyncWaits",
         axis: Tla,
-        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/surfaces/http/src/index_adapter.rs IndexAdapter::create_index; crates/database/db/src/index/client.rs DB::create_index_as; crates/database/db/src/index/create.rs create_index, start_index",
+        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/database/db/src/client/serve/indexes.rs create_index; crates/database/db/src/index/client.rs DB::create_index_as; crates/database/db/src/index/create.rs create_index, start_index",
         model_ref: "MC_HttpIndexBuild_{Green,Green_Sync,Red_Vector,Red_Early}.cfg",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/index/async_backfill_migration.rs async_backfill_restart_after_non_zero_watermark_resumes_to_ready",
@@ -113,10 +113,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Schema-evolution operations in the core",
         name: "IndexBuildMode.kind_independent / background_ordered / background_vector",
         axis: Lean,
-        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/surfaces/http/src/index_adapter.rs IndexAdapter::create_index; crates/database/db/src/index/client.rs DB::create_index_as",
+        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/database/db/src/client/serve/indexes.rs create_index; crates/database/db/src/index/client.rs DB::create_index_as",
         model_ref: "IndexBuildMode (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/surfaces/http/src/handlers/index/go_api.rs background_build_and_vector_configuration_are_independent",
+        bound_by: "crates/database/db/src/client/wire/index.rs background_build_and_vector_configuration_are_independent",
     },
     Property {
         // A backfill page never indexes more documents than the configured batch.

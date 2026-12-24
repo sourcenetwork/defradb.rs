@@ -1243,6 +1243,29 @@ fn operation_error(error: crate::error::Error) -> query::QueryError {
     .into()
 }
 
+impl DbTransactionRegistry {
+    /// Whether `context` may create an index on `collection` in its
+    /// transaction: asked before a request that names no index that can be
+    /// built is refused, so a caller without access learns only that.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "answers in the query engine's own error, as the engine's transaction operations do"
+        )
+    )]
+    pub async fn check_index_create_in_txn_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+    ) -> query::Result<()> {
+        let id = context_txn(context)?;
+        self.check_index_create_in_txn(context, &id, collection)
+            .await
+            .map_err(operation_error)
+    }
+}
+
 #[cfg(test)]
 mod commit_error_tests {
     use defra_core::CommitOutcome;

@@ -10,10 +10,7 @@ use serde_json::Map;
 
 use crate::handlers::storage_stats::StorageStatsScans;
 
-use super::{
-    CollectionLookup, CollectionManagementOperations, IndexOperations, ManageRequester,
-    NodeAcpOperations, P2POperations, PurgeOperations,
-};
+use super::{CollectionLookup, ManageRequester, NodeAcpOperations, P2POperations, PurgeOperations};
 
 /// Application state shared across handlers.
 #[derive(Clone)]
@@ -31,12 +28,12 @@ pub struct AppStateFields {
     pub rest: Option<Arc<dyn RestOperations>>,
     pub p2p: Option<Arc<dyn P2POperations>>,
     pub manage: Option<Arc<dyn ManageRequester>>,
-    pub index: Option<Arc<dyn IndexOperations>>,
     /// The client API every operation of the node runs through.
     pub client: Option<Arc<dyn db::Client>>,
     pub(crate) storage_stats: Option<Arc<StorageStatsScans>>,
     pub nac: Option<Arc<dyn NodeAcpOperations>>,
-    pub collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
+    /// Whether the collection management routes are served.
+    pub collection_management: bool,
     /// What the event stream resolves an event's collection with.
     pub collection_lookup: Option<Arc<dyn CollectionLookup>>,
     pub purge: Option<Arc<dyn PurgeOperations>>,
@@ -72,16 +69,9 @@ impl std::fmt::Debug for AppStateFields {
             .field("rest", &self.rest.as_ref().map(|_| "<RestOperations>"))
             .field("p2p", &self.p2p.as_ref().map(|_| "<P2POperations>"))
             .field("manage", &self.manage.as_ref().map(|_| "<ManageRequester>"))
-            .field("index", &self.index.as_ref().map(|_| "<IndexOperations>"))
             .field("client", &self.client.as_ref().map(|_| "<Client>"))
             .field("nac", &self.nac.as_ref().map(|_| "<NodeAcpOperations>"))
-            .field(
-                "collection_mgmt",
-                &self
-                    .collection_mgmt
-                    .as_ref()
-                    .map(|_| "<CollectionManagementOperations>"),
-            )
+            .field("collection_management", &self.collection_management)
             .field("purge", &self.purge.as_ref().map(|_| "<PurgeOperations>"))
             .field("event_bus", &self.event_bus.as_ref().map(|_| "<EventBus>"))
             .field(
@@ -113,13 +103,11 @@ impl AppState {
         })
     }
 
-    /// Get index operations or return ServiceUnavailable error.
-    pub fn require_index(&self) -> crate::Result<&Arc<dyn IndexOperations>> {
-        self.index.as_ref().ok_or_else(|| {
-            crate::error::HttpError::ServiceUnavailable(
-                "Index operations are not enabled. Start the server with indexing enabled to use this feature.".into()
-            )
-        })
+    /// The client API for index operations.
+    pub fn require_index(&self) -> crate::Result<&Arc<dyn db::Client>> {
+        self.require_client(
+            "Index operations are not enabled. Start the server with indexing enabled to use this feature.",
+        )
     }
 
     /// The client API, or ServiceUnavailable with `missing` when the server
@@ -154,15 +142,14 @@ impl AppState {
         )
     }
 
-    /// Get collection management operations or return ServiceUnavailable error.
-    pub fn require_collection_mgmt(
-        &self,
-    ) -> crate::Result<&Arc<dyn CollectionManagementOperations>> {
-        self.collection_mgmt.as_ref().ok_or_else(|| {
-            crate::error::HttpError::ServiceUnavailable(
-                "Collection management operations are not enabled.".into(),
-            )
-        })
+    /// The client API for collection management operations, on a server that
+    /// serves them.
+    pub fn require_collection_mgmt(&self) -> crate::Result<&Arc<dyn db::Client>> {
+        use db::client::serve::COLLECTION_MANAGEMENT_OFF as MISSING;
+        match self.collection_management {
+            true => self.require_client(MISSING),
+            false => Err(crate::error::HttpError::ServiceUnavailable(MISSING.into())),
+        }
     }
 
     /// The client API for document ACP operations, on a node that runs
@@ -210,11 +197,10 @@ pub struct AppStateBuilder {
     rest: Option<Arc<dyn RestOperations>>,
     p2p: Option<Arc<dyn P2POperations>>,
     manage: Option<Arc<dyn ManageRequester>>,
-    index: Option<Arc<dyn IndexOperations>>,
     client: Option<Arc<dyn db::Client>>,
     storage_stats: Option<Arc<StorageStatsScans>>,
     nac: Option<Arc<dyn NodeAcpOperations>>,
-    collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
+    collection_management: bool,
     collection_lookup: Option<Arc<dyn CollectionLookup>>,
     purge: Option<Arc<dyn PurgeOperations>>,
     event_bus: Option<Arc<dyn events::Bus>>,
@@ -237,11 +223,10 @@ impl AppStateBuilder {
             rest: None,
             p2p: None,
             manage: None,
-            index: None,
             client: None,
             storage_stats: None,
             nac: None,
-            collection_mgmt: None,
+            collection_management: false,
             collection_lookup: None,
             purge: None,
             event_bus: None,
@@ -278,12 +263,6 @@ impl AppStateBuilder {
         self
     }
 
-    /// Set index operations.
-    pub fn with_index(mut self, index: Arc<dyn IndexOperations>) -> Self {
-        self.index = Some(index);
-        self
-    }
-
     /// Set the client API every operation of the node runs through.
     pub fn with_client(mut self, client: Arc<dyn db::Client>) -> Self {
         self.client = Some(client);
@@ -301,16 +280,14 @@ impl AppStateBuilder {
         self
     }
 
-    /// Set collection management operations.
-    pub fn with_collection_mgmt(
-        mut self,
-        collection_mgmt: Arc<dyn CollectionManagementOperations>,
-    ) -> Self {
-        self.collection_mgmt = Some(collection_mgmt);
+    /// Serve the collection management routes: collection and action
+    /// operations, history prunes and purges.
+    pub fn with_collection_management(mut self, served: bool) -> Self {
+        self.collection_management = served;
         self
     }
 
-    /// Set the collection lookup the event stream uses, for a host without the management routes.
+    /// Set the collection lookup the event stream uses.
     pub fn with_collection_lookup(mut self, collection_lookup: Arc<dyn CollectionLookup>) -> Self {
         self.collection_lookup = Some(collection_lookup);
         self
@@ -380,16 +357,11 @@ impl AppStateBuilder {
             rest: self.rest,
             p2p: self.p2p,
             manage: self.manage,
-            index: self.index,
             client: self.client,
             storage_stats: self.storage_stats,
             nac: self.nac,
-            collection_lookup: self.collection_lookup.or_else(|| {
-                self.collection_mgmt
-                    .clone()
-                    .map(|collection_mgmt| collection_mgmt as Arc<dyn CollectionLookup>)
-            }),
-            collection_mgmt: self.collection_mgmt,
+            collection_lookup: self.collection_lookup,
+            collection_management: self.collection_management,
             purge: self.purge,
             event_bus: self.event_bus,
             node_options: self.node_options,
