@@ -119,7 +119,7 @@ impl Target<'_> {
         group: &SourceGroup,
         tree: &mut TreeEdits,
     ) -> Result<Option<PushedBlocks>> {
-        let grouping_id = group.grouping_id().0;
+        let grouping_id = group.grouping_id();
         let members = group.member_tree().await?;
         let current = match self.earlier {
             Some(earlier) => {
