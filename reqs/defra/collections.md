@@ -314,6 +314,13 @@ Fields of kind `Blob`, `JSON`, `Float32`, `Float64`, `Float` and every other sup
 
 Adding a collection whose name already exists (in the store or twice in one SDL) fails with `collection already exists` (one `collection already exists. Name: Users` line per duplicate); an unknown field type fails with `no type found for given name. Field: name, Kind: NotAType` (one line per bad field); a non-null list relation such as `[Dogs!]` fails with `NonNull variants for type are not supported. Type: Dogs`; a field with no type fails with `field type not specified. Object: User, Field: name`.
 
+# `defra.collection_version.define.builtin_type_names`: Built-in GraphQL type names are reserved
+
+- **Parents:** ["go.collection_version.define"]
+- **Scenarios:** ["collection_version::builtin_type_names::commit_collection_name_is_refused", "collection_version::builtin_type_names::scalar_collection_name_is_refused", "collection_version::builtin_type_names::lowercase_commit_fields_collection_name_is_refused", "collection_version::builtin_type_names::ordinary_collection_name_is_accepted", "collection_version::builtin_type_names::renaming_a_placeholder_to_a_built_in_name_is_refused"]
+
+Defining a collection whose name clashes with a built-in GraphQL type fails with `schema type already exists. Name: <name>` (HTTP 400), naming the clashing collection. The same error refuses a patch that turns a placeholder into a concrete collection under such a name, and activating a synced or restored version under one; a collection already active under such a name from before keeps taking patches. Ordinary collection names are accepted. Rust reserves the union of Go's default schema names, its fixed introspection names and the Go golden fixed names. Go v1.2.0 accepts 21 names Rust reserves (including `CommitStatus`); Go rejects the other 69 that Rust rejects.
+
 # `go.collection_version.define.field_type_forms`: Which field type declarations are accepted
 
 - **Parents:** ["go.collection_version.define"]

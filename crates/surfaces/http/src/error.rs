@@ -363,6 +363,10 @@ fn classify_backend_message(message: &str) -> Option<ErrorStatus> {
         return Some(ErrorStatus::NotFound);
     }
 
+    if message_contains_any(&message, &["schema type already exists"]) {
+        return None;
+    }
+
     if message_contains_any(
         &message,
         &[

@@ -163,6 +163,24 @@ pub(super) fn validate_self_references(
     errs
 }
 
+/// Refuses a collection that becomes active under a built-in GraphQL type's
+/// name through a patch (a placeholder renamed and made concrete). One
+/// already active under that name before the patch is left alone, so a store
+/// holding one from before this check still takes patches.
+pub(super) fn validate_collection_name_reserved(
+    new_state: &DefinitionState,
+    old_state: &DefinitionState,
+) -> Vec<String> {
+    new_state
+        .active_by_name
+        .values()
+        .filter(|col| !col.is_placeholder && col.collection_id != ORPHAN_COLLECTION_ID)
+        .filter(|col| !old_state.active_by_name.contains_key(&col.name))
+        .filter(|col| crate::definition_validation::is_reserved_collection_name(&col.name))
+        .map(|col| crate::definition_validation::reserved_name_error(&col.name))
+        .collect()
+}
+
 /// Matches Go's validateCollectionNameUnique.
 pub(super) fn validate_collection_name_unique(
     new_state: &DefinitionState,

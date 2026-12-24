@@ -13,6 +13,7 @@ mod global_validators;
 mod helpers;
 mod new_field_validators;
 mod pieces_validators;
+mod reserved_names;
 mod update_validators;
 
 use chunk_validators::*;
@@ -23,6 +24,9 @@ pub use field_mutation::{
 use global_validators::*;
 use new_field_validators::*;
 use pieces_validators::*;
+pub use reserved_names::{
+    is_reserved_collection_name, reserved_name_error, RESERVED_COLLECTION_NAMES,
+};
 use update_validators::*;
 
 use crate::{CollectionVersion, FieldKind, KeptCollections};
@@ -128,6 +132,7 @@ const UPDATE_VALIDATORS: &[Validator] = &[
 /// Validators that run on both create and update.
 const GLOBAL_VALIDATORS: &[Validator] = &[
     validate_collection_name_unique,
+    validate_collection_name_reserved,
     validate_relation_points_to_valid_kind,
     validate_secondary_fields_pair_up,
     validate_single_side_primary,
@@ -160,6 +165,20 @@ pub fn validate_new_collections(new_collections: &[CollectionVersion]) -> crate:
     validate_new_collections_beside(new_collections, &KeptCollections::default())
 }
 
+fn reserved_name_errors(collections: &[CollectionVersion]) -> Vec<String> {
+    collections
+        .iter()
+        .filter(|col| {
+            col.is_active
+                && !col.is_placeholder
+                && col.collection_id != crate::ORPHAN_COLLECTION_ID
+                && !col.name.is_empty()
+                && is_reserved_collection_name(&col.name)
+        })
+        .map(|col| reserved_name_error(&col.name))
+        .collect()
+}
+
 /// [`validate_new_collections`] for an SDL that may keep some of the stored
 /// collections `kept` names: a vector index it keeps as stored is not judged
 /// again, whatever rules it was created under.
@@ -179,7 +198,8 @@ pub fn validate_new_collections_beside(
         validate_pieces,
     ];
 
-    let mut errors = vector_index_errors(&new_state, &old_state, kept);
+    let mut errors = reserved_name_errors(new_collections);
+    errors.extend(vector_index_errors(&new_state, &old_state, kept));
     for validator in validators {
         errors.extend(validator(&new_state, &old_state));
     }
@@ -225,7 +245,8 @@ pub fn validate_new_collections_with_existing(
     let new_state = DefinitionState::new(&collections);
     let old_state = DefinitionState::new(existing_collections);
 
-    let mut errors = chunks_in_views(new_collections);
+    let mut errors = reserved_name_errors(new_collections);
+    errors.extend(chunks_in_views(new_collections));
     for validator in RELATION_VALIDATORS {
         errors.extend(validator(&new_state, &old_state));
     }
