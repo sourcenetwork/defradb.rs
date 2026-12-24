@@ -55,6 +55,7 @@ where
     endpoint.allowlist = config.allowlist.clone();
     endpoint.node_identity = node_identity;
     endpoint.max_connections = config.max_connections;
+    endpoint.max_topics = config.max_topics;
     endpoint.block_sync_timeout = config.block_sync_timeout;
     endpoint.hubs = config.hubs.clone();
     endpoint.hub_ca = config.hub_ca.clone();

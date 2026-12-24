@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # Always one package: `-p defra-node`, `-p cli`, `-p db`, `-p ffi`,
-# `-p defra-http`, `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
+# `-p defra-http`, `-p vera-delegation`, `-p defra-pinc` or `-p defra-wasm`. Workspace trees are forbidden.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 assert_present() {
@@ -225,6 +225,13 @@ for target in all x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
     vera-modules vera-identity alloy-sol-types alloy-primitives sourcenetwork-acp
   assert_graph_free_of vera-delegation "$target" --features policy-cmd -- \
     "${VERA_DELEGATION_FORBIDDEN[@]}"
+done
+
+# The shipped browser keeps fetch; only the explicit lean build omits it.
+assert_present defra-wasm reqwest --target wasm32-unknown-unknown
+assert_present defra-wasm reqwest --target wasm32-unknown-unknown --no-default-features --features embedding-http
+for pkg in reqwest url idna; do
+  assert_absent defra-wasm "$pkg" --target wasm32-unknown-unknown --no-default-features
 done
 
 # Default cli uses vera-delegation only for caller_delegation / DelegationSigner;

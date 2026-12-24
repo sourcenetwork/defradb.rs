@@ -68,6 +68,13 @@ A unique composite index allows several documents with null in either or both fi
 
 A filter with `_eq` on the first field of a composite index and `_none` on its second (array) field uses the index to narrow by the first field, applies `_none` to the fetched documents, and returns the same documents as without the index (sourcenetwork/defradb#3401). `_none` on the second field alone does not use the index and still returns the right documents. The indexed `_eq` plus `_none`-on-a-later-field shape is also covered, without an unindexed twin, by `go.index.array.composite` (`index::array_composite::array_composite_index_with_filter_on_indexed_array_using_none_should_use_index`). An empty array also matches `_none`, including when the first field uses the composite index.
 
+# `defra.index.query.composite-prefix-scan`: A match on a composite index's leading fields reads them all
+
+- **Parents:** ["go.index.query"]
+- **Scenarios:** ["index::query_with_composite_index_partial_match::join_through_a_foreign_key_that_leads_a_composite_index_returns_every_child", "index::query_with_composite_index_partial_match::filter_through_a_relation_whose_foreign_key_leads_a_composite_index_returns_every_match"]
+
+A read of a composite index that gives values for only its leading fields finds every document whose leading fields match. This covers the reads no filter asks for by name: a relation join looking a parent's children up by the foreign key and a filter through that relation. When `Book` declares `@index(includes: [{field: "_authorID"}, {field: "title"}])`, joining `Author { books { title } }` returns each author's books, `Book(filter: {author: {name: {_eq: "Ann"}}})` returns Ann's books, and neither fails with `index iteration error: index key missing doc short ID suffix`. A match naming every field of the index returns every entry whose indexed fields match: one document for a unique index, and every document that shares those values for a non-unique one.
+
 # `go.index.query.combined`: Indexed and non-indexed conditions together
 
 - **Parents:** ["go.index.query"]
@@ -430,6 +437,18 @@ The wire ID is Go-compatible numeric `u64`. For compatibility, a bare numeric ro
 - **Scenarios:** ["index::vector_deferred::a_vector_index_on_json_backfills_numeric_arrays", "db::index::backfill::json_vectors_are_whole_on_backfill_write_and_reindex", "db::vector::vector_field_reads::a_node_over_a_json_field_is_read_from_the_numeric_array_its_document_holds"]
 
 Creating a vector index on a `JSON` field containing numeric arrays of the declared dimension completes with a ready index. Each array contributes one vector, whether the document predates the index, is written afterward or is read again during a rebuild.
+
+# `defra.index.vector.browser`: Vector index support in the browser
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["vector::browser_refuses_a_vector_index_kind_it_cannot_run", "vector::a_stored_index_the_browser_cannot_run_still_loads_and_patches", "vector::the_vector_index_stays_correct_across_many_writes_and_a_reload", "vector::the_page_sweep_rebuilds_a_wasted_graph"]
+- **Scope:** "wasm tests, not testo: no testo client runs the published browser client, so these are exempt from testo and checked by crate tests in headless Firefox (crates/surfaces/wasm/tests/vector.rs)"
+
+A browser collection declares vector indexes with `HNSW`, `DISKANN` or `FLAT`; declaring one with `IVF_PQ`, `IVF_FLAT` or `SSG` fails with `index '<name>': <ALG> cannot run in the browser, which trains it inside a write on the page's one worker; use 'hnsw' or 'flat' instead`. Native indexes keep every algorithm.
+
+A stored `IVF_FLAT` index does not prevent the browser reopening its collection or adding an unrelated collection: the refusal applies only to indexes being declared.
+
+The browser client runs the vector index sweep in the background on the page's one worker, a bounded slice per index with a yield between slices, so a page write lands while the sweep is suspended. A due HNSW graph is rebuilt (its tombstones reclaimed) without losing live vectors, deleted documents stay unreachable, and nearest-neighbour answers stay correct across writes and a close and reopen.
 
 # `go.index.vector.maintenance`: When a vector index applies a write to its graph
 
