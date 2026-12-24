@@ -248,11 +248,6 @@ impl Planner {
                             )
                         });
                     let mut orphan_scan = ScanNode::new(orphan_col, orphan_mapping);
-                    let child_fk_index_fields = target_collection
-                        .indexes
-                        .iter()
-                        .find(|index| index.name == child_fk_index_name)
-                        .map_or(1, |index| index.fields.len());
                     if let Some(fetcher) = orphan_fetcher {
                         orphan_scan = orphan_scan.with_fetcher(fetcher);
                     }
@@ -267,8 +262,7 @@ impl Planner {
                         child_fk_index_name,
                         child_fk_field_name,
                         mapping.clone(),
-                    )
-                    .with_fk_index_width(child_fk_index_fields);
+                    );
                     let direction = parent_order_for_child
                         .as_ref()
                         .and_then(|o| o.conditions.first())

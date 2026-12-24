@@ -152,22 +152,6 @@ pub enum IndexScanType {
     OrScan { branches: Vec<IndexScanType> },
 }
 
-impl IndexScanType {
-    /// A foreign-key lookup knows only the first indexed field's value.
-    pub(crate) fn leading_value(index_fields: usize, value: NormalValue) -> Self {
-        if index_fields > 1 {
-            Self::PrefixScan {
-                prefix_values: vec![value],
-                reverse: false,
-            }
-        } else {
-            Self::ExactMatch {
-                values: vec![value],
-            }
-        }
-    }
-}
-
 /// A parsed filter condition on a single field.
 #[derive(Debug, Clone)]
 pub struct FieldCondition {

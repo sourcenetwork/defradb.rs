@@ -37,7 +37,6 @@ struct IndexedInvertedChildFetch {
     fetcher: Arc<dyn DocFetcher>,
     collection_name: String,
     index_name: String,
-    index_fields: usize,
 }
 
 /// TypeJoinOne implements one-to-one relation joins.
@@ -369,18 +368,10 @@ impl TypeJoinOne {
     ) -> Self {
         let collection_name = collection_name.into();
         let index_name = index_name.into();
-        let index_fields = self
-            .child_side
-            .collection()
-            .indexes
-            .iter()
-            .find(|index| index.name == index_name)
-            .map_or(1, |index| index.fields.len());
         self.indexed_inverted_child_fetch = Some(IndexedInvertedChildFetch {
             fetcher,
             collection_name,
             index_name,
-            index_fields,
         });
         self
     }
@@ -557,10 +548,9 @@ impl TypeJoinOne {
                 &indexed_fetch.collection_name,
                 &IndexScanParams {
                     index_name: indexed_fetch.index_name,
-                    scan_type: IndexScanType::leading_value(
-                        indexed_fetch.index_fields,
-                        NormalValue::String(parent_doc_id.to_string()),
-                    ),
+                    scan_type: IndexScanType::ExactMatch {
+                        values: vec![NormalValue::String(parent_doc_id.to_string())],
+                    },
                     limit: Some(1),
                     offset: 0,
                     value_filter: None,
@@ -699,6 +689,18 @@ impl TypeJoinOne {
                 }
             }
 
+            // Build index scan params: ExactMatch on FK field = child_docID
+            let params = IndexScanParams {
+                index_name: fk_index_name.clone(),
+                scan_type: IndexScanType::ExactMatch {
+                    values: vec![NormalValue::String(child_doc_id)],
+                },
+                limit: None,
+                offset: 0,
+                value_filter: None,
+                cursor_seek: None,
+            };
+
             // Create and run an IndexScanNode for the parent lookup
             let parent_collection = self
                 .parent_collection
@@ -707,21 +709,6 @@ impl TypeJoinOne {
                     QueryError::internal("inverted index join: parent_collection not initialized")
                 })?
                 .clone();
-            let fk_value = NormalValue::String(child_doc_id);
-            let fk_index_fields = parent_collection
-                .indexes
-                .iter()
-                .find(|index| index.name == fk_index_name)
-                .map_or(1, |index| index.fields.len());
-            let scan_type = IndexScanType::leading_value(fk_index_fields, fk_value);
-            let params = IndexScanParams {
-                index_name: fk_index_name.clone(),
-                scan_type,
-                limit: None,
-                offset: 0,
-                value_filter: None,
-                cursor_seek: None,
-            };
             let parent_mapping = self
                 .parent_scan_mapping
                 .as_ref()
