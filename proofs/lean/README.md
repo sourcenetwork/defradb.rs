@@ -123,6 +123,8 @@ Convergence:
 - `composite_merge_assoc`: `[propext]`
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
+- `PriorityReconcile.ordinary_merge_only_when_all_count`: `[propext]`
+- `PriorityReconcile.uncounted_data_rebuilds`, `void_head_priority_breaks_reseed`: *(no axioms)*
 
 Generic `CrdtField` core:
 
@@ -237,3 +239,11 @@ guarantees no delta can drop the field below its committed priority (no clobber)
 `unreconciled_merge_can_clobber` is the constructive witness that, without the
 reconcile, the bug is reachable — the live repro, encoded in Lean. The fix lives
 in `crates/database/db/src/merge/merge_handler/field_state.rs` (`reseed_from_document`).
+Its premise, that the headstore and the stored document are the committed state,
+holds only while every stored data block counts. Under a policy whose log the node
+judges, a document can hold void data, and then `settle`
+(`crates/database/db/src/access/documents/settle.rs`) rebuilds from the counting
+blocks instead of merging: `ordinary_merge_only_when_all_count` and
+`uncounted_data_rebuilds` state that rule, and `void_head_priority_breaks_reseed`
+is the stage 6c witness of what the ordinary merge would get wrong. That the
+rebuilt state depends only on the counting blocks is not proved.

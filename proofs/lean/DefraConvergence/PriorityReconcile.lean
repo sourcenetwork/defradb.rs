@@ -21,6 +21,24 @@ This models the fix: `reconcile` raises `view` to `committed` before merging, an
 we prove that the merge can then never drop the field below its committed
 priority. A negative theorem shows that WITHOUT reconcile a clobber is reachable
 (the exact live witness), so the reconcile step is necessary, not decorative.
+## Where the premise holds, and what the node does where it does not
+
+The theorems above take the headstore and the stored document as the committed
+state. Under a policy whose log this node judges, a document may hold stored
+blocks that do not count (void blocks): the log refused their author. Every
+merged block advanced the field register and the headstore's field priority,
+void ones included, so for such a document neither is the committed state, and
+`reconciled_merge_ge_committed` says nothing about it. The node then does not
+trust the ordinary merge: `settle` (in
+`crates/database/db/src/access/documents/settle.rs`) rebuilds the document from
+the blocks that count whenever the valid set changed, the arriving block does not
+count, or another stored block that does not count carries data
+(`uncounted_data`). The last section below states that rule (`settleRebuilds`),
+proves the ordinary merge is used only when every stored data block counts
+(`ordinary_merge_only_when_all_count`), and gives the stage 6c witness: reseeding
+against a void head's priority loses a counting write that the counting set keeps
+(`void_head_priority_breaks_reseed`). That the rebuilt state is a function of the
+counting blocks alone is not proved here (no repository model states it).
 -/
 
 namespace DefraConvergence.PriorityReconcile
@@ -207,5 +225,45 @@ theorem lww_three_converge (s a b c : Entry) :
     lwwCM.merge (lwwCM.merge (lwwCM.merge s a) b) c
       = lwwCM.merge (lwwCM.merge (lwwCM.merge s c) b) a :=
   CrdtField.three_converge lwwCM s a b c
+
+/-! ## When `settle` rebuilds instead of merging -/
+
+-- `settle`'s rule: rebuild from the counting blocks when the valid set changed
+-- (`othersChanged`), or when a block was merged (`merged`) and either it does not
+-- count (`counts` false) or another stored block that does not count carries
+-- data (`uncounted`).
+def settleRebuilds (othersChanged merged counts uncounted : Bool) : Bool :=
+  othersChanged || (merged && (!counts || uncounted))
+
+-- Promise: a merged block meets the ordinary merge (no rebuild) only when the
+-- valid set is unchanged, it counts, and no stored block that does not count
+-- carries data: exactly the case where the register and the heads cover the
+-- counting set, which is the premise of `reconciled_merge_ge_committed`.
+theorem ordinary_merge_only_when_all_count (othersChanged counts uncounted : Bool)
+    (h : settleRebuilds othersChanged true counts uncounted = false) :
+    othersChanged = false ∧ counts = true ∧ uncounted = false := by
+  -- Try every value of the three facts; only one leaves the rule false.
+  cases othersChanged <;> cases counts <;> cases uncounted <;> simp_all [settleRebuilds]
+
+-- Promise: a stored block that does not count and carries data forces a
+-- rebuild whenever a block is merged.
+theorem uncounted_data_rebuilds (othersChanged counts : Bool) :
+    settleRebuilds othersChanged true counts true = true := by
+  -- The second disjunct holds through `uncounted`.
+  cases othersChanged <;> cases counts <;> rfl
+
+-- The stage 6c witness, with values as numbers ordered as their CBOR bytes: the
+-- counting text "draft" (value 5) was written at priority 1, a void block w2 at
+-- priority 3 raised the headstore's priority to 3, and a counting write e1
+-- (value 2, sorting below "draft") arrives at priority 3. Reseeding labels
+-- "draft" with the void head's priority 3, so e1 ties and loses; the counting
+-- set alone keeps e1, the higher-priority counting write.
+theorem void_head_priority_breaks_reseed :
+    -- What reseeding against the void head's priority gives,
+    lwwMerge (reconcile ⟨3, 5⟩ ⟨1, 5⟩) ⟨3, 2⟩ = ⟨3, 5⟩ ∧
+    -- and what the counting blocks alone give.
+    lwwMerge ⟨1, 5⟩ ⟨3, 2⟩ = ⟨3, 2⟩ := by
+  -- Both sides compute.
+  decide
 
 end DefraConvergence.PriorityReconcile

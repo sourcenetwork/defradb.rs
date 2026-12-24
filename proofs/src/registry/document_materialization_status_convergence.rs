@@ -19,4 +19,18 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Behavioral],
         bound_by: "tools/integration-test/tests/testo/net/simple/peer/with_delete.rs p2_p_with_single_document_concurrent_delete_and_update",
     },
+    Property {
+        // reseed_from_document re-seeds an LWW register from the headstore and
+        // the stored document, which are the committed state only while every
+        // stored data block counts; under a judged policy with void data,
+        // settle rebuilds from the counting blocks instead. That the rebuilt
+        // state is a function of the counting set has no model.
+        family: "Document materialization status convergence",
+        name: "reconciled_merge_ge_committed / unreconciled_merge_can_clobber / ordinary_merge_only_when_all_count / uncounted_data_rebuilds / void_head_priority_breaks_reseed",
+        axis: Lean,
+        anchor: "crates/database/db/src/merge/merge_handler/field_state.rs reseed_from_document; crates/database/db/src/access/documents/settle.rs settle, uncounted_data",
+        model_ref: "DefraConvergence.PriorityReconcile (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];
