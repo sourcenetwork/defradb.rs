@@ -46,10 +46,10 @@
 \* Attempt::CompleteMarker (the clear, fenced by the job's marker generation).
 \* The share gate: run_push_job asks ServeAcp::may_send_document and, on
 \* SendDecision::NotShared, report_not_shared clears the job's marker; the
-\* replay (push_existing_docs_owned) and the retry (retry_doc in
-\* crates/database/db/src/merge/push_docs.rs) ask SendCheck::allows
+\* replay and the retry ask SendCheck::allows
 \* (crates/database/db/src/merge/push_docs_share.rs) and clear their marker at
-\* its generation through complete_retry_scope; offer_again in
+\* its generation (push_existing_docs_owned and retry_doc in
+\* crates/database/db/src/merge/push_docs.rs); offer_again in
 \* crates/database/db/src/access/documents/offer.rs offers the heads again
 \* after a change in the log owes the document a judgement. A peer that has not
 \* proved its identity (SendDecision::Undecided) stays owed; that case is the
