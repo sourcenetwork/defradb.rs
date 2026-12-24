@@ -3,6 +3,7 @@
 \* starts empty. IndexManager::read_index can overlay one changed document.
 \* Above that limit ordinary reads scan. A cursor still seeks its recorded key.
 EXTENDS FiniteSets, Naturals
+CONSTANT ReuseRuns                      \* Native readers refill from sorted runs.
 CONSTANT KeepSeek                       \* Keep the saved key on a collection scan.
 CONSTANT Bounded                        \* Stop the probe at one excess document.
 CONSTANTS Fallback, Widen               \* Scan rows and widen BM25 candidates on overflow.
@@ -40,7 +41,16 @@ Boundary == Resume = Live
 Probe == IF Bounded /\ Cardinality(Live) > 1 THEN 2 ELSE Cardinality(Live)
 \* LiveKeys keeps the nearest key and resumes strictly beyond that key.
 Page(rows) == {k \in rows : \A other \in rows : k <= other}
-Rest == Resume \ Page(Resume)           \* Later keys await the next pass.
+Rest == Resume \ Page(Resume)           \* Later keys await the next page.
+\* Split the input between two runs, each sorted in the same direction.
+Left == Resume \cap {1, 3}              \* The first batch can straddle the second.
+Right == Resume \ {1, 3}                \* The other batch holds the remaining key.
+\* A refill reads the runs, not the source documents a second time.
+Reopened == IF Rest = {} \/ ReuseRuns THEN {} ELSE Docs
+\* Taking the nearer head preserves order and never reloads a document.
+SinglePass == /\ Reopened = {}          \* No second collection pass.
+              /\ \A done \in SUBSET Resume :  \* After any emitted prefix,
+                   Page(Page(Left \ done) \cup Page(Right \ done)) = Page(Resume \ done)
 \* No oversized overlay is built; each pass retains at most one key here.
 Space == /\ Probe <= 2                  \* The third document need not be copied.
          /\ Cardinality(Page(Resume)) <= 1  \* First page fits.

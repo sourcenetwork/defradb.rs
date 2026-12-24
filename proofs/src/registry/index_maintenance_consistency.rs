@@ -6,16 +6,16 @@ pub(super) const CRATES: &str = "db-index, db-merge";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Index-maintenance consistency",
-        name: "Exact / Scores / Boundary / Space: bounded overlay and live cursor pages",
+        name: "Exact / Scores / Boundary / Space / SinglePass: bounded overlay and live cursor pages",
         axis: Tla,
         anchor: "crates/database/db/src/index/manager/read.rs read_index",
-        model_ref: "MC_OverlayFallback_{Green,Red_Error,Red_Scores,Red_Boundary,Red_Space}.cfg",
+        model_ref: "MC_OverlayFallback_{Green,Red_Error,Red_Scores,Red_Boundary,Red_Space,Red_Rescan}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
     Property {
         family: "Index-maintenance consistency",
-        name: "IndexMaintenance.Overlay.exact / score / probe / page / boundary",
+        name: "IndexMaintenance.Overlay.exact / score / probe / page / mergeHead / boundary",
         axis: Lean,
         anchor: "crates/database/db/src/index/manager/read.rs read_index",
         model_ref: "IndexMaintenance.Overlay (lake build)",

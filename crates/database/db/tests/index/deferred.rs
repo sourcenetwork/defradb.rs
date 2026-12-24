@@ -468,6 +468,7 @@ struct TimesTen {
     ids: regolith::sync::HopscotchMap<lens::TransformId, (), rapidhash::fast::RandomState>,
     poison: Arc<std::sync::atomic::AtomicBool>,
     failures: Arc<std::sync::atomic::AtomicUsize>,
+    visits: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[async_trait::async_trait]
@@ -476,6 +477,7 @@ impl lens::TransformStore for TimesTen {
         Arc::new(Self {
             poison: Arc::clone(&self.poison),
             failures: Arc::clone(&self.failures),
+            visits: Arc::clone(&self.visits),
             ..Self::default()
         })
     }
@@ -509,7 +511,9 @@ impl lens::TransformStore for TimesTen {
             return Err(lens::Error::TransformNotFound(id.to_string()));
         }
         let (poison, failures) = (Arc::clone(&self.poison), Arc::clone(&self.failures));
+        let visits = Arc::clone(&self.visits);
         Ok(Box::pin(docs.map(move |mut doc| {
+            visits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if poison.load(std::sync::atomic::Ordering::Relaxed)
                 && doc.get("name").and_then(serde_json::Value::as_str) == Some("poison")
             {

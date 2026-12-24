@@ -26,10 +26,17 @@ theorem probe (count cap : Nat) : min count (cap + 1) ≤ cap + 1 ∧
     (min count (cap + 1) > cap ↔ count > cap) := by
   omega -- Both the exact count and the capped count make the same decision.
 
--- LiveKeys retains the nearest keys and discards the farthest when full.
+-- LiveKeys flushes a full batch before admitting another key on native targets.
 theorem page (size cap : Nat) (fits : size ≤ cap) :
     (if size + 1 > cap then size else size + 1) ≤ cap := by
   split <;> omega -- A new distinct key either fits or displaces one existing key.
+
+-- Each sorted run exposes its nearest remaining key. The nearer of two heads
+-- is no farther than any key in either run, in either scan direction.
+theorem mergeHead (a b x : Nat) (reverse : Bool)
+    (inRun : if reverse then x ≤ a ∨ x ≤ b else a ≤ x ∨ b ≤ x) :
+    (if reverse then x ≤ max a b else min a b ≤ x) := by
+  cases reverse <;> simp at * <;> omega -- Compare the two front keys.
 
 -- A large seek reads live keys directly, never the stale index or a full overlay.
 def scanKey (owed stored live count cap : Nat) : Nat :=

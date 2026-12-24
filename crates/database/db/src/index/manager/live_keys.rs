@@ -1,5 +1,9 @@
 //! A cursor over an oversized backlog seeks the collection's live index keys.
-//! Each pass retains only the nearest page, never the backlog or a full sort.
+//! Native cursors merge sorted runs. Without scratch files on wasm, retain the
+//! nearest page and resume from its last key on the next pass.
+
+#[cfg(not(target_arch = "wasm32"))]
+mod runs;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -67,6 +71,8 @@ impl Reader for LiveKeys {
             opts,
             keys: BTreeSet::new(),
             more: true,
+            #[cfg(not(target_arch = "wasm32"))]
+            runs: runs::Runs::default(),
             last: None,
         }))
     }
@@ -77,6 +83,8 @@ struct Pages {
     opts: IterOptions,
     keys: BTreeSet<Vec<u8>>,
     more: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    runs: runs::Runs,
     last: Option<Vec<u8>>,
 }
 
@@ -84,6 +92,8 @@ impl Pages {
     async fn fill(&mut self, seek: Option<&[u8]>) -> crate::Result<()> {
         self.keys.clear();
         self.more = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut batch_bytes = 0;
         let LiveKeys {
             collection,
             data,
@@ -141,6 +151,19 @@ impl Pages {
                 {
                     continue;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    if self.keys.len() == MAX_DEFERRED_OVERLAY_DOCS
+                        || (!self.keys.is_empty() && batch_bytes + key.len() > runs::PAGE_BYTES)
+                    {
+                        self.runs
+                            .push(std::mem::take(&mut self.keys), reverse)
+                            .await?;
+                        batch_bytes = 0;
+                    }
+                    batch_bytes += key.len();
+                }
+                #[cfg(target_arch = "wasm32")]
                 if self.keys.len() == MAX_DEFERRED_OVERLAY_DOCS {
                     if self.keys.contains(&key) {
                         continue;
@@ -162,6 +185,13 @@ impl Pages {
             }
         }
         iter.close().await?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.runs.started() {
+            self.runs
+                .finish(std::mem::take(&mut self.keys), reverse)
+                .await?;
+            self.keys = self.runs.page().await?;
+        }
         Ok(())
     }
 }
@@ -182,6 +212,10 @@ impl Iterator for Pages {
         if self.keys.is_empty() && self.more {
             self.fill(None).await.map_err(storage_error)?;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.keys.is_empty() {
+            self.keys = self.runs.page().await?;
+        }
         let key = if self.opts.reverse() {
             self.keys.pop_last()
         } else {
@@ -193,17 +227,20 @@ impl Iterator for Pages {
         Ok(key.map(KvPair::key_only))
     }
     async fn close(&mut self) -> Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.runs.clear().await;
         self.keys.clear();
         self.more = false;
         Ok(())
     }
     async fn seek(&mut self, key: &[u8]) -> Result<bool> {
+        self.close().await?;
         self.last = None;
         self.fill(Some(key)).await.map_err(storage_error)?;
         Ok(!self.keys.is_empty())
     }
     async fn reset(&mut self) -> Result<()> {
-        self.keys.clear();
+        self.close().await?;
         self.last = None;
         self.more = true;
         Ok(())
