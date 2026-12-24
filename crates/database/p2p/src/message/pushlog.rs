@@ -12,27 +12,37 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// Apply the same per-field limit to both CBOR shapes and legacy postcard.
+const MAX_IDENTIFIER_BYTES: usize = 4096;
+
+fn check_identifier(value: &str) -> crate::Result<()> {
+    if value.len() > MAX_IDENTIFIER_BYTES {
+        return Err(crate::Error::PushLogIdentifierTooLong(MAX_IDENTIFIER_BYTES));
+    }
+    Ok(())
+}
+
+/// Apply the same per-field limit to both CBOR shapes.
 /// The visitor checks borrowed text before making an owned copy.
 fn bounded_identifier<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    const MAX_BYTES: usize = 4096;
-
     struct Identifier;
     impl serde::de::Visitor<'_> for Identifier {
         type Value = String;
 
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            write!(f, "a PushLog identifier of at most {MAX_BYTES} bytes")
+            write!(
+                f,
+                "a PushLog identifier of at most {MAX_IDENTIFIER_BYTES} bytes"
+            )
         }
 
         fn visit_str<E>(self, value: &str) -> Result<String, E>
         where
             E: serde::de::Error,
         {
-            check::<E>(value)?;
+            check_identifier(value).map_err(E::custom)?;
             Ok(value.to_owned())
         }
 
@@ -40,21 +50,9 @@ where
         where
             E: serde::de::Error,
         {
-            check::<E>(&value)?;
+            check_identifier(&value).map_err(E::custom)?;
             Ok(value)
         }
-    }
-
-    fn check<E>(value: &str) -> Result<(), E>
-    where
-        E: serde::de::Error,
-    {
-        if value.len() > MAX_BYTES {
-            return Err(E::custom(format_args!(
-                "PushLog identifier exceeds {MAX_BYTES} bytes"
-            )));
-        }
-        Ok(())
     }
 
     deserializer.deserialize_string(Identifier)
@@ -523,34 +521,32 @@ pub struct PushLogBroadcast {
 /// publishers use CBOR, but receivers must continue to accept postcard frames
 /// emitted by a Rust node built before pinc.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct LegacyPostcardPushLogBroadcast {
-    #[serde(deserialize_with = "bounded_identifier")]
-    doc_id: String,
-    #[serde(with = "super::cbor::bytes_as_cbor")]
-    cid: Bytes,
-    #[serde(deserialize_with = "bounded_identifier")]
-    collection_id: String,
-    #[serde(deserialize_with = "bounded_identifier")]
-    creator: String,
-    #[serde(with = "super::cbor::bytes_as_cbor")]
-    block: Bytes,
+struct LegacyPostcardPushLogBroadcast<'a> {
+    doc_id: &'a str,
+    #[serde(with = "serde_bytes")]
+    cid: &'a [u8],
+    collection_id: &'a str,
+    creator: &'a str,
+    #[serde(with = "serde_bytes")]
+    block: &'a [u8],
 }
 
-impl From<LegacyPostcardPushLogBroadcast> for PushLogBroadcast {
-    fn from(value: LegacyPostcardPushLogBroadcast) -> Self {
-        Self {
-            doc_id: value.doc_id,
-            cid: value.cid,
-            collection_id: value.collection_id,
-            creator: value.creator,
-            block: value.block,
-            source_peer_id: None,
-            source_public_key: None,
-            origin_signature: None,
-            authenticated_source_peer_id: None,
-            authenticated_origin_peer_id: None,
-            received_origin_signing_bytes: None,
-        }
+impl TryFrom<LegacyPostcardPushLogBroadcast<'_>> for PushLogBroadcast {
+    type Error = crate::Error;
+
+    fn try_from(value: LegacyPostcardPushLogBroadcast<'_>) -> crate::Result<Self> {
+        // Postcard erases custom serde errors. Check borrowed fields outside
+        // deserialization, before owning any of the packet.
+        check_identifier(value.doc_id)?;
+        check_identifier(value.collection_id)?;
+        check_identifier(value.creator)?;
+        Ok(Self::new(
+            value.doc_id.to_owned(),
+            Bytes::copy_from_slice(value.cid),
+            value.collection_id.to_owned(),
+            value.creator.to_owned(),
+            Bytes::copy_from_slice(value.block),
+        ))
     }
 }
 
@@ -753,15 +749,22 @@ impl PushLogBroadcast {
                 )
             })
             .or_else(|_| decode_cbor_broadcast(payload))
-            .or_else(|_| {
-                postcard::from_bytes::<LegacyPostcardPushLogBroadcast>(payload).map(|broadcast| {
-                    (
-                        broadcast.into(),
-                        PushLogGossipPayloadEncoding::PostcardBroadcast,
-                    )
-                })
+            .or_else(|cbor_error| {
+                let legacy = postcard::from_bytes::<LegacyPostcardPushLogBroadcast>(payload)
+                    .map_err(|error| {
+                        // If both formats failed, report the map decoder's
+                        // diagnostic for a CBOR map, not the positional fallback's.
+                        if matches!(payload.first(), Some(0xa0..=0xbf)) {
+                            crate::Error::from(cbor_error)
+                        } else {
+                            crate::Error::GossipPayload(error)
+                        }
+                    })?;
+                Ok((
+                    legacy.try_into()?,
+                    PushLogGossipPayloadEncoding::PostcardBroadcast,
+                ))
             })
-            .map_err(crate::Error::GossipPayload)
     }
 
     /// Encode a gossip payload using the canonical, self-describing wire format.
@@ -835,21 +838,27 @@ mod tests {
                 }
                 let broadcast = PushLogBroadcast::from_request(&request);
                 let legacy = LegacyPostcardPushLogBroadcast {
-                    doc_id: request.doc_id.clone(),
-                    cid: request.cid.clone(),
-                    collection_id: request.collection_id.clone(),
-                    creator: request.creator.clone(),
-                    block: request.block.clone(),
+                    doc_id: &request.doc_id,
+                    cid: &request.cid,
+                    collection_id: &request.collection_id,
+                    creator: &request.creator,
+                    block: &request.block,
                 };
                 for payload in [
                     encoded,
                     broadcast.encode_gossip_payload().unwrap(),
                     postcard::to_allocvec(&legacy).unwrap(),
                 ] {
-                    assert_eq!(
-                        PushLogBroadcast::decode_gossip_payload(&payload).is_ok(),
-                        fits
-                    );
+                    let result = PushLogBroadcast::decode_gossip_payload(&payload);
+                    if fits {
+                        assert_eq!(result.unwrap().0.creator, limit);
+                    } else {
+                        let error = result.unwrap_err().to_string();
+                        assert!(
+                            error.contains("PushLog identifier exceeds 4096 bytes"),
+                            "{error}"
+                        );
+                    }
                 }
             }
         }
@@ -904,11 +913,11 @@ mod tests {
         );
 
         let encoded = postcard::to_allocvec(&LegacyPostcardPushLogBroadcast {
-            doc_id: broadcast.doc_id.clone(),
-            cid: broadcast.cid.clone(),
-            collection_id: broadcast.collection_id.clone(),
-            creator: broadcast.creator.clone(),
-            block: broadcast.block.clone(),
+            doc_id: &broadcast.doc_id,
+            cid: &broadcast.cid,
+            collection_id: &broadcast.collection_id,
+            creator: &broadcast.creator,
+            block: &broadcast.block,
         })
         .expect("legacy postcard encode");
 
