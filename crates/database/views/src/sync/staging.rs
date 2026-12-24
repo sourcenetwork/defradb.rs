@@ -103,7 +103,7 @@ impl Staged {
         if !self.is_whole() {
             return None;
         }
-        let grouping_id = self.header.grouping_id().ok()?.0;
+        let grouping_id = self.header.grouping_id().ok()?;
         Some(ReceivedVersion {
             header_cid: self.header_cid,
             header: self.header.clone(),
