@@ -46,8 +46,11 @@ When a writer's write permission is revoked, the data that writer wrote that no 
 # `defra.acp.documents.order`: A document's state does not depend on arrival order
 
 - **Parents:** ["defra.acp.documents"]
+- **Scenarios:** ["acp::dac::p2p::exchange::a_node_that_judged_a_revocation_before_a_concurrent_write_reads_what_its_peers_read", "acp::dac::p2p::rollback::a_revoked_writers_void_writes_leave_every_field_kind_as_it_was"]
 
 A document's state is a function of the set of its blocks that count, whatever order its blocks and its policy's relationship operations arrived in, and whether the judgement a stored operation owes (`defra.acp.documents.judged_again`) ran before or after a block arrived. Two nodes holding the same blocks and operations, once every judgement owed has run, read the same document. In particular, a block that counts and was written at the same height as a block that does not, arriving after the node rebuilt the document from the blocks that count, is merged as if the block that does not count had never been held: a writer revoked by the owner writes w2 on w1 while an admin who saw the revocation writes e1 on w1, and every node reads e1, the node that took in the revocation before e1 included.
+
+This holds for every kind of field, and for what a field records beside its value. A block that does not count leaves nothing in a last-writer-wins field, a JSON field (at any path), a text field or a counter: a writer revoked while cut off who sets the text, adds a key to a JSON field, edits a text field and increments a counter leaves, on every node once the revocation is judged, the values the document had before those writes. A JSON field also keeps no edit of a block that does not count among those a later write reads or replaces, so a later write that counts merges on every node as it would on a node that never held that block.
 
 # `defra.acp.documents.judged_again`: Every stored operation that can change a verdict owes a judgement
 
