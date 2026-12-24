@@ -787,7 +787,8 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   instead of sccache (the `COMPILER_CACHE` repository variable switches every
   run); it adds no jobs, so it leaves a single PR single. `ci:nextest-archive`
   (a prototype) makes the Linux unit tests compile once into a nextest archive
-  that the five groups run from; the merge queue never uses it.
+  that the groups run from; it adds no job, so it needs `ci:full` or `ci:unit-test`
+  to run the unit tests at all, and the merge queue never uses it.
 - **Only the top of a stack and its bottom (based on main) run CI.** A middle PR
   of a stack, one based on the branch below it, runs as a single PR whatever its
   labels, on every push and label event: the single PR's own checks, no suite,

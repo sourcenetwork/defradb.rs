@@ -228,9 +228,13 @@ jobs:
           shared-key: unit
           save-if: false
       - uses: ./.github/actions/cargo-deps
+      # cli stays out of the archive: its tests run the `defradb` binary through
+      # the compile-time CARGO_BIN_EXE path, which is the build runner's target
+      # directory and does not exist where an archive is extracted. They run in
+      # this job below.
       - name: Archive the workspace tests
         run: |
-          read -r -a package_args <<< "$CORE $DATA $NETWORK $SURFACES -p conformance"
+          read -r -a package_args <<< "$CORE $DATA $NETWORK ${SURFACES/-p cli /} -p conformance"
           cargo nextest archive --cargo-profile super-dev "${package_args[@]}" \
             --features "$ARCHIVE_FEATURES" --archive-file unit-tests.tar.zst
       - uses: actions/upload-artifact@v7
@@ -240,7 +244,8 @@ jobs:
           retention-days: 1
           compression-level: 0
           overwrite: true
-      # The groups start once this is set, so a failure in the steps below fails
+      # The groups wait for this whole job, but run whether or not it succeeds as
+      # long as the archive was uploaded, so a failure in the steps below fails
       # this job without hiding what the groups report.
       - id: upload
         run: echo "archived=true" >> "$GITHUB_OUTPUT"
@@ -249,9 +254,15 @@ jobs:
           size="$(du -h unit-tests.tar.zst | cut -f1)"
           echo "::notice title=Unit test archive::$size"
           echo "Unit test archive: $size ($(stat -c %s unit-tests.tar.zst) bytes)" >> "$GITHUB_STEP_SUMMARY"
-      # What an archive cannot hold, run here on the target directory the archive
-      # build filled. These tests need a feature set that differs from the
-      # archive's, or are not nextest tests at all.
+      # What the archive cannot hold, run here on the target directory the archive
+      # build filled: cli, and defra-node as the surfaces group builds it (the
+      # features its sibling packages switch on, without pinc-hub), both through
+      # the surfaces group's own package set so they build as they do today; and
+      # tests that need a feature set that differs from the archive's.
+      - name: CLI and defra-node tests
+        run: |
+          read -r -a package_args <<< "$SURFACES"
+          cargo nextest run --cargo-profile super-dev "${package_args[@]}" -E 'package(=cli) | package(=defra-node)'
       - run: cargo nextest run --cargo-profile super-dev -p integration-test --features generator --bin gen_scenarios
       - run: cargo nextest run --cargo-profile super-dev -p edge --features compat --test compat_cores
       - name: Test inputs without the embedding HTTP client
@@ -278,7 +289,9 @@ jobs:
       # Each group keeps the packages (and filters) of its unit-tests job: a
       # package name filter built from the same lists, so a package added there is
       # added here. network also takes conformance's library tests, which its
-      # job runs in a separate step.
+      # job runs in a separate step. surfaces leaves out cli and defra-node: the
+      # archive job runs them (cli needs its binary's build path; defra-node as
+      # the surfaces group builds it, which node-p2p's features do not repeat).
       - name: Pick the tests
         env:
           GROUP: ${{ matrix.group }}
@@ -297,7 +310,7 @@ jobs:
             core) list="$CORE" ;;
             data) list="$DATA" ;;
             network) list="$NETWORK" ;;
-            surfaces) list="$SURFACES" ;;
+            surfaces) list="${SURFACES/-p cli /}"; list="${list/-p defra-node /}" ;;
             node-p2p) list="$NODE_P2P" ;;
           esac
           read -r -a list_args <<< "$list"
