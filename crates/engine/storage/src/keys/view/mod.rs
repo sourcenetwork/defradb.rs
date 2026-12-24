@@ -18,9 +18,6 @@ pub use generation::ViewGenerationKey;
 pub use group_head::ViewGroupHeadKey;
 pub use position::ViewPositionKey;
 
-/// The bytes of a grouping ID: a SHA-256 digest, with nothing before it.
-pub type GroupingIdBytes = [u8; GROUPING_ID_LEN];
-
 /// How many bytes a grouping ID takes in a key.
 pub const GROUPING_ID_LEN: usize = 32;
 
