@@ -1,6 +1,6 @@
 //! The cutter and splitter settings a `@chunk` field's definition names.
 
-use chunk_split::split::{ChunkConfig, Cut, Cutters};
+use chunk_split::split::{Chunk, ChunkConfig, Cut, Cutters};
 use schema::ChunkedField;
 
 use crate::error::{Error, Result};
@@ -36,6 +36,32 @@ pub fn chunk_cutter(collection: &str, field: &ChunkedField, cutters: &Cutters) -
             field: name(collection, field),
             source,
         })
+}
+
+/// The chunks `text` cuts into with `field`'s cutter, each checked to hash its
+/// own text: peers refuse a chunk whose hash is not its text's, so a cutter
+/// that misreports one must not get it stored here either.
+pub fn verified_cut(
+    collection: &str,
+    field: &ChunkedField,
+    cutters: &Cutters,
+    text: &str,
+) -> Result<Vec<Chunk>> {
+    let cutter = chunk_cutter(collection, field, cutters)?;
+    let chunks = cutter.cut(text).map_err(|source| Error::CutFailed {
+        field: name(collection, field),
+        source,
+    })?;
+    if let Some(chunk) = chunks
+        .iter()
+        .find(|chunk| chunk.hash != chunk_split::hash::text_hash(&chunk.text))
+    {
+        return Err(Error::CutterMisreportedHash {
+            field: name(collection, field),
+            hash: chunk.hash.clone(),
+        });
+    }
+    Ok(chunks)
 }
 
 /// The chunked field's name, as `Collection.field`, for errors.

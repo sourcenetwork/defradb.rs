@@ -107,6 +107,101 @@ fn a_deleted_parent_follows_nothing() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.chunk.cutter.hash")]
+fn a_parent_whose_cutter_misreports_its_hash_fails_the_sync() {
+    workers::block_on(async {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        use chunk_split::split::{Chunk, ChunkConfig, Cutter, Cutters, Registration};
+        use db::database::DB;
+        use db::DbOptions;
+        use document::Document;
+        use storage::RegolithStore;
+
+        struct Misreporting {
+            config: ChunkConfig,
+            lie: Arc<AtomicBool>,
+        }
+
+        impl Cutter for Misreporting {
+            fn name(&self) -> &'static str {
+                "misreporting"
+            }
+
+            fn version(&self) -> u32 {
+                self.config.version.number()
+            }
+
+            fn cut(&self, source: &str) -> chunk_split::Result<Vec<Chunk>> {
+                let mut chunks = chunk_split::split::split(source, &self.config);
+                if self.lie.load(Ordering::SeqCst) {
+                    for chunk in &mut chunks {
+                        chunk.hash = "00".repeat(32);
+                    }
+                }
+                Ok(chunks)
+            }
+        }
+
+        const SDL: &str = r#"
+            type Article {
+                title: String
+                body: String @chunk(cutter: "misreporting", maxChars: 64)
+            }
+        "#;
+
+        let lie = Arc::new(AtomicBool::new(false));
+        let registered = Arc::clone(&lie);
+        let cutters = Cutters::new([Registration::new(
+            "misreporting",
+            move |config: ChunkConfig| Misreporting {
+                config,
+                lie: Arc::clone(&registered),
+            },
+        )])
+        .unwrap();
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(
+            DB::from_arc_with_options(store, DbOptions::default().with_cutters(cutters)).unwrap(),
+        );
+        db.add_collection(&defra_core::RequestContext::ambient(), SDL)
+            .await
+            .unwrap();
+        let collection = db.get_collection("Article").unwrap().unwrap();
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set("title", NormalValue::String("t".into())).unwrap();
+        doc.set("body", NormalValue::String(text_of(&book())))
+            .unwrap();
+
+        let mutator = db::AutoCommitMutator::new(Arc::clone(&db));
+        defra_core::encryption::set_encryption_config(Some(
+            defra_core::encryption::EncryptionConfig {
+                encrypt_doc: false,
+                encrypt_fields: vec!["body".to_string()],
+            },
+        ));
+        let created = mutator.create("Article", doc).await;
+        defra_core::encryption::set_encryption_config(None);
+        let created = created.unwrap();
+
+        lie.store(true, Ordering::SeqCst);
+        let error = DbHeadProvider::new(db)
+            .following_doc_ids(&created.doc_id.to_string())
+            .await
+            .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("@chunk cutter for Article.body returned a chunk whose hash"),
+            "{error}"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
 fn a_plain_parent_follows_nothing_since_a_peer_makes_its_chunks() {
     workers::block_on(async {
         let (mutator, db, _keep) = setup().await;

@@ -156,6 +156,8 @@ struct CutData {
     limits: StoreLimits,
     budget: Option<usize>,
     used: usize,
+    /// The delta the last accepted growth reserved, given back if it fails.
+    reserved: usize,
 }
 
 impl CutData {
@@ -165,6 +167,7 @@ impl CutData {
             limits: StoreLimitsBuilder::new().build(),
             budget,
             used: 0,
+            reserved: 0,
         }
     }
 }
@@ -176,18 +179,27 @@ impl ResourceLimiter for CutData {
         desired: usize,
         maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
+        self.reserved = 0;
+        let delta = desired.saturating_sub(current);
         if let Some(max) = self.budget {
             // Initial memories report current 0, so the deltas sum one budget.
-            let grown = self.used.saturating_add(desired.saturating_sub(current));
-            if grown > max {
+            if self.used.saturating_add(delta) > max {
                 return Ok(false);
             }
-            self.used = grown;
         }
-        self.limits.memory_growing(current, desired, maximum)
+        if !self.limits.memory_growing(current, desired, maximum)? {
+            return Ok(false);
+        }
+        if self.budget.is_some() {
+            self.used = self.used.saturating_add(delta);
+            self.reserved = delta;
+        }
+        Ok(true)
     }
 
     fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.used = self.used.saturating_sub(self.reserved);
+        self.reserved = 0;
         self.limits.memory_grow_failed(error)
     }
 

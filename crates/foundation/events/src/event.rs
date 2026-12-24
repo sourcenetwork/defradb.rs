@@ -44,9 +44,9 @@ pub enum EventName {
     /// A gossip head refused at admission was dropped with its deferral
     /// budget full (#2489): the document will not arrive unless resynced.
     P2PGossipHeadDropped,
-    /// A committed write's gossip announcement waited past its deadline for
-    /// a broadcast slot and was dropped (#2489): peers that only follow
-    /// gossip will not get the write unless it is resynced.
+    /// A committed write's gossip announcement was dropped (waited past its
+    /// deadline for broadcast room or a slot, or failed to publish): peers
+    /// that only follow gossip will not get the write unless it is resynced.
     P2PBroadcastDropped,
     /// The remote ACP provider refused, for good, a relationship change this
     /// node owed it: the change is parked as refused, or removed when its
@@ -154,8 +154,9 @@ pub struct P2PGossipHeadDroppedData {
     pub collection_id: String,
 }
 
-/// A committed write whose gossip announcement this node dropped (#2489):
-/// the root it would have announced, so an application can resync it.
+/// A committed write whose gossip announcement this node dropped because a
+/// wait deadline passed (#2489) or the publish failed: the root it would have
+/// announced, so an application can resync it.
 #[derive(Debug, Clone)]
 pub struct P2PBroadcastDroppedData {
     /// CID of the root block that was not announced.

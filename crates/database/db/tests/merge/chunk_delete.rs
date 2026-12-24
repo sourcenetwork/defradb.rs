@@ -1,17 +1,20 @@
 //! A peer's delete of a chunk merges once the chunk's parent here is gone or
 //! no longer uses it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use chunk_split::split::{Chunk, ChunkConfig, Cutter, Cutters, Registration};
 use defra_core::merge::MergeOutcome;
 use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
 
 use super::chunk_update_journal::{
-    create_chunk, merge_outcome, merge_outcome_in, merge_updated_chunk, node, node_with_policy,
-    owner, Node, BODY, CHUNKS,
+    create_chunk, merge_outcome, merge_outcome_in, merge_updated_chunk, node, node_with_cutters,
+    node_with_policy, owner, Node, BODY, CHUNKS,
 };
 use db::merge::merge_handler::MergeError;
+use db::DbOptions;
 
 pub(super) async fn add_article(node: &Node) -> String {
     add_article_with(node, BODY).await
@@ -43,7 +46,7 @@ pub(super) async fn write_chunk_delete(author: &Node, chunk_id: &str) -> cid::Ci
         &txn.blockstore().unwrap(),
         &txn.headstore().unwrap(),
         chunk_id,
-        doc_ref.doc_short_id,
+        doc_ref,
         chunks.version_id(),
         None,
     )
@@ -93,6 +96,77 @@ fn assert_waits(outcome: &MergeOutcome, why: &str) {
         panic!("expected the delete to wait, got {outcome:?}");
     };
     assert_eq!(reason, why);
+}
+
+const MISREPORTING_SDL: &str =
+    r#"type Article { body: String @chunk(cutter: "misreporting", maxChars: 64) }"#;
+
+struct Misreporting {
+    config: ChunkConfig,
+    lie: Arc<AtomicBool>,
+}
+
+impl Cutter for Misreporting {
+    fn name(&self) -> &'static str {
+        "misreporting"
+    }
+
+    fn version(&self) -> u32 {
+        self.config.version.number()
+    }
+
+    fn cut(&self, source: &str) -> chunk_split::Result<Vec<Chunk>> {
+        let mut chunks = chunk_split::split::split(source, &self.config);
+        if self.lie.load(Ordering::SeqCst) {
+            for chunk in &mut chunks {
+                chunk.hash = "00".repeat(32);
+            }
+        }
+        Ok(chunks)
+    }
+}
+
+async fn node_with_misreporting_cutter(lie: Arc<AtomicBool>) -> Node {
+    let cutters = Cutters::new([Registration::new(
+        "misreporting",
+        move |config: ChunkConfig| Misreporting {
+            config,
+            lie: Arc::clone(&lie),
+        },
+    )])
+    .unwrap();
+    node_with_cutters(MISREPORTING_SDL, DbOptions::default().with_cutters(cutters)).await
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.cutter.hash")]
+fn a_chunk_delete_whose_parents_cutter_misreports_its_hash_is_refused() {
+    workers::block_on(async {
+        let author_lie = Arc::new(AtomicBool::new(false));
+        let peer_lie = Arc::new(AtomicBool::new(false));
+        let author = node_with_misreporting_cutter(author_lie).await;
+        let peer = node_with_misreporting_cutter(Arc::clone(&peer_lie)).await;
+        let parent = add_article(&peer).await;
+        let (_, _, created) = create_chunk(&author, &parent, BODY, None).await;
+        let (_, _, copy) = create_chunk(&peer, &parent, BODY, None).await;
+        assert_eq!(copy.doc_id, created.doc_id);
+        let delete = write_chunk_delete(&author, &created.doc_id).await;
+
+        peer_lie.store(true, Ordering::SeqCst);
+        let outcome = merge_outcome(&author, &peer, &delete, &created.doc_id).await;
+
+        let Err(MergeError::Database(error)) = outcome else {
+            panic!("expected the lying cutter to refuse the delete, got {outcome:?}");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("@chunk cutter for Article.body returned a chunk whose hash"),
+            "{error}"
+        );
+        assert!(chunk_is_stored(&peer, &created.doc_id).await);
+    })
+    .unwrap()
 }
 
 #[test]

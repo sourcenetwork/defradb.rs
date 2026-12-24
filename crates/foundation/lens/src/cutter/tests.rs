@@ -190,3 +190,21 @@ fn two_memories_share_one_budget() {
     assert!(!data.memory_growing(0, 40 << 20, None).unwrap());
     assert!(data.memory_growing(40 << 20, 50 << 20, None).unwrap());
 }
+
+#[test]
+fn a_rejected_growth_does_not_spend_the_budget() {
+    let mut data = CutData::new(Some(64 << 20));
+    // The memory's own maximum refuses a growth the shared budget would allow.
+    assert!(!data.memory_growing(0, 64 << 20, Some(32 << 20)).unwrap());
+    // The refused growth spent nothing, so a smaller one still fits.
+    assert!(data.memory_growing(0, 16 << 20, Some(32 << 20)).unwrap());
+}
+
+#[test]
+fn a_growth_that_fails_after_accepting_gives_back_its_reservation() {
+    let mut data = CutData::new(Some(64 << 20));
+    assert!(data.memory_growing(0, 32 << 20, None).unwrap());
+    data.memory_grow_failed(wasmtime::format_err!("no room"))
+        .unwrap();
+    assert!(data.memory_growing(0, 32 << 20, None).unwrap());
+}

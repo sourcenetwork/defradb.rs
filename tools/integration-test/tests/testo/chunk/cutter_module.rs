@@ -61,7 +61,7 @@ fn rows(chunks: &[&str]) -> Vec<serde_json::Value> {
 /// One text cut twice: the built-in at a word boundary, the module counting to the
 /// limit, so the field naming the module holds no built-in chunk.
 #[test]
-#[mantra_macros::req_test("defra.chunk.cutter.hash")]
+#[mantra_macros::req_test("defra.chunk.cutter.module.hash")]
 #[mantra_macros::req_test("defra.chunk.cutter.module")]
 fn a_registered_module_cuts_the_field_that_names_it() {
     let builtin = [
@@ -138,7 +138,7 @@ fn a_field_naming_a_cutter_this_node_lacks_is_refused_until_its_module_is_regist
 /// Another module under a name and version the node holds cannot take its place:
 /// two modules under one identity would cut one text two ways.
 #[test]
-#[mantra_macros::req_test("defra.chunk.cutter.hash")]
+#[mantra_macros::req_test("defra.chunk.cutter.module.hash")]
 fn second_bytes_under_a_taken_name_and_version_are_refused() {
     let mut case = without_default_node(vec![
         own_node("taken").into(),

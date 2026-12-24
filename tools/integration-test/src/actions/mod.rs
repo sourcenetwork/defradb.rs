@@ -217,6 +217,7 @@ client_actions! {
     ],
     shared: [
         AddCutter,
+        StageDocSync,
         ParkedChunkReplay,
         ReceiveCollectionVersion,
         LensFile,
@@ -261,6 +262,8 @@ client_actions! {
         GraphqlGet,
         Benchmark,
         BlsBearer,
+        PivBearer,
+        PivSlot,
         ClientSigningSession,
         Close,
         DamageBackup,

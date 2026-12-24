@@ -91,22 +91,8 @@ pub(crate) async fn reconcile(
         let builds = target.collection.schema().vector_embeddings.is_empty();
         let chunks = match text {
             Some(text) => {
-                let cutter =
-                    crate::chunk::chunk_cutter(&schema.name, chunked, db.options().cutters())
-                        .map_err(failed)?;
-                let chunks = cutter.cut(text).map_err(failed)?;
-                // Peers refuse a chunk whose hash is not its text's, so a
-                // cutter that misreports one must not get it stored here.
-                if let Some(chunk) = chunks
-                    .iter()
-                    .find(|chunk| chunk.hash != chunk_split::hash::text_hash(&chunk.text))
-                {
-                    return Err(failed(format!(
-                        "@chunk cutter for {}.{field} returned a chunk whose hash {} is not its text's",
-                        schema.name, chunk.hash
-                    )));
-                }
-                chunks
+                crate::chunk::verified_cut(&schema.name, chunked, db.options().cutters(), text)
+                    .map_err(failed)?
             }
             None => Vec::new(),
         };
@@ -324,6 +310,7 @@ impl Edits<'_> {
             db.kms().as_ref(),
             None,
             None,
+            Some(&db.owed.requests),
         )
         .await
         .map_err(failed)?;
