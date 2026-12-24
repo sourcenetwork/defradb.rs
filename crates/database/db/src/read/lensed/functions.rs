@@ -47,6 +47,17 @@ pub(crate) fn redacted_output(schema: &CollectionVersion) -> bool {
     schema.policy.is_some()
 }
 
+/// Whether a read of `schema` runs a transform on the documents it hands out.
+/// A transform reads every stored field, so such a read cannot be narrowed to
+/// the fields the request selects.
+pub(crate) fn computes_at_read(schema: &CollectionVersion, scope: &FunctionFields) -> bool {
+    schema.policy.is_none()
+        && schema
+            .fields
+            .iter()
+            .any(|field| field.function.is_some() && scope.computes(&field.name))
+}
+
 /// Whether `schema` declares a function field. A reader that hands out stored
 /// documents only, such as a raw scan, must decline a collection that has one:
 /// its values are computed here and stored nowhere.

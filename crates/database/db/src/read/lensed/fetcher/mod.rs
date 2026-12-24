@@ -931,8 +931,9 @@ impl DocFetcher for LensedDocFetcher {
         .await
         .map_err(crate::event::updates::query_error)?;
         // The document at an anchor is read from history, which stores only
-        // stored fields: a request that selects a function field of it needs
-        // it computed here, as `get_document_at_cid` does.
+        // stored fields. It is computed here because the caller already admitted
+        // the document; a CID read hands its document back as stored and leaves
+        // the computation to the query path, after its access check.
         match anchored {
             query::fetcher::AnchoredDocument::At(document) => {
                 let document = super::functions::apply_function_fields_authorized(

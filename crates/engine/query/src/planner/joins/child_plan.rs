@@ -450,6 +450,7 @@ impl Planner {
                                 }
                             }
                         }
+                        self.extend_related_mapping(&mut filter_mapping, &target_collection);
                         let mut index_scan = IndexScanNode::new(
                             (*target_collection).clone(),
                             filter_mapping,
@@ -462,7 +463,7 @@ impl Planner {
                             Box::new(index_scan.with_explain_filter(rel_filter.clone()));
                         // The filter may match only the children the selection
                         // shows the reader.
-                        Some(self.maybe_wrap_with_acp_filter(index_scan, &target_collection, None))
+                        Some(self.wrap_related_with_acp_filter(index_scan, &target_collection))
                     } else {
                         None // No index for filter, use in-memory evaluation
                     }

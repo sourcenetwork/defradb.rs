@@ -373,16 +373,8 @@ impl Planner {
         };
         // The plan's own mapping is what its rows follow, whether they come
         // from the scan alone or through the sub-joins applied above.
-        let child_computing = child_gated.then(|| {
-            crate::plan::AuthorizedFunctionFieldsHandle::new(
-                crate::plan::AuthorizedFunctionFields::new(
-                    self.fetcher.clone().expect("checked above"),
-                    child_gated_fields.clone(),
-                    (*target_collection).clone(),
-                    child_plan.document_map().clone(),
-                ),
-            )
-        });
+        let child_computing =
+            self.admitted_function_fields(&target_collection, child_plan.document_map());
 
         // Insert ACP permission filter for the child collection (if ACP-protected).
         let (gated_plan, reads_gated) =

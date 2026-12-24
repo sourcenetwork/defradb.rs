@@ -297,6 +297,64 @@ impl Planner {
         self.wrap_reporting_gate(plan, collection, None, accepted).0
     }
 
+    /// The function fields of `collection` the request references, computed on
+    /// rows laid out by `mapping` once the caller is admitted to them. `None`
+    /// when the collection has no policy, since its reads compute their own
+    /// fields, or when the request references none it declares.
+    pub(super) fn admitted_function_fields(
+        &self,
+        collection: &CollectionVersion,
+        mapping: &crate::document::DocumentMapping,
+    ) -> Option<crate::plan::AuthorizedFunctionFieldsHandle> {
+        let fields = self.gated_function_fields(collection)?;
+        let fetcher = self.fetcher.clone()?;
+        Some(crate::plan::AuthorizedFunctionFieldsHandle::new(
+            crate::plan::AuthorizedFunctionFields::new(
+                fetcher,
+                fields,
+                collection.clone(),
+                mapping.clone(),
+            ),
+        ))
+    }
+
+    /// The function fields of a `@policy` collection the request references.
+    pub(super) fn gated_function_fields(
+        &self,
+        collection: &CollectionVersion,
+    ) -> Option<crate::function_fields::FunctionFields> {
+        collection.policy.as_ref()?;
+        let fields = crate::plan::declared_function_fields(collection, &self.function_fields);
+        let references_any = fields.names().next().is_some();
+        references_any.then_some(fields)
+    }
+
+    /// Give the mapping of a related collection's scan the stored fields its
+    /// function fields are computed from, when the read check computes them.
+    pub(super) fn extend_related_mapping(
+        &self,
+        mapping: &mut crate::document::DocumentMapping,
+        collection: &CollectionVersion,
+    ) {
+        if self.gated_function_fields(collection).is_some() {
+            crate::plan::extend_function_field_mapping(mapping, collection, None);
+        }
+    }
+
+    /// [`Self::maybe_wrap_with_acp_filter`] for the rows of a relation that a
+    /// filter or an aggregate reads: the check also computes the function
+    /// fields the request references, so a condition on one decides on its
+    /// value and a row the reader cannot read is never transformed.
+    pub(super) fn wrap_related_with_acp_filter(
+        &self,
+        plan: Box<dyn PlanNode>,
+        collection: &CollectionVersion,
+    ) -> Box<dyn PlanNode> {
+        let computing = self.admitted_function_fields(collection, plan.document_map());
+        self.wrap_reporting_gate(plan, collection, computing, None)
+            .0
+    }
+
     /// [`Self::maybe_wrap_with_acp_filter`], and whether it wrapped: whether
     /// some rows of `collection` are hidden from this reader.
     pub(super) fn wrap_reporting_gate(

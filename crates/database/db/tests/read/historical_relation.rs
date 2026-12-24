@@ -7,12 +7,14 @@
 //! has no position for the parent (the related document's own CID), and the
 //! renderer's side with a fetcher that has no position for any version.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use db::{AutoCommitMutator, DbCollectionProvider, LensedAutoCommitFetcher, DB};
 use document::Document;
 use lens::{LensConfig, LensModule};
+use query::access_hooks::{ReadRequest, ReadValidator};
 use query::doc_stream::DocStream;
 use query::error::Result;
 use query::fetcher::{AnchoredDocument, CommitsQueryOptions, HistoricalAnchor};
@@ -26,19 +28,29 @@ const SDL: &str = "type Book { name: String rating: Float author: Author } \
 
 /// The database's fetcher, except that it has no recorded position for any
 /// parent version, as for a version written before positions were recorded.
-struct Unrecorded<'a>(Box<dyn DocFetcher + 'a>);
+struct Unrecorded<'a> {
+    inner: Box<dyn DocFetcher + 'a>,
+    /// How many authors a read asked to have their function fields computed.
+    computed: Arc<AtomicUsize>,
+}
 
 impl Unrecorded<'static> {
     fn new(db: Arc<DB>) -> Self {
-        Self(Box::new(LensedAutoCommitFetcher::new(db)))
+        Self {
+            inner: Box::new(LensedAutoCommitFetcher::new(db)),
+            computed: Arc::default(),
+        }
     }
 }
 
 #[async_trait]
 impl DocFetcher for Unrecorded<'_> {
     fn computing<'a>(&'a self, fields: &FunctionFields) -> Option<Box<dyn DocFetcher + 'a>> {
-        let scoped = self.0.computing(fields)?;
-        Some(Box::new(Unrecorded(scoped)))
+        let inner = self.inner.computing(fields)?;
+        Some(Box::new(Unrecorded {
+            inner,
+            computed: self.computed.clone(),
+        }))
     }
 
     async fn compute_function_fields(
@@ -46,13 +58,16 @@ impl DocFetcher for Unrecorded<'_> {
         collection_name: &str,
         document: Document,
     ) -> Result<Document> {
-        self.0
+        if collection_name == "Author" {
+            self.computed.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner
             .compute_function_fields(collection_name, document)
             .await
     }
 
     async fn get_all(&self, collection_name: &str) -> Result<Vec<Document>> {
-        self.0.get_all(collection_name).await
+        self.inner.get_all(collection_name).await
     }
 
     async fn get_all_with_deleted(
@@ -60,7 +75,7 @@ impl DocFetcher for Unrecorded<'_> {
         collection_name: &str,
         show_deleted: bool,
     ) -> Result<Vec<(Document, bool)>> {
-        self.0
+        self.inner
             .get_all_with_deleted(collection_name, show_deleted)
             .await
     }
@@ -70,7 +85,7 @@ impl DocFetcher for Unrecorded<'_> {
         collection_name: &str,
         show_deleted: bool,
     ) -> Result<Box<dyn DocStream>> {
-        self.0
+        self.inner
             .stream_all_with_deleted(collection_name, show_deleted)
             .await
     }
@@ -81,13 +96,13 @@ impl DocFetcher for Unrecorded<'_> {
         doc_short_ids: &[u64],
         show_deleted: bool,
     ) -> Result<Box<dyn DocStream>> {
-        self.0
+        self.inner
             .stream_by_doc_short_ids(collection_name, doc_short_ids, show_deleted)
             .await
     }
 
     async fn get_by_ids(&self, collection_name: &str, ids: &[String]) -> Result<FetchByIdsResult> {
-        self.0.get_by_ids(collection_name, ids).await
+        self.inner.get_by_ids(collection_name, ids).await
     }
 
     async fn get_by_field_value(
@@ -96,13 +111,13 @@ impl DocFetcher for Unrecorded<'_> {
         field_name: &str,
         value: &str,
     ) -> Result<Vec<Document>> {
-        self.0
+        self.inner
             .get_by_field_value(collection_name, field_name, value)
             .await
     }
 
     async fn get_commits(&self, options: &CommitsQueryOptions) -> Result<Vec<document::CommitRow>> {
-        self.0.get_commits(options).await
+        self.inner.get_commits(options).await
     }
 
     async fn get_documents_at_cid(
@@ -112,7 +127,7 @@ impl DocFetcher for Unrecorded<'_> {
         expected_doc_id: Option<&str>,
         caller_identity: Option<&identity::Did>,
     ) -> Result<Vec<Document>> {
-        self.0
+        self.inner
             .get_documents_at_cid(collection, cid, expected_doc_id, caller_identity)
             .await
     }
@@ -236,6 +251,20 @@ fn a_version_without_a_recorded_cutoff_reads_the_current_related_document() {
     .unwrap()
 }
 
+/// Refuses every read of an author.
+struct RefuseAuthors;
+
+#[async_trait]
+impl ReadValidator for RefuseAuthors {
+    fn governs(&self, collection: &schema::CollectionVersion) -> bool {
+        collection.name == "Author"
+    }
+
+    async fn may_read(&self, _request: &ReadRequest<'_>) -> Result<bool> {
+        Ok(false)
+    }
+}
+
 /// A Lens module that sets `displayName` to "set" on every document it is
 /// given, whatever the document holds.
 fn set_display_name_module() -> Vec<u8> {
@@ -319,9 +348,25 @@ fn a_version_without_a_recorded_cutoff_computes_a_policy_related_function_field(
             DbCollectionProvider::new_arc(db.clone()),
         );
         assert_eq!(
-            run(&unrecorded_runner, at_cid).await,
+            run(&unrecorded_runner, at_cid.clone()).await,
             expected,
             "a version without a recorded cutoff computes the admitted author's function field"
+        );
+
+        let fetcher = Unrecorded::new(db.clone());
+        let computed = fetcher.computed.clone();
+        let refused_runner =
+            query::QueryRunner::with_provider(fetcher, DbCollectionProvider::new_arc(db.clone()))
+                .with_read_validator(Arc::new(RefuseAuthors));
+        assert_eq!(
+            run(&refused_runner, at_cid).await,
+            json!({ "Book": [{ "name": "Book", "author": null }] }),
+            "a caller refused the author gets none"
+        );
+        assert_eq!(
+            computed.load(Ordering::SeqCst),
+            0,
+            "the refused author is never transformed"
         );
     })
     .unwrap()

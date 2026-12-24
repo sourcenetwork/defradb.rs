@@ -4,6 +4,7 @@ mod cid;
 mod input;
 mod nac;
 mod projection;
+mod relation;
 mod sandbox;
 mod sync;
 
@@ -742,6 +743,28 @@ fn a_cid_read_of_a_policy_relation_answers_function_fields_of_its_document() {
                     }]
                 }),
                 common: owner,
+                ..Default::default()
+            }
+            .into(),
+            // A caller denied the author gets no author, computed or stored.
+            Request {
+                request: Text::concat([
+                    Text::from(r#"query { Book(cid: ""#),
+                    Text::reference("cid"),
+                    Text::from(r#"", docID: ""#),
+                    Text::reference("book"),
+                    Text::from(r#"") { title author { name displayName } } }"#),
+                ]),
+                expected_data: json!({
+                    "Book": [{
+                        "title": "One",
+                        "author": null
+                    }]
+                }),
+                common: Common {
+                    identity_seed: Some(2),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),

@@ -49,6 +49,8 @@ pub(crate) fn extend_mapping(
     collection: &CollectionVersion,
     deferred: Option<&Filter>,
 ) {
+    // A transform reads a vector in the shape any other read of it has.
+    mapping.clear_scoring_only();
     for field in &collection.fields {
         if mapping.has_field(&field.name) {
             continue;
