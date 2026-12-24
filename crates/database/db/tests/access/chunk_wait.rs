@@ -9,7 +9,7 @@ use blockstore::{Blockstore as _, DefraBlockstore};
 use cid::Cid;
 use db::access::relationships::{ActionBody, SubjectBody, TupleBody};
 use db::merge::governance::{RedrivenMerge, RedrivenMergeSink};
-use db::merge::merge_handler::DbMergeHandler;
+use db::merge::merge_handler::{DbMergeHandler, MergeError};
 use db::merge::AcpMergeHandler;
 use db::{AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher};
 use defra_core::block::Block;
@@ -72,10 +72,17 @@ async fn author() -> Node {
 }
 
 async fn peer() -> Peer {
-    let node = node_defining(db::DbOptions::default(), ARTICLE).await;
+    peer_of(node_defining(db::DbOptions::default(), ARTICLE).await, true)
+}
+
+/// A peer of `node`, whose merge handler has the document ACP hook a node
+/// installs when `hooked`, and no hook otherwise.
+fn peer_of(node: Node, hooked: bool) -> Peer {
     let blockstore = Arc::new(DefraBlockstore::new(node.store.clone(), false));
     let handler = Arc::new(DbMergeHandler::new(node.db.clone(), blockstore.clone()));
-    drop(AcpMergeHandler::new(handler.clone()).with_document_acp(node.acp.clone()));
+    if hooked {
+        drop(AcpMergeHandler::new(handler.clone()).with_document_acp(node.acp.clone()));
+    }
     handler.install_local_commit_release();
     let forwarded = Arc::new(Forwarded::default());
     handler.set_redriven_merge_sink(forwarded.clone());
@@ -123,6 +130,19 @@ impl Peer {
         doc_id: &str,
         collection_id: &str,
     ) -> MergeOutcome {
+        self.try_take(author, cid, doc_id, collection_id)
+            .await
+            .unwrap()
+    }
+
+    /// [`Self::take`], returning the merge's error instead of failing on it.
+    async fn try_take(
+        &self,
+        author: &Node,
+        cid: &Cid,
+        doc_id: &str,
+        collection_id: &str,
+    ) -> Result<MergeOutcome, MergeError> {
         let source = DefraBlockstore::new(author.store.clone(), false);
         let bytes = source.get(cid).await.unwrap().unwrap();
         let block = Block::from_dag_cbor(&bytes).unwrap();
@@ -144,7 +164,6 @@ impl Peer {
                 BlockMetadata::normal(doc_id, collection_id, "", Some("author"), false),
             )
             .await
-            .unwrap()
     }
 
     async fn take_chunk(&self, author: &Node, chunk: &DerivedWrite) -> MergeOutcome {
@@ -563,6 +582,44 @@ fn no_chunk_is_deleted_under_a_policy_so_a_revoked_replacement_gives_its_chunk_b
                 .await;
             assert_eq!(data[CHUNKS][0]["_docID"], second.to_string());
         }
+    })
+    .unwrap()
+}
+
+/// Under a policy the node judges with its relationship log, a chunk's signer
+/// is judged in the merge's transaction by the document ACP's merge hook.
+/// A merge handler with no hook that joins the transaction cannot judge it,
+/// so the chunk is not stored, even though its signer, the owner, may update
+/// the parent: the check fails closed instead of letting the chunk through
+/// unjudged.
+#[test]
+fn a_chunk_is_not_stored_when_its_signer_cannot_be_judged_in_the_merge_transaction() {
+    workers::block_on(async {
+        let author = author().await;
+        let created = written(&author).await;
+        let peer = peer_of(node_defining(db::DbOptions::default(), ARTICLE).await, false);
+        peer.take_log(&author).await;
+        let first = created.commit_cid.unwrap();
+        assert!(peer
+            .take_article(&author, &first, &created.doc_id)
+            .await
+            .is_merged());
+        assert_eq!(peer.bodies().await, [format!("{FIRST}\n\n{SECOND}")]);
+        for chunk in &created.derived {
+            let refused = peer
+                .try_take(&author, &chunk.commit_cid, &chunk.doc_id.to_string(), &chunk.collection_id)
+                .await;
+            assert!(
+                matches!(
+                    &refused,
+                    Err(MergeError::MergeFailed(reason))
+                        if reason.starts_with("the chunk's signer cannot be judged in its merge's transaction")
+                ),
+                "{refused:?}"
+            );
+            assert!(!peer.stores(&chunk.doc_id).await, "an unjudged chunk is stored");
+        }
+        assert!(peer.chunk_texts().await.is_empty());
     })
     .unwrap()
 }

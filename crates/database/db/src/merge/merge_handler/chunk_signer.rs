@@ -10,6 +10,10 @@ use schema::CHUNK_SOURCE_ID_FIELD;
 /// The status a chunk is judged with: an update of its parent.
 pub(super) const UPDATE_STATUS: u8 = 1;
 
+/// Why a chunk under a policy this node judges is not stored when no merge
+/// hook can judge its signer in the merge's transaction.
+pub(super) const SIGNER_UNJUDGED: &str = "the chunk's signer cannot be judged in its merge's transaction: no document access control hook joins it";
+
 /// The composite frame a chunk merge prepares.
 pub(super) struct ChunkFrame<'a, 'b> {
     pub(super) cid: &'a Cid,
@@ -28,7 +32,9 @@ where
     /// protected, unless the parent has arrived or is deleted here and the
     /// chunk's signer may update it. A provider that cannot join the
     /// transaction judges the signer before it, in
-    /// [`prepare_chunk_merge`](Self::prepare_chunk_merge).
+    /// [`prepare_chunk_merge`](Self::prepare_chunk_merge), except under a
+    /// policy this node judges, where a merge with no hook that joins the
+    /// transaction leaves the chunk unstored ([`SIGNER_UNJUDGED`]).
     pub(crate) async fn check_chunk_signer(
         &self,
         datastore: &NamespaceView,
@@ -76,6 +82,12 @@ where
             ParentState::Live => {}
         }
         if !hook.is_some_and(|hook| hook.supports_transactions()) {
+            // Under a policy this node judges, the signer is judged only in
+            // this transaction; with no hook that joins it the chunk would
+            // go unjudged, so it is not stored.
+            if judged {
+                return Err(MergeError::MergeFailed(SIGNER_UNJUDGED.into()));
+            }
             return Ok(());
         }
         let view = systemstore.sibling(storage::namespace::Namespace::Acpstore);

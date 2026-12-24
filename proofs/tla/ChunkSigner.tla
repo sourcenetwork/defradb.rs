@@ -19,7 +19,12 @@
 \* it count, so nothing about a chunk is refused for good. The check runs in
 \* the merge's own transaction, so a grant or revoke that commits first
 \* aborts the merge and the merge runs again on the new state; a check made
-\* only before the transaction would go stale under a revoke.
+\* only before the transaction would go stale under a revoke. So when R's
+\* merge has no document access control hook that joins its transaction (a
+\* merge handler built without the hook, as some tests build one, or a custom
+\* hook; a node's own hook joins whenever the policy is judged), the merge
+\* fails closed: it stores nothing, and the chunk is merged again later,
+\* never with its signer unjudged.
 \*
 \* With the fix the writer signs a protected article's chunks, so each one
 \* names who made it, and R builds no chunk of a protected article itself: a
@@ -39,7 +44,8 @@
 \*   crates/database/db/src/merge/merge_handler/chunk_signer.rs  check_chunk_signer
 \*     (the parent and signer check, in the merge's transaction; under a judged
 \*     policy a signer who may not update the parent fails the attempt with
-\*     SIGNER_WAITS instead of refusing the chunk), parent_state
+\*     SIGNER_WAITS instead of refusing the chunk; a merge hook that cannot
+\*     join the transaction fails the attempt with SIGNER_UNJUDGED), parent_state
 \*     (a parent not yet stored makes the chunk wait; read_hint validates only
 \*     the stored version and deletion marker), linked_parent (the source
 \*     link, decrypted when encrypted), prepare_chunk_merge
@@ -77,7 +83,8 @@ CONSTANTS
   Sign,          \* TRUE: the writer signs a protected article's chunks (the fix)
   WaitForParent, \* TRUE: a chunk whose article has not arrived waits instead of being refused (the fix)
   KeepWaiting,   \* TRUE: a chunk whose signer may not update the article waits for a later grant (the log)
-  Provider,      \* "InTxn": the merge reads the article and the log in its transaction | "BeforeTxn": only before it
+  Provider,      \* "InTxn": the merge reads the article and the log in its transaction | "BeforeTxn": its provider cannot join, so only a check before it could read them
+  FailClosed,    \* TRUE: with a provider that cannot join, the merge stores nothing (the V2 guard)
   Rebuild,       \* TRUE: R builds the chunks of a protected article itself (the bug)
   MaxFlips       \* how many grants and revokes of Bob's right R sees, at most
 
@@ -87,6 +94,7 @@ ASSUME Sign \in BOOLEAN
 ASSUME WaitForParent \in BOOLEAN
 ASSUME KeepWaiting \in BOOLEAN
 ASSUME Provider \in {"InTxn", "BeforeTxn"}
+ASSUME FailClosed \in BOOLEAN
 ASSUME Rebuild \in BOOLEAN
 \* The number of grants and revokes is a natural number.
 ASSUME MaxFlips \in Nat
@@ -190,6 +198,11 @@ CommitOf(p) ==
        /\ pending' = pending \ {p}                          \* the merge ends
        /\ IF in_txn /\ stale
           THEN \* The transaction aborts and the chunk is merged again later.
+               /\ inflight' = inflight \cup {d}             \* back on its way
+               /\ UNCHANGED <<stored, rogue, refused>>      \* nothing stored or refused
+          ELSE IF ~in_txn /\ FailClosed
+          THEN \* The provider cannot judge the signer in the transaction: the
+               \* attempt fails, stores nothing, and the chunk is merged again later.
                /\ inflight' = inflight \cup {d}             \* back on its way
                /\ UNCHANGED <<stored, rogue, refused>>      \* nothing stored or refused
           ELSE IF CheckParent /\ ~p.here
