@@ -43,7 +43,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View sync laws (#3647 stage 2)",
         name: "eligible_iff / eligible_mono / refusal_local / refusal_first_by_name / refusal_order_free / refusal_policy_first / scope_refusal / activation_not_single_ineligible / delivered_eligible_both / receive_take_needs_all / receive_maintained_never_taken / receive_maintained_iff / admitsInto_view_only / receive_during_role_change / receive_invalid_last / receive_precedence / syncDocuments_docIDs_first / syncDocuments_reason_before_maintained / syncDocuments_maintained_iff",
         axis: Lean,
-        anchor: "crates/foundation/schema/src/definition_validation/global_validators.rs validate_materialized_has_no_policy; crates/database/p2p/src/sync/receive_gate.rs ArrivalRefusal",
+        anchor: "crates/foundation/schema/src/definition_validation/global_validators.rs validate_materialized_has_no_policy; crates/database/p2p/src/sync/receive_gate.rs ArrivalRefusal; crates/database/views/src/eligibility/mod.rs view_sync_eligibility, definition_refusal, generation_refusal",
         model_ref: "ViewEligibilityRule (lake build)",
         tiers: &[Boundary],
         bound_by: "",

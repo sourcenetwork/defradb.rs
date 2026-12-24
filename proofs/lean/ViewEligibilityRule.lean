@@ -88,9 +88,13 @@ Rust this stands for:
 - `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the refusal a direct push
   gets, which gains `ViewNotSyncable`, `ViewMaintainedHere`, `ViewDefinitionNotServed` and
   `ViewBlockInvalid`;
-- planned: the eligibility check `view_sync_eligibility` (planned), module `db::view`, called
-  by every send and admission path, by `AddP2PCollections` and by the replicator's collection
-  check; it reads the active definition's scope from `db::view::grouping` (planned).
+- `crates/database/views/src/eligibility/mod.rs` `view_sync_eligibility`: the eligibility
+  check (`refusal` here), with `first_source_under_policy` (`policyRefusal`, through `pickLeast`), called by
+  `AddP2PCollections`, the replicator's collection check and `SyncDocuments` through
+  `crates/database/db/src/view/sync_eligibility.rs` `DB::view_sync_refusal`; it reads the
+  active definition's scope from `crates/database/views/src/grouping/mod.rs` `view_scope`. The
+  send and admission paths call it as they are built (stage 4), with `generation_refusal`, the
+  scope of the generation each of them works on (`ViewEligibility`'s `GenOk`).
 -/
 namespace ViewEligibilityRule
 

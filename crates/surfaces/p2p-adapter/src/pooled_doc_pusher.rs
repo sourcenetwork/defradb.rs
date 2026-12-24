@@ -315,6 +315,20 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.validate_collection_exists(name)
     }
 
+    async fn refuse_unsyncable_views(&self, collection_ids: &[String]) -> P2PResult<()> {
+        let collection_ids = collection_ids.to_vec();
+        run_on_pool!(self, |inner| async move {
+            inner.refuse_unsyncable_views(&collection_ids).await
+        })
+    }
+
+    async fn refuse_unsyncable_view_pull(&self, collection: &str) -> P2PResult<()> {
+        let collection = collection.to_owned();
+        run_on_pool!(self, |inner| async move {
+            inner.refuse_unsyncable_view_pull(&collection).await
+        })
+    }
+
     fn validate_branchable_collection(&self, collection_id: &str) -> P2PResult<()> {
         self.inner.validate_branchable_collection(collection_id)
     }

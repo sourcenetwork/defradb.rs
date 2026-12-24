@@ -1,0 +1,137 @@
+//! Which views sync on this node (`defra.view.sync.eligibility`, modelled in
+//! `proofs/tla/ViewEligibility.tla` and `proofs/lean/ViewEligibilityRule.lean`).
+//!
+//! A view syncs when, by this node's own definitions, no source its query
+//! reads has a policy, its active definition is Single scope, it is stored,
+//! and it is not truncated. The first cause that applies, in that order, is
+//! the one a refused call and the listing's `Sync` give.
+
+mod refusal;
+mod watch;
+
+pub use refusal::{grouping, SyncRefusal};
+pub use watch::{SyncCauses, SyncWatch};
+
+use lens::TransformStore;
+use schema::CollectionVersion;
+use serde::Serialize;
+
+use crate::error::{Error, Result};
+use crate::grouping::view_scope;
+use crate::reach::Reach;
+
+/// Whether `view` syncs on this node, and if not, why
+/// (`ViewEligibilityRule.refusal`): `held` is the collection versions that
+/// resolve queries here (the active versions bound to a registered name),
+/// `lenses` holds the view's lens modules' declarations, and `truncated` is
+/// the view's truncated mark. Nothing but this node's definitions decides
+/// (`defra.view.sync.eligibility.own_definitions`).
+pub async fn view_sync_eligibility(
+    view: &CollectionVersion,
+    held: &[CollectionVersion],
+    lenses: &dyn TransformStore,
+    truncated: bool,
+) -> Result<Option<SyncRefusal>> {
+    if let Some(refusal) = definition_refusal(view, held, lenses).await? {
+        return Ok(Some(refusal));
+    }
+    if !view.view_storage.is_stored() {
+        return Ok(Some(SyncRefusal::NotMaterialized {
+            view: view.name.clone(),
+        }));
+    }
+    Ok(truncated.then(|| SyncRefusal::Truncated {
+        view: view.name.clone(),
+    }))
+}
+
+/// The causes this node's definitions give, before the view's storage here:
+/// a source under a policy, then a scope that does not sync yet.
+pub async fn definition_refusal(
+    view: &CollectionVersion,
+    held: &[CollectionVersion],
+    lenses: &dyn TransformStore,
+) -> Result<Option<SyncRefusal>> {
+    if let Some(collection) = first_source_under_policy(view, held)? {
+        return Ok(Some(SyncRefusal::Policy {
+            view: view.name.clone(),
+            collection,
+        }));
+    }
+    generation_refusal(view, lenses).await
+}
+
+/// Why the generation of the view definition `definition` does not sync on
+/// this node: its scope is not Single (`defra.view.sync.eligibility.scope_refusal`,
+/// `ViewEligibility`'s `GenOk`). Every send, admit and pull-answer path reads
+/// it for the generation it works on, the served one or the one being built,
+/// on top of the active definition's eligibility: a node serving the output
+/// of a definition that is not Single while it builds a Single one sends,
+/// takes and answers nothing of the served output.
+pub async fn generation_refusal(
+    definition: &CollectionVersion,
+    lenses: &dyn TransformStore,
+) -> Result<Option<SyncRefusal>> {
+    let scope = view_scope(definition, lenses).await?;
+    Ok((!scope.is_single()).then(|| SyncRefusal::Scope {
+        view: definition.name.clone(),
+        scope,
+    }))
+}
+
+/// The first source in name order that `view` reads and that has a policy
+/// here (`ViewEligibilityRule.policyRefusal`): through the query's
+/// relations, filters and aggregates, and through the query of a source that
+/// is itself a view. A source is read at its active version, whose policy
+/// every version of the collection shares, so documents a migration brings
+/// up from an older version are under the same policy.
+fn first_source_under_policy(
+    view: &CollectionVersion,
+    held: &[CollectionVersion],
+) -> Result<Option<String>> {
+    let select = &view
+        .query
+        .as_ref()
+        .ok_or_else(|| Error::NotAView(view.name.clone()))?
+        .query;
+    let mut pending = vec![select];
+    let mut walked: Vec<&str> = vec![view.version_id.as_str()];
+    let mut first: Option<&str> = None;
+    while let Some(select) = pending.pop() {
+        for source in Reach::of(select, held).reached {
+            if walked.contains(&source.version_id.as_str()) {
+                continue;
+            }
+            walked.push(&source.version_id);
+            if source.policy.is_some() && first.is_none_or(|first| source.name.as_str() < first) {
+                first = Some(&source.name);
+            }
+            if let Some(query) = &source.query {
+                pending.push(&query.query);
+            }
+        }
+    }
+    Ok(first.map(str::to_owned))
+}
+
+/// The view listing's `Sync` (`defra.view.status.listing.fields`): whether
+/// the view syncs, and the refusal's text when it does not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncStatus {
+    /// Whether the view syncs on this node.
+    #[serde(rename = "Eligible")]
+    pub eligible: bool,
+    /// Why it does not, empty when it does.
+    #[serde(rename = "Reason")]
+    pub reason: String,
+}
+
+impl SyncStatus {
+    /// The status `refusal` gives, eligible when there is none.
+    pub fn of(refusal: Option<&SyncRefusal>) -> Self {
+        Self {
+            eligible: refusal.is_none(),
+            reason: refusal.map(ToString::to_string).unwrap_or_default(),
+        }
+    }
+}
