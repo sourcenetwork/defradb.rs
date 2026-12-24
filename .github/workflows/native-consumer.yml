@@ -200,7 +200,7 @@ jobs:
     # Full normal-release compilation is retained on a cache miss.
     timeout-minutes: 90
     env:
-      VERA_RUNTIME_REVISION: ${{ inputs.vera_revision || '57fac6c327421e402c113b0cc2b22a5af195a4dd' }}
+      VERA_RUNTIME_REVISION: ${{ inputs.vera_revision || 'e33ae0af76cae905ae7866bf971535a3b5bbe15c' }}
       PROFILE: ${{ matrix.profile }}
     steps:
       # Routes actions/cache and rust-cache to RunsOn's S3 cache.
