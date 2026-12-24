@@ -391,6 +391,17 @@ impl crate::database::DB {
                 .await?
                 .unwrap_or_else(|| target_schema.name.clone());
 
+            // A synced or restored version reaches here without the checks a
+            // new collection passes; activating one under a built-in type's
+            // name would replace that type in the schema.
+            if !target_schema.is_active
+                && schema::definition_validation::is_reserved_collection_name(&name)
+            {
+                return Err(Error::SchemaValidation(
+                    schema::definition_validation::reserved_name_error(&name).into(),
+                ));
+            }
+
             // Refuse activating a version whose name is currently bound to a
             // different active collection. Check `patch-collection` on that
             // holder first so an unauthorized caller cannot probe its existence

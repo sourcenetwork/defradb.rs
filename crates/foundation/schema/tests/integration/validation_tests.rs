@@ -517,3 +517,65 @@ fn an_add_does_not_judge_the_diskann_index_it_keeps() {
     .unwrap_err();
     assert!(error.to_string().contains("lower R or m"), "{error}");
 }
+
+#[test]
+fn reserved_collection_names_are_refused() {
+    for name in ["Commit", "String", "commitFields", "CommitStatus"] {
+        let collection = CollectionVersion::new(name, "v1", "coll-reserved", vec![]);
+        let error = schema::definition_validation::validate_new_collections(std::slice::from_ref(
+            &collection,
+        ))
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("schema type already exists. Name: {name}")
+        );
+        let error = schema::definition_validation::validate_new_collections_with_existing(
+            &[collection],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("schema type already exists. Name: {name}")
+        );
+    }
+}
+
+#[test]
+fn ordinary_collection_names_are_accepted() {
+    schema::definition_validation::validate_new_collections(&[CollectionVersion::new(
+        "Ordinary",
+        "v1",
+        "coll-ordinary",
+        vec![],
+    )])
+    .unwrap();
+}
+
+#[test]
+fn reserved_name_validation_skips_placeholder_orphan_and_inactive() {
+    let mut placeholder = CollectionVersion::new("Commit", "v1", "coll-placeholder", vec![]);
+    placeholder.is_placeholder = true;
+    let orphan = CollectionVersion::new("String", "v2", schema::ORPHAN_COLLECTION_ID, vec![]);
+    let mut inactive = CollectionVersion::new("CommitStatus", "v3", "coll-inactive", vec![]);
+    inactive.is_active = false;
+    schema::definition_validation::validate_new_collections(&[placeholder, orphan, inactive])
+        .unwrap();
+}
+
+#[test]
+fn collection_changes_refuse_a_placeholder_renamed_to_a_reserved_name() {
+    let mut placeholder = CollectionVersion::new("Users", "v1", "coll-users", vec![]);
+    placeholder.is_placeholder = true;
+    let renamed = CollectionVersion::new("Commit", "v1", "coll-users", vec![]);
+    let error =
+        schema::definition_validation::validate_collection_changes(&[placeholder], &[renamed])
+            .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("schema type already exists. Name: Commit"),
+        "{error}"
+    );
+}
