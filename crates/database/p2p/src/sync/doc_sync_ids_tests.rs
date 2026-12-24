@@ -37,9 +37,9 @@ fn ids(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| name.to_string()).collect()
 }
 
-fn refusal(result: std::result::Result<Vec<String>, TooMany>) -> String {
+fn refusal(result: std::result::Result<Vec<String>, FollowerError>) -> String {
     match result {
-        Err(refusal) => refusal.to_string(),
+        Err(FollowerError::TooMany(refusal)) => refusal.to_string(),
         other => panic!("the request must be refused, got {other:?}"),
     }
 }
@@ -56,13 +56,21 @@ async fn followers_come_after_the_requested_ids() {
 }
 
 #[nuclei::test]
-async fn a_failed_follower_lookup_keeps_the_requested_id() {
+#[mantra_macros::req_test("defra.chunk.cutter.hash")]
+async fn a_failed_follower_lookup_fails_the_request() {
     let requested = ids(&["broken", "book"]);
-    let all = with_followers(&Followers::default(), &requested, 7)
+    let error = with_followers(&Followers::default(), &requested, 7)
         .await
-        .unwrap();
-    assert_eq!(all.len(), 2 + 5);
-    assert_eq!(&all[..2], requested.as_slice());
+        .expect_err("a follower lookup failure must fail the request");
+    assert_eq!(
+        error.to_string(),
+        "head provider error: lookup failed",
+        "the lookup error must be preserved"
+    );
+    assert!(matches!(
+        error,
+        FollowerError::Lookup(Error::HeadProvider(message)) if message == "lookup failed"
+    ));
 }
 
 #[nuclei::test]
@@ -119,6 +127,9 @@ async fn the_refusal_reports_the_count_that_went_over() {
     let refused = with_followers(&Followers::default(), &ids(&["book"]), 3)
         .await
         .unwrap_err();
+    let FollowerError::TooMany(refused) = refused else {
+        panic!("expected a limit refusal, got {refused:?}");
+    };
     assert_eq!(refused, TooMany::WithChunks { count: 6, max: 3 });
     assert_eq!(refused.count(), 6);
 }
@@ -126,7 +137,9 @@ async fn the_refusal_reports_the_count_that_went_over() {
 #[nuclei::test]
 async fn the_first_page_carries_every_requested_document() {
     let requested = vec!["zbook".to_string(), "abook".to_string()];
-    let page = page_with_followers(&Followers::default(), &requested, false, None, 2).await;
+    let page = page_with_followers(&Followers::default(), &requested, false, None, 2)
+        .await
+        .unwrap();
     assert_eq!(page.doc_ids, requested);
     assert!(page.next_followers_only);
 }
@@ -145,7 +158,8 @@ async fn a_parent_with_many_followers_pages_until_every_document_arrives_once() 
             start_after.as_deref(),
             2,
         )
-        .await;
+        .await
+        .unwrap();
         seen.extend(page.doc_ids);
         if page.next_followers_only {
             followers_only = true;
@@ -163,4 +177,19 @@ async fn a_parent_with_many_followers_pages_until_every_document_arrives_once() 
         .collect();
     expected.sort_unstable();
     assert_eq!(seen, expected);
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.chunk.cutter.hash")]
+async fn a_failed_follower_lookup_fails_a_follower_page() {
+    let error = page_with_followers(
+        &Followers::default(),
+        &ids(&["broken", "book"]),
+        true,
+        None,
+        2,
+    )
+    .await
+    .expect_err("a follower page must not omit a document whose followers failed");
+    assert_eq!(error.to_string(), "head provider error: lookup failed");
 }
