@@ -493,27 +493,7 @@ pub async fn resolve_block_doc_ids(
         && block.delta.priority() == 1
         && matches!(block.delta, defra_core::CrdtDelta::Composite(_));
     if is_genesis {
-        // Read the genesis's links so a Blob's storage form is replaced by its
-        // identity, as the writer computed the ID.
-        let blockstore = systemstore.sibling(storage::namespace::Namespace::Blockstore);
-        let mut identity_links = Vec::new();
-        for link in block.links.as_deref().unwrap_or_default() {
-            let key = storage::keys::blockstore::BlockstoreKey::new(link.link).bytes();
-            let Some(bytes) = blockstore.get(&key).await.ok().flatten() else {
-                continue;
-            };
-            let Ok(linked) = defra_core::Block::from_dag_cbor(&bytes) else {
-                continue;
-            };
-            if let Some(identity) = crate::block::builder::identity_cid(&linked) {
-                identity_links.push((link.link, identity));
-            }
-        }
-        return Ok(Some(vec![crate::block::builder::derive_genesis_doc_id(
-            cid,
-            block,
-            identity_links,
-        )]));
+        return Ok(Some(vec![document::DocID::new_v0(*cid).to_string()]));
     }
 
     Ok(None)

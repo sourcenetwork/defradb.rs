@@ -1,7 +1,7 @@
 //! v0.15 document-storage migration to the v0.16 short-ID layout.
 
 use bytes::Bytes;
-use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use std::collections::VecDeque;
 
 use acp::{RelationTuple, Relationship, Subject};
@@ -260,7 +260,6 @@ async fn resolve_legacy_block_graph(
 
     let mut visited = RapidHashSet::new();
     let mut genesis = RapidHashSet::new();
-    let mut blocks: RapidHashMap<Cid, Block> = RapidHashMap::new();
     while let Some(cid) = queue.pop_front() {
         if !visited.insert(cid) {
             continue;
@@ -277,7 +276,6 @@ async fn resolve_legacy_block_graph(
         {
             genesis.insert(cid);
         }
-        blocks.insert(cid, block.clone());
         if let Some(heads) = block.heads {
             queue.extend(heads);
         }
@@ -299,22 +297,7 @@ async fn resolve_legacy_block_graph(
         )));
     }
     let genesis_cid = *genesis.iter().next().expect("length checked");
-    // The migrated ID is the one the writer made: a Blob's storage form never
-    // reaches it, so read each linked block's identity view.
-    let identity_links = blocks[&genesis_cid]
-        .links
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|link| Some((link.link, blocks.get(&link.link)?.identity_cid()?)));
-    Ok((
-        crate::block::builder::derive_genesis_doc_id(
-            &genesis_cid,
-            &blocks[&genesis_cid],
-            identity_links,
-        ),
-        visited,
-    ))
+    Ok((crate::block::builder::derive_doc_id(&genesis_cid), visited))
 }
 
 async fn migrate_document_keys(

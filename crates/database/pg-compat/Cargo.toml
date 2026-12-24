@@ -51,6 +51,10 @@ futures = { workspace = true }
 # Hashing
 rapidhash.workspace = true
 
+# Encoding
+base64.workspace = true
+hex.workspace = true
+
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
 crypto = { path = "../../foundation/crypto" }

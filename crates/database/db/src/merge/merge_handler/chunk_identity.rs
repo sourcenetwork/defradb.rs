@@ -47,7 +47,7 @@ impl DbMergeHandler {
     ) -> std::result::Result<String, MergeError> {
         match self.chunk_genesis_id(systemstore, block).await? {
             Some(doc_id) => Ok(doc_id),
-            None => self.derive_genesis_doc_id(cid, block).await,
+            None => Ok(crate::block::builder::derive_doc_id(cid)),
         }
     }
 

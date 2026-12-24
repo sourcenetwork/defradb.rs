@@ -3692,3 +3692,79 @@ fn prepared_plus_prefixed_catalog_text_matches_its_literal() {
         )]
     );
 }
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.bytea")]
+fn a_bytea_column_filters_by_content_identity() {
+    let types: FieldTypeMap = [("payload".to_string(), ScalarKind::NillableBlob)]
+        .into_iter()
+        .collect();
+    let identity = defra_core::BlobValue::inline(b"\xde\xad\xbe\xef".to_vec()).id();
+    let filter = |sql: &str| -> String {
+        let SqlStatement::Query(query) =
+            crate::bridge::sql_to_graphql_typed(sql, Some(&types)).expect("the filter translates")
+        else {
+            panic!("a SELECT is a query");
+        };
+        query
+    };
+    assert!(
+        filter("SELECT name FROM Files WHERE payload = '\\xdeadbeef'").contains(&format!(
+            "payload: {{_eq: {{hash: \"{}\", size: 4}}}}",
+            identity.to_cid()
+        )),
+        "equality compares the identity"
+    );
+    assert!(
+        filter("SELECT name FROM Files WHERE payload IN ('\\xdeadbeef', 'abc')").contains(
+            &format!("_in: [{{hash: \"{}\", size: 4}}, ", identity.to_cid())
+        ),
+        "membership compares the identity"
+    );
+    assert!(
+        filter("SELECT name FROM Files WHERE payload = NULL").contains("payload: {_eq: null}"),
+        "a NULL comparison stays null"
+    );
+    assert!(
+        matches!(
+            crate::bridge::sql_to_graphql_typed(
+                "SELECT name FROM Files WHERE payload LIKE '\\x%'",
+                Some(&types)
+            ),
+            Err(PgCompatError::OperatorDoesNotExist(reason))
+                if reason == "operator does not exist: bytea LIKE text"
+        ),
+        "LIKE on bytes is refused"
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.bytea")]
+fn a_bytea_write_takes_hex_and_escape_text() {
+    let types: FieldTypeMap = [("payload".to_string(), ScalarKind::NillableBlob)]
+        .into_iter()
+        .collect();
+    let insert = |sql: &str| {
+        let SqlStatement::Mutation { graphql, .. } =
+            crate::bridge::sql_to_graphql_typed(sql, Some(&types)).expect("the insert translates")
+        else {
+            panic!("an INSERT is a mutation");
+        };
+        graphql
+    };
+    assert!(
+        insert("INSERT INTO Files (name, payload) VALUES ('dead', '\\xdeadbeef')")
+            .contains("payload: \"3q2+7w==\""),
+        "hex input becomes the base64 a Blob write names"
+    );
+    assert!(
+        insert("INSERT INTO Files (name, payload) VALUES ('escaped', 'abc')")
+            .contains("payload: \"YWJj\""),
+        "escape input becomes the base64 a Blob write names"
+    );
+    assert!(
+        insert("INSERT INTO Files (name, payload) VALUES ('empty', NULL)")
+            .contains("payload: null"),
+        "NULL stays NULL"
+    );
+}

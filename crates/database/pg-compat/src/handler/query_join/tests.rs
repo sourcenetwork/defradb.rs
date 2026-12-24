@@ -131,7 +131,7 @@ fn grouped_join_fetches_qualified_inputs() {
     );
     let group = GroupedJoin::bind(&plan, &collections()).unwrap();
     let fields = |table| {
-        let fields = build_field_list(&plan, table, Some(&group));
+        let fields = build_field_list(&plan, table, Some(&group), &[]);
         let mut fields: Vec<_> = fields.split_whitespace().map(str::to_owned).collect();
         fields.sort();
         fields

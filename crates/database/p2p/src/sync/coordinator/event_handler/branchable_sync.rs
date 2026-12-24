@@ -239,24 +239,7 @@ impl SyncCoordinator {
                             self.is_registered_replicator(peer_id.as_str(), &reply.collection_id),
                         );
                         context.fill_missing_from_block(&data);
-                        let mut identity_links = Vec::new();
-                        if let Ok(block) = defra_core::block::Block::from_dag_cbor(&data) {
-                            for link in block.links.as_deref().unwrap_or_default() {
-                                let linked = self.manager.blockstore().get(&link.link).await;
-                                let Ok(Some(bytes)) = linked else {
-                                    continue;
-                                };
-                                let Ok(field_block) =
-                                    defra_core::block::Block::from_dag_cbor(&bytes)
-                                else {
-                                    continue;
-                                };
-                                if let Some(identity) = field_block.identity_cid() {
-                                    identity_links.push((link.link, identity));
-                                }
-                            }
-                        }
-                        context.fill_missing_doc_id_from_genesis(&cid, &data, identity_links);
+                        context.fill_missing_doc_id_from_genesis(&cid, &data);
                         tracing::info!(
                             cid = %cid,
                             collection_id = %context.collection_id,

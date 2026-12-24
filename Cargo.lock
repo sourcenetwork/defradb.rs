@@ -7050,6 +7050,7 @@ name = "pg-compat"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "crypto",
@@ -7057,6 +7058,7 @@ dependencies = [
  "defra-core",
  "edge",
  "futures",
+ "hex",
  "identity",
  "kovan",
  "mantra-macros",

@@ -39,42 +39,6 @@ impl DbMergeHandler {
             .await
     }
 
-    /// Resolve a composite block's DocID with the writer's own rule, for the
-    /// genesis case where no ownership index can hold it yet.
-    ///
-    /// Every linked block is read so a Blob's storage form is replaced by its
-    /// identity before the ID is taken. A link not held keeps its stored CID;
-    /// a read failure fails the merge rather than yielding an ID from it, and
-    /// a collection walk's judged bytes are reused so a link it judged is not
-    /// read again. Nothing read here is written.
-    pub(crate) async fn derive_genesis_doc_id(
-        &self,
-        cid: &Cid,
-        block: &Block,
-    ) -> std::result::Result<String, MergeError> {
-        let mut identity_links = Vec::new();
-        for link in block.links.as_deref().unwrap_or_default() {
-            let Some(bytes) = self
-                .cached_block_bytes(&link.link)
-                .await
-                .map_err(|error| MergeError::Storage(error.to_string()))?
-            else {
-                continue;
-            };
-            let Ok(linked) = Block::from_dag_cbor(&bytes) else {
-                continue;
-            };
-            if let Some(identity) = crate::block::builder::identity_cid(&linked) {
-                identity_links.push((link.link, identity));
-            }
-        }
-        Ok(crate::block::builder::derive_genesis_doc_id(
-            cid,
-            block,
-            identity_links,
-        ))
-    }
-
     /// Resolve a composite's DocID through an existing transaction view.
     ///
     /// Batch merges must use this entrypoint so identity lookups observe
@@ -190,8 +154,8 @@ impl DbMergeHandler {
                 }
             };
 
-            // Genesis composite: its identity is the ID of its identity view,
-            // so no ownership lookup is needed (see `resolve_composite_doc_id`).
+            // Genesis composite: identity is derived from the block itself, so
+            // no ownership lookup is needed (see `resolve_composite_doc_id`).
             let heads = node_block.heads.as_deref().unwrap_or(&[]);
             if heads.is_empty() {
                 return self

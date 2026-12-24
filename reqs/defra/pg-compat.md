@@ -178,3 +178,10 @@ Unsupported forms return SQLSTATE `42601`:
 | Invalid key pair | `unsupported SQL: JOIN ON requires equality between keys of the new and a prior input` |
 | Right-side null test requiring post-join filtering | `unsupported SQL: LEFT JOIN null tests require post-join filtering` |
 | Non-equality `ON` | `unsupported SQL: only simple ON conditions supported` |
+
+# `defra.pg_compat.bytea`: A BYTEA column holds and shows bytes
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::bytea::bytea_columns_hold_and_show_bytes", "bridge::tests::a_bytea_column_filters_by_content_identity", "bridge::tests::a_bytea_write_takes_hex_and_escape_text"]
+
+A `BYTEA` column is a Blob in DefraDB. SQL reads it as Postgres text `\x` followed by lowercase hex, and writes it from hex (`'\xdeadbeef'`) or escape format input. A NULL value stays NULL. Comparing a column to a literal compares the bytes by content, in equality, membership and joins. `LIKE` and `ILIKE` on a `BYTEA` column fail with `42883`, `operator does not exist: bytea LIKE text` or `operator does not exist: bytea ILIKE text`.

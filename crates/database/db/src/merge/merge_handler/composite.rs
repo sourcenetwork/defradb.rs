@@ -1446,21 +1446,7 @@ impl DbMergeHandler {
                 // applied, not read again: a waiter filed later in the same
                 // batch is still released by this commit, and no read stands
                 // between the commit and the wake-up it owes.
-                let mut wakes = self.applied_wake_keys(&context, &state, block);
-                if block.heads.as_deref().is_none_or(<[Cid]>::is_empty)
-                    && self.deferred.awaits_documents()
-                {
-                    if let Ok(identity_links) = self.genesis_identity_links(block).await {
-                        wakes.push(WaitKey::Document(
-                            crate::block::builder::derive_genesis_doc_id(
-                                cid,
-                                block,
-                                identity_links,
-                            ),
-                        ));
-                    }
-                }
-                self.record_wakes(*cid, wakes);
+                self.record_wakes(*cid, self.applied_wake_keys(&context, &state, block));
 
                 if !state.linked_field_cids.is_empty() {
                     pending_field_block_finalizations.push(PendingFieldBlockFinalization {

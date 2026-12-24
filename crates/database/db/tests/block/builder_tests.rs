@@ -9,7 +9,7 @@ use defra_core::block::Block;
 use defra_core::block::CompositeDeltaPayload;
 use defra_core::block::CrdtDelta;
 use defra_core::encryption::EncryptionConfig;
-use defra_core::{BlobValue, PieceHash};
+use defra_core::BlobValue;
 use document::Document;
 use document::NormalValue;
 use std::sync::Arc;
@@ -57,44 +57,6 @@ fn test_build_blocks_creates_proper_structure() {
     .unwrap()
 }
 
-/// A block's statement that its document has no owner is part of the block,
-/// so the CID a DocID derives from carries it too.
-#[test]
-fn test_no_owner_stays_in_the_identity_view() {
-    let composite = |no_owner: bool| {
-        let mut block = Block::new(
-            CrdtDelta::Composite(CompositeDeltaPayload {
-                collection_version_id: "schema-v1".to_string(),
-                status: 1,
-                priority: 1,
-            }),
-            Vec::new(),
-            Vec::new(),
-        );
-        block.no_owner = no_owner;
-        block
-    };
-
-    let owned = composite(false);
-    let ownerless = composite(true);
-
-    assert!(ownerless
-        .identity_view(|_| None)
-        .to_dag_cbor()
-        .unwrap()
-        .windows(b"noOwner".len())
-        .any(|window| window == b"noOwner"));
-    assert_ne!(
-        identity_cid(&ownerless),
-        identity_cid(&owned),
-        "the CID the DocID derives from must tell the two blocks apart"
-    );
-    assert_ne!(
-        derive_genesis_doc_id(&ownerless.generate_cid().unwrap(), &ownerless, []),
-        derive_genesis_doc_id(&owned.generate_cid().unwrap(), &owned, [])
-    );
-}
-
 #[test]
 fn test_build_blocks_derives_doc_id_from_genesis_cid() {
     workers::block_on(async {
@@ -117,40 +79,33 @@ fn test_build_blocks_derives_doc_id_from_genesis_cid() {
     .unwrap()
 }
 
-/// A Blob field's document ID comes from `{hash, size}`, so the same bytes
-/// stored inline and cut into pieces give one ID, and other bytes another.
+/// A Blob document's ID follows the one rule every document's does: it names
+/// the genesis composite, so equal bytes give one ID and other bytes another.
 #[test]
-fn test_blob_doc_id_uses_identity_not_storage_form() {
+fn test_blob_doc_id_names_its_genesis_composite() {
     workers::block_on(async {
-        let bytes = b"talk.wav".to_vec();
-        let inline = BlobValue::inline(bytes.clone());
-        let pieces = BlobValue::with_body(
-            inline.id(),
-            defra_core::BlobBody::Pieces(PieceHash::of(&bytes)),
-        )
-        .expect("a root names any value");
-        let other = BlobValue::inline(b"talk.wav ".to_vec());
-
-        async fn doc_id_of(blob: BlobValue) -> String {
+        async fn built(bytes: &[u8]) -> (String, String) {
             let mut doc = Document::new(crate::common::schema::open_collection(&["audio"]));
-            doc.set("audio", NormalValue::Blob(blob)).unwrap();
-            let blockstore = make_test_blockstore();
-            build_blocks_from_document(
+            doc.set(
+                "audio",
+                NormalValue::Blob(BlobValue::inline(bytes.to_vec())),
+            )
+            .unwrap();
+            let result = build_blocks_from_document(
                 &storage::Crdts::default(),
                 &doc,
                 &crate::common::schema::version("schema-v1"),
-                &blockstore,
+                &make_test_blockstore(),
             )
             .await
-            .unwrap()
-            .doc_id
+            .unwrap();
+            (derive_doc_id(&result.cid), result.doc_id)
         }
 
-        assert_eq!(doc_id_of(inline).await, doc_id_of(pieces).await);
-        assert_ne!(
-            doc_id_of(BlobValue::inline(bytes)).await,
-            doc_id_of(other).await
-        );
+        let (genesis, talk) = built(b"talk.wav").await;
+        assert_eq!(talk, genesis);
+        assert_eq!(talk, built(b"talk.wav").await.1);
+        assert_ne!(talk, built(b"talk.wav ").await.1);
     })
     .unwrap()
 }

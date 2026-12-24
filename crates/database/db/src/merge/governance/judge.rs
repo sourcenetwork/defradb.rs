@@ -144,21 +144,10 @@ impl DbMergeHandler {
         // have filed it after another accepted and merged it.
         self.deferred.forget(cid);
         let mut keys = vec![WaitKey::Composite(*cid)];
-        // A document's DocID is its first composite's identity: if this one is
-        // a first composite, its document has arrived.
+        // A document's DocID is its first composite's CID: if this one is a
+        // first composite, its document has arrived.
         if self.deferred.awaits_documents() {
-            if let Some(block) = block {
-                match self.genesis_identity_links(block).await {
-                    Ok(identity_links) => keys.push(WaitKey::Document(
-                        crate::block::builder::derive_genesis_doc_id(cid, block, identity_links),
-                    )),
-                    Err(error) => tracing::debug!(
-                        %cid,
-                        %error,
-                        "Merged composite's links unreadable for a waiting document"
-                    ),
-                }
-            }
+            keys.push(WaitKey::Document(document::DocID::new_v0(*cid).to_string()));
         }
         if self.deferred.awaits_blocks() {
             match self.linked_block_keys(cid, block).await {
@@ -223,33 +212,6 @@ impl DbMergeHandler {
         }
         keys.extend(merged_keys);
         self.deferred.release(keys);
-    }
-
-    /// Each linked block's stored CID paired with its identity-view CID, so a
-    /// document's ID reads a Blob as its `{hash, size}` identity. A link that
-    /// cannot be read keeps its stored CID.
-    pub(crate) async fn genesis_identity_links(
-        &self,
-        block: &Block,
-    ) -> Result<Vec<(Cid, Cid)>, MergeError> {
-        let mut identity_links = Vec::new();
-        for link in block.links.as_deref().unwrap_or_default() {
-            let Some(data) = self
-                .blockstore
-                .get(&link.link)
-                .await
-                .map_err(|error| MergeError::Storage(error.to_string()))?
-            else {
-                continue;
-            };
-            let Ok(linked) = Block::from_dag_cbor(&data) else {
-                continue;
-            };
-            if let Some(identity) = linked.identity_cid() {
-                identity_links.push((link.link, identity));
-            }
-        }
-        Ok(identity_links)
     }
 
     async fn immutable_field_keys(

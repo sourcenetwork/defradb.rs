@@ -129,10 +129,7 @@ impl PredicateScope<'_> {
         let column = Column::resolve(self.schemas, self.plan, table.as_ref(), field)?;
         let kind = column.kind.unwrap_or(ScalarKind::None);
         if let Some(operator) = pattern {
-            if !matches!(
-                kind.base_kind(),
-                ScalarKind::NillableString | ScalarKind::NillableBlob
-            ) {
+            if !matches!(kind.base_kind(), ScalarKind::NillableString) {
                 return Err(pg_error(
                     "42883",
                     format!(
@@ -247,7 +244,11 @@ pub(super) async fn key_predicate(
         };
         // A scalar _in predicate cannot express recursive JSONB equality,
         // and could exclude equal numbers with different JSON spellings.
-        if types.right == Type::JSONB || types.left == Type::JSONB {
+        if types.right == Type::JSONB
+            || types.left == Type::JSONB
+            || types.right == Type::BYTEA
+            || types.left == Type::BYTEA
+        {
             return Ok(KeyPredicate::Scan);
         }
         let key = Key::on(&types.left, &types.right, value)?;

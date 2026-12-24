@@ -378,16 +378,7 @@ impl DagFetchContext {
     /// Derive the document identity from a genesis composite block CID when
     /// it is not otherwise known (Go #4838). Used on the branchable-collection
     /// sync path, where blocks arrive without a per-document PushLog envelope.
-    /// `identity_links` pairs each of the genesis's links with the identity
-    /// view CID of the block it names, which a Blob field needs so its storage
-    /// form is replaced by its identity as the writer did. A link it does not
-    /// give keeps its stored CID.
-    pub(crate) fn fill_missing_doc_id_from_genesis(
-        &mut self,
-        cid: &Cid,
-        block_data: &[u8],
-        identity_links: Vec<(Cid, Cid)>,
-    ) {
+    pub(crate) fn fill_missing_doc_id_from_genesis(&mut self, cid: &Cid, block_data: &[u8]) {
         if !self.doc_id.is_empty() {
             return;
         }
@@ -396,16 +387,9 @@ impl DagFetchContext {
         };
         let is_genesis_composite = matches!(block.delta, defra_core::CrdtDelta::Composite(_))
             && block.heads.as_ref().is_none_or(Vec::is_empty);
-        if !is_genesis_composite {
-            return;
+        if is_genesis_composite {
+            self.doc_id = document::DocID::new_v0(*cid).to_string();
         }
-        self.doc_id = document::DocID::for_genesis(*cid, &block, |link| {
-            identity_links
-                .iter()
-                .find(|(stored, _)| stored == link)
-                .map(|(_, identity)| *identity)
-        })
-        .to_string();
     }
 
     fn refresh_explicit_replicator_from_collection(&mut self) {

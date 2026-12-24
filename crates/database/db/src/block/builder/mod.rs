@@ -126,33 +126,6 @@ pub fn derive_doc_id(genesis_cid: &Cid) -> String {
     DocID::new_v0(*genesis_cid).to_string()
 }
 
-/// The CID of a block as a document's ID reads it, `None` when a Blob's
-/// identity form cannot be encoded.
-pub fn identity_cid(block: &Block) -> Option<Cid> {
-    block.identity_view(|_| None).generate_cid().ok()
-}
-
-/// Derive a genesis composite's DocID as the ID of its identity view: the
-/// same block with every Blob field's data in its `{hash, size}` form, and
-/// every link pointing at the identity view of the field block it names.
-///
-/// This is the one place a document's ID is computed, for a writer and for a
-/// verifier alike, so a peer checks a received ID the same way its writer
-/// made it. `identity_links` pairs each linked block's stored CID with
-/// [`identity_cid`] of it; one missing keeps its stored CID, which only a
-/// document without Blob fields has. Nothing computed here is stored: the
-/// block, its CID and the head CIDs stay the stored ones, so only the ID
-/// ignores how a Blob's bytes are held.
-pub fn derive_genesis_doc_id(
-    genesis_cid: &Cid,
-    genesis: &Block,
-    identity_links: impl IntoIterator<Item = (Cid, Cid)>,
-) -> String {
-    let identity_of: RapidHashMap<Cid, Cid> = identity_links.into_iter().collect();
-    document::DocID::for_genesis(*genesis_cid, genesis, |cid| identity_of.get(cid).copied())
-        .to_string()
-}
-
 pub(crate) fn encrypt_delta(plaintext: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
     let (ciphertext, _nonce) = crypto::encryption::aes::encrypt_aes(plaintext, key, &[], true)
         .map_err(|e| format!("encryption failed: {}", e))?;

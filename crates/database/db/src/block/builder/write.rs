@@ -581,10 +581,6 @@ pub(crate) async fn build_document_blocks(
     let mut field_cids: Vec<Cid> = Vec::new();
     let mut initial_field_cids: Vec<Cid> = Vec::new();
     let mut encryption_cids: Vec<Cid> = Vec::new();
-    // Each linked block's identity view CID, which a create's document ID
-    // reads in place of the stored one so a Blob's storage form never reaches
-    // the ID.
-    let mut identity_links: Vec<(Cid, Cid)> = Vec::new();
 
     let is_create = modified_fields.is_none();
     if is_create {
@@ -856,9 +852,6 @@ pub(crate) async fn build_document_blocks(
             if field_priority == 1 {
                 initial_field_cids.push(field_cid);
             }
-            if let Some(identity) = identity_cid(&field_block) {
-                identity_links.push((field_cid, identity));
-            }
         }
     }
     // The composite links every field block, so it waits for all of them.
@@ -879,12 +872,6 @@ pub(crate) async fn build_document_blocks(
         field_links.push(block.link());
         field_cids.push(block.cid);
         initial_field_cids.push(block.cid);
-        if let Some(identity) = Block::from_dag_cbor(&block.bytes)
-            .ok()
-            .and_then(|parsed| identity_cid(&parsed))
-        {
-            identity_links.push((block.cid, identity));
-        }
     }
 
     let composite_payload = CompositeDeltaPayload {
@@ -931,7 +918,7 @@ pub(crate) async fn build_document_blocks(
     ));
 
     let doc_id_str = if is_create {
-        derive_genesis_doc_id(&composite_cid, &composite_block, identity_links)
+        derive_doc_id(&composite_cid)
     } else {
         doc.id()
             .ok_or_else(|| "Document must have an ID for updates".to_string())?
