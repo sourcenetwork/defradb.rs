@@ -87,13 +87,11 @@ use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
-use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{CollectionProvider, StaticCollectionProvider};
 use crate::limits::QueryLimits;
 use crate::mutator::CollectionTruncator;
 use crate::mutator::DocMutator;
-use crate::planner::Doc;
 use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, TransactionRegistry};
 
 // Re-export for backwards compatibility
@@ -785,29 +783,6 @@ impl QueryRunner {
             }
         }
         Ok(map)
-    }
-
-    /// Read the Blob pieces an answered row selects, then render it.
-    pub(crate) async fn doc_to_json_with_refusals_resolved(
-        &self,
-        mut doc: Doc,
-        mapping: &DocumentMapping,
-        fetcher: &dyn DocFetcher,
-        refusals: &mut Vec<crate::error::QueryError>,
-    ) -> Result<JsonValue> {
-        crate::document::resolve_blob_pieces(&mut doc, mapping, fetcher).await?;
-        plan::doc_to_json_with_refusals(doc, mapping, refusals)
-    }
-
-    /// Read the Blob pieces an answered row selects, then render it.
-    pub(crate) async fn doc_to_json_resolved(
-        &self,
-        mut doc: Doc,
-        mapping: &DocumentMapping,
-        fetcher: &dyn DocFetcher,
-    ) -> Result<JsonValue> {
-        crate::document::resolve_blob_pieces(&mut doc, mapping, fetcher).await?;
-        plan::doc_to_json(doc, mapping)
     }
 
     /// Execute an introspection query (__schema, __type).

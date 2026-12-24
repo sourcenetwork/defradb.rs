@@ -241,9 +241,6 @@ impl DocumentMapping {
     }
 }
 
-/// The `"<start>-<end>"` base64 spans a piece-resolved value carries.
-pub const SPANS_KEY: &str = "_spans";
-
 /// The byte span `read` asks of a `size`-byte value, or the refusal that
 /// answers it before any piece is read. `None` when no bytes are selected.
 pub fn blob_read_span(
@@ -367,13 +364,20 @@ fn held_bytes(
             base64::engine::general_purpose::STANDARD.encode(&bytes[start.min(end)..end]),
         ));
     }
-    source
-        .get(SPANS_KEY)
-        .and_then(JsonValue::as_object)
-        .and_then(|spans| spans.get(&format!("{}-{}", start, end)))
-        .and_then(JsonValue::as_str)
-        .map(|bytes| JsonValue::String(bytes.to_string()))
-        .ok_or_else(in_pieces)
+    if let Some(bytes) = source.get("bytes") {
+        if let Some(sliced) = crate::document::slice_of(bytes, start, end) {
+            return Ok(sliced);
+        }
+    }
+    if let Some(pieces) = source.get("pieces").and_then(JsonValue::as_str) {
+        return Ok(crate::document::placeholder(
+            pieces,
+            start,
+            end,
+            &read.label,
+        ));
+    }
+    Err(in_pieces())
 }
 
 impl DocumentMapping {

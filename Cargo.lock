@@ -7936,6 +7936,7 @@ dependencies = [
  "pieces",
  "proptest",
  "query",
+ "rand 0.10.3",
  "rapidhash",
  "regolith",
  "sagax",

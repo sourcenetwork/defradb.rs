@@ -589,8 +589,8 @@ pub struct DbTxn {
     /// The CRDT types of the node whose store the transaction runs on, kept
     /// past the commit for the collections it hands out.
     crdts: crdt::Crdts,
-    /// The store `DB::new_txn` began this transaction on, for a later
-    /// snapshot of it. `None` for a transaction begun any other way.
+    /// The store this transaction runs on, for reading Blob pieces and for a
+    /// later snapshot of it. `None` for a transaction begun without one.
     store: Option<Arc<storage::DynStore>>,
     /// The fence of this transaction's explicit commit, once its owner hands
     /// it over. Post-commit work uses it to wait for every other landing

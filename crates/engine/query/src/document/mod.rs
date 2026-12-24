@@ -1,6 +1,7 @@
 //! Document types and mapping for query results
 
 mod convert;
+mod deferred_bytes;
 mod mapping;
 
 pub use convert::{
@@ -10,4 +11,5 @@ pub use convert::{
 pub use mapping::{project_blob, project_blob_partial};
 pub use mapping::{BlobBytes, BlobRead, DocumentMapping, RenderKey, DOC_ID_FIELD_INDEX};
 
-pub(crate) use convert::{filter_mapping, matches_document_filter, resolve_blob_pieces};
+pub(crate) use convert::{filter_mapping, matches_document_filter};
+pub(crate) use deferred_bytes::{fill, placeholder, slice_of};

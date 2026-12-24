@@ -9,12 +9,7 @@ use crate::json_convert::{
     float32_array_exact_to_json, nillable_float32_element_array_exact_to_json, normal_value_to_json,
 };
 
-use base64::Engine;
-
-use crate::document::mapping::{blob_read_span, SPANS_KEY};
 use crate::document::DocumentMapping;
-use crate::error::QueryError;
-use crate::fetcher::DocFetcher;
 
 /// The reserved field name for document deletion status.
 pub const DELETED_FIELD_NAME: &str = "_deleted";
@@ -122,76 +117,6 @@ pub fn document_to_plan_doc_with_status(
         plan_doc.status = DocStatus::Deleted;
     }
     Ok(plan_doc)
-}
-
-/// Fill in the `bytes` a selected Blob read asks of a value held in pieces.
-///
-/// A read that the cap or the range refuses is left for projection to refuse,
-/// so no piece is read for it.
-pub(crate) async fn resolve_blob_pieces(
-    doc: &mut Doc,
-    mapping: &DocumentMapping,
-    fetcher: &dyn DocFetcher,
-) -> Result<()> {
-    for render_key in &mapping.render_keys {
-        let Some(read) = &render_key.blob else {
-            continue;
-        };
-        if read.bytes.is_none() {
-            continue;
-        }
-        let Some(JsonValue::Object(field)) = doc.get(render_key.index).cloned() else {
-            continue;
-        };
-        if field.contains_key("bytes") {
-            continue;
-        }
-        let Some(size) = field.get("size").and_then(JsonValue::as_u64) else {
-            continue;
-        };
-        let Ok(Some((start, end))) = blob_read_span(size, read) else {
-            continue;
-        };
-        let Some(pieces) = field
-            .get("pieces")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned)
-        else {
-            continue;
-        };
-        let mut resolved = field;
-        let mut spans = resolved
-            .get(SPANS_KEY)
-            .and_then(JsonValue::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let span_key = format!("{}-{}", start, end);
-        if !spans.contains_key(&span_key) {
-            let refused = |source: storage::Error| QueryError::BlobPieceRead {
-                field: read.label.clone(),
-                source,
-            };
-            let cid: cid::Cid = pieces
-                .parse()
-                .map_err(|error: cid::Error| refused(storage::Error::from(error)))?;
-            let root = defra_core::ListRoot::from_cid(&cid).map_err(|_| {
-                refused(storage::stores::piece_store::PieceStore::not_list_error(
-                    &cid,
-                ))
-            })?;
-            let bytes = fetcher
-                .blob_bytes(root, start, end - start)
-                .await
-                .map_err(refused)?;
-            spans.insert(
-                span_key,
-                JsonValue::String(base64::engine::general_purpose::STANDARD.encode(&bytes)),
-            );
-        }
-        resolved.insert(SPANS_KEY.to_string(), JsonValue::Object(spans));
-        doc.set(render_key.index, JsonValue::Object(resolved));
-    }
-    Ok(())
 }
 
 /// Convert a slice of storage `Document`s to plan `Doc`s using the given mapping.

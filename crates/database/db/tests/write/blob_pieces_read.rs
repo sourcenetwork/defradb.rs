@@ -290,3 +290,259 @@ fn an_update_to_a_small_value_reads_the_small_value() {
     })
     .unwrap()
 }
+
+const RELATION_SDL: &str = "\
+    type Recording { title: String audio: Blob albums: [Album] }
+    type Album { title: String cover: Blob recording: Recording }";
+
+async fn related_node(cap: u64) -> (Arc<DB>, Arc<dyn QueryExecutor>) {
+    let (db, _) = make_test_db_with_bus().await;
+    db.add_collection(&RequestContext::ambient(), RELATION_SDL)
+        .await
+        .unwrap();
+    let runner = Arc::new(
+        query::QueryRunner::with_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+        )
+        .with_mutator(Arc::new(db::write::autocommit::AutoCommitMutator::new(
+            db.clone(),
+        )))
+        .with_query_limits(QueryLimits {
+            max_blob_response_bytes: cap,
+            ..QueryLimits::default()
+        }),
+    );
+    (db, runner)
+}
+
+async fn add_recording(executor: &dyn QueryExecutor, title: &str, audio: &[u8]) -> String {
+    let request = format!(
+        r#"mutation {{ add_Recording(input: {{title: "{title}", audio: "{}"}}) {{ _docID }} }}"#,
+        STANDARD.encode(audio)
+    );
+    let (data, errors) = run(executor, &request).await;
+    assert!(errors.is_empty(), "{errors:?}");
+    data["add_Recording"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn add_album(
+    executor: &dyn QueryExecutor,
+    title: &str,
+    cover: &[u8],
+    recording: &str,
+) -> String {
+    let request = format!(
+        r#"mutation {{ add_Album(input: {{title: "{title}", cover: "{}", recording: "{recording}"}}) {{ _docID }} }}"#,
+        STANDARD.encode(cover)
+    );
+    let (data, errors) = run(executor, &request).await;
+    assert!(errors.is_empty(), "{errors:?}");
+    data["add_Album"][0]["_docID"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_parent_reads_its_childs_cut_value_whole() {
+    workers::block_on(async {
+        let (_, executor) = related_node(0).await;
+        let recording = add_recording(executor.as_ref(), "talk", b"small").await;
+        let cover = bytes(LARGE);
+        add_album(executor.as_ref(), "live", &cover, &recording).await;
+
+        let (data, errors) = run(
+            executor.as_ref(),
+            "{ Recording { albums { cover { size bytes } } } }",
+        )
+        .await;
+
+        assert!(errors.is_empty(), "{errors:?}");
+        let value = &data["Recording"][0]["albums"][0]["cover"];
+        assert_eq!(value["size"], 204800);
+        assert_eq!(decoded(&value["bytes"]), cover);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_child_dropped_by_the_limit_reads_no_piece() {
+    workers::block_on(async {
+        let (db, executor) = related_node(0).await;
+        let recording = add_recording(executor.as_ref(), "talk", b"small").await;
+        let broken = bytes(LARGE + 1);
+        add_album(executor.as_ref(), "zzz", &broken, &recording).await;
+        drop_keys(&db, b"f").await;
+        drop_keys(&db, b"l").await;
+        let kept = bytes(LARGE);
+        add_album(executor.as_ref(), "aaa", &kept, &recording).await;
+
+        let (data, errors) = run(
+            executor.as_ref(),
+            "{ Recording { albums(order: {title: ASC}, limit: 1) { title cover { bytes } } } }",
+        )
+        .await;
+
+        assert!(errors.is_empty(), "{errors:?}");
+        let albums = data["Recording"][0]["albums"].as_array().unwrap();
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0]["title"], "aaa");
+        assert_eq!(decoded(&albums[0]["cover"]["bytes"]), kept);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_range_through_a_relation_reads_only_that_range() {
+    workers::block_on(async {
+        let (_, executor) = related_node(0).await;
+        let recording = add_recording(executor.as_ref(), "talk", b"small").await;
+        let cover = bytes(LARGE);
+        add_album(executor.as_ref(), "live", &cover, &recording).await;
+
+        let (data, errors) = run(
+            executor.as_ref(),
+            "{ Recording { albums { cover { bytes(offset: 1000, length: 50) } } } }",
+        )
+        .await;
+
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            decoded(&data["Recording"][0]["albums"][0]["cover"]["bytes"]),
+            cover[1000..1050]
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_group_reads_a_cut_value_by_range() {
+    workers::block_on(async {
+        let (_, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        add(executor.as_ref(), "talk", &audio).await;
+
+        let (data, errors) = run(
+            executor.as_ref(),
+            "{ Recording(groupBy: [title]) { title GROUP { title audio { bytes(offset: 10, length: 20) } } } }",
+        )
+        .await;
+
+        assert!(errors.is_empty(), "{errors:?}");
+        let group = &data["Recording"][0]["GROUP"][0]["audio"]["bytes"];
+        assert_eq!(decoded(group), audio[10..30]);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_group_answers_each_range_asked_of_one_cut_value() {
+    workers::block_on(async {
+        let (_, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        add(executor.as_ref(), "talk", &audio).await;
+
+        let (data, errors) = run(
+            executor.as_ref(),
+            "{ Recording(groupBy: [title]) { title GROUP { \
+                head: audio { bytes(offset: 0, length: 5) } \
+                tail: audio { size bytes(offset: 204790) } \
+                none: audio { bytes(offset: 7, length: 0) } } } }",
+        )
+        .await;
+
+        assert!(errors.is_empty(), "{errors:?}");
+        let row = &data["Recording"][0]["GROUP"][0];
+        assert_eq!(decoded(&row["head"]["bytes"]), audio[..5]);
+        assert_eq!(decoded(&row["tail"]["bytes"]), audio[204790..]);
+        assert_eq!(row["tail"]["size"], 204800);
+        assert_eq!(row["none"]["bytes"], "");
+    })
+    .unwrap()
+}
+
+fn view_sdl(name: &str, materialized: bool) -> String {
+    format!("type {name} @materialized(if: {materialized}) {{ title: String audio: Blob }}")
+}
+
+async fn add_cut_view(database: &Arc<DB>, name: &str, materialized: bool) {
+    let source = query::parse_query_with_limits(
+        "query { Recording { title audio { hash size bytes } } }",
+        None,
+        QueryLimits::default(),
+    )
+    .unwrap()
+    .remove(0);
+    let mut view = query::parse_sdl(&view_sdl(name, materialized))
+        .unwrap()
+        .remove(0);
+    view.query = Some(schema::QuerySource::new(query::select_to_go_json(&source)));
+    database
+        .create_view_collections_as(&RequestContext::ambient(), vec![view], None, None)
+        .await
+        .expect("store the view");
+    if materialized {
+        database
+            .refresh_views(db::CollectionSelector::with_names(vec![name.to_string()]))
+            .await
+            .expect("materialize the view");
+    }
+}
+
+#[test]
+fn a_view_over_a_cut_value_answers_its_bytes_each_read() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        add(executor.as_ref(), "talk", &audio).await;
+
+        for (name, materialized) in [("LazyView", false), ("CachedView", true)] {
+            add_cut_view(&db, name, materialized).await;
+            for _ in 0..2 {
+                let (data, errors) = run(
+                    executor.as_ref(),
+                    &format!("{{ {name} {{ audio {{ size bytes }} }} }}"),
+                )
+                .await;
+                assert!(errors.is_empty(), "{errors:?}");
+                let value = &data[name][0]["audio"];
+                assert_eq!(value["size"], 204800);
+                assert_eq!(decoded(&value["bytes"]), audio);
+            }
+        }
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_json_object_shaped_like_a_placeholder_comes_back_unchanged() {
+    workers::block_on(async {
+        let (db, _) = make_test_db_with_bus().await;
+        db.add_collection(
+            &RequestContext::ambient(),
+            "type Note { meta: JSON }",
+        )
+        .await
+        .unwrap();
+        let executor = Arc::new(query::QueryRunner::with_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+        )
+        .with_mutator(Arc::new(db::write::autocommit::AutoCommitMutator::new(
+            db.clone(),
+        ))));
+        let request = r#"mutation { add_Note(input: {meta: {other: {root: "x", start: 0, end: 1, field: "C.f"}}}) { _docID } }"#;
+        let (_, errors) = run(executor.as_ref(), request).await;
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let (data, errors) = run(executor.as_ref(), "{ Note { meta } }").await;
+
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            data["Note"][0]["meta"],
+            serde_json::json!({"other": {"root": "x", "start": 0, "end": 1, "field": "C.f"}})
+        );
+    })
+    .unwrap()
+}

@@ -108,11 +108,16 @@ impl Planner {
         // the original source field names (Name) and aliases (Alias), which
         // are needed for correct field renaming during JSON filtering.
         for field_json in source_fields_json {
+            let field_name = field_json
+                .get("Name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            // A Blob's stored members are the reads it was asked for, not a
+            // relation's fields, so they must not filter the Blob value.
+            if is_blob_member_source(&source_collection, field_name) {
+                continue;
+            }
             if let Some(inner_fields) = field_json.get("Fields").and_then(|v| v.as_array()) {
-                let field_name = field_json
-                    .get("Name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
                 if let Some(field_index) = target_mapping.first_index_of_name(field_name) {
                     target_mapping
                         .set_child_at(field_index, child_mapping_from_fields(inner_fields));

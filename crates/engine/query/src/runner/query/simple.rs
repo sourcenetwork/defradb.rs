@@ -163,14 +163,9 @@ impl QueryRunner {
             let mut results = crate::limits::ResultRows::new(self.context().result_memory_bytes());
 
             while plan.next().await? {
-                let json = self
-                    .doc_to_json_with_refusals_resolved(
-                        plan.take_value(),
-                        &mapping,
-                        fetcher,
-                        refusals,
-                    )
-                    .await?;
+                let mut json =
+                    plan::doc_to_json_with_refusals(plan.take_value(), &mapping, refusals)?;
+                crate::document::fill(&mut json, fetcher, refusals).await;
                 results.push(json)?;
             }
 
