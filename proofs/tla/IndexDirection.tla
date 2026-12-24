@@ -5,7 +5,7 @@
 \* Rust: crates/surfaces/http/src/handlers/index/go_api.rs go_create_index;
 \* crates/database/db/src/index/client.rs DB::create_index_as;
 \* crates/database/db/src/index/manager/mod.rs IndexManager::requested_kind;
-\* crates/entry-points/cli/src/commands/client/index.rs IndexNewArgs::indexed_fields.
+\* crates/entry-points/cli/src/commands/client/index_fields.rs parse.
 EXTENDS Naturals
 \* Each switch removes one safety rule, making its own RED counterexample.
 CONSTANTS AuthFirst, DirectionGuard, NoResidue, ShapeFirst
