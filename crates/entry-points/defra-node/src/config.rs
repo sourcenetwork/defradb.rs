@@ -252,6 +252,10 @@ pub struct PincConfig {
     /// [`defra_pinc::PincEndpointConfig::max_connections`] for how the hubs
     /// share the table and what a refused peer sees.
     pub max_connections: usize,
+    /// The most topics the endpoint tracks at once (`1..=4096`, default 4096).
+    /// This setting is exposed on the Rust embedder (`defra-node`) builder;
+    /// `defradb start` and FFI keep the default ceiling.
+    pub max_topics: usize,
     /// How long a block sync waits for a provider's blocks, Go's
     /// `P2PBlockSyncTimeout`. Defaults to 30 s.
     pub block_sync_timeout: std::time::Duration,
@@ -281,6 +285,31 @@ pub struct PincConfig {
     pub load_persisted_collections: bool,
     /// Sync limits and the replicator retry ladder.
     pub sync: SyncTuning,
+    /// Where each replicator add and removal waits between its durable write
+    /// and its live apply; a test holds one change there.
+    pub replicator_change_gate: Option<ReplicatorChangeGateHandle>,
+}
+
+/// An embedder's [`defra_p2p_adapter::ReplicatorChangeGate`], compared by
+/// identity.
+#[cfg(feature = "p2p")]
+#[derive(Clone)]
+pub struct ReplicatorChangeGateHandle(pub Arc<dyn defra_p2p_adapter::ReplicatorChangeGate>);
+
+#[cfg(feature = "p2p")]
+impl std::fmt::Debug for ReplicatorChangeGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReplicatorChangeGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "p2p")]
+impl PartialEq for ReplicatorChangeGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 #[cfg(feature = "p2p")]
@@ -293,6 +322,7 @@ impl Default for PincConfig {
             secret_key_path: None,
             peer_key: PeerKeySource::default(),
             max_connections: defra_pinc::PincEndpointConfig::DEFAULT_MAX_CONNECTIONS,
+            max_topics: defra_pinc::PincEndpointConfig::DEFAULT_MAX_TOPICS,
             block_sync_timeout: defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT,
             hubs: Vec::new(),
             hub_ca: None,
@@ -302,6 +332,7 @@ impl Default for PincConfig {
             max_merge_depth: db::merge::DEFAULT_MAX_MERGE_DEPTH,
             load_persisted_collections: true,
             sync: SyncTuning::default(),
+            replicator_change_gate: None,
         }
     }
 }
@@ -354,6 +385,14 @@ pub struct SyncTuning {
     /// released. Default: one minute
     /// ([`db::merge::governance::SWEEP_INTERVAL`]).
     pub governance_sweep_interval: std::time::Duration,
+    /// Whether local document broadcasts also publish on per-document topics
+    /// in addition to collection topics. Embedders that replicate by collection
+    /// only set this to `false` so topic count stays bounded by collection
+    /// count; peers that follow only a document topic (without subscribing to
+    /// its collection) will not receive gossip updates when this is `false`.
+    /// This setting is exposed on the Rust embedder (`defra-node`) builder;
+    /// `defradb start` and FFI keep the default (`true`).
+    pub publish_document_topics: bool,
 }
 
 #[cfg(feature = "p2p")]
@@ -375,6 +414,7 @@ impl Default for SyncTuning {
             gossip_deferral_total_bytes: defaults.gossip_deferral_total_bytes,
             replicator_retry_intervals: None,
             governance_sweep_interval: db::merge::governance::SWEEP_INTERVAL,
+            publish_document_topics: defaults.publish_document_topics,
         }
     }
 }
@@ -393,6 +433,7 @@ impl SyncTuning {
             max_pending_dags: self.max_pending_dags,
             gossip_deferral_peer_bytes: self.gossip_deferral_peer_bytes,
             gossip_deferral_total_bytes: self.gossip_deferral_total_bytes,
+            publish_document_topics: self.publish_document_topics,
             ..Default::default()
         }
     }
@@ -487,6 +528,8 @@ pub struct NodeConfig {
     pub compiled_query_cache_bytes: Option<u64>,
     /// Telling peers the query shapes compiled and preparing theirs; `None` keeps it on.
     pub compiled_query_sharing: Option<bool>,
+    /// The gate every compiled-query round passes before it runs.
+    pub compiled_query_gate: Option<CompiledQueryGateHandle>,
     /// The embedder's check on replicated documents; `None` keeps them all.
     pub replication_filter: Option<ReplicationFilterHandle>,
     /// The gate index backfills pass before each batch; `None` holds none.
@@ -622,6 +665,24 @@ impl std::fmt::Debug for ReplicationFilterHandle {
 }
 
 impl PartialEq for ReplicationFilterHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// A [`db::compiled_queries::CompiledQueryGate`] the node was built with, compared by identity.
+#[derive(Clone)]
+pub struct CompiledQueryGateHandle(pub Arc<dyn db::compiled_queries::CompiledQueryGate>);
+
+impl std::fmt::Debug for CompiledQueryGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CompiledQueryGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CompiledQueryGateHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

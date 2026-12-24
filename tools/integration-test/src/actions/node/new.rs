@@ -147,6 +147,12 @@ pub struct NewNode {
     /// in place of the default limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiled_query_cache_bytes: Option<u64>,
+    /// A Rust node whose first compiled-query round waits at the test's gate until the job task
+    /// begins stopping, so the round is still in flight when the node closes; every later round
+    /// passes at once. `WaitCompiledQueryHeld` waits for a round to reach the gate, a `Close` is what
+    /// lets it go, and `ExpectHeldCompiledQueryRan` checks it ran.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compiled_query_gate: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -160,6 +166,10 @@ pub struct NewNode {
     /// A Rust node whose explicit commits pass the test's commit gate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commit_gate: bool,
+    /// A Rust node whose replicator adds and removals pass the test's
+    /// replicator gate between their durable write and their live apply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replicator_gate: bool,
     /// A Rust node whose HTTP server bounds its answer on a commit to this
     /// many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,6 +207,12 @@ pub struct NewNode {
     /// gives no URL, every vector moved by this much in each dimension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_shift: Option<u32>,
+    /// The trusted endpoint for the node's embedding credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_endpoint: Option<String>,
+    /// A test credential for the node's embedding endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_api_key: Option<String>,
     /// Install an in-process validator that accepts (`true`) or refuses (`false`)
     /// truncate requests. `None` leaves truncate without a validator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,6 +247,14 @@ pub struct NewNode {
     /// place of the process's shared hubs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinc_hubs: Vec<Text>,
+    /// A Rust node whose pinc endpoint tracks at most this many topics at
+    /// once (`PincConfig::max_topics`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinc_max_topics: Option<usize>,
+    /// A Rust node with per-document broadcast topics enabled or disabled
+    /// (`SyncTuning::publish_document_topics`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_document_topics: Option<bool>,
     /// The certificate this node trusts besides the system's roots for a
     /// `wss://` hub carrier, as the PEM path a `StartCliHub { ws_tls: true }`
     /// captured at `/ca`. Boxed to keep `Actions` within clippy's
@@ -347,6 +371,8 @@ impl Op for NewNode {
         probe.refuse_reads = None;
         probe.genesis_read_access = None;
         probe.embedding_shift = None;
+        probe.embedding_endpoint = None;
+        probe.embedding_api_key = None;
         probe.accept_truncate = None;
         probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
@@ -354,6 +380,8 @@ impl Op for NewNode {
         probe.go_config = None;
         probe.go_datastore = false;
         probe.pinc_hubs = Vec::new();
+        probe.pinc_max_topics = None;
+        probe.publish_document_topics = None;
         probe.pinc_hub_ca = None;
         probe.peer_key_seed = None;
         probe.relay_hub = false;
@@ -379,6 +407,7 @@ impl Op for NewNode {
         probe.embedder_transactions = false;
         probe.index_gate = None;
         probe.commit_gate = false;
+        probe.replicator_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_backup_size = None;
         probe.max_txn_retries = None;
@@ -390,6 +419,7 @@ impl Op for NewNode {
         probe.compiled_queries = None;
         probe.compiled_query_sharing = None;
         probe.compiled_query_cache_bytes = None;
+        probe.compiled_query_gate = false;
         probe.query_max_join_rows = None;
         probe.query_max_fragment_nesting = None;
         probe.own_process = false;
@@ -455,6 +485,13 @@ impl Op for NewNode {
         {
             return Err(Failure::unsupported(
                 "orphanSweep requires a Rust node hosted by the test harness",
+            ));
+        }
+        if (self.pinc_max_topics.is_some() || self.publish_document_topics.is_some())
+            && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "pincMaxTopics and publishDocumentTopics require a Rust node hosted by the test harness",
             ));
         }
         let vector_memory_budget = self.vector_memory_budget(state.client_type())?;
@@ -548,6 +585,8 @@ impl Op for NewNode {
                 .iter()
                 .map(|hub| hub.as_str().to_owned())
                 .collect(),
+            pinc_max_topics: self.pinc_max_topics,
+            publish_document_topics: self.publish_document_topics,
             pinc_hub_ca: self.pinc_hub_ca.as_ref().map(|ca| ca.as_str().into()),
             peer_key: self.peer_key_seed.map(|seed| {
                 let seed = seed.into();
@@ -563,6 +602,7 @@ impl Op for NewNode {
             refused_reads: self.refuse_reads.clone(),
             genesis_read_access: self.genesis_read_access.as_deref().cloned(),
             embedding_url,
+            embedding_api_key: self.embedding_api_key.clone(),
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
@@ -580,6 +620,10 @@ impl Op for NewNode {
                 .then(crate::commit_gate::TestCommitGate::default)
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
+            replicator_gate: self
+                .replicator_gate
+                .then(crate::replicator_gate::TestReplicatorGate::default)
+                .map(Arc::new),
             max_backup_size: self.max_backup_size,
             max_txn_retries,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
@@ -596,6 +640,10 @@ impl Op for NewNode {
             compiled_queries: self.compiled_queries,
             compiled_query_sharing: self.compiled_query_sharing,
             compiled_query_cache_bytes: self.compiled_query_cache_bytes,
+            compiled_query_gate: self
+                .compiled_query_gate
+                .then(crate::compiled_query_gate::TestCompiledQueryGate::default)
+                .map(std::sync::Arc::new),
             max_join_rows: self.query_max_join_rows,
             max_fragment_nesting: self.query_max_fragment_nesting,
             vera: Self::shared_vera(state)?,
@@ -902,6 +950,9 @@ impl NewNode {
     /// The model URL the node embeds with when an `@embedding` gives none.
     /// Go has no chunk vectors to compare.
     fn embedding_url(&self, client: ClientType) -> Result<Option<String>, Failure> {
+        if let Some(url) = &self.embedding_endpoint {
+            return Ok(Some(url.clone()));
+        }
         match (self.embedding_shift, client) {
             (None, _) => Ok(None),
             (Some(_), ClientType::GoHttp) => Err(Failure::unsupported(format!(

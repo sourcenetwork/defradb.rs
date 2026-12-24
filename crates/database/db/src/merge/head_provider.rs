@@ -352,4 +352,56 @@ impl DocumentHeadProvider for DbHeadProvider {
             .map(|values| Some(serde_json::Value::Object(values.into_iter().collect())))
             .map_err(|error| failed(format!("document encoding failed: {error}")))
     }
+
+    async fn collection_id_for_version(
+        &self,
+        version_id: &str,
+    ) -> p2p::error::Result<Option<String>> {
+        if version_id.is_empty() {
+            return Ok(None);
+        }
+        if let Some(collection) =
+            self.db
+                .get_collection_by_version_id(version_id)
+                .map_err(|error| {
+                    p2p::error::Error::HeadProvider(format!(
+                        "failed to read collection-version cache: {error}"
+                    ))
+                })?
+        {
+            return Ok((!collection.schema().is_placeholder
+                && !collection.collection_id().is_empty())
+            .then(|| collection.collection_id().to_string()));
+        }
+        let txn = self.db.new_txn(true).await.map_err(|error| {
+            p2p::error::Error::HeadProvider(format!(
+                "failed to create collection-version transaction: {error}"
+            ))
+        })?;
+        let systemstore = txn.systemstore().map_err(|error| {
+            p2p::error::Error::HeadProvider(format!(
+                "failed to get collection-version systemstore: {error}"
+            ))
+        })?;
+        use storage::corekv::Key;
+        let failed = |error| {
+            p2p::error::Error::HeadProvider(format!(
+                "failed to resolve collection version {version_id}: {error}"
+            ))
+        };
+        let key = storage::keys::CollectionKey::new(version_id);
+        let Some(data) = systemstore
+            .get(&key.bytes())
+            .await
+            .map_err(|error| failed(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let collection: schema::CollectionVersion =
+            serde_json::from_slice(&data).map_err(|error| failed(error.to_string()))?;
+        Ok(
+            (!collection.is_placeholder && !collection.collection_id.is_empty())
+                .then_some(collection.collection_id),
+        )
+    }
 }

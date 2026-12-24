@@ -70,10 +70,25 @@ const JOIN_WAIT: Duration = Duration::from_secs(12);
 /// `fanout_ttl`.
 pub(super) const FANOUT_TTL: Duration = Duration::from_secs(60);
 
-/// The most topics held for publishes at once, so that publish holds take a
-/// small share of the endpoint's topic room (`endpoint::limits`, 4096 topics) and
-/// the rest is left to the engine's subscriptions.
+/// The ceiling on unsubscribed topics joined for publish fanout (`ep.join`) at
+/// once; scaled down to a quarter of the endpoint's configured `max_topics`
+/// ([`fanout_limit`]) so fanout joins stay a small share of hub subscriptions.
+/// Because `pinc-broadcast` still allocates a topic entry per published topic,
+/// collection-only broadcast mode (`publish_document_topics = false`) is what
+/// bounds total tracked topics.
 const MAX_FANOUT: usize = 64;
+
+/// Hub fanout join budget for an endpoint with `max_topics` slots.
+/// Caps `ep.join` holds (for neighbor-join tracking) at `max_topics / 4` up to
+/// [`MAX_FANOUT`], keeping at least 1 hold when `max_topics >= 2` so waiting
+/// publishes (KMS) still observe neighbor joins.
+pub(super) fn fanout_limit(max_topics: usize) -> usize {
+    if max_topics <= 1 {
+        0
+    } else {
+        (max_topics / 4).clamp(1, MAX_FANOUT)
+    }
+}
 
 /// How many times a direct topic send is attempted in all, the first included:
 /// a receiver's busy refusal is retried until they are used up.
@@ -83,14 +98,14 @@ const DIRECT_SEND_ATTEMPTS: u32 = 3;
 /// push of an update (`direct_push::FANOUT`).
 const DIRECT_FANOUT: usize = 8;
 
-/// The publishes that failed where no caller hears of it: a waiting publish
-/// answers before it is sent. Each is counted and logged at warn.
+/// Counts of local topic publish failures and hubless direct retries.
 #[derive(Debug, Default)]
 pub(super) struct PublishCounters {
     oversized: AtomicU64,
     failed_after_reply: AtomicU64,
     budget_refused: AtomicU64,
     busy_retried: AtomicU64,
+    topics_full: AtomicU64,
 }
 
 impl PublishCounters {
@@ -100,6 +115,7 @@ impl PublishCounters {
             failed_after_reply: self.failed_after_reply.load(Ordering::Relaxed),
             budget_refused: self.budget_refused.load(Ordering::Relaxed),
             busy_retried: self.busy_retried.load(Ordering::Relaxed),
+            topics_full: self.topics_full.load(Ordering::Relaxed),
         }
     }
 }
@@ -122,6 +138,8 @@ pub struct PublishStats {
     pub budget_refused: u64,
     /// Direct sends repeated after a receiver refused them busy.
     pub busy_retried: u64,
+    /// Refused because the endpoint's topic table reached its ceiling.
+    pub topics_full: u64,
 }
 
 /// The endpoint's room for direct topic payloads retained by hubless sends.
@@ -176,6 +194,13 @@ where
         }
         // The engine's before the join, so no event of it is taken as foreign.
         let new = self.subscribed.borrow_mut().insert(topic.clone());
+        // The subscription now owns the join, so a publish's fanout hold must
+        // not keep occupying the scaled fanout budget.
+        let held = if new {
+            self.fanout.borrow_mut().remove(&topic)
+        } else {
+            None
+        };
         let joined = self
             .ep
             .join(topic.as_bytes(), &[])
@@ -183,6 +208,12 @@ where
             .map_err(|error| pinc_error("topic join", error));
         if joined.is_err() && new {
             self.subscribed.borrow_mut().remove(&topic);
+            if let Some(until) = held {
+                let mut fanout = self.fanout.borrow_mut();
+                if !fanout.contains_key(&topic) {
+                    fanout.insert(topic.clone(), until);
+                }
+            }
         }
         // A topic a publish holds joined may not be confirmed yet, and one a
         // failed subscribe left joined never answers again: whether the join
@@ -287,18 +318,21 @@ where
 
     /// Keep `topic` joined for [`FANOUT_TTL`] from now: a new hold joins it.
     async fn hold_fanout(&self, topic: &str) {
+        if self.subscribed.borrow().contains(topic) {
+            return;
+        }
         let until = Instant::now() + FANOUT_TTL;
         let held = {
             let mut fanout = self.fanout.borrow_mut();
-            // ponytail: past MAX_FANOUT a publish is sent unheld (no JOINED or
-            // LEFT for its topic) so engine subscriptions keep their room in
-            // pinc's topic limit; evict the oldest hold if bursts need it.
-            if fanout.len() >= MAX_FANOUT && !fanout.contains_key(topic) {
+            // ponytail: past max_fanout a publish skips the hub fanout join
+            // (no JOINED or LEFT for its topic) so fanout joins stay a small
+            // share of max_topics; evict the oldest hold if bursts need it.
+            if fanout.len() >= self.max_fanout && !fanout.contains_key(topic) {
                 return;
             }
             fanout.insert(topic.to_owned(), until)
         };
-        if held.is_none() && !self.subscribed.borrow().contains(topic) {
+        if held.is_none() {
             if let Err(error) = self.ep.join(topic.as_bytes(), &[]).await {
                 debug!(topic, %error, "pinc fanout join failed");
                 self.fanout.borrow_mut().remove(topic);
@@ -468,7 +502,13 @@ where
             Err(error) if error.kind() == pinc::ErrorKind::TimedOut => {
                 Err(Error::ConnectionTimeout(topic.to_owned()))
             }
-            Err(error) => Err(pinc_error("topic publish", error)),
+            Err(error) => {
+                let mapped = pinc_error("topic publish", error);
+                if mapped.is_topics_full() {
+                    self.publishes.topics_full.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(mapped)
+            }
         }
     }
 
@@ -838,6 +878,18 @@ mod tests {
             authenticate_origin(&mut broadcast, &PeerId::new("peer".into())),
             Err(p2p::Error::PublicKeyDecode(_))
         ));
+    }
+
+    #[test]
+    fn fanout_limit_scales_with_max_topics_and_caps_at_max_fanout() {
+        assert_eq!(super::fanout_limit(1), 0);
+        assert_eq!(super::fanout_limit(2), 1);
+        assert_eq!(super::fanout_limit(3), 1);
+        assert_eq!(super::fanout_limit(4), 1);
+        assert_eq!(super::fanout_limit(8), 2);
+        assert_eq!(super::fanout_limit(32), 8);
+        assert_eq!(super::fanout_limit(256), super::MAX_FANOUT);
+        assert_eq!(super::fanout_limit(4096), super::MAX_FANOUT);
     }
 
     #[test]

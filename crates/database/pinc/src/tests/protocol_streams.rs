@@ -35,7 +35,7 @@ fn protocol(tag: &'static [u8], deadline: Duration) -> StreamProtocol {
 fn the_named_connection_stream_limit_is_the_one_applied() {
     assert_eq!(MAX_STREAMS_PER_CONNECTION, 100);
     assert_eq!(
-        crate::endpoint::limits(1).streams,
+        crate::endpoint::limits(1, crate::PincEndpointConfig::MAX_TOPICS).streams,
         MAX_STREAMS_PER_CONNECTION
     );
 }

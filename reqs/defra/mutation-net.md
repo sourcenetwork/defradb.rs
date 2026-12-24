@@ -290,6 +290,13 @@ A disconnect does not revoke the peer. Disconnecting before or after an operator
 
 A node's pinc identity is Ed25519 plus ML-DSA-65, built from two independently generated 32-byte seeds. The ML-DSA-65 seed is never derived from the Ed25519 seed, so stealing the stored Ed25519 seed does not yield the ML-DSA-65 half. Neither half alone authenticates the identity: a peer signature whose Ed25519 or ML-DSA-65 half does not verify is refused through DefraDB's signed-sender verification. Its peer ID is pinc's tagged hybrid node ID, `04.` followed by 64 lowercase hex digits. Two hybrid-identity nodes connect and replicate a document. Every storage mode persists and reloads both seeds: the keyring keeps the Ed25519 key under `peer-key` and the ML-DSA-65 seed under `peer-key-ml-dsa`; the peerstore keeps `/p2p/local-peer-key` and `/p2p/local-peer-ml-dsa-seed`; and the hub key file holds the Ed25519 seed followed by the ML-DSA-65 seed in 64 bytes. A store that has only an Ed25519 seed generates one independent ML-DSA-65 seed once and persists it. Restarting from the same store keeps the same `04.` peer ID; two stores with the same Ed25519 seed and different ML-DSA-65 seeds have different peer IDs. The first start on this release changes the node's peer ID from the legacy 64-hex Ed25519 ID to the `04.` hybrid ID, so peer IDs stored in replica configuration, allowlists and hub tickets must be updated once. A hybrid node accepts an older node's Ed25519 origins and signed senders that still identify themselves by the legacy key; an older node cannot verify a hybrid node's tagged signatures or origins, so mixed-version connectivity is one-way during the upgrade. A relayed hybrid origin must carry `SourcePublicKey`, because the tagged node ID is a digest rather than the public key.
 
+# `defra.net.peers.pinc_no_early_data`: No application data before a pinc peer answers
+
+- **Parents:** ["go.net.peers"]
+- **Scenarios:** ["defra_pinc::tests::redial::a_resumed_connection_does_not_write_application_data_before_the_peer_answers"]
+
+A DefraDB node sends no application stream or datagram on a pinc connection until the peer has answered the handshake, including a resumed connection whose prior access and ticket pinc still holds. Opening a stream to a peer that stopped therefore fails before any request is written, and the peer is not counted as connected.
+
 # `defra.net.peers.pinc_address`: Peer addresses are pinc addresses, not multiaddrs
 
 - **Parents:** ["go.net.peers"]
@@ -469,6 +476,13 @@ An upsert on a `@crdt(type: text)` field that finds no document adds it with the
 
 When `SyncCollectionVersions` fetches a view version whose query source names a lens, the receiving node commits that lens's config as if it had added the lens itself, then registers it. A view on the receiving node can then name the lens with `AddView(transform_cid)`, before and after the node restarts; it never fails with `lens CID not found`.
 
+# `defra.net.sync.view_is_non_materialized`: A synced view arrives non-materialized
+
+- **Parents:** ["go.net.sync.collection_version_view"]
+- **Scenarios:** ["net::sync::collection_version::view_materialization::a_synced_materialized_view_is_non_materialized", "net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized"]
+
+A collection definition block carries a view's query, not whether the view was materialized on its origin node. As in Go, every view version received over P2P, a patch included, is inactive and non-materialized even when the source node materialized it. Once activated, the view reads its source live, so a source document committed afterwards appears without `RefreshViews`; refreshing the view is a successful no-op until a local patch materializes it.
+
 # `defra.net.migrated_counter_merge`: An old-version counter update merges through a lens once
 
 - **Parents:** ["defra"]
@@ -551,6 +565,13 @@ A node holding none of a document with 31 updates hears of five new heads of it 
 
 The wait is per document, not per head, and in that it differs from Go. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync returns once each asked document has merged at least one head, so when two peers hold different heads of one document it can return after the first merges, with the second still on its way. A sync that ends on its timeout returns `Ok` with documents still missing, as before.
 
+# `defra.net.sync.documents_remerge_collection`: A DocSync re-merge names the stable collection
+
+- **Parents:** ["defra.net.sync.documents_complete"]
+- **Scenarios:** ["net::sync::remerge_collection::schema_patch_remerge_with_complete_dags", "net::sync::remerge_collection::schema_patch_remerge_with_incomplete_dags"]
+
+When a DocSync reply names a head the node already holds but has not merged, the re-merge carries the stable collection ID, not the schema version ID stored in the block. Heads produced before and after a schema patch of the same collection both re-merge under that one stable ID, while a head of another collection keeps its own ID. This holds whether the DAG is complete locally or missing blocks must first be fetched. A version-lookup storage error holds back that head, which is retried rather than dropped, and does not prevent fetching unrelated heads or requesting the next page. Empty versions and placeholder definitions do not supply a stable identity; a cached real definition needs no storage lookup.
+
 # `defra.net.sync.documents_already_held`: A document already held does not hold up a sync
 
 - **Parents:** ["defra.net.sync.documents_complete"]
@@ -624,6 +645,65 @@ The public scenario covers delivery within the same registered scope after a sch
 
 Listing replicators returns each entry as `{ID, Addresses, CollectionIDs, Status, LastStatusChange}`, with `Addresses` as an array and `Status` as Go's numeric status.
 Adding a new replicator records the current time as `LastStatusChange`; updating its collections retains its existing status and timestamp.
+
+# `defra.net.replicator.remove_add_race`: Concurrent replicator changes agree with the stored record
+
+- **Parents:** ["defra.net"]
+
+For one peer, concurrent adds and removals settle on one state: the live replicator and the record restored after a restart name the same collections, whichever order their live updates ran in. A later change is never undone by an earlier one, and a delayed change cannot restore a peer it no longer replicates to. Each behaviour below is its own leaf, with the tests that check it.
+
+# `defra.net.replicator.remove_add_race.add_after_removal`: An add that commits after a removal stays
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race::an_add_committed_after_a_removal_stays_live_and_stored"]
+
+An add that commits after a removal keeps its collections, live and stored, even when the removal's live update runs last.
+
+# `defra.net.replicator.remove_add_race.removal_after_add`: A removal that commits after an add wins
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race::a_removal_committed_after_an_add_leaves_no_replicator", "net::simple::replicator::remove_race::a_partial_removal_preserves_the_other_collections_of_a_pending_add"]
+
+A removal that commits after an add removes its requested collections and their paired chunk collections while preserving the peer's other collections, even when the add's live update runs last. Removing the last collection removes the peer everywhere.
+
+# `defra.net.replicator.remove_add_race.abandoned_caller`: A committed removal applies live without its caller
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race::a_removal_whose_caller_stops_waiting_still_applies_live", "pinc_peer::a_removal_applies_live_after_its_caller_stops_waiting"]
+- **Scope:** "In-process: the scenario drops the embedded node's adapter call directly between its durable write and its live apply"
+
+A removal whose caller stops waiting once its durable write committed still applies live and publishes its successful `ReplicatorCompleted` event exactly once: the live replicator then names the same collections as the record restored after a restart.
+
+# `defra.net.replicator.remove_add_race.deny`: A deny during a removal leaves no replicator
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race::a_deny_during_a_partial_removal_leaves_no_replicator", "pinc_peer::deny_removes_a_replicator_after_an_unreadable_stored_row", "pinc_peer::a_full_removal_unsubscribes_an_unreadable_stored_row"]
+- **Scope:** "In-process: denying a stream peer is an embedder operation with no HTTP or CLI surface. The unreadable stored row is a `defra-p2p-adapter` crate test: no client can write a replicator row that does not decode"
+
+Denying a peer while a removal of another of its collections waits removes it from both the live and the restored state, and a delayed older change cannot restore it. A stored row that cannot be read no longer keeps the live entry alive through the deny, and a deny or a full removal of that peer still unsubscribes the collections its live replicator named.
+
+# `defra.net.replicator.remove_add_race.stale_cleanup`: A stale removal still cleans up its subscriptions
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race::a_stale_partial_removal_still_cleans_up_its_orphaned_subscription", "net::simple::replicator::remove_race::a_stale_full_removal_still_cleans_up_its_orphaned_subscriptions", "net::simple::replicator::remove_race::a_full_removal_cleans_up_the_live_collections_a_pending_add_replaced"]
+
+A removal that commits before a newer one, and applies after it, still unsubscribes the collections its own durable transaction removed: for a partial removal the collections it requested, for a full removal every collection that transaction deleted. A removal that displaces the live replicator also unsubscribes every collection that record named, so a full removal that deleted the row of an add not yet applied, which names only the add's collections, leaves none of the replaced collections subscribed. A collection a newer change has registered again keeps the subscription it had, and loses it again when that replicator is removed before the cleanup finishes; one that was not subscribed stays unsubscribed.
+
+# `defra.net.replicator.remove_add_race.chunk_pairing`: A removal leaves no unfiltered chunk collection
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race::removing_a_parent_removes_its_chunk_collections", "pinc_peer::remove_replicator_pairs_an_old_chunk_record_before_live_apply"]
+- **Scope:** "The live scenario removes a parent and its generated chunk collections. Only the crate test can install a legacy stored record without chunk pairs or an unresolvable chunk mapping; public clients cannot write those records"
+
+Removing a parent removes its paired `@chunk` collections, and a record written before chunk pairs existed is paired again before its removal is applied, so a chunk of a parent the peer no longer replicates cannot reach it. When the chunk collections of a parent cannot be resolved, the removal fails before it commits rather than leave them unfiltered.
+
+# `defra.net.replicator.remove_add_race.capabilities`: Replay capabilities follow the surviving collections
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race_capability::an_encrypted_push_keeps_its_capability_after_a_partial_removal"]
+- **Scope:** "Rust HTTP supplies the signed replay capabilities; the native and CLI clients have no option for them, and Go does not speak pinc"
+
+A removal clears the replay capabilities of the collections it removed and keeps those of the collections it retained, whichever of the two live updates runs last. When an add of `Users` and `Notes` waits after committing and a partial removal leaves only `Notes`, the add's later live apply keeps the creator's signed capability for `Notes`. An encrypted `Notes` document written afterward reaches the receiving node, which can fetch its encryption key on the creator's delegated authority even though that node has no read grant of its own. The retained capability is observed through this delivery, not through a cache-inspection endpoint.
 
 # `defra.net.push.replay_overlap_ack`: A write overlapping initial replay is acknowledged promptly
 
@@ -809,6 +889,47 @@ The native scenario fills one and then two root slots using ordinary documents t
 
 A replicator pushes a document to a stopped target without treating the offline target as a failed job: before the target starts again, the source's `push_backlog.failed_total` is no more than zero and `push_backlog.parked_total` is at least one. When the target restarts with its data, it receives the document.
 
+# `defra.net.governed`: A node with a merge validator judges every collection that declares a governance root
+
+- **Parents:** ["defra"]
+
+A collection whose definition carries `@governed(root: "<identifier>")` is judged by the merge validator of every node that embeds one: a document replicated into it there merges only once the validator has accepted it. The node names no collection for this, so a collection defined after the node started is judged from its first document. A node with no merge validator handles such a collection exactly as before: it merges replicated documents into it unless it named the collection, in which case it merges none of them. A collection that declares no governance root replicates as it always did, and a node's own writes are not judged here. A collection whose local definition also carries `@policy` is left to access control: its declared root does not make it judged, and a node judges it only if it named the collection. A version that holds only the policy's CID, not the policy itself, is not policied and stays judged by the validator until a local definition holds the policy, because access control does nothing without it. Because a policy belongs to a collection version and not to the collection ID, validating nodes are guaranteed to agree only when their definitions agree on `@policy`; differing policy versions can take different merge paths.
+
+# `defra.net.governed.no_validator`: A node with no merge validator replicates a governed collection as before
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["net::governed::a_node_with_no_merge_validator_merges_a_governed_collection_as_before"]
+
+Two nodes with no merge validator hold `type Ledger @governed(root: "root-a") { entry: String }`, and the first replicates it to the second. A `Ledger` document written on the first appears in `query { Ledger { entry } }` on the second.
+
+# `defra.net.governed.judged`: A merge validator judges a governed collection it was never told of
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["net::governed::a_merge_validator_judges_a_governed_collection_defined_after_it_started"]
+
+A node that embeds a merge validator and claims no collection by name is given `type Ledger @governed(root: "root-a") { entry: String }` after it started. Of the `Ledger` documents replicated to it, one the validator rejects is never merged, even once its blocks are held there, and one it accepts is.
+
+# `defra.net.governed.agreement`: Validating nodes that agree on a governed definition take the same path
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["net::governed::validating_nodes_agree_when_one_claims_a_governed_collection_and_the_other_does_not"]
+
+Two validating nodes hold the same `type Ledger @governed(root: "root-a") { entry: String }` definition. One claims `Ledger` by name and the other claims nothing. A rejected document is held by neither node, and an accepted document appears on both.
+
+# `defra.net.governed.policy_left_to_acp`: A rooted collection that carries `@policy` is left to access control unless claimed
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["db::merge::governance::rooted::a_rooted_collection_with_a_policy_is_not_judged_unless_claimed", "db::merge::governance::rooted::a_claimed_collection_with_a_policy_is_judged_as_before"]
+
+A validating node that claims no collection by name is given `type Ledger @governed(root: "root-a") @policy(id: "policy-1", resource: "ledger") { entry: String }`. A replicated `Ledger` document merges without asking the validator. When the node claims `Ledger` by name, its validator judges the document instead.
+
+# `defra.net.governed.policy_cid_judged`: A rooted collection that holds only its policy CID stays judged
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["db::merge::governance::rooted::a_rooted_collection_with_only_a_policy_cid_is_judged", "db::merge::governance::rooted::a_local_policy_cid_patch_keeps_a_rooted_collection_judged", "db::merge::governance::rooted::a_peer_policy_cid_patch_keeps_a_rooted_collection_judged"]
+
+A validating node that claims no collection by name holds a rooted `Ledger` version whose definition carries a policy CID but no held policy, whether from a local definition patch or a peer's definition patch. A replicated `Ledger` document is then asked of the validator and held when it is rejected, rather than merging as an access-controlled collection.
+
 # `defra.net.upsert_counter_merge`: A peer receives the sums of upserted counters
 
 - **Parents:** ["defra"]
@@ -877,3 +998,30 @@ An indexed field can reuse its old entries only while its stored edits are uncha
 - **Scenarios:** ["net::parked_head_hint::a_hint_from_an_unroutable_origin_is_replayed_when_it_connects"]
 
 A collection-topic head hint relayed from a signed origin that has no direct or relayed CAR route yet is kept bounded and advisory: it creates no durable fetch obligation while the origin stays disconnected. A parked hint ages out after its TTL without a full table: an expired hint is dropped, counted as an eviction in sync status and never replayed. When the origin connects, each parked hint for it that is still retained and unexpired is replayed through the ordinary gossip path and the receiver fetches and merges the head. A full parked table evicts its oldest hint first and counts the eviction in sync status.
+
+# `defra.net.management_channel`: Who manages a node over P2P
+
+- **Parents:** ["defra.net"]
+
+A node that exposes only its P2P port is managed through another node: `defradb client p2p manage`, or `POST /api/v0/p2p/manage` and `/p2p/manage/query` on that other node, whether `defradb start` runs it or an application embeds it, relay an operation to it with a token its actor signed for the managed node's peer ID. The operations add, remove and list its replicators, P2P collections and P2P documents, and connect and disconnect its peers. A token proves only which DID signed it, and anyone can make a DID, so the managed node decides by its node ACP.
+
+# `defra.net.management_channel.nac_off`: A node without node ACP is not managed over P2P
+
+- **Parents:** ["defra.net.management_channel"]
+- **Scenarios:** ["net::manage_channel::a_node_that_never_set_up_access_control_refuses_every_actor", "net::manage_channel::disabling_access_control_closes_the_channel_to_its_owner_too"]
+
+While its node ACP was never set up or is disabled, a node outside development mode refuses every operation asked over the management channel, from every actor, the node ACP owner and the node's own identity included, with `P2P management refused: the managed node must have node access control enabled, or run in development mode`; the relaying node's HTTP API answers 403 with that text. Nothing changes on it. Its own HTTP, CLI and embedded clients are served as before. Disabling node ACP while an operation is being decided never lets it through.
+
+# `defra.net.management_channel.nac_on`: Node ACP decides who manages a node over P2P
+
+- **Parents:** ["defra.net.management_channel"]
+- **Scenarios:** ["net::manage_channel::access_control_decides_who_manages_the_node"]
+
+With node ACP enabled, an operation asked over the management channel runs only for an actor that holds the operation's node permission, as it would for that identity on the node's own API; the node's own identity holds them all. Anyone else is refused with `unauthorized`, and nothing changes.
+
+# `defra.net.management_channel.development`: A development node is managed by any actor
+
+- **Parents:** ["defra.net.management_channel"]
+- **Scenarios:** ["net::manage_channel::a_development_node_without_access_control_serves_any_actor"]
+
+A node in development mode with node ACP off serves the management channel to any actor, as its other operations are open to everyone.

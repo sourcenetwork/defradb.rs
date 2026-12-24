@@ -31,7 +31,7 @@ use tracing::{debug, info, warn};
 use p2p::rt::oneshot;
 
 use super::addr::advertised;
-use super::config::PincAllowlistConfig;
+use super::config::{PincAllowlistConfig, PincEndpointConfig};
 use super::endpoint::{limits, NucleiIo};
 use super::hub_carrier::{accept_until, HubCarriers, Serves};
 use super::hub_members::{HubMembers, HubRefusals};
@@ -310,7 +310,10 @@ pub async fn spawn_hub(
                     .identity(identity)
                     .alpn(ALPN_MUX)
                     .local_addr(local)
-                    .limits(limits(pinc::Limits::default().connections))
+                    .limits(limits(
+                        pinc::Limits::default().connections,
+                        PincEndpointConfig::MAX_TOPICS,
+                    ))
                     .acp(members.clone())
                     .hub(),
                 Err(error) => {
