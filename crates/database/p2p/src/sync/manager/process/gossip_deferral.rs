@@ -16,7 +16,7 @@ use super::SyncManager;
 use crate::error::{Error, Result};
 use crate::message::PushLogBroadcast;
 use crate::sync::manager::events::SyncEvent;
-use crate::sync::pending_store::{record_footprint, Admission, PersistedPendingDag, Registration};
+use crate::sync::pending_store::{Admission, PersistedPendingDag, Registration};
 
 impl SyncManager {
     /// Keep a refused gossip head as a durable-only pending record, owned by
@@ -56,29 +56,8 @@ impl SyncManager {
                 .drop_gossip_head(cid, msg, origin, "no durable store")
                 .await);
         };
-        // ponytail: the budgets are read from the commit-ordered view before
-        // the registration, as edge admission, so concurrent deferrals of one
-        // peer may overshoot by one record each; a check inside the
-        // transaction would make every deferral of a peer conflict.
-        let bytes = record_footprint(&cid, &record);
-        if self.persisted.source_bytes(origin) + bytes > self.gossip_deferral_peer_bytes {
-            return Err(self
-                .drop_gossip_head(cid, msg, origin, "peer byte budget full")
-                .await);
-        }
-        if self.persisted.total_bytes() + bytes > self.gossip_deferral_total_bytes {
-            return Err(self
-                .drop_gossip_head(cid, msg, origin, "total byte budget full")
-                .await);
-        }
-
-        // Keeping the bytes saves the promotion a fetch round trip.
         verify_block_cid(&cid, &msg.block)
             .map_err(|e| crate::error::blockstore_verify_to_p2p(e, &cid))?;
-        self.blockstore
-            .put(&cid, &msg.block)
-            .await
-            .map_err(Error::from_blockstore)?;
 
         // No new slot or share: byte budgets cover ordinary deferrals. Beside
         // quarantine evidence the store must reuse a paid admission or refuse.
@@ -91,6 +70,11 @@ impl SyncManager {
         };
         match store.register(registration, &self.persisted).await {
             Ok(Admission::Registered { .. }) => {
+                // Only cache an admitted head. The durable obligation can
+                // fetch it from its origin even if this local write fails.
+                if let Err(error) = self.blockstore.put(&cid, &msg.block).await {
+                    tracing::warn!(%cid, %error, "Deferred gossip head needs a remote fetch");
+                }
                 self.diagnostics.record_gossip_head_deferred();
                 // Each wake runs a sweep over every durable record, so wake
                 // it only when this record could take a pending slot now.

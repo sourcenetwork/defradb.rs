@@ -12,6 +12,54 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Apply the same per-field limit to both CBOR shapes and legacy postcard.
+/// The visitor checks borrowed text before making an owned copy.
+fn bounded_identifier<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    const MAX_BYTES: usize = 4096;
+
+    struct Identifier;
+    impl serde::de::Visitor<'_> for Identifier {
+        type Value = String;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "a PushLog identifier of at most {MAX_BYTES} bytes")
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<String, E>
+        where
+            E: serde::de::Error,
+        {
+            check::<E>(value)?;
+            Ok(value.to_owned())
+        }
+
+        fn visit_string<E>(self, value: String) -> Result<String, E>
+        where
+            E: serde::de::Error,
+        {
+            check::<E>(&value)?;
+            Ok(value)
+        }
+    }
+
+    fn check<E>(value: &str) -> Result<(), E>
+    where
+        E: serde::de::Error,
+    {
+        if value.len() > MAX_BYTES {
+            return Err(E::custom(format_args!(
+                "PushLog identifier exceeds {MAX_BYTES} bytes"
+            )));
+        }
+        Ok(())
+    }
+
+    deserializer.deserialize_string(Identifier)
+}
+
 /// PushLog request message for sending resource updates to peer nodes.
 ///
 /// This is the primary message type for CRDT synchronization between nodes.
@@ -52,7 +100,7 @@ pub struct PushLogRequest {
     pub err_message: Option<String>,
 
     /// Document ID being updated.
-    #[serde(rename = "DocID")]
+    #[serde(rename = "DocID", deserialize_with = "bounded_identifier")]
     pub doc_id: String,
 
     /// Content ID (CID) of the block.
@@ -61,11 +109,11 @@ pub struct PushLogRequest {
     pub cid: Bytes,
 
     /// Collection ID the document belongs to.
-    #[serde(rename = "CollectionID")]
+    #[serde(rename = "CollectionID", deserialize_with = "bounded_identifier")]
     pub collection_id: String,
 
     /// Creator/author of the update.
-    #[serde(rename = "Creator")]
+    #[serde(rename = "Creator", deserialize_with = "bounded_identifier")]
     pub creator: String,
 
     /// The IPLD block data.
@@ -392,7 +440,7 @@ mod push_log_fixture_tests {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PushLogBroadcast {
     /// Document ID being updated.
-    #[serde(rename = "DocID")]
+    #[serde(rename = "DocID", deserialize_with = "bounded_identifier")]
     pub doc_id: String,
 
     /// Content ID (CID) of the block.
@@ -401,11 +449,11 @@ pub struct PushLogBroadcast {
     pub cid: Bytes,
 
     /// Collection ID the document belongs to.
-    #[serde(rename = "CollectionID")]
+    #[serde(rename = "CollectionID", deserialize_with = "bounded_identifier")]
     pub collection_id: String,
 
     /// Creator/author of the update.
-    #[serde(rename = "Creator")]
+    #[serde(rename = "Creator", deserialize_with = "bounded_identifier")]
     pub creator: String,
 
     /// The IPLD block data.
@@ -476,10 +524,13 @@ pub struct PushLogBroadcast {
 /// emitted by a Rust node built before pinc.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct LegacyPostcardPushLogBroadcast {
+    #[serde(deserialize_with = "bounded_identifier")]
     doc_id: String,
     #[serde(with = "super::cbor::bytes_as_cbor")]
     cid: Bytes,
+    #[serde(deserialize_with = "bounded_identifier")]
     collection_id: String,
+    #[serde(deserialize_with = "bounded_identifier")]
     creator: String,
     #[serde(with = "super::cbor::bytes_as_cbor")]
     block: Bytes,
@@ -751,6 +802,58 @@ fn decode_cbor_broadcast(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.net.sync.push_identifiers")]
+    fn push_identifiers_are_bounded_in_each_encoding() {
+        let limit = "é".repeat(2048);
+        for field in ["doc", "collection", "creator"] {
+            let mut request = PushLogRequest::new(
+                limit.clone(),
+                Bytes::from_static(b"cid"),
+                limit.clone(),
+                limit.clone(),
+                Bytes::from_static(b"block"),
+            );
+            for fits in [true, false] {
+                if !fits {
+                    match field {
+                        "doc" => request.doc_id.push('x'),
+                        "collection" => request.collection_id.push('x'),
+                        _ => request.creator.push('x'),
+                    }
+                }
+                let encoded = defra_core::cbor::to_vec(&request).unwrap();
+                let decoded = defra_core::cbor::from_slice::<PushLogRequest>(&encoded);
+                if fits {
+                    assert_eq!(decoded.unwrap().creator, limit);
+                } else {
+                    assert!(decoded
+                        .unwrap_err()
+                        .to_string()
+                        .contains("PushLog identifier exceeds 4096 bytes"));
+                }
+                let broadcast = PushLogBroadcast::from_request(&request);
+                let legacy = LegacyPostcardPushLogBroadcast {
+                    doc_id: request.doc_id.clone(),
+                    cid: request.cid.clone(),
+                    collection_id: request.collection_id.clone(),
+                    creator: request.creator.clone(),
+                    block: request.block.clone(),
+                };
+                for payload in [
+                    encoded,
+                    broadcast.encode_gossip_payload().unwrap(),
+                    postcard::to_allocvec(&legacy).unwrap(),
+                ] {
+                    assert_eq!(
+                        PushLogBroadcast::decode_gossip_payload(&payload).is_ok(),
+                        fits
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn inspect_gossip_payload_identifies_cbor_request_shape() {

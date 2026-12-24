@@ -24,6 +24,7 @@ use storage::keys::systemstore::{P2PPendingDagKey, P2PQuarantinedDagKey};
 use storage::stores::Systemstore;
 use storage::DynStore;
 
+use super::bytes::{ByteChanges, TOTAL};
 use super::meta::quarantine_meta;
 use super::view::{scope_head, PersistedView};
 use super::{
@@ -34,7 +35,7 @@ use crate::error::{Error, Result};
 use crate::sync::head_scope::{HeadVersion, Scope, ScopeDecision};
 use workers::Budget;
 
-const SCOPE_PREFIX: &[u8] = b"/p2p/pending_dag_scope/";
+pub(super) const SCOPE_PREFIX: &[u8] = b"/p2p/pending_dag_scope/";
 const SWEEP_KEY: &[u8] = b"/p2p/pending_dag_sweep";
 
 type AttemptResult<T> = datastore::Result<T>;
@@ -111,6 +112,19 @@ impl PendingDagStore {
             .map_err(|error| Error::Storage(error.to_string()))
     }
 
+    /// A capacity refusal is a typed abort: even a decision made after
+    /// staging a slot transfer, evidence eviction or retirement writes nothing.
+    async fn admission<T, F>(&self, body: F) -> Result<T>
+    where
+        T: storage::corekv::MaybeSend + 'static,
+        F: datastore::TransactCallback<T, T> + storage::corekv::MaybeSend + 'static,
+    {
+        match datastore::transact(&self.store, self.retry, body).await {
+            Ok(value) | Err(datastore::Error::Abort(value)) => Ok(value),
+            Err(error) => Err(Error::Storage(error.to_string())),
+        }
+    }
+
     async fn snapshot_txn(&self) -> Result<Box<dyn storage::corekv::Txn>> {
         self.systemstore
             .new_txn(true)
@@ -144,15 +158,21 @@ impl PendingDagStorage for PendingDagStore {
             ticket,
         });
         let view = Arc::clone(view);
-        self.transition(move |txn| {
-            Box::pin(register(
+        self.admission(move |txn| {
+            let attempt = register(
                 txn,
                 root,
                 parents.clone(),
                 record.clone(),
                 capacity,
                 Arc::clone(&view),
-            ))
+            );
+            Box::pin(async move {
+                match attempt.await.map_err(datastore::Error::widen)? {
+                    accepted @ Admission::Registered { .. } => Ok(accepted),
+                    refused => Err(datastore::Error::Abort(refused)),
+                }
+            })
         })
         .await
     }
@@ -191,7 +211,10 @@ impl PendingDagStorage for PendingDagStore {
         self.transition(move |txn| {
             let (key, value) = (key.clone(), value.clone());
             Box::pin(async move {
-                txn.systemstore().set(&key, &value).await?;
+                let systemstore = txn.systemstore();
+                systemstore.set(&key, &value).await?;
+                // Seeding bypasses admission. Recount before granting space.
+                systemstore.delete(TOTAL).await?;
                 Ok(())
             })
         })
@@ -260,17 +283,24 @@ impl PendingDagStorage for PendingDagStore {
     ) -> Result<bool> {
         let root = *root_cid;
         let view = Arc::clone(view);
-        self.transition(move |txn| {
+        self.admission(move |txn| {
             let view = Arc::clone(&view);
             Box::pin(async move {
                 let systemstore = txn.systemstore();
                 // Only the record as it is now: one gone, or a leftover of a
                 // rejection, is no longer the root's to restore; a re-push
                 // keeps its mark. An upgrade never writes a record back.
-                let Some(stored) = read_record(&systemstore, &root).await? else {
+                let Some(stored) = read_record(&systemstore, &root)
+                    .await
+                    .map_err(datastore::Error::widen)?
+                else {
                     return Ok(false);
                 };
-                if !stored.is_paid_repush() && quarantine_claims(&systemstore, &root).await? {
+                if !stored.is_paid_repush()
+                    && quarantine_claims(&systemstore, &root)
+                        .await
+                        .map_err(datastore::Error::widen)?
+                {
                     return Ok(false);
                 }
                 if stored.record.head_priority.is_some() {
@@ -279,8 +309,15 @@ impl PendingDagStorage for PendingDagStore {
                 let mut record = stored.record;
                 record.head_priority = Some(head_priority);
                 drop(systemstore);
-                let admission = register(txn, root, Vec::new(), record, None, view).await?;
-                Ok(matches!(admission, Admission::Registered { .. }))
+                match register(txn, root, Vec::new(), record, None, view)
+                    .await
+                    .map_err(datastore::Error::widen)?
+                {
+                    Admission::Registered { .. } => Ok(true),
+                    // The metadata is optional. Roll back the rewrite, not
+                    // the right to restore the existing obligation.
+                    _ => Err(datastore::Error::Abort(true)),
+                }
             })
         })
         .await
@@ -486,7 +523,7 @@ impl PendingDagStorage for PendingDagStore {
                 let mut dropped = Dropped::default();
                 drop_evidence(&systemstore, &root, &key, slot, &mut dropped).await?;
                 drop(systemstore);
-                dropped.commit(txn, &view)?;
+                dropped.commit(txn, &view, false).await?;
                 Ok(())
             })
         })
@@ -520,6 +557,7 @@ async fn retain_page(
                 drop_evidence(&systemstore, &root, key, slot, &mut dropped).await?;
             }
             None => {
+                dropped.bytes.subtract(key, &value);
                 systemstore.delete(key).await?;
                 dropped.evidence += 1;
             }
@@ -527,7 +565,7 @@ async fn retain_page(
     }
     let removed = dropped.evidence;
     drop(systemstore);
-    dropped.commit(txn, &view)?;
+    dropped.commit(txn, &view, false).await?;
     Ok(removed)
 }
 
@@ -614,7 +652,14 @@ async fn register(
             // no write, so the parent is discharged only once capacity is ours.
             let inherited = match retired {
                 Some(older) => {
-                    inherit_paid(&systemstore, &older, &root, record.source_peer.as_deref()).await?
+                    inherit_paid(
+                        &systemstore,
+                        &older,
+                        &root,
+                        record.source_peer.as_deref(),
+                        &mut dropped.bytes,
+                    )
+                    .await?
                 }
                 None => None,
             };
@@ -650,8 +695,13 @@ async fn register(
         }
     };
     let repush = slot.is_some() && (quarantined.is_some() || own.is_some_and(|own| own.repush));
-    systemstore
-        .set(&record_key(&root), &encode(&record, slot, repush)?)
+    dropped
+        .bytes
+        .set(
+            &systemstore,
+            &record_key(&root),
+            &encode(&record, slot, repush)?,
+        )
         .await?;
     // Capacity acquired for a root whose evidence still exists is recorded on
     // that evidence too, so it is returned when the evidence goes.
@@ -663,8 +713,9 @@ async fn register(
     }
     if let Some((scope, version)) = &head {
         if retired.is_some() || current.is_none_or(|current| *version >= current) {
-            systemstore
-                .set(&scope.key(SCOPE_PREFIX), &version.to_bytes())
+            dropped
+                .bytes
+                .set(&systemstore, &scope.key(SCOPE_PREFIX), &version.to_bytes())
                 .await?;
         }
     }
@@ -678,8 +729,10 @@ async fn register(
         shares::Charge::Uncharged
     };
     drop(systemstore);
+    if let Some(refused) = dropped.commit(txn, &view, true).await? {
+        return Ok(refused);
+    }
     on_commit(txn, view.registered(root, &record, retired, charge))?;
-    dropped.commit(txn, &view)?;
     Ok(Admission::Registered { retired })
 }
 
@@ -691,6 +744,7 @@ async fn inherit_paid(
     older: &Cid,
     root: &Cid,
     source: Option<&str>,
+    bytes: &mut ByteChanges,
 ) -> datastore::Result<Option<(u64, shares::Charge)>> {
     if quarantine_claims(systemstore, older).await? {
         return Ok(None);
@@ -707,7 +761,7 @@ async fn inherit_paid(
     if charge == shares::Charge::Uncharged {
         return Ok(None);
     }
-    delete_live(systemstore, older, &record_key(older), &record).await?;
+    delete_live(systemstore, older, &record_key(older), &record, bytes).await?;
     slots::assign(systemstore, slot, root).await?;
     shares::hand_over(systemstore, older, root).await?;
     Ok(Some((slot, charge)))
@@ -744,7 +798,7 @@ async fn remove(txn: &mut BasicTxn, root: Cid, view: Arc<PersistedView>) -> Atte
     if let Some(stored) = discharged {
         on_commit(txn, view.removed(root, Some(&stored.record), false))?;
     }
-    dropped.commit(txn, &view)?;
+    dropped.commit(txn, &view, false).await?;
     Ok(had_record)
 }
 
@@ -884,7 +938,7 @@ async fn quarantine(
                 false,
             ),
         )?;
-        dropped.commit(txn, &view)?;
+        dropped.commit(txn, &view, false).await?;
         return Ok(already);
     }
     // Quarantine is forensics, not an obligation: it is bounded by count and by
@@ -903,6 +957,10 @@ async fn quarantine(
     // record: freeing them here would let a peer refill its own allowance by
     // failing, one rejection at a time.
     let discharged = discharge(&systemstore, &root, false, &mut dropped).await?;
+    if let Some(previous) = previous.as_deref() {
+        dropped.bytes.subtract(&key, previous);
+    }
+    dropped.bytes.add(&key, &entry);
     systemstore.set(&key, &entry).await?;
     drop(systemstore);
     on_commit(
@@ -913,7 +971,7 @@ async fn quarantine(
             !already,
         ),
     )?;
-    dropped.commit(txn, &view)?;
+    dropped.commit(txn, &view, false).await?;
     Ok(already)
 }
 
@@ -952,7 +1010,7 @@ async fn make_quarantine_room(
                     drop_evidence(systemstore, &root, &old_key, slot, dropped).await?;
                 }
                 None => {
-                    systemstore.delete(&old_key).await?;
+                    dropped.bytes.delete(systemstore, &old_key).await?;
                     dropped.evidence += 1;
                 }
             }
@@ -983,24 +1041,32 @@ async fn release_if_last(
     Ok(())
 }
 
-/// What a transition removed besides its own work, for its commit callbacks:
-/// quarantine records it evicted or dropped, and the live leftovers that went
-/// with them, by root and the scope their record was in.
+/// A transition's byte changes and the extra removals its commit publishes:
+/// quarantine evidence and the live leftovers that went with it.
 #[derive(Default)]
 struct Dropped {
+    bytes: ByteChanges,
     evidence: usize,
     leftovers: Vec<(Cid, Option<Scope>)>,
 }
 
 impl Dropped {
-    fn commit(self, txn: &mut BasicTxn, view: &Arc<PersistedView>) -> datastore::Result<()> {
+    async fn commit(
+        self,
+        txn: &mut BasicTxn,
+        view: &Arc<PersistedView>,
+        admitting: bool,
+    ) -> datastore::Result<Option<Admission>> {
+        if let Some(refused) = self.bytes.publish(txn, view, admitting).await? {
+            return Ok(Some(refused));
+        }
         for (root, scope) in self.leftovers {
             on_commit(txn, view.removed_in(root, scope, false))?;
         }
         if self.evidence > 0 {
             on_commit(txn, view.quarantine_dropped(self.evidence))?;
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -1018,7 +1084,7 @@ async fn drop_evidence(
     slot: Option<u64>,
     dropped: &mut Dropped,
 ) -> datastore::Result<()> {
-    systemstore.delete(key).await?;
+    dropped.bytes.delete(systemstore, key).await?;
     dropped.evidence += 1;
     let live_key = record_key(root);
     if let Some(value) = systemstore.get(&live_key).await? {
@@ -1035,7 +1101,14 @@ async fn drop_evidence(
         if live.is_paid_repush() {
             return Ok(());
         }
-        delete_live(systemstore, root, &live_key, &live.record).await?;
+        delete_live(
+            systemstore,
+            root,
+            &live_key,
+            &live.record,
+            &mut dropped.bytes,
+        )
+        .await?;
         if let Some(live_slot) = live.slot.filter(|live| Some(*live) != slot) {
             slots::free_if_owned(systemstore, live_slot, root).await?;
         }
@@ -1104,15 +1177,17 @@ async fn sweep(
         .with_validation(true);
     let mut iter = systemstore.iterator(opts).await?;
     let mut scanned = Vec::new();
+    let mut dropped = Dropped::default();
     let mut budget = Budget::new(1024);
     while let Some(pair) = iter.next().await.map_err(datastore::Error::Engine)? {
+        dropped.bytes.add(&pair.key, &pair.value);
         if let Some((root, stored)) = decode_pair(&pair.key, &pair.value) {
             scanned.push((root, stored));
         }
         budget.spend(1).await;
     }
     iter.close().await.map_err(datastore::Error::Engine)?;
-    let mut dropped = Dropped::default();
+    dropped.bytes.complete_sweep(&systemstore).await?;
     let mut retired = RapidHashSet::new();
     for (root, stored) in &scanned {
         if !stored.is_paid_repush() && quarantine_claims(&systemstore, root).await? {
@@ -1139,7 +1214,7 @@ async fn sweep(
     let publish = view.swept(&records, &systemstore).await?;
     drop(systemstore);
     on_commit(txn, publish)?;
-    dropped.commit(txn, &view)?;
+    dropped.commit(txn, &view, false).await?;
     Ok(records)
 }
 
@@ -1217,7 +1292,9 @@ async fn stamp_evidence_slot(
             dropped,
         )
         .await?;
+    dropped.bytes.subtract(&key, &value);
     if fits {
+        dropped.bytes.add(&key, &encoded);
         systemstore.set(&key, &encoded).await?;
     } else {
         systemstore.delete(&key).await?;
@@ -1238,7 +1315,14 @@ async fn discharge(
     let Some(stored) = read_record(systemstore, root).await? else {
         return Ok(None);
     };
-    delete_live(systemstore, root, &record_key(root), &stored.record).await?;
+    delete_live(
+        systemstore,
+        root,
+        &record_key(root),
+        &stored.record,
+        &mut dropped.bytes,
+    )
+    .await?;
     if release {
         // Capacity returns only when no record at all claims this root. A slot
         // only this live record named passes to evidence that still exists, so
@@ -1256,8 +1340,12 @@ async fn discharge(
             }
         }
         if stamped == Stamped::Unreadable {
-            systemstore
-                .delete(&P2PQuarantinedDagKey::new(root.to_string()).bytes())
+            dropped
+                .bytes
+                .delete(
+                    systemstore,
+                    &P2PQuarantinedDagKey::new(root.to_string()).bytes(),
+                )
                 .await?;
             dropped.evidence += 1;
         }
@@ -1275,15 +1363,16 @@ async fn delete_live(
     root: &Cid,
     key: &[u8],
     record: &PersistedPendingDag,
+    bytes: &mut ByteChanges,
 ) -> datastore::Result<()> {
-    systemstore.delete(key).await?;
+    bytes.delete(systemstore, key).await?;
     if let Some((scope, _)) = scope_head(*root, record) {
         let key = scope.key(SCOPE_PREFIX);
         if read_head(systemstore, &key)
             .await?
             .is_some_and(|head| head.cid == *root)
         {
-            systemstore.delete(&key).await?;
+            bytes.delete(systemstore, &key).await?;
         }
     }
     Ok(())
@@ -1312,7 +1401,10 @@ async fn read_head(
         .and_then(|bytes| HeadVersion::from_bytes(&bytes)))
 }
 
-fn on_commit(txn: &mut BasicTxn, callback: storage::corekv::TxnCallback) -> datastore::Result<()> {
+pub(super) fn on_commit(
+    txn: &mut BasicTxn,
+    callback: storage::corekv::TxnCallback,
+) -> datastore::Result<()> {
     txn.on_commit(storage::corekv::OnCommit::Ordered(callback))
 }
 
@@ -1322,8 +1414,9 @@ fn record_key(root: &Cid) -> Vec<u8> {
 
 /// The bytes `root`'s record writes: its key and value, and its sender
 /// scope's head key and value when it has a scope.
+#[cfg(test)]
 pub(crate) fn footprint(root: &Cid, record: &PersistedPendingDag) -> u64 {
-    let value = encode(record, None, false).map_or(0, |value| value.len());
+    let value = encode(record, None, false).unwrap().len();
     let scope = scope_head(*root, record).map_or(0, |(scope, version)| {
         scope.key(SCOPE_PREFIX).len() + version.to_bytes().len()
     });
