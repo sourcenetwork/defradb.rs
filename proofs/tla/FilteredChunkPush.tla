@@ -27,11 +27,18 @@
 \*   - a push is lost and the retry sends it again; a chunk's retry sends its
 \*     article with it, or ends when the article is not here or can't be read;
 \*   - a chunk marker may be left from before the filter, for a chunk whose
-\*     article arrives only later.
+\*     article arrives only later;
+\*   - the articles are under a policy, and the receiver may hold no `share`
+\*     on some of them in the sender's log. Every send asks first, the live
+\*     push, the replay and the retry alike, and a chunk is asked about its
+\*     article (the chunk is attributed to its parent document). A refused
+\*     send sends nothing and clears its marker: nothing is owed.
 \*
 \* What must never happen:
 \*   - the receiver gets a document of an article no filter matched
 \*     (INV_NothingUnmatched);
+\*   - the receiver gets a document of an article it holds no share on
+\*     (INV_NothingUnshared);
 \*   - the receiver gets a chunk while its article was never sent to it
 \*     (INV_ChunkOnlyWithItsArticle), unless the article's own push was lost
 \*     and its heads can't be read for a retry;
@@ -62,6 +69,11 @@
 \*     first, queued_parents, deferred_chunks, a chunk task waits on its parent's
 \*     landing), retry_doc, send_parent_first (a parent with no head to send ends the retry)
 \*   crates/database/db/src/merge/push_docs/landing.rs  ParentLanding, LandingGuard
+\*   the share gate: crates/database/p2p/src/sync/coordinator/push_worker.rs run_push_job
+\*     and report_not_shared (the live push); crates/database/db/src/merge/push_docs_share.rs
+\*     SendCheck::allows, asked by push_existing_docs_owned and retry_doc;
+\*     crates/surfaces/p2p-adapter/src/read_gate.rs DbShares::document_meta (a chunk is
+\*     attributed to its parent) and DbBlockReadGate::may_read
 \* Finite sets are all this model needs.
 EXTENDS FiniteSets
 
@@ -82,7 +94,9 @@ CONSTANTS
   ReplayNeedsArticle, \* TRUE: the replay sends a chunk only after queueing its article (the fix)
   ReplayDefersChunk,  \* TRUE: a chunk whose matching article failed to queue gets a retry marker (the fix)
   ReplayChunksOnRefilter, \* TRUE: a new article filter replays the chunk collection too (the fix)
-  ReplayWaitsForArticle  \* TRUE: a replayed chunk goes only once its article's push reached the receiver (the fix)
+  ReplayWaitsForArticle, \* TRUE: a replayed chunk goes only once its article's push reached the receiver (the fix)
+  Unshared,           \* articles the receiver holds no share on in the sender's log
+  ShareGate           \* TRUE: every send asks share of the article first (the design)
 
 \* A re-add only widens the filter, within the articles.
 ASSUME Matches \subseteq NewMatches /\ NewMatches \subseteq Articles
@@ -98,6 +112,8 @@ ASSUME RetrySendsArticle \in BOOLEAN /\ RetryEnds \in BOOLEAN /\ RetryNeedsReada
 ASSUME ReplayNeedsArticle \in BOOLEAN /\ ReplayDefersChunk \in BOOLEAN /\ ReplayChunksOnRefilter \in BOOLEAN
 \* The last replay switch, yes-or-no.
 ASSUME ReplayWaitsForArticle \in BOOLEAN
+\* The unshared articles are some of the articles, and the gate is on or off.
+ASSUME Unshared \subseteq Articles /\ ShareGate \in BOOLEAN
 
 \* The states a document can be in: not there, there, or deleted.
 States == {"none", "live", "deleted"}
@@ -159,6 +175,10 @@ Init ==
   /\ local = {}                                         \* nothing written yet
   /\ lost = {}                                          \* nothing lost yet
 
+\* The share gate refuses every send of article a's documents: the receiver
+\* holds no share on a, and the gate asks.
+Refused(a) == ShareGate /\ a \in Unshared
+
 \* The sender holds article a itself, so its document is at hand.
 Here(a) == sent[a]["article"] # "none"
 
@@ -219,7 +239,7 @@ HeldOf(kinds) == {i \in Articles \X kinds : sent[i[1]][i[2]] # "none"}
 \* with their article here to decide them.
 ReplayedChunks(kinds, filter) ==
   IF "chunk" \in kinds                                       \* only a replay of the chunks
-  THEN {a \in filter \ Unreadable : sent[a]["chunk"] # "none" /\ Here(a)}
+  THEN {a \in filter \ Unreadable : sent[a]["chunk"] # "none" /\ Here(a) /\ ~Refused(a)}
   ELSE {}                                                   \* otherwise none
 
 \* The replicator is added; the replay will look at every document here.
@@ -252,7 +272,8 @@ Refilter ==
 ReplayArticle(a) ==
   /\ <<a, "article">> \in replayLeft                          \* a's article is still to be looked at
   /\ replayLeft' = replayLeft \ {<<a, "article">>}            \* and now it is
-  /\ IF AdmitsArticle(a, DocOf(a)) /\ a \notin Unreadable     \* when it matches and can be read,
+  \* when it matches, can be read and the gate lets it go (a refusal clears its marker),
+  /\ IF AdmitsArticle(a, DocOf(a)) /\ a \notin Unreadable /\ ~Refused(a)
      THEN \/ /\ inflight' = inflight \cup {<<a, "article">>}   \* it is sent
              /\ queued' = queued \cup {a}                      \* and its chunks may follow
              /\ UNCHANGED retry                                \* with no marker left
@@ -274,7 +295,9 @@ ReplayChunk(a) ==
   /\ <<a, "article">> \notin replayLeft                        \* articles go first
   /\ ~WaitsForArticle(a)                                      \* and its article's push has ended
   /\ replayLeft' = replayLeft \ {<<a, "chunk">>}              \* and now it is
-  /\ LET admitted == AdmitsChunk(a, DocOf(a))                  \* the article's filter lets it go
+  \* the article's filter lets it go, and so does the share gate, asked of the
+  \* article before the replay looks for the article's landing
+  /\ LET admitted == AdmitsChunk(a, DocOf(a)) /\ ~Refused(a)
          \* queued, and landed unless the bug sends without waiting
          after == a \in queued /\ (a \in landed \/ ~ReplayWaitsForArticle)
          go == admitted /\ (after \/ ~ReplayNeedsArticle)       \* the other bug sends it anyway
@@ -287,11 +310,20 @@ ReplayChunk(a) ==
 \* A push arrives: the receiver pulls the document's current head.
 Deliver(i) ==
   /\ i \in inflight                                         \* i is on its way
+  /\ ~Refused(i[1])                                         \* the gate let it out
   /\ recv' = [recv EXCEPT ![i[1]][i[2]] = sent[i[1]][i[2]]]  \* the receiver gets the sender's state
   /\ inflight' = inflight \ {i}                             \* the push is done
   /\ landed' = IF i[2] = "article" /\ i[1] \in queued        \* a queued article that arrives
                THEN landed \cup {i[1]} ELSE landed           \* has landed
   /\ UNCHANGED <<sent, added, matching, refiltered, retry, replayLeft, queued, replaySent, replayed, local, lost>> \* nothing else moves
+
+\* The live push of i asks share and is refused: nothing is sent, and the
+\* recorder clears its marker, so the retry owes nothing.
+Refuse(i) ==
+  /\ i \in inflight                                         \* i is about to be sent
+  /\ Refused(i[1])                                          \* the gate refuses its article
+  /\ inflight' = inflight \ {i}                             \* the push is done, unsent
+  /\ UNCHANGED <<sent, recv, added, matching, refiltered, retry, replayLeft, queued, landed, replaySent, replayed, local, lost>> \* nothing else moves
 
 \* A push is lost; its marker stays for the retry. The live push of an
 \* article whose heads can't be read is the one push no retry can send again.
@@ -307,7 +339,8 @@ Lose(i) ==
 RetryArticle(a) ==
   /\ added /\ <<a, "article">> \in retry                    \* it is owed
   /\ retry' = retry \ {<<a, "article">>}                    \* the marker clears
-  /\ recv' = IF AdmitsArticle(a, DocOf(a)) /\ a \notin Unreadable \* sent if it matches and can be read,
+  \* sent if it matches, can be read and the gate lets it go,
+  /\ recv' = IF AdmitsArticle(a, DocOf(a)) /\ a \notin Unreadable /\ ~Refused(a)
              THEN [recv EXCEPT ![a]["article"] = sent[a]["article"]]
              ELSE recv                                      \* otherwise not at all
   /\ UNCHANGED <<sent, added, matching, refiltered, inflight, replayLeft, queued, landed, replaySent, replayed, local, lost>> \* nothing else moves
@@ -324,6 +357,7 @@ RetryChunk(a) ==
   /\ LET readable == a \notin Unreadable                     \* the article's heads can be sent
          go == /\ sent[a]["chunk"] # "none"                  \* a chunk not here is not sent
                /\ AdmitsChunk(a, DocOf(a))                   \* its article's filter lets it go
+               /\ ~Refused(a)                                \* the gate, asked of its article, too
                /\ (readable \/ ~RetryNeedsReadableArticle)   \* and its article can go first
          withArticle == go /\ RetrySendsArticle /\ Here(a) /\ readable \* its article with it
      IN recv' = [recv EXCEPT
@@ -338,13 +372,13 @@ Next ==
   \/ AddReplicator \/ Refilter                                     \* the replicator is set up
   \/ \E a \in Articles : ReplayArticle(a) \/ ReplayChunk(a)        \* the replay
   \/ \E a \in Articles : RetryArticle(a) \/ RetryChunk(a)          \* the retries
-  \/ \E i \in Items : Deliver(i) \/ Lose(i)                        \* pushes arrive or get lost
+  \/ \E i \in Items : Deliver(i) \/ Lose(i) \/ Refuse(i)           \* pushes arrive, get lost or are refused
 
 \* A push on its way is eventually delivered or lost, and the replicator, the
 \* replay and every retry that can run eventually do. A re-add may never come.
 Fairness ==
   /\ WF_vars(AddReplicator)                                  \* the replicator is added
-  /\ \A i \in Items : WF_vars(Deliver(i) \/ Lose(i))           \* every push ends
+  /\ \A i \in Items : WF_vars(Deliver(i) \/ Lose(i) \/ Refuse(i)) \* every push ends
   /\ \A a \in Articles : WF_vars(ReplayArticle(a)) /\ WF_vars(ReplayChunk(a))  \* the replay runs
   /\ \A a \in Articles : WF_vars(RetryArticle(a)) /\ WF_vars(RetryChunk(a))    \* the retries run
 
@@ -354,6 +388,10 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 \* The receiver never holds a document of an article no filter matched.
 INV_NothingUnmatched ==
   \A a \in Articles \ NewMatches : \A k \in Kinds : recv[a][k] = "none"
+
+\* The receiver never holds a document of an article it holds no share on.
+INV_NothingUnshared ==
+  \A a \in Unshared : \A k \in Kinds : recv[a][k] = "none"
 
 \* The receiver holds a chunk only when its article reached it or is still
 \* owed to it. The one exception is the article's own failure: its push was
