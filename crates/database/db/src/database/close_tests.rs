@@ -250,6 +250,89 @@ fn a_dropped_close_leaves_another_to_finish_it() {
     assert!(refused.is_err(), "the store was left open");
 }
 
+/// A clean close compacts a due store even while another compaction still
+/// holds the store's claim (the state an idle compaction's in-flight slice
+/// leaves when closing drops its future): the close waits for the claim and
+/// compacts within its budget.
+#[test]
+fn a_close_compacts_once_a_running_compaction_releases_its_claim() {
+    let (_dir, store, db) = db_on_disk(DbOptions::default());
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let paused_store = store.clone();
+    let paused = std::thread::spawn(move || {
+        workers::block_on(paused_store.compact_in_slices(move || {
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+            false
+        }))
+    });
+    entered_rx.recv_timeout(DEADLINE).unwrap();
+    assert!(store.compaction_due());
+    let mut close = std::pin::pin!(db.close());
+    assert!(
+        close.as_mut().now_or_never().is_none(),
+        "the close finished while the claim was held"
+    );
+    release_tx.send(()).unwrap();
+    workers::block_on(close).unwrap().unwrap();
+    assert_eq!(
+        paused.join().unwrap().unwrap().unwrap(),
+        storage::Compaction::Interrupted,
+        "the paused compaction ended interrupted"
+    );
+    let counts = store.compaction_counts();
+    assert_eq!(
+        (counts.started, counts.completed, counts.interrupted),
+        (2, 1, 1),
+        "close skipped the compaction: {counts:?}"
+    );
+}
+
+/// A close that fails must not be recorded as done: a retry after the
+/// obstruction clears has to reach `store.close()` (flush and close the
+/// engine), not return Ok on a store that was never closed.
+#[test]
+fn a_failed_close_retried_reaches_the_store_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = RegolithStoreOptions::new();
+    options.close_timeout = Duration::from_millis(20);
+    let store = RegolithStore::open_with_options(dir.path(), options).unwrap();
+    let observer = store.clone();
+    let db = Arc::new(
+        DB::with_options(
+            store,
+            DbOptions::default().with_compact_on_close_budget(Duration::ZERO),
+        )
+        .unwrap(),
+    );
+    workers::block_on(async {
+        let mut txn = db.store().new_txn(false).await.unwrap();
+        txn.set(b"key", b"value").await.unwrap();
+        txn.commit().await.unwrap();
+    })
+    .unwrap();
+    assert_eq!(
+        observer.int_property("regolith.num-files-at-level0"),
+        Some(0)
+    );
+    let held = workers::block_on(db.store().new_txn(false)).unwrap();
+    let first = workers::block_on(db.close()).unwrap();
+    assert!(
+        first.is_err(),
+        "the first close refused an open transaction"
+    );
+    drop(held);
+    let retry = workers::block_on(db.close()).unwrap();
+    assert!(retry.is_ok(), "the retry failed: {retry:?}");
+    let level0 = observer.int_property("regolith.num-files-at-level0");
+    assert_eq!(
+        level0,
+        Some(1),
+        "the retry returned Ok without closing the engine (no close flush): level0={level0:?}"
+    );
+}
+
 /// A second close compacts nothing more and still succeeds.
 #[test]
 fn a_second_close_compacts_nothing_more() {

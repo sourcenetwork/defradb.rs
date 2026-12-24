@@ -353,7 +353,7 @@ impl NodeBuilder {
         self
     }
 
-    /// Set how long a clean close may spend compacting the store; zero turns
+    /// Set the soft deadline a clean close checks before each compaction slice; zero turns
     /// it off.
     pub fn with_compact_on_close_budget(mut self, budget: Duration) -> Self {
         self.config.compact_on_close_budget = Some(budget);

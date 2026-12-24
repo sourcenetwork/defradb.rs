@@ -413,7 +413,7 @@ where
         match setup {
             Ok(setup) => setup,
             Err(error) => {
-                if let Err(close_error) = database.close().await {
+                if let Err(close_error) = database.close_without_compaction().await {
                     tracing::warn!(%close_error, "failed to close database after P2P setup error");
                 }
                 return Err(error);
@@ -840,7 +840,7 @@ fn nac_owner(
 /// fails leaves nothing holding the store open.
 async fn close_on_error<T>(database: &Arc<db::DB>, result: Result<T>) -> Result<T> {
     if result.is_err() {
-        if let Err(error) = database.close().await {
+        if let Err(error) = database.close_without_compaction().await {
             tracing::warn!(%error, "failed to close database after a failed build");
         }
     }

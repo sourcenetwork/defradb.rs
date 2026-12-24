@@ -95,7 +95,7 @@ pub struct DbOptions {
     /// How long the node commits no write before it compacts its store. `None`
     /// is [`DEFAULT_COMPACT_IDLE_AFTER`]; zero turns idle compaction off.
     pub compact_idle_after: Option<std::time::Duration>,
-    /// How long a clean close may spend compacting the store. `None` is
+    /// The soft deadline a clean close checks before each compaction slice. `None` is
     /// [`DEFAULT_COMPACT_ON_CLOSE_BUDGET`]; zero turns it off.
     pub compact_on_close_budget: Option<std::time::Duration>,
     /// The steady-state bytes vector indexes may keep in memory between
@@ -265,14 +265,14 @@ impl DbOptions {
         .filter(|d| !d.is_zero())
     }
 
-    /// Sets how long a clean close may spend compacting the store; zero turns
+    /// Sets the soft deadline a clean close checks before each compaction slice; zero turns
     /// it off.
     pub fn with_compact_on_close_budget(mut self, budget: std::time::Duration) -> Self {
         self.compact_on_close_budget = Some(budget);
         self
     }
 
-    /// How long a clean close may spend compacting the store, or `None` when
+    /// The soft deadline a clean close checks before each compaction slice, or `None` when
     /// it does not.
     pub fn compact_on_close_budget(&self) -> Option<std::time::Duration> {
         Some(
@@ -1422,12 +1422,13 @@ impl DB {
     }
 
     /// The one close: the first caller runs it, and a caller that comes while
-    /// it runs waits for it to end instead of closing the store under it, and
-    /// returns `Ok` whatever the first made of it. A close whose future is
-    /// dropped mid-run releases ownership, so a later caller finishes where
-    /// it left off. A caller on a worker does not wait: the close waits for
-    /// the pool's workers to stop, and one of them waiting for the close
-    /// would hold it up for the pool's whole shutdown deadline.
+    /// it runs waits for it to end instead of closing the store under it;
+    /// once a close has succeeded, a later caller returns `Ok` without
+    /// closing the store again. A close whose future is dropped mid-run, or
+    /// that fails, releases ownership, so a later caller finishes where it
+    /// left off and reaches the store. A caller on a worker does not wait:
+    /// the close waits for the pool's workers to stop, and one of them waiting
+    /// for the close would hold it up for the pool's whole shutdown deadline.
     async fn close_with(&self, compact: bool) -> Result<()> {
         self.closed.store(true, Ordering::SeqCst);
         self.closing.set();
@@ -1443,7 +1444,8 @@ impl DB {
                 };
                 let result = self.run_close(compact).await;
                 ends.finished = true;
-                self.close_state.store(2, Ordering::SeqCst);
+                self.close_state
+                    .store(if result.is_ok() { 2 } else { 0 }, Ordering::SeqCst);
                 self.close_changed.notify_waiters();
                 return result;
             }

@@ -484,7 +484,7 @@ pub struct NodeConfig {
     /// How long the node commits no write before it compacts its store;
     /// `None` keeps the database default, zero turns it off.
     pub compact_idle_after: Option<Duration>,
-    /// How long a clean close may spend compacting the store; `None` keeps
+    /// The soft deadline a clean close checks before each compaction slice; `None` keeps
     /// the database default, zero turns it off.
     pub compact_on_close_budget: Option<Duration>,
     /// Interval for the vector index rebuild and merge sweep; zero disables it.

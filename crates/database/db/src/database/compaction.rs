@@ -14,8 +14,9 @@
 //!   read or write waits on it;
 //! - a write, or a close, stops it before its next slice.
 //!
-//! A clean close runs the same compaction for a bounded time, so a node
-//! stopped right after a burst leaves a store without the dead bytes.
+//! A clean close runs the same compaction until a soft deadline, checked
+//! before each slice; planning and a slice already running may overrun it.
+//! A node stopped right after a burst leaves a store without the dead bytes.
 
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ use crate::DB;
 /// How long without a committed write before the node compacts its store.
 pub const DEFAULT_COMPACT_IDLE_AFTER: Duration = Duration::from_secs(60);
 
-/// How long a clean close may spend compacting the store.
+/// How long a clean close compacts the store, checked before each slice.
 pub const DEFAULT_COMPACT_ON_CLOSE_BUDGET: Duration = Duration::from_secs(10);
 
 /// How many times per idle period the task looks at the store's writes.
@@ -108,8 +109,9 @@ impl DB {
 
     /// Compacts `store` in slices until it is done, a write moves its count
     /// from `written`, or the database closes. A close that comes while a
-    /// slice runs does not wait for it: the slice ends on the engine's thread,
-    /// and the store stays claimed until it does.
+    /// slice runs drops this future; the slice ends on the engine's thread and
+    /// the store stays claimed until it does, so the close waits for the claim
+    /// before it compacts.
     pub(super) async fn compact_while_idle(&self, store: &storage::RegolithStore, written: u64) {
         let compaction = store.compact_in_slices(|| self.idle_may_resume(store, written));
         let closing = self.closing();
@@ -133,8 +135,12 @@ impl DB {
     /// the engine says one is due, until
     /// [`DbOptions::compact_on_close_budget`](crate::DbOptions::compact_on_close_budget)
     /// passes, checked before each slice. The planning pass and a slice
-    /// already running when the budget ends finish on their own threads.
-    /// The slices it finishes stay compacted when the budget ends it.
+    /// already running when the budget ends finish on their own threads. The
+    /// slices it finishes stay compacted when the budget ends it.
+    ///
+    /// If another compaction, or a slice a dropped one left running, still
+    /// holds the store's claim, the close waits for it within the budget and
+    /// then compacts the store if it is still due.
     pub(super) async fn compact_on_close(&self) {
         let Some(budget) = self.options.compact_on_close_budget() else {
             return;
@@ -145,7 +151,9 @@ impl DB {
     /// Compacts the store in slices while it is due, until `budget` by
     /// `clock` has passed, read before each slice: the planning pass and a
     /// slice already running when the deadline passes are not interrupted. A
-    /// budget too long for the clock to reach is no budget.
+    /// budget too long for the clock to reach is no budget. A claim another
+    /// compaction holds is waited for within the budget, and the store is
+    /// compacted once the claim ends if it is still due.
     pub(super) async fn compact_within<C>(&self, budget: Duration, clock: &C)
     where
         C: Clock,
@@ -157,9 +165,32 @@ impl DB {
             return;
         }
         let deadline = clock.now().checked_add(budget);
-        let resume = || deadline.is_none_or(|end| clock.now() < end);
-        if let Err(error) = store.compact_in_slices(resume).await {
-            tracing::warn!(%error, "Compacting the store as it closed failed");
+        loop {
+            let resume = || deadline.is_none_or(|end| clock.now() < end);
+            match store.compact_in_slices(resume).await {
+                Ok(storage::Compaction::Running) => {
+                    let watch = store.compaction_watch();
+                    match deadline {
+                        Some(end) => {
+                            let left = end.saturating_duration_since(clock.now());
+                            if left.is_zero()
+                                || workers::timeout(left, watch.until_free()).await.is_err()
+                            {
+                                return;
+                            }
+                        }
+                        None => watch.until_free().await,
+                    }
+                    if deadline.is_some_and(|end| clock.now() >= end) || !store.compaction_due() {
+                        return;
+                    }
+                }
+                Ok(_) => return,
+                Err(error) => {
+                    tracing::warn!(%error, "Compacting the store as it closed failed");
+                    return;
+                }
+            }
         }
     }
 

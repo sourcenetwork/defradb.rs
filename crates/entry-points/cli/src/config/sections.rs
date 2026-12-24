@@ -353,7 +353,9 @@ pub struct DatastoreConfig {
     /// reached. 0 turns it off. Default: 60.
     #[serde(default = "default_compact_idle_secs")]
     pub compact_idle_secs: u64,
-    /// Seconds a clean shutdown may spend compacting the store, when it
+    /// Soft deadline in seconds for compacting the store on a clean
+    /// shutdown, checked before each slice; planning and a slice already
+    /// running may overrun it, when it
     /// has been written since its last compaction. 0 turns it off.
     /// Default: 10.
     #[serde(default = "default_compact_on_close_secs")]

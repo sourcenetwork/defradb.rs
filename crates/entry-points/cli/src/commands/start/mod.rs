@@ -125,7 +125,9 @@ pub struct StartArgs {
     #[arg(long, value_name = "SECONDS", env = "DEFRA_COMPACT_IDLE_SECS")]
     pub compact_idle_secs: Option<u64>,
 
-    /// Seconds a clean shutdown may spend compacting the store
+    /// Soft deadline in seconds for compacting the store on a clean
+    /// shutdown, checked before each slice; planning and a slice already
+    /// running may overrun it
     /// (0 = never, default: 10)
     #[arg(long, value_name = "SECONDS", env = "DEFRA_COMPACT_ON_CLOSE_SECS")]
     pub compact_on_close_secs: Option<u64>,

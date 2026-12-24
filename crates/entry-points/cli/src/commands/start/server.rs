@@ -392,7 +392,8 @@ impl Node {
 }
 
 /// `options` with the node's compaction periods: how long without a write
-/// before the store is compacted, and how long a clean close may spend on it.
+/// before the store is compacted, and the soft deadline a clean close checks
+/// before each compaction slice.
 /// 0 turns the period off.
 pub(crate) fn compaction_options(
     options: db::DbOptions,

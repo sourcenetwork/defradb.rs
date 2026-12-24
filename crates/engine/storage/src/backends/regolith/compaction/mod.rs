@@ -85,9 +85,9 @@ impl CompactionWatch {
     /// The compactions in slices the store has begun and ended.
     pub fn counts(&self) -> CompactionCounts {
         CompactionCounts {
-            started: self.0.started.load(Ordering::Relaxed),
-            completed: self.0.completed.load(Ordering::Relaxed),
-            interrupted: self.0.interrupted.load(Ordering::Relaxed),
+            started: self.0.started.load(Ordering::Acquire),
+            completed: self.0.completed.load(Ordering::Acquire),
+            interrupted: self.0.interrupted.load(Ordering::Acquire),
         }
     }
 
@@ -105,6 +105,21 @@ impl CompactionWatch {
             let counts = self.counts();
             if until(counts) {
                 return counts;
+            }
+            changed.await;
+        }
+    }
+
+    /// Waits until no compaction, and no job a dropped compaction left
+    /// running, holds the store's claim. It waits as long as that takes: a
+    /// caller that must not wait forever bounds it with a deadline.
+    pub async fn until_free(&self) {
+        loop {
+            // Taken before the claim is read, so the claim ending between the
+            // two still wakes it.
+            let changed = self.0.changed.notified();
+            if !self.0.running.load(Ordering::Acquire) {
+                return;
             }
             changed.await;
         }
@@ -145,7 +160,7 @@ struct Attempt<'a> {
 impl<'a> Attempt<'a> {
     fn begin(state: &'a CompactionState) -> Self {
         telemetry::record_storage_event(StorageEvent::StoreCompactionStarted, 0);
-        state.started.fetch_add(1, Ordering::Relaxed);
+        state.started.fetch_add(1, Ordering::Release);
         state.changed.notify_waiters();
         Self {
             state,
@@ -156,7 +171,7 @@ impl<'a> Attempt<'a> {
     fn complete(mut self, freed: u64) {
         self.ended = true;
         telemetry::record_storage_event(StorageEvent::StoreCompactionCompleted, freed);
-        self.state.completed.fetch_add(1, Ordering::Relaxed);
+        self.state.completed.fetch_add(1, Ordering::Release);
         self.state.changed.notify_waiters();
     }
 }
@@ -165,7 +180,7 @@ impl Drop for Attempt<'_> {
     fn drop(&mut self) {
         if !self.ended {
             telemetry::record_storage_event(StorageEvent::StoreCompactionInterrupted, 0);
-            self.state.interrupted.fetch_add(1, Ordering::Relaxed);
+            self.state.interrupted.fetch_add(1, Ordering::Release);
             self.state.changed.notify_waiters();
         }
     }
