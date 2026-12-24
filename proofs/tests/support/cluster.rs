@@ -68,6 +68,14 @@ impl TestClusterBuilder {
         } else {
             None
         };
+        // Under a document policy every policy revision and block is signed:
+        // the node attests a caller whose key it does not hold, so it needs an
+        // identity of its own.
+        if self.local_acp && startup_identity.is_none() {
+            let identity = generate_identity(&self.binary)?;
+            spec.args
+                .extend(["--identity".to_owned(), identity.private_key_hex]);
+        }
         let node = spec.start()?;
         let url = node.url().to_owned();
         Ok(TestCluster {
