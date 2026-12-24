@@ -16,9 +16,7 @@ use query::limits::QueryLimits;
 use query::mutator::DocMutator;
 use query::sagax_bridge::{SagaxConfig, SagaxRuntime};
 use query::{FilterOrigin, QueryExecutor, QueryRequest, QueryResponse, QueryRunner};
-use schema::{
-    ChunkSource, CollectionVersion, IndexedFieldDescription, PolicyDescription, QuerySource,
-};
+use schema::{ChunkSource, CollectionVersion, IndexedFieldDescription, QuerySource};
 use serde_json::Value as JsonValue;
 use storage::RegolithStore;
 
@@ -398,7 +396,7 @@ fn a_text_the_entry_does_not_serve_gets_the_usual_answer_for_a_refused_caller() 
 }
 
 #[test]
-fn a_collection_with_a_policy_a_view_or_chunks_is_never_remembered() {
+fn a_collection_with_an_unbound_policy_cid_a_view_or_chunks_is_never_remembered() {
     workers::block_on(async {
         let db = seeded(6).await;
         let base: CollectionVersion =
@@ -410,8 +408,8 @@ fn a_collection_with_a_policy_a_view_or_chunks_is_never_remembered() {
         run(&control, QUERY).await;
         assert_eq!(rt.remembered_len(), 1, "a plain collection is remembered");
 
-        let mut policy = base.clone();
-        policy.policy = Some(PolicyDescription::new("policy", "resource"));
+        let mut unbound_policy_cid = base.clone();
+        unbound_policy_cid.policy_cid = Some("bafy-unbound-policy-cid".to_owned());
         let mut view = base.clone();
         view.query = Some(QuerySource::new(serde_json::json!({})));
         let mut chunks = base.clone();
@@ -419,7 +417,11 @@ fn a_collection_with_a_policy_a_view_or_chunks_is_never_remembered() {
             collection: "Parent".to_owned(),
             field_name: "body".to_owned(),
         });
-        for (kind, version) in [("policy", policy), ("view", view), ("chunks", chunks)] {
+        for (kind, version) in [
+            ("unbound_policy_cid", unbound_policy_cid),
+            ("view", view),
+            ("chunks", chunks),
+        ] {
             let rt = runtime(SagaxConfig::default());
             let runner = QueryRunner::new(fetcher(), vec![version]).with_sagax(rt.clone());
             let outcomes: Vec<String> = {

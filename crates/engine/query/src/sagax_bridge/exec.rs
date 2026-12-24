@@ -3,20 +3,19 @@
 use std::cell::RefCell;
 
 use sagax::{
-    ColumnData, DataChunk, KeptPlan, ParamValue, Result as SagaxResult, ResumeInput, RowEntry,
-    RowPage, RowSink, ScalarValue, SinkStatus, Step,
+    AccessGateMode, ColumnData, DataChunk, KeptPlan, ParamValue, Result as SagaxResult,
+    ResumeInput, RowEntry, RowPage, RowSink, ScalarValue, SinkStatus, Step,
 };
 use schema::CollectionVersion;
 use serde_json::{Map, Value as JsonValue};
 
+use super::access::{map_read_access_error, plan_session, QueryAccessContext};
 use super::lower::{
     ColumnRender, DocIdMode, LoweredQuery, OutputField, OutputFieldKind, OutputKind,
 };
 use super::{with_thread_workspace, SagaxRuntime};
 use crate::error::{QueryError, Result};
-use crate::fetcher::{
-    DocFetcher, RawDocEntry, RawDocStream, RAW_PAGE_MAX_BYTES, RAW_PAGE_MAX_DOCS,
-};
+use crate::fetcher::{DocFetcher, RawDocStream, RAW_PAGE_MAX_BYTES, RAW_PAGE_MAX_DOCS};
 use crate::mapper::AggregateType;
 use crate::plan::aggregate::SumOp;
 
@@ -445,42 +444,15 @@ fn format_top_level_aggregate(
 
 enum StreamDriveStep {
     NeedPage,
+    NeedAccessMask,
     Yield,
     Done,
 }
 
-fn step_run_with_page(
-    run: &mut sagax::QueryRun,
-    page: &[RawDocEntry],
-    page_id: u64,
-    doc_id_mode: DocIdMode,
-    sink: &mut JsonRowSink<'_>,
-) -> Result<StreamDriveStep> {
-    let entries: Vec<RowEntry<'_>> = page
-        .iter()
-        .map(|raw| RowEntry {
-            key: &[],
-            value: raw.raw_bytes.as_ref(),
-            doc_id: match doc_id_mode {
-                DocIdMode::Eager => raw.doc_id.as_deref().map(str::as_bytes),
-                _ => None,
-            },
-            deleted: raw.deleted,
-            version: raw.short_id,
-        })
-        .collect();
-    let step = run
-        .resume(
-            Some(ResumeInput::Page(RowPage {
-                page_id,
-                entries: &entries,
-            })),
-            WORK_BUDGET,
-            sink,
-        )
-        .map_err(|e| QueryError::execution(format!("sagax execution error: {e}")))?;
+fn map_step(step: Step) -> Result<StreamDriveStep> {
     Ok(match step {
         Step::NeedPage(_) => StreamDriveStep::NeedPage,
+        Step::NeedAccessMask(_) => StreamDriveStep::NeedAccessMask,
         Step::Yield => StreamDriveStep::Yield,
         Step::Done => StreamDriveStep::Done,
         Step::NeedKeys(_) | Step::Host(_) => {
@@ -489,6 +461,25 @@ fn step_run_with_page(
             ));
         }
     })
+}
+
+fn step_run_with_page(
+    run: &mut sagax::QueryRun,
+    row_page: RowPage<'_>,
+    pre_mask: Option<&[u64]>,
+    sink: &mut JsonRowSink<'_>,
+) -> Result<StreamDriveStep> {
+    let input = match pre_mask {
+        Some(mask) => ResumeInput::MaskedPage {
+            page: row_page,
+            mask,
+        },
+        None => ResumeInput::Page(row_page),
+    };
+    let step = run
+        .resume(Some(input), WORK_BUDGET, sink)
+        .map_err(|e| QueryError::execution(format!("sagax execution error: {e}")))?;
+    map_step(step)
 }
 
 fn step_run_continue(
@@ -498,27 +489,38 @@ fn step_run_continue(
     let step = run
         .resume(None, WORK_BUDGET, sink)
         .map_err(|e| QueryError::execution(format!("sagax execution error: {e}")))?;
-    Ok(match step {
-        Step::NeedPage(_) => StreamDriveStep::NeedPage,
-        Step::Yield => StreamDriveStep::Yield,
-        Step::Done => StreamDriveStep::Done,
-        Step::NeedKeys(_) | Step::Host(_) => {
-            return Err(QueryError::execution(
-                "unexpected NeedKeys/Host step in flat collection scan",
-            ));
-        }
-    })
+    map_step(step)
 }
+
+fn step_run_with_access_mask(
+    run: &mut sagax::QueryRun,
+    mask: &[u64],
+    sink: &mut JsonRowSink<'_>,
+) -> Result<StreamDriveStep> {
+    let step = run
+        .resume(Some(ResumeInput::AccessMask(mask)), WORK_BUDGET, sink)
+        .map_err(|e| QueryError::execution(format!("sagax execution error: {e}")))?;
+    map_step(step)
+}
+
+/// Maximum number of `(short_id, doc_id)` entries retained in memory for
+/// `DocIdMode::LateResolve` reuse across pages, bounding memory on large sorts.
+const MAX_LATE_DOC_ID_CACHE: usize = 4_096;
 
 /// Execute `prep` over bounded pages pulled from `stream`, yielding between
 /// pages and `Step::Yield` pauses and never holding `Workspace` across `.await`.
+/// Returns `Ok(false)` if an unsupported `AccessPlan` variant requires Volcano fallback.
+#[allow(clippy::too_many_arguments)]
 async fn run_prepared_stream(
     prep: &KeptPlan,
     params: &[ScalarValue],
     stream: &mut dyn RawDocStream,
     doc_id_mode: DocIdMode,
+    initial_page_docs: usize,
+    mut access_session: Option<Box<dyn acp::ReadAccessSession>>,
+    late_doc_id_cache: &mut rapidhash::RapidHashMap<u64, String>,
     sink: &mut JsonRowSink<'_>,
-) -> Result<()> {
+) -> Result<bool> {
     let mut inline = [ParamValue::Null; INLINE_PARAMS];
     let spilled: Vec<ParamValue<'_>>;
     let param_refs: &[ParamValue<'_>] = if params.len() <= INLINE_PARAMS {
@@ -530,27 +532,49 @@ async fn run_prepared_stream(
         spilled = params.iter().map(scalar_to_param).collect();
         &spilled
     };
+
+    let (access_mode, pre_bitset) = match access_session.as_mut() {
+        Some(session) => match plan_session(session.as_mut()).await? {
+            acp::AccessPlan::AllowAll => (AccessGateMode::AllowAll, None),
+            acp::AccessPlan::DenyAll => (AccessGateMode::DenyAll, None),
+            acp::AccessPlan::ShortIdBitset(mask) => (AccessGateMode::Filter, Some(mask)),
+            acp::AccessPlan::FilterPages => (AccessGateMode::Filter, None),
+            _ => return Ok(false),
+        },
+        None => (AccessGateMode::AllowAll, None),
+    };
+
     let mut run = with_thread_workspace(|ws| prep.start_in_workspace(ws, param_refs))
         .map_err(|e| QueryError::execution(format!("sagax start error: {e}")))?;
+    run.set_access_mode(access_mode);
 
-    let mut page_id: u64 = 1;
+    let mut page_id: u64 = 0;
+    let mut page_doc_cap = initial_page_docs.clamp(1, RAW_PAGE_MAX_DOCS);
     let mut eof = false;
+    let mut pre_mask_buf: Vec<u64> = Vec::new();
+    let mut short_id_buf: Vec<u64> = Vec::new();
+    let mut access_mask_buf: Vec<u64> = Vec::new();
     let mut next_step = step_run_continue(&mut run, sink);
-    loop {
+    'outer: loop {
         match next_step {
             Ok(StreamDriveStep::Done) => break,
             Ok(StreamDriveStep::Yield) => {
                 workers::yield_now().await;
                 next_step = step_run_continue(&mut run, sink);
             }
+            Ok(StreamDriveStep::NeedAccessMask) => {
+                next_step = Err(QueryError::execution(
+                    "AccessGate requested mask before any page was delivered",
+                ));
+                break;
+            }
             Ok(StreamDriveStep::NeedPage) => {
-                let page = if eof {
+                let want_docs = page_doc_cap;
+                page_doc_cap = page_doc_cap.saturating_mul(2).min(RAW_PAGE_MAX_DOCS);
+                let current_page = if eof {
                     Vec::new()
                 } else {
-                    match stream
-                        .next_page(RAW_PAGE_MAX_DOCS, RAW_PAGE_MAX_BYTES)
-                        .await
-                    {
+                    match stream.next_page(want_docs, RAW_PAGE_MAX_BYTES).await {
                         Ok(p) => {
                             if p.is_empty() {
                                 eof = true;
@@ -565,9 +589,129 @@ async fn run_prepared_stream(
                         }
                     }
                 };
-                let cur_page_id = page_id;
                 page_id = page_id.saturating_add(1);
-                next_step = step_run_with_page(&mut run, &page, cur_page_id, doc_id_mode, sink);
+                let pre_mask = if let Some(ref bitset) = pre_bitset {
+                    short_id_buf.clear();
+                    short_id_buf.extend(current_page.iter().map(|e| e.short_id));
+                    pre_mask_buf.resize(acp::words_for(short_id_buf.len()), 0);
+                    bitset.mask_short_ids(&short_id_buf, &mut pre_mask_buf);
+                    Some(pre_mask_buf.as_slice())
+                } else {
+                    None
+                };
+                // Build `entries` ONCE per fetched page so `RowPage::entries.as_ptr()` stays
+                // identical across every `Step::Yield` pause within this page (sagax Contract P).
+                let entries: Vec<RowEntry<'_>> = current_page
+                    .iter()
+                    .map(|raw| RowEntry {
+                        key: &[],
+                        value: raw.raw_bytes.as_ref(),
+                        doc_id: match doc_id_mode {
+                            DocIdMode::Eager => raw.doc_id.as_deref().map(str::as_bytes),
+                            _ => None,
+                        },
+                        deleted: raw.deleted,
+                        version: raw.short_id,
+                    })
+                    .collect();
+                let row_page = RowPage {
+                    page_id,
+                    entries: &entries,
+                };
+                next_step = step_run_with_page(&mut run, row_page, pre_mask, sink);
+                loop {
+                    match next_step {
+                        Ok(StreamDriveStep::Done) => break 'outer,
+                        Ok(StreamDriveStep::NeedPage) => continue 'outer,
+                        Ok(StreamDriveStep::Yield) => {
+                            workers::yield_now().await;
+                            if !entries.is_empty() {
+                                next_step = step_run_with_page(&mut run, row_page, pre_mask, sink);
+                            } else {
+                                next_step = step_run_continue(&mut run, sink);
+                            }
+                        }
+                        Ok(StreamDriveStep::NeedAccessMask) => {
+                            let Some(session) = access_session.as_mut() else {
+                                next_step = Err(QueryError::execution(
+                                    "AccessGate requested mask without active ReadAccessSession",
+                                ));
+                                break 'outer;
+                            };
+                            short_id_buf.clear();
+                            short_id_buf.extend_from_slice(run.pending_access_ids());
+                            let resolved_doc_ids = if session.requires_doc_ids() {
+                                if matches!(doc_id_mode, DocIdMode::Eager) {
+                                    let mut by_short =
+                                        rapidhash::RapidHashMap::with_capacity_and_hasher(
+                                            current_page.len(),
+                                            rapidhash::fast::RandomState::default(),
+                                        );
+                                    for entry in &current_page {
+                                        if let Some(ref id) = entry.doc_id {
+                                            by_short.insert(entry.short_id, id.as_str());
+                                        }
+                                    }
+                                    short_id_buf
+                                        .iter()
+                                        .map(|sid| by_short.get(sid).map(|s| (*s).to_owned()))
+                                        .collect()
+                                } else {
+                                    match stream.resolve_doc_ids(&short_id_buf).await {
+                                        Ok(ids) => ids,
+                                        Err(err) => {
+                                            next_step = Err(err);
+                                            break 'outer;
+                                        }
+                                    }
+                                }
+                            } else {
+                                Vec::new()
+                            };
+                            let candidates: Vec<acp::AccessCandidate<'_>> = short_id_buf
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &short_id)| acp::AccessCandidate {
+                                    short_id,
+                                    doc_id: resolved_doc_ids.get(i).and_then(Option::as_deref),
+                                })
+                                .collect();
+                            access_mask_buf.resize(acp::words_for(candidates.len()), 0);
+                            if let Err(err) = session
+                                .evaluate_mask(&candidates, &mut access_mask_buf)
+                                .await
+                                .map_err(map_read_access_error)
+                            {
+                                next_step = Err(err);
+                                break 'outer;
+                            }
+                            // Avoid double `systemstore` lookups under `DocIdMode::LateResolve`:
+                            // retain the resolved `_docID` strings for surviving rows only.
+                            if matches!(doc_id_mode, DocIdMode::LateResolve { .. })
+                                && !resolved_doc_ids.is_empty()
+                                && late_doc_id_cache.len() < MAX_LATE_DOC_ID_CACHE
+                            {
+                                for (i, (&sid, doc_opt)) in
+                                    short_id_buf.iter().zip(resolved_doc_ids).enumerate()
+                                {
+                                    if acp::get_bit(&access_mask_buf, i) {
+                                        if let Some(doc_id) = doc_opt {
+                                            late_doc_id_cache.insert(sid, doc_id);
+                                            if late_doc_id_cache.len() >= MAX_LATE_DOC_ID_CACHE {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            next_step = step_run_with_access_mask(&mut run, &access_mask_buf, sink);
+                        }
+                        Err(err) => {
+                            next_step = Err(err);
+                            break 'outer;
+                        }
+                    }
+                }
             }
             Err(err) => {
                 next_step = Err(err);
@@ -579,7 +723,7 @@ async fn run_prepared_stream(
     with_thread_workspace(|ws| {
         run.recycle_into(ws);
     });
-    next_step.map(|_| ())
+    next_step.map(|_| true)
 }
 
 /// Evaluate a filter-only prepared query plan against a single raw `DFV\x01` document slice
@@ -668,10 +812,19 @@ pub fn compile_collection_filter(
 pub(crate) async fn execute_lowered(
     lowered: &LoweredQuery,
     fetcher: &dyn DocFetcher,
+    access: Option<QueryAccessContext>,
 ) -> Result<Option<JsonValue>> {
+    // Symmetric guard: a policied plan must always carry a `QueryAccessContext`,
+    // and an ungated plan must never execute against a policied context.
+    if lowered.has_access_gate != access.is_some() {
+        return Ok(None);
+    }
+    let allow_limit_pushdown =
+        !lowered.has_access_gate || access.as_ref().is_some_and(QueryAccessContext::is_bypass);
     let need_eager_doc_id = matches!(lowered.doc_id_mode, DocIdMode::Eager);
 
     let mut stream = if let Some(ref ip) = lowered.index_scan {
+        let limit_hint = allow_limit_pushdown.then_some(ip.limit_hint).flatten();
         let Some(s) = fetcher
             .open_raw_index_stream(
                 &lowered.collection_name,
@@ -679,7 +832,7 @@ pub(crate) async fn execute_lowered(
                 &ip.params,
                 lowered.show_deleted,
                 need_eager_doc_id,
-                ip.limit_hint,
+                limit_hint,
             )
             .await?
         else {
@@ -687,13 +840,16 @@ pub(crate) async fn execute_lowered(
         };
         s
     } else {
+        let limit_hint = allow_limit_pushdown
+            .then_some(lowered.raw_scan_limit_hint)
+            .flatten();
         let Some(s) = fetcher
             .open_raw_collection_stream(
                 &lowered.collection_name,
                 &lowered.version_id,
                 lowered.show_deleted,
                 need_eager_doc_id,
-                lowered.raw_scan_limit_hint,
+                limit_hint,
             )
             .await?
         else {
@@ -702,21 +858,62 @@ pub(crate) async fn execute_lowered(
         s
     };
 
+    let scan_limit_hint = lowered
+        .index_scan
+        .as_ref()
+        .and_then(|ip| ip.limit_hint)
+        .or(lowered.raw_scan_limit_hint);
+    // Unfiltered scans with no LIMIT (including unfiltered index-ordered full scans)
+    // benefit from a single sequential visibility pass.
+    let full_scan_hint = !lowered.has_filter && scan_limit_hint.is_none();
+    let access_session = match access {
+        Some(ctx) => {
+            let Some(session) = ctx.open_session(stream.as_ref(), full_scan_hint) else {
+                let _ = stream.close().await;
+                return Ok(None);
+            };
+            Some(session)
+        }
+        None => None,
+    };
+    // For `LIMIT`/`OFFSET` scans without a selective `WHERE`, start with a tight
+    // page sized to the requested limit (growing exponentially up to `RAW_PAGE_MAX_DOCS`)
+    // so ACP evaluation doesn't overshoot by a full 256-doc page on `LIMIT 20`.
+    let initial_page_docs = if lowered.has_access_gate && !allow_limit_pushdown {
+        scan_limit_hint
+            .map(|hint| hint.clamp(16, RAW_PAGE_MAX_DOCS))
+            .unwrap_or(RAW_PAGE_MAX_DOCS)
+    } else {
+        RAW_PAGE_MAX_DOCS
+    };
+
+    let mut late_doc_id_cache =
+        rapidhash::RapidHashMap::with_hasher(rapidhash::fast::RandomState::default());
     let mut sink = JsonRowSink::new(&lowered.output, lowered.doc_id_mode);
-    if let Err(err) = run_prepared_stream(
+    match run_prepared_stream(
         &lowered.prepared,
         &lowered.params,
         stream.as_mut(),
         lowered.doc_id_mode,
+        initial_page_docs,
+        access_session,
+        &mut late_doc_id_cache,
         &mut sink,
     )
     .await
     {
-        let _ = stream.close().await;
-        if matches!(err, QueryError::IndexScanOutgrown) {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = stream.close().await;
             return Ok(None);
         }
-        return Err(err);
+        Err(err) => {
+            let _ = stream.close().await;
+            if matches!(err, QueryError::IndexScanOutgrown) {
+                return Ok(None);
+            }
+            return Err(err);
+        }
     }
 
     if let Some(value) = sink.non_finite {
@@ -750,19 +947,44 @@ pub(crate) async fn execute_lowered(
                 if !doc_id_keys.is_empty() {
                     let mut offset = 0;
                     for chunk in sink.late_short_ids.chunks(RAW_PAGE_MAX_DOCS) {
-                        let resolved = match stream.resolve_doc_ids(chunk).await {
-                            Ok(r) => r,
-                            Err(err) => {
-                                let _ = stream.close().await;
-                                return Err(err);
+                        let missing: Vec<u64> = chunk
+                            .iter()
+                            .copied()
+                            .filter(|sid| !late_doc_id_cache.contains_key(sid))
+                            .collect();
+                        let chunk_resolved = if !missing.is_empty() {
+                            let resolved = match stream.resolve_doc_ids(&missing).await {
+                                Ok(r) => r,
+                                Err(err) => {
+                                    let _ = stream.close().await;
+                                    return Err(err);
+                                }
+                            };
+                            let mut map = rapidhash::RapidHashMap::with_capacity_and_hasher(
+                                missing.len(),
+                                rapidhash::fast::RandomState::default(),
+                            );
+                            for (sid, doc_opt) in missing.into_iter().zip(resolved) {
+                                if let Some(doc_id) = doc_opt {
+                                    map.insert(sid, doc_id);
+                                }
                             }
+                            map
+                        } else {
+                            rapidhash::RapidHashMap::with_hasher(
+                                rapidhash::fast::RandomState::default(),
+                            )
                         };
-                        for (i, doc_id_opt) in resolved.into_iter().enumerate() {
+                        for (i, sid) in chunk.iter().enumerate() {
                             let Some(row_map) = sink.rows.get_mut(offset + i) else {
                                 break;
                             };
-                            let json_id =
-                                doc_id_opt.map(JsonValue::String).unwrap_or(JsonValue::Null);
+                            let json_id = late_doc_id_cache
+                                .get(sid)
+                                .or_else(|| chunk_resolved.get(sid))
+                                .cloned()
+                                .map(JsonValue::String)
+                                .unwrap_or(JsonValue::Null);
                             for key in &doc_id_keys {
                                 row_map.insert((*key).to_owned(), json_id.clone());
                             }

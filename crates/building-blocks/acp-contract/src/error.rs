@@ -1,0 +1,25 @@
+//! Errors returned by [`crate::ReadAccessSession`] implementations.
+
+use thiserror::Error;
+
+/// Error returned during read-access planning or batch bitmask evaluation.
+#[derive(Debug, Error)]
+pub enum ReadAccessError {
+    /// A strict access check failed because the backend could not produce an answer.
+    #[error("access check unavailable: {message}")]
+    Unavailable { retryable: bool, message: String },
+
+    /// A remote/external backend needs a prepared input fetched off the database worker
+    /// before this attempt can complete.
+    #[error("access check requires prepared input")]
+    NeedsInput {
+        /// Exact serialized request bytes for the host's prepared-input memo.
+        request: Vec<u8>,
+    },
+
+    /// Internal or storage failure while reading policy or tuple state.
+    #[error("access evaluation failed: {0}")]
+    Internal(String),
+}
+
+pub type ReadAccessResult<T> = std::result::Result<T, ReadAccessError>;

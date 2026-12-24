@@ -205,7 +205,7 @@ async function expectRequested(what: string, dirs: string[], wanted: string[]) {
 // than agreeing with the rules it derives. db reaches blockstore and kms with
 // default features off; orbis sits behind kms's optional threshold feature.
 const wasmCrates = [
-  "crates/building-blocks/car", "crates/building-blocks/chunk-split", "crates/building-blocks/crdt",
+  "crates/building-blocks/acp-contract", "crates/building-blocks/car", "crates/building-blocks/chunk-split", "crates/building-blocks/crdt",
   "crates/building-blocks/document", "crates/building-blocks/identity", "crates/building-blocks/inputs",
   "crates/building-blocks/telemetry", "crates/building-blocks/zanzibar", "crates/database/db",
   "crates/database/kms", "crates/engine/acp", "crates/engine/blockstore", "crates/engine/datastore",

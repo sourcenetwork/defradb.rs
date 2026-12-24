@@ -143,8 +143,18 @@ impl QueryRunner {
                         sagax,
                         fetcher.supports_index_queries(),
                     )? {
+                        let access = crate::sagax_bridge::access::QueryAccessContext::bind(
+                            &self.acp,
+                            caller_identity.clone(),
+                            self.context().dac_bypass(),
+                            self.context().strict_access_reads(),
+                            &collection,
+                            self.acp_registration_projection.clone(),
+                            self.retry_inputs.clone(),
+                        );
                         if let Some(val) =
-                            crate::sagax_bridge::exec::execute_lowered(&lowered, fetcher).await?
+                            crate::sagax_bridge::exec::execute_lowered(&lowered, fetcher, access)
+                                .await?
                         {
                             sagax.count_answered();
                             return Ok(val);

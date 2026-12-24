@@ -101,6 +101,8 @@ pub(crate) struct LoweredQuery {
     pub(crate) index_scan: Option<IndexPlan>,
     pub(crate) raw_scan_limit_hint: Option<usize>,
     pub(crate) show_deleted: bool,
+    pub(crate) has_filter: bool,
+    pub(crate) has_access_gate: bool,
 }
 
 mod quick_lower {
@@ -117,6 +119,7 @@ mod quick_lower {
         pub(super) need_doc_id_in_pipeline: bool,
         pub(super) need_doc_id_late: bool,
         pub(super) need_deleted_col: bool,
+        pub(super) need_short_id_in_pipeline: bool,
     }
 
     impl<'a> ScanColumns<'a> {
@@ -134,6 +137,7 @@ mod quick_lower {
                 need_doc_id_in_pipeline: false,
                 need_doc_id_late: false,
                 need_deleted_col: false,
+                need_short_id_in_pipeline: collection.policy.is_some(),
             }
         }
 
@@ -166,7 +170,10 @@ mod quick_lower {
         }
 
         pub(super) fn include_meta(&self) -> bool {
-            self.need_doc_id_in_pipeline || self.need_doc_id_late || self.need_deleted_col
+            self.need_doc_id_in_pipeline
+                || self.need_doc_id_late
+                || self.need_deleted_col
+                || self.need_short_id_in_pipeline
         }
 
         pub(super) fn doc_id_col(&self) -> u16 {
@@ -781,6 +788,12 @@ fn lower_top_level_aggregate(
             predicates: flatten_and_vec(pred),
         };
     }
+    if collection.policy.is_some() {
+        root = PlanNode::AccessGate {
+            input: Box::new(root),
+            id_col: meta_base + 2,
+        };
+    }
     root = PlanNode::Aggregate {
         input: Box::new(root),
         group_by: Vec::new(),
@@ -806,6 +819,7 @@ fn lower_top_level_aggregate(
         },
         index_plan,
         None,
+        target.filter.is_some(),
         PlanSpec {
             param_types: params.types,
             root,
@@ -999,6 +1013,12 @@ fn lower_group_by(
             predicates: flatten_and_vec(pred),
         };
     }
+    if collection.policy.is_some() {
+        root = PlanNode::AccessGate {
+            input: Box::new(root),
+            id_col: meta_base + 2,
+        };
+    }
     let aggregated = aggs
         .iter()
         .any(|spec| !matches!(spec.kind, AggregateKind::Count));
@@ -1044,6 +1064,7 @@ fn lower_group_by(
         },
         index_plan,
         None,
+        select.filter.is_some(),
         PlanSpec {
             param_types: params.types,
             root,
@@ -1211,6 +1232,13 @@ fn lower_flat_select(
         };
     }
 
+    if collection.policy.is_some() {
+        root = PlanNode::AccessGate {
+            input: Box::new(root),
+            id_col: meta_base + 2,
+        };
+    }
+
     root = wrap_sort_limit(
         root,
         effective_sort_keys,
@@ -1325,6 +1353,7 @@ fn lower_flat_select(
         },
         index_plan,
         raw_scan_limit_hint,
+        select.filter.is_some(),
         PlanSpec {
             param_types: params.types,
             root,
@@ -1420,10 +1449,19 @@ fn select_index_plan(
         return Some((None, false));
     }
 
+    let has_policy = collection.policy.is_some();
     let page_follows_scan = select.filter.is_none() && select.group_by.is_none();
-    let (limit, offset) = match &select.limit {
+    let (hint_limit, hint_offset) = match &select.limit {
         Some(page) if page_follows_scan => (page.limit, page.offset),
         _ => (None, 0),
+    };
+    // Never bake limit into `IndexScanParams::limit` on policied collections so
+    // non-bypass reads keep scanning past hidden documents; `IndexPlan::limit_hint`
+    // is applied only when `AccessPlan::AllowAll` holds at execution time.
+    let (scan_limit, scan_offset) = if has_policy {
+        (None, 0)
+    } else {
+        (hint_limit, hint_offset)
     };
 
     if let Some(ref filter) = select.filter {
@@ -1435,8 +1473,8 @@ fn select_index_plan(
                 best_index,
                 select.order_by.as_ref(),
                 &collection.fields,
-                limit,
-                offset,
+                scan_limit,
+                scan_offset,
             ) {
                 if looks_up_each_listed_value(&params) {
                     return None;
@@ -1446,7 +1484,7 @@ fn select_index_plan(
                     .as_ref()
                     .is_some_and(|o| can_be_ordered_by_filtered_index(o, best_index, filter).0);
                 let limit_hint = if provides_ordering {
-                    limit.map(|l| (l as usize).saturating_add(offset as usize))
+                    hint_limit.map(|l| (l as usize).saturating_add(hint_offset as usize))
                 } else {
                     None
                 };
@@ -1462,8 +1500,9 @@ fn select_index_plan(
         for index in &collection.indexes {
             let (can_order, needs_reverse) = can_be_ordered_by_index(order_by, index);
             if can_order {
-                let params = order_index_scan_params(index, needs_reverse, limit, offset);
-                let limit_hint = limit.map(|l| (l as usize).saturating_add(offset as usize));
+                let params = order_index_scan_params(index, needs_reverse, scan_limit, scan_offset);
+                let limit_hint =
+                    hint_limit.map(|l| (l as usize).saturating_add(hint_offset as usize));
                 return Some((Some(IndexPlan { params, limit_hint }), true));
             }
         }
@@ -1520,9 +1559,16 @@ fn build_lowered(
     output: OutputKind,
     index_scan: Option<IndexPlan>,
     raw_scan_limit_hint: Option<usize>,
+    has_filter: bool,
     spec: PlanSpec,
     params: Vec<ScalarValue>,
 ) -> Result<Option<LoweredQuery>> {
+    // Enforce the same policy-gating invariant on locally lowered plans as on
+    // P2P peer plans so no lowering path can ever emit an ungated policied scan.
+    let snap = runtime.bindings.load();
+    if !super::sharing::peer_plan_respects_policies(&spec.root, None, &snap) {
+        return Ok(None);
+    }
     let mut plan_bytes = Vec::new();
     encode_plan(&spec, &mut plan_bytes)
         .map_err(|e| crate::error::QueryError::execution(format!("sagax plan encode: {e}")))?;
@@ -1540,5 +1586,7 @@ fn build_lowered(
         index_scan,
         raw_scan_limit_hint,
         show_deleted: select.show_deleted,
+        has_filter,
+        has_access_gate: collection.policy.is_some(),
     }))
 }
