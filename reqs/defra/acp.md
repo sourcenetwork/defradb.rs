@@ -232,10 +232,10 @@ A backup whose active device starts again on another address learns that address
 # `defra.acp.vera_embedded_hybrid_route`: A host's shared endpoint carries hybrid switches and survives a restart
 
 - **Parents:** ["defra.acp"]
-- **Scenarios:** ["host::tests::a_hybrid_follow_goes_through_the_shared_endpoint_only_once_one_is_set", "host::tests::restart::a_restart_restores_the_shared_endpoint_on_the_new_node", "host::tests::restart::a_failed_route_restore_stops_the_restarted_node"]
+- **Scenarios:** ["host::tests::a_hybrid_follow_without_a_signed_route_is_refused_only_for_its_term", "host::tests::restart::a_restart_restores_the_shared_endpoint_on_the_new_node", "host::tests::restart::a_failed_route_restore_stops_the_restarted_node"]
 - **Scope:** "crate tests, not testo: the shared hybrid RPC endpoint is given to `HostedNode` by an embedding host, which no testo client type (in-process, rust-http, go-http, cli) can configure"
 
-A host that set a shared endpoint (`HostedNode::with_hybrid_rpc`, read back by `HostedNode::hybrid_rpc`) takes and follows a hybrid term authorization through it: a follow whose authorization carries no signed route is refused with `hybrid follower requires a signed RPC endpoint`, the node running on. Without an endpoint the authorization goes to the node directly, and a classical certificate always does. A node that `complete_switch`, `complete_follow` or `restart` starts again has the endpoint restored to its accepted term before the host's transports reach it; a restore that fails stops that node and fails the start.
+A host that set a shared endpoint (`HostedNode::with_hybrid_rpc`, read back by `HostedNode::hybrid_rpc`) takes and follows a hybrid term authorization through it. A follow whose authorization carries no signed route is not refused for the missing route: it is checked against the endpoint's term and reaches the node, which refuses it only as it refuses the same follow without an endpoint, and runs on. Without an endpoint the authorization goes to the node directly, and a classical certificate always does. A node that `complete_switch`, `complete_follow` or `restart` starts again has the endpoint restored to its accepted term before the host's transports reach it; a restore that fails stops that node and fails the start.
 
 # `defra.acp.vera_sealed_bulletin`: A Vera provider posts and reads sealed bulletins for certified readers
 
