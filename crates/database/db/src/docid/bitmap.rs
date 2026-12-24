@@ -10,12 +10,13 @@
 //! Disabling a root clears its bitmap and built marker in the patch transaction.
 //!
 //! The flag belongs to a collection root, not to one version: every version of
-//! a root carries the same value, which `patch_collection` enforces, and the
+//! a root carries the same value, which `patch_collection` and a re-add enforce, and the
 //! open rebuilds the root's bitmap when any of its versions carries it.
 
 use datastore::NamespaceView;
 use schema::CollectionVersion;
 use storage::corekv::Key;
+use storage::keys::systemstore::CollectionKey;
 use storage::keys::{DocIDBitmapBuiltKey, DocIDBitmapKey};
 use storage::merge::docid_bitmap::{
     live_documents, mark_deleted, mark_live, operand_from_ids, state_from_ids,
@@ -24,8 +25,6 @@ use storage::merge::docid_bitmap::{
 use crate::collection::loader::get_collection_with_lazy_load_query;
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
-
-const BACKFILL_MERGE_IDS: usize = 8_000;
 
 fn key(collection_short_id: u32) -> Vec<u8> {
     DocIDBitmapKey::new(collection_short_id).bytes()
@@ -100,77 +99,64 @@ where
         .map_err(Error::from)
 }
 
-/// Rebuild a collection's bitmap from its document rows and deletion markers,
-/// in the transaction of an open that no writer shares, then write the marker
-/// that lets a count read it.
-///
-/// The rebuild never trusts a stored bitmap: a key an earlier build wrote
-/// could hold marks of documents this store no longer has (a purge or a
-/// truncate between opens), and the state it replaces is one value, so the
-/// domain the merge folds over has no leftovers. `present` and `deleted` are
-/// the short IDs of the collection's rows and of its deletion markers.
-pub(crate) async fn rebuild(
-    datastore: &NamespaceView,
-    collection_short_id: u32,
-    present: impl IntoIterator<Item = u64>,
-    deleted: impl IntoIterator<Item = u64>,
-) -> Result<()> {
-    let key = key(collection_short_id);
-    let mut present = present.into_iter();
-    let mut deleted = deleted.into_iter();
-    // The first write sets the whole value, so an earlier build's marks are
-    // replaced rather than merged into: the domain the merge folds over has no
-    // leftovers. Later chunks are blind merges, so each operand stays under
-    // the store's value-size limit.
-    let mut written = false;
-    loop {
-        let mut batch_present = Vec::new();
-        let mut batch_deleted = Vec::new();
-        while batch_present.len() + batch_deleted.len() < BACKFILL_MERGE_IDS {
-            if let Some(doc_short_id) = present.next() {
-                batch_present.push(doc_short_id);
-            } else if let Some(doc_short_id) = deleted.next() {
-                batch_deleted.push(doc_short_id);
-            } else {
-                break;
-            }
-        }
-        if batch_present.is_empty() && batch_deleted.is_empty() {
-            break;
-        }
-        if written {
-            let operand = operand_from_ids(batch_present, batch_deleted);
-            datastore.merge(&key, &operand).await.map_err(Error::from)?;
-        } else {
-            let value = state_from_ids(batch_present, batch_deleted);
-            datastore.set(&key, &value).await.map_err(Error::from)?;
-            written = true;
-        }
-    }
-    if !written {
-        let value = state_from_ids(std::iter::empty::<u64>(), std::iter::empty::<u64>());
-        datastore.set(&key, &value).await.map_err(Error::from)?;
-    }
+/// Replace a collection's bitmap with an empty one and write the marker that
+/// lets a count read it. The open seeds the root's documents on top, in the
+/// same transaction, so marks an earlier build left never survive.
+pub(crate) async fn reset(datastore: &NamespaceView, collection_short_id: u32) -> Result<()> {
+    let empty = state_from_ids(std::iter::empty::<u64>(), std::iter::empty::<u64>());
+    datastore
+        .set(&key(collection_short_id), &empty)
+        .await
+        .map_err(Error::from)?;
     datastore
         .set(&built_key(collection_short_id), b"1")
         .await
         .map_err(Error::from)
 }
 
-/// Delete a collection's bitmap and marker, when it no longer keeps one.
-///
-/// Returns whether anything was deleted, so an open can skip the writes, and
-/// the transaction, for a root that never had a bitmap: a collection that never
-/// opted in costs nothing at open.
-pub(crate) async fn disable(datastore: &NamespaceView, collection_short_id: u32) -> Result<bool> {
-    let mut deleted = false;
+/// Delete the bitmap state a collection root has: its value and built marker.
+pub(crate) async fn disable(datastore: &NamespaceView, collection_short_id: u32) -> Result<()> {
     for key in [key(collection_short_id), built_key(collection_short_id)] {
         if datastore.get(&key).await.map_err(Error::from)?.is_some() {
             datastore.delete(&key).await.map_err(Error::from)?;
-            deleted = true;
         }
     }
-    Ok(deleted)
+    Ok(())
+}
+
+/// Start the root of `added`, a collection added again, without the bitmap its
+/// earlier life left, and give the versions that survived it `added`'s flag.
+pub(crate) async fn restart_root(
+    systemstore: &NamespaceView,
+    datastore: &NamespaceView,
+    added: &CollectionVersion,
+) -> Result<()> {
+    disable(datastore, added.resolved_root_id()).await?;
+    let versions = crate::definition::loader::get_collections_by_collection_id(
+        systemstore,
+        &added.collection_id,
+    )
+    .await?;
+    for mut version in versions {
+        if version.docid_bitmap == added.docid_bitmap {
+            continue;
+        }
+        version.docid_bitmap = added.docid_bitmap;
+        let data = serde_json::to_vec(&version).map_err(|error| {
+            Error::collection_schema_json(
+                format!(
+                    "failed to serialize schema version '{}'",
+                    version.version_id
+                ),
+                error,
+            )
+        })?;
+        systemstore
+            .set(&CollectionKey::new(&version.version_id).bytes(), &data)
+            .await
+            .map_err(Error::from)?;
+    }
+    Ok(())
 }
 
 /// Whether a collection root has either bitmap state key.

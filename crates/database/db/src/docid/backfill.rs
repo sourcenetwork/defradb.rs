@@ -76,11 +76,7 @@ struct Root {
 async fn pending_roots(txn: &crate::txn::DbTxn) -> Result<Vec<(u32, Root)>> {
     let systemstore = txn.systemstore()?;
     let mut iter = systemstore
-        .iterator(
-            IterOptions::new()
-                .with_prefix(CollectionKey::collection_prefix())
-                .with_validation(true),
-        )
+        .iterator(IterOptions::new().with_prefix(CollectionKey::collection_prefix()))
         .await
         .map_err(Error::from)?;
     let mut roots: RapidHashMap<u32, Root> = RapidHashMap::new();
@@ -117,7 +113,7 @@ async fn apply_root(txn: &BasicTxn, short_id: u32, root: &Root) -> Result<()> {
     let datastore = txn.datastore();
     if root.enabled {
         // The reset, marker and all seed chunks commit together, or none do.
-        super::bitmap::rebuild(&datastore, short_id, [], []).await?;
+        super::bitmap::reset(&datastore, short_id).await?;
         seed(
             &datastore,
             root,

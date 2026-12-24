@@ -4,8 +4,8 @@
 //! collection without `@docIDBitmap`: every one of them scans, and the counts
 //! are the scan's. The others carry the directive, and each count after the
 //! first open comes from the rebuilt bitmap, so a bitmap that disagrees with
-//! the documents fails the step. Go has no directive, so no scenario runs
-//! under go-http (it warns on the unknown directive and counts from the rows).
+//! the documents fails the step. Go refuses the unknown directive, so no
+//! scenario runs under go-http.
 
 use integration_test::actions::shared::Lens;
 use integration_test::actions::{
@@ -18,8 +18,7 @@ use integration_test::test_case::TestCase;
 use integration_test::{m, ClientType};
 use serde_json::json;
 
-/// The clients that know `@docIDBitmap`: Go treats it as an unknown, warned
-/// directive.
+/// The clients that know `@docIDBitmap`: Go refuses it as an unknown directive.
 const RUST: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
 fn plain_collection() -> Actions {

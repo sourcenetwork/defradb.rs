@@ -2,10 +2,11 @@
 A collection may reuse a root with retained rows. A bitmap that was not rebuilt
 cannot answer its count. Disabling a root clears the built marker, so rows
 created while disabled remain visible after enabling it again. A flag update
-also reaches every version, including a whole-version replacement.
+also reaches every version, including a whole-version replacement and a
+collection added again on the same root.
 Rust: collection/ops/create.rs create_collection_with_txn;
 definition/patch/docid_bitmap.rs apply_docid_bitmap_to_every_version;
-docid/bitmap.rs disable and count_in_txn, under crates/database/db/src.
+docid/bitmap.rs restart_root, disable and count_in_txn, under crates/database/db/src.
 -/
 namespace DocIDBitmapLifecycle
 -- A count trusts the bitmap only when its root opts in and a complete build exists.

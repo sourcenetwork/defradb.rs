@@ -289,7 +289,7 @@ impl crate::database::DB {
         // the next open, which rebuilds the bitmap before any writer exists.
         for collection_short_id in disabled_roots {
             let datastore = txn.datastore()?;
-            let _ = crate::docid::bitmap::disable(&datastore, collection_short_id).await?;
+            crate::docid::bitmap::disable(&datastore, collection_short_id).await?;
         }
         let present: RapidHashSet<&str> = new_versions
             .iter()

@@ -36,7 +36,7 @@
 \* Rust: crates/engine/storage/src/backends/regolith/merge/docid_bitmap.rs
 \* full, fold, live_documents, mark_live, mark_deleted, state_from_ids;
 \* crates/database/db/src/docid/bitmap.rs enabled, add, remove, remove_many,
-\* rebuild, disable, count_in_txn.
+\* reset, disable, count_in_txn.
 EXTENDS Naturals, FiniteSets
 
 \* The documents whose IDs can be marked.

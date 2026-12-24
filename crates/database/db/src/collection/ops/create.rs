@@ -120,8 +120,8 @@ impl crate::database::DB {
         )
         .await?;
 
-        let reused_root = schema.docid_bitmap
-            && crate::collection::load_persisted_collection_short_id(&systemstore, collection_id)
+        let reused_root =
+            crate::collection::load_persisted_collection_short_id(&systemstore, collection_id)
                 .await?
                 .is_some();
 
@@ -281,12 +281,10 @@ impl crate::database::DB {
 
         crate::document_projection::project_document(&(txn.datastore()?), &name, "").await?;
 
-        if schema.docid_bitmap {
-            if reused_root {
-                crate::docid::bitmap::disable(&txn.datastore()?, schema.root_id).await?;
-            } else {
-                crate::docid::bitmap::rebuild(&txn.datastore()?, schema.root_id, [], []).await?;
-            }
+        if reused_root {
+            crate::docid::bitmap::restart_root(&systemstore, &txn.datastore()?, &schema).await?;
+        } else if schema.docid_bitmap {
+            crate::docid::bitmap::reset(&txn.datastore()?, schema.root_id).await?;
         }
 
         if let Ok(cid) = cid::Cid::try_from(version_id.as_str()) {

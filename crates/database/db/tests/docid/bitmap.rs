@@ -14,7 +14,7 @@ use storage::keys::{DocIDBitmapBuiltKey, DocIDBitmapKey};
 use storage::merge::docid_bitmap::state_from_ids;
 use storage::RegolithStore;
 
-const PLAIN_SDL: &str = "type Users { name: String }";
+pub(super) const PLAIN_SDL: &str = "type Users { name: String }";
 pub(super) const BITMAP_SDL: &str = "type Users @docIDBitmap { name: String }";
 
 /// The version `sdl` defines, so a document built from it carries the same
@@ -372,6 +372,45 @@ fn a_patch_writes_the_flag_on_every_version_of_the_root() {
                 .unwrap(),
             Some(0)
         );
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.docid_bitmap.count")]
+fn a_document_created_through_the_datastore_is_counted_live() {
+    workers::block_on(async {
+        let db = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
+        db.add_collection(&RequestContext::ambient(), BITMAP_SDL)
+            .await
+            .unwrap();
+        create_user(&db, "alice").await;
+        let collection = db.get_collection("Users").unwrap().unwrap();
+
+        let txn = db.new_txn(false).await.unwrap();
+        {
+            let datastore = txn.datastore().unwrap();
+            let systemstore = txn.systemstore().unwrap();
+            let mut doc = Document::new(users(BITMAP_SDL));
+            doc.set("name", NormalValue::String("bob".to_owned()))
+                .unwrap();
+            let hash = multihash::Multihash::<64>::wrap(
+                defra_core::SHA2_256_CODE,
+                &<sha2::Sha256 as sha2::Digest>::digest(b"created-through-the-datastore"),
+            )
+            .unwrap();
+            doc.set_id(document::DocID::new_v0(cid::Cid::new_v1(0x55, hash)));
+            let doc_short_id = db::docid::map::next_doc_short_id(&systemstore)
+                .await
+                .unwrap();
+            collection
+                .create_with_datastore(&datastore, &doc, doc_short_id)
+                .await
+                .unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        assert_eq!(count(&db).await, Some(2));
     })
     .unwrap();
 }
