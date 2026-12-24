@@ -1,8 +1,7 @@
-//! In a collection with a policy, `_documentArrivals` hands a reader only the
-//! rows of documents it may read, and moves its cursor past the others
-//! (`defra.events.arrivals.visibility`).
+//! Arrival visibility and retention (`defra.events.arrivals`).
 
-use integration_test::actions::{Actions, AddDoc, Request};
+use integration_test::actions::shared::Filter;
+use integration_test::actions::{Actions, AddDoc, PurgeDocs, Request, Truncate};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use serde_json::json;
@@ -24,11 +23,16 @@ fn add(name: &str, capture: &str, seed: u64) -> Actions {
 }
 
 /// `_documentArrivals` of Users with `args`, as `seed` or as nobody.
-fn arrivals(args: &str, seed: Option<u64>, expected: serde_json::Value) -> Actions {
+fn arrivals<T>(args: T, seed: Option<u64>, expected: serde_json::Value) -> Actions
+where
+    T: Into<Text>,
+{
     Request {
-        request: Text::from(format!(
-            r#"query {{ _documentArrivals(collection: "Users", {args}) {{ head next entries {{ cursor docID }} }} }}"#
-        )),
+        request: Text::concat([
+            Text::from(r#"query { _documentArrivals(collection: "Users", "#),
+            args.into(),
+            Text::from(") { head next entries { cursor docID } } }"),
+        ]),
         expected_data: json!({ "_documentArrivals": expected }),
         common: Common {
             identity_seed: seed,
@@ -84,6 +88,111 @@ fn hidden_arrivals_are_passed_and_not_shown() {
         ),
         arrivals(r#"after: "0""#, None, page("2", "2", json!([]))),
         arrivals(r#"after: "0""#, Some(OWNER), page("2", "2", json!([]))),
+    ]);
+    let mut case = case(actions);
+    case.id = integration_test::scenario_id!();
+    case.execute();
+}
+
+fn by_id() -> Text {
+    Text::concat([
+        Text::from(r#"after: "0", docID: [""#),
+        Text::reference("bob"),
+        Text::from(r#"", ""#),
+        Text::reference("ann"),
+        Text::from(r#""]"#),
+    ])
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.arrivals.retention")]
+fn a_full_truncate_retires_arrivals_but_not_their_cursors() {
+    let mut actions = collection(false);
+    let recreated = || page("3", "3", json!([{ "cursor": "3", "docID": m::r("ann") }]));
+    actions.extend([
+        add("Ann", "ann", OWNER),
+        add("Bob", "bob", OWNER),
+        Truncate {
+            collection: "Users".into(),
+            ..Default::default()
+        }
+        .into(),
+        arrivals(r#"after: "0", limit: 1"#, None, page("2", "2", json!([]))),
+        arrivals(by_id(), None, page("2", "2", json!([]))),
+        add("Ann", "ann_again", OWNER),
+        arrivals(r#"after: "0", limit: 1"#, None, recreated()),
+        arrivals(r#"after: "2""#, None, recreated()),
+        arrivals(by_id(), None, recreated()),
+        arrivals(r#"after: "3""#, None, page("3", "3", json!([]))),
+    ]);
+    let mut case = case(actions);
+    case.id = integration_test::scenario_id!();
+    case.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.arrivals.retention")]
+fn a_delete_and_a_purge_keep_the_public_arrival() {
+    let mut actions = collection(false);
+    let original = || page("1", "1", json!([{ "cursor": "1", "docID": m::r("ann") }]));
+    actions.extend([
+        add("Ann", "ann", OWNER),
+        delete("ann"),
+        arrivals(r#"after: "0""#, None, original()),
+        PurgeDocs {
+            collection: "Users".into(),
+            doc_ids: vec![Text::reference("ann")],
+            expected_count: Some(1),
+            ..Default::default()
+        }
+        .into(),
+        arrivals(r#"after: "0""#, None, original()),
+        Truncate {
+            collection: "Users".into(),
+            ..Default::default()
+        }
+        .into(),
+        arrivals(r#"after: "0""#, None, page("1", "1", json!([]))),
+    ]);
+    let mut case = case(actions);
+    case.id = integration_test::scenario_id!();
+    case.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.arrivals.retention")]
+fn a_filtered_truncate_keeps_arrivals() {
+    let mut actions = collection(false);
+    let both = || {
+        page(
+            "2",
+            "2",
+            json!([
+                { "cursor": "1", "docID": m::r("ann") },
+                { "cursor": "2", "docID": m::r("bob") },
+            ]),
+        )
+    };
+    actions.extend([
+        add("Ann", "ann", OWNER),
+        add("Bob", "bob", OWNER),
+        Truncate {
+            collection: "Users".into(),
+            filter: Some(Filter {
+                kind: "map".into(),
+                value: Some(json!({ "_docID": { "_in": [m::r("ann")] } })),
+            }),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [{ "name": "Bob" }] }),
+            ..Default::default()
+        }
+        .into(),
+        arrivals(r#"after: "0""#, None, both()),
+        arrivals(by_id(), None, both()),
     ]);
     let mut case = case(actions);
     case.id = integration_test::scenario_id!();
