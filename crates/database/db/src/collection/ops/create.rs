@@ -46,6 +46,9 @@ impl crate::database::DB {
         // For views, regenerate version_id to include query_select in the CID
         // (matching Go's saveBlocks which includes querySelect in the delta).
         // This must happen before any systemstore writes that use version_id.
+        // The view's other types still name this one by the ID the parser gave
+        // it, kept here.
+        let mut parsed_version_id = None;
         if schema.query.is_some() {
             let (qs_bytes, qt_cid) = if let Some(ref qs) = schema.query {
                 let select_json = schema::query_select_json_bytes(&qs.query).unwrap_or_default();
@@ -91,6 +94,7 @@ impl crate::database::DB {
             ) {
                 let new_version_id = new_cid.to_string();
                 let old_version_id = schema.version_id.clone();
+                parsed_version_id = Some(old_version_id.clone());
                 schema.version_id = new_version_id.clone();
                 if schema.collection_id == old_version_id {
                     schema.collection_id = new_version_id;
@@ -257,6 +261,12 @@ impl crate::database::DB {
                     error = %e,
                     "Failed to generate collection block"
                 );
+            }
+        }
+
+        if schema.is_embedded_only {
+            if let Some(parsed) = parsed_version_id.as_deref() {
+                store_embedded_type_block(&blockstore, &schema.name, &field_cids, parsed).await?;
             }
         }
 
@@ -527,6 +537,47 @@ impl crate::database::DB {
             cache.publish_many(collections);
         })))?;
         Ok(finalized_schemas)
+    }
+}
+
+/// Stores the definition block of an embedded type under the ID the view's
+/// other types name it by: the type's definition without the view's query,
+/// which is what the parser hashed. A peer that receives the view fetches the
+/// type by that ID (`defra.view.sync.view_only.embedded_types`). It is the
+/// same name and field blocks the type's own version links, so it changes no
+/// ID; a block that does not hash to `parsed` is not stored.
+async fn store_embedded_type_block(
+    blockstore: &datastore::NamespaceView,
+    name: &str,
+    field_cids: &[cid::Cid],
+    parsed: &str,
+) -> Result<()> {
+    match schema::generate_collection_block_full_with_query(
+        Some(name),
+        field_cids,
+        1,
+        &[],
+        None,
+        None,
+        schema::Commitments::default(),
+    ) {
+        Ok(block) if block.cid.to_string() == parsed => blockstore
+            .set(&block.cid.to_bytes(), &block.bytes)
+            .await
+            .map_err(Error::from),
+        Ok(block) => {
+            tracing::warn!(
+                collection_name = %name,
+                parsed,
+                rebuilt = %block.cid,
+                "An embedded type's definition does not hash to the ID its view names it by"
+            );
+            Ok(())
+        }
+        Err(error) => {
+            tracing::warn!(collection_name = %name, %error, "Failed to generate an embedded type's block");
+            Ok(())
+        }
     }
 }
 

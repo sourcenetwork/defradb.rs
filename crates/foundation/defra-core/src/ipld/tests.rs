@@ -199,6 +199,36 @@ fn test_field_definition_delta_ipld_roundtrip_minimal() {
     }
 }
 
+/// A list relation's `isArray` survives both codecs, which write the same
+/// bytes; a single relation writes no `isArray` key at all, so its block keeps
+/// the bytes it had before the key existed (`FieldListFlag.single_is_legacy`).
+#[test]
+fn a_list_relation_flag_round_trips_and_a_single_one_writes_no_key() {
+    let single = FieldDefinitionDeltaPayload::new(1)
+        .with_name("book")
+        .with_crdt(0)
+        .with_collection_id("bafyreibook");
+    let list = single.clone().with_is_array(true);
+
+    for payload in [&single, &list] {
+        let block = Block::new(CrdtDelta::FieldDefinition(payload.clone()), vec![], vec![]);
+        let ipld = Ipld::try_from(&block).unwrap();
+        assert_eq!(Block::try_from(&ipld).unwrap().delta, block.delta);
+        let bytes = block.to_dag_cbor().unwrap();
+        assert_eq!(Block::from_dag_cbor(&bytes).unwrap().delta, block.delta);
+        assert_eq!(serde_ipld_dagcbor::to_vec(&ipld).unwrap(), bytes);
+    }
+
+    let Ipld::Map(map) = Ipld::from(&single) else {
+        panic!("a field delta is a map");
+    };
+    assert!(!map.contains_key("isArray"));
+    assert_ne!(
+        serde_ipld_dagcbor::to_vec(&single).unwrap(),
+        serde_ipld_dagcbor::to_vec(&list).unwrap()
+    );
+}
+
 #[test]
 fn test_field_definition_delta_ipld_roundtrip_full() {
     let delta = CrdtDelta::FieldDefinition(

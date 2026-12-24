@@ -327,4 +327,16 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/merge/field_definition_overlay.rs a_partial_field_block_keeps_the_name_and_crdt_the_field_holds",
     },
+    Property {
+        // A relation field that holds a list writes `isArray: true` in its
+        // field block and reads back as a list; a field without one writes no
+        // key, so its block and CID stay as they were before the key existed.
+        family: "Schema-evolution operations in the core",
+        name: "FieldListFlag.decode_encode / single_is_legacy / list_commits / legacyDecode_loses_list",
+        axis: Lean,
+        anchor: "crates/engine/query/src/sdl_parse/builder.rs SdlParser::build_collection; crates/foundation/schema/src/cid.rs field_to_delta_with_priority; crates/foundation/defra-core/src/block_delta.rs FieldDefinitionDeltaPayload; crates/database/db/src/merge/merge_handler/definition.rs DbMergeHandler::field_definition_to_description",
+        model_ref: "FieldListFlag (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/foundation/defra-core/src/ipld/tests.rs a_list_relation_flag_round_trips_and_a_single_one_writes_no_key",
+    },
 ];

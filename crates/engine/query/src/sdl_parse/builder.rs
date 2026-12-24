@@ -532,11 +532,23 @@ impl<'a> SdlParser<'a> {
             // - Secondary (non-primary) relation object fields
             // - Self-referencing relation object fields with empty RelativeID
             //   (Go's Delta() skips them because strconv.Atoi("") fails)
-            let field_id = if is_self_ref_relation || (kind.is_relation() && !is_primary) {
-                String::new()
-            } else {
-                generate_field_id(&parsed_field.name, &kind, crdt_type, pieces.as_ref())
-            };
+            //
+            // A list of an embedded type (an `interface`) is the exception: no
+            // field on the other side can carry it, so it has a field ID and a
+            // block of its own, which says it holds a list
+            // (`defra.view.sync.view_only.list_fields`).
+            let embeds_a_list = kind.is_relation()
+                && kind.is_array()
+                && self
+                    .type_defs
+                    .get(&parsed_field.field_type.base_type)
+                    .is_some_and(|target| target.is_interface);
+            let field_id =
+                if is_self_ref_relation || (kind.is_relation() && !is_primary && !embeds_a_list) {
+                    String::new()
+                } else {
+                    generate_field_id(&parsed_field.name, &kind, crdt_type, pieces.as_ref())
+                };
 
             let mut field =
                 FieldDescription::new(&field_id, &parsed_field.name, kind.clone(), crdt_type);
