@@ -89,9 +89,12 @@ Rust this stands for:
   peer, which `heard` follows, as `crates/database/pinc/src/serve.rs` `verify_signed_sender`
   checks for `PushLogRequest`;
 - `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a signed push the receiver will not take gets;
-- planned: module `p2p::message::view` (planned) with `ViewPush`, `ViewPullAnswer`,
-  `ViewGroupRequest`, `ViewGroupReply`, `ViewLeafSetRequest`, `ViewLeafSetReply`, the inline budget `VIEW_PUSH_INLINE_BUDGET`, and the
-  responder's page reader over `d/vi/` position keys (planned).
+- `crates/database/p2p/src/message/view.rs` `ViewRef` (`ViewRef`) and `ViewPullAnswer`
+  (`PullAnswer`, its `Served` read back by `ViewPullAnswer::served`), with `ViewPullRequest`,
+  the request the pull's stream opens with, signed and verified as every view message is;
+- planned: in the same module, `ViewPush`, `ViewGroupRequest`, `ViewGroupReply`,
+  `ViewLeafSetRequest`, `ViewLeafSetReply`, the inline budget `VIEW_PUSH_INLINE_BUDGET`, and
+  the responder's page reader over `d/vi/` position keys (#4710, #4711, #4717).
 -/
 namespace ViewSyncMessages
 

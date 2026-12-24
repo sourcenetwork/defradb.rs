@@ -1,18 +1,19 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "p2p, db (view pull and staging, #3647 stage 2, #3726)";
+pub(super) const CRATES: &str = "views, db, pinc, p2p-adapter (view pull and staging, #3647 stage 3, #4707)";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
-        // The pull is not written yet (#3726); the model is its contract. One
-        // group, one pull at a time, two responders whose trees move between
-        // the answer and the fetches. Admission needs the header and every
-        // item; the reclaim page validates the marker admission deletes.
+        // One group, one pull at a time, two responders whose trees move
+        // between the answer and the fetches. Admission needs the header and
+        // every item. A pull holds what it fetched in memory until admission;
+        // the staging markers and their reclaim are the push's and the
+        // switch's (#4711, #4708).
         family: "View pull and staging",
         name: "AdmittedComplete / StagedExact / ItemsAccounted / AncestorHeaderKept / OnlyValidStored: no partial version is a head, reclaim never drops an admitted version's items and keeps an ancestor's header, the staged count equals the marker keys, and nothing invalid is stored",
         axis: Tla,
-        anchor: "crates/database/p2p/src/message/car.rs CarFetchRequest::selective_blocks; crates/database/p2p/src/sync/receive_gate.rs",
+        anchor: "crates/database/views/src/sync/received.rs Assembly::blocks, Assembly::complete; crates/database/views/src/sync/admit.rs admit_versions",
         model_ref: "MC_ViewPull_{Green,Green_Pushed,Green_Deferred,Green_Fail,Green_Maintain,Green_BadCopy,Red_Unchecked,Red_PartialAdmit,Red_ReclaimUnvalidated,Red_DropAncestorHeader,Red_StagedBlind,Red_ItemsUnrecorded}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -24,7 +25,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View pull and staging",
         name: "SyncNoAbsence / FullPullComplete / SwitchFromServedTree / AbandonedFrozen / GenDefPure: a sync pull never removes on absence, a full pull switches only complete and from a served tree, and an abandoned generation takes no admission",
         axis: Tla,
-        anchor: "crates/foundation/prolly/src/tree.rs Tree::root; crates/foundation/prolly/src/diff.rs diff",
+        anchor: "crates/database/views/src/sync/answer.rs pull_answer; crates/database/views/src/sync/received.rs Assembly::entries; crates/surfaces/p2p-adapter/src/view_pull/puller.rs ViewPuller::sync; crates/database/views/src/sync/target.rs pull_target",
         model_ref: "MC_ViewPull_{Green,Green_Pushed,Green_Deferred,Green_Fail,Red_ActOnAbsence,Red_CompleteOnWalk,Red_AnswerFromBuilding,Red_NoGenCheck}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -38,7 +39,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View pull and staging",
         name: "NoLaggingHead / AncestorNeverServed / SwitchCompletes: no head is an ancestor of another head unless the history between them is invalid or unavailable, an ancestor is never served, and with the existence check's exception every building generation eventually serves",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/receive_gate.rs",
+        anchor: "crates/database/views/src/sync/ancestry.rs Headers::is_ancestor, missing_ancestors; crates/database/views/src/sync/admit.rs admit_versions",
         model_ref: "MC_ViewPull_{Green,Green_Pushed,Green_Deferred,Green_Live,Green_BadHistory,Green_NoHistory,Red_AsWritten_LocalWalk,Red_NoException,Red_AsWritten_AncAnyGen,Red_WaitForHistory}.cfg",
         tiers: &[Boundary],
         bound_by: "",

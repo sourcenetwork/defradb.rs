@@ -79,7 +79,7 @@ impl PincPeer {
         config: PincPeerConfig,
     ) -> crate::Result<Self> {
         let PincPeerConfig {
-            endpoint,
+            mut endpoint,
             edge,
             document_acp,
             strict_replicated_doc_access,
@@ -100,6 +100,13 @@ impl PincPeer {
             return Err(crate::Error::ZeroGovernanceSweepInterval);
         }
 
+        // Views are pulled under their own tag, answered from the database.
+        endpoint
+            .stream_protocols
+            .push(crate::view_pull::view_pull_registration(
+                Arc::clone(&database),
+                defra_pinc::MessageSigner::from_seed(&endpoint.seed)?,
+            ));
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
         let dyn_transport = p2p::DynTransport::from_transport(transport.clone());
@@ -351,6 +358,11 @@ impl PincPeer {
         )
         .await;
         p2p::model_trace!(RestoreReplicators);
+        let view_puller = Arc::new(crate::view_pull::ViewPuller::new(
+            Arc::clone(&database),
+            transport.clone(),
+            transport.message_signer(),
+        ));
         let mut adapter = PincP2PAdapter::with_full_context(
             transport.clone(),
             Arc::clone(&coordinator),
@@ -358,7 +370,8 @@ impl PincPeer {
             event_bus,
             Some(version_syncer),
             db::node_access_checker(database),
-        );
+        )
+        .with_view_puller(view_puller);
         if let Some(options) = replicator_push_options {
             adapter = adapter.with_replicator_push_options_state(options);
         }

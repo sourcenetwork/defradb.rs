@@ -4,44 +4,14 @@
 //! Each is a DAG-CBOR map whose fields are declared in DAG-CBOR's canonical
 //! key order (shorter keys first, then bytewise), so its bytes are its
 //! canonical form, and each carries the signer's three fields
-//! ([`SignedMessage`]). A node is named by the CID of its encoding: CIDv1, raw
+//! ([`SignedMessage`](super::SignedMessage)). A node is named by the CID of its encoding: CIDv1, raw
 //! codec, SHA-256, as the prolly-node store names it.
 
 use cid::Cid;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
-use super::signed::SignedMessage;
-
-/// Implements [`SignedMessage`] over a message's `sender_id`, `pubkey` and
-/// `signature` fields.
-macro_rules! signed_fields {
-    ($message:ty) => {
-        impl SignedMessage for $message {
-            fn sender_id(&self) -> &str {
-                &self.sender_id
-            }
-
-            fn pubkey(&self) -> &[u8] {
-                &self.pubkey
-            }
-
-            fn signature(&self) -> &[u8] {
-                &self.signature
-            }
-
-            fn set_signer(&mut self, sender_id: String, pubkey: Vec<u8>, signature: Vec<u8>) {
-                self.sender_id = sender_id;
-                self.pubkey = pubkey;
-                self.signature = signature;
-            }
-
-            fn replace_signature(&mut self, signature: Vec<u8>) -> Vec<u8> {
-                std::mem::replace(&mut self.signature, signature)
-            }
-        }
-    };
-}
+use super::signed::signed_fields;
 
 /// Asks for the root of the tree `tree` names, an opaque selector the
 /// responder's tree source reads.
@@ -181,7 +151,7 @@ mod tests {
     use multihash_codetable::{Code, MultihashDigest};
 
     use super::*;
-    use crate::message::signed::{decode_signed, encode_signed, signing_bytes};
+    use crate::message::signed::{decode_signed, encode_signed, signing_bytes, SignedMessage};
 
     fn cid(seed: u8) -> Cid {
         Cid::new_v1(0x55, Code::Sha2_256.digest(&[seed]))

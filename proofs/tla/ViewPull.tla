@@ -112,16 +112,39 @@
 \* whose version is already a head or an ancestor of one in its generation
 \* (Superseded), and fetches only the rest.
 \*
-\* Rust anchors. The pull is not written yet (#3726); planned: a module
-\* view_pull under crates/database/p2p/src/sync/ (answer, walk, item and
-\* header fetch, admission), and modules staging (d/vt/ markers, the staged
-\* count) and reclaim (the sweep's reclaim cases) under
-\* crates/database/db/src/view/. Existing code they build on:
-\* crates/foundation/prolly/src/diff.rs diff, crates/foundation/prolly/src/tree.rs
-\* Tree::root, crates/database/p2p/src/message/car.rs CarFetchRequest
-\* (selective_blocks), crates/database/p2p/src/sync/receive_gate.rs, and the
-\* generic contract proofs/tla/ProllySync.tla, whose root-as-entries
-\* abstraction this model reuses (a snapshot is its entries).
+\* Rust anchors.
+\* * Answer: crates/database/views/src/sync/answer.rs pull_answer (from the
+\*   serving tree as one snapshot: AnswerFrom = "Serving") and served_blocks,
+\*   served on the pull's stream by crates/surfaces/p2p-adapter/src/view_pull/source.rs
+\*   ViewPullSource::answer and ViewPullNodes::page.
+\* * Pull: crates/surfaces/p2p-adapter/src/view_pull/puller.rs
+\*   ViewPuller::pull_from and Run::walk (the walk over
+\*   crates/foundation/prolly/src/diff.rs and the pinc prolly pull, a page of
+\*   differences at a time; an entry only the local tree has is never acted
+\*   on: ActOnAbsence = FALSE), Run::fetch (items and headers without
+\*   recursion), Run::admit (the ancestry headers, fetched at the edge before
+\*   the admission transaction: Walk = "Fetch"); ViewPuller::sync, the
+\*   sync_documents call (it completes only once every entry is admitted or
+\*   superseded: CompletionTest = "Snapshot").
+\* * Whole versions and the checks: crates/database/views/src/sync/received.rs
+\*   Assembly (AdmitComplete, CheckValid) and check_ancestor.
+\* * Ancestry: crates/database/views/src/sync/ancestry.rs Headers::is_ancestor
+\*   and missing_ancestors; a header nobody supplies ends the walk and the
+\*   version competes (OnMissing = "Compete").
+\* * Admission: crates/database/views/src/sync/admit.rs admit_versions (into
+\*   every live generation of the definition, read with a validated get of the
+\*   generation record: CheckGen) and Group::admit (Merge); their generations
+\*   from crates/database/views/src/sync/target.rs pull_target.
+\* * Staging: a pull stores nothing before it admits a version: a version it
+\*   fetched is held at the edge, in memory, until its admission stores it
+\*   whole, so a call that ends drops what it fetched (its claim lets go) and
+\*   writes no marker. planned: the d/vt/ markers, the staged count and the
+\*   reclaim cases for pushes (#4711) and for a switch's attempts across
+\*   restarts (#4708), under crates/database/views/src/.
+\* Existing code they build on: crates/foundation/prolly/src/tree.rs
+\* Tree::root, crates/database/p2p/src/sync/receive_gate.rs, and the generic
+\* contract proofs/tla/ProllySync.tla, whose root-as-entries abstraction this
+\* model reuses (a snapshot is its entries).
 EXTENDS Integers, FiniteSets
 
 \* How many generations the puller can ever allocate.

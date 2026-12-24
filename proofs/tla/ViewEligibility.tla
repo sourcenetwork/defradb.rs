@@ -96,7 +96,14 @@
 \*                                                  definition's eligibility)
 \*   crates/database/views/src/eligibility/watch.rs SyncWatch::observe (logs once when a commit
 \*                                                  makes a view ineligible by its definitions)
-\*   crates/database/db/src/view/sync_eligibility.rs DB::view_sync_refusal, DB::observe_view_sync
+\*   crates/database/db/src/view/sync_eligibility.rs DB::view_sync_refusal, DB::observe_view_sync,
+\*                                                  DB::view_generation_refusal_in (a send's and a
+\*                                                  pull answer's check: the view's, then GenOk),
+\*                                                  DB::view_take_refusal_in (a pull's take check)
+\*   crates/database/db/src/view/pull.rs            DB::view_pull_answer (answers no definition of
+\*                                                  a view ineligible here or in the served
+\*                                                  generation), DB::view_pull_local (takes nothing
+\*                                                  into an ineligible generation)
 \*   crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs refuse_unsyncable_views,
 \*                                                  refuse_unsyncable_view_pull (the add and
 \*                                                  SyncDocuments refusals)

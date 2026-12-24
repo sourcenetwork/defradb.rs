@@ -16,11 +16,14 @@ use serde_bytes::ByteBuf;
 
 use super::{build, protocol, Nodes, TREE};
 use crate::prolly_pull::{
-    node_cid, node_hash, ProllyExchange, Pull, MAX_NODES_PER_REQUEST, MAX_PULL_NODE_BYTES,
+    node_cid, node_hash, NodeSource, ProllyExchange, Pull, PullHandler, TreeSource,
+    MAX_NODES_PER_REQUEST, MAX_PULL_BLOCK_BYTES, MAX_PULL_BLOCK_REPLY, MAX_PULL_NODE_BYTES,
     MAX_PULL_REPLY, NODE_PAGE_BYTES,
 };
 use crate::tests::{connect, loopback, run, seed, TestNode};
-use crate::{wire, Error, InboundStream, MessageSigner, PincEndpointConfig, StreamHandler};
+use crate::{wire, Error, InboundStream, MessageSigner, PincEndpointConfig, Result, StreamHandler};
+use p2p::transport::PeerId;
+use rapidhash::{HashMapExt, RapidHashMap};
 
 /// The one way a [`Faulty`] responder breaks its reply.
 #[derive(Clone, Copy)]
@@ -254,4 +257,119 @@ fn every_full_page_fits_the_reply_limit() {
     let biggest = reply_bytes(largest, MAX_PULL_NODE_BYTES);
     assert!(biggest <= MAX_PULL_REPLY, "{biggest} bytes");
     assert!(reply_bytes(1, MAX_PULL_NODE_BYTES) <= MAX_PULL_REPLY);
+}
+
+#[test]
+fn a_lone_block_at_the_message_limit_fits_its_reply_limit() {
+    assert!(reply_bytes(1, MAX_PULL_BLOCK_BYTES) <= MAX_PULL_BLOCK_REPLY);
+}
+
+/// Serves one tree, and blocks beside it by CID.
+struct WithBlocks {
+    root: Hash,
+    nodes: Arc<Nodes>,
+    blocks: Arc<RapidHashMap<Cid, Vec<u8>>>,
+}
+
+struct BlockNodes {
+    nodes: Arc<Nodes>,
+    blocks: Arc<RapidHashMap<Cid, Vec<u8>>>,
+}
+
+#[async_trait]
+impl TreeSource for WithBlocks {
+    type Exchange = ProllyExchange;
+    type Nodes = BlockNodes;
+
+    async fn answer(
+        &self,
+        _peer: &PeerId,
+        _request: &ProllyRootRequest,
+    ) -> Result<(ProllyRootAnswer, Option<BlockNodes>)> {
+        Ok((
+            ProllyRootAnswer::serving(Some(node_cid(&self.root))),
+            Some(BlockNodes {
+                nodes: Arc::clone(&self.nodes),
+                blocks: Arc::clone(&self.blocks),
+            }),
+        ))
+    }
+}
+
+#[async_trait]
+impl NodeSource for BlockNodes {
+    async fn node(&mut self, hash: &Hash) -> Result<Option<Vec<u8>>> {
+        Ok(self.nodes.0.get(hash).map(|node| node.encode()))
+    }
+
+    async fn block(&mut self, cid: &Cid) -> Result<Option<Vec<u8>>> {
+        Ok(self.blocks.get(cid).cloned())
+    }
+}
+
+fn block_cid(n: u8) -> Cid {
+    Cid::new_v1(0x71, *node_cid(&Hash::of(&[n])).hash())
+}
+
+#[test]
+fn a_block_up_to_the_message_limit_is_fetched_alone_and_one_past_it_is_refused() {
+    run(async {
+        let mut nodes = Nodes::default();
+        let tree = build(&mut nodes, None).await;
+        let sizes = [
+            2 * 1024 * 1024,
+            10,
+            MAX_PULL_BLOCK_BYTES,
+            MAX_PULL_BLOCK_BYTES + 1,
+        ];
+        let mut blocks = RapidHashMap::new();
+        for (n, size) in sizes.iter().enumerate() {
+            blocks.insert(block_cid(n as u8), vec![n as u8; *size]);
+        }
+        let seed = seed();
+        let source = WithBlocks {
+            root: tree.root().unwrap(),
+            nodes: Arc::new(nodes.clone()),
+            blocks: Arc::new(blocks),
+        };
+        let handler = PullHandler::new(source, MessageSigner::from_seed(&seed).unwrap());
+        let mut config = PincEndpointConfig::new(seed, loopback());
+        config.max_connections = 8;
+        config.stream_protocols = vec![(protocol(), Arc::new(handler))];
+        let server = TestNode::with_config(config).await;
+        let opener = TestNode::spawn().await;
+        connect(&opener.transport, &server.transport).await;
+        let (_, pull) = Pull::open::<ProllyExchange>(
+            &opener.transport,
+            &server.id,
+            Vec::new(),
+            &protocol(),
+            &opener.transport.message_signer(),
+            ProllyRootRequest::new(TREE.to_vec()),
+        )
+        .await
+        .unwrap();
+        let mut walk = pull
+            .walk(&nodes, &tree, NonZeroUsize::new(8).unwrap())
+            .await
+            .unwrap();
+        assert!(walk
+            .next(&mut Vec::new(), NonZeroUsize::new(64).unwrap())
+            .await
+            .unwrap());
+        let fetched = walk
+            .fetch_blocks((0..3).map(block_cid).collect())
+            .await
+            .unwrap();
+        let lengths: Vec<_> = fetched.iter().map(|(_, bytes)| bytes.len()).collect();
+        assert_eq!(lengths, sizes[..3]);
+        let refused = walk.fetch_blocks(vec![block_cid(3)]).await;
+        assert!(
+            matches!(refused, Err(Error::PullUnanswered { .. })),
+            "a block past the message limit was answered: {refused:?}"
+        );
+        drop(walk);
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
 }

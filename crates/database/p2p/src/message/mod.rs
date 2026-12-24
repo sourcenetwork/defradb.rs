@@ -39,6 +39,7 @@ mod pushlog;
 mod se;
 mod signed;
 mod traits;
+mod view;
 
 // Re-export all public types
 pub use branchable::{BranchableSyncReply, BranchableSyncRequest};
@@ -58,6 +59,7 @@ pub use se::{
 };
 pub use signed::{decode_signed, encode_signed, signing_bytes, SignedMessage};
 pub use traits::Message;
+pub use view::{ViewPullAnswer, ViewPullRequest, ViewRef, ViewServed};
 
 // Re-export CBOR helpers for use by other modules that need wire compatibility
 pub use cbor::{nullable_bytes, optional_bytes, vec_of_bytes};

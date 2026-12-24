@@ -14,8 +14,13 @@ that would take the page past 1 MiB of node bytes; the first node it holds alway
 page is never empty while the responder holds the next node. prolly caps no item, so the pull
 states a contract for the trees it carries: every item at most 4 KiB, so every node at most
 its level byte and count, a chunk's 64 KiB cap and one last item (`maxNodeBytes`), which fits
-a page alone. The responder refuses to send a node past that cap, so every page it sends is
-within 1 MiB, and the reply around it fits the opener's reply limit. The requester takes the
+a page alone. The same stream also carries blocks beside the tree, named by CIDs that name no
+node (`NodeSource::block`); a block may be up to the 16 MiB message limit document sync works
+under, and one that alone passes the page budget goes in a reply of its own. The responder
+refuses to send a node past the node cap or a block past the message limit, so every page of
+nodes it sends is within 1 MiB and every page at all is within 16 MiB, and the reply around it
+fits the opener's limit for what it asked: `MAX_PULL_REPLY` for nodes, `MAX_PULL_BLOCK_REPLY`
+for blocks. The requester takes the
 page: every pair must name the next node of its queue, and its bytes must hash to that node's
 hash. It pops what it took and asks again for the rest, until the queue is empty. A reply it
 does not take fails the pull with one of two errors: `PullNodeMissing` for an empty page, and
@@ -36,8 +41,8 @@ holds, and the CBOR codec between them. What must never happen:
 - a page that is not a run from the front of the request, holds a node the responder does not
   hold, passes the budget with more than one node, or is empty while the responder holds the
   first node asked for;
-- a page from a tree within the contract that passes 1 MiB, or a reply around it that the
-  opener's reply limit refuses;
+- a page of tree nodes within the contract that passes 1 MiB, a page that passes 16 MiB, or a
+  reply around either that the opener's limit for it refuses;
 - a request for more than 1024 nodes answered;
 - the requester taking a node it did not ask for, out of order, twice, or whose bytes do not
   hash to the node it names;
@@ -56,10 +61,11 @@ The proofs:
   from the peer whose key signed it;
 - `serve_refuses_too_many`, `serve_answers`, `answer_within_or_single`: a request for more
   than 1024 nodes gets no page, and every page sent is within 1 MiB of node bytes or one node;
-- `maxNode_within_page`, `page_within_bounded`, `answer_within`, `answer_fits_reply`: the
-  largest node the contract allows fits a page alone, so a page from a tree within it is always
-  within 1 MiB, and the reply carrying it fits `MAX_PULL_REPLY`, given the codec's envelope
-  bound (`hframe`);
+- `maxNode_within_page`, `page_within_block`, `page_within_or_lone`, `page_within_bounded`,
+  `answer_within`, `answer_within_block`, `answer_fits_reply`, `answer_fits_block_reply`: the
+  largest node the contract allows fits a page alone, so a page of nodes is always within 1 MiB
+  and its reply fits `MAX_PULL_REPLY`; any page, a lone block included, is within 16 MiB and its
+  reply fits `MAX_PULL_BLOCK_REPLY`, given the codec's envelope bound (`hframe`);
 - `page_prefix`, `page_held`, `page_within_or_single`, `page_starts`, `page_empty_iff`,
   `page_takes_all`: a page is a run from the front of the request of nodes the responder holds,
   within the budget unless it is one node alone, starts with the first node when that one is
@@ -83,9 +89,11 @@ What the model trusts. The CBOR codec's contract (`hser`), as `ViewSyncMessages`
 (`hashOf`, SHA-256). That a reply of at most 1024 nodes takes at most 64 KiB past its node
 bytes (`hframe`: the CIDs, the lengths and the signer's fields), which the Rust test
 `every_full_page_fits_the_reply_limit` checks. That the trees a pull serves keep the item
-contract (`Source.Bounded`): the view-level tree's items are at most 138 bytes. What it leaves
-out: the four-byte frame itself and `MAX_PULL_REQUEST`, the deadlines, and the walk's own
-checks on an accepted node (level, order, key bounds), which `ProllyRemoteWalk.lean` proves.
+contract (`Source.Bounded`): the view-level tree's items are at most 138 bytes, and blocks past
+16 MiB are refused by `check_entry`. What it leaves out: the four-byte frame itself and
+`MAX_PULL_REQUEST`, the deadlines, the walk's own checks on an accepted node (level, order, key
+bounds), which `ProllyRemoteWalk.lean` proves, and `Pull::fetch_blocks`'s checks of a block page,
+whose caller checks each block against its CID.
 
 Rust this stands for:
 - `crates/database/p2p/src/message/prolly.rs` `ProllyNodeRequest`, `ProllyNodeReply`: the two
@@ -95,16 +103,20 @@ Rust this stands for:
   `signing_bytes`, and `crates/database/pinc/src/message_signer.rs` `MessageSigner::sign`,
   `verify_signed`: the codec, the preimage and the signer check (`preimage`, `heard`);
 - `crates/database/pinc/src/prolly_pull/mod.rs` `MAX_NODES_PER_REQUEST`, `NODE_PAGE_BYTES`,
-  `MAX_PULL_ITEM_BYTES`, `MAX_PULL_NODE_BYTES`, `REPLY_ENVELOPE_BYTES`, `MAX_PULL_REPLY`,
-  `node_cid`, `node_hash`, `NodeSource::node`: the limits, the CID of a node, and the
-  responder's store (`maxNodes`, `nodePageBytes`, `maxItemBytes`, `maxNodeBytes`,
-  `envelopeBytes`, `maxPullReply`, `nodeCid`, `nodeHash`, `Source`);
+  `MAX_PULL_ITEM_BYTES`, `MAX_PULL_NODE_BYTES`, `MAX_PULL_BLOCK_BYTES`, `REPLY_ENVELOPE_BYTES`,
+  `MAX_PULL_REPLY`, `MAX_PULL_BLOCK_REPLY`, `check_entry`, `node_cid`, `node_hash`,
+  `NodeSource::node`, `NodeSource::block`, `NodeSource::page`: the limits, the caps' check, the
+  CID of a node, and the responder's store (`maxNodes`, `nodePageBytes`, `maxItemBytes`,
+  `maxNodeBytes`, `maxBlockBytes`, `envelopeBytes`, `maxPullReply`, `maxPullBlockReply`,
+  `Source.Bounded`, `nodeCid`, `nodeHash`, `Source`, `Source.lookup`);
 - `crates/database/pinc/src/prolly_pull/serve.rs` `page`, `PullHandler::serve`: the
-  responder's page (`answer`, `serve`, `page`, `takeRun`), and its refusal of a node past
-  `MAX_PULL_NODE_BYTES`, which keeps what it serves within the contract (`Source.Bounded`);
-- `crates/database/pinc/src/prolly_pull/pull.rs` `Pull::fetch`, `Pull::answer`,
-  `Pull::refused_node`: the requester's loop, its reply limit and its checks of a reply
-  (`receive`, `fetch`, `readable`), and the error each refusal fails the pull with
+  responder's page (`answer`, `serve`, `page`, `takeRun`), and its refusal of an entry past its
+  cap, which keeps what it serves within the contract (`Source.Bounded`); the view pull's
+  override, `crates/surfaces/p2p-adapter/src/view_pull/source.rs` `ViewPullNodes::page`, pages
+  the same way and is checked by the same `page`;
+- `crates/database/pinc/src/prolly_pull/pull.rs` `Pull::fetch`, `Pull::fetch_blocks`,
+  `Pull::answer`, `Pull::refused_node`: the requester's loop, its reply limits and its checks of
+  a reply (`receive`, `fetch`, `readable`), and the error each refusal fails the pull with
   (`Outcome.error`); `crates/database/pinc/src/error.rs` `Error::PullUnanswered`,
   `Error::PullNodeMissing` (`PullError`); and `crates/foundation/prolly/src/remote_walk.rs`
   `RemoteWalk::accept` with `crates/foundation/prolly/src/remote_walk/check.rs` `check`: the
@@ -403,16 +415,23 @@ section Pages
 -- A node's hash: SHA-256's digest, abstract.
 variable {H : Type}
 
--- What a responder holds, by hash: `NodeSource::node`.
+-- What a responder holds: tree nodes by hash (`NodeSource::node`), and blocks beside the tree
+-- by CID (`NodeSource::block`).
 structure Source (H : Type) where
   -- The node under a hash, if the offered tree holds it.
   node : H → Option ByteStr
+  -- The block a CID that names no node names, if the pull serves it.
+  block : CidV1 → Option ByteStr
 
--- The node a CID names, read from the source: none when the CID is not a node CID
--- (`node_hash` refuses it) or the source does not hold it.
+-- The entry a CID names, read from the source: the node under its hash when `node_hash` reads
+-- it as a node CID, else the block under the CID; none when the source does not hold it.
 def Source.lookup (nodeHash : CidV1 → Option H) (src : Source H) (c : CidV1) : Option ByteStr :=
-  -- The hash the CID names, then the node under it.
-  (nodeHash c).bind src.node
+  -- A node CID or not.
+  match nodeHash c with
+  -- A node CID: the node under its hash.
+  | some h => src.node h
+  -- Any other CID: the block under it.
+  | none => src.block c
 
 -- `page`'s loop: walk the CIDs asked for, stop at the first not held, and stop before a node
 -- that would pass the budget, unless no node is on the page yet (`first`). `used` counts the
@@ -672,7 +691,7 @@ theorem answer_within_or_single (nodeHash : CidV1 → Option H) (src : Source H)
   -- Which is within the budget or alone.
   rw [← h]; exact page_within_or_single nodeHash nodePageBytes src q
 
-/-! ## The node cap: every page from a tree within the contract fits the reply limit -/
+/-! ## The caps: tree nodes fit a page, a lone block fits the message limit -/
 
 -- `MAX_PULL_ITEM_BYTES`: the most encoded bytes one item of a pulled tree takes.
 def maxItemBytes : Nat := 4096
@@ -684,62 +703,130 @@ def maxChunkBytes : Nat := 65536
 -- under a chunk's cap, and one last item.
 def maxNodeBytes : Nat := 9 + maxChunkBytes + maxItemBytes
 
--- `REPLY_ENVELOPE_BYTES`: what a reply carries besides its node bytes, at most.
+-- `MAX_PULL_BLOCK_BYTES`: the largest block beside the tree, `MAX_MESSAGE_SIZE` (16 MiB).
+def maxBlockBytes : Nat := 16777216
+
+-- `REPLY_ENVELOPE_BYTES`: what a reply carries besides its entries' bytes, at most.
 def envelopeBytes : Nat := 65536
 
--- `MAX_PULL_REPLY`: the largest reply the opener reads, a full page and its envelope.
+-- `MAX_PULL_REPLY`: the largest reply to a request for tree nodes, a full page and its envelope.
 def maxPullReply : Nat := nodePageBytes + envelopeBytes
+
+-- `MAX_PULL_BLOCK_REPLY`: the largest reply to a request for blocks, a lone block at the message
+-- limit and its envelope.
+def maxPullBlockReply : Nat := maxBlockBytes + envelopeBytes
 
 -- The largest node the contract allows fits a page alone, as the Rust `const` assert says.
 theorem maxNode_within_page : maxNodeBytes ≤ nodePageBytes := by
   -- Both are numbers: 69641 ≤ 1048576.
   decide
 
--- A source within the contract: every node it holds is at most `maxNodeBytes` long. The
--- responder's `page` checks it node by node and fails the page on one past it, so a source
--- that breaks it gets no page at all.
+-- A page's budget is within the block cap, as the Rust `const` assert says.
+theorem page_within_block : nodePageBytes ≤ maxBlockBytes := by
+  -- Both are numbers: 1048576 ≤ 16777216.
+  decide
+
+-- A source within the caps: every node it holds is at most `maxNodeBytes` long, and every block
+-- at most `maxBlockBytes`. The responder's `page` checks each entry (`check_entry`) and fails the
+-- page on one past its cap, so a source that breaks them gets no page at all.
 def Source.Bounded (src : Source H) : Prop :=
-  -- Every node held, under any hash, is within the cap.
-  ∀ h b, src.node h = some b → b.val.length ≤ maxNodeBytes
+  -- Every node held is within the node cap...
+  (∀ h b, src.node h = some b → b.val.length ≤ maxNodeBytes) ∧
+  -- ...and every block held within the block cap.
+  (∀ c b, src.block c = some b → b.val.length ≤ maxBlockBytes)
 
--- A node a bounded source holds under a CID is within the cap.
+-- What a bounded source holds under a node CID is within the node cap.
+theorem Source.lookup_node_bounded {nodeHash : CidV1 → Option H} {src : Source H}
+    (hb : src.Bounded) {c : CidV1} {h : H} {b : ByteStr} (hc : nodeHash c = some h)
+    (hl : src.lookup nodeHash c = some b) : b.val.length ≤ maxNodeBytes := by
+  -- The lookup reads the node under the CID's hash.
+  simp only [Source.lookup, hc] at hl
+  -- Which the source keeps within the node cap.
+  exact hb.1 h b hl
+
+-- What a bounded source holds under any CID is within the block cap, which holds the node cap.
 theorem Source.lookup_bounded {nodeHash : CidV1 → Option H} {src : Source H} (hb : src.Bounded)
-    {c : CidV1} {b : ByteStr} (h : src.lookup nodeHash c = some b) :
-    b.val.length ≤ maxNodeBytes := by
-  -- The lookup reads the CID's hash, then the node under it.
-  unfold Source.lookup at h
-  -- The CID names a hash or not.
+    {c : CidV1} {b : ByteStr} (hl : src.lookup nodeHash c = some b) :
+    b.val.length ≤ maxBlockBytes := by
+  -- A node CID or not.
   cases hc : nodeHash c with
-  -- No hash: the lookup found nothing, which contradicts `h`.
-  | none => simp [hc] at h
-  -- A hash `x`: the node under it is `b`, which the source keeps within the cap.
-  | some x => simp only [hc, Option.bind_some] at h; exact hb x b h
+  -- A block: the source keeps it within the block cap.
+  | none => simp only [Source.lookup, hc] at hl; exact hb.2 c b hl
+  -- A node: within the node cap, which is within a page, which is within the block cap.
+  | some h =>
+    -- The node cap.
+    have := Source.lookup_node_bounded hb hc hl
+    -- The two constants.
+    have h1 := maxNode_within_page
+    -- And the second.
+    have h2 := page_within_block
+    -- Chain them.
+    omega
 
--- From a bounded source, a page whose budget the cap fits is within its budget: the one case
--- that could pass it, a lone first node, is itself within the cap.
-theorem page_within_bounded (nodeHash : CidV1 → Option H) (budget : Nat) (src : Source H)
-    (q : NodeRequest) (hb : src.Bounded) (hcap : maxNodeBytes ≤ budget) :
-    bytesOf (page nodeHash budget src q) ≤ budget := by
-  -- Every node on the page is held under its CID.
+-- A page is within its budget, or is one entry alone; from a bounded source that lone entry is
+-- within the block cap.
+theorem page_within_or_lone (nodeHash : CidV1 → Option H) (budget : Nat) (src : Source H)
+    (q : NodeRequest) (hb : src.Bounded) :
+    bytesOf (page nodeHash budget src q) ≤ budget ∨
+      bytesOf (page nodeHash budget src q) ≤ maxBlockBytes := by
+  -- Every entry on the page is held under its CID.
   have held := page_held nodeHash budget src q
-  -- The page is within the budget, or one node at most.
+  -- The page is within the budget, or one entry at most.
   rcases page_within_or_single nodeHash budget src q with h | h
   -- Within: done.
-  · exact h
-  -- One node at most: look at the page itself.
-  · generalize page nodeHash budget src q = p at h held ⊢
-    -- No node, one node, or more.
+  · exact Or.inl h
+  -- One entry at most: look at the page itself.
+  · right
+    -- Name the page.
+    generalize page nodeHash budget src q = p at h held ⊢
+    -- No entry, one entry, or more.
     rcases p with _ | ⟨n, _ | ⟨m, rest⟩⟩
-    -- No node: no bytes.
+    -- No entry: no bytes.
     · simp [bytesOf]
-    -- One node: held, so within the cap, so within the budget.
+    -- One entry: held, so within the block cap.
     · have hn := Source.lookup_bounded hb (held n (by simp))
       -- Its bytes are the page's.
       simp only [bytesOf]; omega
-    -- Two or more: not one node at most.
+    -- Two or more: not one entry at most.
     · simp at h
 
--- An answer is the request's page, and the request was within the node limit.
+-- From a bounded source, a page of tree nodes whose budget the node cap fits is within its
+-- budget: the one case that could pass it, a lone first node, is itself within the cap.
+theorem page_within_bounded (nodeHash : CidV1 → Option H) (budget : Nat) (src : Source H)
+    (q : NodeRequest) (hb : src.Bounded) (hnodes : ∀ c ∈ q.nodes, (nodeHash c).isSome)
+    (hcap : maxNodeBytes ≤ budget) : bytesOf (page nodeHash budget src q) ≤ budget := by
+  -- Every entry on the page is held under its CID.
+  have held := page_held nodeHash budget src q
+  -- The page's CIDs are the front of the request's.
+  obtain ⟨rest, hr⟩ := page_prefix nodeHash budget src q
+  -- So every CID on the page names a node.
+  have hpn : ∀ n ∈ page nodeHash budget src q, (nodeHash n.1).isSome := by
+    -- Take an entry on the page.
+    intro n hn
+    -- Its CID is among the request's.
+    apply hnodes
+    -- Through the prefix.
+    rw [← hr]; exact List.mem_append_left _ (List.mem_map_of_mem _ hn)
+  -- The page is within the budget, or one entry at most.
+  rcases page_within_or_single nodeHash budget src q with h | h
+  -- Within: done.
+  · exact h
+  -- One entry at most: look at the page itself.
+  · generalize page nodeHash budget src q = p at h held hpn ⊢
+    -- No entry, one entry, or more.
+    rcases p with _ | ⟨n, _ | ⟨m, rest⟩⟩
+    -- No entry: no bytes.
+    · simp [bytesOf]
+    -- One entry: a node, held, so within the node cap, so within the budget.
+    · obtain ⟨x, hx⟩ := Option.isSome_iff_exists.1 (hpn n (by simp))
+      -- The node cap.
+      have hn := Source.lookup_node_bounded hb hx (held n (by simp))
+      -- Its bytes are the page's.
+      simp only [bytesOf]; omega
+    -- Two or more: not one entry at most.
+    · simp at h
+
+-- An answer is the request's page, and the request was within the entry limit.
 theorem answer_page (nodeHash : CidV1 → Option H) (src : Source H) (q : NodeRequest)
     (p : List Node) (h : answer nodeHash src q = some p) :
     q.nodes.length ≤ maxNodes ∧ p = page nodeHash nodePageBytes src q := by
@@ -756,46 +843,78 @@ theorem answer_page (nodeHash : CidV1 → Option H) (src : Source H) (q : NodeRe
   -- Both halves.
   exact ⟨hq, h.symm⟩
 
--- Every page a bounded source's responder sends is within 1 MiB of node bytes: never a lone
--- node past it.
+-- An answer has no more entries than the request, so at most `maxNodes`.
+theorem answer_length (nodeHash : CidV1 → Option H) (src : Source H) (q : NodeRequest)
+    (p : List Node) (h : answer nodeHash src q = some p) : p.length ≤ maxNodes := by
+  -- The request was within the limit, and the answer is its page.
+  obtain ⟨hq, hp⟩ := answer_page nodeHash src q p h
+  -- The page's CIDs, then what it left out, are the request's.
+  obtain ⟨rest, hr⟩ := page_prefix nodeHash nodePageBytes src q
+  -- Compare the lengths.
+  have := congrArg List.length hr
+  -- The page is the answer.
+  rw [← hp, List.length_append, List.length_map] at this
+  -- No longer than the request, which is within the limit.
+  omega
+
+-- Every page of tree nodes a bounded source's responder sends is within 1 MiB of node bytes:
+-- never a lone node past it.
 theorem answer_within (nodeHash : CidV1 → Option H) (src : Source H) (q : NodeRequest)
-    (p : List Node) (hb : src.Bounded) (h : answer nodeHash src q = some p) :
-    bytesOf p ≤ nodePageBytes := by
+    (p : List Node) (hb : src.Bounded) (hnodes : ∀ c ∈ q.nodes, (nodeHash c).isSome)
+    (h : answer nodeHash src q = some p) : bytesOf p ≤ nodePageBytes := by
   -- The answer is the request's page.
   rw [(answer_page nodeHash src q p h).2]
-  -- Which the cap keeps within the page budget.
-  exact page_within_bounded nodeHash nodePageBytes src q hb maxNode_within_page
+  -- Which the node cap keeps within the page budget.
+  exact page_within_bounded nodeHash nodePageBytes src q hb hnodes maxNode_within_page
 
--- The opener reads a reply only when its bytes are within `MAX_PULL_REPLY` (`Pull::answer`'s
--- `read_frame`); `frameLen` is the codec's length of the reply carrying a page.
-def readable (frameLen : List Node → Nat) (p : List Node) : Prop :=
+-- Every page a bounded source's responder sends, blocks included, is within the block cap: a
+-- page within 1 MiB, or one lone block of at most 16 MiB.
+theorem answer_within_block (nodeHash : CidV1 → Option H) (src : Source H) (q : NodeRequest)
+    (p : List Node) (hb : src.Bounded) (h : answer nodeHash src q = some p) :
+    bytesOf p ≤ maxBlockBytes := by
+  -- The answer is the request's page.
+  rw [(answer_page nodeHash src q p h).2]
+  -- Within the page budget or the block cap.
+  rcases page_within_or_lone nodeHash nodePageBytes src q hb with h1 | h1
+  -- Within the page budget, which is within the block cap.
+  · have := page_within_block; omega
+  -- Within the block cap.
+  · exact h1
+
+-- The opener reads a reply only when its bytes are within the limit for what it asked
+-- (`Pull::answer`'s `read_frame`); `frameLen` is the codec's length of the reply carrying a page.
+def readable (frameLen : List Node → Nat) (limit : Nat) (p : List Node) : Prop :=
   -- Within the reply limit.
-  frameLen p ≤ maxPullReply
+  frameLen p ≤ limit
 
--- Every reply a bounded source's responder sends is one the opener reads, given that the codec
--- writes a reply of at most 1024 nodes in at most 64 KiB past its node bytes (`hframe`).
+-- Every reply to a request for tree nodes a bounded source's responder sends is one the opener
+-- reads under `MAX_PULL_REPLY`, given that the codec writes a reply of at most 1024 entries in
+-- at most 64 KiB past their bytes (`hframe`).
 theorem answer_fits_reply (frameLen : List Node → Nat)
     (hframe : ∀ p : List Node, p.length ≤ maxNodes → frameLen p ≤ bytesOf p + envelopeBytes)
     (nodeHash : CidV1 → Option H) (src : Source H) (q : NodeRequest) (p : List Node)
-    (hb : src.Bounded) (h : answer nodeHash src q = some p) : readable frameLen p := by
-  -- The request was within the node limit, and the answer is its page.
-  obtain ⟨hq, hp⟩ := answer_page nodeHash src q p h
-  -- The page is a run from the front of the request, so no longer than it.
-  have hlen : p.length ≤ maxNodes := by
-    -- The page's CIDs, then what it left out, are the request's.
-    obtain ⟨rest, hr⟩ := page_prefix nodeHash nodePageBytes src q
-    -- Compare the lengths.
-    have := congrArg List.length hr
-    -- The page is the answer.
-    rw [← hp, List.length_append, List.length_map] at this
-    -- No longer than the request, which is within the limit.
-    omega
+    (hb : src.Bounded) (hnodes : ∀ c ∈ q.nodes, (nodeHash c).isSome)
+    (h : answer nodeHash src q = some p) : readable frameLen maxPullReply p := by
   -- The node bytes are within the page budget.
-  have hw := answer_within nodeHash src q p hb h
-  -- So the reply is within the page and its envelope.
-  have hf := hframe p hlen
+  have hw := answer_within nodeHash src q p hb hnodes h
+  -- The reply is within its entries' bytes and the envelope.
+  have hf := hframe p (answer_length nodeHash src q p h)
   -- Which is the reply limit.
   unfold readable maxPullReply; omega
+
+-- Every reply to a request for blocks a bounded source's responder sends is one the opener reads
+-- under `MAX_PULL_BLOCK_REPLY`: a lone block of up to 16 MiB included.
+theorem answer_fits_block_reply (frameLen : List Node → Nat)
+    (hframe : ∀ p : List Node, p.length ≤ maxNodes → frameLen p ≤ bytesOf p + envelopeBytes)
+    (nodeHash : CidV1 → Option H) (src : Source H) (q : NodeRequest) (p : List Node)
+    (hb : src.Bounded) (h : answer nodeHash src q = some p) :
+    readable frameLen maxPullBlockReply p := by
+  -- The entries' bytes are within the block cap.
+  have hw := answer_within_block nodeHash src q p hb h
+  -- The reply is within its entries' bytes and the envelope.
+  have hf := hframe p (answer_length nodeHash src q p h)
+  -- Which is the block reply limit.
+  unfold readable maxPullBlockReply; omega
 
 /-! ## The requester's check of a reply -/
 
@@ -1223,10 +1342,20 @@ theorem honest_page_taken (hashOf : ByteStr → H) (nodeHash : CidV1 → Option 
   have hagree : ∀ n ∈ (nodeCid w, b) :: more, nodeHash n.1 = some (hashOf n.2) := by
     -- Each pair.
     intro n hn
-    -- Its CID names a hash under which the node is held.
-    obtain ⟨h, hh, hnode⟩ := Option.bind_eq_some.1 (hheld' n hn)
+    -- Its CID is one the request named.
+    have hmem : n.1 ∈ List.map nodeCid (List.take maxNodes (w :: ws)) := by
+      -- The page's CIDs are the front of the request's.
+      rw [← ht]; exact List.mem_append_left _ (List.mem_map_of_mem _ hn)
+    -- So it is the CID of some wanted hash `x`.
+    obtain ⟨x, _, hx⟩ := List.mem_map.1 hmem
+    -- Which `node_hash` reads back: a node CID.
+    have hh : nodeHash n.1 = some x := by rw [← hx]; exact hcid x
+    -- So the node is held under `x`.
+    have hnode := hheld' n hn
+    -- The lookup of a node CID reads the node.
+    simp only [Source.lookup, hh] at hnode
     -- Which its bytes hash to.
-    rw [hh, hsrc h n.2 hnode]
+    rw [hh, hsrc x n.2 hnode]
   -- It matches the queue.
   obtain ⟨acc, rest, hm⟩ := matchPage_ok hashOf nodeHash nodeCid hcid _ (w :: ws)
     ((w :: ws).take maxNodes) ⟨t, ht⟩ ⟨(w :: ws).drop maxNodes, List.take_append_drop _ _⟩ hagree

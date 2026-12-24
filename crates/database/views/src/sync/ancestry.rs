@@ -1,0 +1,155 @@
+//! Whether one version of a group follows another, walked over the group
+//! headers this node holds and those a pull fetched
+//! (`defra.view.sync.admission.ancestry_fetch`, `ViewPull`'s `Walk` =
+//! "Fetch" and `OnMissing` = "Compete").
+//!
+//! A walk from a version down its parents stops below the priority of the
+//! version it looks for: a parent's priority is below its child's, so
+//! nothing under that line can be it. A header the walk needs that is
+//! neither local nor fetched is missing: the walk reports it, so the caller
+//! can fetch it at the network edge before the admission transaction, and
+//! an admission that still lacks it compares without it.
+
+use cid::Cid;
+use datastore::NamespaceView;
+use defra_core::view_block::GroupHeader;
+use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use storage::corekv::Key;
+use storage::keys::view::ViewGroupHeadKey;
+use storage::merge::head_set::Set;
+use storage::namespace::Namespace;
+
+use super::received::ReceivedVersion;
+use super::target::live_generations;
+use crate::error::Result;
+
+/// The group headers a walk reads: those given, then the blockstore's.
+pub struct Headers<'stores> {
+    blockstore: &'stores NamespaceView,
+    given: RapidHashMap<Cid, GroupHeader>,
+    read: RapidHashMap<Cid, Option<GroupHeader>>,
+}
+
+/// What a walk found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// The version looked for is an ancestor.
+    Yes,
+    /// It is not, as far as the headers the walk needed say.
+    No {
+        /// Headers the walk needed and could not read.
+        missing: Vec<Cid>,
+    },
+}
+
+impl<'stores> Headers<'stores> {
+    /// The headers of `given`, then `blockstore`'s.
+    pub fn new<I>(blockstore: &'stores NamespaceView, given: I) -> Self
+    where
+        I: IntoIterator<Item = (Cid, GroupHeader)>,
+    {
+        Self {
+            blockstore,
+            given: given.into_iter().collect(),
+            read: RapidHashMap::new(),
+        }
+    }
+
+    /// The header `cid` names, if it is given or local. A local block that
+    /// is not a header counts as missing.
+    pub async fn header(&mut self, cid: &Cid) -> Result<Option<GroupHeader>> {
+        if let Some(header) = self.given.get(cid) {
+            return Ok(Some(header.clone()));
+        }
+        if let Some(header) = self.read.get(cid) {
+            return Ok(header.clone());
+        }
+        let header = self
+            .blockstore
+            .get(&cid.to_bytes())
+            .await?
+            .and_then(|bytes| GroupHeader::decode(&bytes).ok());
+        self.read.insert(*cid, header.clone());
+        Ok(header)
+    }
+
+    /// Whether `ancestor`, at priority `priority`, is an ancestor of the
+    /// version `of`.
+    pub async fn is_ancestor(&mut self, ancestor: &Cid, priority: u64, of: &Cid) -> Result<Found> {
+        let mut missing = Vec::new();
+        let mut seen = RapidHashSet::new();
+        let mut next = vec![*of];
+        while let Some(cid) = next.pop() {
+            let Some(header) = self.header(&cid).await? else {
+                missing.push(cid);
+                continue;
+            };
+            for parent in header.parents {
+                if parent == *ancestor {
+                    return Ok(Found::Yes);
+                }
+                if header.priority.saturating_sub(1) > priority && seen.insert(parent) {
+                    next.push(parent);
+                }
+            }
+        }
+        Ok(Found::No { missing })
+    }
+}
+
+/// The headers this node lacks to compare `versions` with their groups'
+/// heads in every live generation of `definition`, from snapshot reads that
+/// decide nothing: the caller fetches them from the peer and asks again,
+/// until nothing more can be fetched. `fetched` are the headers fetched so
+/// far.
+pub async fn missing_ancestors(
+    headstore: &NamespaceView,
+    view: u32,
+    definition: &str,
+    versions: &[ReceivedVersion],
+    fetched: &[(Cid, GroupHeader)],
+) -> Result<Vec<Cid>> {
+    let generations = live_generations(headstore, view, definition, false).await?;
+    let blockstore = headstore.sibling(Namespace::Blockstore);
+    let given = versions
+        .iter()
+        .map(|version| (version.header_cid, version.header.clone()))
+        .chain(fetched.iter().cloned());
+    let mut headers = Headers::new(&blockstore, given);
+    let mut missing = RapidHashSet::new();
+    for version in versions {
+        for generation in &generations {
+            let key = ViewGroupHeadKey::new(view, *generation, version.grouping_id);
+            let Some(bytes) = headstore.get_parts(&key.bytes(), &[]).await? else {
+                continue;
+            };
+            let Some(set) = Set::read(&bytes) else {
+                continue;
+            };
+            let heads: Vec<(Cid, u64)> = set
+                .live()
+                .filter_map(|(name, priority)| Some((Cid::try_from(name).ok()?, priority)))
+                .collect();
+            let priority = version.header.priority;
+            for (head, head_priority) in heads {
+                let found = if head_priority > priority {
+                    headers
+                        .is_ancestor(&version.header_cid, priority, &head)
+                        .await?
+                } else if head_priority < priority {
+                    headers
+                        .is_ancestor(&head, head_priority, &version.header_cid)
+                        .await?
+                } else {
+                    continue;
+                };
+                if let Found::No { missing: lacked } = found {
+                    missing.extend(lacked);
+                }
+            }
+        }
+    }
+    let mut missing: Vec<Cid> = missing.into_iter().collect();
+    missing.sort_by_key(Cid::to_bytes);
+    Ok(missing)
+}
