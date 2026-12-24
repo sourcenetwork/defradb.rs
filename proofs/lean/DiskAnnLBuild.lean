@@ -8,9 +8,13 @@ default of the day. The default for a new index is now 64.
 
 So an index can be read in two ways: as it was built (100 when nothing was
 stored) or as a new index would be (64). Everywhere an index that already
-exists is read back, compared or restored from a backup, it must be read the
-first way. A new index is read the second way, and stored with its number
-written down, so a later change of the default never touches it.
+exists is read back or compared, it must be read the first way. A new index
+is read the second way, and stored with its number written down, so a later
+change of the default never touches it. A backup restore stores an index
+exactly as exported, so a legacy index still stores nothing and still runs
+with 100; duplicate checks on restore compare the raw stored number, so a
+legacy index (nothing stored) and one spelling out 100 are distinct
+definitions, while two copies of one stored definition are refused.
 
 What must never happen: an index that stores nothing starts running with a
 different number after an upgrade, a backup restore changes the number an
@@ -22,7 +26,11 @@ it runs with (`resolve_keeps_running`) and settles after one pass
 (`resolve_idempotent`), that a new index's stored number is what it asked for
 or 64 (`create_runs_asked_or_current`) and is never changed by a later read
 (`create_then_resolve`), that an index with nothing stored runs with 100
-(`unstored_runs_legacy`), and what `KeepSame` accepts (`kept_*`).
+(`unstored_runs_legacy`), that a restore stores what the backup stored
+(`restore_keeps_stored`), that a legacy and an explicit-100 index are
+distinct definitions on restore (`restore_legacy_pair_distinct`) and two
+equal stored definitions collide (`restore_same_definition`), and what
+`KeepSame` accepts (`kept_*`).
 
 Rust anchors: `crates/foundation/schema/src/index.rs`
 `VectorIndexDescription::diskann_params`, `with_diskann_stored`,
@@ -30,7 +38,8 @@ Rust anchors: `crates/foundation/schema/src/index.rs`
 `DiskAnnParams::unstored`;
 `crates/foundation/schema/src/same_definition.rs` `same_definition`, `same_index`;
 `crates/foundation/schema/src/kept.rs` `KeptCollections::keeps_vector_index`;
-`crates/database/db/src/index/create.rs` `restore_index_with_context`;
+`crates/database/db/src/index/manager/mod.rs` `create_index_of_kind_as`;
+`crates/database/db/src/index/duplicate.rs` `refuse_duplicate_index`;
 `crates/database/db/src/index/listing.rs` `index_listing`.
 -/
 
@@ -93,6 +102,41 @@ theorem create_then_resolve (asked : Option Nat) :
     resolve (create asked) = create asked := by
   -- Both sides are the one stored number.
   simp [resolve, create, running]
+
+-- A backup restore stores what the backup stored: no resolution, no filling
+-- in today's default (`create_index_of_kind_as` leaves `restore` kind as is).
+def restore (stored : Option Nat) : Option Nat := stored
+
+-- A restore never changes what the index stored.
+theorem restore_keeps_stored (stored : Option Nat) :
+    restore stored = stored := by
+  -- Restore is the identity on the stored number.
+  rfl
+
+-- A restored index still runs with what its stored number says.
+theorem restore_keeps_running (stored : Option Nat) :
+    running (restore stored) = running stored := by
+  -- Storing the same number leaves the lookup unchanged.
+  rfl
+
+-- Duplicate restore comparison (`refuse_duplicate_index` with `restore`):
+-- two indexes are the same definition exactly when their stored numbers are
+-- equal.
+def same_definition (a b : Option Nat) : Prop := a = b
+
+-- The legacy pair an older backup may hold is distinct: an index that stored
+-- nothing (`none`) and one spelling out 100 (`some legacy`).
+theorem restore_legacy_pair_distinct : ¬ same_definition (none : Option Nat) (some legacy) := by
+  -- `none` is not `some`.
+  intro h
+  exact Option.noConfusion h
+
+-- Two copies of one stored definition are the same definition on restore,
+-- block-less or explicit 100.
+theorem restore_same_definition (stored : Option Nat) :
+    same_definition (restore stored) (restore stored) := by
+  -- Equal stored numbers are the same definition.
+  rfl
 
 -- What `KeepSame` accepts: the SDL's number matches the index's number as it
 -- runs, and, because an SDL that omits `lBuild` parses to the current default,

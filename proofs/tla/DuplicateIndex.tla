@@ -13,8 +13,11 @@
 \*
 \* Rust: crates/database/db/src/index/duplicate.rs refuse_duplicate_index,
 \* called from crates/database/db/src/index/create.rs DefineIndexAttempt::run
-\* (not for `restore`, a backup restoring what the exporting node held, which
-\* may include a legacy index beside one spelling out `lBuild: 100`) and
+\* unconditionally, for a creation and for `restore` (a backup restoring what
+\* the exporting node held, which compares raw stored kinds: a legacy index
+\* stored without a DiskANN block and one spelling out `lBuild: 100` are
+\* distinct definitions, while two copies of one stored definition are
+\* refused), and
 \* crates/database/db/src/index/in_txn.rs DB::create_index_in (index creation
 \* requests only; ensure_ordinary_index does not run it);
 \* the validated definition read is

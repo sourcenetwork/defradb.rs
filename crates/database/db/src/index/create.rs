@@ -235,7 +235,7 @@ impl DB {
         kind: IndexKind,
     ) -> Result<IndexDescription> {
         // A backup of an index created without a DiskANN block names none; the
-        // manager stores it with the `lBuild` it ran with, not today's default.
+        // manager stores it as exported, and the index still runs at 100.
         let (index, lease, plan) = self
             .define_index_inner(Some(context), collection_name, name, fields, kind, true)
             .await?;

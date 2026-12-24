@@ -1079,7 +1079,7 @@ impl VectorIndexDescription {
     /// This description with the DiskANN block it runs with: the one it
     /// stored, or, for an index created without a block,
     /// [`DiskAnnParams::unstored`]. Used wherever an index that exists is
-    /// read back, compared or restored, so it keeps what it was built with.
+    /// read back or compared, so it keeps what it was built with.
     pub fn with_diskann_resolved(mut self) -> Self {
         if self.algorithm == VectorAlgorithm::DiskAnn {
             self.diskann = Some(self.diskann_params());

@@ -554,13 +554,13 @@ impl IndexManager {
         }
 
         // Stored with every DiskANN parameter, as the SDL stores them, so a
-        // later change of a default does not change this index. What a backup
-        // restores keeps the `lBuild` it ran with instead of today's default.
+        // later change of a default does not change this index. A backup
+        // restores an index exactly as it was exported: a legacy index keeps
+        // having stored nothing and still runs at 100 (`diskann_params`).
         let kind = match kind {
-            IndexKind::Vector(vector) => IndexKind::Vector(match restore {
-                true => vector.with_diskann_resolved(),
-                false => vector.with_diskann_stored(),
-            }),
+            IndexKind::Vector(vector) if !restore => {
+                IndexKind::Vector(vector.with_diskann_stored())
+            }
             other => other,
         };
 

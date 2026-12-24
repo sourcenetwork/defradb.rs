@@ -67,6 +67,55 @@ fn without_diskann(value: &mut serde_json::Value) {
     }
 }
 
+/// A node holding `Item` with the DiskANN indexes named and spelled (or
+/// stripped of their block) by `spec`, in that order, as an older binary
+/// could store them.
+async fn node_with_spellings(spec: &[(&str, bool)]) -> (Arc<RegolithStore>, Arc<DB>) {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let options = || DbOptions::new().with_development(true);
+    let first = Arc::new(
+        DB::open_from_arc_with_options(store.clone(), options())
+            .await
+            .unwrap(),
+    );
+    let version = first
+        .add_collection(&RequestContext::ambient(), &sdl(", lBuild: 100"))
+        .await
+        .unwrap()
+        .remove(0);
+    let key = CollectionKey::new(version.version_id.as_str()).bytes();
+    let txn = first.new_txn(false).await.unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    let stored = systemstore.get(&key).await.unwrap().unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+    let template = json["Indexes"][0].clone();
+    let mut indexes = Vec::with_capacity(spec.len());
+    for (id, (name, spelled)) in spec.iter().enumerate() {
+        let mut index = template.clone();
+        index["Name"] = (*name).into();
+        index["ID"] = (id as u64 + 1).into();
+        if !spelled {
+            without_diskann(&mut index);
+        }
+        indexes.push(index);
+    }
+    json["Indexes"] = serde_json::Value::Array(indexes);
+    systemstore
+        .set(&key, &serde_json::to_vec(&json).unwrap())
+        .await
+        .unwrap();
+    drop(systemstore);
+    txn.commit().await.unwrap();
+    drop(first);
+
+    let database = Arc::new(
+        DB::open_from_arc_with_options(store.clone(), options())
+            .await
+            .unwrap(),
+    );
+    (store, database)
+}
+
 /// A node holding `Item` with one DiskANN index stored without a DiskANN
 /// block, as the index API left it while `lBuild` defaulted to 100.
 async fn legacy_node() -> (Arc<RegolithStore>, Arc<DB>) {
@@ -103,6 +152,64 @@ async fn legacy_node() -> (Arc<RegolithStore>, Arc<DB>) {
     );
     assert_eq!(stored_l_builds(&database), [None], "the index is legacy");
     (store, database)
+}
+
+/// The `lBuild` the vector engine runs `name` with.
+fn effective_l_build(database: &DB, name: &str) -> u32 {
+    let collection = database.require_collection("Item").unwrap();
+    let manager = db::index::IndexManager::from_collection(
+        collection.resolved_root_id(),
+        collection.schema(),
+        &crdt::Crdts::default(),
+    )
+    .unwrap();
+    manager
+        .get_index(name)
+        .unwrap()
+        .as_vector()
+        .unwrap()
+        .diskann_params()
+        .l_build
+}
+
+/// Reopens `database` with the DiskANN block removed from the index called
+/// `name`, as an index the old index API created without a block was stored.
+async fn without_diskann_block(
+    store: Arc<RegolithStore>,
+    database: Arc<DB>,
+    name: &str,
+) -> Arc<DB> {
+    let version = database
+        .require_collection("Item")
+        .unwrap()
+        .schema()
+        .version_id
+        .clone();
+    let key = CollectionKey::new(version.as_str()).bytes();
+    let txn = database.new_txn(false).await.unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    let stored = systemstore.get(&key).await.unwrap().unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+    let mut found = false;
+    for index in json["Indexes"].as_array_mut().unwrap() {
+        if index["Name"] == name {
+            without_diskann(index);
+            found = true;
+        }
+    }
+    assert!(found, "no index named {name}");
+    systemstore
+        .set(&key, &serde_json::to_vec(&json).unwrap())
+        .await
+        .unwrap();
+    drop(systemstore);
+    txn.commit().await.unwrap();
+    drop(database);
+    Arc::new(
+        DB::open_from_arc_with_options(store, DbOptions::new().with_development(true))
+            .await
+            .unwrap(),
+    )
 }
 
 /// Adding `sdl` over the collection `database` holds with `KeepSame`.
@@ -291,7 +398,9 @@ fn a_backup_restores_a_legacy_index_with_100() {
         upload.push(file).await.unwrap();
         upload.finish().await.unwrap();
 
-        assert_eq!(stored_l_builds(&target), [Some(100)]);
+        // The backup's index is stored as exported and still runs at 100.
+        assert_eq!(stored_l_builds(&target), [None]);
+        assert_eq!(effective_l_build(&target, "Item_embedding_ASC"), 100);
     })
     .unwrap()
 }
@@ -300,42 +409,8 @@ fn a_backup_restores_a_legacy_index_with_100() {
 /// binary allowed them: one spelling out `lBuild: 100`, stored with its block,
 /// and one stored without a DiskANN block, running at 100.
 async fn mixed_node() -> (Arc<RegolithStore>, Arc<DB>) {
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let options = || DbOptions::new().with_development(true);
-    let first = Arc::new(
-        DB::open_from_arc_with_options(store.clone(), options())
-            .await
-            .unwrap(),
-    );
-    let version = first
-        .add_collection(&RequestContext::ambient(), &sdl(", lBuild: 100"))
-        .await
-        .unwrap()
-        .remove(0);
-    let key = CollectionKey::new(version.version_id.as_str()).bytes();
-    let txn = first.new_txn(false).await.unwrap();
-    let systemstore = txn.systemstore().unwrap();
-    let stored = systemstore.get(&key).await.unwrap().unwrap();
-    let mut json: serde_json::Value = serde_json::from_slice(&stored).unwrap();
-    let mut bare = json["Indexes"][0].clone();
-    bare["Name"] = "bare".into();
-    bare["ID"] = 2.into();
-    without_diskann(&mut bare);
-    json["Indexes"].as_array_mut().unwrap().push(bare);
-    systemstore
-        .set(&key, &serde_json::to_vec(&json).unwrap())
-        .await
-        .unwrap();
-    drop(systemstore);
-    txn.commit().await.unwrap();
-    drop(first);
-
-    let database = Arc::new(
-        DB::open_from_arc_with_options(store.clone(), options())
-            .await
-            .unwrap(),
-    );
-    assert_eq!(stored_l_builds(&database), [Some(100), None]);
+    let (store, database) = node_with_spellings(&[("spelled", true), ("bare", false)]).await;
+    assert_eq!(stored_l_builds(&database), [None, Some(100)]);
     (store, database)
 }
 
@@ -355,9 +430,173 @@ fn a_backup_restores_a_legacy_index_beside_an_explicit_100() {
         upload.push(file).await.unwrap();
         upload.finish().await.unwrap();
 
-        assert_eq!(stored_l_builds(&target), [Some(100), Some(100)]);
+        assert_eq!(stored_l_builds(&target), [None, Some(100)]);
+        assert_eq!(effective_l_build(&target, "bare"), 100);
+        assert_eq!(effective_l_build(&target, "spelled"), 100);
     })
     .unwrap()
+}
+
+/// The legacy pair restores in either record order: a backup listing the
+/// block-less index before the one spelling out `lBuild: 100` restores both.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_backup_restores_a_legacy_index_listed_before_an_explicit_100() {
+    workers::block_on(async {
+        let (_store, source) = node_with_spellings(&[("bare", false), ("spelled", true)]).await;
+        let file = export(&source, false).await.unwrap();
+
+        let (_, target, _) = node_in(
+            "type Other { x: Int }",
+            DbOptions::new().with_development(true),
+        )
+        .await;
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(file).await.unwrap();
+        upload.finish().await.unwrap();
+
+        assert_eq!(stored_l_builds(&target), [None, Some(100)]);
+        assert_eq!(effective_l_build(&target, "bare"), 100);
+    })
+    .unwrap()
+}
+
+/// A restored legacy pair exports and restores again unchanged: the restore
+/// stores what the backup stored, so the pair is still distinct and valid.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_restored_legacy_pair_survives_export_and_import() {
+    workers::block_on(async {
+        let (_store, source) = mixed_node().await;
+        let file = export(&source, false).await.unwrap();
+
+        let (_, first, _) = node_in(
+            "type Other { x: Int }",
+            DbOptions::new().with_development(true),
+        )
+        .await;
+        let mut upload = db::backup::import_backup(&first).await.unwrap();
+        upload.push(file).await.unwrap();
+        upload.finish().await.unwrap();
+        assert_eq!(stored_l_builds(&first), [None, Some(100)]);
+
+        let file = export(&first, false).await.unwrap();
+        let (_, second, _) = node_in(
+            "type Other { x: Int }",
+            DbOptions::new().with_development(true),
+        )
+        .await;
+        let mut upload = db::backup::import_backup(&second).await.unwrap();
+        upload.push(file).await.unwrap();
+        upload.finish().await.unwrap();
+        assert_eq!(stored_l_builds(&second), [None, Some(100)]);
+        assert_eq!(effective_l_build(&second, "bare"), 100);
+    })
+    .unwrap()
+}
+
+/// A backup with two copies of one legacy definition, both stored without a
+/// DiskANN block, is refused on restore like any other duplicate.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_backup_with_two_legacy_copies_is_refused() {
+    workers::block_on(async {
+        let (_store, source) = node_with_spellings(&[("one", false), ("two", false)]).await;
+        let file = export(&source, false).await.unwrap();
+
+        let (_, target, _) = node_in(
+            "type Other { x: Int }",
+            DbOptions::new().with_development(true),
+        )
+        .await;
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(file).await.unwrap();
+        let error = upload
+            .finish()
+            .await
+            .expect_err("the backup's identical legacy second index must be refused");
+        assert!(
+            error
+                .to_string()
+                .contains("index with the same definition already exists. Name: one"),
+            "{error}"
+        );
+    })
+    .unwrap()
+}
+
+/// A target's explicit-100 index and a backup's legacy block-less index on
+/// the same field are distinct stored definitions, kept beside each other in
+/// either direction, each stored as it came.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_targets_explicit_100_and_a_backups_legacy_index_are_distinct_definitions() {
+    let bare = "type Item { embedding: [Float32!] }";
+    let explicit_100 = DiskAnnParams {
+        l_build: DiskAnnParams::LEGACY_L_BUILD,
+        ..DiskAnnParams::default()
+    };
+    workers::block_on(async {
+        // Target holds an explicit-100 `local`; the backup's `remote` is
+        // stored without a DiskANN block.
+        let (source_store, source, _) =
+            node_in(bare, DbOptions::new().with_development(true)).await;
+        source
+            .create_index("Item", Some("remote"), embedding(), diskann_kind(None))
+            .await
+            .unwrap();
+        let source = without_diskann_block(source_store, source, "remote").await;
+        assert_eq!(stored_l_builds(&source), [None]);
+        let file = export(&source, false).await.unwrap();
+
+        let (_, target, _) = node_in(bare, DbOptions::new().with_development(true)).await;
+        target
+            .create_index(
+                "Item",
+                Some("local"),
+                embedding(),
+                diskann_kind(Some(explicit_100)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stored_l_builds(&target), [Some(100)]);
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(file.clone()).await.unwrap();
+        upload.finish().await.unwrap();
+        // Sorted by name: `local` (explicit 100), then `remote` (legacy none).
+        assert_eq!(stored_l_builds(&target), [Some(100), None]);
+        assert_eq!(effective_l_build(&target, "remote"), 100);
+
+        // Reverse: the backup's `remote` spells out 100, the target's `local`
+        // is stored without a DiskANN block.
+        let (_, source, _) = node_in(bare, DbOptions::new().with_development(true)).await;
+        source
+            .create_index(
+                "Item",
+                Some("remote"),
+                embedding(),
+                diskann_kind(Some(explicit_100)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stored_l_builds(&source), [Some(100)]);
+        let file = export(&source, false).await.unwrap();
+
+        let (target_store, target, _) =
+            node_in(bare, DbOptions::new().with_development(true)).await;
+        target
+            .create_index("Item", Some("local"), embedding(), diskann_kind(None))
+            .await
+            .unwrap();
+        let target = without_diskann_block(target_store, target, "local").await;
+        assert_eq!(stored_l_builds(&target), [None]);
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(file).await.unwrap();
+        upload.finish().await.unwrap();
+        assert_eq!(stored_l_builds(&target), [None, Some(100)]);
+        assert_eq!(effective_l_build(&target, "local"), 100);
+    })
+    .unwrap();
 }
 
 /// A target that already serves an identical index under another name still

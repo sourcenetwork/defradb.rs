@@ -21,12 +21,14 @@ use crate::index::{fulltext_index_description, listing::is_hidden_relation_index
 /// definition, as an embedder's startup expects.
 ///
 /// A backup restores an index that already exists (`restore`): it is refused
-/// like a creation, compared by what the backup stored rather than by what
-/// an index runs with. That lets an older backup hold the legacy pair an
-/// older binary could write on one field (`defra.index.vector.diskann.default-l-build`),
-/// the same DiskANN index once stored without a DiskANN block and once
-/// spelling out `lBuild: 100`: their stored blocks differ, while two copies of
-/// one stored definition are still refused.
+/// like a creation, compared by the definition the backup stored (`stored_kind`),
+/// which is also what a restore stores. Two indexes are one definition when
+/// their stored blocks are equal, so an older backup's legacy pair on one
+/// field (`defra.index.vector.diskann.default-l-build`), once stored without
+/// a DiskANN block and once spelling out `lBuild: 100`, restores in either
+/// order and survives export and import, while two copies of one stored
+/// definition (two block-less copies, two explicit-100 copies, or a target's
+/// copy) are refused.
 pub(crate) fn refuse_duplicate_index(
     version: &CollectionVersion,
     name: &str,

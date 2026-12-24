@@ -3,7 +3,7 @@
 use crate::{
     ChunkSource, ChunkedField, CollectionSetDescription, CollectionSource,
     EncryptedIndexDescription, FieldDescription, FieldKind, FullTextIndexDescription,
-    IndexDescription, PolicyDescription, QuerySource, Result, SchemaError,
+    IndexDescription, IndexKind, PolicyDescription, QuerySource, Result, SchemaError,
     VectorEmbeddingDescription,
 };
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
@@ -246,7 +246,9 @@ impl CollectionVersion {
     /// listing shows the parameters a reader would otherwise assume are 64.
     pub fn with_diskann_resolved(mut self) -> Self {
         for index in &mut self.indexes {
-            *index = index.clone().with_diskann_resolved();
+            if let Some(IndexKind::Vector(vector)) = &mut index.kind {
+                *vector = vector.with_diskann_resolved();
+            }
         }
         self
     }

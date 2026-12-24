@@ -18,13 +18,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         // A DiskANN index that exists keeps the `lBuild` it was built with: one
-        // stored without a DiskANN block runs with 100 and is read, compared
-        // and restored as 100, while a new index stores its number (64 unless
-        // it asks for another), so a later change of the default moves nothing.
+        // stored without a DiskANN block runs with 100 and is read and
+        // compared as 100, while a new index stores its number (64 unless it
+        // asks for another), so a later change of the default moves nothing.
+        // A backup restore stores the index as exported (a legacy one stores
+        // nothing) and compares raw stored definitions.
         family: "Vector index defaults",
-        name: "resolve_keeps_running / resolve_idempotent / create_then_resolve / unstored_runs_legacy / kept_100_refuses_stored_64: reading an existing DiskANN index's lBuild down changes nothing it runs with, a created index's stored number is never moved by a later read, an index that stored nothing runs with 100, and KeepSame refuses an SDL that says 100 against a stored 64",
+        name: "resolve_keeps_running / resolve_idempotent / create_then_resolve / unstored_runs_legacy / restore_keeps_stored / restore_legacy_pair_distinct / kept_100_refuses_stored_64: reading an existing DiskANN index's lBuild down changes nothing it runs with, a created index's stored number is never moved by a later read, an index that stored nothing runs with 100, a restore keeps the stored number and treats a legacy and an explicit-100 index as distinct definitions, and KeepSame refuses an SDL that says 100 against a stored 64",
         axis: Lean,
-        anchor: "crates/foundation/schema/src/index.rs VectorIndexDescription::diskann_params, with_diskann_resolved",
+        anchor: "crates/foundation/schema/src/index.rs VectorIndexDescription::diskann_params, with_diskann_resolved; crates/database/db/src/index/manager/mod.rs create_index_of_kind_as; crates/database/db/src/index/duplicate.rs refuse_duplicate_index",
         model_ref: "DiskAnnLBuild (lake build)",
         tiers: &[Boundary],
         bound_by: "",
