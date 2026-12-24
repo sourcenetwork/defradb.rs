@@ -5,9 +5,6 @@ use clap::{Args, Subcommand};
 use super::{validate_identifier, ClientContext};
 use crate::error::{Error, Result};
 
-#[cfg(test)]
-mod field_tests;
-
 /// Manage database indexes
 #[derive(Args, Debug)]
 pub struct IndexArgs {
@@ -34,7 +31,7 @@ pub struct IndexNewArgs {
     #[arg(long, short = 'c')]
     pub collection: String,
 
-    /// Field(s) to index (comma-separated or multiple --fields)
+    /// Fields to index, optionally suffixed with :ASC or :DESC (default ASC)
     #[arg(long, short = 'f', required = true, value_delimiter = ',')]
     pub fields: Vec<String>,
 
@@ -95,42 +92,6 @@ impl IndexArgs {
 }
 
 impl IndexNewArgs {
-    /// Parse field descriptions in Go's `name`, `name:ASC` and `name:DESC`
-    /// spelling.
-    fn indexed_fields(&self) -> Result<Vec<schema::IndexedFieldDescription>> {
-        self.fields
-            .iter()
-            .map(|field| {
-                let mut parts = field.split(':');
-                let name = parts.next().unwrap_or_default();
-                let order = parts.next();
-                if parts.next().is_some() {
-                    return Err(Error::ParsingArgument {
-                        name: "fields",
-                        reason: format!("invalid or malformed field description. Field: {field}"),
-                    });
-                }
-                let descending = match order {
-                    None => false,
-                    Some(order) if order.eq_ignore_ascii_case("ASC") => false,
-                    Some(order) if order.eq_ignore_ascii_case("DESC") => true,
-                    Some(order) => {
-                        return Err(Error::ParsingArgument {
-                            name: "fields",
-                            reason: format!(
-                                "invalid ascension order {order:?}; expected ASC or DESC"
-                            ),
-                        })
-                    }
-                };
-                Ok(schema::IndexedFieldDescription {
-                    name: name.to_string(),
-                    descending,
-                })
-            })
-            .collect()
-    }
-
     /// The vector configuration this request carries, if any.
     ///
     /// Deserialized through the same `schema::VectorIndexDescription` serde the
@@ -162,15 +123,16 @@ impl IndexNewArgs {
     /// Execute the index new command
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         validate_identifier(&self.collection)?;
-        let fields = self.indexed_fields()?;
-        for field in &fields {
-            validate_identifier(&field.name)?;
-        }
+        let fields = self
+            .fields
+            .iter()
+            .map(|field| super::index_fields::parse(field))
+            .collect::<Result<Vec<_>>>()?;
 
         let (client, txn) = super::document::write_client(ctx)?;
 
         let response = client
-            .index_create_vector_with_build_mode(
+            .index_create_description_with_build_mode(
                 txn.as_deref(),
                 &self.collection,
                 &fields,
@@ -198,12 +160,18 @@ impl IndexListArgs {
 
         let (client, txn) = super::document::write_client(ctx)?;
 
-        // A collection's indexes print as Go's do, with each one's build state.
-        let printed = match &self.collection {
-            Some(collection) => client.index_listing(txn.as_deref(), collection).await?,
-            None => serde_json::to_value(client.index_list(None).await?)?,
-        };
-        println!("{}", serde_json::to_string_pretty(&printed)?);
+        // Indexes print as Go's CLI prints them, in Go's field order and with
+        // each one's build state.
+        match &self.collection {
+            Some(collection) => {
+                let printed = client.index_listing(txn.as_deref(), collection).await?;
+                println!("{}", serde_json::to_string_pretty(&printed)?);
+            }
+            None => {
+                let printed = client.index_listing_all(txn.as_deref()).await?;
+                println!("{}", serde_json::to_string_pretty(&printed)?);
+            }
+        }
         Ok(())
     }
 }
