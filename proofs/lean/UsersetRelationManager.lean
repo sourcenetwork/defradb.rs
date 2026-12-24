@@ -1,64 +1,107 @@
 import Lean
 
 /-!
-A document owner can manage its relationships. A declared manager relation
-can also manage the relations it names: its native Zanzibar evaluation may
-match a direct actor, a wildcard, or a userset on the exact physical Node.
-An unrelated Node or a manager for a different target is not authority.
-The native engine is responsible for bounded, cycle-safe traversal and the
-transaction validates every read when it commits.
+# UsersetRelationManager: who may change a document's relationships
+
+The story, in plain words. Someone asks to add or remove a relationship on a
+document under a policy. Before the policy's log records it, the node checks
+the requester in the same transaction (`authorize_change`). The document's
+owner may. Anyone else needs a relation the resource declares and manages by
+someone other than the owner, and acp.rs's `Evaluation::check_management`,
+run over this node's copy of the view (`acp_view::manages`), must find the
+requester among its managers: named directly, by a wildcard, or through a
+userset on one exact document of another resource. In the bound test that
+resource is `nodes`, and its `owner` and `administrator` relations are the
+usersets (`nodes->owner`, `nodes->administrator`): relations the policy
+declares, not the node administrator's dropped route. A userset on another
+document, or a manager of another relation, is no authority. The transaction
+validates every read when it commits (`UsersetRelationManager.tla`).
+
+The field names below are the JSON keys the bound Rust test sends, so they
+keep their names: `declared` is "the resource declares the relation and a
+non-owner manager rule names it"; `nodeAdmin` is "the requester is the current
+`administrator` of the exact `nodes` document the userset names".
+
+What must never happen:
+* the owner is refused (`owner_allowed`);
+* a relation the resource does not declare, or only the owner manages, is
+  changed by a non-owner (`undeclared_denied`);
+* a userset on another document gives authority (`foreign_node_denied`);
+* a direct, wildcard, userset-owner or userset-administrator manager is
+  refused (`direct_allowed`, `wildcard_allowed`, `node_owner_allowed`,
+  `node_admin_allowed`).
+
+Rust: `authorize_change` in `crates/engine/acp/src/zanzibar/acp/document_acp.rs`;
+`manages` in `crates/engine/acp/src/acp_view/mod.rs`. Bound by
+`userset_manager_admission_matches_executed_lean_model` in
+`crates/entry-points/defra-node/tests/unit/userset_manager.rs`, which runs this
+file's `main`.
 -/
 namespace UsersetRelationManager
 open Lean
 
--- Facts returned by the native store and its userset evaluator.
+-- The facts the view and check_management give for one request.
 structure Input where
+  -- The requester owns the document.
   owner : Bool
+  -- The resource declares the relation and a non-owner manager rule names it.
   declared : Bool
+  -- The requester is named directly as a manager.
   direct : Bool
+  -- A wildcard names every requester as a manager.
   wildcard : Bool
+  -- The manager userset names this exact `nodes` document.
   sameNode : Bool
+  -- The requester owns that `nodes` document.
   nodeOwner : Bool
+  -- The requester is that `nodes` document's current administrator.
   nodeAdmin : Bool
   deriving FromJson, ToJson
 
--- Only this target's declared manager may use membership in the exact Node.
+-- The rule: the owner, or, for a declared and managed relation, a direct,
+-- wildcard or exact-document userset manager.
 def mayManage (i : Input) : Bool :=
   i.owner || (i.declared && (i.direct || i.wildcard ||
     (i.sameNode && (i.nodeOwner || i.nodeAdmin))))
 
--- Document ownership remains sufficient.
+-- Promise: the owner may always change its document's relationships.
 theorem owner_allowed (i : Input) (h : i.owner = true) : mayManage i = true := by
+  -- The first disjunct holds.
   simp [mayManage, h]
 
--- A manager relation cannot manage a target it does not declare.
+-- Promise: a non-owner cannot change a relation the resource does not declare
+-- or only the owner manages.
 theorem undeclared_denied (i : Input) (owner : i.owner = false) (declared : i.declared = false) :
     mayManage i = false := by simp [mayManage, owner, declared]
 
--- A userset on another Node cannot grant manager authority.
+-- Promise: with no direct or wildcard naming, a userset on another document
+-- gives a non-owner nothing.
 theorem foreign_node_denied (i : Input) (owner : i.owner = false) (direct : i.direct = false)
     (wildcard : i.wildcard = false) (same : i.sameNode = false) :
     mayManage i = false := by simp [mayManage, owner, direct, wildcard, same]
 
--- A direct manager keeps its existing native authority.
+-- Promise: a manager named directly may change the relation.
 theorem direct_allowed (i : Input) (declared : i.declared = true) (direct : i.direct = true) :
     mayManage i = true := by simp [mayManage, declared, direct]
 
--- A wildcard manager keeps its existing native authority.
+-- Promise: a manager named by a wildcard may change the relation.
 theorem wildcard_allowed (i : Input) (declared : i.declared = true) (wildcard : i.wildcard = true) :
     mayManage i = true := by simp [mayManage, declared, wildcard]
 
--- The target Node's owner is a member of its owner userset.
+-- Promise: the owner of the exact `nodes` document is a manager through
+-- the `nodes->owner` userset.
 theorem node_owner_allowed (i : Input) (declared : i.declared = true)
     (same : i.sameNode = true) (owner : i.nodeOwner = true) :
     mayManage i = true := by simp [mayManage, declared, same, owner]
 
--- A current administrator is a member of that Node's administrator userset.
+-- Promise: that document's current administrator is a manager through the
+-- `nodes->administrator` userset.
 theorem node_admin_allowed (i : Input) (declared : i.declared = true)
     (same : i.sameNode = true) (admin : i.nodeAdmin = true) :
     mayManage i = true := by simp [mayManage, declared, same, admin]
 
--- Conformance consumes the same facts the native transaction test exercises.
+-- The bound Rust test sends the facts of its cases as JSON and compares the
+-- answers with what the node decided.
 def evaluate (json : Json) : Except String Json := do
   let inputs : Array Input ← fromJson? json
   pure <| toJson <| inputs.map fun i => mayManage i
