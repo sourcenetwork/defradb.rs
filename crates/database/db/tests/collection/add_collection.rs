@@ -132,10 +132,7 @@ fn missing_policy_is_rejected_when_a_lookup_is_installed() {
             matches!(err, db::Error::AddCollection(Error::Policy(_))),
             "{err:?}"
         );
-        assert_eq!(
-            err.to_string(),
-            "policyID specified does not exist with acp. PolicyID: deadbeef"
-        );
+        assert_eq!(err.to_string(), acp::policy_not_held("deadbeef"));
         assert!(db.list_collections().unwrap().is_empty());
     })
     .unwrap()

@@ -521,6 +521,7 @@ impl Op for NewNode {
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
+            named_identity: self.node_identity_seed.is_some(),
             registered_identity,
             go_index: Some(go_index),
             signing,

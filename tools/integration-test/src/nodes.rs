@@ -107,6 +107,9 @@ pub struct NodeSpec {
     pub max_fragment_nesting: Option<usize>,
     /// The node's own identity, Go's `NodeIdentity(seed)`; the node signs as it.
     pub node_identity: Option<u64>,
+    /// The scenario named the node's identity: a Rust process node then takes
+    /// it from its keyring rather than making its own.
+    pub named_identity: bool,
     /// The node takes `node_identity` from the process's signing registry,
     /// registered there before it starts, as an FFI host does.
     pub registered_identity: bool,
@@ -453,7 +456,7 @@ impl TestNode {
             // A Rust node given an identity takes it from its keyring too, so
             // a scenario can act as it; otherwise it makes its own.
             node_key: go_node_key(&spec)
-                .filter(|_| binary == ProcessBinary::Go || spec.node_identity.is_some()),
+                .filter(|_| binary == ProcessBinary::Go || spec.named_identity),
             signing: spec.signing.is_some(),
             se_key: spec.se_key,
             development: spec.development.unwrap_or(false),
