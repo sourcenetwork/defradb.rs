@@ -971,6 +971,23 @@ pub trait QueryExecutor: MaybeSendSync {
         .into())
     }
 
+    /// [`TransactionRegistry::all_indexes_in_txn_as`](crate::txn::TransactionRegistry::all_indexes_in_txn_as).
+    async fn all_indexes_in_txn_as(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let _ = context;
+        Err(TransactionError::not_supported(
+            "this index operation is not supported by this executor",
+        )
+        .into())
+    }
+
     /// [`TransactionRegistry::set_active_collection_version_as`](crate::txn::TransactionRegistry::set_active_collection_version_as).
     async fn set_active_collection_version_as(
         &self,

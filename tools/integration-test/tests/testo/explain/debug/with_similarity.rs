@@ -5,6 +5,7 @@ use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 #[test]
@@ -115,6 +116,7 @@ fn static_explain_of_a_graph_only_query_is_not_refused() {
     }
     TestCase {
         id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         ..TestCase::from_actions(actions)
     }
     .execute();

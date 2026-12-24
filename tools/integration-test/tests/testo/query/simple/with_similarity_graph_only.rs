@@ -454,6 +454,115 @@ fn a_graph_only_child_under_an_app_read_validator_is_refused() {
     .execute();
 }
 
+/// Static explain plans with the runner's access settings and refuses a
+/// graph-only child under an app read validator with the same message.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.answered_by_the_index")]
+fn static_explain_of_a_graph_only_child_under_an_app_read_validator_is_refused() {
+    let mut actions: Vec<Actions> = vec![
+        NewNode {
+            refuse_reads: Some("Book".to_owned()),
+            ..Default::default()
+        }
+        .into(),
+        collection(
+            r#"type User {
+                name: String
+                books: [Book]
+            }
+            type Book {
+                name: String
+                author: User
+                vector: [Float32!] @index(vector: {
+                    dimensions: 2,
+                    diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
+                })
+            }"#,
+        ),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": "reader" })),
+            common: Common {
+                capture: captures([("reader", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({
+                "name": "graph-near",
+                "vector": [0.9, 0.1],
+                "_authorID": m::r("reader"),
+            })),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for mode in ["simple", "debug", "predict"] {
+        actions.push(
+            Request {
+                request: format!(
+                    "query @explain(type: {mode}) {{ User {{ name books(order: {{_alias: {{sim: DESC}}}}, limit: 1) {{ name sim: SIMILARITY(vector: {{vector: [1, 0], includePending: false}}) }} }} }}"
+                )
+                .into(),
+                expected_error: Some(UNROUTED_ERROR.into()),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess]),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// Static explain refuses a graph-only cid query with the same message as
+/// execution, rather than planning it through the field's own index.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.answered_by_the_index")]
+fn static_explain_of_a_graph_only_cid_query_is_refused() {
+    let mut actions = indexed_with_a_pending_write();
+    actions.push(
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { User(docID: ""#),
+                Text::reference("pendingNear"),
+                Text::from(r#"") { _version { cid } } }"#),
+            ]),
+            common: Common {
+                capture: captures([("pendingNearCID", "/data/User/0/_version/0/cid")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
+    for mode in ["simple", "debug", "predict"] {
+        actions.push(
+            Request {
+                request: Text::concat([
+                    Text::from(format!(r#"query @explain(type: {mode}) {{ User(docID: ""#)),
+                    Text::reference("pendingNear"),
+                    Text::from(r#"", cid: ""#),
+                    Text::reference("pendingNearCID"),
+                    Text::from(
+                        r#"", order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }"#,
+                    ),
+                ]),
+                expected_error: Some(UNROUTED_ERROR.into()),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    run(integration_test::scenario_id!(), actions);
+}
+
 /// A direct `docID` query may route through the field's own vector index, but
 /// it does not answer the graph-only shape the requirement permits.
 #[test]

@@ -1,4 +1,7 @@
-use async_graphql::dynamic::*;
+use super::schema_model::{
+    EnumDef as Enum, EnumValueDef as EnumItem, InputObjectDef as InputObject,
+    InputValueDef as InputValue, TypeDef as Type, TypeRef,
+};
 use schema::{CollectionVersion, FieldDescription, FieldKind, ScalarArrayKind};
 
 /// Build aggregate selector input types and register them for a collection.

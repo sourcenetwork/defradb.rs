@@ -322,6 +322,7 @@ mod simple {
     mod with_order_filter;
     mod with_restart;
     mod with_similarity;
+    mod with_similarity_flat_index_limits;
     mod with_similarity_graph_only;
     mod with_similarity_hnsw_repeated_vectors;
     mod with_similarity_hnsw_small_index;

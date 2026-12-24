@@ -324,7 +324,7 @@ pub fn refuse_unrouted_graph_only(
     indexes: &[IndexDescription],
     routed: bool,
 ) -> crate::error::Result<()> {
-    if routed && select.doc_ids.is_none() {
+    if routed && select.doc_ids.is_none() && select.cid.is_none() {
         return Ok(());
     }
     for similarity in graph_only_similarities(select) {
