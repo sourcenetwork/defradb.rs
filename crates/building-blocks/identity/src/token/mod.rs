@@ -27,7 +27,7 @@ use crate::did::Did;
 use crate::error::Error;
 use crate::key_resolver::{is_key_reference, key_reference};
 use crate::key_type::IdentityKeyType;
-use crate::{ConfiguredKeys, FullIdentity, KeyResolver, Result};
+use crate::{ConfiguredKeys, KeyResolver, Result, SigningIdentity};
 
 /// Default clock skew tolerance in seconds.
 /// This allows for minor time differences between token issuer and verifier.
@@ -64,7 +64,7 @@ pub enum TokenFormat {
 /// Generates a new JWT bearer token for the given identity.
 ///
 /// # Parameters
-/// * `identity` - The full identity (with private key) to generate the token for
+/// * `identity` - The signing identity to generate the token for
 /// * `duration` - How long the token should be valid
 /// * `audience` - Optional audience claim for the token
 /// * `authorized_account` - Optional authorized account to include in the token
@@ -81,7 +81,7 @@ pub fn new_token<I>(
     authorized_account: Option<String>,
 ) -> Result<Vec<u8>>
 where
-    I: FullIdentity,
+    I: SigningIdentity + ?Sized,
 {
     new_token_with_format(
         identity,
@@ -101,7 +101,7 @@ pub fn new_token_with_format<I>(
     format: TokenFormat,
 ) -> Result<Vec<u8>>
 where
-    I: FullIdentity,
+    I: SigningIdentity + ?Sized,
 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -144,7 +144,7 @@ pub fn new_token_with_custom_claims<I, T>(
     custom_claims: T,
 ) -> Result<Vec<u8>>
 where
-    I: FullIdentity,
+    I: SigningIdentity + ?Sized,
     T: Serialize,
 {
     #[derive(Serialize)]
@@ -197,7 +197,7 @@ fn compact_ml_dsa(format: TokenFormat, key_type: KeyType) -> bool {
 
 fn encode_token<I, T>(identity: &I, claims: &T, format: TokenFormat) -> Result<Vec<u8>>
 where
-    I: FullIdentity,
+    I: SigningIdentity + ?Sized,
     T: Serialize,
 {
     let key_type = identity.pub_key().key_type();
@@ -228,7 +228,7 @@ where
 /// missing or out of date.
 pub fn sign_claims<I, T>(identity: &I, claims: &T) -> Result<Vec<u8>>
 where
-    I: FullIdentity,
+    I: SigningIdentity + ?Sized,
     T: Serialize,
 {
     let key_type = identity.pub_key().key_type();
