@@ -5,6 +5,15 @@ pub(super) const CRATES: &str = "db";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        family: "Purge by DocID",
+        name: "INV_ResyncHit",
+        axis: Tla,
+        anchor: "crates/database/db/src/merge/merge_handler/mod.rs DbMergeHandler::record_merged_composites; crates/database/db/src/merge/merge_handler/composite.rs DbMergeHandler::has_merged_composite",
+        model_ref: "MC_MergedCompositeGeneration_{Green,Red_Late}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/merge/collection_history_control.rs late_merge_cannot_displace_a_resynced_composite",
+    },
+    Property {
         // Purging documents by DocID: values, index entries, the primary
         // key, heads and DocID aliases go in one transact attempt; outside a
         // branchable collection every block only the purged documents own
@@ -29,7 +38,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         // generation, the old entry no longer counts as current, while an
         // entry recorded at the current generation still does.
         family: "Purge by DocID",
-        name: "MergedCompositeGeneration.recorded_at_current_is_merged / older_generation_is_stale / stale_entry_does_not_count / unrelated_entry_survives",
+        name: "MergedCompositeGeneration.recorded_at_current_is_merged / late_record_preserves_hit / older_generation_is_stale / stale_entry_does_not_count / unrelated_entry_survives",
         axis: Lean,
         anchor: "crates/database/db/src/database/mod.rs DB::merged_composite_generation, DB::invalidate_merged_composites_on_commit; crates/database/db/src/merge/merge_handler/composite.rs DbMergeHandler::has_merged_composite; crates/database/db/src/merge/merge_handler/mod.rs DbMergeHandler::record_merged_composites, MergedComposites",
         model_ref: "MergedCompositeGeneration (lake build)",

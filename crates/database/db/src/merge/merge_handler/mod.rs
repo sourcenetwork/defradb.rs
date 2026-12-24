@@ -417,7 +417,10 @@ impl DbMergeHandler {
         I: IntoIterator<Item = Cid>,
     {
         for cid in cids {
-            self.merged_composites.insert(cid, generation);
+            // An older merge can finish its post-commit work after re-sync.
+            self.merged_composites.compute(cid, |cached| {
+                Some(generation.max(cached.copied().unwrap_or_default()))
+            });
         }
     }
 

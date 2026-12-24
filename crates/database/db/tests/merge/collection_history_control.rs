@@ -8,6 +8,29 @@ use storage::RegolithStore;
 
 const USERS_SDL: &str = "type Users { name: String }";
 
+#[test]
+fn late_merge_cannot_displace_a_resynced_composite() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let handler = DbMergeHandler::new(db.clone(), Arc::new(DefraBlockstore::new(store, true)));
+        let cid = Cid::default();
+        let old = db.merged_composite_generation();
+        let txn = db.new_txn(false).await.unwrap();
+        db.invalidate_merged_composites_on_commit(&txn).unwrap();
+        txn.force_commit().await.unwrap();
+
+        let current = db.merged_composite_generation();
+        assert!(current > old);
+        handler.record_merged_composites(current, [cid]);
+        assert!(handler.has_merged_composite(&cid));
+        // The original merge resumes its post-commit work after re-sync.
+        handler.clone().record_merged_composites(old, [cid]);
+        assert!(handler.has_merged_composite(&cid));
+    })
+    .unwrap();
+}
+
 fn users_collection() -> schema::CollectionVersion {
     query::parse_sdl(USERS_SDL).unwrap().remove(0)
 }
