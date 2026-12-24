@@ -15,9 +15,9 @@
 
 use cid::Cid;
 use datastore::NamespaceView;
-use defra_core::view_block::GroupHeader;
+use defra_core::view_block::{GroupHeader, GroupingId};
 use storage::corekv::{IterOptions, Key};
-use storage::keys::view::{GroupingIdBytes, ViewGroupHeadKey, ViewPositionKey};
+use storage::keys::view::{ViewGroupHeadKey, ViewPositionKey};
 use storage::merge::head_set::{Set, Write};
 use storage::namespace::Namespace;
 
@@ -147,8 +147,7 @@ pub async fn held_everywhere(
     }
     let grouping_id = header
         .grouping_id()
-        .map_err(|error| Error::CorruptGroupHead(format!("{header_cid}: {error}")))?
-        .0;
+        .map_err(|error| Error::CorruptGroupHead(format!("{header_cid}: {error}")))?;
     let blockstore = headstore.sibling(Namespace::Blockstore);
     let mut headers = Headers::new(&blockstore, [(header_cid, header.clone())]);
     for generation in generations {
@@ -174,7 +173,7 @@ struct Group<'stores> {
     datastore: &'stores NamespaceView,
     view: u32,
     generation: u64,
-    grouping_id: GroupingIdBytes,
+    grouping_id: GroupingId,
 }
 
 impl Group<'_> {

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use cid::Cid;
 use db::{AutoCommitMutator, CollectionSelector, DB};
 use defra_core::doc_id::ParsedDocId;
-use defra_core::view_block::{GroupKey, ReadHeads};
+use defra_core::view_block::{GroupKey, GroupingId, ReadHeads};
 use document::Document;
 use query::fetcher::ViewCacheStream;
 use query::mutator::DocMutator;
@@ -54,9 +54,9 @@ async fn node(names: &[&str]) -> (Arc<DB>, CollectionVersion, Vec<String>) {
 }
 
 /// The grouping ID of the Single group of the document `doc_id`.
-fn grouping_id(doc_id: &str) -> [u8; 32] {
+fn grouping_id(doc_id: &str) -> GroupingId {
     let doc = *ParsedDocId::from_string(doc_id).unwrap().uuid().as_bytes();
-    GroupKey::Source(doc).grouping_id().0
+    GroupKey::Source(doc).grouping_id()
 }
 
 /// Every row the view serves, as JSON, in read order.

@@ -1,11 +1,11 @@
 //! The view keys read back, sort by their pieces, and keep apart from each
 //! other and from a collection's document values (`ViewStateKeys`).
 
+use defra_core::view_block::GroupingId;
 use proptest::prelude::*;
 
 use super::{
-    GroupingIdBytes, ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewStagingKey,
-    ViewTreeRootKey,
+    ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewStagingKey, ViewTreeRootKey,
 };
 use crate::corekv::Key;
 use crate::keys::utils::{InstanceType, SEPARATOR};
@@ -16,14 +16,14 @@ use crate::keys::DataStoreKey;
 const IDS: [u64; 8] = [0, 1, 47, 239, 240, 2287, 2288, u64::MAX];
 
 /// A grouping ID made of separators, as a hash may be.
-const SEPARATORS: GroupingIdBytes = [SEPARATOR; 32];
+const SEPARATORS: GroupingId = GroupingId([SEPARATOR; 32]);
 
-fn grouping_ids() -> impl Strategy<Value = GroupingIdBytes> {
+fn grouping_ids() -> impl Strategy<Value = GroupingId> {
     prop_oneof![
         Just(SEPARATORS),
-        Just([0; 32]),
-        Just([0xff; 32]),
-        any::<GroupingIdBytes>(),
+        Just(GroupingId([0; 32])),
+        Just(GroupingId([0xff; 32])),
+        any::<[u8; 32]>().prop_map(GroupingId),
     ]
 }
 
@@ -154,7 +154,7 @@ proptest! {
 #[test]
 fn group_prefixes_are_disjoint() {
     let mut other = SEPARATORS;
-    other[31] = 0;
+    other.0[31] = 0;
     let prefix = ViewPositionKey::group_prefix(7, 3, &SEPARATORS);
     for index in [0, 1, ViewPositionKey::EMPTY_GROUP_INDEX] {
         assert!(!ViewPositionKey::new(7, 3, other, index)
@@ -173,7 +173,7 @@ fn group_prefixes_are_disjoint() {
 fn collection_prefixes_never_meet_position_keys() {
     let position = [
         b"d".as_slice(),
-        &ViewPositionKey::new(0, 0, [0; 32], 0).bytes(),
+        &ViewPositionKey::new(0, 0, GroupingId([0; 32]), 0).bytes(),
     ]
     .concat();
     for collection in [0u32, 1, 47, 118, 239, 240, 2287, 2288, u32::MAX] {
