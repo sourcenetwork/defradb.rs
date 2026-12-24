@@ -63,7 +63,7 @@ serial_test = "4.0"
 multihash-codetable.workspace = true
 serde_ipld_dagcbor.workspace = true  # DAG-CBOR for Go interop serialization tests
 # X-Wing's components, to show one component secret alone opens no envelope.
-ml-kem = { version = "=0.3.4", default-features = false }
+ml-kem = { version = "=0.3.7", default-features = false }
 sha3 = { version = "0.12", default-features = false }
 shake = { version = "0.1", default-features = false }
 
