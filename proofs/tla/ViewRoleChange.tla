@@ -83,10 +83,14 @@
 \*                                              pull a rebuild replaced return with the rebuild)
 \*   crates/database/views/src/generation/record.rs GenerationRecord (h/vg/, with each
 \*                                              generation's role)
+\*   crates/database/views/src/sync/maintained.rs taking_generations, maintained_here (the
+\*                                              receiving generation's role decides: a version
+\*                                              goes only to live view-only generations, and
+\*                                              is refused only when every live one maintains)
 \* Planned code, named by module path as no file exists yet:
 \*   planned: db::owed::view_note::append_view_note (the note, after a validated read of h/vg/)
 \*   planned: db::view::maintenance::drain::drain_view_notes
-\*   planned: views::sync::admission::admit_push (the receiving generation's role decides)
+\*   planned: the push receiver's verdict, DB::view_push_arrival (#4710)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS

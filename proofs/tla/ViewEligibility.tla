@@ -107,6 +107,16 @@
 \*   crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs refuse_unsyncable_views,
 \*                                                  refuse_unsyncable_view_pull (the add and
 \*                                                  SyncDocuments refusals)
+\*   crates/database/views/src/sync/maintained.rs  taking_generations, maintained_here (HeldBack:
+\*                                                  only a live view-only generation takes other
+\*                                                  nodes' versions, and a node every live
+\*                                                  generation of which maintains the view takes
+\*                                                  none; a pull's target and admission read them)
+\*   crates/database/db/src/view/pull.rs            DB::view_to_pull (the node's role for a pull)
+\*   crates/surfaces/p2p-adapter/src/pinc.rs        sync_documents (SyncDocuments of a view this
+\*                                                  node maintains fails)
+\*   crates/database/views/src/sync/arrival.rs     Arrival::verdict (the receive gate's verdict,
+\*                                                  for the push to call)
 \* Planned code, named by module path as no file exists yet:
 \*   planned: p2p::sync::view_push (the push, broadcast and fetch send checks)
 \*   planned: p2p::sync::view_admit (the admission check)

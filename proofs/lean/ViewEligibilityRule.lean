@@ -94,7 +94,12 @@ Rust this stands for:
   `crates/database/db/src/view/sync_eligibility.rs` `DB::view_sync_refusal`; it reads the
   active definition's scope from `crates/database/views/src/grouping/mod.rs` `view_scope`. The
   send and admission paths call it as they are built (stage 4), with `generation_refusal`, the
-  scope of the generation each of them works on (`ViewEligibility`'s `GenOk`).
+  scope of the generation each of them works on (`ViewEligibility`'s `GenOk`);
+- `crates/database/views/src/sync/arrival.rs` `Arrival::verdict`: the receive gate's verdict
+  (`receive` here), in the same order, for the push to call; with `maintained` read from
+  `crates/database/views/src/sync/maintained.rs` `maintained_here`, true only when every live
+  generation maintains the view, and `admitsInto` from `taking_generations`, the live view-only
+  generations, which also keep a pull out of every maintained generation.
 -/
 namespace ViewEligibilityRule
 

@@ -11,6 +11,7 @@ use defra_core::view_block::{GroupHeader, GroupShape};
 use prolly::{Hash, MemStore, Tree};
 use schema::CollectionVersion;
 use views::grouping::{view_scope, ViewScope};
+use views::role::{view_role, ViewRole};
 use views::sync::{Admitted, PullAnswer, PullTarget, ReceivedVersion};
 
 use crate::database::DB;
@@ -29,6 +30,9 @@ pub struct PulledView {
     pub building: Option<String>,
     /// The kind and key form every group of the active definition has.
     pub shape: GroupShape,
+    /// This node maintains the view, and so takes none of its versions from
+    /// other nodes yet (`defra.view.sync.admission.maintained_refusal`).
+    pub maintained_here: bool,
 }
 
 /// The local side of one answer: where it goes, and the tree it is compared
@@ -55,19 +59,27 @@ impl DB {
         }
         let shape = self.group_shape(&version).await?;
         let txn = self.new_txn(true).await?;
-        let record = async {
+        let read = async {
             let headstore = txn.headstore()?;
-            Ok::<_, Error>(views::generation::read_record(&headstore, version.root_id).await?)
+            let record = views::generation::read_record(&headstore, version.root_id).await?;
+            let role_now = if record.serving.is_none() && record.building.is_none() {
+                view_role(&version, &self.held_collections(&txn).await?)?
+            } else {
+                ViewRole::Maintains
+            };
+            Ok::<_, Error>((record, role_now))
         }
         .await;
         let _ = txn.discard();
-        let record = record?;
+        let (record, role_now) = read?;
+        let maintained_here = views::sync::maintained_here(&record, role_now);
         Ok(Some(PulledView {
             view: version.root_id,
             collection_id: version.collection_id.clone(),
             serving: record.serving.map(|generation| generation.version_id),
             building: record.building.map(|generation| generation.version_id),
             shape,
+            maintained_here,
         }))
     }
 
