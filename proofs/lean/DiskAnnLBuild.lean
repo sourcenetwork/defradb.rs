@@ -145,13 +145,20 @@ theorem mixed_collection_kept :
   · refine ⟨(2, current, some legacy), by simp, rfl, ?_⟩
     exact kept_current_matches_stored_legacy
 
--- Applying the allowance to the whole collection at once would refuse that
--- mixed collection: mapping every stored 100 to 64 gives the first index
--- 64 against the SDL's 100.
-theorem mixed_collection_refused_collection_wide :
-    [(1, some legacy), (2, some current)] ≠
-      [(1, some legacy), (2, some legacy)].map (fun p => (p.1, some current)) := by
-  -- The first index differs: SDL 100 against a mapped 64.
-  decide
+-- The negative direction: an SDL that spells out 100 for an index stored at
+-- 64 is not kept, even with a sibling index stored at 100 (the collection the
+-- legacy pair was written for). The allowance never crosses from one index to
+-- another.
+theorem mixed_collection_refuses_other_l_build :
+    ¬ keptAll [(1, legacy, some legacy), (2, legacy, some legacy)]
+              [(1, legacy, some legacy), (2, legacy, some current)] := by
+  -- The second index asks for 100 against a stored 64, which is not kept.
+  intro h
+  have h2 := h (2, legacy, some legacy) (by simp)
+  rcases h2 with ⟨q, hq, hname, hkept⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hq
+  rcases hq with rfl | rfl
+  · simp at hname
+  · exact kept_100_refuses_stored_64 hkept
 
 end DiskAnnLBuild

@@ -236,6 +236,19 @@ fn keep_same_keeps_a_collection_with_two_legacy_diskann_indexes() {
                 .await
                 .unwrap(),
         );
+        let stored = database.require_collection("Item").unwrap();
+        let mut stored_l_builds: Vec<Option<u32>> = stored
+            .get_indexes()
+            .iter()
+            .map(|index| {
+                index
+                    .vector()
+                    .and_then(|vector| vector.diskann)
+                    .map(|params| params.l_build)
+            })
+            .collect();
+        stored_l_builds.sort();
+        assert_eq!(stored_l_builds, [None, Some(100)]);
         let original = "type Item { a: [Float32!] @index(vector: {dimensions: 4, diskann: {metric: COSINE, lBuild: 100}}) b: [Float32!] @index(vector: {dimensions: 4, diskann: {metric: COSINE}}) }";
         database
             .add_collection_with(&RequestContext::ambient(), original, IfExists::KeepSame)
@@ -254,8 +267,9 @@ fn a_listing_shows_a_legacy_indexes_effective_l_build() {
             .list_indexes_as(&RequestContext::ambient(), Some("Item"))
             .await
             .unwrap();
+        // A listing carries the block the index runs with; the stored
+        // collection has none (`stored_l_builds` in `legacy_node`).
         let vector = listed[0].indexes[0].0.vector().unwrap();
-        assert_eq!(vector.diskann_params().l_build, 100);
         assert_eq!(vector.diskann.map(|params| params.l_build), Some(100));
     })
     .unwrap()
@@ -342,6 +356,110 @@ fn a_backup_restores_a_legacy_index_beside_an_explicit_100() {
         upload.finish().await.unwrap();
 
         assert_eq!(stored_l_builds(&target), [Some(100), Some(100)]);
+    })
+    .unwrap()
+}
+
+/// A target that already serves an identical index under another name still
+/// refuses the import: the legacy-pair exemption does not admit a copy.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_backup_does_not_restore_a_copy_of_the_targets_index() {
+    workers::block_on(async {
+        let bare = "type Item { embedding: [Float32!] }";
+        let (_, source, _) = node_in(bare, DbOptions::new().with_development(true)).await;
+        source
+            .create_index("Item", Some("remote"), embedding(), diskann_kind(None))
+            .await
+            .unwrap();
+        let file = export(&source, false).await.unwrap();
+
+        let (_, target, _) = node_in(bare, DbOptions::new().with_development(true)).await;
+        target
+            .create_index("Item", Some("local"), embedding(), diskann_kind(None))
+            .await
+            .unwrap();
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(file).await.unwrap();
+        let error = upload
+            .finish()
+            .await
+            .expect_err("the import must refuse the target's copy");
+        assert!(
+            error
+                .to_string()
+                .contains("index with the same definition already exists. Name: local"),
+            "{error}"
+        );
+        assert_eq!(stored_l_builds(&target), [Some(64)]);
+    })
+    .unwrap()
+}
+
+/// A backup that stores two copies of one index definition is refused on
+/// restore, as a creation would refuse the second.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_backup_with_two_identical_indexes_is_refused() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let options = || DbOptions::new().with_development(true);
+        let first = Arc::new(
+            DB::open_from_arc_with_options(store.clone(), options())
+                .await
+                .unwrap(),
+        );
+        let version = first
+            .add_collection(&RequestContext::ambient(), &sdl(""))
+            .await
+            .unwrap()
+            .remove(0);
+        let key = CollectionKey::new(version.version_id.as_str()).bytes();
+        let txn = first.new_txn(false).await.unwrap();
+        let systemstore = txn.systemstore().unwrap();
+        let stored = systemstore.get(&key).await.unwrap().unwrap();
+        let mut json: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+        let mut copy = json["Indexes"][0].clone();
+        copy["Name"] = "two".into();
+        copy["ID"] = 2.into();
+        json["Indexes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .next()
+            .unwrap()["Name"] = "one".into();
+        json["Indexes"].as_array_mut().unwrap().push(copy);
+        systemstore
+            .set(&key, &serde_json::to_vec(&json).unwrap())
+            .await
+            .unwrap();
+        drop(systemstore);
+        txn.commit().await.unwrap();
+        drop(first);
+        let source = Arc::new(
+            DB::open_from_arc_with_options(store.clone(), options())
+                .await
+                .unwrap(),
+        );
+        let file = export(&source, false).await.unwrap();
+
+        let (_, target, _) = node_in(
+            "type Other { x: Int }",
+            DbOptions::new().with_development(true),
+        )
+        .await;
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(file).await.unwrap();
+        let error = upload
+            .finish()
+            .await
+            .expect_err("the backup's identical second index must be refused");
+        assert!(
+            error
+                .to_string()
+                .contains("index with the same definition already exists. Name: one"),
+            "{error}"
+        );
     })
     .unwrap()
 }

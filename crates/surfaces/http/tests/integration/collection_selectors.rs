@@ -58,12 +58,41 @@ fn version(name: &str, version_id: &str, collection_id: &str, active: bool) -> C
     version
 }
 
+/// `Books` carrying a legacy DiskANN index stored without its block, as the
+/// index API left it while `lBuild` defaulted to 100.
+fn books() -> CollectionVersion {
+    let mut books = version("Books", "books-v1", "books-c", true);
+    books.indexes = vec![schema::IndexDescription {
+        name: "Books_embedding_ASC".into(),
+        id: 1,
+        fields: vec![schema::IndexedFieldDescription {
+            name: "embedding".into(),
+            descending: false,
+        }],
+        unique: false,
+        kind: Some(schema::IndexKind::Vector(schema::VectorIndexDescription {
+            hnsw: None,
+            ivfpq: None,
+            ivfflat: None,
+            ssg: None,
+            diskann: None,
+            ..schema::VectorIndexDescription::with_defaults(
+                schema::VectorAlgorithm::DiskAnn,
+                schema::DistanceMetric::Cosine,
+                4,
+            )
+        })),
+        auto_generated: false,
+    }];
+    books
+}
+
 impl Versions {
     fn stored() -> Vec<CollectionVersion> {
         vec![
             version("Users", "users-v2", "users-c", true),
             version("Users", "users-v1", "users-c", false),
-            version("Books", "books-v1", "books-c", true),
+            books(),
             version("Orders", "orders-v1", "orders-c", false),
         ]
     }
@@ -554,6 +583,24 @@ fn a_selector_that_needs_inactive_versions_takes_the_full_listing() {
                 );
                 assert_eq!(versions.active_calls.load(Ordering::SeqCst), 0, "{query}");
             }
+        })
+        .unwrap();
+}
+
+/// A listing shows the DiskANN block a legacy index runs with (100), not an
+/// absent block a reader would take for today's default 64.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_listed_legacy_diskann_index_carries_its_effective_block() {
+    edge::testing::edge()
+        .block_on(async {
+            let (status, body) = get(router(), "?name=Books").await;
+            assert_eq!(status, StatusCode::OK);
+            let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                listed[0]["Indexes"][0]["KindDescription"]["DISKANN"]["LBuild"], 100,
+                "{body}"
+            );
         })
         .unwrap();
 }
