@@ -101,7 +101,7 @@ async fn write_group(
     definition: Cid,
     group: &SourceGroup,
 ) -> Result<()> {
-    let grouping_id = group.grouping_id().0;
+    let grouping_id = group.grouping_id();
     let members = group.member_tree().await?;
     let current = match earlier {
         Some(earlier) => {
