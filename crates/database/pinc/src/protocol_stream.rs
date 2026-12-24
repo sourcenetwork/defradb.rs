@@ -158,7 +158,8 @@ impl ProtocolSendStream {
     }
 
     /// Resets the reply half with an application code, abandoning any write
-    /// or finish still in flight, and returns once the reset is on the wire.
+    /// or finish still in flight, and returns once the connection has taken
+    /// the reset; one closing at that moment may still lose it.
     /// Nothing more can be written afterwards. It ends only this half: the
     /// upload stays open until [`ProtocolRecvStream::stop`] or the handler
     /// returns, which stops it with [`STOP_HANDLED`].
@@ -334,17 +335,21 @@ impl ProtocolRecvStream {
     }
 
     /// Stops the upload half with an application code and returns once the
-    /// stop is on the wire. It ends only this half: the reply stays open.
+    /// connection has taken the stop; one closing at that moment may still
+    /// lose it. It ends only this half: the reply stays open.
     ///
-    /// Bytes that arrived before the stop stay readable, and after them a
-    /// read returns `None`, as at the end of an upload the opener finished:
-    /// a handler that stopped must not read what it got as the whole upload.
+    /// Bytes already queued for this half stay readable; any other bytes that
+    /// arrived before the stop may be discarded. After them a read returns
+    /// `None`, as at the end of an upload the opener finished: a handler that
+    /// stopped must not read what it got as the whole upload.
     ///
     /// Codes below [`APP_CODE_MIN`] are reserved for the node and codes above
     /// [`APP_CODE_MAX`] cannot be encoded; both are refused with nothing sent,
     /// and the half stays usable. A valid call after one that succeeded does
-    /// nothing and returns `Ok`. A call after the upload already ended
-    /// returns [`Error::ConnectionClosed`].
+    /// nothing and returns `Ok`. A call after this half received the upload's
+    /// end returns [`Error::ConnectionClosed`]. A stop that overtakes an end
+    /// still on its way to this half returns `Ok`, though an opener that
+    /// already finished may not see the code.
     pub async fn stop(&mut self, code: u64) -> Result<()> {
         validate_app_code(code)?;
         if self.was_stopped {

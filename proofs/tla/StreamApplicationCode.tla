@@ -119,8 +119,9 @@ INV_TypeOK == /\ handlerState \in {"serving", "requested", "sent", "refused"}
               /\ wireCode \in 0..Code
               /\ observedCode \in 0..Code
 
-\* No reserved code ever reaches the wire.
-INV_NoReservedOnWire == wireCode = 0 \/ wireCode >= AppCodeMin
+\* No reserved code ever reaches the wire. An open wire carries no code, so
+\* its 0 does not count; a 0 that was sent does.
+INV_NoReservedOnWire == wire = "open" \/ wireCode >= AppCodeMin
 
 \* A handler told its call succeeded put its exact code on the wire.
 INV_AcceptedCodeExact == handlerState = "sent" => wireCode = Code

@@ -82,7 +82,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_NoReservedOnWire / INV_AcceptedCodeExact / INV_OpenerSeesExactCode / INV_RefusalStaysLocal / ResetGoesOut: a handler's application reset or stop carries codes from 16 to 2^63 - 1 unchanged, even past a write in flight, while reserved and unencodable codes are refused locally",
         axis: Tla,
         anchor: "crates/database/pinc/src/protocol_stream.rs validate_app_code, APP_CODE_MIN, APP_CODE_MAX, ProtocolSendStream::reset, ProtocolRecvStream::stop, pump_send, pump_recv; crates/database/pinc/src/stream_protocols.rs StreamProtocol, StreamHandler",
-        model_ref: "MC_StreamApplicationCode_{Green,Green_Reserved,Green_Stop,Green_MidWrite,Green_TooLarge,Red_Unchecked,Red_NoMax,Red_WaitsOnWrite}.cfg",
+        model_ref: "MC_StreamApplicationCode_{Green,Green_Reserved,Green_Stop,Green_MidWrite,Green_TooLarge,Red_Unchecked,Red_UncheckedZero,Red_NoMax,Red_WaitsOnWrite}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/pinc/src/tests/protocol_streams.rs a_handler_resets_a_stream_with_its_application_code, a_handler_stops_an_upload_with_its_application_code, reserved_and_unencodable_codes_are_refused_and_leave_the_stream_usable, a_reset_abandons_a_write_blocked_on_the_stream_window; crates/database/pinc/src/protocol_stream.rs application_codes_cannot_use_the_nodes_range",
     },
