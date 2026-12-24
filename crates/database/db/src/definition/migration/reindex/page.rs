@@ -357,6 +357,21 @@ async fn clear(
             .iter()
             .find(|index| u64::from(index.id) >= *next_index)
         else {
+            let mut datastore = datastore.clone();
+            for index in &indexes {
+                if index
+                    .vector()
+                    .is_some_and(|vector| vector.algorithm == schema::VectorAlgorithm::DiskAnn)
+                {
+                    crate::index::vector::index::seed_untrained_live(
+                        &mut datastore,
+                        short_id,
+                        index.id,
+                    )
+                    .await
+                    .map_err(Error::Storage)?;
+                }
+            }
             *stage = Stage::Walk {
                 fence: None,
                 last: 0,

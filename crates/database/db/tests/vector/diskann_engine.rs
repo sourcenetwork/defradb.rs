@@ -9,8 +9,14 @@ use db::index::vector::engine::ann::VectorIndexEngine;
 use db::index::vector::engine::diskann::codec;
 use db::index::vector::engine::diskann::{DiskAnn, DiskAnnParams, TRAIN_THRESHOLD};
 use db::index::vector::engine::flat::Flat;
-use db::index::vector::store::{MemoryNodeStore, NodeId, VectorNodeStore};
+use db::index::vector::store::{KvNodeStore, MemoryNodeStore, Node, NodeId, VectorNodeStore};
+use db::{DbDocMutator, DB};
 use defra_core::vector::Metric;
+use document::{Document, NormalValue};
+use query::mutator::DocMutator;
+use storage::corekv::{Key, Store};
+use storage::keys::datastore::VectorAuxKey;
+use storage::RegolithStore;
 
 pub const SEED: u64 = 0x0D15_CA11;
 pub const DIMENSIONS: usize = 16;
@@ -193,6 +199,244 @@ fn a_store_without_a_live_count_initializes_it_from_its_nodes() {
             !index.should_build_inline().await.unwrap(),
             "deleting the new node takes the initialized count back below"
         );
+    })
+    .unwrap();
+}
+
+async fn seed_counter(store: &RegolithStore, short_id: u32, index_id: u32) {
+    let mut txn = store.new_txn(false).await.unwrap();
+    let key = VectorAuxKey::new(short_id, index_id, 0, codec::UNTRAINED_LIVE, b"").bytes();
+    txn.merge(&key, &storage::merge::counter_i64(0))
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+}
+
+async fn counter(store: &RegolithStore, short_id: u32, index_id: u32) -> Option<i64> {
+    let mut txn = store.new_txn(true).await.unwrap();
+    let kv = KvNodeStore::new(&mut txn, short_id, index_id, 0);
+    kv.get_aux(codec::UNTRAINED_LIVE, b"")
+        .await
+        .unwrap()
+        .map(|bytes| codec::decode_untrained_live(&bytes).unwrap())
+}
+
+const KV_COLLECTION: u32 = 21;
+const KV_INDEX: u32 = 3;
+
+#[test]
+fn a_freshly_created_diskann_index_lets_concurrent_documents_commit() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let db = std::sync::Arc::new(DB::new(store.clone()).unwrap());
+        let sdl = format!(
+            "type Note {{ embedding: [Float32!] @index(vector: {{dimensions: {DIMENSIONS}, diskann: {{m: 2}}}}) }}"
+        );
+        db.add_collection(&defra_core::RequestContext::ambient(), &sdl)
+            .await
+            .unwrap();
+        let collection = db.require_collection("Note").unwrap();
+        let short_id = collection.resolved_root_id();
+        let index_id = collection.get_indexes()[0].id;
+        let one = DbDocMutator::new(db.clone(), db.new_txn(false).await.unwrap());
+        let two = DbDocMutator::new(db.clone(), db.new_txn(false).await.unwrap());
+        for (mutator, seed) in [(&one, 1u64), (&two, 2)] {
+            let mut doc = Document::new(collection.schema_arc());
+            doc.set(
+                "embedding",
+                NormalValue::Float32Array(
+                    crate::support::Corpus::new(seed).vector(DIMENSIONS),
+                ),
+            )
+            .unwrap();
+            mutator.create("Note", doc).await.unwrap();
+        }
+        two.take_txn().await.unwrap().commit().await.unwrap();
+        one.take_txn()
+            .await
+            .unwrap()
+            .commit()
+            .await
+            .expect("a concurrent first document write commits too");
+        let read = db.new_txn(true).await.unwrap();
+        let mut datastore = read.datastore().unwrap();
+        let kv = KvNodeStore::new(&mut datastore, short_id, index_id, 0);
+        let stored = kv
+            .get_aux(codec::UNTRAINED_LIVE, b"")
+            .await
+            .unwrap()
+            .map(|bytes| codec::decode_untrained_live(&bytes).unwrap());
+        drop(kv);
+        drop(datastore);
+        read.discard().unwrap();
+        assert_eq!(stored, Some(2));
+    })
+    .unwrap();
+}
+
+#[test]
+fn seeded_kv_index_lets_concurrent_first_inserts_both_commit() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        seed_counter(&store, KV_COLLECTION, KV_INDEX).await;
+        let mut a = store.new_txn(false).await.unwrap();
+        let mut b = store.new_txn(false).await.unwrap();
+        for (txn, id) in [(&mut a, 1), (&mut b, 2)] {
+            let kv = KvNodeStore::new(txn, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            let vector = crate::support::Corpus::new(id).vector(DIMENSIONS);
+            index.insert(NodeId(id), &vector).await.unwrap();
+        }
+        a.commit().await.unwrap();
+        b.commit()
+            .await
+            .expect("a concurrent seeded insert commits too");
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(2));
+    })
+    .unwrap();
+}
+
+#[test]
+fn seeded_kv_insert_and_delete_commute() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        seed_counter(&store, KV_COLLECTION, KV_INDEX).await;
+        let vector = crate::support::Corpus::new(1).vector(DIMENSIONS);
+        {
+            let mut seed = store.new_txn(false).await.unwrap();
+            let kv = KvNodeStore::new(&mut seed, KV_COLLECTION, KV_INDEX, 0);
+            DiskAnn::try_new(kv, Metric::Cosine, params(), SEED)
+                .unwrap()
+                .insert(NodeId(1), &vector)
+                .await
+                .unwrap();
+            seed.commit().await.unwrap();
+        }
+        let mut insert = store.new_txn(false).await.unwrap();
+        let mut delete = store.new_txn(false).await.unwrap();
+        let other = crate::support::Corpus::new(2).vector(DIMENSIONS);
+        {
+            let kv = KvNodeStore::new(&mut insert, KV_COLLECTION, KV_INDEX, 0);
+            DiskAnn::try_new(kv, Metric::Cosine, params(), SEED)
+                .unwrap()
+                .insert(NodeId(2), &other)
+                .await
+                .unwrap();
+        }
+        {
+            let kv = KvNodeStore::new(&mut delete, KV_COLLECTION, KV_INDEX, 0);
+            assert!(DiskAnn::try_new(kv, Metric::Cosine, params(), SEED)
+                .unwrap()
+                .delete(NodeId(1))
+                .await
+                .unwrap());
+        }
+        insert.commit().await.unwrap();
+        delete.commit().await.unwrap();
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
+    })
+    .unwrap();
+}
+
+#[test]
+fn legacy_kv_initializers_conflict_and_discard_leaves_count() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut a = store.new_txn(false).await.unwrap();
+        let mut b = store.new_txn(false).await.unwrap();
+        for (txn, id) in [(&mut a, 1), (&mut b, 2)] {
+            let kv = KvNodeStore::new(txn, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            index
+                .insert(
+                    NodeId(id),
+                    &crate::support::Corpus::new(id).vector(DIMENSIONS),
+                )
+                .await
+                .unwrap();
+        }
+        a.commit().await.unwrap();
+        assert!(matches!(
+            b.commit().await,
+            Err(storage::Error::TxnConflictDetails(_))
+        ));
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
+        let mut discarded = store.new_txn(false).await.unwrap();
+        {
+            let kv = KvNodeStore::new(&mut discarded, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            index
+                .insert(
+                    NodeId(3),
+                    &crate::support::Corpus::new(3).vector(DIMENSIONS),
+                )
+                .await
+                .unwrap();
+        }
+        discarded.discard();
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
+    })
+    .unwrap();
+}
+
+#[test]
+fn legacy_kv_delete_and_replacement_initialize_the_count() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let vector = crate::support::Corpus::new(1).vector(DIMENSIONS);
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let mut kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            kv.put_node(Node {
+                id: NodeId(1),
+                vector: vector.clone(),
+                layers: Vec::new(),
+                deleted: false,
+            })
+            .await
+            .unwrap();
+            txn.commit().await.unwrap();
+        }
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            assert!(index.delete(NodeId(1)).await.unwrap());
+            txn.commit().await.unwrap();
+        }
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(0));
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            index.insert(NodeId(2), &vector).await.unwrap();
+            txn.commit().await.unwrap();
+        }
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
+
+        // A replacement-only legacy commit initializes the count unchanged.
+        let store = RegolithStore::in_memory().unwrap();
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let mut kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            kv.put_node(Node {
+                id: NodeId(5),
+                vector: vector.clone(),
+                layers: Vec::new(),
+                deleted: false,
+            })
+            .await
+            .unwrap();
+            txn.commit().await.unwrap();
+        }
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            index.insert(NodeId(5), &vector).await.unwrap();
+            txn.commit().await.unwrap();
+        }
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
     })
     .unwrap();
 }

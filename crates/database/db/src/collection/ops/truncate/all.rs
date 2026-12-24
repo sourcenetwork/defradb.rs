@@ -413,6 +413,18 @@ impl crate::database::DB {
             let mut datastore = datastore.clone();
             crate::index::vector::index::clear_index_epoch(&mut datastore, short_id, index.id)
                 .await?;
+            if index
+                .vector()
+                .is_some_and(|vector| vector.algorithm == schema::VectorAlgorithm::DiskAnn)
+            {
+                crate::index::vector::index::seed_untrained_live(
+                    &mut datastore,
+                    short_id,
+                    index.id,
+                )
+                .await
+                .map_err(Error::Storage)?;
+            }
         }
         // Searchable-encryption artifacts, including those a replicator
         // received for documents it may not hold (Go collection_truncate.go).

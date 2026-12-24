@@ -46,6 +46,19 @@ async fn listed(db: &Arc<DB>, collection: &str) -> Vec<String> {
 #[test]
 #[mantra_macros::req_test("defra.txn.indexes.concurrent-encrypted-changes")]
 fn concurrent_encrypted_index_adds_on_one_collection_all_land() {
+    adds_all_land(false);
+}
+
+/// The same race through `add_encrypted_index_as`, the entry the node, FFI
+/// and HTTP call: its node access check reads the collection before the add
+/// rewrites the definition.
+#[test]
+#[mantra_macros::req_test("defra.txn.indexes.concurrent-encrypted-changes")]
+fn concurrent_encrypted_index_adds_as_a_caller_all_land() {
+    adds_all_land(true);
+}
+
+fn adds_all_land(as_caller: bool) {
     workers::block_on_timeout(
         async {
             let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -69,7 +82,13 @@ fn concurrent_encrypted_index_adds_on_one_collection_all_land() {
                             "test",
                             move || async move {
                                 start.wait().await;
-                                db.add_encrypted_index(&name, &format!("f{field}")).await
+                                let field = format!("f{field}");
+                                if as_caller {
+                                    let caller = defra_core::RequestContext::ambient();
+                                    db.add_encrypted_index_as(&caller, &name, &field).await
+                                } else {
+                                    db.add_encrypted_index(&name, &field).await
+                                }
                             },
                         )
                         .unwrap(),

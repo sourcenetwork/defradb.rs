@@ -267,6 +267,23 @@ impl crate::database::DB {
                 index.id = next_id;
             }
         }
+        {
+            let mut datastore = txn.datastore()?;
+            for index in &new_schema.indexes {
+                if index
+                    .vector()
+                    .is_some_and(|vector| vector.algorithm == schema::VectorAlgorithm::DiskAnn)
+                {
+                    crate::index::vector::index::seed_untrained_live(
+                        &mut datastore,
+                        old.collection.resolved_root_id(),
+                        index.id,
+                    )
+                    .await
+                    .map_err(Error::Storage)?;
+                }
+            }
+        }
         let prospective = Collection::new(new_schema.clone(), old.collection.crdts().clone());
         let broadcaster = self.txn_broadcaster();
         let writes = ChunkWrites {

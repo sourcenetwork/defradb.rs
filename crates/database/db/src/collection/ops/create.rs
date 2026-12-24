@@ -148,6 +148,23 @@ impl crate::database::DB {
                 .map_err(Error::from)?;
         }
 
+        {
+            let mut datastore = txn.datastore()?;
+            for index in &schema.indexes {
+                if index
+                    .vector()
+                    .is_some_and(|vector| vector.algorithm == schema::VectorAlgorithm::DiskAnn)
+                {
+                    crate::index::vector::index::seed_untrained_live(
+                        &mut datastore,
+                        short_id,
+                        index.id,
+                    )
+                    .await
+                    .map_err(Error::Storage)?;
+                }
+            }
+        }
         crate::collection::parts::prepare(self.store().as_ref(), &systemstore, &schema).await?;
 
         // 1. Store full schema at /collection/id/{version_id}
