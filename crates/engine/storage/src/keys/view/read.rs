@@ -1,6 +1,8 @@
 //! Writers and readers of the pieces the view keys are built from.
 
-use super::{GroupingIdBytes, GROUPING_ID_LEN};
+use defra_core::view_block::GroupingId;
+
+use super::GROUPING_ID_LEN;
 use crate::keys::utils::{encode_uvarint_ascending, read_uvarint, SEPARATOR};
 
 /// `start`, the view collection, a separator, the generation and a
@@ -40,9 +42,9 @@ pub(super) fn separator(bytes: &[u8]) -> Option<&[u8]> {
 
 /// A grouping ID, taken by its length whatever its bytes hold, and what
 /// follows it.
-pub(super) fn grouping_id(bytes: &[u8]) -> Option<(GroupingIdBytes, &[u8])> {
+pub(super) fn grouping_id(bytes: &[u8]) -> Option<(GroupingId, &[u8])> {
     let (id, rest) = bytes.split_first_chunk::<GROUPING_ID_LEN>()?;
-    Some((*id, rest))
+    Some((GroupingId(*id), rest))
 }
 
 /// The view collection and generation after a family's start, each followed

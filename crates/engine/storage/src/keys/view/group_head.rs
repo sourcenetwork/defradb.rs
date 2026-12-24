@@ -1,5 +1,6 @@
+use defra_core::view_block::GroupingId;
+
 use super::read::{generation_prefix, grouping_id, view_and_generation};
-use super::GroupingIdBytes;
 use crate::corekv::Key;
 
 /// The group head key: a group's stable identity, pointing at its current
@@ -14,7 +15,7 @@ pub struct ViewGroupHeadKey {
     /// The generation's short ID.
     pub generation: u64,
     /// The group's grouping ID.
-    pub grouping_id: GroupingIdBytes,
+    pub grouping_id: GroupingId,
 }
 
 impl ViewGroupHeadKey {
@@ -22,7 +23,7 @@ impl ViewGroupHeadKey {
     pub const START: &'static [u8] = b"/vh/";
 
     /// The group head key of one group of one generation.
-    pub fn new(view_collection: u32, generation: u64, grouping_id: GroupingIdBytes) -> Self {
+    pub fn new(view_collection: u32, generation: u64, grouping_id: GroupingId) -> Self {
         Self {
             view_collection,
             generation,
@@ -49,7 +50,7 @@ impl ViewGroupHeadKey {
 impl Key for ViewGroupHeadKey {
     fn bytes(&self) -> Vec<u8> {
         let mut buf = Self::generation_prefix(self.view_collection, self.generation);
-        buf.extend_from_slice(&self.grouping_id);
+        buf.extend_from_slice(&self.grouping_id.0);
         buf
     }
 
@@ -58,7 +59,7 @@ impl Key for ViewGroupHeadKey {
             "/vh/{}/{}/{}",
             self.view_collection,
             self.generation,
-            hex::encode(self.grouping_id)
+            hex::encode(self.grouping_id.0)
         )
     }
 }
