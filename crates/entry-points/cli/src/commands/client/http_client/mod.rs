@@ -364,7 +364,8 @@ impl HttpClient {
         txn: Option<&str>,
     ) -> Result<Answer> {
         let is_write = Self::is_write_method(method);
-        self.send_with_retries_txn(method, url, body, MAX_RETRIES, is_write, is_write, txn)
+        let commits = is_write && txn.is_none();
+        self.send_with_retries_txn(method, url, body, MAX_RETRIES, is_write, commits, txn)
             .await
     }
 

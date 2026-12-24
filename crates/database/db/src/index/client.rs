@@ -10,12 +10,10 @@ use schema::{
 
 use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
-use storage::corekv::IterOptions;
-use storage::keys::systemstore::CollectionNameKey;
 
 use super::listing::report_pending;
 use super::{index_listing, IndexManager};
-use crate::collection::loader::load_collection_from_systemstore_query;
+use crate::collection::loader::{collection_names_in, load_collection_from_systemstore_query};
 use crate::database::action::index_listing_executions;
 use crate::txn::DbTxn;
 use crate::{Error, Result, DB};
@@ -93,7 +91,7 @@ impl DB {
             self.check_node_access_in_txn(context, txn.acpstore()?, NodePermission::IndexList)
                 .await?;
             let mut collections = Vec::new();
-            for name in self.list_collections()? {
+            for name in collection_names_in(&txn).await? {
                 if let Some(col) = load_collection_from_systemstore_query(&systemstore, &name)
                     .await
                     .map_err(|error| Error::Other(error.to_string()))?
@@ -130,25 +128,8 @@ impl DB {
     ) -> Result<Vec<(CollectionVersion, RapidHashMap<u32, ActionExecution>)>> {
         let systemstore = txn.systemstore()?;
         let datastore = txn.datastore()?;
-        let prefix = CollectionNameKey::name_prefix();
-        let mut iter = systemstore
-            .iterator(IterOptions::new().with_prefix(prefix.clone()))
-            .await
-            .map_err(Error::from)?;
-        let mut names = Vec::new();
-        while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-            let name = pair
-                .key
-                .strip_prefix(prefix.as_slice())
-                .unwrap_or(pair.key.as_slice());
-            names.push(String::from_utf8(name.to_vec()).map_err(|error| {
-                Error::text_decode("collection key contains invalid UTF-8", error)
-            })?);
-        }
-        iter.close().await.map_err(Error::Storage)?;
-
         let mut listings = Vec::new();
-        for name in names {
+        for name in collection_names_in(txn).await? {
             let Some(collection) = load_collection_from_systemstore_query(&systemstore, &name)
                 .await
                 .map_err(|error| Error::Other(error.to_string()))?

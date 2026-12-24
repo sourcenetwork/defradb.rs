@@ -2,13 +2,15 @@
 //!
 //! Route pattern: /api/v0/collections/{name}/indexes (collection in path).
 
+use std::collections::BTreeMap;
+
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
 use defra_core::{ActionExecution, ActionStatus};
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::RapidHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{http_error_from_operation, HttpError};
@@ -364,8 +366,8 @@ pub async fn go_list_all_indexes(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
-) -> crate::Result<Json<RapidHashMap<String, Vec<GoListIndexesResult>>>> {
-    let mut grouped: RapidHashMap<String, Vec<GoListIndexesResult>> = RapidHashMap::new();
+) -> crate::Result<Json<BTreeMap<String, Vec<GoListIndexesResult>>>> {
+    let mut grouped: BTreeMap<String, Vec<GoListIndexesResult>> = BTreeMap::new();
     if let Some(context) = txn_context(&identity, &headers)? {
         let listings = state.executor.all_indexes_in_txn_as(&context).await?;
         for (version, actions) in listings {
