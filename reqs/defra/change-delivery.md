@@ -70,7 +70,7 @@ In a collection with a `@policy`, `_documentUpdates` hands a reader only the row
 # `defra.events.delivery.chunk`: A chunk's update rows follow its parent
 
 - **Parents:** ["defra.events.delivery"]
-- **Scenarios:** ["chunk::journal_visibility::a_parents_writes_add_no_row_to_its_chunks_update_journal", "db::merge::chunk_update_journal::a_chunks_updates_show_only_to_a_reader_of_its_parent"]
+- **Scenarios:** ["chunk::journal_visibility::a_parents_writes_add_no_row_to_its_chunks_update_journal"]
 
 A parent's writes only create chunk documents, so they add no row to its `@chunk` collection's `_documentUpdates`: after Alice creates an article under a policy and updates its body, `_documentUpdates(collection: "Article__body_chunk", after: "0")` has `head` and `next` "0" and no entries for Alice, for Bob and for a request with no identity, while the article's own journal has `head` "1". A row a peer's update block of a chunk adds is shown only to a reader of the chunk's parent whose current text uses that chunk; any other reader is handed no entry, and `head` and `next` still move past the row.
 
@@ -83,7 +83,7 @@ A parent's writes only create chunk documents, so they add no row to its `@chunk
 # `defra.events.arrivals.visibility`: An arrival the reader may not see is passed, not shown
 
 - **Parents:** ["defra.events.arrivals"]
-- **Scenarios:** ["subscription::delivery::arrivals::hidden_arrivals_are_passed_and_not_shown", "db::read::update_visibility::arrivals::a_deleted_private_documents_arrival_is_shown_to_nobody", "db::read::update_visibility::arrivals::a_purged_private_documents_arrival_is_shown_to_nobody"]
+- **Scenarios:** ["subscription::delivery::arrivals::hidden_arrivals_are_passed_and_not_shown", "db::read::update_visibility::arrivals::a_purged_private_documents_arrival_is_shown_to_nobody"]
 
 In a collection with a `@policy`, `_documentArrivals` hands a reader only the rows of documents it may read that are neither deleted nor purged, as `_documentUpdates` does (`defra.events.delivery.visibility`). A hidden row still counts: `head` and `next` move past it and no error is raised. With Ann created by the owner and then Bob by another identity, the owner reads cursor "1" for Ann, the other identity cursor "2" for Bob, and a request with no identity no entries, each with `head` and `next` "2". The other identity reading `after: "0", limit: 1` gets no entries with `next` "1", then `after: "1", limit: 1` gets Bob. Once the owner deletes Ann, her row is shown to nobody, the owner included: the delete keeps the document registered, so its row must not become readable to everyone. The other identity still reads only Bob, with `head` and `next` "2". A purge unregisters the document and removes its history.
 

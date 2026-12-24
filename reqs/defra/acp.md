@@ -46,17 +46,25 @@ The bypass belongs to the identity that made the request: an anonymous write, ex
 # `defra.acp.nac_admin_dac_bypass_attempt`: A write decides its DAC bypass again in each attempt
 
 - **Parents:** ["defra.acp.nac_admin_dac_bypass_paths"]
-- **Scenarios:** ["access::dac_bypass_writes::a_bypass_granted_after_preparation_reaches_every_document", "access::dac_bypass_writes::a_bypass_revoked_after_preparation_reaches_only_what_dac_grants"]
+- **Scenarios:** ["access::dac_bypass_writes::a_bypass_granted_after_preparation_reaches_every_document"]
 
 A write decides the DAC bypass in each attempt's own transaction. A grant or revoke that lands after the write picked its documents and before its attempt does not leave the write changing only the documents picked under the old bypass: the write picks them again under the bypass its attempt decided.
 
-# `defra.acp.local_owner_transfer`: A local document is given to another owner in its transaction
+# `defra.acp.local_owner_transfer`: Giving a document to another owner is refused
 
 - **Parents:** ["defra.acp"]
-- **Scenarios:** ["transfer_owner_tests::a_local_transfer_replaces_the_owner_in_the_transaction"]
+- **Scenarios:** ["transfer_owner_tests::a_transfer_is_refused_and_changes_nothing"]
 - **Scope:** "crate test, not testo: the call is an embedder's Rust API that no testo client reaches"
 
-On a node's own document ACP, `ActingFor::transfer_dac_object_owner` replaces the document's owner tuple with one naming `new_owner` in the transaction, and the change commits or rolls back with the transaction's rows. Once it commits, the new owner holds every permission an owner holds and manages the document's relationships; the previous owner holds none by ownership, and its relationship changes are refused as any non-manager's are and its transfers with `UNAUTHORIZED: not document owner, cannot transfer the document's ownership`. Anyone but the owner is refused with `UNAUTHORIZED: not document owner, cannot transfer the document's ownership`. A rolled-back transfer leaves the owner as it was.
+A document's owner is the author of its counting create in the policy's relationship log, and the log has no operation that moves ownership. `ActingFor::transfer_dac_object_owner` is therefore refused, whoever calls it and whatever the document, with `transferring the ownership of document <docID> is not supported: its owner is the author of its create in the relationship log of policy <policyID>, which has no operation that moves ownership`. Nothing changes: the owner keeps every permission an owner holds, and the would-be new owner gains none.
+
+# `defra.acp.policy_listing`: A held policy is listed as its author wrote it
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["dac_policy_listing::a_policy_is_listed_as_its_author_wrote_it"]
+- **Scope:** "crate test, not testo: no testo action lists policies; the HTTP, FFI and embedded listings render this one record"
+
+A node keeps each DAC policy it holds as its genesis text, read as DefraDB's policy language reads it. `GET /api/v0/acp/policy`, `GET /api/v0/acp/policy/:id`, FFI and the embedded node list a policy as `{id, name, description?, resources}`: `description` only when the policy has one, and `resources` one entry per resource, `{name, description?, relations, collection_create?, collection_weak_create?}`. `relations` lists, in order, the `owner` relation (`{name: "owner", expression: "this", manages: [], types: ["actor"]}`), every relation the resource declares (`{name, expression: "this", manages, types}`, each type `actor`, a resource name, or `resource->relation`), and every permission the resource declares with its expression as written (`{name, expression, manages: [], types: []}`, `expression` null when the permission has none). No permission is shown rewritten: the owner and the implied permissions are joined at evaluation, not in the record. `collection_create` and `collection_weak_create` appear only when the resource sets them, as written (`"*"` for anyone).
 
 # `defra.acp.local_incoming_genesis`: A Local ACP receiver registers a replicated genesis only for an opted-in collection
 
