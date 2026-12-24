@@ -8,7 +8,10 @@
 \*     BacklogOwner::job_done;
 \*   crates/database/p2p/src/sync/coordinator/push_worker.rs: spawn_push_workers (the fixed
 \*     pool) and run_push_job (send, park on a timeout, demote the peer's queue,
-\*     or park an already-offline peer without a send).
+\*     park an already-offline peer without a send, or, through
+\*     ServeAcp::may_send_document in crates/database/p2p/src/access/read_gate.rs,
+\*     retire a job whose peer does not hold share on its document:
+\*     report_not_shared clears the job's marker and the job ends Retired).
 \*
 \* THE STORY. A node pushes every write to each replicator peer; one (write, peer)
 \* push is a job. Jobs wait in one bounded queue, and a fixed pool of Workers worker
@@ -19,7 +22,9 @@
 \* WHAT MUST NEVER HAPPEN: the queue grows without bound; a worker slot is lost; one
 \* peer holds every worker; jobs for peers already seen timing out hold every worker;
 \* a job vanishes; a peer's queued jobs move to the ledger before one of its probes
-\* timed out. WHAT MUST HAPPEN: every job for a healthy peer leaves the queue.
+\* timed out; a document is sent to a peer that does not hold share on it, or a
+\* job the share gate refused is left owed. WHAT MUST HAPPEN: every job for a
+\* healthy peer leaves the queue.
 \*
 \* THE RULES (GREEN). The queue has an item cap and a byte cap, and a full queue
 \* rejects the job into the retry ledger. One peer holds at most PerPeerCap < Workers
@@ -29,6 +34,14 @@
 \* while its peer is unreachable is a probe. Only when a probe times out too do the
 \* peer's queued jobs move to the retry ledger, so a peer that answers right after one
 \* failed round keeps its queue live.
+\* Every document here is under a policy. Before a connected peer is sent anything,
+\* the job asks whether the peer holds share on the document in this node's log. A
+\* peer that does not is sent nothing: the job frees its worker, clears its marker
+\* and is done, owing nothing (a later grant offers the document again, which is
+\* LiveMarkerGeneration.tla's subject). The refusal is no answer from the peer, so it
+\* neither marks the peer unreachable nor ends its spell. The offline check comes
+\* first in run_push_job, so an offline peer's job is parked as before and the retry
+\* asks share when it runs (RetryMarkerGeneration.tla).
 \*
 \* Five knobs; each RED value breaks one rule:
 \*   AdmissionMode = "BoundedQueue"     - admit against the item and byte caps. [GREEN]
@@ -51,6 +64,12 @@
 \*                                        jobs in the backlog for reconnect. [GREEN]
 \*                 = "DropQueue"        - it discards them instead, losing live work
 \*                                        at the first offline probe. [RED]
+\*
+\*   ShareGate     = "Retire"           - a job for a peer without share sends nothing
+\*                                        and ends owing nothing. [GREEN]
+\*                 = "Off"              - the gate is skipped: the job is sent. [RED]
+\*                 = "Owe"              - the refusal hands the job to the retry
+\*                                        ledger, as a failure. [RED]
 \*
 \*   OfflineAdmission = "Recorded"       - the durable recorder admits an offline
 \*                                        push. [GREEN]
@@ -77,6 +96,8 @@
 \*                park_peer_unreachable returns
 \*   unreachable  the peers whose Inner::peer_cooldowns entry has an `unreachable` spell
 \*   probes[p]    p's running jobs whose PushJobSpec::probe_of is that spell
+\*   notShared    the jobs report_not_shared handed the recorder, each clearing its
+\*                marker generation (JobCompletion::Retired, no counter of its own)
 \*
 \* Abstractions: `backlog` is admitted-but-not-running work per peer (the bounded queue,
 \* or the spawned waiting futures under SpawnPerItem). Payload size is a per-peer
@@ -104,7 +125,9 @@ CONSTANTS
   FairnessMode,  \* "PerPeerCap" | "Unfair"
   ParkMode,      \* "ParkUnreachable" | "RetryUnreachable" | "DemoteEveryTimeout"
   OfflineMode,   \* "KeepQueue" | "DropQueue"
-  OfflineAdmission \* "Recorded" | "Denied" | "ParkDenied"
+  OfflineAdmission, \* "Recorded" | "Denied" | "ParkDenied"
+  Unshared,      \* peers that do not hold share on the documents of their jobs
+  ShareGate      \* "Retire" | "Off" | "Owe"
 
 \* At least one peer is healthy, so the liveness promise is about someone.
 ASSUME Peers # {} /\ SlowPeers \subseteq Peers /\ SlowPeers # Peers
@@ -125,6 +148,9 @@ ASSUME FairnessMode \in {"PerPeerCap", "Unfair"}
 ASSUME ParkMode \in {"ParkUnreachable", "RetryUnreachable", "DemoteEveryTimeout"}
 ASSUME OfflineMode \in {"KeepQueue", "DropQueue"}
 ASSUME OfflineAdmission \in {"Recorded", "Denied", "ParkDenied"}
+\* The peers without share are some of the peers.
+ASSUME Unshared \subseteq Peers
+ASSUME ShareGate \in {"Retire", "Off", "Owe"}
 
 VARIABLES
   arrivals,    \* arrivals so far
@@ -137,11 +163,12 @@ VARIABLES
   handles,     \* retained JoinHandles
   failed,      \* jobs handed to the retry ledger by a timeout or by a park's demotion
   unreachable, \* peers whose last send timed out and that have not answered since
-  probes       \* [Peers -> Nat] running jobs started during the peer's current unreachable
+  probes,      \* [Peers -> Nat] running jobs started during the peer's current unreachable
                \* spell (a reply ends the spell, and its leftover jobs become ordinary)
+  notShared    \* jobs the share gate refused: nothing sent, marker cleared, nothing owed
 
 vars == <<arrivals, backlog, active, freeWorkers, sent, coalesced, rejected, handles,
-          failed, unreachable, probes>>
+          failed, unreachable, probes, notShared>>
 
 \* The sum of f over the peers in S.
 RECURSIVE SumOver(_, _)
@@ -178,6 +205,7 @@ TypeOK ==
   /\ failed \in 0..MaxArrivals
   /\ unreachable \subseteq Peers
   /\ probes \in [Peers -> 0..Workers]
+  /\ notShared \in 0..MaxArrivals
 
 \* Nothing has arrived; every worker is free; every peer is presumed reachable.
 Init ==
@@ -192,9 +220,13 @@ Init ==
   /\ failed = 0
   /\ unreachable = {}
   /\ probes = [p \in Peers |-> 0]
+  /\ notShared = 0
 
-\* The variables only a send's end or a park changes.
-parkVars == <<failed, unreachable, probes>>
+\* The variables only a send's end, a park or a refusal changes.
+parkVars == <<failed, unreachable, probes, notShared>>
+
+\* The share gate refuses p's jobs: p lacks share and the gate is on.
+Refused(p) == p \in Unshared /\ ShareGate # "Off"
 
 \* A (write, peer) arrival is admitted as resident work: under BoundedQueue only within
 \* the item and byte caps, under SpawnPerItem always (the spawned future keeps its
@@ -249,7 +281,7 @@ StartJob(p) ==
   /\ active' = [active EXCEPT ![p] = @ + 1]
   /\ freeWorkers' = freeWorkers - 1
   /\ probes' = IF p \in unreachable THEN [probes EXCEPT ![p] = @ + 1] ELSE probes
-  /\ UNCHANGED <<arrivals, sent, coalesced, rejected, handles, failed, unreachable>>
+  /\ UNCHANGED <<arrivals, sent, coalesced, rejected, handles, failed, unreachable, notShared>>
 
 \* One of p's running jobs ends (job_done). Leak: its worker slot is not returned.
 \* RetainAll: its JoinHandle is kept for good.
@@ -271,11 +303,13 @@ ProbeEnds(p, k) ==
 \* jobs are ordinary jobs from now on.
 Complete(p) ==
   /\ p \notin SlowPeers
+  \* Only a job the share gate let through was sent.
+  /\ ~Refused(p)
   /\ JobEnds(p)
   /\ sent' = sent + 1
   /\ unreachable' = unreachable \ {p}
   /\ probes' = [probes EXCEPT ![p] = 0]
-  /\ UNCHANGED <<arrivals, backlog, coalesced, rejected, failed>>
+  /\ UNCHANGED <<arrivals, backlog, coalesced, rejected, failed, notShared>>
 
 \* Whether the timeout of a job (a probe when k = 1) moves p's queued jobs to the
 \* ledger (park_peer_unreachable returns take_queued_for_peer).
@@ -288,6 +322,8 @@ Demotes(k) ==
 \* unreachable. ParkUnreachable also parks the peer, and when the job was a probe moves
 \* its queued jobs to the ledger.
 Timeout(p) ==
+  \* Only a job the share gate let through was sent, so only it can time out.
+  /\ ~Refused(p)
   /\ JobEnds(p)
   /\ \E k \in {0, 1} :
        /\ ProbeEnds(p, k)
@@ -297,7 +333,7 @@ Timeout(p) ==
             ELSE /\ failed' = failed + 1
                  /\ UNCHANGED backlog
   /\ unreachable' = unreachable \cup {p}
-  /\ UNCHANGED <<arrivals, sent, coalesced, rejected>>
+  /\ UNCHANGED <<arrivals, sent, coalesced, rejected, notShared>>
 
 \* The transport already reports p offline. The current job is parked in the retry
 \* ledger without a send, but only after the durable recorder admits it. KeepQueue
@@ -317,7 +353,21 @@ OfflinePark(p) ==
               ELSE /\ failed' = failed + 1 + backlog[p]
                    /\ backlog' = [backlog EXCEPT ![p] = 0]
          /\ unreachable' = unreachable \cup {p}
-  /\ UNCHANGED <<arrivals, sent, coalesced, rejected>>
+  /\ UNCHANGED <<arrivals, sent, coalesced, rejected, notShared>>
+
+\* p is connected and does not hold share on the job's document, so the share gate
+\* refuses the job before anything is sent. The design (Retire) clears its marker
+\* and ends it owing nothing; Owe hands it to the retry ledger as a failure. Either
+\* way the peer gave no answer, so its unreachable spell and its queue are left as
+\* they are, and the job is no probe that timed out.
+NotSharedEnds(p) ==
+  /\ Refused(p)
+  /\ JobEnds(p)
+  /\ \E k \in {0, 1} : ProbeEnds(p, k)
+  /\ IF ShareGate = "Owe"
+       THEN /\ failed' = failed + 1 /\ UNCHANGED notShared
+       ELSE /\ notShared' = notShared + 1 /\ UNCHANGED failed
+  /\ UNCHANGED <<arrivals, backlog, sent, coalesced, rejected, unreachable>>
 
 \* An unreachable peer with nothing queued or running loses its parking state
 \* (retire_idle_cooldowns): its next job is an ordinary job again.
@@ -327,7 +377,7 @@ Retire(p) ==
   /\ active[p] = 0
   /\ unreachable' = unreachable \ {p}
   /\ UNCHANGED <<arrivals, backlog, active, freeWorkers, sent, coalesced, rejected, handles,
-                 failed, probes>>
+                 failed, probes, notShared>>
 
 Next ==
   \E p \in Peers :
@@ -338,6 +388,7 @@ Next ==
     \/ Complete(p)
     \/ Timeout(p)
     \/ OfflinePark(p)
+    \/ NotSharedEnds(p)
     \/ Retire(p)
 
 \* Arrivals exhausted and every healthy peer's work drained: stutter so TLC does not
@@ -356,7 +407,7 @@ Spec == Init /\ [][Next \/ Terminating]_vars
 FairSpec ==
   /\ Spec
   /\ WF_vars(\E p \in Peers : StartJob(p))
-  /\ \A p \in Peers : WF_vars(Complete(p) \/ Timeout(p) \/ OfflinePark(p))
+  /\ \A p \in Peers : WF_vars(Complete(p) \/ Timeout(p) \/ OfflinePark(p) \/ NotSharedEnds(p))
 
 INV_TypeOK == TypeOK
 
@@ -374,9 +425,10 @@ INV_PermitConservation == freeWorkers + ActiveJobs = Workers
 INV_HandlesBounded == handles <= Workers
 
 \* No arrival is lost silently: each is queued, running, sent, coalesced into a queued
-\* job, rejected into the ledger, or handed to the ledger after a timeout or a park.
+\* job, rejected into the ledger, handed to the ledger after a timeout or a park, or
+\* refused by the share gate, which clears its marker.
 INV_NoSilentLoss ==
-  arrivals = BacklogItems + ActiveJobs + sent + coalesced + rejected + failed
+  arrivals = BacklogItems + ActiveJobs + sent + coalesced + rejected + failed + notShared
 
 \* One peer never holds every worker. Unfair breaks it: a dead peer's sends take the
 \* whole pool for a send timeout, again and again.
@@ -409,6 +461,17 @@ QueueDemoted(p) == backlog'[p] < backlog[p] /\ active'[p] <= active[p]
 \* a peer's first timeout hands its queue to the ledger, before any probe ran.
 ACT_DemoteAfterFailedProbe ==
   [][\A p \in Peers : QueueDemoted(p) => probes'[p] < probes[p]]_vars
+
+\* A peer without share is never sent a document: no send of its job ends, by a reply
+\* or by a timeout. Off breaks it: the gate is skipped and the job is sent.
+ACT_SentOnlyWithShare ==
+  [][\A p \in Unshared : ~Complete(p) /\ ~Timeout(p)]_vars
+
+\* A job the share gate refused leaves nothing owed: the step that ends it adds
+\* nothing to the retry ledger. Owe breaks it: the peer, which may never gain
+\* share, is retried for good.
+ACT_RefusalOwesNothing ==
+  [][\A p \in Peers : NotSharedEnds(p) => failed' = failed]_vars
 
 \* Liveness (under FairSpec): every job admitted for a healthy peer leaves the queue, by
 \* its reply or, after a transient timeout, into the retry ledger.

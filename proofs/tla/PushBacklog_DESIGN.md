@@ -13,7 +13,10 @@ audit **F24**):
 - `crates/database/p2p/src/sync/coordinator/push_worker.rs`: `spawn_push_workers` (the fixed
   pool) and `run_push_job` (send with `send_timeout`, park the peer on a capacity nack,
   a `retry_after` or a transport failure, demote its queued jobs to the retry ledger,
-  record a reply).
+  record a reply, or retire a job whose peer does not hold `share` on its document:
+  `ServeAcp::may_send_document` in `crates/database/p2p/src/access/read_gate.rs` answers
+  `SendDecision::NotShared`, `report_not_shared` clears the job's marker, and the job
+  ends `JobCompletion::Retired`).
 
 Companion to `PushLogAdmission.tla`, which models the **hub's** reply decision at its
 bounded pending map; this slice isolates the **pusher's** resource discipline.
@@ -42,7 +45,17 @@ transport too. A peer that answers right after one failed round (a timeout, a lo
 connection) keeps its queue live; a dead peer's queue moves to the ledger one cooldown
 plus one send timeout after its first failure.
 
-Five knobs; each RED value breaks one rule:
+Every document is under a policy. After the offline check, and before anything is
+sent, a job asks whether its peer holds `share` on the document in this node's log. A
+peer that does not is sent nothing; the job frees its worker, clears its marker and is
+done, owing nothing (a later grant offers the document again: `LiveMarkerGeneration.tla`).
+The refusal is no answer from the peer, so it neither parks the peer nor ends its
+unreachable spell. A peer that has not proved its identity (`SendDecision::Undecided`)
+fails like a timeout-free send failure and is not modelled apart. The offline check
+comes first, so an offline peer's job is parked into the ledger as before; the retry
+asks `share` when it runs (`RetryMarkerGeneration.tla`).
+
+Knobs; each RED value breaks one rule:
 
 | Knob | GREEN | RED |
 |------|-------|-----|
@@ -51,6 +64,7 @@ Five knobs; each RED value breaks one rule:
 | `HandleMode` | `"FixedWorkers"` — only pool handles retained | `"RetainAll"` — every finished handle retained, never pruned |
 | `FairnessMode` | `"PerPeerCap"` — ≤ `PerPeerCap` running per peer | `"Unfair"` — one peer may hold every worker |
 | `ParkMode` | `"ParkUnreachable"` — a timeout parks the peer; unreachable peers share one cap; a failed probe demotes the queue | `"RetryUnreachable"` — a timeout frees the worker and nothing else (the code before F24); `"DemoteEveryTimeout"` — every timeout demotes the queue, probe or not |
+| `ShareGate` | `"Retire"` — a job for a peer in `Unshared` sends nothing and owes nothing | `"Off"` — the job is sent anyway; `"Owe"` — the refusal is handed to the retry ledger |
 
 ## Properties
 
@@ -59,7 +73,12 @@ Five knobs; each RED value breaks one rule:
 - `INV_PermitConservation` — `freeWorkers + activeJobs = Workers`. Violated by `Leak`.
 - `INV_HandlesBounded` — retained handles ≤ `Workers`. Violated by `RetainAll`.
 - `INV_NoSilentLoss` — every arrival is queued, running, sent, coalesced, rejected into
-  the ledger, or handed to the ledger by a timeout or a park's demotion.
+  the ledger, handed to the ledger by a timeout or a park's demotion, or refused by the
+  share gate (`notShared`).
+- `ACT_SentOnlyWithShare` — no send of a job for a peer without share ends, by a reply
+  or a timeout. Violated by `ShareGate="Off"`.
+- `ACT_RefusalOwesNothing` — the step that ends a refused job adds nothing to the retry
+  ledger. Violated by `ShareGate="Owe"`.
 - `INV_PeerLeavesAWorker` — one peer never holds every worker. Violated by `Unfair`.
 - `INV_UnreachableLeaveAWorker` — jobs started for peers already known to be
   unreachable (probes) never hold every worker. Violated by `RetryUnreachable`: two dead
@@ -119,6 +138,11 @@ GREEN liveness result is not vacuous.
 | `MC_PushBacklog_Red_PermitLeak.cfg` | `ReleaseMode="Leak"` | RED | a finished job keeps its worker slot → `INV_PermitConservation` violated |
 | `MC_PushBacklog_Red_RetainHandles.cfg` | `HandleMode="RetainAll"` | RED | `SyncShutdownHandle` retention → `INV_HandlesBounded` violated |
 | `MC_PushBacklog_Red_NoPeerCap.cfg` | `FairnessMode="Unfair"` | RED | the slow peer holds every worker → `INV_PeerLeavesAWorker` violated |
+| `MC_PushBacklog_Red_NoShareGate.cfg` | `ShareGate="Off"` | RED | a peer without share is sent its job → `ACT_SentOnlyWithShare` violated |
+| `MC_PushBacklog_Red_RefusalOwes.cfg` | `ShareGate="Owe"` | RED | a refused job goes to the retry ledger → `ACT_RefusalOwesNothing` violated |
+
+In `MC_PushBacklog_Green` the light healthy peer holds no share; in `Green_TwoDead` and
+`Green_SharedCap` one dead peer holds none; elsewhere every peer holds share.
 
 Each RED config checks only `INV_TypeOK` plus the one property it is meant to violate,
 so the failure is attributable.

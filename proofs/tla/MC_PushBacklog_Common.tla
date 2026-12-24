@@ -29,4 +29,12 @@ mcSharedCapPerPeerCap == 2
 mcHealthyPeers == {"h1", "h2"}
 mcNoSlowPeers == {}
 mcHealthyWeight == [p \in mcHealthyPeers |-> 1]
+
+\* Who does not hold share on the documents of its jobs. In the first shape the
+\* light healthy peer lacks it, so its jobs are refused while the heavy one's are
+\* sent; in the two-dead shapes one dead peer lacks it, so a refused job and a timed
+\* out one meet on the shared cap. Elsewhere every peer holds share.
+mcUnshared == {"h1"}
+mcTwoDeadUnshared == {"s2"}
+mcNoUnshared == {}
 ====
