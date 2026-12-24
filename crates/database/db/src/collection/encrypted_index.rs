@@ -16,8 +16,10 @@ use defra_core::RequestContext;
 use schema::{CollectionVersion, EncryptedIndexDescription};
 use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
+use storage::keys::DatastoreSE;
 
 use crate::collection::loader::{collection_names_in, load_collection_from_systemstore_query};
+use crate::collection::ops::delete_prefix;
 use crate::collection::Collection;
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
@@ -183,7 +185,7 @@ impl DB {
         collection: &str,
         field: &str,
     ) -> Result<()> {
-        self.rewrite_definition_in(txn, collection, |schema| {
+        self.rewrite_definition_in(txn, collection, field, |schema| {
             if !schema.fields.iter().any(|f| f.name == field) {
                 return Err(Error::EncryptedIndexFieldMissing(field.to_owned()));
             }
@@ -209,7 +211,7 @@ impl DB {
         collection: &str,
         field: &str,
     ) -> Result<()> {
-        self.rewrite_definition_in(txn, collection, |schema| {
+        self.rewrite_definition_in(txn, collection, field, |schema| {
             if !schema
                 .encrypted_indexes
                 .iter()
@@ -272,7 +274,13 @@ impl DB {
     /// Change `collection`'s active definition with `change` and stage it on
     /// `txn`. The rest of `txn` reads the new definition, and the shared
     /// cache takes it once `txn` commits.
-    async fn rewrite_definition_in<F>(&self, txn: &DbTxn, collection: &str, change: F) -> Result<()>
+    async fn rewrite_definition_in<F>(
+        &self,
+        txn: &DbTxn,
+        collection: &str,
+        field: &str,
+        change: F,
+    ) -> Result<()>
     where
         F: RewriteDefinitionInCallback,
     {
@@ -286,6 +294,10 @@ impl DB {
                 error,
             )
         })?;
+        // The field name is reused as the index ID. Sweep on creation as well
+        // as deletion: a replicator can receive records while the index is absent.
+        let prefix = DatastoreSE::index_prefix(found.collection_id(), field);
+        delete_prefix(&txn.datastore()?, prefix).await?;
         let systemstore = txn.systemstore()?;
         systemstore
             .set(&CollectionKey::new(&updated.version_id).bytes(), &data)
