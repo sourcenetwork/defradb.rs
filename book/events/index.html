@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0c96e498.js";
+            window.path_to_searchindex_js = "../searchindex-09617f45.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -360,13 +360,14 @@ plain <code>Select</code>, views included (<code>#4909</code>), and fails the su
 </thead>
 <tbody>
 <tr><td>Delivery</td><td>Durable, read by cursor. One row per document, however it arrived. In a collection with a <code>@policy</code>, a reader is handed only the rows of documents it may read that are neither deleted nor purged, through the update journal’s gate (<code>Gate::admits</code>); in a <code>@chunk</code> collection, only the rows of chunks whose parent it may read and whose parent’s current text uses them.</td><td><code>reqs/defra/change-delivery.md</code> <code>defra.events.arrivals.visibility</code>, <code>defra.events.arrivals.chunk</code>; <code>tools/integration-test/tests/testo/subscription/delivery/arrivals.rs</code>, <code>tools/integration-test/tests/testo/chunk/journal_visibility.rs</code>; <code>crates/database/db/tests/read/arrival_transactions.rs</code> <code>rollback_is_atomic_and_duplicate_arrivals_do_not_advance</code>; <code>CommitOrderedAppend.tla</code> (regolith)</td></tr>
-<tr><td>Duplicates</td><td>None: the document is the once key, so a create racing a merge of it keeps one row.</td><td><code>crates/database/db/tests/read/arrival_transactions.rs</code> <code>rollback_is_atomic_and_duplicate_arrivals_do_not_advance</code></td></tr>
-<tr><td>Order within a collection</td><td>Commit order, dense cursors from 1.</td><td><code>crates/database/db/tests/read/arrival_transactions.rs</code> <code>reversed_concurrent_commits_receive_cursors_in_commit_order</code></td></tr>
+<tr><td>Duplicates</td><td>A create racing a merge of the same document keeps one row. A full truncate lets the same DocID arrive again at a new cursor.</td><td><code>crates/database/db/tests/read/arrival_transactions.rs</code> <code>rollback_is_atomic_and_duplicate_arrivals_do_not_advance</code>; <code>defra.events.arrivals.retention</code></td></tr>
+<tr><td>Order within a collection</td><td>Commit order, consecutive cursors from the oldest retained row.</td><td><code>crates/database/db/tests/read/arrival_transactions.rs</code> <code>reversed_concurrent_commits_receive_cursors_in_commit_order</code></td></tr>
 <tr><td>Order across collections</td><td>None: each collection has its own cursors.</td><td>none</td></tr>
-<tr><td>Restart</td><td>The journal and a saved cursor survive a reopen. Retention across truncate, purge, backup restore and <code>drop_all</code>: TBD.</td><td><code>crates/database/db/tests/read/arrival_transactions.rs</code> <code>cursor_survives_database_reopen</code></td></tr>
-<tr><td>Resubscription</td><td>A read is a snapshot: the stored rows it covers are a dense prefix up to <code>head</code>. The rows a reader is handed skip those of documents it may not read (see Gap detection).</td><td><code>CommitOrderedAppend.tla</code> (regolith) snapshot prefix</td></tr>
+<tr><td>Restart</td><td>The journal and a saved cursor survive a reopen. Retention across backup restore and <code>drop_all</code>: TBD.</td><td><code>crates/database/db/tests/read/arrival_transactions.rs</code> <code>cursor_survives_database_reopen</code></td></tr>
+<tr><td>Retention</td><td>A full truncate removes arrivals through the head it reads, including in the collection’s chunk journals. A filtered truncate, a delete or a purge keeps them.</td><td><code>defra.events.arrivals.retention</code>; <code>tools/integration-test/tests/testo/subscription/delivery/arrivals.rs</code></td></tr>
+<tr><td>Resubscription</td><td>A read with or without <code>docID</code> skips removed cursors before counting toward <code>limit</code>. If a full truncate left no rows, <code>next</code> is <code>head</code>. Visibility checks still apply to retained rows (see Gap detection).</td><td><code>defra.events.arrivals.retention</code></td></tr>
 <tr><td>Gap detection</td><td>The stored rows are dense; in a read without <code>docID</code>, a row missing from storage in the read range is an error, never skipped. A <code>docID</code> read takes each cursor from the document’s once key and does not read the row, so it does not detect a missing row. The cursors a reader is handed are not: a row of a document it may not read, or of a deleted or purged document in a collection with a <code>@policy</code>, is passed silently and <code>next</code> moves past it (<code>arrivals::read</code>, <code>execute_arrivals_query</code>). A cursor past <code>head</code> fails with <code>arrival cursor is beyond this node's collection head</code> (a test through a client is TBD).</td><td><code>crates/database/db/src/event/arrivals.rs</code></td></tr>
-<tr><td>Combination</td><td>Read on wake-up, as the update journal.</td><td><code>ChangeDelivery.tla</code> (as for the update journal)</td></tr>
+<tr><td>Combination</td><td>Read on wake-up. Arrivals announce documents, not removals. A full truncate sends no resync signal here: rebuild derived state from the collection after a truncate.</td><td><code>defra.events.arrivals.retention</code></td></tr>
 </tbody>
 </table>
 </div>

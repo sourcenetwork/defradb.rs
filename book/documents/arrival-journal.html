@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0c96e498.js";
+            window.path_to_searchindex_js = "../searchindex-09617f45.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -192,21 +192,39 @@ and “sorted by DocID” is not an arrival order.</p>
 <p>Each collection has a journal, stored as a <strong>Log</strong> under <code>s/arrival/</code>
 (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/db/src/event/arrivals.rs"><code>crates/database/db/src/event/arrivals.rs</code></a>):</p>
 <ul>
-<li><code>/arrival/{collection}/head</code>: the number of rows,</li>
-<li><code>/arrival/{collection}/row/{cursor:020}</code>: one row per position, holding a DocID,</li>
-<li><code>/arrival/{collection}/doc/{doc}</code>: the once key, the document’s cursor.</li>
+<li><code>/arrival/{collection}/head</code>: the last cursor assigned, initially 0,</li>
+<li><code>/arrival/{collection}/row/{cursor:020}</code>: one row per retained position, holding a DocID,</li>
+<li><code>/arrival/{collection}/doc/{doc}</code>: the DocID’s first cursor, even when it first arrives
+after a full truncate. A new document staged before a truncate can still commit after it.</li>
+<li><code>/arrival/{collection}/generation/{floor}/{doc}</code>: the once key used when the first
+cursor was retired. The cutoff distinguishes a new arrival from its earlier one.</li>
 </ul>
+<p><code>/arrival-floor/{collection}</code> stores the last retired cursor outside the Log. A writer
+reusing a DocID validates its read of this ordinary metadata key. A full truncate
+publishes the cutoff after marking all documents and before purging them. If marking
+fails, surviving documents keep their arrivals.</p>
+<p><code>/arrival-generation/{collection}/{doc}</code> is also outside the Log. It points to the
+generation of a returning DocID’s latest ticket. If the ticket was issued while an
+earlier snapshot was being marked, it stays visible above that snapshot’s cutoff.</p>
+<p>Cleanup removes rows, not once keys. Storage grows by one key per distinct DocID,
+one pointer per DocID that returns after retirement, and one more once key per
+generation in which it returns. That history has no bound across repeated truncates.</p>
 <p>A create (local or replicated) <em>appends</em> to the journal inside its own transaction, with
-the document as the once key. The engine assigns positions in commit order: nothing
-conflicts, and a document appended twice (a local create racing a P2P merge of the same
-document) keeps exactly one row, because the once key is applied exactly once. Position
+the document as the once key. The engine assigns positions in commit order: concurrent
+appends do not conflict with one another, and a local create racing a P2P merge of the
+same document keeps exactly one row. Position
 keys are zero-padded to a fixed width (<code>{cursor:020}</code>, <code>crates/engine/storage/src/backends/ [regolith](https://sourcenetwork.github.io/regolith/)/log_layout.rs</code>) so they sort in position order; the layout is frozen: a store
 keeps reading its journal across releases.</p>
-<h2 id="the-dense-prefix"><a class="header" href="#the-dense-prefix">The dense prefix</a></h2>
-<p>A reader at a snapshot sees a <strong>dense prefix</strong>: rows 1..head, no gaps. A later arrival
+<h2 id="retention-and-cursor-order"><a class="header" href="#retention-and-cursor-order">Retention and cursor order</a></h2>
+<p>A truncate without a filter removes arrivals through the head it reads, without resetting
+the cursor. A filtered truncate, delete or purge keeps the rows. For example, if a full
+truncate removes cursors 1 and 2, reading after 0 returns an empty page with <code>next</code> and
+<code>head</code> both 2. Re-creating the first document with the same DocID assigns cursor 3.
+Reading after 0 or after 2 now returns that row, even with <code>limit: 1</code> or a <code>docID</code> filter.</p>
+<p>A snapshot holds consecutive rows from the oldest retained cursor to <code>head</code>. A later arrival
 commits at a position above <code>head</code> (positions are assigned in commit order and become
-visible in sequence order), so a reader that stored its cursor at 43 will see row 44
-next, never a hole at 44 filled in later. The read path enforces it as an invariant, not
+visible in sequence order), so absent a full truncate, a reader that stored its cursor
+at 43 will see row 44 next, never a hole at 44 filled in later. This is an invariant, not
 a hope: a missing row inside the read range is a hard error (“missing arrival row”),
 never silently skipped.</p>
 <h2 id="the-api-_documentarrivals"><a class="header" href="#the-api-_documentarrivals">The API: <code>_documentArrivals</code></a></h2>
@@ -232,7 +250,7 @@ commit-ordered append <em>is</em> the serialization point, but it costs nothing 
 position is assigned in the same ordered step of the commit that makes the document
 visible, so the journal order and the visibility order are the same order, by
 construction. The once key gives exactly-one-row-per-document without a unique index,
-and the dense prefix falls out of positions being visible in sequence order.</p>
+and retained positions become visible in sequence order.</p>
 </blockquote>
 
                     </main>
