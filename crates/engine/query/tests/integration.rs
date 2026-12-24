@@ -36,6 +36,8 @@ mod scan_short_id_restriction;
 mod scan_vector_widening;
 #[path = "integration/sdl_field_type_refusal.rs"]
 mod sdl_field_type_refusal;
+#[path = "integration/stored_select.rs"]
+mod stored_select;
 #[path = "integration/subscription_fragment_stack.rs"]
 mod subscription_fragment_stack;
 #[path = "integration/vector_index_sdl.rs"]

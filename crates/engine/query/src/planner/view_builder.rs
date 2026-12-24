@@ -63,120 +63,15 @@ impl Planner {
         // e.g. circular view references where an embedded type omits a relation.
         self.validate_nested_select_fields(select, collection)?;
 
-        // Extract the source collection name from the stored Select JSON
-        let source_name = query_source
-            .query
-            .get("Name")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| QueryError::execution("view QuerySource.Query missing 'Name' field"))?;
-
-        // Build a Select for the underlying query from the stored JSON
-        let source_fields_json = query_source
-            .query
-            .get("Fields")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| {
-                QueryError::execution("view QuerySource.Query missing 'Fields' array")
-            })?;
-
-        let mut source_select = Select::new(source_name.to_string());
-        for field_json in source_fields_json {
-            let field_name = field_json
-                .get("Name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-
-            if let Some(inner_fields) = field_json.get("Fields").and_then(|v| v.as_array()) {
-                // Nested select (relation)
-                let inner_name = field_name.to_string();
-                let mut inner_select = Select::new(inner_name.clone()).with_field_name(inner_name);
-                // Populate inner fields from stored JSON.
-                // Use original field names only (no aliases) on the source select.
-                // The ViewNode's child_mapping handles renaming via render keys.
-                for inner_field_json in inner_fields {
-                    let inner_field_name = inner_field_json
-                        .get("Name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
-                    if inner_field_json.get("Fields").is_some() {
-                        // Deeper nested select (relation within relation)
-                        let deep_name = inner_field_name.to_string();
-                        let deep_select = Select::new(deep_name.clone()).with_field_name(deep_name);
-                        inner_select
-                            .fields
-                            .push(Requestable::Select(Box::new(deep_select)));
-                    } else {
-                        let field = crate::mapper::Field::new(inner_field_name);
-                        inner_select.fields.push(Requestable::Field(field));
-                    }
-                }
-                source_select
-                    .fields
-                    .push(Requestable::Select(Box::new(inner_select)));
-            } else if field_json.get("Targets").is_some() {
-                // Aggregate field (e.g., _count, _sum)
-                let agg_type = crate::mapper::AggregateType::parse(field_name)
-                    .unwrap_or(crate::mapper::AggregateType::Count);
-                let mut agg = crate::mapper::Aggregate {
-                    aggregate_type: agg_type,
-                    targets: Vec::new(),
-                    filter: None,
-                    alias: field_json
-                        .get("Alias")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string()),
-                };
-                if let Some(targets) = field_json.get("Targets").and_then(|v| v.as_array()) {
-                    for target in targets {
-                        let host_name = target
-                            .get("HostName")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default()
-                            .to_string();
-                        let field_name = target
-                            .get("ChildName")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
-                        let target = if let Some(fname) = field_name {
-                            crate::mapper::AggregateTarget::with_field(host_name, fname)
-                        } else {
-                            crate::mapper::AggregateTarget::new(host_name)
-                        };
-                        agg.targets.push(target);
-                    }
-                }
-                source_select.fields.push(Requestable::Aggregate(agg));
-            } else {
-                // Simple field
-                let alias = field_json
-                    .get("Alias")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-                let field = if let Some(a) = alias {
-                    crate::mapper::Field::with_alias(field_name, a)
-                } else {
-                    crate::mapper::Field::new(field_name)
-                };
-                source_select.fields.push(Requestable::Field(field));
-            }
-        }
-
-        // Reconstruct filter from stored JSON if present
-        if let Some(filter_json) = query_source.query.get("Filter") {
-            if !filter_json.is_null() {
-                if let Some(conditions) = filter_json.get("Conditions").and_then(|c| c.as_object())
-                {
-                    if !conditions.is_empty() {
-                        source_select.filter =
-                            Some(crate::mapper::Filter::from_conditions(conditions.clone()));
-                    }
-                }
-            }
-        }
+        let source_select = self.view_source_select(&query_source.query)?;
+        let source_fields_json = crate::select_decode::fields_of(&query_source.query);
 
         // Build the source plan
-        let source_plan_result = self.plan_with_index_info(&source_select)?;
+        let mut source_plan_result = self.plan_with_index_info(&source_select)?;
         let source_mapping = source_plan_result.plan.document_map().clone();
+        let keys = std::mem::take(&mut source_plan_result.aggregate_internal_keys);
+        source_plan_result.plan =
+            self.finish_view_rows(source_plan_result.plan, source_select, keys);
 
         // Build the target (view) mapping
         let mut target_mapping = self.build_mapping(select, collection)?;
@@ -200,8 +95,15 @@ impl Planner {
                             .unwrap_or_default();
                         let alias = inner_field.get("Alias").and_then(|v| v.as_str());
                         let output_name = alias.unwrap_or(name);
+                        // A nested aggregate keeps its alias in the source
+                        // select, so it is returned under its output name.
+                        let source_name = if inner_field.get("Targets").is_some() {
+                            output_name
+                        } else {
+                            name
+                        };
                         let idx = child_mapping.next_index();
-                        child_mapping.add(idx, name);
+                        child_mapping.add(idx, source_name);
                         child_mapping.add_render_key(idx, output_name);
                     }
                     target_mapping.set_child_at(field_index, child_mapping);

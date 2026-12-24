@@ -19,20 +19,22 @@ fn debug_explain_request_with_view_with_transform() {
                     type User {
                         name: String
                     }
-                "#.into(),
+                "#
+                .into(),
                 ..Default::default()
             }
             .into(),
             AddLens {
                 lens: Lens {
-                    lenses: Some(vec![
-                        LensModule {
-                            path: "bin/lenses/copy.wasm".into(),
-                            arguments: json!({ "dst": "fullName", "src": "name" }),
-                        },
-                    ]),
+                    lenses: Some(vec![LensModule {
+                        path: "bin/lenses/copy.wasm".into(),
+                        arguments: json!({ "dst": "fullName", "src": "name" }),
+                    }]),
                 },
-                common: Common { capture: captures([("lens0", "/lensID")]), ..Default::default() },
+                common: Common {
+                    capture: captures([("lens0", "/lensID")]),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),
@@ -41,12 +43,14 @@ fn debug_explain_request_with_view_with_transform() {
                     User {
                         name
                     }
-                "#.into(),
+                "#
+                .into(),
                 sdl: r#"
                     type UserView @storage(mode: OnDemand) {
                         fullName: String
                     }
-                "#.into(),
+                "#
+                .into(),
                 transform_cid: Some(Text::reference("lens0")),
                 ..Default::default()
             }
@@ -58,7 +62,8 @@ fn debug_explain_request_with_view_with_transform() {
                                             fullName
                                         }
                                     }
-                "#.into(),
+                "#
+                .into(),
                 expected_data: json!(m::explain_pattern(json!({
                     "explain": {
                         "operationNode": [
@@ -67,7 +72,9 @@ fn debug_explain_request_with_view_with_transform() {
                                     "selectNode": {
                                         "viewNode": {
                                             "lensNode": {
-                                                "selectTopNode": { "selectNode": { "scanNode": {} } },
+                                                "selectTopNode": {
+                                                "orderNode": { "selectNode": { "scanNode": {} } },
+                                            },
                                             },
                                         },
                                     },

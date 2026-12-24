@@ -324,6 +324,11 @@ testo collection_version::updates::replace::materialized::col_version_update_rep
 # version the default ViewStorage, Materialized (defra.view.settings.local).
 testo net::sync::collection_version::view::sync_col_version_with_view
 
+# A view's query sorts by docID where its order ties, and with no order at all
+# (defra.view.order), so its debug explain shows an orderNode Go's does not.
+testo explain::debug::with_view::debug_explain_request_with_view
+testo explain::debug::with_view_transform::debug_explain_request_with_view_with_transform
+
 # A view build's action names the definition it builds (its view CID) as its
 # Subject (defra.view.status.build_action); Go lists an empty Subject.
 testo collection::refresh::list_actions::refresh_collection_list_action_lists_uncompleted_refresh

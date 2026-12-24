@@ -137,14 +137,14 @@ impl Serialize for GoSelect<'_> {
         )?;
         map.serialize_entry("Limit", &Nullable(object.get("Limit")))?;
         map.serialize_entry("Offset", &Nullable(object.get("Offset")))?;
-        map.serialize_entry("OrderBy", &Nullable(object.get("OrderBy")))?;
-        map.serialize_entry("Filter", &Nullable(object.get("Filter")))?;
+        map.serialize_entry("OrderBy", &GoOrderBy(object.get("OrderBy")))?;
+        map.serialize_entry("Filter", &GoSorted(object.get("Filter")))?;
         map.serialize_entry("DocIDs", &Nullable(object.get("DocIDs")))?;
         map.serialize_entry(
             "CIDs",
             &Nullable(object.get("CIDs").or_else(|| object.get("CID"))),
         )?;
-        map.serialize_entry("GroupBy", &Nullable(object.get("GroupBy")))?;
+        map.serialize_entry("GroupBy", &GoSorted(object.get("GroupBy")))?;
         map.serialize_entry(
             "ShowDeleted",
             &object
@@ -296,9 +296,9 @@ impl Serialize for GoAggregateTarget<'_> {
         let mut map = serializer.serialize_map(Some(7))?;
         map.serialize_entry("Limit", &Nullable(object.get("Limit")))?;
         map.serialize_entry("Offset", &Nullable(object.get("Offset")))?;
-        map.serialize_entry("OrderBy", &Nullable(object.get("OrderBy")))?;
-        map.serialize_entry("Filter", &Nullable(object.get("Filter")))?;
-        map.serialize_entry("GroupBy", &Nullable(object.get("GroupBy")))?;
+        map.serialize_entry("OrderBy", &GoOrderBy(object.get("OrderBy")))?;
+        map.serialize_entry("Filter", &GoSorted(object.get("Filter")))?;
+        map.serialize_entry("GroupBy", &GoSorted(object.get("GroupBy")))?;
         map.serialize_entry(
             "HostName",
             object
@@ -340,6 +340,97 @@ impl Serialize for GoSimilarity<'_> {
                 .unwrap_or(""),
         )?;
         map.end()
+    }
+}
+
+/// Go's `OrderBy`: `Conditions`, each condition's `Fields` before its
+/// `Direction`, as Go's struct declares them.
+struct GoOrderBy<'a>(Option<&'a serde_json::Value>);
+
+impl Serialize for GoOrderBy<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let Some(order) = self.0.filter(|order| !order.is_null()) else {
+            return serializer.serialize_none();
+        };
+        let conditions = order
+            .get("Conditions")
+            .and_then(serde_json::Value::as_array);
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry("Conditions", &GoOrderConditions(conditions))?;
+        map.end()
+    }
+}
+
+struct GoOrderConditions<'a>(Option<&'a Vec<serde_json::Value>>);
+
+impl Serialize for GoOrderConditions<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let Some(conditions) = self.0 else {
+            return serializer.serialize_none();
+        };
+        let mut sequence = serializer.serialize_seq(Some(conditions.len()))?;
+        for condition in conditions {
+            sequence.serialize_element(&GoOrderCondition(condition))?;
+        }
+        sequence.end()
+    }
+}
+
+struct GoOrderCondition<'a>(&'a serde_json::Value);
+
+impl Serialize for GoOrderCondition<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("Fields", &GoSorted(self.0.get("Fields")))?;
+        map.serialize_entry(
+            "Direction",
+            self.0
+                .get("Direction")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(""),
+        )?;
+        map.end()
+    }
+}
+
+/// A value whose objects Go writes from a `map`, so with their keys sorted at
+/// every level, whatever order `serde_json` keeps them in.
+struct GoSorted<'a>(Option<&'a serde_json::Value>);
+
+impl Serialize for GoSorted<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self.0 {
+            None | Some(serde_json::Value::Null) => serializer.serialize_none(),
+            Some(serde_json::Value::Array(items)) => {
+                let mut sequence = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    sequence.serialize_element(&GoSorted(Some(item)))?;
+                }
+                sequence.end()
+            }
+            Some(serde_json::Value::Object(object)) => {
+                let mut keys: Vec<&String> = object.keys().collect();
+                keys.sort();
+                let mut map = serializer.serialize_map(Some(keys.len()))?;
+                for key in keys {
+                    map.serialize_entry(key, &GoSorted(object.get(key)))?;
+                }
+                map.end()
+            }
+            Some(value) => value.serialize(serializer),
+        }
     }
 }
 

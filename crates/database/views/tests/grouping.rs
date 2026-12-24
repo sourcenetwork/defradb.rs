@@ -184,6 +184,21 @@ fn order_is_all_and_group_by_is_grouped_by_its_values() {
     assert_eq!(scope(go_select(order, group, grouped)), QueryScope::All);
 }
 
+/// `AddView` stores `order` and `groupBy`, so a view added with them derives
+/// its scope from them (`defra.view.stored_query`).
+#[test]
+fn a_stored_order_or_group_by_decides_the_scope() {
+    assert_eq!(scope("User(order: {name: ASC}) { name }"), QueryScope::All);
+    assert_eq!(
+        scope("User(groupBy: [age]) { age COUNT(GROUP: {}) GROUP { name } }"),
+        QueryScope::GroupBy
+    );
+    assert_eq!(
+        scope("Author { name books(order: {title: ASC}, limit: 1) { title } }"),
+        QueryScope::Root
+    );
+}
+
 #[test]
 fn the_first_row_that_applies_wins() {
     let shape = |relations, hosts, group_by, whole| QueryShape {
