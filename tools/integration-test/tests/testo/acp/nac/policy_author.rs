@@ -1,7 +1,7 @@
 //! A DAC policy records the DID that added it, and only that DID or a node
-//! `add-dac-policy` holder may attach it with `@policy`. Go checks only that
-//! the policy exists, so the refusals it does not make are listed in
-//! `.github/testo/divergences.txt`.
+//! `add-dac-policy` holder may attach it with `@policy`. Go's parity pin has
+//! no `patch-collection` or `add-view` NAC grants, so the node these scenarios
+//! build is Rust-only and go-http is left out rather than diverging.
 //!
 //! Requirement: `defra.acp.dac.policy_author`.
 
@@ -15,8 +15,9 @@ use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
 
-/// `if_missing` and the kept-collection skip are Rust-only, so a scenario
-/// that keeps a collection runs under the Rust clients alone.
+/// Go's parity pin has no `patch-collection` or `add-view` NAC grant (and no
+/// `if_missing` kept-collection skip), so every scenario here runs under the
+/// Rust clients alone.
 const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
 const POLICY: &str = r#"
@@ -138,7 +139,11 @@ fn an_identity_attaches_the_policy_it_added() {
         }
         .into(),
     );
-    TestCase::from_actions(actions).execute();
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }
 
 /// A node admin holds `add-dac-policy` through the relation, so it attaches
@@ -157,7 +162,11 @@ fn a_node_admin_attaches_another_identitys_policy() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }
 
 /// The author attaches in an explicit transaction as it does in autocommit,
@@ -206,7 +215,11 @@ fn a_policy_is_attached_the_same_way_in_an_explicit_transaction() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }
 
 /// Identity 4 added nothing and holds no `add-dac-policy` grant, so it may
@@ -244,7 +257,11 @@ fn an_identity_that_did_not_add_the_policy_cannot_attach_it() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }
 
 /// Add-if-missing answers with the collection it keeps: identity 4 attaches
@@ -340,7 +357,11 @@ fn a_view_binding_a_policy_the_caller_did_not_add_is_refused() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }
 
 /// Add-if-missing decides a name whose definition changed on the definition,
