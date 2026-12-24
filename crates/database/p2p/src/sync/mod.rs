@@ -50,7 +50,7 @@ pub use coordinator::{
     CreateReplicatorResult, FollowedDocuments, HeadHintCarAuthority, HeadHintCarGrant,
     LoadReplicatorsResult, PeerDetails, PendingDagFetchSlot, PendingDagFetchSlots, PendingFetch,
     PushFailure, PushFailureReceiver, QuarantinedRoot, SyncCoordinator, SyncShutdownHandle,
-    SyncStatus,
+    SyncStatus, BROADCAST_FAILURE_SUMMARY_WINDOW,
 };
 pub use dag_sync::{DagSync, DagSyncConfig, DagSyncState, NeedsFetchData, SyncPlan};
 pub use dispatch_queue::{
@@ -88,7 +88,8 @@ pub use pending_store::{
     PersistedQuarantinedDag, PersistedReplayAuthorization, PersistedView, Registration,
 };
 pub use push_backlog::{
-    EnqueueOutcome, PeerBacklogSnapshot, PushBacklog, PushBacklogSnapshot, PushJobSpec,
+    capacity_cooldown, EnqueueOutcome, PeerBacklogSnapshot, PushBacklog, PushBacklogSnapshot,
+    PushJobSpec, DEFAULT_PEER_CAPACITY_COOLDOWN_BASE,
 };
 pub use queue::{ProcessClaim, ProcessQueue, ProcessWait};
 pub use replication::{recover_unmerged, ReplicationConfig, ReplicationLoop, ReplicationResult};
