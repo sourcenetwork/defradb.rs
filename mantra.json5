@@ -23,6 +23,8 @@
             { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
             { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
+            // A record arriving between an encrypted index's deletion and recreation.
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/encrypted_index_client.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },
