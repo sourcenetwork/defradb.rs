@@ -23,6 +23,7 @@ mod declare_unknown_cutter;
 mod embed_backup;
 mod embed_batches;
 mod embed_chunks;
+mod embed_credentials;
 mod embed_declare;
 mod embed_failure;
 mod embed_input_limit;

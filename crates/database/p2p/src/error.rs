@@ -348,6 +348,10 @@ pub enum Error {
     /// A committed head could not be backed by its durable sender marker.
     #[error("durable head-hint marker error: {0}")]
     DurableHeadMarker(String),
+
+    /// The transport's topic table is full; no new topic can be tracked.
+    #[error("topics full: {0}")]
+    TopicsFull(String),
 }
 
 impl Error {
@@ -413,6 +417,12 @@ impl Error {
     /// no one, without an error.
     pub fn is_no_topic_peer(&self) -> bool {
         matches!(self, Error::TopicPublish(message) if message == "InsufficientPeers")
+    }
+
+    /// Returns true if the transport refused a topic join or publish because
+    /// its topic table reached its ceiling.
+    pub fn is_topics_full(&self) -> bool {
+        matches!(self, Error::TopicsFull(_))
     }
 
     /// Best-effort classifier for common disconnect / teardown reasons surfaced
