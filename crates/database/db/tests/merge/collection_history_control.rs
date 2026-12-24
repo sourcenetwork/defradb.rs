@@ -1298,7 +1298,9 @@ fn an_unreadable_field_requires_an_applied_composite() {
             .await
             .unwrap();
         // Replacement can mark an old CID handled without publishing it.
-        handler.merged_composites.insert(cid, ());
+        handler
+            .merged_composites
+            .insert(cid, handler.db.merged_composite_generation());
         let batch = super::super::cid_set();
         batch.insert(cid, ());
         let collections = super::super::cid_set();

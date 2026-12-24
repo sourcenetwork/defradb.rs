@@ -572,6 +572,13 @@ When a DocSync reply names a head the node already holds but has not merged, the
 
 A sync that asks one peer over pinc for six documents, one of which the node already holds and has merged at the head the peer advertises, returns as soon as the other five merge, well before the sync's 3 second idle timeout: a peer's answer whose every head of a document is already merged on the node and belongs to that document counts as that document merged. A head paired with another document's ID does not count, so a peer cannot complete one document with another's head. Go answers the held case at once too, since its merge of a head it holds returns right away.
 
+# `defra.net.sync.purged_again`: A purged or truncated document can be synced again
+
+- **Parents:** ["defra.net.sync.documents_complete"]
+- **Scenarios:** ["net::sync::documents_complete::a_purged_document_can_be_synced_again", "net::sync::documents_complete::a_truncated_document_can_be_synced_again"]
+
+A node that synced a document from a peer, then purged or truncated it locally, can sync the same document from that peer again when the peer still holds its unchanged history: the node fetches and merges the document, and a query returns it again.
+
 # `defra.net.sync.branchable_answered`: A branchable collection sync succeeds only when a peer answered
 
 - **Parents:** ["go.net.sync.branchable_copy"]
