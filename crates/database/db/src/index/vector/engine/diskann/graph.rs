@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use std::collections::hash_map::Entry;
 
 use super::codec::{self, GraphState, Record, Trained};
 use super::pending_cache::{Copy, Segment, Tag, MAX_PENDING_CACHE_BYTES};
@@ -26,10 +27,35 @@ pub(super) struct Visit {
     pub code: Vec<u8>,
 }
 
+/// Nearest first; nodes of one code are adjacent, because they share their
+/// distance, in id order.
 fn by_distance(a: &Visit, b: &Visit) -> std::cmp::Ordering {
     a.distance
         .total_cmp(&b.distance)
+        .then_with(|| a.code.cmp(&b.code))
         .then_with(|| a.id.cmp(&b.id))
+}
+
+/// Whether `a` and `b` are copies of one code, which share one place in the
+/// candidate list. A pending candidate carries no code and is always alone.
+fn same_slot(a: &Visit, b: &Visit) -> bool {
+    !a.code.is_empty() && a.distance.total_cmp(&b.distance).is_eq() && a.code == b.code
+}
+
+/// Cuts `ranked`, sorted by [`by_distance`], after its nearest `l` slots, and
+/// returns how many slots it holds.
+fn fit(ranked: &mut Vec<Visit>, l: usize) -> usize {
+    let mut slots = 0;
+    for at in 0..ranked.len() {
+        if at == 0 || !same_slot(&ranked[at - 1], &ranked[at]) {
+            if slots == l {
+                ranked.truncate(at);
+                return slots;
+            }
+            slots += 1;
+        }
+    }
+    slots
 }
 
 impl<S> DiskAnn<S>
@@ -39,10 +65,20 @@ where
     /// GreedySearch (paper Algorithm 1) over codes: every node expanded, with
     /// its own code, nearest first. One record read per expansion.
     ///
+    /// Copies of one code take one of the candidate list's `l` places, so a
+    /// group of identical vectors does not crowd the list with a single
+    /// vector, and one expansion of the walk's slot budget. Each copy is still
+    /// expanded, nearest slot first, because the edges into the group are
+    /// spread over its copies and each copy's record holds some of the edges
+    /// out of it: reaching a node near the group can take any of them. The
+    /// further copies of a slot are what the copy budget pays for.
+    ///
     /// Stops after [`walk_budget`](super::DiskAnnParams::walk_budget)
-    /// expansions, so what a walk holds is bounded by `l` and `R`, never by
-    /// the corpus: the frontier keeps `l`, and `seen`, `expanded` and the
-    /// visited list grow only per expansion.
+    /// expanded slots and [`walk_copy_budget`](super::DiskAnnParams::walk_copy_budget)
+    /// further copies, so what a walk holds is bounded by `l` and `R`, never
+    /// by the corpus or a group's size: the frontier keeps `l` slots, and
+    /// `seen`, `expanded` and the visited list grow only per expansion. A copy
+    /// found but past the copy budget is returned unexpanded.
     pub(super) async fn walk(
         &self,
         pq: &ProductQuantizer,
@@ -60,35 +96,63 @@ where
             distance: pq.distance(table, &start.code),
             code: start.code,
         }];
-        let mut seen = RapidHashSet::from_iter([entry]);
+        let mut slots = 1;
+        // Each node found, with the nearest distance an edge has given it.
+        let mut seen = RapidHashMap::from_iter([(entry, frontier[0].distance)]);
         let mut expanded = RapidHashSet::new();
+        // The codes some copy of which was expanded: the slots spent.
+        let mut spent: RapidHashSet<Vec<u8>> = RapidHashSet::new();
+        let mut copies = 0;
         let mut visited = Vec::new();
         let budget = self.params.walk_budget(l);
+        let copy_budget = self.params.walk_copy_budget(l);
 
-        while expanded.len() < budget {
-            let Some(next) = frontier
-                .iter()
-                .find(|visit| !expanded.contains(&visit.id))
-                .cloned()
-            else {
-                break;
-            };
+        // The nearest node not expanded: the first of its slot while slots are
+        // left, or a further copy while copies are left.
+        while let Some(next) = frontier
+            .iter()
+            .find(|visit| {
+                !expanded.contains(&visit.id)
+                    && if spent.contains(visit.code.as_slice()) {
+                        copies < copy_budget
+                    } else {
+                        spent.len() < budget
+                    }
+            })
+            .cloned()
+        {
             expanded.insert(next.id);
-            // A neighbour ranked after the frontier's last place is cut by the
-            // truncate below, so its code is never copied.
-            let last = (l > 0 && frontier.len() >= l)
-                .then(|| (frontier[l - 1].distance, frontier[l - 1].id));
+            if spent.contains(next.code.as_slice()) {
+                copies += 1;
+            } else {
+                spent.insert(next.code.clone());
+            }
+            // A neighbour ranked after the frontier's last slot is cut by the
+            // fit below, so its code is never copied. A copy of a slot in the
+            // frontier is never after it.
+            let last = (slots >= l).then(|| frontier[frontier.len() - 1].distance);
             let mut added = Vec::new();
+            let mut nearer = Vec::new();
             let found = self
                 .each_edge(m, next.id, reads, |id, code| {
-                    if !seen.insert(id) {
-                        return;
-                    }
                     let distance = pq.distance(table, &code);
-                    let ranked = last.is_none_or(|(d, last)| {
-                        distance.total_cmp(&d).then_with(|| id.cmp(&last)).is_lt()
-                    });
-                    if ranked {
+                    // An edge holds the code its target had when the edge was
+                    // written, so a node updated since is found at its old
+                    // place by the edges written before: a later edge, with
+                    // the newer code, puts it where it now is.
+                    match seen.entry(id) {
+                        Entry::Occupied(mut found) => {
+                            if distance >= *found.get() || expanded.contains(&id) {
+                                return;
+                            }
+                            found.insert(distance);
+                            nearer.push(id);
+                        }
+                        Entry::Vacant(found) => {
+                            found.insert(distance);
+                        }
+                    }
+                    if last.is_none_or(|last| distance.total_cmp(&last).is_le()) {
                         added.push(Visit {
                             id,
                             distance,
@@ -102,10 +166,18 @@ where
                 continue;
             }
             visited.push(next);
+            if !nearer.is_empty() {
+                frontier.retain(|visit| !nearer.contains(&visit.id));
+            }
             frontier.append(&mut added);
             frontier.sort_by(by_distance);
-            frontier.truncate(l);
+            slots = fit(&mut frontier, l);
         }
+        // The copies found of the codes expanded, left unexpanded by the
+        // copy budget.
+        visited.extend(frontier.into_iter().filter(|visit| {
+            !expanded.contains(&visit.id) && spent.contains(visit.code.as_slice())
+        }));
         visited.sort_by(by_distance);
         Ok(visited)
     }
@@ -114,11 +186,17 @@ where
     /// out-edges RobustPrune keeps from what the walk expanded. Returns those
     /// out-edges, each of which owes `id` a back-edge.
     ///
+    /// `copies` are nodes already linked with this very `code` whose records
+    /// nothing points to yet, as the earlier copies of a merge slice are: no
+    /// walk can find them, so they join the candidates here and the copies
+    /// of one vector keep edges among themselves.
+    ///
     /// A node already in the graph keeps the cluster its record is keyed by,
     /// so it never has two records (`proofs/tla/DiskAnnClusterKeys.tla`
     /// `INV_OneRecord`); a new one joins a cluster near it.
     ///
     /// The first node of an empty graph becomes its entry, with no edges.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn link(
         &mut self,
         pq: &ProductQuantizer,
@@ -127,6 +205,7 @@ where
         id: NodeId,
         vector: &[f32],
         code: &[u8],
+        copies: &[NodeId],
     ) -> Result<Vec<(NodeId, Vec<u8>)>> {
         let m = pq.code_len();
         let linked = self.locate(m, id).await?.map(|located| located.cluster);
@@ -173,13 +252,18 @@ where
             }
             None => None,
         };
+        // Candidates are decoded codes, so the base is compared decoded too:
+        // raw and decoded distances agree only while the codebook is exact.
+        let base = decode(pq, code);
         let neighbors = self.prune(
             pq,
-            vector,
+            id,
+            &base,
             visited
                 .into_iter()
                 .filter(|visit| visit.id != id)
                 .map(|visit| (visit.id, visit.code))
+                .chain(copies.iter().map(|&copy| (copy, code.to_vec())))
                 .collect(),
         );
         self.put_record(
@@ -207,7 +291,7 @@ where
         let pq = self.quantizer(trained).await?;
         let mut code = vec![0u8; pq.code_len()];
         pq.encode(vector, &mut code);
-        for (neighbor, _) in self.link(&pq, graph, sizes, id, vector, &code).await? {
+        for (neighbor, _) in self.link(&pq, graph, sizes, id, vector, &code, &[]).await? {
             self.add_back_edges(&pq, neighbor, vec![(id, code.clone())])
                 .await?;
         }
@@ -219,6 +303,7 @@ where
     pub(super) fn prune(
         &self,
         pq: &ProductQuantizer,
+        base_id: NodeId,
         base: &[f32],
         edges: Vec<(NodeId, Vec<u8>)>,
     ) -> Vec<(NodeId, Vec<u8>)> {
@@ -235,7 +320,7 @@ where
             })
             .collect();
         RobustPrune::new(self.params.alpha())
-            .select_ranked(&candidates, self.params.r as usize)
+            .select_ranked(base_id, &candidates, self.params.r as usize)
             .into_iter()
             .filter_map(|kept| codes.remove(&kept.id).map(|code| (kept.id, code)))
             .collect()
@@ -391,8 +476,10 @@ where
     }
 
     /// Walks the graph and scans the pending codes, then re-ranks with full
-    /// vectors the best `L` admitted candidates of both, or `2 * L` while
-    /// anything is pending.
+    /// vectors the best `L` slots of admitted candidates of both, or `2 * L`
+    /// while anything is pending. The copies of one code share a slot, and
+    /// every copy of a slot taken is re-ranked, so `k` counts nodes however
+    /// many copies the best slots hold.
     ///
     /// A pending node is ranked by its latest pending code. One both in the
     /// graph and pending (an update not merged yet) is ranked once, by the
@@ -445,14 +532,15 @@ where
         self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
             .await?;
         // The walk and the pending codes share one pool ranked by coarse code
-        // distance. While anything is pending, re-rank twice `LSearch` live
-        // admitted candidates rather than `LSearch`: a coarse ranking over a
-        // large pending set puts true neighbours past the first `LSearch` codes,
-        // so the deeper re-rank holds recall near the merged figure at the cost
-        // of up to `LSearch` extra successful re-ranks of live admitted
-        // candidates per query. Refused, duplicate and deleted candidates may
-        // be read and then skipped without filling a slot, so the bound is on
-        // successful re-ranks, not all vector reads. A merged index pays none.
+        // distance. While anything is pending, re-rank twice `LSearch` slots of
+        // live admitted candidates rather than `LSearch`: a coarse ranking over
+        // a large pending set puts true neighbours past the first `LSearch`
+        // codes, so the deeper re-rank holds recall near the merged figure at
+        // the cost of up to `LSearch` extra slots of successful re-ranks of
+        // live admitted candidates per query. Refused, duplicate and deleted
+        // candidates may be read and then skipped without filling a slot, so
+        // the bound is on successful re-ranks, not all vector reads. A merged
+        // index pays none.
         let depth = if candidates.len() > walked {
             l.saturating_mul(2)
         } else {
@@ -461,9 +549,14 @@ where
         candidates.sort_by(by_distance);
 
         let mut seen = RapidHashSet::new();
-        let mut ranked = Vec::with_capacity(depth.min(candidates.len()));
-        for candidate in candidates {
-            if ranked.len() >= depth {
+        let mut ranked = Vec::with_capacity(candidates.len().min(depth));
+        // The slots re-ranked so far, and the last candidate re-ranked, whose
+        // copies join its slot after the depth is reached.
+        let mut slots = 0;
+        let mut last: Option<usize> = None;
+        for (at, candidate) in candidates.iter().enumerate() {
+            let copy = last.is_some_and(|last| same_slot(&candidates[last], candidate));
+            if slots >= depth && !copy {
                 break;
             }
             if !seen.insert(candidate.id) || !admit.admits(candidate.id) {
@@ -479,6 +572,10 @@ where
             if node.deleted || node.vector.is_empty() {
                 continue;
             }
+            if !copy {
+                slots += 1;
+            }
+            last = Some(at);
             ranked.push(Neighbor {
                 id: candidate.id,
                 distance: self.metric.distance_stored(prepared, &node.vector),

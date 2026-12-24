@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
-use rapidhash::{HashSetExt, RapidHashSet};
+use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use super::codec::{self, GraphState, Record};
 use super::graph::decode;
@@ -331,7 +331,15 @@ where
         let out_degree = u64::from(self.params.r);
         // Insert phase: link each node, buffering the back-edges it is owed
         // (the paper's Δ) rather than rewriting each neighbour per insert.
+        //
+        // Nothing points to a node of this slice until the patch phase, so a
+        // walk never finds the slice's earlier copies of a vector. Each node
+        // is told of the last `R` of them, which is all a window over its
+        // copies can use: copies of a fresh vector then keep edges among
+        // themselves, however many neighbours are owed all of them.
         let mut owed: BTreeMap<NodeId, Vec<(NodeId, Vec<u8>)>> = BTreeMap::new();
+        let mut linked_copies: RapidHashMap<Vec<u8>, Vec<NodeId>> = RapidHashMap::new();
+        let window = self.params.r as usize;
         let mut dealt = 0;
         for &id in ids {
             // What staging this insert and then patching every neighbour
@@ -350,7 +358,13 @@ where
             }
             let mut code = vec![0u8; m];
             pq.encode(&node.vector, &mut code);
-            for (neighbor, _) in self.link(pq, graph, sizes, id, &node.vector, &code).await? {
+            let copies = linked_copies.entry(code.clone()).or_default();
+            let recent = &copies[copies.len().saturating_sub(window)..];
+            let edges = self
+                .link(pq, graph, sizes, id, &node.vector, &code, recent)
+                .await?;
+            copies.push(id);
+            for (neighbor, _) in edges {
                 owed.entry(neighbor).or_default().push((id, code.clone()));
             }
         }
@@ -439,7 +453,7 @@ where
                 }
             }
             let base = decode(pq, &record.code);
-            let neighbors = self.prune(pq, &base, edges);
+            let neighbors = self.prune(pq, id, &base, edges);
             self.put_record(
                 id,
                 cluster,

@@ -96,5 +96,6 @@ mod vector_deferred;
 mod vector_deferred_pending;
 mod vector_direction;
 mod vector_diskann_backlog_recall;
+mod vector_diskann_duplicates;
 mod vector_fallback_warning;
 mod vector_filter_scope;

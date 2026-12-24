@@ -6,13 +6,22 @@
 \* (writes not yet merged into the graph) and appends those candidates to the
 \* same list, so a node updated and still pending can appear twice. The whole
 \* list is sorted by the coarse code distance. The search then re-ranks full
-\* vectors, nearest code first, until it has collected `L` live, admitted
-\* results. While the pending scan added anything to the list, it collects
-\* `2 * L` results instead; a merged index, with nothing pending, collects `L`.
+\* vectors, nearest code first, until it has collected `L` slots of live,
+\* admitted results. While the pending scan added anything to the list, it
+\* collects `2 * L` slots instead; a merged index, with nothing pending,
+\* collects `L`.
+\*
+\* A slot is the copies of one code: nodes that hold the same vector share a
+\* code, so the sorted list holds them side by side. They take one slot
+\* between them, however many there are, and every one of them is re-ranked
+\* once its slot is taken, so a corpus that stores each vector five times
+\* still has `L` different vectors in the answer pool rather than `L / 5`. A
+\* pending candidate carries no code and is always a slot of its own.
 \*
 \* Who acts: one search. It reads its candidate list in code order, skips a
 \* node it already saw in this search, skips a node the filter refuses or a
-\* node that is deleted, and keeps the first `depth` live admitted results.
+\* node that is deleted, and keeps the live admitted results of the first
+\* `depth` slots.
 \* If fewer than `k` results survive, it falls back to an exact scan of every
 \* live admitted node; otherwise it sorts those results by their full vector
 \* distance and answers the best `k`.
@@ -25,15 +34,19 @@
 \*     both ranked (INV_RankedEachIdOnce), or a refused/deleted node is kept
 \*     (INV_RankedLiveAdmitted);
 \*   * the depth counts refused, deleted or duplicate candidates instead of
-\*     live admitted results (INV_RankedCount), stealing a place from a
-\*     selective filter's target;
+\*     live admitted slots (INV_RankedCount), stealing a place from a
+\*     selective filter's target, or counts every copy of one code as a slot
+\*     of its own (INV_RankedCount), crowding distinct vectors out of the
+\*     re-rank;
 \*   * a short result list returns without the exact fallback
 \*     (INV_FallbackFindsShortPage), or a live admitted nearest node within
-\*     the re-rank depth is left out of the answer (INV_NearestWithinDepth).
+\*     the re-rank depth, counted in slots, is left out of the answer
+\*     (INV_NearestWithinDepth).
 \*
 \* Rust anchors: `DiskAnn::search_graph` and `DiskAnn::pending_candidates`
 \* (`crates/database/db/src/index/vector/engine/diskann/graph.rs`), sorted by
-\* `by_distance` in the same file.
+\* `by_distance` in the same file, with `same_slot` and the slot count of the
+\* re-rank loop.
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 \* N: how many node ids exist. L: the search's re-rank width (`LSearch`).
@@ -42,12 +55,14 @@ EXTENDS Naturals, Sequences, FiniteSets, TLC
 \*   DeepBehindBacklog: a pending scan doubles the re-rank depth to 2 * L.
 \*   NoExtraWhenMerged: a merged index (nothing pending) uses L, not 2 * L.
 \*   SkipSeen: the shared `seen` set skips a node the search already visited.
-\*   CountAdmitted: the depth counts live admitted results, not candidates
+\*   CountAdmitted: the depth counts live admitted slots, not candidates
 \*     consumed from the sorted list.
+\*   CopiesShareSlot: the copies of one code take one slot of the depth, not
+\*     one slot each.
 \*   FallbackWhenShort: fewer than K results falls back to the exact scan.
 CONSTANTS N, L, K,
           DeepBehindBacklog, NoExtraWhenMerged, SkipSeen, CountAdmitted,
-          FallbackWhenShort
+          FallbackWhenShort, CopiesShareSlot
 
 \* All node ids: every possible document in the store.
 Nodes == 1..N
@@ -56,24 +71,43 @@ Nodes == 1..N
 Graph == 1..(N - 1)
 
 \* The coarse code distance of a node: larger ids are nearer by code, so the
-\* code order reverses the id order.
-Code(n) == N + 1 - n
+\* code order reverses the id order, and two neighbouring ids share a code, as
+\* the copies of one vector do. Nodes 2 and 3 are copies when N = 4.
+Code(n) == (N + 1 - n) \div 2
 \* The full-vector distance of a node: node 1 is the true nearest.
 Full(n) == n
 
 \* A candidate entry: a node id, its code and full distances, and whether it
 \* came from the graph walk (copy = 0) or the pending scan (copy = 1). The
-\* copy field only breaks ties between the same id's two entries, as a stable
-\* sort preserves the walk entry before the pending one.
+\* copy field orders the same id's two entries, and the pending one, which
+\* carries no code, sorts before every graph entry of its code distance (see
+\* `BeforeCode`).
 Entry(n, copy) == [id |-> n, code |-> Code(n), full |-> Full(n), copy |-> copy]
 
 \* Whether entry a comes before entry b in the code-sorted candidate list:
-\* smaller code distance first, then smaller id, then the graph entry before
-\* the pending entry. (Rust: `by_distance`, comparing distance then id.)
+\* smaller code distance first, then the pending entry, which carries no code,
+\* before the graph entries, then smaller id, so the graph entries of one code
+\* are side by side. (Rust: `by_distance`, comparing distance, code bytes,
+\* then id.)
 BeforeCode(a, b) ==
     a.code < b.code
     \/ (a.code = b.code
-        /\ (a.id < b.id \/ (a.id = b.id /\ a.copy < b.copy)))
+        /\ (a.copy > b.copy
+            \/ (a.copy = b.copy /\ a.id < b.id)))
+
+\* Whether two neighbouring entries are copies of one code, so that the
+\* re-rank gives them one slot. Only graph entries have a code. (Rust:
+\* `same_slot`.)
+ExpectedSameSlot(a, b) == a.copy = 0 /\ b.copy = 0 /\ a.code = b.code
+
+\* The relation the search uses: with the guard off, every entry is its own
+\* slot, which is the bug a RED configuration plants.
+SameSlot(a, b) == CopiesShareSlot /\ ExpectedSameSlot(a, b)
+
+\* How many slots a list holds under the relation `Same`: an entry starts a
+\* slot unless it is the same slot as the entry before it.
+SlotsOf(s, Same(_, _)) ==
+    Cardinality({i \in 1..Len(s) : i = 1 \/ ~Same(s[i - 1], s[i])})
 
 \* Whether entry a comes before entry b in the full-vector answer order:
 \* smaller full distance first, then smaller id. (Rust: the final sort of
@@ -142,12 +176,18 @@ EligiblePool == {n \in PoolIds : live[n] /\ admitted[n]}
 \* Every live admitted node in the store, for the exact fallback scan.
 EligibleNodes == {n \in Nodes : live[n] /\ admitted[n]}
 
-\* Whether the search has collected enough results to stop: live admitted
-\* results when CountAdmitted, else candidates consumed. (The buggy switch is
-\* a `candidates.truncate(depth)` regression that lets refused, deleted and
-\* duplicate entries use up the depth budget.)
+\* Whether the search has collected enough results to stop: `depth` slots of
+\* live admitted results when CountAdmitted, else candidates consumed, and in
+\* either case not while the next candidate is another copy of the slot just
+\* taken. (The buggy switch is a `candidates.truncate(depth)` regression that
+\* lets refused, deleted and duplicate entries use up the depth budget.)
 StopNow ==
-    IF CountAdmitted THEN Len(ranked) >= depth ELSE consumed >= depth
+    IF CountAdmitted
+    THEN /\ SlotsOf(ranked, SameSlot) >= depth
+         /\ IF remaining = <<>> \/ ranked = <<>>
+            THEN TRUE
+            ELSE ~SameSlot(ranked[Len(ranked)], Head(remaining))
+    ELSE consumed >= depth
 
 \* The entries of a set of node ids, one per id, in id order.
 NodeEntries(S) ==
@@ -168,9 +208,24 @@ BestEligiblePool ==
     ELSE CHOOSE n \in EligiblePool :
         \A m \in EligiblePool : Full(n) < Full(m) \/ (Full(n) = Full(m) /\ n <= m)
 
-\* How many eligible pool nodes precede node n in code order.
-CodeBeforeCount(n) ==
-    Cardinality({m \in EligiblePool : BeforeCode(Entry(m, 0), Entry(n, 0))})
+\* The positions of the pool that hold the first entry of a live admitted node:
+\* the entries the re-rank can keep, a repeated id being skipped.
+KeptPositions ==
+    {i \in 1..Len(Pool) :
+        /\ live[Pool[i].id] /\ admitted[Pool[i].id]
+        /\ \A j \in 1..(i - 1) : Pool[j].id # Pool[i].id}
+
+\* Those entries, in code order.
+EligibleEntries ==
+    [k \in 1..Cardinality(KeptPositions) |->
+        Pool[CHOOSE p \in KeptPositions :
+            Cardinality({q \in KeptPositions : q < p}) = k - 1]]
+
+\* How many slots precede the slot of node n among the entries the re-rank can
+\* keep, as the code order and the expected copies place it.
+SlotsBefore(n) ==
+    LET at == CHOOSE i \in 1..Len(EligibleEntries) : EligibleEntries[i].id = n
+    IN SlotsOf(SubSeq(EligibleEntries, 1, at), ExpectedSameSlot) - 1
 
 \* The starting state: any live and admitted subsets of the nodes, any set of
 \* pending nodes, and a fresh search over the pool that pending and Graph make.
@@ -260,14 +315,14 @@ INV_RankedEachIdOnce ==
 INV_RankedLiveAdmitted ==
     \A i \in 1..Len(ranked) : live[ranked[i].id] /\ admitted[ranked[i].id]
 
-\* Promise: the re-rank stops with exactly the live admitted results it can
-\* hold: min(depth, distinct live admitted candidates in the pool).
+\* Promise: the re-rank stops with exactly the live admitted slots it can
+\* hold: min(depth, slots of the distinct live admitted candidates in the
+\* pool), however many copies the slots have.
 INV_RankedCount ==
     phase = "done" =>
-        Len(ranked) =
-            IF depth < Cardinality(EligiblePool)
-            THEN depth
-            ELSE Cardinality(EligiblePool)
+        LET held == SlotsOf(ranked, ExpectedSameSlot)
+            available == SlotsOf(EligibleEntries, ExpectedSameSlot)
+        IN held = IF depth < available THEN depth ELSE available
 
 \* Promise: when enough results survive, the answer is the best K of the
 \* ranked results by full distance.
@@ -279,14 +334,14 @@ INV_FallbackFindsShortPage ==
     phase = "done" /\ Len(ranked) < K => answer = ExactTopK
 
 \* Promise: a live admitted nearest node in the candidate pool, within the
-\* expected re-rank depth by code, is found in the answer.
+\* expected re-rank depth by code, counted in slots, is found in the answer.
 INV_NearestWithinDepth ==
     \* Only once the search is done, with a live admitted candidate to find.
     (phase = "done" /\ EligiblePool # {}) =>
-        \* Let best be the nearest eligible pool node and rank its code place.
+        \* Let best be the nearest eligible pool node and rank its slot.
         LET best == BestEligiblePool
-            rank == CodeBeforeCount(best)
-        \* If its code place is inside the expected depth, it is answered.
+            rank == SlotsBefore(best)
+        \* If its slot is inside the expected depth, it is answered.
         IN rank < ExpectedDepth =>
             \E i \in 1..Len(answer) : answer[i].id = best
 =============================================================================
