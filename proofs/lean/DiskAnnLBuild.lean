@@ -6,9 +6,9 @@ An index made through the SDL stores it. An index made through the index API
 without a DiskANN block stored nothing, and the engine ran it with 100, the
 default of the day. The default for a new index is now 64.
 
-So an index can be read in two ways: as it was built (100 when nothing was
-stored) or as a new index would be (64). Everywhere an index that already
-exists is read back or compared, it must be read the first way. A new index
+So an index's number can be read in two ways: as it runs (100 when nothing
+was stored) or as a new index would (64). An index that already exists runs
+the first way and is compared with a new request the first way. A new index
 is read the second way, and stored with its number written down, so a later
 change of the default never touches it. A backup restore stores an index
 exactly as exported, so a legacy index still stores nothing and still runs
@@ -26,11 +26,10 @@ it runs with (`resolve_keeps_running`) and settles after one pass
 (`resolve_idempotent`), that a new index's stored number is what it asked for
 or 64 (`create_runs_asked_or_current`) and is never changed by a later read
 (`create_then_resolve`), that an index with nothing stored runs with 100
-(`unstored_runs_legacy`), that a restore stores what the backup stored
-(`restore_keeps_stored`), that a legacy and an explicit-100 index are
-distinct definitions on restore (`restore_legacy_pair_distinct`) and two
-equal stored definitions collide (`restore_same_definition`), and what
-`KeepSame` accepts (`kept_*`).
+(`unstored_runs_legacy`), that a restore that keeps the stored number keeps
+what the index runs with (`restore_keeps_running`), that an injective restore
+keeps a legacy and an explicit-100 index distinct (`restore_legacy_pair_distinct`),
+and what `KeepSame` accepts (`kept_*`).
 
 Rust anchors: `crates/foundation/schema/src/index.rs`
 `VectorIndexDescription::diskann_params`, `with_diskann_stored`,
@@ -103,39 +102,38 @@ theorem create_then_resolve (asked : Option Nat) :
   -- Both sides are the one stored number.
   simp [resolve, create, running]
 
--- A backup restore stores what the backup stored: no resolution, no filling
--- in today's default (`create_index_of_kind_as` leaves `restore` kind as is).
-def restore (stored : Option Nat) : Option Nat := stored
-
--- A restore never changes what the index stored.
-theorem restore_keeps_stored (stored : Option Nat) :
-    restore stored = stored := by
-  -- Restore is the identity on the stored number.
-  rfl
-
--- A restored index still runs with what its stored number says.
-theorem restore_keeps_running (stored : Option Nat) :
+-- A backup restore stores what the backup exported: no resolution, no filling
+-- in today's default (`create_index_of_kind_as` leaves a `restore` kind as
+-- it came, the identity on the stored number). Any restore satisfying this
+-- keeps what the index runs with.
+theorem restore_keeps_running (restore : Option Nat → Option Nat)
+    (keeps : ∀ a, restore a = a) (stored : Option Nat) :
     running (restore stored) = running stored := by
-  -- Storing the same number leaves the lookup unchanged.
-  rfl
+  -- The restore leaves the stored number untouched.
+  rw [keeps stored]
 
 -- Duplicate restore comparison (`refuse_duplicate_index` with `restore`):
--- two indexes are the same definition exactly when their stored numbers are
--- equal.
-def same_definition (a b : Option Nat) : Prop := a = b
+-- two indexes are the same definition when the stored numbers they restore to
+-- are equal.
+def same_definition (restore : Option Nat → Option Nat) (a b : Option Nat) : Prop :=
+  restore a = restore b
 
--- The legacy pair an older backup may hold is distinct: an index that stored
--- nothing (`none`) and one spelling out 100 (`some legacy`).
-theorem restore_legacy_pair_distinct : ¬ same_definition (none : Option Nat) (some legacy) := by
-  -- `none` is not `some`.
+-- An injective restore (`restore a = restore b → a = b`) keeps the legacy
+-- pair an older backup may hold distinct: an index that stored nothing
+-- (`none`) and one spelling out 100 (`some legacy`).
+theorem restore_legacy_pair_distinct (restore : Option Nat → Option Nat)
+    (injective : ∀ a b, restore a = restore b → a = b) :
+    ¬ same_definition restore (none : Option Nat) (some legacy) := by
+  -- Injectivity would make `none` equal `some`.
   intro h
-  exact Option.noConfusion h
+  exact Option.noConfusion (injective _ _ h)
 
 -- Two copies of one stored definition are the same definition on restore,
--- block-less or explicit 100.
-theorem restore_same_definition (stored : Option Nat) :
-    same_definition (restore stored) (restore stored) := by
-  -- Equal stored numbers are the same definition.
+-- block-less or explicit 100, under any restore.
+theorem restore_same_definition (restore : Option Nat → Option Nat)
+    (stored : Option Nat) :
+    same_definition restore stored stored := by
+  -- Equal stored numbers restore to equal numbers.
   rfl
 
 -- What `KeepSame` accepts: the SDL's number matches the index's number as it

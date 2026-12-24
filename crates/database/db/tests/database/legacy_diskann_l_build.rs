@@ -1,10 +1,12 @@
 //! An index created while `lBuild` defaulted to 100 keeps running with 100.
 //!
 //! Such an index was stored without a DiskANN block when it was created
-//! through the index API, so the store holds no `lBuild` for it: everywhere an
-//! index that exists is compared or restored, it has to read as 100, never as
-//! the default a new index gets (64). No API writes that store any more, so
-//! each test rewrites the stored collection the way the old binary left it.
+//! through the index API, so the store holds no `lBuild` for it: wherever an
+//! index that exists is built, listed or compared with a new request, it has
+//! to read as 100, never as the default a new index gets (64). A restore
+//! keeps it as exported (no block), and the restore duplicate check compares
+//! the raw stored blocks. No API writes that store any more, so each test
+//! rewrites the stored collection the way the old binary left it.
 
 use std::sync::Arc;
 
@@ -600,7 +602,8 @@ fn a_targets_explicit_100_and_a_backups_legacy_index_are_distinct_definitions() 
 }
 
 /// A target that already serves an identical index under another name still
-/// refuses the import: the legacy-pair exemption does not admit a copy.
+/// refuses the import: a stored definition that repeats one already listed is
+/// refused, whether or not either is legacy.
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
 fn a_backup_does_not_restore_a_copy_of_the_targets_index() {
@@ -649,7 +652,7 @@ fn a_backup_with_two_identical_indexes_is_refused() {
                 .unwrap(),
         );
         let version = first
-            .add_collection(&RequestContext::ambient(), &sdl(""))
+            .add_collection(&RequestContext::ambient(), &sdl(", lBuild: 100"))
             .await
             .unwrap()
             .remove(0);

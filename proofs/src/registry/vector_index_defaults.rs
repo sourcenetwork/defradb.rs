@@ -24,7 +24,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         // A backup restore stores the index as exported (a legacy one stores
         // nothing) and compares raw stored definitions.
         family: "Vector index defaults",
-        name: "resolve_keeps_running / resolve_idempotent / create_then_resolve / unstored_runs_legacy / restore_keeps_stored / restore_legacy_pair_distinct / kept_100_refuses_stored_64: reading an existing DiskANN index's lBuild down changes nothing it runs with, a created index's stored number is never moved by a later read, an index that stored nothing runs with 100, a restore keeps the stored number and treats a legacy and an explicit-100 index as distinct definitions, and KeepSame refuses an SDL that says 100 against a stored 64",
+        name: "resolve_keeps_running / resolve_idempotent / create_then_resolve / unstored_runs_legacy / restore_keeps_running / restore_legacy_pair_distinct / kept_100_refuses_stored_64: reading an existing DiskANN index's lBuild down changes nothing it runs with, a created index's stored number is never moved by a later read, an index that stored nothing runs with 100, a restore that keeps the stored number keeps what the index runs with, an injective restore treats a legacy and an explicit-100 index as distinct definitions, and KeepSame refuses an SDL that says 100 against a stored 64",
         axis: Lean,
         anchor: "crates/foundation/schema/src/index.rs VectorIndexDescription::diskann_params, with_diskann_resolved; crates/database/db/src/index/manager/mod.rs create_index_of_kind_as; crates/database/db/src/index/duplicate.rs refuse_duplicate_index",
         model_ref: "DiskAnnLBuild (lake build)",
