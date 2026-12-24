@@ -370,6 +370,55 @@ fn a_purged_document_added_again_by_its_creator_keeps_its_relationships() {
     run_clients(integration_test::scenario_id!(), actions);
 }
 
+/// The DocID of a signed create names its signer, so the same content added
+/// by another creator after the purge is another document: the first
+/// document's grant does not reach it.
+#[test]
+#[mantra_macros::req_test("defra.acp.deleted_history.purge")]
+fn another_creator_adding_a_purged_documents_content_gets_another_doc_id() {
+    let mut actions = protected_document();
+    actions.push(grant_reader());
+    actions.push(delete(None));
+    actions.push(
+        PurgeDocs {
+            collection: "Users".into(),
+            doc_ids: vec![Text::reference("doc")],
+            expected_count: Some(1),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "secret" })),
+            expected_data: json!({ "docID": m::not(m::r("doc")) }),
+            common: as_seed(FOREIGN),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [] }),
+            common: as_seed(READER),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [{ "name": "secret" }] }),
+            common: as_seed(FOREIGN),
+            ..Default::default()
+        }
+        .into(),
+    );
+    run_clients(integration_test::scenario_id!(), actions);
+}
+
 fn on_node(node: &str, seed: u64) -> Common {
     Common {
         node: Some(node.into()),

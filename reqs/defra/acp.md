@@ -104,9 +104,9 @@ An actor granted `reader` before the delete still reads the deleted document's c
 # `defra.acp.deleted_history.purge`: A purged document added again keeps its relationships
 
 - **Parents:** ["defra.acp.deleted_history"]
-- **Scenarios:** ["acp::dac::deleted_history::a_purged_document_added_again_by_its_creator_keeps_its_relationships"]
+- **Scenarios:** ["acp::dac::deleted_history::a_purged_document_added_again_by_its_creator_keeps_its_relationships", "acp::dac::deleted_history::another_creator_adding_a_purged_documents_content_gets_another_doc_id"]
 
-Purging a deleted document removes its history from the node, not its relationships: they are operations of the policy's relationship log, which keeps every operation (`defra.acp.relationship_collection`). When its creator adds the same content again, under the same DocID, the new create counts with the first, and an actor granted `reader` before the purge reads the new document.
+Purging a deleted document removes its history from the node, not its relationships: they are operations of the policy's relationship log, which keeps every operation (`defra.acp.relationship_collection`). When its creator adds the same content again, under the same DocID, the new create counts with the first, and an actor granted `reader` before the purge reads the new document. Another creator who adds the same content after the purge gets another DocID, because a signed create's DocID names its signer (`defra.document.id.signature_determinism`), so it takes none of the first document's relationships: the actor granted `reader` before the purge reads nothing, and the new creator reads its own document.
 # `go.acp.nac.gates.documents`: Document operations are gated
 
 - **Parents:** ["go.acp.nac.gates"]
