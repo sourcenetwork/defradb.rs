@@ -541,6 +541,62 @@ fn branchable_collection_signatures_lose_truncated_document_owners() {
     .unwrap()
 }
 
+/// Both truncates remove two documents in one pass, so a pass that dropped
+/// only its first document from the collection signatures would leave the
+/// other named.
+#[test]
+#[mantra_macros::req_test("defra.collection.truncate.filter_branchable")]
+#[mantra_macros::req_test("defra.collection.truncate_ownership")]
+fn a_truncate_of_two_documents_takes_both_off_the_collection_signatures() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let context = signing();
+        db.add_collection(
+            &context,
+            r#"type Users @branchable { name: String @index(name: "users_name", unique: true) age: Int }"#,
+        )
+        .await
+        .unwrap();
+        let mutator = AutoCommitMutator::new(db.clone());
+        let mut removed = Vec::new();
+        for name in ["Alice", "Carol"] {
+            removed.push(create_signed_user(&mutator, &context, name, 30).await.to_string());
+        }
+        let mut kept = Vec::new();
+        for name in ["Bob", "Dave"] {
+            kept.push(create_signed_user(&mutator, &context, name, 40).await.to_string());
+        }
+        let before = collection_signatures(&db).await;
+        let named = |signatures: &[(Cid, Vec<String>)], doc_id: &String| {
+            signatures.iter().any(|(_, owners)| owners.contains(doc_id))
+        };
+        assert!(removed.iter().chain(&kept).all(|id| named(&before, id)));
+
+        db.truncate_collection_as(&context, "Users", Some(&age_filter(30)))
+            .await
+            .unwrap();
+        let after = collection_signatures(&db).await;
+        assert!(!removed.iter().any(|id| named(&after, id)), "{after:?}");
+        assert!(kept.iter().all(|id| named(&after, id)), "{after:?}");
+
+        db.truncate_collection_as(&context, "Users", None)
+            .await
+            .unwrap();
+        let txn = db.new_txn(true).await.unwrap();
+        for (signature, _) in before {
+            let owners = db::docid::map::get_doc_ids_for_block(
+                &txn.systemstore().unwrap(),
+                &signature.to_string(),
+            )
+            .await
+            .unwrap();
+            assert!(owners.is_empty(), "{signature} still names {owners:?}");
+        }
+        txn.discard().unwrap();
+    })
+    .unwrap()
+}
+
 #[test]
 fn filtered_truncate_removes_only_matching_searchable_encryption_records() {
     workers::block_on(async {

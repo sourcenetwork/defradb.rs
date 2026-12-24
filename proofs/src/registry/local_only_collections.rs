@@ -6,7 +6,7 @@ pub(super) const CRATES: &str = "p2p, db, defra-core, defra-p2p-adapter";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Local-only collections",
-        name: "INV_Private / INV_LinkComplete / INV_Adopted / INV_DenyResidue / INV_CollectionAttribution / INV_DeleteEmpty / INV_LiveHeads",
+        name: "INV_Private / INV_LinkComplete / INV_Adopted / INV_DenyResidue / INV_SharedKeepsHistory / INV_CollectionAttribution / INV_DeleteEmpty / INV_LiveHeads",
         axis: Tla,
         anchor: "crates/database/db/src/block/cleanup.rs delete_unowned_dag, drop_dag_signature_owners, deny_dag; crates/database/db/src/block/attribution.rs deny, is_denied, record_collection_signature; crates/database/db/src/collection/ops/delete.rs DeleteCollection::delete_one_collection; crates/database/db/src/collection/ops/version.rs DeleteVersions::delete_selected_versions; crates/database/db/src/collection/ops/local_history.rs clear_local_history; crates/database/db/src/merge/merge_handler/collection.rs record_collection_signature_ownership; crates/surfaces/p2p-adapter/src/read_gate.rs DbBlockClassifier::classify, classify_indexed, indexed_meta_in, unknown_class",
         model_ref: "MC_LocalBlockLifecycle_{Green,Red_*}.cfg",
