@@ -205,7 +205,9 @@ non-exportable keys.
 
 - The host app keeps the private key. Defra never receives or persists it.
 - `signer_handle` is an opaque host context value passed back on every sign.
-- `payload_ptr` / `payload_len` are the exact message bytes to sign.
+- `payload_ptr` / `payload_len` are the exact message bytes to sign, except for
+  an `ed25519-mldsa65` key, whose two halves sign the prefix described on
+  `DefraRemoteSignCallback` followed by the payload.
 - On success, write the signature into the provided output buffer, set
   `out_signature_len`, and return `0`.
 - For ECDSA keys (`secp256r1`, `secp256k1`), Defra expects ASN.1 DER / X9.62
