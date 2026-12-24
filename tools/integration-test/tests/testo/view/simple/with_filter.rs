@@ -31,7 +31,7 @@ fn view_simple_with_filter_on_view_and_query() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                         age: Int
                     }
@@ -102,7 +102,7 @@ fn view_simple_with_filter() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#

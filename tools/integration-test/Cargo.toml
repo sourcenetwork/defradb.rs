@@ -20,6 +20,8 @@ path = "tests/vera/main.rs"
 
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# The node log lines ExpectLog reads.
+tracing.workspace = true
 commonware-codec.workspace = true
 defra-harness = { path = "../defra-harness" }
 crypto = { path = "../../crates/foundation/crypto" }
@@ -119,6 +121,8 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["embed
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
+# A view test writes a row into the generation its view serves.
+views = { path = "../../crates/database/views" }
 vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
 # The genesis record of a home that lists several devices' voter keys.
 vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }

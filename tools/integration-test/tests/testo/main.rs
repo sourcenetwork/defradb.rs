@@ -38,3 +38,4 @@ mod vector_diskann_settings;
 mod vector_drop_pending;
 mod vector_merge;
 mod view;
+mod view_sync_actions;

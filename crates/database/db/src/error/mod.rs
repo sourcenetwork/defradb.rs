@@ -385,6 +385,10 @@ pub enum Error {
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),
 
+    /// A view's lens declares a scope this node refuses.
+    #[error(transparent)]
+    ViewLensScope(lens::Error),
+
     #[error("refresh materialized views error: {0}")]
     ViewBuild(#[source] Box<Error>),
 
@@ -394,10 +398,6 @@ pub enum Error {
     #[doc(hidden)]
     #[error("view collection requires external ACP registration")]
     ViewCollectionAcpInput(crate::txn::ViewAcpRegistrationInput),
-
-    #[doc(hidden)]
-    #[error("view collection requires refresh action registration")]
-    ViewRefreshActionInput(Vec<String>),
 
     #[doc(hidden)]
     #[error("view ACP cleanup is in progress; retry the transaction after cleanup completes")]
@@ -823,3 +823,13 @@ impl From<crate::merge::MergeError> for Error {
 #[cfg(test)]
 #[path = "../../tests/error/query_boundary.rs"]
 mod query_boundary_tests;
+
+impl From<views::Error> for Error {
+    fn from(error: views::Error) -> Self {
+        match error {
+            views::Error::Datastore(source) => Self::Datastore(source),
+            views::Error::Storage(source) => Self::Storage(source),
+            other => Self::Other(other.to_string()),
+        }
+    }
+}

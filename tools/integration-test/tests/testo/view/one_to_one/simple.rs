@@ -37,7 +37,7 @@ fn view_one_to_one_duplicate_embedded_schema_errors() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         books: [BookView]
                     }
@@ -60,7 +60,7 @@ fn view_one_to_one_duplicate_embedded_schema_errors() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorAliasView @materialized(if: false) {
+                    type AuthorAliasView @storage(mode: OnDemand) {
                         authorName: String
                         books: [BookView]
                     }

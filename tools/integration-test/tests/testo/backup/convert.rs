@@ -92,6 +92,16 @@ fn expected_collections(name: &str) -> Value {
             // node reports it in its own shape; the collections report is
             // about what each collection is, not how it got there.
             object.remove("PreviousVersion");
+            // Go reports `IsMaterialized`, which defradb.rs reports as
+            // `ViewStorage` (`defra.view.settings.storage.wire`).
+            if let Some(materialized) = object.remove("IsMaterialized").and_then(|v| v.as_bool()) {
+                let storage = if materialized {
+                    "Materialized"
+                } else {
+                    "OnDemand"
+                };
+                object.insert("ViewStorage".into(), json!(storage));
+            }
             let has_relations = object
                 .get("Fields")
                 .and_then(Value::as_array)

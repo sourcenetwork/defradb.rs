@@ -10,12 +10,40 @@ use defra_core::RequestContext;
 use events::{Bus, ChannelBus, EventName};
 use query::txn::TransactionRegistry;
 use query::{mutator::DocMutator, DocFetcher};
-use storage::corekv::Key;
+use storage::corekv::{Key, Store as _};
 use storage::keys::datastore::ViewCacheKey;
 use storage::keys::systemstore::CollectionNameKey;
 use storage::RegolithStore;
 
 use crate::common::failing_write_store::FailingWriteStore;
+
+/// Every row the view `root` serves, read a page at a time.
+async fn view_rows<F>(fetcher: &F, root: u32) -> Vec<bytes::Bytes>
+where
+    F: DocFetcher,
+{
+    let mut stream = fetcher
+        .open_view_cache_stream(root)
+        .await
+        .unwrap()
+        .expect("the fetcher reads stored views");
+    let mut rows = Vec::new();
+    loop {
+        let page = stream
+            .next_page(
+                query::fetcher::VIEW_CACHE_PAGE_MAX_ITEMS,
+                query::fetcher::VIEW_CACHE_PAGE_MAX_BYTES,
+            )
+            .await
+            .unwrap();
+        rows.extend(page.items.into_iter().map(|item| item.bytes));
+        if page.exhausted {
+            break;
+        }
+    }
+    stream.close().await.unwrap();
+    rows
+}
 
 #[test]
 fn an_add_view_that_fails_part_way_leaves_nothing_in_the_transaction() {
@@ -70,7 +98,7 @@ fn an_add_view_that_fails_part_way_leaves_nothing_in_the_transaction() {
 }
 
 #[test]
-fn a_failed_cache_write_restores_every_view_and_can_be_retried() {
+fn a_failed_build_keeps_its_view_and_output_and_can_be_retried() {
     workers::block_on(async {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let writes = calls.clone();
@@ -92,93 +120,102 @@ fn a_failed_cache_write_restores_every_view_and_can_be_retried() {
         let mut first = document::Document::new(schema.clone());
         first.set("name", document::NormalValue::String("first".into())).unwrap();
         mutator.create_as(&context, "Source", first).await.unwrap();
-        for explicit in [false, true] {
-            let handle = if explicit { Some(registry.begin_as(&context, false).await.unwrap()) } else { None };
-            let request = context.clone().with_txn(handle.as_ref().map(|id| id.as_str().parse().unwrap()));
-            if let Some(handle) = &handle {
-                registry
-                    .add_collection(
-                        &request,
-                        handle.as_str(),
-                        "type Kept { name: String }",
-                        schema::IfExists::Refuse,
-                    )
-                    .await
-                    .unwrap();
-            }
-            calls.store(1, Ordering::SeqCst);
-            let error = registry.add_view(
-                &request,
+        // An autocommit AddView commits its view; the build that fails after
+        // the commit leaves it, unbuilt, with an errored action.
+        calls.store(1, Ordering::SeqCst);
+        let error = registry
+            .add_view(
+                &context,
                 "Source { name }",
-                "type Unbuilt @materialized(if: true) { name: String }",
+                "type Unbuilt @storage(mode: Materialized) { name: String }",
                 None,
                 Default::default(),
-            ).await.unwrap_err();
-            assert!(error.to_string().starts_with("refresh materialized views error:"));
-            assert!(error.to_string().contains("cache write refused"));
-            let actions = db.list_actions().await.unwrap();
-            assert_eq!(actions.len(), 1);
-            assert_eq!(actions[0].action, db::Action::REFRESH_DATASTORE);
-            assert_eq!(actions[0].status, db::ActionStatus::ERRORED);
-            assert!(actions[0].reason.contains("cache write refused"));
-            if let Some(handle) = handle {
-                registry.commit(&handle).await.unwrap();
-                assert!(db.get_collection("Kept").unwrap().is_some());
-            }
-            assert!(db.get_collection("Unbuilt").unwrap().is_none());
-        }
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().starts_with("refresh materialized views error:"));
+        assert!(error.to_string().contains("cache write refused"));
+        let actions = db.list_actions().await.unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].action, db::Action::REFRESH_DATASTORE);
+        assert_eq!(actions[0].status, db::ActionStatus::ERRORED);
+        assert!(actions[0].reason.contains("cache write refused"));
+        assert!(db.get_collection("Unbuilt").unwrap().is_some());
+
+        // In an explicit transaction the AddView builds nothing; the build
+        // its commit starts fails after the commit, which stands.
+        let handle = registry.begin_as(&context, false).await.unwrap();
+        let request = context.clone().with_txn(Some(handle.as_str().parse().unwrap()));
+        registry
+            .add_collection(&request, handle.as_str(), "type Kept { name: String }", schema::IfExists::Refuse)
+            .await
+            .unwrap();
+        registry
+            .add_view(
+                &request,
+                "Source { name }",
+                "type Later @storage(mode: Materialized) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        calls.store(1, Ordering::SeqCst);
+        registry.commit(&handle).await.unwrap();
+        assert!(db.get_collection("Kept").unwrap().is_some());
+        assert!(db.get_collection("Later").unwrap().is_some());
+
         let views = registry.add_view(
             &context, "Source { name }",
-            "type First @materialized(if: true) { name: String } type Second @materialized(if: true) { name: String }",
+            "type First @storage(mode: Materialized) { name: String } type Second @storage(mode: Materialized) { name: String }",
             None, Default::default(),
         ).await.unwrap();
         let mut second = document::Document::new(schema.clone());
         second.set("name", document::NormalValue::String("second".into())).unwrap();
         mutator.create_as(&context, "Source", second).await.unwrap();
+        let first_only = CollectionSelector::with_names(vec!["First".into()]);
 
         for explicit in [false, true] {
-            calls.store(3, Ordering::SeqCst);
-            let result = if explicit {
+            calls.store(2, Ordering::SeqCst);
+            if explicit {
                 let txn = registry.begin_as(&context, false).await.unwrap();
-                let result = registry.refresh_views_in_txn(&context, txn.as_str(), CollectionSelector::all()).await;
+                registry.refresh_views_in_txn(&context, txn.as_str(), first_only.clone()).await.unwrap();
                 registry.commit(&txn).await.unwrap();
-                result
             } else {
-                db.refresh_views(CollectionSelector::all()).await
-            };
-            assert!(result.unwrap_err().to_string().contains("cache write refused"));
-            let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
-            for view in &views {
-                let rows = fetcher.get_view_cache_items(view.root_id).await.unwrap();
-                assert_eq!(rows.len(), 1);
-                assert_eq!(serde_json::from_slice::<serde_json::Value>(&rows[0]).unwrap()["name"], "first");
+                let error = db.refresh_views(first_only.clone()).await.unwrap_err();
+                assert!(error.to_string().contains("cache write refused"));
             }
+            let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
+            let rows = view_rows(&fetcher, views[0].root_id).await;
+            assert_eq!(rows.len(), 1, "a failed build keeps serving what the view served");
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&rows[0]).unwrap()["name"], "first");
         }
 
         db.refresh_views(CollectionSelector::all()).await.unwrap();
         let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
         for view in &views {
-            assert_eq!(fetcher.get_view_cache_items(view.root_id).await.unwrap().len(), 2);
+            assert_eq!(view_rows(&fetcher, view.root_id).await.len(), 2);
         }
 
         let mut third = document::Document::new(schema.clone());
         third.set("name", document::NormalValue::String("third".into())).unwrap();
         mutator.create_as(&context, "Source", third).await.unwrap();
-        let stale = registry.begin_as(&context, false).await.unwrap();
-        registry.refresh_views_in_txn(&context, stale.as_str(), CollectionSelector::all()).await.unwrap();
+        let pending = registry.begin_as(&context, false).await.unwrap();
+        registry.refresh_views_in_txn(&context, pending.as_str(), CollectionSelector::all()).await.unwrap();
         let outside = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
         for view in &views {
-            assert_eq!(outside.get_view_cache_items(view.root_id).await.unwrap().len(), 2);
+            assert_eq!(view_rows(&outside, view.root_id).await.len(), 2);
         }
         let mut fourth = document::Document::new(schema);
         fourth.set("name", document::NormalValue::String("fourth".into())).unwrap();
         mutator.create_as(&context, "Source", fourth).await.unwrap();
         db.refresh_views(CollectionSelector::all()).await.unwrap();
-        let conflict = registry.commit(&stale).await.unwrap_err();
+        // Its build record conflicts with the build that ran meanwhile.
+        let conflict = registry.commit(&pending).await.unwrap_err();
         assert!(conflict.to_string().contains("transaction conflict"), "{conflict}");
         let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
         for view in &views {
-            assert_eq!(fetcher.get_view_cache_items(view.root_id).await.unwrap().len(), 4);
+            assert_eq!(view_rows(&fetcher, view.root_id).await.len(), 4);
         }
     }).unwrap();
 }
@@ -246,7 +283,7 @@ fn a_source_delete_before_commit_conflicts_an_explicit_refresh() {
             .add_view(
                 &context,
                 "Source { name }",
-                "type Cached @materialized(if: true) { name: String }",
+                "type Cached @storage(mode: Materialized) { name: String }",
                 None,
                 Default::default(),
             )
@@ -278,11 +315,7 @@ fn a_source_delete_before_commit_conflicts_an_explicit_refresh() {
         );
         let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
         assert!(
-            fetcher
-                .get_view_cache_items(view.root_id)
-                .await
-                .unwrap()
-                .is_empty(),
+            view_rows(&fetcher, view.root_id).await.is_empty(),
             "the deleted document's row came back"
         );
     })
@@ -304,7 +337,7 @@ fn an_explicit_refresh_waits_for_an_owned_recovery_batch() {
             .add_view(
                 &context,
                 "Source { name }",
-                "type Cached @materialized(if: true) { name: String }",
+                "type Cached @storage(mode: Materialized) { name: String }",
                 None,
                 Default::default(),
             )
@@ -371,7 +404,7 @@ fn recovery_does_not_publish_completion_for_a_retired_live_refresh() {
             .add_view(
                 &context,
                 "Source { name }",
-                "type Cached @materialized(if: true) { name: String }",
+                "type Cached @storage(mode: Materialized) { name: String }",
                 None,
                 Default::default(),
             )
@@ -444,6 +477,304 @@ fn recovery_does_not_publish_completion_for_a_retired_live_refresh() {
         drop(system);
         txn.discard().unwrap();
         drop(live);
+    })
+    .unwrap();
+}
+
+/// The raw key of the allocator that numbers view build batches.
+const BATCH_SEQUENCE: &[u8] = b"/view-outcome/sequence";
+
+/// An allocation hook that refuses the next `failures` batch allocations,
+/// and refuses every write from the first refusal on while `jam` is set.
+fn refuse_batches(
+    failures: Arc<std::sync::atomic::AtomicUsize>,
+    jam: Option<Arc<AtomicBool>>,
+) -> crate::common::failing_write_store::AllocationHook {
+    Arc::new(move |key: &[u8]| {
+        if key.ends_with(BATCH_SEQUENCE)
+            && failures
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+        {
+            if let Some(jam) = &jam {
+                jam.store(true, Ordering::SeqCst);
+            }
+            return Err(storage::Error::Other("batch allocation refused".into()));
+        }
+        Ok(())
+    })
+}
+
+/// A build whose registration fails after the commit that wrote its record,
+/// an `AddView`'s or an explicit `RefreshViews`'s, is listed `ERRORED` with
+/// the registration's error, and the next build clears it.
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.actions.registration_failure")]
+fn a_build_whose_registration_fails_is_listed_errored() {
+    workers::block_on(async {
+        let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = FailingWriteStore::in_memory(Arc::new(|_: &[u8], _: Option<&[u8]>| Ok(())))
+            .with_allocation_hook(refuse_batches(failures.clone(), None));
+        let db = Arc::new(DB::new(store).unwrap());
+        let context = RequestContext::ambient();
+        let registry = DbTransactionRegistry::new(db.clone());
+        db.add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap();
+        let assert_errored = |actions: Vec<db::ActionExecution>| {
+            assert_eq!(actions.len(), 1, "{actions:?}");
+            assert_eq!(actions[0].status, ActionStatus::ERRORED, "{actions:?}");
+            assert!(
+                actions[0].reason.contains("batch allocation refused"),
+                "{actions:?}"
+            );
+        };
+
+        failures.store(1, Ordering::SeqCst);
+        let error = registry
+            .add_view(
+                &context,
+                "Source { name }",
+                "type Unregistered @storage(mode: Materialized) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("refresh materialized views error:"),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains("batch allocation refused"),
+            "{error}"
+        );
+        assert!(db.get_collection("Unregistered").unwrap().is_some());
+        assert_errored(db.list_actions().await.unwrap());
+        db.refresh_views(CollectionSelector::all()).await.unwrap();
+        assert!(db.list_actions().await.unwrap().is_empty());
+
+        let handle = registry.begin_as(&context, false).await.unwrap();
+        registry
+            .refresh_views_in_txn(&context, handle.as_str(), CollectionSelector::all())
+            .await
+            .unwrap();
+        failures.store(1, Ordering::SeqCst);
+        registry.commit(&handle).await.unwrap();
+        assert_errored(db.list_actions().await.unwrap());
+        db.refresh_views(CollectionSelector::all()).await.unwrap();
+        assert!(db.list_actions().await.unwrap().is_empty());
+    })
+    .unwrap();
+}
+
+/// An explicit `RefreshViews` commits its build record, and the build it
+/// asks for never starts: registering it fails and so does marking it
+/// failed, as when the process stops between the commit and the start. The
+/// next start finds the committed record that no batch owns and builds the
+/// view.
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.restart")]
+fn a_committed_refresh_nobody_started_is_built_after_a_restart() {
+    let disk = tempfile::tempdir().unwrap();
+    workers::block_on(async {
+        let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let jam = Arc::new(AtomicBool::new(false));
+        let jammed = jam.clone();
+        let store = Arc::new(
+            FailingWriteStore::on_disk(
+                disk.path(),
+                Arc::new(move |_: &[u8], _: Option<&[u8]>| {
+                    if jammed.load(Ordering::SeqCst) {
+                        return Err(storage::Error::Other("store stopped".into()));
+                    }
+                    Ok(())
+                }),
+            )
+            .with_allocation_hook(refuse_batches(failures.clone(), Some(jam.clone()))),
+        );
+        let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
+        let context = RequestContext::ambient();
+        let registry = DbTransactionRegistry::new(db.clone());
+        let schema = db
+            .add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap()
+            .remove(0);
+        let view = registry
+            .add_view(
+                &context,
+                "Source { name }",
+                "type Later @storage(mode: Materialized) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let mut doc = document::Document::new(schema);
+        doc.set("name", document::NormalValue::String("ada".into()))
+            .unwrap();
+        db::AutoCommitMutator::new(db.clone())
+            .create_as(&context, "Source", doc)
+            .await
+            .unwrap();
+
+        let handle = registry.begin_as(&context, false).await.unwrap();
+        registry
+            .refresh_views_in_txn(&context, handle.as_str(), CollectionSelector::all())
+            .await
+            .unwrap();
+        failures.store(1, Ordering::SeqCst);
+        registry.commit(&handle).await.unwrap();
+        let actions = db.list_actions().await.unwrap();
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        assert_eq!(actions[0].status, ActionStatus::IN_PROGRESS, "{actions:?}");
+        drop(registry);
+        drop(db);
+        store.close().await.unwrap();
+        drop(store);
+
+        let reopened = Arc::new(
+            DB::open_from_arc(Arc::new(RegolithStore::open(disk.path()).unwrap()))
+                .await
+                .unwrap(),
+        );
+        reopened.resume_view_actions().await.unwrap();
+        reopened.start_owed_view_builds();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut actions = reopened.list_actions().await.unwrap();
+        while !actions.is_empty() && std::time::Instant::now() < deadline {
+            workers::yield_now().await;
+            actions = reopened.list_actions().await.unwrap();
+        }
+        assert!(
+            actions.is_empty(),
+            "the committed build never ran: {actions:?}"
+        );
+        let fetcher = db::DbDocFetcher::new(reopened.new_txn(true).await.unwrap());
+        assert_eq!(view_rows(&fetcher, view.root_id).await.len(), 1);
+    })
+    .unwrap();
+}
+
+/// Once armed, holds every build at its start until released, counting the
+/// builds.
+#[derive(Default)]
+struct CountingHold {
+    armed: AtomicBool,
+    entries: std::sync::atomic::AtomicUsize,
+    started: regolith::sync::Event,
+    release: regolith::sync::Event,
+}
+
+impl db::ActionStartGate for CountingHold {
+    fn enter<'gate>(
+        &'gate self,
+        _collection: &'gate str,
+        _action: db::Action,
+    ) -> db::ActionStartWait<'gate> {
+        Box::pin(async move {
+            if self.armed.load(Ordering::SeqCst) {
+                self.entries.fetch_add(1, Ordering::SeqCst);
+                self.started.set();
+                self.release.wait().await;
+            }
+        })
+    }
+}
+
+/// While a build of an All-scope view runs, a second refresh queues one
+/// follow-up and a third joins it: two builds run in all, and both later
+/// refreshes get the follow-up's outcome, here a success after the first
+/// build failed.
+#[test]
+#[mantra_macros::req_test("defra.view.refresh.all_scope_follow_up")]
+fn refreshes_during_a_build_share_one_follow_up() {
+    workers::block_on(async {
+        let gate = Arc::new(CountingHold::default());
+        let refuse_cache = Arc::new(AtomicBool::new(false));
+        let refusing = refuse_cache.clone();
+        let cache_prefix = ViewCacheKey::view_cache_prefix();
+        let store = FailingWriteStore::in_memory(Arc::new(move |key: &[u8], value| {
+            let is_cache = key
+                .strip_prefix(b"d")
+                .is_some_and(|key| key.starts_with(&cache_prefix));
+            if value.is_some() && is_cache && refusing.swap(false, Ordering::SeqCst) {
+                return Err(storage::Error::Other("cache write refused".into()));
+            }
+            Ok(())
+        }));
+        let db = Arc::new(
+            DB::open_with_options(
+                store,
+                db::database::DbOptions::default().with_action_start_gate(gate.clone()),
+            )
+            .await
+            .unwrap(),
+        );
+        let context = RequestContext::ambient();
+        let registry = DbTransactionRegistry::new(db.clone());
+        let schema = db
+            .add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap()
+            .remove(0);
+        let mut doc = document::Document::new(schema);
+        doc.set("name", document::NormalValue::String("ada".into()))
+            .unwrap();
+        db::AutoCommitMutator::new(db.clone())
+            .create_as(&context, "Source", doc)
+            .await
+            .unwrap();
+        let view = registry
+            .add_view(
+                &context,
+                "Source { name }",
+                "type Everyone @storage(mode: Materialized) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        gate.armed.store(true, Ordering::SeqCst);
+        refuse_cache.store(true, Ordering::SeqCst);
+
+        let first = db.refresh_views(CollectionSelector::all());
+        let (first, (second, third)) = futures::join!(first, async {
+            gate.started.wait().await;
+            let second = db.refresh_views(CollectionSelector::all());
+            let third = db.refresh_views(CollectionSelector::all());
+            let (second, third, ()) = futures::join!(second, third, async {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while db.view_build_follow_up(&view.collection_id) != Some(1) {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the later refreshes never queued and joined a follow-up"
+                    );
+                    workers::yield_now().await;
+                }
+                gate.release.set();
+            });
+            (second, third)
+        });
+        let error = first.unwrap_err();
+        assert!(error.to_string().contains("cache write refused"), "{error}");
+        second.unwrap();
+        third.unwrap();
+        assert_eq!(
+            gate.entries.load(Ordering::SeqCst),
+            2,
+            "one build and one follow-up ran"
+        );
+        assert!(db.list_actions().await.unwrap().is_empty());
+        let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
+        assert_eq!(view_rows(&fetcher, view.root_id).await.len(), 1);
     })
     .unwrap();
 }

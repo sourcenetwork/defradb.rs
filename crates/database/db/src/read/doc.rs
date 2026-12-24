@@ -1,7 +1,6 @@
 //! Document fetcher for transaction-scoped queries.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
@@ -524,37 +523,6 @@ impl DocFetcher for DbDocFetcher {
             candidates,
         )
         .await
-    }
-
-    async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
-        use storage::corekv::IterOptions;
-        use storage::keys::datastore::ViewCacheKey;
-
-        let datastore = self.shared_txn()?.datastore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get datastore: {}", e))
-        })?;
-
-        let prefix = ViewCacheKey::collection_prefix(collection_id);
-        let opts = IterOptions::new().with_prefix(prefix);
-        let mut iter = datastore.iterator(opts).await.map_err(|e| {
-            query::error::QueryError::execution(format!("failed to iterate view cache: {}", e))
-        })?;
-
-        let mut items = Vec::new();
-        while let Some(pair) = iter.next().await.map_err(|e| {
-            query::error::QueryError::execution(format!("view cache iteration error: {}", e))
-        })? {
-            items.push(pair.value);
-        }
-
-        iter.close().await.map_err(|e| {
-            query::error::QueryError::execution(format!(
-                "failed to close view cache iterator: {}",
-                e
-            ))
-        })?;
-
-        Ok(items)
     }
 
     async fn open_view_cache_stream(

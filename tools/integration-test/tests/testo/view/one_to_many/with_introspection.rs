@@ -37,7 +37,7 @@ fn view_one_to_many_gql_introspection_test() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         books: [BookView]
                     }

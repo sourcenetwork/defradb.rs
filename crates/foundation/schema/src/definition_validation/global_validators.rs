@@ -302,15 +302,16 @@ pub(super) fn validate_relation_name_unique(
 
 /// Matches Go's validateCollectionMaterialized.
 ///
-/// Go only rejects is_materialized=false on regular collections (no query source).
-/// Views (collections with a query source) CAN be non-materialized.
+/// Go only rejects `IsMaterialized` false on regular collections (no query
+/// source), as `ViewStorage` `OnDemand` is refused here. Views (collections
+/// with a query source) can be stored `OnDemand`.
 pub(super) fn validate_collection_materialized(
     new_state: &DefinitionState,
     _old_state: &DefinitionState,
 ) -> Vec<String> {
     let mut errs = Vec::new();
     for col in &new_state.collections {
-        if !col.is_materialized && col.query.is_none() {
+        if !col.view_storage.is_stored() && !col.holds_view_settings() {
             errs.push(format!(
                 "non-materialized collections are not supported. Collection: {}",
                 col.name
@@ -327,7 +328,7 @@ pub(super) fn validate_materialized_has_no_policy(
 ) -> Vec<String> {
     let mut errs = Vec::new();
     for col in &new_state.collections {
-        if col.is_materialized && col.query.is_some() && col.policy.is_some() {
+        if col.view_storage.is_stored() && col.query.is_some() && col.policy.is_some() {
             errs.push(format!(
                 "materialized views do not support ACP. Collection: {}",
                 col.name
@@ -514,6 +515,45 @@ pub(super) fn validate_embedding_provider_and_model(
             if embedding.max_tokens == Some(0) {
                 errs.push("embedding MaxTokens must be at least 1".to_string());
             }
+        }
+    }
+    errs
+}
+
+use crate::ViewSetting;
+
+/// Refuses a view setting on a collection that is not a view, other than its
+/// default: `ViewStorage` `OnDemand` is refused by
+/// `validate_collection_materialized`, as Go refuses `IsMaterialized` false.
+pub(super) fn validate_view_settings_on_views(
+    new_state: &DefinitionState,
+    _old_state: &DefinitionState,
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    for col in new_state
+        .collections
+        .iter()
+        .filter(|col| !col.holds_view_settings())
+    {
+        let misplaced = [
+            (
+                crate::ViewStorage::FIELD,
+                col.view_storage == crate::ViewStorage::MaterializedPerPull,
+            ),
+            (
+                crate::ViewHeadMerge::FIELD,
+                col.view_head_merge != crate::ViewHeadMerge::default(),
+            ),
+            (
+                crate::ViewSourceRetention::FIELD,
+                col.view_source_retention != crate::ViewSourceRetention::default(),
+            ),
+        ];
+        for (field, _) in misplaced.iter().filter(|(_, set)| *set) {
+            errs.push(format!(
+                "{field} is only allowed on a view. Collection: {}",
+                col.name
+            ));
         }
     }
     errs

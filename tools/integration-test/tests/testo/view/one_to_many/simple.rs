@@ -39,7 +39,7 @@ fn view_one_to_many_from_inner_side_errors() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         books: [BookView]
                     }
@@ -105,7 +105,7 @@ fn view_one_to_many_multiple_views_with_embedded_schema() {
                 "#
                 .into(),
                 sdl: r#"
-                    type BookView @materialized(if: false) {
+                    type BookView @storage(mode: OnDemand) {
                         name: String
                         author: AuthorView
                     }
@@ -128,7 +128,7 @@ fn view_one_to_many_multiple_views_with_embedded_schema() {
                 "#
                 .into(),
                 sdl: r#"
-                    type BookView2 @materialized(if: false) {
+                    type BookView2 @storage(mode: OnDemand) {
                         name: String
                         author: AuthorView2
                     }
@@ -181,7 +181,7 @@ fn view_one_to_many_outer_to_inner_to_outer_errors() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         books: [BookView]
                     }
@@ -250,7 +250,7 @@ fn view_one_to_many_with_double_sided_relation_errors() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         books: [BookView]
                     }
@@ -273,7 +273,7 @@ fn view_one_to_many_with_double_sided_relation_errors() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorViewView @materialized(if: false) {
+                    type AuthorViewView @storage(mode: OnDemand) {
                         name: String
                         books: [BookViewView]
                     }
@@ -368,7 +368,7 @@ fn view_one_to_many_with_mixed_sdl() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         books: [Book]
                     }
@@ -460,7 +460,7 @@ fn view_one_to_many_with_relation_in_query_but_not_in_sdl() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -542,7 +542,7 @@ fn view_one_to_many() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         books: [BookView]
                     }

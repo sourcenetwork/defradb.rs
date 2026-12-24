@@ -47,7 +47,7 @@ fn nac_gates_add_view_authorized_identity_allow_access() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UsersView @materialized(if: false) {
+                    type UsersView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -107,7 +107,7 @@ fn nac_gates_add_view_no_identity_not_authorized_error() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UsersView @materialized(if: false) {
+                    type UsersView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -166,7 +166,7 @@ fn nac_gates_add_view_wrong_identity_not_authorized_error() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UsersView @materialized(if: false) {
+                    type UsersView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#

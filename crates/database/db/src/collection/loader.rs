@@ -38,7 +38,9 @@ pub(crate) fn same_schema_except_indexes(
         policy_cid: left_policy_cid,
         governance_root: left_governance_root,
         is_active: left_is_active,
-        is_materialized: left_is_materialized,
+        view_storage: left_view_storage,
+        view_head_merge: left_view_head_merge,
+        view_source_retention: left_view_source_retention,
         downsample_interval: left_downsample_interval,
         downsample_time_field: left_downsample_time_field,
         downsample_retention: left_downsample_retention,
@@ -68,7 +70,9 @@ pub(crate) fn same_schema_except_indexes(
         policy_cid: right_policy_cid,
         governance_root: right_governance_root,
         is_active: right_is_active,
-        is_materialized: right_is_materialized,
+        view_storage: right_view_storage,
+        view_head_merge: right_view_head_merge,
+        view_source_retention: right_view_source_retention,
         downsample_interval: right_downsample_interval,
         downsample_time_field: right_downsample_time_field,
         downsample_retention: right_downsample_retention,
@@ -97,7 +101,9 @@ pub(crate) fn same_schema_except_indexes(
         && left_policy_cid == right_policy_cid
         && left_governance_root == right_governance_root
         && left_is_active == right_is_active
-        && left_is_materialized == right_is_materialized
+        && left_view_storage == right_view_storage
+        && left_view_head_merge == right_view_head_merge
+        && left_view_source_retention == right_view_source_retention
         && left_downsample_interval == right_downsample_interval
         && left_downsample_time_field == right_downsample_time_field
         && left_downsample_retention == right_downsample_retention

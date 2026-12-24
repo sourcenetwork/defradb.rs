@@ -28,7 +28,7 @@ fn collection_add_contains_p_counter_type_with_float_kind_no_error() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [
@@ -85,7 +85,7 @@ fn collection_add_contains_p_counter_type_with_float32_kind_no_error() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [
@@ -142,7 +142,7 @@ fn collection_add_contains_p_counter_type_with_float64_kind_no_error() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [
@@ -199,7 +199,7 @@ fn collection_add_contains_p_counter_type_with_int_kind_no_error() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [
@@ -256,7 +256,7 @@ fn collection_add_contains_pn_counter_type_with_float_kind_no_error() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [
@@ -313,7 +313,7 @@ fn collection_add_contains_pn_counter_type_with_int_kind_no_error() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [

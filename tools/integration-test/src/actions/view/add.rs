@@ -65,18 +65,22 @@ impl Action for AddView {
 }
 
 impl AddView {
-    /// Fails on the Rust-only directives a Go node does not know.
-    fn check_go(&self, state: &State) -> crate::Result<()> {
-        let go = state.node(self.common.node())?.is_go();
-        if let Some(directive) =
-            crate::actions::shared::rust_only_directive(self.sdl.as_str()).filter(|_| go)
-        {
+    /// The SDL as the node reads it: a Go node gets Go's spelling of the view
+    /// settings, and fails on the Rust-only directives and settings it does
+    /// not know.
+    fn sdl_on(&self, state: &State) -> crate::Result<String> {
+        let sdl = self.sdl.as_str();
+        if !state.node(self.common.node())?.is_go() {
+            return Ok(sdl.to_owned());
+        }
+        if let Some(directive) = crate::actions::shared::rust_only_directive(sdl) {
             return Err(Failure::unsupported(format!(
                 "{} directive {directive} on a Go node",
                 Self::name()
             )));
         }
-        Ok(())
+        crate::actions::shared::sdl_for_go(sdl)
+            .map_err(|e| Failure::unsupported(format!("{} {e} on a Go node", Self::name())))
     }
 }
 
@@ -84,11 +88,7 @@ impl HttpRun for AddView {
     fn execute_http(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
-            action.check_go(state)?;
-            let (query, sdl) = (
-                action.query.as_str().to_owned(),
-                action.sdl.as_str().to_owned(),
-            );
+            let (query, sdl) = (action.query.as_str().to_owned(), action.sdl_on(state)?);
             let transform = action
                 .transform_cid
                 .as_ref()

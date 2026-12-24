@@ -143,11 +143,11 @@ const fn family(start: &'static [u8], entity: &'static [Part], class: Class) -> 
 /// family whose start the key starts with is the key's family.
 ///
 /// Where one start begins another, the longer comes first: `bm` before `b`,
-/// and `d/d/`, `d/del/` and `d/v/` before `d/`. The order keeps an entity
+/// and `d/d/`, `d/del/`, `d/v/` and `d/vi/` before `d/`. The order keeps an entity
 /// stable as a key grows: a key still shorter than one of the longer starts
 /// falls to the shorter family, which names no entity in so few bytes (`b`
 /// names none, and `d/` needs six).
-static FAMILIES: [Family; 24] = [
+static FAMILIES: [Family; 28] = [
     // Block merge markers: decision keys, not blocks.
     family(b"bm", &[], Class::Ordinary),
     // Blocks, keyed by the CID of their bytes (`keys::BlockstoreKey`).
@@ -184,6 +184,16 @@ static FAMILIES: [Family; 24] = [
     // layout wrote for that, which the head-set migration drops at open.
     family(b"h/p/", &[Part::DocShortId], Class::Ordinary),
     family(b"h/r/", &[Part::DocShortId], Class::Ordinary),
+    // A view's generation record (`keys::view::ViewGenerationKey`): which
+    // generation serves, which builds, and the truncated mark. Ordinary: a
+    // build page, the switch and a truncate decide on it with a validated get.
+    family(b"h/vg/", &[], Class::Ordinary),
+    // A view group's head key (`keys::ViewGroupHeadKey`), scoped to its view
+    // collection and generation.
+    family(b"h/vh/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
+    // A view generation's entry count (`keys::ViewEntryCountKey`). The key
+    // ends at the generation, so its entity is the view collection alone.
+    family(b"h/vn/", &[Part::Uvarint], Class::Ordinary),
     // A collection's document values, deletion markers and schema versions
     // (`keys::doc_key`, `keys::deleted_doc_key`, a collection's version key).
     family(b"d/d/", &[Part::Text], Class::Ordinary),
@@ -206,6 +216,10 @@ static FAMILIES: [Family; 24] = [
         Class::Ordinary,
     ),
     family(b"/index/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
+    // A view item's position (`keys::ViewPositionKey`), scoped to its view
+    // collection and generation. Before `d/`, or a generation's range delete
+    // could reach document values.
+    family(b"d/vi/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
     // One collection's field values of one instance (`keys::DataStoreKey`).
     family(b"d/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
     // One ACP object's relationship tuples, under their policy
@@ -274,6 +288,8 @@ pub(super) fn keys() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
         b"users/",
         b"bae-1/",
         b"x",
+        // A grouping ID that is all separators, as a hash may be.
+        &[b'/'; 32],
     ]
     .iter()
     .map(|piece| piece.to_vec())

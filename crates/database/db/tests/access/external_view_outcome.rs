@@ -12,7 +12,7 @@ use query::TransactionRegistry as _;
 use regolith::sync::Event;
 use storage::corekv::{IterOptions, Store};
 
-use super::common::status_read_failure::StatusReadFailure;
+use super::common::status_read_failure::{ReadFamily, StatusReadFailure};
 use super::external_registration::{alice, RemoteAcp};
 use super::external_view_cleanup::{
     add_view, as_alice, materialized_view, LostCommitAnswer, LIVE_VIEW, ONE_MATERIALIZED_VIEW,
@@ -28,12 +28,16 @@ enum Fault {
 fn outcome_store(
     inner: Arc<LostCommitAnswer>,
     fault: Fault,
+    family: ReadFamily,
 ) -> Arc<StatusReadFailure<LostCommitAnswer>> {
-    Arc::new(match fault {
-        Fault::None => StatusReadFailure::without_read_failure(inner),
-        Fault::Read => StatusReadFailure::new(inner),
-        Fault::ReadAndReconcile => StatusReadFailure::with_reconcile_failure(inner),
-    })
+    Arc::new(
+        match fault {
+            Fault::None => StatusReadFailure::without_read_failure(inner),
+            Fault::Read => StatusReadFailure::new(inner),
+            Fault::ReadAndReconcile => StatusReadFailure::with_reconcile_failure(inner),
+        }
+        .failing_reads_of(family),
+    )
 }
 
 fn outcome_inner(lands: bool, disk: Option<&tempfile::TempDir>) -> Arc<LostCommitAnswer> {
@@ -88,10 +92,72 @@ async fn reopened_outcome(
     txn.discard();
 }
 
+/// Reopens the store of an `AddView` whose outcome read failed, and whose
+/// landed build then failed too. An unlanded one runs nothing after the
+/// failed read: the reopened node finds no view and no action, and its
+/// cleanup, with the registration it would undo, stays owed for recovery
+/// with the provider. A landed one keeps its view and registration, owes no
+/// cleanup, and the reopened node builds the view.
+async fn reopened_add_view(
+    store: Arc<StatusReadFailure<LostCommitAnswer>>,
+    path: &Path,
+    lands: bool,
+    remote: &Arc<RemoteAcp>,
+) {
+    assert_eq!(store.reconcile_injected(), usize::from(lands));
+    store.close().await.unwrap();
+    drop(store);
+    let store = Arc::new(storage::RegolithStore::open(path).unwrap());
+    let reopened = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
+    reopened.resume_view_actions().await.unwrap();
+    reopened.start_owed_view_builds();
+    assert_eq!(
+        reopened.get_collection("UserView").unwrap().is_some(),
+        lands
+    );
+    // A landed view's build record is written by its commit and deleted by
+    // its build, so no record left means the view was built.
+    let actions = settled_actions(&reopened).await;
+    assert!(actions.is_empty(), "{actions:?}");
+    assert_eq!(remote.registered_objects(), 1);
+    assert_eq!(cleanup_is_owed(&store).await, !lands);
+}
+
+/// Whether a standalone view cleanup obligation is still owed in `store`.
+async fn cleanup_is_owed<S>(store: &Arc<S>) -> bool
+where
+    S: Store,
+{
+    let txn = store.new_txn(true).await.unwrap();
+    let mut parked = txn
+        .iterator(IterOptions::new().with_prefix(b"s/view-outcome/cleanup/".to_vec()))
+        .await
+        .unwrap();
+    let owed = parked.next().await.unwrap().is_some();
+    parked.close().await.unwrap();
+    txn.discard();
+    owed
+}
+
+/// The actions left once the builds running in the background have ended
+/// and cleared their records, or what is left when they do not.
+async fn settled_actions(db: &Arc<DB>) -> Vec<db::ActionExecution> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let actions = db.list_actions().await.unwrap();
+        if actions.is_empty() || std::time::Instant::now() > deadline {
+            return actions;
+        }
+        workers::yield_now().await;
+    }
+}
+
 async fn add_view_outcome(lands: bool, fault: Fault) {
     let disk = (fault == Fault::ReadAndReconcile).then(|| tempfile::tempdir().unwrap());
     let inner = outcome_inner(lands, disk.as_ref());
-    let store = outcome_store(inner.clone(), fault);
+    // An AddView's outcome is read from its standalone cleanup obligation,
+    // which its commit retires, so that is the read the fault fails.
+    let store = outcome_store(inner.clone(), fault, ReadFamily::ViewCleanup);
     let remote = RemoteAcp::new();
     let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
     let mut database = DB::open_from_arc(store.clone()).await.unwrap();
@@ -124,38 +190,45 @@ async fn add_view_outcome(lands: bool, fault: Fault) {
     assert!(error.to_string().contains("answer was lost"), "{error}");
     assert_eq!(store.injected(), usize::from(fault != Fault::None));
     if fault == Fault::ReadAndReconcile {
-        assert_eq!(remote.registered_objects(), 1);
         drop(registry);
         drop(db);
-        reopened_outcome(store, disk.as_ref().unwrap().path(), lands, !lands).await;
-        if lands {
-            assert_eq!(remote.registered_objects(), 1);
-        }
+        reopened_add_view(store, disk.as_ref().unwrap().path(), lands, &remote).await;
         return;
     }
+    // No AddView commit holds a build, so its outcome comes from its retired
+    // cleanup obligation, never from an action record: a landed view is
+    // built after the commit, even when that obligation cannot be read, and
+    // an unlanded one leaves no action behind. A failed read keeps the
+    // cleanup owed, so an unlanded registration is undone by the recovery
+    // that settles it.
     assert_eq!(db.get_collection("UserView").unwrap().is_some(), lands);
-    assert_eq!(remote.registered_objects(), usize::from(lands));
+    if fault == Fault::Read && !lands {
+        // Without an answer the cleanup stays owed, with the registration it
+        // would undo, for recovery to settle.
+        assert_eq!(remote.registered_objects(), 1);
+        assert!(cleanup_is_owed(&store).await);
+    } else {
+        assert_eq!(remote.registered_objects(), usize::from(lands));
+    }
     let mut statuses = Vec::new();
     while let Ok(event) = events.try_recv() {
         statuses.push(event.as_action_execution().unwrap().status);
     }
-    assert_eq!(statuses, expected_statuses(lands));
-    let actions = db.list_actions().await.unwrap();
-    if lands {
-        assert!(
-            actions.is_empty(),
-            "a landed AddView was failed: {actions:?}"
-        );
+    let built = if lands {
+        expected_statuses(true)
     } else {
-        assert_eq!(actions.len(), 1, "{actions:?}");
-        assert_eq!(actions[0].status, ActionStatus::ERRORED, "{actions:?}");
-    }
+        Vec::new()
+    };
+    assert_eq!(statuses, built);
+    let actions = db.list_actions().await.unwrap();
+    assert!(actions.is_empty(), "{actions:?}");
+    drop(disk);
 }
 
 async fn refresh_outcome(lands: bool, fault: Fault) {
     let disk = (fault == Fault::ReadAndReconcile).then(|| tempfile::tempdir().unwrap());
     let inner = outcome_inner(lands, disk.as_ref());
-    let store = outcome_store(inner.clone(), fault);
+    let store = outcome_store(inner.clone(), fault, ReadFamily::ActionStatus);
     let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
     let mut database = DB::open_from_arc(store.clone()).await.unwrap();
     database.set_event_bus(bus.clone());
@@ -271,6 +344,41 @@ fn a_landed_add_view_recovers_after_both_outcome_paths_fail() {
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
 fn a_landed_refresh_recovers_after_both_outcome_paths_fail() {
     workers::block_on(refresh_outcome(true, Fault::ReadAndReconcile)).unwrap();
+}
+
+/// Without a document ACP provider an `AddView` holds no cleanup
+/// obligation, so a lost commit answer leaves nothing to say whether it
+/// landed: the catalog is reloaded, and a view that landed is built rather
+/// than left with an `IN_PROGRESS` build record.
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
+fn an_add_view_without_a_document_acp_provider_builds_what_landed() {
+    workers::block_on(async {
+        for lands in [true, false] {
+            let store = Arc::new(LostCommitAnswer::new(lands));
+            let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
+            db.add_collection(&RequestContext::ambient(), "type Users { name: String }")
+                .await
+                .unwrap();
+            let registry = DbTransactionRegistry::new(db.clone());
+            store.arm();
+            let error = registry
+                .add_view(
+                    &RequestContext::ambient(),
+                    "Users { name }",
+                    "type UserView @storage(mode: Materialized) { name: String }",
+                    None,
+                    Default::default(),
+                )
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("answer was lost"), "{error}");
+            assert_eq!(db.get_collection("UserView").unwrap().is_some(), lands);
+            let actions = db.list_actions().await.unwrap();
+            assert!(actions.is_empty(), "lands: {lands}, {actions:?}");
+        }
+    })
+    .unwrap();
 }
 
 #[derive(Default)]

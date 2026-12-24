@@ -26,7 +26,7 @@ fn col_version_branchable_argument_if_false_should_be_false() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                         })),
@@ -61,7 +61,7 @@ fn col_version_branchable_argument_if_true_should_be_true() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": true,
                             "PreviousVersion": m::optional(json!(null)),
                         })),
@@ -96,7 +96,7 @@ fn col_version_branchable_no_arguments_default_true() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": true,
                             "PreviousVersion": m::optional(json!(null)),
                         })),

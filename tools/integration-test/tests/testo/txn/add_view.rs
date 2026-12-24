@@ -36,7 +36,7 @@ fn txn_add_view_with_commit_succeeds() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -103,7 +103,7 @@ fn txn_add_view_without_commit_fails() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#

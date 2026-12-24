@@ -463,21 +463,92 @@ fn test_constraints_directive_array_size() {
     assert_eq!(tags.size, 10, "@constraints(size:) should set field.size");
 }
 
+fn parse_view_sdl(sdl: &str) -> Result<Vec<CollectionVersion>> {
+    super::parse_sdl_with_known_collections(sdl, RapidHashMap::new())
+}
+
 #[test]
-fn test_materialized_directive() {
+fn view_setting_directives_set_the_three_settings() {
     let sdl = r#"
-        type CachedView @materialized {
+        type CachedView @storage(mode: OnDemand) @headMerge(mode: ReExecute) @sourceRetention(mode: PreserveHistory) {
             data: String
         }
     "#;
 
-    let collections = parse_sdl(sdl).unwrap();
-    let view = &collections[0];
+    let view = &parse_view_sdl(sdl).unwrap()[0];
 
-    assert!(
-        view.is_materialized,
-        "@materialized should set is_materialized = true"
+    assert_eq!(view.view_storage, schema::ViewStorage::OnDemand);
+    assert_eq!(view.view_head_merge, schema::ViewHeadMerge::ReExecute);
+    assert_eq!(
+        view.view_source_retention,
+        schema::ViewSourceRetention::PreserveHistory
     );
+}
+
+#[test]
+fn a_view_without_directives_gets_the_defaults() {
+    let view = &parse_view_sdl("type CachedView { data: String }").unwrap()[0];
+
+    assert_eq!(view.view_storage, schema::ViewStorage::Materialized);
+    assert_eq!(view.view_head_merge, schema::ViewHeadMerge::Off);
+    assert_eq!(
+        view.view_source_retention,
+        schema::ViewSourceRetention::NoHistory
+    );
+}
+
+#[test]
+fn an_invalid_view_setting_mode_is_refused_with_the_allowed_values() {
+    for (sdl, refusal) in [
+        (
+            "type V @storage(mode: Cached) { data: String }",
+            "invalid @storage mode 'Cached': expected one of OnDemand, MaterializedPerPull, Materialized",
+        ),
+        (
+            "type V @headMerge(mode: Always) { data: String }",
+            "invalid @headMerge mode 'Always': expected one of Off, ReExecute",
+        ),
+        (
+            "type V @sourceRetention(mode: All) { data: String }",
+            "invalid @sourceRetention mode 'All': expected one of PreserveHistory, NoHistory",
+        ),
+        ("type V @storage { data: String }", "@storage directive requires a 'mode' argument"),
+        ("type V @headMerge { data: String }", "@headMerge directive requires a 'mode' argument"),
+        (
+            "type V @sourceRetention { data: String }",
+            "@sourceRetention directive requires a 'mode' argument",
+        ),
+    ] {
+        let error = parse_view_sdl(sdl).unwrap_err().to_string();
+        assert_eq!(error, refusal);
+    }
+}
+
+#[test]
+fn a_view_setting_directive_outside_a_view_is_refused() {
+    for directive in ["storage", "headMerge", "sourceRetention"] {
+        let sdl = format!("type User @{directive}(mode: Off) {{ name: String }}");
+        let error = parse_sdl(&sdl).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!("@{directive} is only allowed on a view. Collection: User")
+        );
+    }
+}
+
+#[test]
+fn the_materialized_directive_is_refused_naming_its_replacement() {
+    for sdl in [
+        "type UserView @materialized { data: String }",
+        "type UserView @materialized(if: false) { data: String }",
+    ] {
+        let error = parse_view_sdl(sdl).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "@materialized is replaced by @storage: use @storage(mode: Materialized) or \
+             @storage(mode: OnDemand). Collection: UserView"
+        );
+    }
 }
 
 #[test]
@@ -492,10 +563,7 @@ fn test_downsample_directive() {
     let collections = parse_sdl(sdl).unwrap();
     let view = &collections[0];
 
-    assert!(
-        view.is_materialized,
-        "@downsample should materialize the view"
-    );
+    assert_eq!(view.view_storage, schema::ViewStorage::Materialized);
     assert_eq!(view.downsample_interval.as_deref(), Some("60s"));
     assert_eq!(view.downsample_time_field.as_deref(), Some("ts"));
     assert_eq!(view.downsample_retention.as_deref(), Some("168h"));
@@ -571,23 +639,6 @@ fn test_branchable_directive() {
     assert!(
         doc.is_branchable,
         "@branchable should set is_branchable = true"
-    );
-}
-
-#[test]
-fn test_materialized_directive_with_if_false() {
-    let sdl = r#"
-        type NotCached @materialized(if: false) {
-            data: String
-        }
-    "#;
-
-    let collections = parse_sdl(sdl).unwrap();
-    let view = &collections[0];
-
-    assert!(
-        !view.is_materialized,
-        "@materialized(if: false) should set is_materialized = false"
     );
 }
 
@@ -1214,7 +1265,7 @@ fn test_multiple_unknown_directives_emit_multiple_warnings() {
 #[test]
 fn test_known_directives_no_warnings() {
     let sdl = r#"
-        type User @materialized @branchable {
+        type User @branchable {
             name: String @index(unique: true)
             age: Int @crdt(type: "pncounter")
             role: String @default(value: "user")
@@ -1368,7 +1419,7 @@ fn test_unknown_argument_warning_display() {
 #[test]
 fn test_unknown_argument_on_type_directive_emits_warning() {
     let sdl = r#"
-        type User @materialized(unknownArg: true) {
+        type User @branchable(unknownArg: true) {
             name: String
         }
     "#;
@@ -1384,7 +1435,7 @@ fn test_unknown_argument_on_type_directive_emits_warning() {
             field_name,
             ..
         } => {
-            assert_eq!(directive_name, "materialized");
+            assert_eq!(directive_name, "branchable");
             assert_eq!(argument_name, "unknownArg");
             assert!(field_name.is_none()); // type-level, not field-level
         }
@@ -1685,7 +1736,7 @@ fn test_default_directive_value_rejects_unsupported_field_type() {
 #[test]
 fn test_invalid_bool_argument_type_emits_warning() {
     let sdl = r#"
-        type User @materialized(if: "yes") {
+        type User @branchable(if: "yes") {
             name: String
         }
     "#;
@@ -1701,7 +1752,7 @@ fn test_invalid_bool_argument_type_emits_warning() {
             expected_type,
             ..
         } => {
-            assert_eq!(directive_name, "materialized");
+            assert_eq!(directive_name, "branchable");
             assert_eq!(argument_name, "if");
             assert_eq!(expected_type, "boolean");
         }
@@ -1709,7 +1760,7 @@ fn test_invalid_bool_argument_type_emits_warning() {
     }
 
     // Should still work with default value (true)
-    assert!(output.collections[0].is_materialized);
+    assert!(output.collections[0].is_branchable);
 }
 
 #[test]

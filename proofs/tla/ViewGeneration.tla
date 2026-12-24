@@ -85,22 +85,38 @@
 \* that changes nothing.
 \*
 \* Code it models (planned code is marked so; the rest exists today and changes):
-\*   crates/database/db/src/view/ops.rs              DB::refresh_views (refresh: join, follow-up,
-\*                                                  start a build), DB::build_view_cache (a build)
-\*   crates/database/db/src/view/cache_replace.rs    ReplaceViewCache, replace_cache_rows (the page
-\*                                                  writes; planned to write position keys under a
-\*                                                  generation, a page per transaction)
-\*   crates/database/db/src/txn/registry/views.rs    materialize_view, refresh_views_in_txn (today
-\*                                                  they build in the caller's transaction; planned:
-\*                                                  a build starts after the commit, ViewTxnBuildStart)
+\*   crates/database/db/src/view/ops.rs              DB::refresh_views (refresh)
+\*   crates/database/db/src/view/builds.rs           DB::build_views (follow-up and join, through
+\*                                                  crates/database/views/src/queue.rs BuildQueue),
+\*                                                  DB::build_owed_views, DB::owed_view_builds and
+\*                                                  crates/database/views/src/generation/build.rs owes_build
+\*                                                  (the build an activation or a storage change owes;
+\*                                                  BuildQueue::abandon_fenced ends the build it fenced;
+\*                                                  at a restart, a committed build record no batch owns
+\*                                                  owes its build too, which ViewTxnBuildStart's
+\*                                                  Restart models, not this one). BuildQueue::enter
+\*                                                  is one atomic step here: it decides inside its
+\*                                                  slot swap and builds its Turn after the swap lands,
+\*                                                  so a rerun of the swap has no side effect. No model
+\*                                                  checks the slot protocol at the swap level.
+\*   crates/database/db/src/view/paged.rs            DB::paged_refresh (a build a page per
+\*                                                  transaction, then the switch)
+\*   crates/database/views/src/cache.rs              replace_cache_rows (a whole build in the
+\*                                                  caller's transaction; planned: position keys)
+\*   crates/database/db/src/txn/registry/views.rs    add_view_attempt, refresh_views_in_txn (a build
+\*                                                  starts after the commit, ViewTxnBuildStart)
 \*   crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version (activation)
 \*   crates/database/db/src/collection/ops/truncate/mod.rs truncate (view truncate)
 \*   crates/database/db/src/definition/patch/mod.rs  patch_collection (a change of ViewStorage)
 \*   crates/database/db/src/database/action.rs       register_action_with_subject, complete_action,
 \*                                                  fail_action (the REFRESH_DATASTORE record)
-\*   planned: db::view::generation::record  ViewGenerationRecord (h/vg/)
-\*   planned: db::view::generation::build   build_page, switch_to_built
-\*   planned: db::view::generation::sweep   sweep_generation
+\*   crates/database/views/src/generation/record.rs  GenerationRecord, read_record (h/vg/)
+\*   crates/database/views/src/generation/build.rs   start_build, write_page, complete_build,
+\*                                                  fail_build, activate, abandon_build, truncate
+\*   crates/database/views/src/generation/sweep.rs   sweep_page (the sweep: one page of rows of
+\*                                                  generations h/vg/ does not name, read validated)
+\*   crates/database/db/src/view/sweep.rs            ViewSweepDrive (the sweep as owed work: at open,
+\*                                                  on every maintenance sweep, after each switch)
 \*   planned: db::view::maintenance::drain  drain_view_notes
 EXTENDS Naturals, Integers, FiniteSets
 
@@ -832,6 +848,10 @@ SetStorage(d, st) ==
 Sweepable(g) == IF SweepGuard = "ServingAndBuilding" THEN g \notin Named(vg) ELSE g # vg.s
 
 \* The sweep range-deletes generation g's local keys, and its counters with them.
+\* The code removes them a bounded page per transaction, each page reading
+\* h/vg/ validated. That is this one step: a generation h/vg/ stops naming is
+\* never named again and nobody writes into it, so the pages before the last
+\* change nothing anyone can see.
 Sweep(g) ==
   \* A live generation nobody serves or builds.
   /\ status[g] = "live" /\ Sweepable(g)

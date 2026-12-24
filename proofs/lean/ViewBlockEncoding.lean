@@ -77,13 +77,20 @@ are not such a pair (`ViewBytes.Collide`).
 
 Rust this stands for:
 - `crates/foundation/defra-core/src/block_encode.rs` `encode`: today's DAG-CBOR writer of
-  document blocks, which the view blocks follow;
+  document blocks, whose `head`, `text`, `bytes` and `cid` the view blocks' writer uses;
 - `crates/foundation/defra-core/src/block.rs` `generate_cid_from_bytes`: the CIDv1 of the bytes;
-- planned: `defra_core::view_block` (planned) `ViewItem`,
-  `GroupHeader`, their `encode` and `decode`, and the receiver's re-encode check (planned);
-- planned: `defra_core::view_block::output` (a JSON number to a float) and
-  `defra_core::view_block::cbor` `value` (writing a float; not the existing `defra_core::cbor`,
-  which wraps `ciborium`): both write `-0.0` as `0.0`, which `writeFloat` stands for.
+- `crates/foundation/defra-core/src/view_block/cbor.rs`: `value` and `map` (`ser`, every map's
+  keys sorted by `key_order`, `keyBefore` here), and `Fields::decode` (`deser`, which is
+  `serde_ipld_dagcbor::from_slice`);
+- `crates/foundation/defra-core/src/view_block/header.rs`: `GroupHeader` (`Header`),
+  `sort_parents` (`sortParents`), `GroupHeader::encode` (`encodeHeader`), `GroupHeader::decode`
+  (`decodeHeader`) and `GroupHeader::accept` (`acceptHeader`), which also names a parent
+  listed twice or out of order through `check_parents` before it compares the bytes;
+- `crates/foundation/defra-core/src/view_block/item.rs`: `ViewItem`, `ViewItem::encode`
+  (`encodeItem`), `ViewItem::decode` (`decodeItem`) and `ViewItem::accept` (`acceptItem`);
+- `crates/foundation/defra-core/src/view_block/output.rs` `OutputDocument`: the output map;
+  its `number_to_ipld` (a JSON number to a float) and `cbor.rs` `value` (writing a float)
+  both write `-0.0` as `0.0`, which `writeFloat` stands for.
 
 RED witnesses: `red_unsorted_encoder_order_dependent` (an encoder that skips the sort writes
 two different byte forms for one merge), `red_sort_only_takes_repeats` (a writer and receiver
@@ -873,7 +880,8 @@ include hser in
 -- about the real DAG-CBOR library that no toy codec here could witness. A strict decoder
 -- satisfies `hser` and no `rev` satisfies `hrev`; then nothing reaches the bug, and the
 -- re-encode check costs nothing. Whether `serde_ipld_dagcbor` takes such bytes is checked
--- against the real library by the planned receiver's unit test, with a hand-written fixture
+-- against the real library by the receiver's unit test (`refuses_fields_in_another_order`,
+-- `crates/foundation/defra-core/src/view_block/tests/header.rs`), with a hand-written fixture
 -- of the header's keys in reverse order: the writer's bytes accepted, the reversed refused.
 theorem red_reordered_fields_decode (h : Header) (hc : canon h = h) (rev : Bytes)
     (hrev : deser rev = some h.toCborReversed) :

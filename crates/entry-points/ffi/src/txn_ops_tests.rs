@@ -226,7 +226,7 @@ fn a_view_added_in_a_transaction_exists_only_once_it_commits() {
     let txn = begin(node);
     let (view_query, sdl) = (
         cstr("User { name }"),
-        cstr("type UserView @materialized(if: false) { name: String }"),
+        cstr("type UserView @storage(mode: OnDemand) { name: String }"),
     );
 
     let created =
@@ -252,7 +252,7 @@ fn a_view_refreshed_in_a_transaction_shows_its_documents_once_it_commits() {
     let node = users();
     let (view_query, sdl) = (
         cstr("User { name }"),
-        cstr("type UserView @materialized(if: true) { name: String }"),
+        cstr("type UserView @storage(mode: Materialized) { name: String }"),
     );
     ok(unsafe { defra_view_add(node, view_query.as_ptr(), sdl.as_ptr(), ptr::null(), 0) });
     let names = |handle: usize| {

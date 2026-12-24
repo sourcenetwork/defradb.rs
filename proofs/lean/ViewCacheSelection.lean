@@ -12,8 +12,8 @@ What must never happen: a plain field the view declares is missing from the
 list (its value would be lost from every cached item), or a field the view
 does not declare is asked for.
 
-Rust owner: crates/database/db/src/view/selection.rs `cache_selection`, used by
-crates/database/db/src/view/ops.rs `DB::build_view_cache`.
+Rust owner: crates/database/views/src/selection.rs `cache_selection`, used by
+crates/database/db/src/view/paged.rs `DB::view_rows`.
 -/
 namespace ViewCacheSelection
 

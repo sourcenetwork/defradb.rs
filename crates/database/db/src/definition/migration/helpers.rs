@@ -28,7 +28,6 @@ pub(super) fn create_orphan_placeholder(
             collection_id.to_string()
         },
         name: name.to_string(),
-        is_materialized: true,
         is_placeholder: true,
         ..CollectionVersion::new("", "", "", Vec::new())
     };
@@ -46,7 +45,6 @@ pub(super) fn create_placeholder_with_source(
         name: source_name.to_string(),
         version_id: version_id.to_string(),
         collection_id: source_collection_id.to_string(),
-        is_materialized: true,
         is_placeholder: true,
         ..CollectionVersion::new("", "", "", Vec::new())
     };

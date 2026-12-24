@@ -52,7 +52,7 @@ fn view_simple_with_transform_and_restart() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         fullName: String
                     }
                 "#

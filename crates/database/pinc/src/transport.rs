@@ -118,6 +118,12 @@ impl PincTransport {
         self.publishes.snapshot()
     }
 
+    /// Signs messages as this node, with the identity its connections
+    /// authenticate.
+    pub fn message_signer(&self) -> crate::MessageSigner {
+        crate::MessageSigner::new(self.identity.clone())
+    }
+
     /// Open a stream for `protocol` to `peer_id`, dialing `addrs` if the two
     /// nodes share no connection, and write `request` as its first message.
     /// The peer serves it if it registered `protocol`.

@@ -230,6 +230,16 @@ impl TransformStore for CommittedLensStore {
         }
     }
 
+    async fn module_scopes(&self, id: &TransformId) -> lens::Result<Arc<[lens::ModuleScope]>> {
+        if let Some(holder) = self.held(id) {
+            return holder.module_scopes(id).await;
+        }
+        if let Some(config) = self.owed.get(id) {
+            register_owed(self.base.as_ref(), &self.owed, id, &config).await?;
+        }
+        self.base.module_scopes(id).await
+    }
+
     fn has_transform(&self, id: &TransformId) -> bool {
         self.base.has_transform(id) || self.owed.contains_key(id)
     }

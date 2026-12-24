@@ -20,6 +20,9 @@ pub enum Error {
     Cbor(#[from] crate::cbor::Error),
 
     #[error(transparent)]
+    ViewBlock(Box<crate::view_block::ViewBlockError>),
+
+    #[error(transparent)]
     IdentityConflict(#[from] crate::signing::IdentityConflict),
 
     #[error("{0}")]
@@ -129,6 +132,12 @@ pub enum Error {
     /// Generic errors
     #[error("{0}")]
     Other(String),
+}
+
+impl From<crate::view_block::ViewBlockError> for Error {
+    fn from(error: crate::view_block::ViewBlockError) -> Self {
+        Self::ViewBlock(Box::new(error))
+    }
 }
 
 #[cfg(test)]

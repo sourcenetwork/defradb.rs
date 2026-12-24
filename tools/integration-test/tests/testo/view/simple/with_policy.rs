@@ -28,7 +28,7 @@ fn add_view_with_an_unknown_policy_fails_and_creates_no_view() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) @policy(
+                    type UserView @storage(mode: OnDemand) @policy(
                         id: "1239a04400966b311339f62db50044b1bde70cece2ce9897d69c1bafa5cfab81",
                         resource: "users"
                     ) {

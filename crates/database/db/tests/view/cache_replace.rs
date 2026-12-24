@@ -2,6 +2,7 @@ use super::ReplaceViewCache;
 use crate::database::action::refresh_generation;
 use crate::{Action, ActionStatus, Error, DB};
 use competing_store::{namespaced, CompetingStore};
+use query::fetcher::ViewCacheStream;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use storage::corekv::{
@@ -18,7 +19,7 @@ async fn add_view(db: &Arc<DB>) -> schema::CollectionVersion {
         .add_view(
             &defra_core::RequestContext::ambient(),
             "Source { value }",
-            "type Cached @materialized(if: true) { value: Int }",
+            "type Cached @storage(mode: Materialized) { value: Int }",
             None,
             query::QueryLimits::default(),
         )
@@ -63,12 +64,22 @@ impl RetryAttemptFn for DeleteBeforeCommit {
 
 async fn assert_empty_cache(db: &DB, root: u32) {
     let txn = db.new_txn(true).await.unwrap();
-    assert!(!txn
-        .datastore()
-        .unwrap()
-        .has(&ViewCacheKey::new(root, 0).bytes())
+    let mut stream =
+        views::CacheStream::open(&txn.headstore().unwrap(), &txn.datastore().unwrap(), root)
+            .await
+            .unwrap();
+    let page = stream.next_page(1, usize::MAX).await.unwrap();
+    assert!(page.items.is_empty());
+    assert!(page.exhausted);
+}
+
+/// The key of the `index`th row the view `root` serves.
+async fn serving_key(txn: &crate::txn::DbTxn, root: u32, index: u64) -> Vec<u8> {
+    let generation = views::generation::serving_generation(&txn.headstore().unwrap(), root)
         .await
-        .unwrap());
+        .unwrap()
+        .expect("the view serves a generation");
+    ViewCacheKey::new(root, generation, index).bytes()
 }
 
 fn initial_refresh(db: &DB, view: &schema::CollectionVersion) -> ReplaceViewCache {
@@ -305,9 +316,17 @@ async fn add_note(db: &Arc<DB>) -> schema::CollectionVersion {
     db.require_collection("Cached").unwrap().schema().clone()
 }
 
+fn storage(materialized: bool) -> &'static str {
+    if materialized {
+        "Materialized"
+    } else {
+        "OnDemand"
+    }
+}
+
 async fn set_materialized(db: &Arc<DB>, value: bool) -> schema::CollectionVersion {
     let patch = serde_json::json!([
-        {"op": "replace", "path": "/Cached/IsMaterialized", "value": value}
+        {"op": "replace", "path": "/Cached/ViewStorage", "value": storage(value)}
     ]);
     db.patch_collection(
         &defra_core::RequestContext::ambient(),
@@ -318,7 +337,7 @@ async fn set_materialized(db: &Arc<DB>, value: bool) -> schema::CollectionVersio
     .unwrap();
     let view = db.require_collection("Cached").unwrap().schema().clone();
     assert!(view.is_active);
-    assert_eq!(view.is_materialized, value);
+    assert_eq!(view.view_storage.is_stored(), value);
     view
 }
 
@@ -496,7 +515,7 @@ fn a_view_selected_before_an_in_place_query_change_cannot_claim_the_new_generati
         let txn = db.new_txn(true).await.unwrap();
         let cache = txn.datastore().unwrap();
         let row = cache
-            .get(&ViewCacheKey::new(selected.root_id, 0).bytes())
+            .get(&serving_key(&txn, selected.root_id, 0).await)
             .await
             .unwrap()
             .unwrap();
@@ -505,7 +524,7 @@ fn a_view_selected_before_an_in_place_query_change_cannot_claim_the_new_generati
             serde_json::json!({"value": 11})
         );
         assert!(!cache
-            .has(&ViewCacheKey::new(selected.root_id, 1).bytes())
+            .has(&serving_key(&txn, selected.root_id, 1).await)
             .await
             .unwrap());
     })
@@ -663,7 +682,7 @@ fn reactivating_a_non_materialized_view_in_place_retires_a_generic_refresh() {
             .unwrap();
         patch_view_active(&db, &plain.version_id, true).await;
         let reactivated = db.require_collection("Cached").unwrap();
-        assert!(!reactivated.schema().is_materialized);
+        assert!(!reactivated.schema().view_storage.is_stored());
         assert!(db.list_actions().await.unwrap().is_empty());
 
         let current = db
@@ -1049,7 +1068,7 @@ fn mixed_view_versions_share_one_cache() {
         let mut head = view.clone();
         head.version_id = format!("a{}", view.version_id);
         head.is_active = true;
-        head.is_materialized = false;
+        head.view_storage = schema::ViewStorage::OnDemand;
         let txn = db.new_txn(false).await.unwrap();
         {
             let system = txn.systemstore().unwrap();
@@ -1079,7 +1098,7 @@ fn mixed_view_versions_share_one_cache() {
             txn.datastore()
                 .unwrap()
                 .set(
-                    &ViewCacheKey::new(view.root_id, 0).bytes(),
+                    &ViewCacheKey::new(view.root_id, 0, 0).bytes(),
                     br#"{"value":7}"#,
                 )
                 .await
@@ -1133,9 +1152,11 @@ impl RetryAttemptFn for OverlappingRefresh {
                 transact::<_, ()>(&*self.store, RetryOptions::new(1), None, Box::new(longer))
                     .await?;
             } else {
+                // The longer refresh switched the view first: the shorter one
+                // read the h/vg/ record it rewrites, so it re-runs.
                 assert_eq!(
                     txn.previous_conflict().unwrap().access,
-                    regolith::Access::ScannedRange,
+                    regolith::Access::Read,
                 );
             }
             Ok(result)
@@ -1189,8 +1210,8 @@ fn concurrent_cache_replacement_removes_rows_inserted_after_its_scan() {
 
         let txn = db.new_txn(true).await.unwrap();
         let datastore = txn.datastore().unwrap();
-        let first_key = ViewCacheKey::new(collection_id, 0).bytes();
-        let trailing_key = ViewCacheKey::new(collection_id, 1).bytes();
+        let first_key = serving_key(&txn, collection_id, 0).await;
+        let trailing_key = serving_key(&txn, collection_id, 1).await;
         assert_eq!(
             datastore.get(&first_key).await.unwrap().as_deref(),
             Some(first.as_slice())

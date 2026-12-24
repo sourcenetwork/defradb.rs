@@ -140,7 +140,9 @@ impl AddCollection {
         Err(Failure::operation(message).with_code(body["code"].as_str()))
     }
 
-    /// Fails on the Rust-only directives and options a Go node does not know.
+    /// Fails on the Rust-only directives and options a Go node does not know,
+    /// and on the view settings, which Go refuses on a collection with another
+    /// error than defradb.rs.
     fn check_go(&self, state: &State) -> crate::Result<()> {
         let go = state.node(self.common.node())?.is_go();
         if go && self.if_missing {
@@ -149,15 +151,19 @@ impl AddCollection {
                 Self::name()
             )));
         }
-        if let Some(directive) =
-            crate::actions::shared::rust_only_directive(self.sdl.as_str()).filter(|_| go)
-        {
-            return Err(Failure::unsupported(format!(
+        let sdl = self.sdl.as_str();
+        let directive = crate::actions::shared::rust_only_directive(sdl)
+            .map(str::to_owned)
+            .or_else(|| {
+                crate::actions::shared::view_setting_directive(sdl).map(|name| format!("@{name}"))
+            });
+        match directive.filter(|_| go) {
+            Some(directive) => Err(Failure::unsupported(format!(
                 "{} directive {directive} on a Go node",
                 Self::name()
-            )));
+            ))),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 

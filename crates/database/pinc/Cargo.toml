@@ -29,6 +29,7 @@ p2p = { path = "../../database/p2p" }
 defra-core = { path = "../../foundation/defra-core" }
 crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity" }
+prolly = { path = "../../foundation/prolly" }
 pinc = { workspace = true }
 kovan = { workspace = true }
 regolith = { workspace = true }

@@ -62,6 +62,9 @@ The proofs:
 - `page_split`, `page_whole_entries`, `page_bound`, `page_nonempty`: a page is a run of whole
   entries from the front, within the byte budget unless it is one entry larger than the
   budget, never empty while entries remain;
+  the prolly pull's node fetch (`ProllyNodeRequest`, `ProllyNodeReply`), which view sync's
+  tree catch-up runs on, pages its nodes the same way and is modeled in
+  `ProllyPullMessages.lean`;
 - `preimage_omits_signature`, `preimage_ne_empty_signature`, `*.preimage_sig`: the bytes a
   signature covers leave the `Signature` key out, are not the message with an empty signature
   written in, and do not depend on the signature;
@@ -78,8 +81,13 @@ Rust this stands for:
   `Signature`, which `Signer` follows) and
   `crates/database/p2p/src/message/docsync.rs` `DocSyncRequest`, `DocSyncReply`: the
   message shapes these follow;
-- `crates/database/pinc/src/serve.rs` `verify_signed_sender`: the binding of the key to the
-  `SenderID` and the transport peer, which `heard` follows;
+- `crates/database/p2p/src/message/signed.rs` `SignedMessage`, `encode_signed`,
+  `signing_bytes`, and `crates/database/pinc/src/message_signer.rs`
+  `MessageSigner::sign`, `verify_signed`: `Signer`, the bytes it signs (`preimage`: the
+  message written without its `Signature` key), the receiver's refusal of a missing, empty
+  or failing signature, and the binding of the key to the `SenderID` and the transport
+  peer, which `heard` follows, as `crates/database/pinc/src/serve.rs` `verify_signed_sender`
+  checks for `PushLogRequest`;
 - `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a signed push the receiver will not take gets;
 - planned: module `p2p::message::view` (planned) with `ViewPush`, `ViewPullAnswer`,
   `ViewGroupRequest`, `ViewGroupReply`, `ViewLeafSetRequest`, `ViewLeafSetReply`, the inline budget `VIEW_PUSH_INLINE_BUDGET`, and the

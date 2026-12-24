@@ -87,6 +87,7 @@ schema = { path = "../../foundation/schema" }
 chunk-split = { path = "../../building-blocks/chunk-split" }
 document = { path = "../../building-blocks/document" }
 query = { path = "../../engine/query" }
+views = { path = "../../database/views" }
 blockstore = { path = "../../engine/blockstore" }
 crypto = { path = "../../foundation/crypto" }
 defra-core = { path = "../../foundation/defra-core" }

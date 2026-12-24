@@ -49,7 +49,7 @@ fn nac_admin_relation_can_add_view() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UsersView @materialized(if: false) {
+                    type UsersView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -83,7 +83,7 @@ fn nac_admin_relation_can_add_view() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UsersView @materialized(if: false) {
+                    type UsersView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#

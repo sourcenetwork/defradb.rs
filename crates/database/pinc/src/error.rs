@@ -92,6 +92,21 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    #[error(transparent)]
+    Prolly(#[from] prolly::Error),
+    /// A pull's peer gave no answer the opener can take: none in time, or
+    /// one that is not signed by it or not well formed, a node that fails the
+    /// walk's checks included (`cause`). Ask the next peer.
+    #[error("prolly pull from {peer} got no answer: {reason}")]
+    PullUnanswered {
+        peer: String,
+        reason: String,
+        #[source]
+        cause: Option<prolly::Error>,
+    },
+    /// A pull's peer does not hold a node of the tree it offered.
+    #[error("prolly pull from {peer}: the peer does not hold node {hash} of the tree it offered")]
+    PullNodeMissing { peer: String, hash: String },
     #[error("transport error: {context}: {source}")]
     PeerIdentity {
         context: &'static str,

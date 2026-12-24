@@ -31,7 +31,7 @@ fn view_with_invalid_transform_cid_returns_error() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -87,7 +87,7 @@ fn view_with_transform_cid_can_reuse_existing_lens() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         fullName: String
                     }
                 "#

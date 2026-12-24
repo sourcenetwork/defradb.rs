@@ -8,7 +8,7 @@ use acp::DocumentACP;
 use async_trait::async_trait;
 use bytes::Bytes;
 use db::{CollectionSelector, DbTransactionRegistry, DB};
-use defra_core::{ActionStatus, RequestContext};
+use defra_core::RequestContext;
 use regolith::sync::{Event, SegQueue};
 use schema::{CollectionVersion, QuerySource};
 use storage::corekv::{
@@ -16,6 +16,7 @@ use storage::corekv::{
     RetryAttemptFuture, RetryAttemptIO, RetryAttemptValue, RetryOptions, RetryTxn, Store,
     TransactionConflict, Txn, TxnCallbacks,
 };
+use storage::keys::datastore::ViewCacheKey;
 use storage::keys::systemstore::{CollectionNameKey, ViewAcpRegistrationKey};
 use storage::RegolithStore;
 
@@ -30,12 +31,12 @@ const TWO_VIEWS: &str = r#"
 const ONE_VIEW: &str =
     r#"type UserView @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
-const FIRST_VIEW: &str = r#"type FirstView @materialized(if: false) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
+const FIRST_VIEW: &str = r#"type FirstView @storage(mode: OnDemand) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
-pub(super) const ONE_MATERIALIZED_VIEW: &str = r#"type UserView @materialized(if: true) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
+pub(super) const ONE_MATERIALIZED_VIEW: &str = r#"type UserView @storage(mode: Materialized) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
 /// Not materialized, so it claims no refresh action a twin would wait on.
-pub(super) const LIVE_VIEW: &str = r#"type UserView @materialized(if: false) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
+pub(super) const LIVE_VIEW: &str = r#"type UserView @storage(mode: OnDemand) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
 pub(super) fn materialized_view() -> CollectionVersion {
     let mut view = query::parse_sdl(r#"type UserView { name: String }"#)
@@ -49,7 +50,7 @@ pub(super) fn materialized_view() -> CollectionVersion {
     .unwrap()
     .remove(0);
     view.query = Some(QuerySource::new(query::select_to_go_json(&select)));
-    view.is_materialized = true;
+    view.view_storage = schema::ViewStorage::Materialized;
     view
 }
 
@@ -323,6 +324,15 @@ impl LostCommitAnswer {
         value.is_some() && Self::is_checkpoint_key(key)
     }
 
+    /// A key only a paged view build's start or page writes: its
+    /// generation record and its rows.
+    fn is_build_step_key(key: &[u8]) -> bool {
+        key.starts_with(b"h/vg/")
+            || key
+                .strip_prefix(b"d")
+                .is_some_and(|key| key.starts_with(&ViewCacheKey::view_cache_prefix()))
+    }
+
     fn is_checkpoint_key(key: &[u8]) -> bool {
         key.starts_with(b"s/view-outcome/batch/") || key.starts_with(b"s/view-outcome/cleanup/")
     }
@@ -376,9 +386,16 @@ impl Store for LostCommitAnswer {
             let journal = Arc::new(AtomicBool::new(false));
             let saw_journal = journal.clone();
             let saw_delete = AtomicBool::new(false);
+            // A paged build's start and pages write only its generation;
+            // the answer lost is the one of the refresh's outcome commit.
+            let outcome = Arc::new(AtomicBool::new(false));
+            let saw_outcome = outcome.clone();
             let attempt = intercept_retry_writes(
                 attempt,
                 Arc::new(move |key: &[u8], value: Option<&[u8]>| {
+                    if !Self::is_build_step_key(key) {
+                        saw_outcome.store(true, Ordering::SeqCst);
+                    }
                     if value.is_none() && Self::is_checkpoint_key(key) {
                         // Acknowledgment may park cleanup in the same transaction.
                         saw_delete.store(true, Ordering::SeqCst);
@@ -399,10 +416,11 @@ impl Store for LostCommitAnswer {
                         Box::new(LostAfterRun {
                             inner: attempt,
                             journal: journal.clone(),
+                            outcome: outcome.clone(),
                         }),
                     )
                     .await;
-                if journal.load(Ordering::SeqCst) {
+                if journal.load(Ordering::SeqCst) || !outcome.load(Ordering::SeqCst) {
                     self.arm();
                 }
                 return result;
@@ -417,7 +435,7 @@ impl Store for LostCommitAnswer {
                     }),
                 )
                 .await;
-            if journal.load(Ordering::SeqCst) {
+            if journal.load(Ordering::SeqCst) || !outcome.load(Ordering::SeqCst) {
                 self.arm();
                 return value;
             }
@@ -506,13 +524,14 @@ impl RetryTxn for NoCompletionTxn<'_> {
 struct LostAfterRun {
     inner: RetryAttempt,
     journal: Arc<AtomicBool>,
+    outcome: Arc<AtomicBool>,
 }
 
 impl RetryAttemptFn for LostAfterRun {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let value = self.inner.run(retry).await?;
-            if self.journal.load(Ordering::SeqCst) {
+            if self.journal.load(Ordering::SeqCst) || !self.outcome.load(Ordering::SeqCst) {
                 return Ok(value);
             }
             Err(RetryAttemptError::Storage(
@@ -612,8 +631,7 @@ fn an_add_view_whose_commit_did_not_land_ends_its_refresh_action() {
         assert!(db.get_collection("UserView").unwrap().is_none());
         assert_eq!(remote.registered_objects(), 0);
         let actions = db.list_actions().await.unwrap();
-        assert_eq!(actions.len(), 1, "{actions:?}");
-        assert_eq!(actions[0].status, ActionStatus::ERRORED, "{actions:?}");
+        assert!(actions.is_empty(), "{actions:?}");
     })
     .unwrap();
 }

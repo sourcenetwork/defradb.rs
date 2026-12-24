@@ -9,8 +9,9 @@ use db::{
     LensedAutoCommitFetcher, NormalValue, DB,
 };
 use defra_core::RequestContext;
-use integration_test::actions::{AddCollection, AddView, Request};
+use integration_test::actions::{AddCollection, AddView, RefreshViews, Request};
 use integration_test::test_case::{State, TestCase};
+use integration_test::ClientType;
 use query::mutator::DocMutator;
 use query::{QueryExecutor, QueryRequest, QueryRunner};
 use regolith::sync::SegQueue;
@@ -23,6 +24,75 @@ use storage::corekv::{
 use storage::keys::datastore::ViewCacheKey;
 use storage::RegolithStore;
 use testo::prelude::*;
+
+const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
+/// More rows than one cache page holds, so a read crosses several pages.
+const ROWS_OVER_PAGES: usize = query::fetcher::VIEW_CACHE_PAGE_MAX_ITEMS * 2 + 22;
+
+/// A stored view of `ROWS_OVER_PAGES` users kept in score order, read back
+/// without an order of its own: the rows come back as the view stored them.
+fn every_row_in_order(storage: &str) {
+    let docs = (0..ROWS_OVER_PAGES)
+        .map(|score| format!(r#"{{name: "User {score}", score: {score}}}"#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mutation = format!("mutation {{ add_User(input: [{docs}]) {{ _docID }} }}");
+    let expected = (0..ROWS_OVER_PAGES)
+        .map(|score| json!({ "name": format!("User {score}"), "score": score }))
+        .collect::<Vec<_>>();
+
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: vec![
+            AddCollection {
+                sdl: "type User { name: String score: Int }".into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: mutation.into(),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                query: "User(order: {score: ASC}) { name score }".into(),
+                sdl: format!(
+                    "type UserView @storage(mode: {storage}) {{ name: String score: Int }}"
+                )
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            RefreshViews {
+                collection_name: Some("UserView".into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { UserView { name score } }".into(),
+                expected_data: json!({ "UserView": expected }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.query.streaming_cache")]
+fn a_materialized_view_larger_than_one_page_returns_every_row_in_order() {
+    every_row_in_order("Materialized");
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.query.streaming_cache")]
+fn a_per_pull_view_larger_than_one_page_returns_every_row_in_order() {
+    every_row_in_order("MaterializedPerPull");
+}
 
 #[test]
 #[mantra_macros::req_test("defra.view.query.streaming_cache")]
@@ -48,7 +118,8 @@ fn materialized_view_filters_orders_and_limits_a_large_cache() {
             .into(),
             AddView {
                 query: "User { name score }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String score: Int }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String score: Int }"
+                    .into(),
                 ..Default::default()
             }
             .into(),
@@ -101,7 +172,8 @@ fn a_view_orders_by_a_field_it_does_not_return() {
             .into(),
             AddView {
                 query: "User { name score }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String score: Int }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String score: Int }"
+                    .into(),
                 ..Default::default()
             }
             .into(),
@@ -147,7 +219,7 @@ async fn corrupt_materialized_view_cache_row() {
         .add_view(
             &context,
             "Source { value }",
-            "type Cached @materialized(if: true) { value: Int }",
+            "type Cached @storage(mode: Materialized) { value: Int }",
             None,
             query::QueryLimits::default(),
         )
@@ -157,10 +229,15 @@ async fn corrupt_materialized_view_cache_row() {
 
     let txn = db.new_txn(false).await.unwrap();
     {
+        let generation =
+            views::generation::serving_generation(&txn.headstore().unwrap(), view.root_id)
+                .await
+                .unwrap()
+                .expect("the view serves a generation");
         let datastore = txn.datastore().unwrap();
         datastore
             .set(
-                &ViewCacheKey::new(view.root_id, 0).bytes(),
+                &ViewCacheKey::new(view.root_id, generation, 0).bytes(),
                 b"not valid view row",
             )
             .await
@@ -531,7 +608,7 @@ async fn materialized_view_paging() {
         .add_view(
             &context,
             "User { name score }",
-            "type UserView @materialized(if: true) { name: String score: Int }",
+            "type UserView @storage(mode: Materialized) { name: String score: Int }",
             None,
             query::QueryLimits::default(),
         )

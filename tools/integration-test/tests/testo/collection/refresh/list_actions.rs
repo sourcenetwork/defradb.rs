@@ -29,7 +29,7 @@ fn patching_a_view_allows_refreshing_the_new_version() {
             .into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }
             .into(),
@@ -111,7 +111,7 @@ fn patching_a_view_query_in_place_retires_the_running_refresh() {
             .into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }
             .into(),
@@ -143,7 +143,7 @@ fn patching_a_view_query_in_place_retires_the_running_refresh() {
             .into_async(),
             ListActions {
                 expected_data: json!({"actions": [m::object(json!({
-                    "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": ""
+                    "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": m::cid()
                 }))]}),
                 before_release: vec![
                     PatchCollection {
@@ -199,7 +199,7 @@ fn patching_an_inactive_sibling_retires_the_active_refresh() {
             }.into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }.into(),
             PatchCollection {
@@ -253,7 +253,7 @@ fn deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling(
             .into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }
             .into(),
@@ -300,7 +300,7 @@ fn deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling(
                 before_release: vec![
                     ListActions {
                         expected_data: json!({"actions": [m::object(json!({
-                            "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": ""
+                            "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": m::cid()
                         }))]}),
                         ..Default::default()
                     }
@@ -338,7 +338,7 @@ fn deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling(
 fn deleting_a_view_retires_the_running_refresh() {
     let view = AddView {
         query: "Users { name }".into(),
-        sdl: "type UserView @materialized(if: true) { name: String }".into(),
+        sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
         ..Default::default()
     };
     let empty = ListActions {
@@ -428,7 +428,7 @@ fn refresh_collection_list_action_does_not_list_completed_refreshes() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: true) {
+                    type UserView @storage(mode: Materialized) {
                         name: String
                     }
                 "#
@@ -464,7 +464,7 @@ fn refresh_collection_list_action_lists_uncompleted_refresh() {
             .into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }
             .into(),
@@ -491,7 +491,7 @@ fn refresh_collection_list_action_lists_uncompleted_refresh() {
                         "CollectionID": "bafyreiex5xc3do2a42ymbt7tscfx7ifsdmgwkty6dbnfnktyiplqgeap4q",
                         "Action": 2,
                         "Status": 1,
-                        "Subject": "",
+                        "Subject": m::cid(),
                     }))],
                 }),
                 ..Default::default()
@@ -531,7 +531,7 @@ fn refresh_collection_list_action_records_error_against_refresh_action() {
                     }
                 "#.into(),
                 sdl: r#"
-                    type UserView @materialized(if: true) {
+                    type UserView @storage(mode: Materialized) {
                         name: String
                     }
                 "#.into(),
@@ -559,7 +559,7 @@ fn refresh_collection_list_action_records_error_against_refresh_action() {
                 expected_data: json!({
                     "actions": [
                         m::object(json!({
-                            "Subject": "",
+                            "Subject": m::cid(),
                             "Action": 2,
                             "CollectionID": "bafyreiex5xc3do2a42ymbt7tscfx7ifsdmgwkty6dbnfnktyiplqgeap4q",
                             "Status": 2,

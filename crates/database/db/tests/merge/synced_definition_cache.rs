@@ -345,7 +345,7 @@ fn a_patched_definition_does_not_unmake_a_view() {
         )
         .await
         .unwrap();
-        let mut view = query::parse_sdl("type Tally @materialized(if: false) { name: String }")
+        let mut view = query::parse_sdl("type Tally { name: String }")
             .unwrap()
             .remove(0);
         let select = query::parse_query_with_limits(
@@ -356,6 +356,7 @@ fn a_patched_definition_does_not_unmake_a_view() {
         .unwrap()
         .remove(0);
         view.query = Some(schema::QuerySource::new(query::select_to_go_json(&select)));
+        view.view_storage = schema::ViewStorage::OnDemand;
         db.create_view_collections_as(
             &defra_core::RequestContext::ambient(),
             vec![view],
@@ -368,7 +369,10 @@ fn a_patched_definition_does_not_unmake_a_view() {
         let handler = DbMergeHandler::new(db.clone(), blockstore.clone());
 
         let held = db.get_collection("Tally").unwrap().unwrap();
-        assert!(!held.schema().is_materialized && held.schema().query.is_some());
+        assert!(
+            held.schema().view_storage == schema::ViewStorage::OnDemand
+                && held.schema().query.is_some()
+        );
         let previous: Cid = held.schema().version_id.parse().expect("a CID version id");
 
         let patch = Block::new(
@@ -394,7 +398,7 @@ fn a_patched_definition_does_not_unmake_a_view() {
             "the view's query must survive a patch that does not carry one"
         );
         assert!(
-            !patched.schema().is_materialized,
+            patched.schema().view_storage == schema::ViewStorage::OnDemand,
             "and it must still be a view"
         );
     })

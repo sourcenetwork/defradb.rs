@@ -1,0 +1,377 @@
+//! Builds of stored views, started once the commit that asks for them lands
+//! (`defra.view.atomic_materialization`). Each view's build runs as a task of
+//! its own through the process's build queue: a request for a view whose
+//! build runs queues one follow-up, or joins the follow-up already queued
+//! (`defra.view.refresh.all_scope_follow_up`), and a caller that stops
+//! waiting leaves the build to finish.
+
+use std::sync::Arc;
+
+use schema::{CollectionSelector, CollectionVersion};
+use storage::corekv::OnCommit;
+use views::queue::Entry;
+
+use crate::database::action::{ActionExecutionLease, ViewActionOutcome, ViewCleanupCheckpoint};
+use crate::database::spawn::spawn_reported;
+use crate::error::{Error, Result};
+use crate::txn::LentTxn;
+
+/// A stored view a build is asked for, by its collection ID.
+#[derive(Clone, Debug)]
+pub(crate) struct BuildAsk {
+    collection_id: String,
+}
+
+impl BuildAsk {
+    pub(crate) fn of(view: &CollectionVersion) -> Self {
+        Self {
+            collection_id: view.collection_id.clone(),
+        }
+    }
+}
+
+impl crate::database::DB {
+    /// Builds each view `asks` names and returns once every build it started
+    /// or joined has ended, with the first failure. The work runs as a task
+    /// of its own, so a caller that stops waiting leaves it to finish. It
+    /// takes each view's turn in collection ID order, so two requests never
+    /// wait on each other, then registers every view's action in one
+    /// transaction: if one cannot be registered, none is
+    /// (`defra.view.atomic_materialization.actions`). A view that is no
+    /// longer active and stored when its turn comes is skipped.
+    pub(crate) async fn build_views(
+        self: &Arc<Self>,
+        context: Option<defra_core::RequestContext>,
+        mut asks: Vec<BuildAsk>,
+    ) -> Result<()> {
+        if asks.is_empty() {
+            return Ok(());
+        }
+        asks.sort_by(|a, b| a.collection_id.cmp(&b.collection_id));
+        asks.dedup_by(|a, b| a.collection_id == b.collection_id);
+        let db = self.clone();
+        spawn_reported(self.pool(), "db::view_build", async move {
+            db.take_turns_and_build(context, asks).await
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(Error::Other(
+                "the view build stopped before it ended".into(),
+            ))
+        })
+    }
+
+    async fn take_turns_and_build(
+        self: &Arc<Self>,
+        context: Option<defra_core::RequestContext>,
+        asks: Vec<BuildAsk>,
+    ) -> Result<()> {
+        let mut turns = Vec::new();
+        let mut joined = Vec::new();
+        for ask in &asks {
+            match self.view_builds.enter(&ask.collection_id) {
+                Entry::Join(ticket) => joined.push(ticket),
+                Entry::Run(turn) | Entry::FollowUp(turn) => {
+                    turn.wait().await;
+                    turns.push((ask.collection_id.clone(), turn));
+                }
+            }
+        }
+        let result = self.run_view_builds(context, &turns).await;
+        let outcome = result.as_ref().map(|_| ()).map_err(ToString::to_string);
+        for (_, turn) in turns {
+            turn.finish(outcome.clone());
+        }
+        let mut result = result;
+        for ticket in joined {
+            if let Err(error) = ticket.outcome().await {
+                if result.is_ok() {
+                    result = Err(Error::Other(error.to_string()));
+                }
+            }
+        }
+        result
+    }
+
+    /// The stored views of `requested` that are now active, by name: the
+    /// views an `AddView` whose commit answered indeterminate landed.
+    pub(crate) fn landed_views(&self, requested: &[CollectionVersion]) -> Vec<BuildAsk> {
+        self.get_all_active_collections_internal()
+            .unwrap_or_default()
+            .iter()
+            .filter(|view| {
+                crate::is_refreshable_view(view)
+                    && requested.iter().any(|asked| asked.name == view.name)
+            })
+            .map(BuildAsk::of)
+            .collect()
+    }
+
+    /// How many requests joined the follow-up build queued in this process
+    /// for the view whose collection ID is `view`, or `None` when no
+    /// follow-up is queued (`defra.view.refresh.all_scope_follow_up`).
+    pub fn view_build_follow_up(&self, view: &str) -> Option<usize> {
+        self.view_builds.follow_up_joins(view)
+    }
+
+    /// Starts the builds `asks` names once `txn` commits, and none if it is
+    /// discarded or its commit fails (`proofs/tla/ViewTxnBuildStart.tla`).
+    /// The commit returns once they end; a build that fails leaves its action
+    /// errored and never fails the commit, which stands.
+    pub(crate) fn build_views_on_commit(
+        self: &Arc<Self>,
+        txn: &LentTxn,
+        asks: Vec<BuildAsk>,
+    ) -> Result<()> {
+        if asks.is_empty() {
+            return Ok(());
+        }
+        let db = self.clone();
+        txn.on_commit(OnCommit::Async(Box::new(move || {
+            Box::pin(async move {
+                if let Err(error) = db.build_views(None, asks).await {
+                    tracing::warn!(%error, "a view build the transaction asked for failed");
+                }
+            })
+        })))
+    }
+
+    /// Builds every active stored view that owes one after a commit changed
+    /// definitions: an activation of a definition it does not serve, or a
+    /// change of its storage from `OnDemand` (`defra.view.generation.activation`,
+    /// `defra.view.settings.storage.change`). Returns once they end.
+    pub(crate) async fn build_owed_views(self: &Arc<Self>) {
+        self.build_owed_views_after(false).await;
+    }
+
+    /// Builds the views that owe a build at open, as a job of its own: a build a
+    /// restart interrupted is owed again from the start, and so is a committed
+    /// build that no process started.
+    pub fn start_owed_view_builds(self: &Arc<Self>) {
+        let db = self.clone();
+        crate::database::spawn::spawn_task(self.pool(), "db::view_build_resume", async move {
+            db.build_owed_views_after(true).await;
+        });
+    }
+
+    async fn build_owed_views_after(self: &Arc<Self>, restart: bool) {
+        let asks = match self.owed_view_builds(restart).await {
+            Ok(asks) => asks,
+            Err(error) => {
+                tracing::warn!(%error, "could not read which views owe a build");
+                return;
+            }
+        };
+        if let Err(error) = self.build_views(None, asks).await {
+            tracing::warn!(%error, "a view build an activation or a storage change started failed");
+        }
+    }
+
+    /// The views that owe a build. A running build an activation or a patch
+    /// fenced is abandoned in the queue on the way, so the build owed next
+    /// need not wait for it.
+    async fn owed_view_builds(&self, restart: bool) -> Result<Vec<BuildAsk>> {
+        let views: Vec<_> = self
+            .get_all_active_collections_internal()?
+            .into_iter()
+            .filter(|view| view.query.is_some() && crate::is_refreshable_view(view))
+            .collect();
+        if views.is_empty() {
+            return Ok(Vec::new());
+        }
+        let txn = self.new_txn(true).await?;
+        let owed = async {
+            let headstore = txn.headstore()?;
+            let systemstore = txn.systemstore()?;
+            let mut owed = Vec::new();
+            for view in &views {
+                let generation =
+                    crate::database::action::refresh_generation(&systemstore, &view.collection_id)
+                        .await?;
+                let abandoned = views::Error::Abandoned {
+                    view: view.name.clone(),
+                    reason: views::AbandonReason::Activated(view.version_id.clone()),
+                };
+                self.view_builds.abandon_fenced(
+                    &view.collection_id,
+                    &view.version_id,
+                    generation,
+                    &abandoned.to_string(),
+                );
+                let record = views::generation::read_record(&headstore, view.root_id).await?;
+                // A committed build no process started (an explicit
+                // RefreshViews whose start a stop or a failure lost) leaves
+                // only its record: at a restart that record owes the build.
+                let unstarted = restart
+                    && crate::database::action::has_unstarted_build_record(
+                        &systemstore,
+                        &view.collection_id,
+                    )
+                    .await?;
+                if unstarted || views::generation::owes_build(&record, &view.version_id, restart) {
+                    owed.push(BuildAsk::of(view));
+                }
+            }
+            Ok::<_, Error>(owed)
+        }
+        .await;
+        let _ = txn.discard();
+        owed
+    }
+
+    /// The builds of the views `ids` names: registers their actions, fills a
+    /// new generation of each a page per transaction, and switches them with
+    /// the actions' outcome. Each view is resolved again here, so a build
+    /// that waited runs the definition active now.
+    async fn run_view_builds(
+        self: &Arc<Self>,
+        context: Option<defra_core::RequestContext>,
+        turns: &[(String, views::queue::Turn)],
+    ) -> Result<()> {
+        if turns.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<String> = turns.iter().map(|(id, _)| id.clone()).collect();
+        let (targets, actions) = match self.register_build_actions(context.as_ref(), &ids).await {
+            Ok(registered) => registered,
+            Err(error) => {
+                self.fail_unregistered_builds(&ids, &error.to_string())
+                    .await;
+                return Err(error);
+            }
+        };
+        for action in &actions {
+            let turn = turns.iter().find(|(id, _)| id == action.collection_id());
+            if let (Some((_, turn)), Some(generation)) = (turn, action.refresh_generation()) {
+                turn.fence(action.subject(), generation);
+            }
+        }
+        self.publish_refresh_actions(&actions).await;
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let checkpoint = self
+            .checkpoint_view_action_attempt(&actions, true, ViewCleanupCheckpoint::None)
+            .await;
+        let actions = Arc::new(actions);
+        let result = match checkpoint {
+            Ok(()) => {
+                Box::pin(self.paged_refresh(context, Arc::new(targets), actions.clone())).await
+            }
+            Err(error) => Err(error),
+        };
+        let actions = Arc::into_inner(actions).expect("view build released its actions");
+        if let Err(error) = &result {
+            match self
+                .reconcile_view_actions(&actions, &error.to_string())
+                .await
+            {
+                Ok(ViewActionOutcome::Busy) => {}
+                Ok(_) => self.finish_view_action_batch(&actions, false).await,
+                Err(action_error) => {
+                    tracing::error!(error = %action_error, "view build action outcome could not be reconciled")
+                }
+            }
+        } else {
+            self.finish_view_action_batch(&actions, false).await;
+        }
+        result
+    }
+
+    /// Marks errored the build records of `ids` that a committed `AddView` or
+    /// explicit `RefreshViews` left `IN_PROGRESS` when registering their
+    /// builds failed, so none stays running with nothing to finish it
+    /// (`defra.view.status.build_action`). A view whose follow-up is queued
+    /// is left to it, and so is one a live lease holds.
+    async fn fail_unregistered_builds(self: &Arc<Self>, ids: &[String], reason: &str) {
+        let ids: Arc<Vec<String>> = Arc::new(
+            ids.iter()
+                .filter(|id| {
+                    !self.view_builds.has_follow_up(id)
+                        && !self.action_claim_is_busy(id, crate::Action::REFRESH_DATASTORE, "")
+                })
+                .cloned()
+                .collect(),
+        );
+        if ids.is_empty() {
+            return;
+        }
+        let reason: Arc<str> = reason.into();
+        let failed = self
+            .transact_db(move |txn| {
+                let ids = ids.clone();
+                let reason = reason.clone();
+                Box::pin(async move {
+                    let systemstore = txn.systemstore()?;
+                    for id in ids.iter() {
+                        crate::database::action::fail_unregistered_build_record(
+                            &systemstore,
+                            id,
+                            &reason,
+                        )
+                        .await?;
+                    }
+                    Ok::<_, Error>(())
+                })
+            })
+            .await;
+        if let Err(error) = failed {
+            tracing::warn!(%error, "a view build whose registration failed could not be marked errored");
+        }
+    }
+
+    async fn register_build_actions(
+        self: &Arc<Self>,
+        context: Option<&defra_core::RequestContext>,
+        ids: &[String],
+    ) -> Result<(Vec<CollectionVersion>, Vec<ActionExecutionLease>)> {
+        let batch = self.allocate_view_action_batch().await?;
+        let db = self.clone();
+        let context = context.cloned();
+        let ids = Arc::new(ids.to_vec());
+        let (targets, actions) = self
+            .transact_db_with_txn(move |txn| {
+                let db = db.clone();
+                let context = context.clone();
+                let ids = ids.clone();
+                Box::pin(async move {
+                    if let Some(context) = &context {
+                        db.check_node_access_in_txn(
+                            context,
+                            txn.acpstore()?,
+                            acp::nac::NodePermission::ViewRefresh,
+                        )
+                        .await?;
+                    }
+                    let targets: Vec<CollectionVersion> = db
+                        .refresh_collections(txn, &CollectionSelector::default())
+                        .await?
+                        .into_iter()
+                        .filter(|view| {
+                            ids.contains(&view.collection_id)
+                                && view.is_active
+                                && crate::is_refreshable_view(view)
+                        })
+                        .collect();
+                    let systemstore = txn.systemstore()?;
+                    for id in ids.iter() {
+                        if !targets.iter().any(|view| &view.collection_id == id) {
+                            crate::database::action::drop_unbuilt_refresh_record(&systemstore, id)
+                                .await?;
+                        }
+                    }
+                    let mut actions = Vec::with_capacity(targets.len());
+                    for view in &targets {
+                        actions.push(db.stage_view_refresh(&systemstore, view).await?);
+                    }
+                    if !actions.is_empty() {
+                        db.stage_view_action_batch(&systemstore, batch, &mut actions)
+                            .await?;
+                    }
+                    Ok::<_, Error>((targets, actions))
+                })
+            })
+            .await?;
+        Ok((targets, actions))
+    }
+}

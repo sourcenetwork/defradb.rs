@@ -99,12 +99,14 @@ fn the_chunk_collection_is_listed_with_its_source() {
                 "IsActive": true,
                 "IsBranchable": false,
                 "IsEmbeddedOnly": false,
-                "IsMaterialized": true,
                 "IsPlaceholder": false,
                 "Name": CHUNKS,
                 "PreviousVersion": null,
                 "VectorEmbeddings": [],
                 "VersionID": CHUNK_VERSION_ID,
+                "ViewHeadMerge": "Off",
+                "ViewSourceRetention": "NoHistory",
+                "ViewStorage": "Materialized",
             }] }),
             ..Default::default()
         }

@@ -16,8 +16,10 @@ Rust this stands for:
 - `crates/engine/storage/src/keys/utils/mod.rs` `SEPARATOR`: the byte `/` (47).
 - `crates/engine/storage/src/backends/regolith/families.rs` `family_of`: the first family
   whose start a key starts with (`startsWith`, `dropPrefix` here).
-- planned: the view key and block decoders (`crates/engine/storage/src/keys/view/`, planned),
-  each a chain of the readers defined here.
+- `crates/engine/storage/src/keys/view/read.rs` and the `parse` of `ViewGroupHeadKey`,
+  `ViewEntryCountKey` and `ViewPositionKey` (`crates/engine/storage/src/keys/view/`): the view
+  key decoders, each a chain of the readers defined here.
+- planned: the other view key decoders, under `keys/view/`, and the view block decoders.
 -/
 namespace ViewBytes
 

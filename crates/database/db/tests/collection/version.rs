@@ -118,7 +118,7 @@ fn a_last_query_version_keeps_document_rows_and_isolated_deletion_markers() {
 fn a_last_document_version_keeps_cached_query_rows() {
     workers::block_on(async {
         let (db, original, view) = mixed_versions().await;
-        let cached = ViewCacheKey::new(view.root_id, 0).bytes();
+        let cached = ViewCacheKey::new(view.root_id, 0, 0).bytes();
         let txn = db.new_txn(false).await.unwrap();
         txn.datastore()
             .unwrap()

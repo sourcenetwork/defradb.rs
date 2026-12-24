@@ -59,7 +59,7 @@ fn col_version_update_replace_is_materialized_given_policy_on_non_m_aterialized_
                     type UserView @policy(
                         id: "62cff38630eb2732c5f5e763ab31478a4bac7077ed66c9ad0c061c86a5b498c9",
                         resource: "userView"
-                    ) @materialized(if: false) {
+                    ) @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -78,8 +78,8 @@ fn col_version_update_replace_is_materialized_given_policy_on_non_m_aterialized_
 					[
 						{
 							"op": "replace",
-							"path": "/UserView/IsMaterialized",
-							"value": true
+							"path": "/UserView/ViewStorage",
+							"value": "Materialized"
 						}
 					]
 				"#

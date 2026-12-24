@@ -23,7 +23,7 @@ fn failed_refresh_preserves_previous_rows() {
             .into(),
             AddView {
                 query: "ReceiptSource { value }".into(),
-                sdl: "type ReceiptView @materialized(if: true) { value: Int }".into(),
+                sdl: "type ReceiptView @storage(mode: Materialized) { value: Int }".into(),
                 ..Default::default()
             }
             .into(),
@@ -82,7 +82,7 @@ fn refresh_replaces_previous_rows() {
             .into(),
             AddView {
                 query: "ReceiptSource { value }".into(),
-                sdl: "type ReceiptView @materialized(if: true) { value: Int }".into(),
+                sdl: "type ReceiptView @storage(mode: Materialized) { value: Int }".into(),
                 ..Default::default()
             }
             .into(),

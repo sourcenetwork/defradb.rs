@@ -96,7 +96,7 @@ fn collection_migration_does_not_error_given_unknown_collection_roots() {
                     "collections": [
                         m::object(json!({
                             "Name": "",
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsActive": false,
                             "IsBranchable": false,
                             "VersionID": "also does not exist",
@@ -107,7 +107,7 @@ fn collection_migration_does_not_error_given_unknown_collection_roots() {
                         })),
                         m::object(json!({
                             "Name": "",
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsActive": false,
                             "IsBranchable": false,
                             "VersionID": "does not exist",
@@ -167,7 +167,7 @@ fn collection_migration_get_migrations_returns_multiple() {
                     "collections": [
                         m::object(json!({
                             "Name": "",
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsActive": false,
                             "IsBranchable": false,
                             "VersionID": "also does not exist",
@@ -178,7 +178,7 @@ fn collection_migration_get_migrations_returns_multiple() {
                         })),
                         m::object(json!({
                             "Name": "",
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsActive": false,
                             "IsBranchable": false,
                             "VersionID": "bafyreigqfjat435ghyt66tdaucp7oi2mke5jafx3jw3rozanopihr2vf44",
@@ -189,7 +189,7 @@ fn collection_migration_get_migrations_returns_multiple() {
                         })),
                         m::object(json!({
                             "Name": "",
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsActive": false,
                             "IsBranchable": false,
                             "VersionID": "bafyreigsld6ten2pppcu2tgkbexqwdndckp6zt2vfjhuuheykqkgpmwk7i",
@@ -197,7 +197,7 @@ fn collection_migration_get_migrations_returns_multiple() {
                         })),
                         m::object(json!({
                             "Name": "",
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsActive": false,
                             "IsBranchable": false,
                             "VersionID": "does not exist",
@@ -257,7 +257,7 @@ fn collection_migration_replaces_existing_migation_based_on_source_id() {
                     "collections": [
                         m::object(json!({
                             "Name": "",
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsActive": false,
                             "IsBranchable": false,
                             "VersionID": "a",
@@ -265,7 +265,7 @@ fn collection_migration_replaces_existing_migation_based_on_source_id() {
                         })),
                         m::object(json!({
                             "Name": "",
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsActive": false,
                             "IsBranchable": false,
                             "VersionID": "b",
@@ -273,7 +273,7 @@ fn collection_migration_replaces_existing_migation_based_on_source_id() {
                         })),
                         m::object(json!({
                             "Name": "",
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsActive": false,
                             "IsBranchable": false,
                             "VersionID": "c",

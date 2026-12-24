@@ -10,7 +10,7 @@ use storage::corekv::{IterOptions, Iterator as KvIterator, OnAbort, OnCommit, St
 use storage::keys::systemstore::ViewAcpRegistrationKey;
 use storage::keys::view_acp_cleanup::ViewAcpCleanupSequenceKey;
 
-use crate::database::action::{ActionExecutionLease, ViewActionOutcome, ViewCleanupCheckpoint};
+use crate::database::action::{ActionExecutionLease, ViewCleanupCheckpoint};
 use crate::downsample::BootstrapInputs;
 use crate::txn::{
     may_have_committed, view_acp_cleaned_value, view_acp_cleanup_token, view_acp_cleanup_value,
@@ -127,26 +127,7 @@ impl DbTransactionRegistry {
             .then(BootstrapInputs::new);
         let mut registered = PreparedViewRegistrations::default();
         let mut _standalone_registration_lease = None;
-        let mut actions: Option<Arc<Vec<ActionExecutionLease>>> = None;
-        let mut checkpoint_needed = false;
         let result = loop {
-            if checkpoint_needed {
-                if let Some(actions) = actions.as_deref() {
-                    let cleanup = creator
-                        .as_ref()
-                        .map_or(ViewCleanupCheckpoint::None, |creator| {
-                            registered.cleanup_checkpoint(creator)
-                        });
-                    if let Err(error) = self
-                        .db
-                        .checkpoint_view_action_attempt(actions, true, cleanup)
-                        .await
-                    {
-                        break Err(Error::ViewBuild(Box::new(error)));
-                    }
-                }
-                checkpoint_needed = false;
-            }
             let result = self
                 .add_view_attempt(
                     context,
@@ -154,19 +135,9 @@ impl DbTransactionRegistry {
                     creator.clone(),
                     bootstrap.clone(),
                     registered.clone(),
-                    actions.clone(),
                 )
                 .await;
             match result {
-                Err(Error::ViewRefreshActionInput(ids)) => {
-                    match self.db.register_refresh_actions_for(&ids).await {
-                        Ok(leases) => {
-                            actions = Some(Arc::new(leases));
-                            checkpoint_needed = true;
-                        }
-                        Err(error) => break Err(Error::ViewBuild(Box::new(error))),
-                    }
-                }
                 Err(Error::ViewCollectionAcpInput(input)) => {
                     let (Some(provider), Some(creator)) = (self.db.document_acp(), creator.clone())
                     else {
@@ -181,7 +152,7 @@ impl DbTransactionRegistry {
                         creator.clone(),
                         input.schemas.clone(),
                     );
-                    if actions.is_none() && registered.standalone_cleanup.is_none() {
+                    if registered.standalone_cleanup.is_none() {
                         match self.db.allocate_view_action_batch().await {
                             Ok(id) => match self.db.claim_view_registration_cleanup(id) {
                                 Ok(lease) => {
@@ -193,7 +164,7 @@ impl DbTransactionRegistry {
                             Err(error) => break Err(Error::ViewBuild(Box::new(error))),
                         }
                     }
-                    let leases = actions.as_deref().map(Vec::as_slice);
+                    let leases: Option<&[ActionExecutionLease]> = None;
                     let standalone = registered.standalone_cleanup;
                     let dispatch = match self.db.view_registration_dispatch(leases, standalone) {
                         Ok(dispatch) => dispatch,
@@ -243,36 +214,11 @@ impl DbTransactionRegistry {
                     }) {
                         // A release can commit even when its caller loses the answer.
                         // Do not replace the durable phases with the in-memory plan.
-                        registered.attempts = match self
-                            .db
-                            .cancel_view_registration_plan(dispatch.key)
-                            .await
-                        {
-                            Ok(attempts) => attempts,
-                            Err(error) => {
-                                if let Some(actions) = leases {
-                                    match self
-                                        .db
-                                        .reconcile_view_actions(actions, &error.to_string())
-                                        .await
-                                    {
-                                        Ok(ViewActionOutcome::Busy) => {}
-                                        Ok(outcome) => {
-                                            self.db
-                                                .finish_view_action_batch(
-                                                    actions,
-                                                    matches!(outcome, ViewActionOutcome::Failed),
-                                                )
-                                                .await
-                                        }
-                                        Err(action_error) => {
-                                            tracing::warn!(%action_error, "view registration cancellation outcome is still owed")
-                                        }
-                                    }
-                                }
-                                return Err(Error::ViewBuild(Box::new(error)));
-                            }
-                        };
+                        registered.attempts =
+                            match self.db.cancel_view_registration_plan(dispatch.key).await {
+                                Ok(attempts) => attempts,
+                                Err(error) => return Err(Error::ViewBuild(Box::new(error))),
+                            };
                     }
                     let provider_error = match provider_result {
                         Ok(evidence) => {
@@ -350,112 +296,131 @@ impl DbTransactionRegistry {
                 result => break result,
             }
         };
-        if let Err(error) = &result {
-            let unknown = may_have_committed(error);
-            let reason = match error {
-                Error::ViewBuild(source) => source.to_string(),
-                error => error.to_string(),
-            };
-            let mut actions_settled = false;
-            if unknown {
-                if let Some(actions) = actions.as_ref() {
-                    match self.db.reconcile_view_actions(actions, &reason).await {
-                        Ok(ViewActionOutcome::Failed) => actions_settled = true,
-                        Ok(ViewActionOutcome::Completed) => {
-                            self.db.finish_view_action_batch(actions, false).await;
-                            return result;
-                        }
-                        Ok(ViewActionOutcome::Busy) => {
-                            tracing::warn!(%error, "AddView action outcome waits for a live owner; keeping its registrations");
-                            return result;
-                        }
-                        Err(action_error) => {
-                            tracing::warn!(%error, error = %action_error, "AddView action outcome could not be reconciled; keeping its registrations");
-                            return result;
-                        }
-                    }
-                } else if let Some(id) = registered.standalone_cleanup {
-                    match self.db.standalone_view_cleanup_is_owed(id).await {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            if let Err(reload_error) = self.db.load_collections().await {
-                                tracing::warn!(%reload_error, "landed live view catalog could not be restored");
-                            }
-                            return result;
-                        }
-                        Err(outcome_error) => {
-                            tracing::warn!(%outcome_error, "could not resolve standalone view outcome; keeping its cleanup obligation");
-                            return result;
-                        }
-                    }
-                }
-            }
-            let cleaned = if let Some(creator) = &creator {
-                self.db
-                    .abandon_view_acp_registrations(
-                        context,
-                        creator,
-                        registered.owned.iter().cloned().collect(),
-                    )
+        let created = match result {
+            Ok(created) => created,
+            Err(error) => {
+                return self
+                    .settle_failed_add_view(context, creator, registered, &collections, error)
                     .await
-            } else {
-                registered.owned.is_empty()
-            };
-            if cleaned {
-                registered.owned.clear();
-                registered.receipts.clear();
             }
-            if let Some(actions) = actions.as_deref() {
-                let mut waiting_on_owner = false;
-                if !actions_settled {
-                    match self.db.reconcile_view_actions(actions, &reason).await {
-                        Ok(ViewActionOutcome::Busy) => waiting_on_owner = true,
-                        Ok(_) => {}
-                        Err(action_error) => {
-                            tracing::error!(%error, error = %action_error, "failed to record AddView refresh action error");
-                            return result;
-                        }
-                    }
-                }
-                let mut park_cleanup = !cleaned
-                    || !registered.unattributed.is_empty()
-                    || !registered.attempts.is_empty();
-                if let Some(creator) = &creator {
-                    if let Err(error) = self
-                        .db
-                        .checkpoint_view_action_attempt(
-                            actions,
-                            false,
-                            registered.cleanup_checkpoint(creator),
-                        )
-                        .await
-                    {
-                        tracing::warn!(%error, "view cleanup outcome could not be checkpointed");
-                        park_cleanup = true;
-                    }
-                }
-                // A live owner keeps the batch and owner keys owed, but the
-                // cleanup evidence this registration produced is still current.
-                if waiting_on_owner {
-                    return result;
-                }
-                self.db
-                    .finish_view_action_batch(actions, park_cleanup)
-                    .await;
-            } else if let (Some(id), Some(creator)) = (registered.standalone_cleanup, &creator) {
-                if let Err(error) = self
-                    .db
-                    .checkpoint_standalone_view_cleanup(id, registered.cleanup_checkpoint(creator))
-                    .await
-                {
-                    tracing::warn!(%error, "standalone view cleanup outcome is still owed");
-                }
-            }
-        } else if let Some(actions) = actions.as_deref() {
-            self.db.finish_view_action_batch(actions, false).await;
+        };
+        // The views are committed: their builds start now, and one that fails
+        // leaves its view in place with an errored action
+        // (`defra.view.atomic_materialization.failure`).
+        if context.txn().is_none() {
+            self.db
+                .build_views(None, stored_views(&created))
+                .await
+                .map_err(|error| Error::ViewBuild(Box::new(error)))?;
         }
-        result
+        Ok(created)
     }
+
+    /// Settles an `AddView` that failed or whose commit answered
+    /// indeterminate. Its standalone cleanup obligation, retired by the
+    /// commit, says whether it landed: a landed one keeps its views and
+    /// registrations and builds its stored views; one that did not land undoes
+    /// its registrations (`defra.view.atomic_materialization.actions.indeterminate`).
+    async fn settle_failed_add_view(
+        &self,
+        context: &RequestContext,
+        creator: Option<identity::Did>,
+        mut registered: PreparedViewRegistrations,
+        requested: &[CollectionVersion],
+        error: Error,
+    ) -> Result<Vec<CollectionVersion>> {
+        if may_have_committed(&error) {
+            let evidence = match registered.standalone_cleanup {
+                Some(id) => Some(self.db.standalone_view_cleanup_is_owed(id).await),
+                None => None,
+            };
+            if let Some(Err(outcome_error)) = &evidence {
+                tracing::warn!(%outcome_error, "could not resolve standalone view outcome; keeping its cleanup obligation");
+            }
+            // Only an owed cleanup says the commit did not land. Without that
+            // proof the views may exist with their build records written, so
+            // the catalog is restored and whatever landed is built; when
+            // nothing landed there is nothing to build.
+            if !matches!(evidence, Some(Ok(true))) {
+                self.db.restore_landed_views(requested).await;
+            }
+            match evidence {
+                Some(Ok(true)) | None => {}
+                Some(Ok(false)) | Some(Err(_)) => return Err(error),
+            }
+        }
+        let cleaned = if let Some(creator) = &creator {
+            self.db
+                .abandon_view_acp_registrations(
+                    context,
+                    creator,
+                    registered.owned.iter().cloned().collect(),
+                )
+                .await
+        } else {
+            registered.owned.is_empty()
+        };
+        if cleaned {
+            registered.owned.clear();
+            registered.receipts.clear();
+        }
+        if let (Some(id), Some(creator)) = (registered.standalone_cleanup, &creator) {
+            if let Err(error) = self
+                .db
+                .checkpoint_standalone_view_cleanup(id, registered.cleanup_checkpoint(creator))
+                .await
+            {
+                tracing::warn!(%error, "standalone view cleanup outcome is still owed");
+            }
+        }
+        Err(error)
+    }
+}
+
+impl DB {
+    /// Reloads the catalog and builds the stored views among `requested`
+    /// that an indeterminate `AddView` commit landed.
+    async fn restore_landed_views(self: &Arc<Self>, requested: &[CollectionVersion]) {
+        if let Err(reload_error) = self.load_collections().await {
+            tracing::warn!(%reload_error, "landed view catalog could not be restored");
+            return;
+        }
+        let landed = self.landed_views(requested);
+        if let Err(build_error) = self.build_views(None, landed).await {
+            tracing::warn!(%build_error, "a landed view's build failed");
+        }
+    }
+}
+
+/// Writes the build record of each stored view among `created`, in the
+/// transaction that adds them (`defra.view.atomic_materialization.actions`).
+async fn stage_build_records(
+    systemstore: &datastore::NamespaceView,
+    created: &[CollectionVersion],
+) -> Result<()> {
+    // A view this transaction creates has no earlier record to replace.
+    for view in created
+        .iter()
+        .filter(|view| crate::is_refreshable_view(view))
+    {
+        crate::database::action::stage_action_start(
+            systemstore,
+            &view.collection_id,
+            defra_core::Action::REFRESH_DATASTORE,
+            &view.version_id,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The stored views among `created`, each owed a build once they commit.
+fn stored_views(created: &[CollectionVersion]) -> Vec<crate::view::builds::BuildAsk> {
+    created
+        .iter()
+        .filter(|view| crate::is_refreshable_view(view))
+        .map(crate::view::builds::BuildAsk::of)
+        .collect()
 }
 
 impl DB {
@@ -544,7 +509,6 @@ impl DbTransactionRegistry {
         creator: Option<identity::Did>,
         bootstrap: Option<BootstrapInputs>,
         registered: PreparedViewRegistrations,
-        actions: Option<Arc<Vec<ActionExecutionLease>>>,
     ) -> Result<Vec<CollectionVersion>> {
         let db = self.db.clone();
         let request = context.clone();
@@ -558,17 +522,14 @@ impl DbTransactionRegistry {
                                 .stage_view(owned.alone()?, &request, collections, creator.clone())
                                 .await?;
                             let txn = owned.lend()?;
+                            db.check_view_lens_scopes(&txn, &created, owned.lens_store().as_ref())
+                                .await?;
                             txn.prepare_view_collection_registrations(&registered.inputs)
                                 .await?;
-                            db.materialize_view(
-                                &txn,
-                                &request,
-                                &created,
-                                owned.lens_store(),
-                                bootstrap.as_ref(),
-                                None,
-                            )
-                            .await?;
+                            db.bootstrap_views(&txn, &request, &created, bootstrap.as_ref())
+                                .await?;
+                            stage_build_records(&txn.systemstore()?, &created).await?;
+                            db.build_views_on_commit(&txn, stored_views(&created))?;
                             if let Some(id) = registered.standalone_cleanup {
                                 let db = db.clone();
                                 txn.on_commit(OnCommit::Async(Box::new(move || {
@@ -627,36 +588,18 @@ impl DbTransactionRegistry {
                 let creator = creator.clone();
                 let bootstrap = bootstrap.clone();
                 let registered = registered.clone();
-                let actions = actions.clone();
                 Box::pin(async move {
                     let created = db.stage_view(txn, &request, collections, creator).await?;
-                    db.materialize_view(
-                        txn,
-                        &request,
-                        &created,
-                        db.lens_store().clone(),
-                        bootstrap.as_ref(),
-                        actions.as_deref().map(Vec::as_slice),
-                    )
-                    .await?;
+                    db.check_view_lens_scopes(txn, &created, db.lens_store().as_ref())
+                        .await?;
+                    db.bootstrap_views(txn, &request, &created, bootstrap.as_ref())
+                        .await?;
+                    stage_build_records(&txn.systemstore()?, &created).await?;
                     txn.prepare_view_collection_registrations(&registered)
                         .await?;
                     if let Some(id) = standalone_cleanup {
                         db.retire_standalone_view_cleanup(&txn.systemstore()?, id)
                             .await?;
-                    }
-                    if let Some(actions) = actions {
-                        {
-                            let systemstore = txn.systemstore()?;
-                            for action in actions.iter() {
-                                db.stage_action_completion(&systemstore, action).await?;
-                            }
-                        }
-                        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-                            for action in actions.iter() {
-                                db.publish_completed_action(action);
-                            }
-                        })))?;
                     }
                     Ok(created)
                 })
@@ -664,7 +607,10 @@ impl DbTransactionRegistry {
             .await
     }
 
-    /// Replace caches in the caller's transaction, restoring the statement on error.
+    /// `RefreshViews` in the caller's transaction: checks the caller's
+    /// permission and the selection there, and returns at once; the builds
+    /// start once the transaction commits, and none if it is discarded
+    /// (`defra.view.atomic_materialization`).
     pub async fn refresh_views_in_txn(
         &self,
         context: &RequestContext,
@@ -684,8 +630,17 @@ impl DbTransactionRegistry {
                 owned.begin_operation_statement()?;
                 let result = async {
                     let txn = owned.lend()?;
-                    db.refresh_views_with_actions(&txn, &selector, owned.lens_store())
-                        .await
+                    let collections = db.refresh_collections(&txn, &selector).await?;
+                    let targets = crate::view::ops::refresh_targets(&collections, &selector)?;
+                    let systemstore = txn.systemstore()?;
+                    let mut asks = Vec::with_capacity(targets.len());
+                    for view in targets {
+                        crate::database::action::stage_view_build_record(&systemstore, view)
+                            .await?;
+                        asks.push(crate::view::builds::BuildAsk::of(view));
+                    }
+                    drop(systemstore);
+                    db.build_views_on_commit(&txn, asks)
                 }
                 .await;
                 super::finish_statement(owned, result)
@@ -959,48 +914,17 @@ impl DB {
         Ok(created)
     }
 
-    fn materialize_view<'attempt>(
+    /// The statement's work on the views it creates that stays in its
+    /// transaction: the downsample bootstrap (`defra.view.atomic_materialization.downsample_lifecycle`).
+    /// No view is built here.
+    fn bootstrap_views<'attempt>(
         self: &'attempt Arc<Self>,
         txn: &'attempt LentTxn,
         request: &'attempt RequestContext,
         created: &'attempt [CollectionVersion],
-        lenses: Arc<dyn lens::TransformStore>,
         bootstrap: Option<&'attempt BootstrapInputs>,
-        actions: Option<&'attempt [ActionExecutionLease]>,
     ) -> defra_core::thread_bounds::MaybeBoxFuture<'attempt, Result<()>> {
         Box::pin(async move {
-            let materialized: Vec<_> = created
-                .iter()
-                .filter(|col| crate::is_refreshable_view(col))
-                .collect();
-            if !materialized.is_empty() {
-                let selector = schema::CollectionSelector::with_names(
-                    materialized.iter().map(|col| col.name.clone()).collect(),
-                );
-                let result = match actions {
-                    Some(actions) => {
-                        let targets: Vec<CollectionVersion> =
-                            materialized.iter().map(|view| (*view).clone()).collect();
-                        self.refresh_views_with_txn(txn, &targets, actions, lenses)
-                            .await
-                    }
-                    None if request.txn().is_some() => {
-                        self.refresh_views_with_actions(txn, &selector, lenses)
-                            .await
-                    }
-                    // The finalized IDs are available only after staging. Register
-                    // after this attempt releases its transaction.
-                    None => {
-                        return Err(Error::ViewRefreshActionInput(
-                            materialized
-                                .iter()
-                                .map(|col| col.collection_id.clone())
-                                .collect(),
-                        ));
-                    }
-                };
-                result.map_err(|error| Error::ViewBuild(Box::new(error)))?;
-            }
             if let Some(inputs) = bootstrap {
                 self.bootstrap_downsamples_with_txn(txn, request, created, inputs)
                     .await
