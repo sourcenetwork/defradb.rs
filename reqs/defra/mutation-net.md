@@ -250,7 +250,7 @@ Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every conne
 
 Once the remote application has answered with a valid admission response, a later close is a disconnect, not a failed `ConnectPeers`. Waiting for room to deliver the connected event does not change the admitted dial's result.
 
-When an explicit dial reaches pinc and finds an existing link, it probes that link again. A remote `DENIED` close fails the dial with the same authorization error and makes the local endpoint close the link. Other probe failures report their cause without initiating a local close. The peer can still close the link independently. A peer leaves the active peer list only when its last link ends.
+When an explicit dial reaches pinc and finds an existing link, it probes that link again. A remote `DENIED` close ends the link and fails the dial with the same authorization error. Any other probe failure reports its cause and leaves the link up, unless the peer closed it. A peer leaves the active peer list only when its last link ends.
 
 # `defra.net.peers.sticky_disconnect.pinc_lift`: Over pinc, an explicit connect or a replicator lifts the disconnect
 

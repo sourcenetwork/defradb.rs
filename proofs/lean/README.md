@@ -76,9 +76,8 @@ including both deny/disconnect orderings. Rust anchors:
 
 Explicit admission (`PincExplicitAdmission`) proves that only a supported
 application response confirms remote service; elapsed time and an unsupported
-version do not. Only an explicit refusal makes the local probe close a held
-link. Rust anchors: `confirm_serving` in `crates/database/pinc/src/admission_probe.rs`
-and `Node::connection_checked` in `crates/database/pinc/src/endpoint.rs`.
+version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
+`confirm_serving`.
 
 `#print axioms` status checked with Lean 4.18:
 
@@ -137,8 +136,7 @@ Disconnect isolation (`PincRevocationIsolation`): both `*_stays_barred`
 theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
 
 Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
-and `held_link_closes_only_on_refusal` use `[propext]`; the other four
-theorems use no axioms.
+uses `[propext]`; the other two theorems use no axioms.
 
 Explain prediction (`ExplainPrediction`):
 
