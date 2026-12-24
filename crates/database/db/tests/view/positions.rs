@@ -239,6 +239,7 @@ fn a_group_reads_in_output_order_and_an_empty_version_reads_nothing() {
             Generation {
                 id: generation,
                 version_id: view.version_id.clone(),
+                role: views::role::ViewRole::Maintains,
             },
             view.view_storage,
             &groups,

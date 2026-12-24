@@ -80,6 +80,7 @@ impl crate::database::DB {
                     .await?;
                 }
                 let headstore = txn.headstore()?;
+                let datastore = txn.datastore()?;
                 for build in builds.iter() {
                     generation::start_build(
                         &headstore,
@@ -87,6 +88,7 @@ impl crate::database::DB {
                         Generation {
                             id: build.generation,
                             version_id: build.view.version_id.clone(),
+                            role: views::role::ViewRole::Maintains,
                         },
                     )
                     .await?;
@@ -98,6 +100,8 @@ impl crate::database::DB {
                     )
                     .await?;
                 }
+                // A switch these builds replaced has no task left to end it.
+                db.sweep_view_generations_on_commit(&datastore).await?;
                 Ok::<_, Error>(())
             })
         })

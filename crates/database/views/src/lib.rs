@@ -12,8 +12,10 @@ pub mod generation;
 pub mod grouping;
 mod position_read;
 pub mod queue;
+pub mod role;
 mod selection;
 pub mod single;
+pub mod switch_status;
 mod targets;
 pub mod tree;
 

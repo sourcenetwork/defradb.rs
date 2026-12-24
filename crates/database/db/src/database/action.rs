@@ -497,7 +497,10 @@ pub(crate) async fn fail_unregistered_build_record(
         return Ok(());
     }
     for (subject, status) in refresh_records(systemstore, collection_id).await? {
-        if subject.is_empty() || status != Some(ActionStatus::IN_PROGRESS) {
+        if subject.is_empty()
+            || status != Some(ActionStatus::IN_PROGRESS)
+            || is_switch_record(systemstore, collection_id, &subject).await?
+        {
             continue;
         }
         stage_action_failure(
@@ -528,10 +531,26 @@ pub(crate) async fn has_unstarted_build_record(
     {
         return Ok(false);
     }
+    // A view-only peer's switch has such a record too; its view owes a build
+    // at a restart anyway, through the generation the switch names as
+    // building, and starting that build joins the switch.
     Ok(refresh_records(systemstore, collection_id)
         .await?
         .iter()
         .any(|(subject, status)| !subject.is_empty() && *status == Some(ActionStatus::IN_PROGRESS)))
+}
+
+/// Whether the refresh record of `collection_id` for `subject` is a view-only
+/// peer's switch, which carries its `Pending` count where a rebuild's record
+/// carries none (`defra.view.sync.view_only.switch_status`). A switch's
+/// record is its switch's to settle.
+async fn is_switch_record(
+    systemstore: &datastore::NamespaceView,
+    collection_id: &str,
+    subject: &str,
+) -> Result<bool> {
+    let progress = ActionProgressKey::new(collection_id, Action::REFRESH_DATASTORE, subject);
+    Ok(systemstore.get(&progress.bytes()).await?.is_some())
 }
 
 /// Start the durable action in the transaction that defines its work.
@@ -1190,16 +1209,35 @@ pub(crate) async fn action_executions(
             ))
         })?;
         let reason = action_reason(systemstore, &key).await?;
+        let pending = switch_pending(systemstore, &key).await?;
         executions.push(ActionExecution {
             collection_id: key.collection_id,
             action: key.action,
             subject: key.subject,
             status,
             reason,
-            pending: None,
+            pending,
         });
     }
     Ok(executions)
+}
+
+/// The `Pending` of a view-only peer's switch, which its build action's
+/// progress holds (`defra.view.sync.view_only.switch_status`); none for a
+/// rebuild or any other action. Shown, never decided on: read unvalidated.
+async fn switch_pending(
+    systemstore: &datastore::NamespaceView,
+    key: &ActionStatusKey,
+) -> Result<Option<u64>> {
+    if key.action != Action::REFRESH_DATASTORE {
+        return Ok(None);
+    }
+    let progress = ActionProgressKey::new(&key.collection_id, key.action, &key.subject).bytes();
+    Ok(systemstore
+        .get_parts(&progress, &[])
+        .await
+        .map_err(Error::from)?
+        .and_then(|value| views::switch_status::decode_pending(&value)))
 }
 
 /// The reason recorded on the action `key` names, or empty. It is shown and

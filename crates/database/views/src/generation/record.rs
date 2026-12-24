@@ -7,6 +7,7 @@ use storage::keys::utils::{decode_uvarint_ascending, encode_uvarint_ascending};
 use storage::keys::view::ViewGenerationKey;
 
 use crate::error::{Error, Result};
+use crate::role::ViewRole;
 
 /// One generation and the view definition its output is of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,6 +16,9 @@ pub struct Generation {
     pub id: u64,
     /// The version ID of the definition the generation holds output of.
     pub version_id: String,
+    /// How its build fills it: a rebuild from the sources this node holds,
+    /// or a switch, a full pull from peers (`defra.view.sync.view_only.role`).
+    pub role: ViewRole,
 }
 
 /// What `h/vg/` holds for one view.
@@ -34,17 +38,30 @@ const SERVING: u8 = 1;
 const BUILDING: u8 = 1 << 1;
 const TRUNCATED: u8 = 1 << 2;
 const TRUNCATED_ON_DEMAND: u8 = 1 << 3;
+const SERVING_VIEW_ONLY: u8 = 1 << 4;
+const BUILDING_VIEW_ONLY: u8 = 1 << 5;
+const KNOWN: u8 =
+    SERVING | BUILDING | TRUNCATED | TRUNCATED_ON_DEMAND | SERVING_VIEW_ONLY | BUILDING_VIEW_ONLY;
+
+fn is_view_only(generation: &Option<Generation>) -> bool {
+    generation
+        .as_ref()
+        .is_some_and(|generation| generation.role == ViewRole::ViewOnly)
+}
 
 impl GenerationRecord {
     /// The record's bytes: a flags byte, then the serving and the building
     /// generation where present, each its ID and its version ID's length
-    /// as ordered uvarints and the version ID's bytes.
+    /// as ordered uvarints and the version ID's bytes. A generation a switch
+    /// fills sets its view-only flag; a record without one is a rebuild's.
     pub fn encode(&self) -> Vec<u8> {
         let flags = [
             (self.serving.is_some(), SERVING),
             (self.building.is_some(), BUILDING),
             (self.truncated, TRUNCATED),
             (self.truncated_on_demand, TRUNCATED_ON_DEMAND),
+            (is_view_only(&self.serving), SERVING_VIEW_ONLY),
+            (is_view_only(&self.building), BUILDING_VIEW_ONLY),
         ]
         .iter()
         .filter(|(set, _)| *set)
@@ -63,12 +80,12 @@ impl GenerationRecord {
         let (&flags, mut rest) = bytes
             .split_first()
             .ok_or_else(|| Error::CorruptGenerationRecord("empty record".into()))?;
-        if flags & !(SERVING | BUILDING | TRUNCATED | TRUNCATED_ON_DEMAND) != 0 {
+        if flags & !KNOWN != 0 {
             return Err(Error::CorruptGenerationRecord(format!(
                 "unknown flags {flags:#04x}"
             )));
         }
-        let mut read = |present: bool| -> Result<Option<Generation>> {
+        let mut read = |present: bool, view_only: bool| -> Result<Option<Generation>> {
             if !present {
                 return Ok(None);
             }
@@ -80,10 +97,19 @@ impl GenerationRecord {
                 .ok_or_else(|| Error::CorruptGenerationRecord("version ID cut short".into()))?;
             let version_id = String::from_utf8(version.to_vec()).map_err(corrupt)?;
             rest = &after[len..];
-            Ok(Some(Generation { id, version_id }))
+            let role = if view_only {
+                ViewRole::ViewOnly
+            } else {
+                ViewRole::Maintains
+            };
+            Ok(Some(Generation {
+                id,
+                version_id,
+                role,
+            }))
         };
-        let serving = read(flags & SERVING != 0)?;
-        let building = read(flags & BUILDING != 0)?;
+        let serving = read(flags & SERVING != 0, flags & SERVING_VIEW_ONLY != 0)?;
+        let building = read(flags & BUILDING != 0, flags & BUILDING_VIEW_ONLY != 0)?;
         if !rest.is_empty() {
             return Err(Error::CorruptGenerationRecord("trailing bytes".into()));
         }

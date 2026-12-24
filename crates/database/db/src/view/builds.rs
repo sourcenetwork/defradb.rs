@@ -222,7 +222,10 @@ impl crate::database::DB {
     /// The builds of the views `ids` names: registers their actions, fills a
     /// new generation of each a page per transaction, and switches them with
     /// the actions' outcome. Each view is resolved again here, so a build
-    /// that waited runs the definition active now.
+    /// that waited runs the definition active now. A view this node is a
+    /// view-only peer for starts a switch instead, in the transaction that
+    /// registers the actions, and runs nothing here
+    /// (`defra.view.sync.view_only.role`).
     async fn run_view_builds(
         self: &Arc<Self>,
         context: Option<defra_core::RequestContext>,
@@ -359,6 +362,10 @@ impl crate::database::DB {
                             crate::database::action::drop_unbuilt_refresh_record(&systemstore, id)
                                 .await?;
                         }
+                    }
+                    let (targets, switches) = db.split_by_role(txn, targets).await?;
+                    for view in &switches {
+                        db.start_view_switch(txn, view).await?;
                     }
                     let mut actions = Vec::with_capacity(targets.len());
                     for view in &targets {

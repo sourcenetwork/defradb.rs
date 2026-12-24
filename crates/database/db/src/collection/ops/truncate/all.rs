@@ -359,6 +359,7 @@ impl crate::database::DB {
                 views::generation::Generation {
                     id: generation,
                     version_id: view.version_id.clone(),
+                    role: views::role::ViewRole::Maintains,
                 },
                 !view.view_storage.is_stored(),
             )
