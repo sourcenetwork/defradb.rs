@@ -3,6 +3,7 @@
 mod collection;
 mod document;
 mod manage;
+mod policy;
 mod replicator;
 #[cfg(test)]
 mod tests;
@@ -45,6 +46,8 @@ pub enum P2pCommand {
     Manage(P2pManageArgs),
     /// Manage replicators
     Replicator(P2pReplicatorArgs),
+    /// Bring document policies from peers, and see what peers refused
+    Policy(policy::P2pPolicyArgs),
 }
 
 /// Arguments for p2p active-peers command
@@ -83,6 +86,7 @@ impl P2pArgs {
             P2pCommand::Info(args) => args.execute(ctx).await,
             P2pCommand::Manage(args) => args.execute(ctx).await,
             P2pCommand::Replicator(args) => args.execute(ctx).await,
+            P2pCommand::Policy(args) => args.execute(ctx).await,
         }
     }
 }

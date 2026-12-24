@@ -22,6 +22,16 @@
 //! node's current heads, failed, or is older than [`REFRESH`]. What it takes
 //! in releases the received blocks held back for it.
 //!
+//! **Refusals.** What the peer refused of the bundle it was sent comes back
+//! with its answer, each record's CID and why; the opener logs a WARN when
+//! the set changes and keeps it, with the last failure, for
+//! [`PolicyExchanges::exchange_status`]. A peer that runs this protocol
+//! without the field answers none.
+//!
+//! **Fetch.** [`PolicyExchanges::fetch_policy`] asks every connected peer for
+//! a policy the node may not use or hold yet, with an empty bundle, and takes
+//! in what each answers.
+//!
 //! The database work runs on its worker pool; only the streams run here.
 
 use std::sync::Arc;
@@ -38,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use storage::corekv::Store;
 
 use crate::pinc_peer::PincBlockstore;
+pub use crate::policy_status::{PolicyExchangeStatus, PolicyExchanges, PolicyFetch, Refusal};
 
 /// The stream protocol a policy is exchanged over.
 pub const PROTOCOL: StreamProtocol = StreamProtocol {
@@ -72,6 +83,20 @@ struct Reply {
     bundle: Option<serde_bytes::ByteBuf>,
     #[serde(default)]
     error: Option<String>,
+    /// What the peer refused of the opener's bundle: each record's or
+    /// operation's CID and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refused: Vec<(String, String)>,
+}
+
+fn refusals(rejected: &[(String, String)]) -> Vec<Refusal> {
+    rejected
+        .iter()
+        .map(|(cid, reason)| Refusal {
+            cid: cid.clone(),
+            reason: reason.clone(),
+        })
+        .collect()
 }
 
 /// Why an exchange failed.
@@ -93,6 +118,10 @@ struct PeerPolicy {
     /// When the last exchange ended, successful or not.
     at: Option<web_time::Instant>,
     failed: bool,
+    /// Why the last exchange failed.
+    error: Option<String>,
+    /// What the peer refused of the last bundle it was sent.
+    refused: Vec<(String, String)>,
 }
 
 type MergeHandler<S> = db::merge::merge_handler::DbMergeHandler<S, PincBlockstore<S>>;
@@ -126,11 +155,11 @@ where
     }
 
     /// Take `bundle` in on the database's pool and re-drive the blocks held
-    /// back for what it stored.
+    /// back for what it stored; what it stored and refused.
     async fn take_in(
         &self,
         bundle: db::access::exchange::PolicyBundle,
-    ) -> Result<(), ExchangeError> {
+    ) -> Result<db::access::exchange::ReceivedBundle, ExchangeError> {
         let merge = Arc::clone(&self.merge);
         let received = workers::run_on(
             self.db.pool(),
@@ -143,7 +172,7 @@ where
         for (cid, reason) in &received.rejected {
             tracing::warn!(%cid, %reason, "policy exchange: a peer's record or operation is refused");
         }
-        Ok(())
+        Ok(received)
     }
 
     /// The node's bundle of `policy_id` beyond `known`, encoded; `None`
@@ -189,15 +218,35 @@ where
         let key = (peer.as_str().to_owned(), policy_id.to_owned());
         let state = self.peers.get(&key).unwrap_or_default();
         let outcome = self.exchange_once(peer, policy_id, &state).await;
-        let mut next = state;
+        let mut next = state.clone();
         next.at = Some(web_time::Instant::now());
         match &outcome {
-            Ok((delivered, learned)) => {
+            Ok((delivered, learned, refused)) => {
                 next.delivered = Some(delivered.clone());
                 next.learned = learned.clone();
                 next.failed = false;
+                next.error = None;
+                if *refused != state.refused {
+                    for (cid, reason) in refused {
+                        tracing::warn!(
+                            peer = peer.as_str(),
+                            policy = policy_id,
+                            %cid,
+                            %reason,
+                            "policy exchange: the peer refused a record or operation this node sent"
+                        );
+                    }
+                }
+                next.refused = refused.clone();
             }
-            Err(_) => next.failed = true,
+            Err(error) => {
+                next.failed = true;
+                let text = error.to_string();
+                if state.error.as_deref() != Some(text.as_str()) {
+                    tracing::warn!(%error, "policy exchange failed; it is tried again");
+                }
+                next.error = Some(text);
+            }
         }
         self.peers.insert(key, next);
         outcome.map(|_| ())
@@ -208,13 +257,13 @@ where
         peer: &PeerId,
         policy_id: &str,
         state: &PeerPolicy,
-    ) -> Result<(Vec<Cid>, Vec<Cid>), ExchangeError> {
+    ) -> Result<(Vec<Cid>, Vec<Cid>, Vec<(String, String)>), ExchangeError> {
         let failed = |reason: String| ExchangeError::Peer {
             peer: peer.as_str().to_owned(),
             reason,
         };
         let Some((bundle, heads)) = self.bundle(policy_id, state.learned.clone()).await? else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), Vec::new()));
         };
         let header = serde_ipld_dagcbor::to_vec(&Header {
             policy_id: policy_id.to_owned(),
@@ -240,13 +289,77 @@ where
             return Err(failed(error));
         }
         let Some(bundle) = reply.bundle else {
-            return Ok((heads, Vec::new()));
+            return Ok((heads, Vec::new(), reply.refused));
         };
         let bundle = db::access::exchange::PolicyBundle::decode(&bundle)
             .map_err(|e| failed(e.to_string()))?;
         let learned = bundle.heads.clone();
         self.take_in(bundle).await?;
-        Ok((heads, learned))
+        Ok((heads, learned, reply.refused))
+    }
+
+    /// Ask `peer` for `policy_id` with an empty bundle, and take in what it
+    /// answers.
+    async fn fetch_from(&self, peer: &PeerId, policy_id: &str) -> PolicyFetch {
+        let mut fetch = PolicyFetch {
+            peer: peer.as_str().to_owned(),
+            revisions: 0,
+            versions: 0,
+            operations: 0,
+            refused: Vec::new(),
+            error: None,
+        };
+        match self.fetch_once(peer, policy_id).await {
+            Ok(Some(received)) => {
+                fetch.revisions = received.revisions_stored.len();
+                fetch.versions = received.versions_stored.len();
+                fetch.operations = received.operations_stored.len();
+                fetch.refused = refusals(&received.rejected);
+            }
+            Ok(None) => fetch.error = Some("the peer holds no revision of the policy".to_owned()),
+            Err(error) => fetch.error = Some(error.to_string()),
+        }
+        fetch
+    }
+
+    async fn fetch_once(
+        &self,
+        peer: &PeerId,
+        policy_id: &str,
+    ) -> Result<Option<db::access::exchange::ReceivedBundle>, ExchangeError> {
+        let failed = |reason: String| ExchangeError::Peer {
+            peer: peer.as_str().to_owned(),
+            reason,
+        };
+        let header = serde_ipld_dagcbor::to_vec(&Header {
+            policy_id: policy_id.to_owned(),
+            heads: Vec::new(),
+        })
+        .map_err(|e| ExchangeError::Local(e.to_string()))?;
+        let (mut send, mut recv) = self
+            .transport
+            .open_stream(peer, Vec::new(), &PROTOCOL, header)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        send.finish().await.map_err(|e| failed(e.to_string()))?;
+        let answer = recv
+            .read_to_end(MAX_BUNDLE)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        let reply: Reply =
+            serde_ipld_dagcbor::from_slice(&answer).map_err(|e| failed(e.to_string()))?;
+        if let Some(error) = reply.error {
+            return Err(failed(error));
+        }
+        let Some(bundle) = reply.bundle else {
+            return Ok(None);
+        };
+        let bundle = db::access::exchange::PolicyBundle::decode(&bundle)
+            .map_err(|e| failed(e.to_string()))?;
+        if bundle.policy_id != policy_id {
+            return Err(failed("the bundle names another policy".to_owned()));
+        }
+        self.take_in(bundle).await.map(Some)
     }
 
     /// Serve one exchange a peer opened.
@@ -266,11 +379,13 @@ where
             (stream.peer.as_str().to_owned(), header.policy_id.clone()),
             (),
         );
+        let mut refused = Vec::new();
         if !body.is_empty() {
             match db::access::exchange::PolicyBundle::decode(&body) {
                 Ok(bundle) if bundle.policy_id == header.policy_id => {
-                    if let Err(error) = self.take_in(bundle).await {
-                        return refusal(error.to_string());
+                    match self.take_in(bundle).await {
+                        Ok(received) => refused = received.rejected,
+                        Err(error) => return refusal(error.to_string()),
                     }
                 }
                 Ok(_) => return refusal("the bundle names another policy".to_owned()),
@@ -281,6 +396,7 @@ where
             Ok(bundle) => Reply {
                 bundle: bundle.map(|(bytes, _)| serde_bytes::ByteBuf::from(bytes)),
                 error: None,
+                refused,
             },
             Err(error) => refusal(error.to_string()),
         }
@@ -360,9 +476,7 @@ where
                 if !due {
                     continue;
                 }
-                if let Err(error) = self.exchange(&peer, &policy).await {
-                    tracing::debug!(%error, "policy exchange failed; it is tried again");
-                }
+                let _ = self.exchange(&peer, &policy).await;
             }
         }
     }
@@ -372,6 +486,62 @@ fn refusal(reason: String) -> Reply {
     Reply {
         bundle: None,
         error: Some(reason),
+        refused: Vec::new(),
+    }
+}
+
+#[async_trait]
+impl<S> PolicyExchanges for PolicyExchange<S>
+where
+    S: Store + 'static,
+{
+    async fn fetch_policy(&self, policy_id: &str) -> Vec<PolicyFetch> {
+        let Ok(connected) = self.transport.connected_peers().await else {
+            return Vec::new();
+        };
+        let mut fetched = Vec::new();
+        for peer in connected {
+            fetched.push(self.fetch_from(&peer, policy_id).await);
+        }
+        fetched
+    }
+
+    async fn unreplicable(&self, collections: &[String]) -> Vec<String> {
+        let db = Arc::clone(&self.db);
+        let collections = collections.to_vec();
+        let found = workers::run_on(
+            self.db.pool(),
+            workers::Target::LeastLoaded,
+            move || async move { db.unreplicable(&collections).await },
+        )
+        .await;
+        match found {
+            Ok(Ok(reasons)) => reasons,
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "could not check what a replicator can carry");
+                Vec::new()
+            }
+            Err(error) => {
+                tracing::debug!(%error, "could not check what a replicator can carry");
+                Vec::new()
+            }
+        }
+    }
+
+    fn exchange_status(&self) -> Vec<PolicyExchangeStatus> {
+        let mut status: Vec<PolicyExchangeStatus> = self
+            .peers
+            .iter()
+            .map(|((peer, policy_id), state)| PolicyExchangeStatus {
+                peer,
+                policy_id,
+                seconds_ago: state.at.map(|at| at.elapsed().as_secs()),
+                error: state.error.clone(),
+                refused: refusals(&state.refused),
+            })
+            .collect();
+        status.sort_by(|a, b| (&a.policy_id, &a.peer).cmp(&(&b.policy_id, &b.peer)));
+        status
     }
 }
 

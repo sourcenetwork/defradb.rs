@@ -71,7 +71,7 @@ pub use relationship_info::{
 };
 pub use store::AcpStore;
 pub use target_subject::parse_target_subject;
-pub use validation::{validate_relation_binding, validate_resource_interface};
+pub use validation::{policy_not_held, validate_relation_binding, validate_resource_interface};
 /// The permissions every document resource declares: acp.rs's.
 pub const REQUIRED_DOCUMENT_PERMISSIONS: &[&str] = acp_rs::defra::REQUIRED_PERMISSIONS;
 

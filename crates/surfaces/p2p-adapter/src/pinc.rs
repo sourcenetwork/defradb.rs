@@ -128,6 +128,7 @@ where
     tracked_documents: Arc<HopscotchMap<String, (), RandomState>>,
     nac_checker: Option<Arc<dyn db::NodeAccessChecker>>,
     network: p2p::network::Network,
+    policy_exchanges: Option<Arc<dyn crate::policy_status::PolicyExchanges>>,
 }
 
 impl<B> PincP2PAdapter<B>
@@ -268,7 +269,17 @@ where
             tracked_documents,
             nac_checker: Some(nac_checker),
             network,
+            policy_exchanges: None,
         }
+    }
+
+    /// The node's policy exchange, for fetching a policy and its status.
+    pub fn with_policy_exchanges(
+        mut self,
+        exchanges: Arc<dyn crate::policy_status::PolicyExchanges>,
+    ) -> Self {
+        self.policy_exchanges = Some(exchanges);
+        self
     }
 
     pub fn with_replicator_push_options(mut self, options: ReplicatorPushOptions) -> Self {
@@ -410,6 +421,7 @@ where
                 .as_ref()
                 .map(|checker| db::bound_node_access_checker(Arc::clone(checker), context.clone())),
             network: self.network.clone(),
+            policy_exchanges: self.policy_exchanges.clone(),
         }))
     }
 
@@ -706,6 +718,22 @@ where
         let addr_str = addr.ok_or_else(|| P2PError::invalid_input("address is required"))?;
         let (peer_id, direct_addrs) = parse_public_peer_addr(addr_str)
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+
+        if let Some(exchanges) = &self.policy_exchanges {
+            let reasons = exchanges.unreplicable(&collections).await;
+            match collections.is_empty() {
+                // A replicator of every collection still carries the others.
+                true => {
+                    for reason in &reasons {
+                        tracing::warn!(%reason, "a collection this replicator carries never reaches the peer");
+                    }
+                }
+                false if !reasons.is_empty() => {
+                    return Err(P2PError::invalid_input(reasons.join("; ")));
+                }
+                false => {}
+            }
+        }
 
         let effective_collections = if collections.is_empty() {
             if let Some(ref pusher) = self.doc_pusher {
@@ -1267,6 +1295,31 @@ where
             bus.unsubscribe(sub.id());
         }
         Ok(())
+    }
+
+    async fn fetch_policy(
+        &self,
+        policy_id: &str,
+    ) -> P2PResult<Vec<crate::policy_status::PolicyFetch>> {
+        self.check_nac(acp::nac::NodePermission::P2pSyncCollectionVersions)
+            .await?;
+        let exchanges = self
+            .policy_exchanges
+            .as_ref()
+            .ok_or_else(|| P2PError::unsupported("this node exchanges no policies"))?;
+        Ok(exchanges.fetch_policy(policy_id).await)
+    }
+
+    async fn policy_exchange_status(
+        &self,
+    ) -> P2PResult<Vec<crate::policy_status::PolicyExchangeStatus>> {
+        self.check_nac(acp::nac::NodePermission::P2pReplicatorList)
+            .await?;
+        let exchanges = self
+            .policy_exchanges
+            .as_ref()
+            .ok_or_else(|| P2PError::unsupported("this node exchanges no policies"))?;
+        Ok(exchanges.exchange_status())
     }
 
     async fn sync_collection_versions(&self, version_ids: Vec<String>) -> P2PResult<()> {

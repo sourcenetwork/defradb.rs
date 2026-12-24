@@ -464,6 +464,19 @@ macro_rules! standalone_ops {
             #[cfg(feature = "managed-p2p")]
             fn sync_collection_versions(version_ids: &[String]) -> crate::Result<()>;
 
+            /// Ask every connected peer for the document policy `policy_id`
+            /// over the policy exchange, and take in what each answers.
+            #[cfg(feature = "managed-p2p")]
+            fn fetch_policy(
+                policy_id: &str,
+            ) -> crate::Result<Vec<defra_p2p_adapter::policy_status::PolicyFetch>>;
+
+            /// The last policy exchange with each peer: when, why it failed,
+            /// and what the peer refused of what this node sent.
+            #[cfg(feature = "managed-p2p")]
+            fn policy_exchange_status(
+            ) -> crate::Result<Vec<defra_p2p_adapter::policy_status::PolicyExchangeStatus>>;
+
             /// Fetch the branchable collection `collection_id` from peers.
             #[cfg(feature = "managed-p2p")]
             fn sync_branchable_collection(collection_id: &str) -> crate::Result<()>;

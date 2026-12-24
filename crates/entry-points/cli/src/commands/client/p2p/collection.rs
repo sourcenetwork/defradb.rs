@@ -25,7 +25,12 @@ pub enum P2pCollectionCommand {
     Delete(P2pCollectionDeleteArgs),
     /// List P2P collections
     List(P2pCollectionListArgs),
-    /// Sync collection versions
+    /// Fetch collection versions from connected peers. To join a collection
+    /// a peer defined under a document policy, sync its version ID here, then
+    /// `defradb client collection set-active <versionID>`; the policy comes
+    /// with the collection's peers over the policy exchange, or beforehand
+    /// with `defradb client p2p policy fetch --policyID <id>` or
+    /// `defradb client acp document policy submit`
     SyncVersions(P2pCollectionSyncVersionsArgs),
     /// Sync branchable collection
     SyncBranchable(P2pCollectionSyncBranchableArgs),

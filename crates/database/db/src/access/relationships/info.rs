@@ -64,6 +64,7 @@ pub(super) fn infos(judgement: &Judgement) -> Vec<RelationshipOperationInfo> {
                 OperationState::Void
             },
             is_final: judgement.is_final(cid),
+            attested: op.signer != op.author,
         })
         .collect()
 }

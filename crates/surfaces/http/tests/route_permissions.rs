@@ -310,6 +310,8 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/api/v0/p2p/documents", "POST", "dynamic"),
     ("/api/v0/p2p/documents", "DELETE", "dynamic"),
     ("/api/v0/p2p/documents/sync", "POST", "dynamic"),
+    ("/api/v0/p2p/policies", "GET", "dynamic"),
+    ("/api/v0/p2p/policies/fetch", "POST", "dynamic"),
     ("/api/v0/p2p/manage", "POST", "dynamic"),
     ("/api/v0/p2p/manage/query", "POST", "dynamic"),
     ("/api/v0/acp/document/policy", "POST", "dynamic"),

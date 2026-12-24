@@ -193,6 +193,7 @@ client_actions! {
         PeerInfo,
         PrintDump,
         PruneHistory,
+        PolicyPeers,
         PublishDACPolicyRevision,
         PurgeDocs,
         ReEnableNAC,

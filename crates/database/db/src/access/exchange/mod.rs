@@ -78,6 +78,41 @@ where
         })
     }
 
+    /// Why each of `collections` (every collection with a policy when it is
+    /// empty) can never reach a peer, when that is known already: its
+    /// policy's genesis is attested, signed by this node for an owner whose
+    /// key it did not hold, and peers take only revisions their owner signed.
+    pub async fn unreplicable(&self, collections: &[String]) -> Result<Vec<String>> {
+        let chosen: Vec<_> = self.collections.peek(|cache| {
+            cache
+                .names()
+                .filter(|name| collections.is_empty() || collections.iter().any(|c| c == *name))
+                .filter_map(|name| cache.get(name).cloned())
+                .collect()
+        });
+        let txn = self.new_txn(true).await?;
+        let (systemstore, blockstore) = (txn.systemstore()?, txn.blockstore()?);
+        let mut reasons = Vec::new();
+        for collection in chosen {
+            let Some(policy_id) = self.judged_policy(&collection) else {
+                continue;
+            };
+            let name = collection.name().to_owned();
+            if let Some(chain) = held_chain(&systemstore, &blockstore, &policy_id).await? {
+                let genesis = &chain.revisions[&chain.genesis];
+                let signer = genesis.signer().map_err(|e| Error::Other(e.to_string()))?;
+                if signer != genesis.body.owner {
+                    reasons.push(format!(
+                        "collection {name} cannot be replicated: the genesis of its policy {policy_id} names {} as its owner but is signed by {signer}, and peers take only records their owner signed; publish the policy signed by its owner (defradb client acp document policy add --sign) and define the collection under it",
+                        genesis.body.owner
+                    ));
+                }
+            }
+        }
+        let _ = txn.discard();
+        Ok(reasons)
+    }
+
     /// How many blocks received from peers this node held back until their
     /// policy's revisions, operations or document create arrived.
     pub fn access_waits(&self) -> u64 {

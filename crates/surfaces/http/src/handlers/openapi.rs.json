@@ -3834,6 +3834,54 @@
         "x-defra-permission": "dynamic"
       }
     },
+    "/p2p/policies": {
+      "get": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "get_p2p_policies",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "p2p"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
+    "/p2p/policies/fetch": {
+      "post": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "post_p2p_policies_fetch",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "p2p"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/p2p/replicators": {
       "delete": {
         "description": "Delete peer replicators",

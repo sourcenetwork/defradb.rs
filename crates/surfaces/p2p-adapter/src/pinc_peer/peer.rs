@@ -307,6 +307,7 @@ where
             transport.clone(),
         ));
         let _ = policy_exchange.set(Arc::clone(&exchange));
+        let exchanges: Arc<dyn crate::policy_exchange::PolicyExchanges> = exchange.clone();
         coordinator.spawn_background_task(
             "policy_exchange",
             crate::policy_exchange::drive(exchange, coordinator.shutdown_handle()),
@@ -377,6 +378,7 @@ where
         if let Some(options) = replicator_push_options {
             adapter = adapter.with_replicator_push_options_state(options);
         }
+        adapter = adapter.with_policy_exchanges(exchanges);
         adapter.set_initial_tracked_documents(restored_doc_ids);
 
         let manage = PincManageChannel {

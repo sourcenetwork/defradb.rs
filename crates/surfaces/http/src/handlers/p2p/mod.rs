@@ -16,6 +16,7 @@ mod collections;
 mod documents;
 mod manage;
 mod peers;
+mod policies;
 mod replicators;
 
 fn map_p2p_bad_request(error: P2PError) -> HttpError {
@@ -56,6 +57,7 @@ pub use peers::{
     active_peers, connect, disconnect, get_info, get_shareable_address, peer_details, sync_status,
     P2pInfoResponse, ShareableAddressResponse,
 };
+pub use policies::{fetch_policy, policy_exchange_status};
 pub use replicators::{
     add_replicator, list_replicators, remove_replicator, ReplicatorDeleteRequest, ReplicatorRequest,
 };

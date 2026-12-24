@@ -33,6 +33,14 @@ pub struct RelationshipOperationInfo {
     /// Never void, whatever arrives later.
     #[serde(rename = "Final")]
     pub is_final: bool,
+    /// Signed by a node for its author, whose key it did not hold: no peer
+    /// takes it, so it never leaves this node. Absent when the author signed.
+    #[serde(
+        rename = "Attested",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub attested: bool,
 }
 
 /// What bumping a collection recorded.

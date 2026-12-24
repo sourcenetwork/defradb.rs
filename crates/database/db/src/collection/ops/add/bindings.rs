@@ -49,12 +49,7 @@ where
                 .dac_policy(&policy.id)
                 .await
                 .map_err(|e| AddCollectionError::Policy(e.to_string()))?
-                .ok_or_else(|| {
-                    AddCollectionError::Policy(format!(
-                        "policyID specified does not exist with acp. PolicyID: {}",
-                        policy.id
-                    ))
-                })?;
+                .ok_or_else(|| AddCollectionError::Policy(acp::policy_not_held(&policy.id)))?;
             for relation in bound {
                 let target_resource = relation
                     .target

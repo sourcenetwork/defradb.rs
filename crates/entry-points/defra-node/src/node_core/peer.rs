@@ -192,6 +192,27 @@ impl NodeCore<'_> {
             .await
     }
 
+    /// Ask every connected peer for the document policy `policy_id`.
+    pub(crate) async fn fetch_policy(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> Result<Vec<defra_p2p_adapter::policy_status::PolicyFetch>> {
+        let (p2p, policy_id) = (self.peer(context)?, policy_id.to_owned());
+        self.at_edge(async move { peer::fetch_policy(&*p2p, &policy_id).await })
+            .await
+    }
+
+    /// The last policy exchange with each peer.
+    pub(crate) async fn policy_exchange_status(
+        &self,
+        context: &RequestContext,
+    ) -> Result<Vec<defra_p2p_adapter::policy_status::PolicyExchangeStatus>> {
+        let p2p = self.peer(context)?;
+        self.at_edge(async move { peer::policy_exchange_status(&*p2p).await })
+            .await
+    }
+
     /// Fetch the history of branchable collection `collection_id` from
     /// connected peers. Go's `SyncBranchableCollection`.
     pub(crate) async fn sync_branchable_collection(

@@ -154,6 +154,19 @@ impl HttpClient {
         self.request_void("POST", &url, Some(&body)).await
     }
 
+    /// Ask every connected peer for the document policy `policy_id`.
+    pub async fn p2p_policy_fetch(&self, policy_id: &str) -> Result<serde_json::Value> {
+        let url = format!("{}/api/v0/p2p/policies/fetch", self.base_url);
+        let body = serde_json::to_string(&serde_json::json!({ "PolicyID": policy_id }))?;
+        self.request_json("POST", &url, Some(&body)).await
+    }
+
+    /// The last policy exchange with each peer.
+    pub async fn p2p_policy_status(&self) -> Result<serde_json::Value> {
+        let url = format!("{}/api/v0/p2p/policies", self.base_url);
+        self.request_json("GET", &url, None).await
+    }
+
     pub async fn p2p_collection_sync_branchable(&self, collection_id: &str) -> Result<()> {
         let url = format!("{}/api/v0/p2p/collections/sync-branchable", self.base_url);
         let body = serde_json::to_string(&serde_json::json!({

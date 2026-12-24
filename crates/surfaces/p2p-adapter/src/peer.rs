@@ -295,6 +295,27 @@ where
         .map_err(refused)
 }
 
+/// Fetch the document policy `policy_id` from every connected peer.
+pub async fn fetch_policy<P>(
+    p2p: &P,
+    policy_id: &str,
+) -> crate::Result<Vec<crate::policy_status::PolicyFetch>>
+where
+    P: P2POperations + ?Sized,
+{
+    p2p.fetch_policy(policy_id).await.map_err(refused)
+}
+
+/// The last policy exchange with each peer.
+pub async fn policy_exchange_status<P>(
+    p2p: &P,
+) -> crate::Result<Vec<crate::policy_status::PolicyExchangeStatus>>
+where
+    P: P2POperations + ?Sized,
+{
+    p2p.policy_exchange_status().await.map_err(refused)
+}
+
 /// Go's `SyncBranchableCollection`: fetch a branchable collection's history.
 pub async fn sync_branchable_collection<P>(p2p: &P, collection_id: &str) -> crate::Result<()>
 where

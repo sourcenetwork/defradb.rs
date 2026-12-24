@@ -179,6 +179,8 @@ pub(crate) fn create_router_with_state_and_body_limits(
             "/collections/sync-versions",
             post(handlers::p2p::sync_versions),
         ) // Go-compatible
+        .route("/policies", get(handlers::p2p::policy_exchange_status))
+        .route("/policies/fetch", post(handlers::p2p::fetch_policy))
         .route("/documents", get(handlers::p2p::list_documents)) // Go-compatible
         .route("/documents", post(handlers::p2p::add_documents))
         .route("/documents", delete(handlers::p2p::remove_documents))

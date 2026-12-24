@@ -351,6 +351,25 @@ pub trait P2POperations: defra_core::thread_bounds::MaybeSendSync {
     /// Sync collection versions (schema definitions) from connected peers via block sync.
     async fn sync_collection_versions(&self, version_ids: Vec<String>) -> P2PResult<()>;
 
+    /// Ask every connected peer for the document policy `policy_id` over the
+    /// policy exchange, and take in what each answers.
+    async fn fetch_policy(
+        &self,
+        _policy_id: &str,
+    ) -> P2PResult<Vec<crate::policy_status::PolicyFetch>> {
+        Err(P2PError::unsupported("policy fetch is unavailable"))
+    }
+
+    /// The last policy exchange with each peer: when, why it failed, and what
+    /// the peer refused of what this node sent.
+    async fn policy_exchange_status(
+        &self,
+    ) -> P2PResult<Vec<crate::policy_status::PolicyExchangeStatus>> {
+        Err(P2PError::unsupported(
+            "policy exchange status is unavailable",
+        ))
+    }
+
     /// Send an explicit document set to one peer, without a subscription.
     ///
     /// `Ok` means the peer acknowledged every listed document's current heads

@@ -140,10 +140,7 @@ impl PolicyIdentity {
                 )));
             }
             let Some(chain) = self.chains.get(&policy.id) else {
-                return Err(AddCollectionError::Policy(format!(
-                    "policyID specified does not exist with acp. PolicyID: {}",
-                    policy.id
-                )));
+                return Err(AddCollectionError::Policy(acp::policy_not_held(&policy.id)));
             };
             let Some(publisher) = &self.publisher else {
                 return Err(AddCollectionError::Policy(format!(

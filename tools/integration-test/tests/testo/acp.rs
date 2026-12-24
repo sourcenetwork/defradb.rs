@@ -85,6 +85,7 @@ mod dac {
         mod exchange;
         mod fork;
         mod incoming_genesis;
+        mod policy_peers;
         mod public_update;
         mod regrant;
         mod replicator;

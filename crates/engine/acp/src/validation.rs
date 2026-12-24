@@ -10,6 +10,14 @@ use crate::DacPolicy;
 ///
 /// # Errors
 /// [`crate::Error::PolicyValidation`], in Go's words.
+/// The refusal of a collection under a policy the node does not hold, with
+/// how to bring the policy to the node.
+pub fn policy_not_held(policy_id: &str) -> String {
+    format!(
+        "policyID specified does not exist with acp. PolicyID: {policy_id}. Bring the policy to this node first: submit the record its owner signed (defradb client acp document policy submit), or fetch it from a connected peer (defradb client p2p policy fetch --policyID {policy_id})"
+    )
+}
+
 pub fn validate_resource_interface(
     policy_id: &str,
     resource_name: &str,
@@ -22,11 +30,7 @@ pub fn validate_resource_interface(
     if resource_name.is_empty() {
         return Err(refused("resource name must not be empty".to_owned()));
     }
-    let policy = policy.ok_or_else(|| {
-        refused(format!(
-            "policyID specified does not exist with acp. PolicyID: {policy_id}"
-        ))
-    })?;
+    let policy = policy.ok_or_else(|| refused(policy_not_held(policy_id)))?;
     policy
         .document_resource(resource_name)
         .map_err(|refusal| refused(refusal.to_string()))
