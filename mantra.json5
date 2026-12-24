@@ -44,12 +44,20 @@
             // configures (a node's shutdown is one caller of it).
             { path: "crates/foundation/workers/", source: "content", pattern: "*.rs" },
             // DB fixtures control encoded priorities, history pages and dependency commits.
+            // The chunk follow and delete checks install a misreporting cutter in memory to
+            // prove a cut refuses a bad hash where a testo client cannot toggle one.
+            { path: "crates/database/db/tests/chunk/", source: "content", pattern: "*/follow.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_delete.rs" },
             { path: "crates/database/db/tests/block/", source: "content", pattern: "*/builder_write_priority_tests.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_history_control.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_block_links.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_embedding_switch.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/dispatch_retry.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/batch_retry.rs" },
+            // The governed-root policy clauses: testo cannot install the merge
+            // validator or drive the local and peer policy-CID patch paths.
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/governance/rooted.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/broadcast_mutator_broadcast.rs" },
             // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
             // The embedded node's tests are already covered by crates/engine/vera-embedded/.
             { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },
@@ -91,6 +99,9 @@
             // the stores and the drain's transaction view test them.
             { path: "crates/engine/storage/", source: "content", pattern: "*.rs" },
             { path: "crates/engine/datastore/", source: "content", pattern: "*.rs" },
+            // Browser client behaviour: no testo client runs the published
+            // browser client, so its wasm tests prove these requirements.
+            { path: "crates/surfaces/wasm/tests/", source: "content", pattern: "*.rs" },
             // A piece store's layout, and the value ceiling a profile sets on it:
             // no testo client constructs a piece store yet, and none configures
             // a store's value ceiling, so the tests drive the store directly.

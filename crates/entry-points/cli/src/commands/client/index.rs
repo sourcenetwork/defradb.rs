@@ -5,6 +5,9 @@ use clap::{Args, Subcommand};
 use super::{validate_identifier, ClientContext};
 use crate::error::{Error, Result};
 
+#[cfg(test)]
+mod field_tests;
+
 /// Manage database indexes
 #[derive(Args, Debug)]
 pub struct IndexArgs {
@@ -92,6 +95,42 @@ impl IndexArgs {
 }
 
 impl IndexNewArgs {
+    /// Parse field descriptions in Go's `name`, `name:ASC` and `name:DESC`
+    /// spelling.
+    fn indexed_fields(&self) -> Result<Vec<schema::IndexedFieldDescription>> {
+        self.fields
+            .iter()
+            .map(|field| {
+                let mut parts = field.split(':');
+                let name = parts.next().unwrap_or_default();
+                let order = parts.next();
+                if parts.next().is_some() {
+                    return Err(Error::ParsingArgument {
+                        name: "fields",
+                        reason: format!("invalid or malformed field description. Field: {field}"),
+                    });
+                }
+                let descending = match order {
+                    None => false,
+                    Some(order) if order.eq_ignore_ascii_case("ASC") => false,
+                    Some(order) if order.eq_ignore_ascii_case("DESC") => true,
+                    Some(order) => {
+                        return Err(Error::ParsingArgument {
+                            name: "fields",
+                            reason: format!(
+                                "invalid ascension order {order:?}; expected ASC or DESC"
+                            ),
+                        })
+                    }
+                };
+                Ok(schema::IndexedFieldDescription {
+                    name: name.to_string(),
+                    descending,
+                })
+            })
+            .collect()
+    }
+
     /// The vector configuration this request carries, if any.
     ///
     /// Deserialized through the same `schema::VectorIndexDescription` serde the
@@ -123,20 +162,25 @@ impl IndexNewArgs {
     /// Execute the index new command
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         validate_identifier(&self.collection)?;
-        for field in &self.fields {
-            validate_identifier(field)?;
+        let fields = self.indexed_fields()?;
+        for field in &fields {
+            validate_identifier(&field.name)?;
         }
 
         let (client, txn) = super::document::write_client(ctx)?;
 
         let response = client
-            .index_create(
+            .index_create_vector_with_build_mode(
                 txn.as_deref(),
                 &self.collection,
-                &self.fields,
+                &fields,
                 self.name.as_deref(),
                 self.unique,
-                self.vector_description()?,
+                self.vector_description()?
+                    .map(serde_json::to_value)
+                    .transpose()?,
+                None,
+                false,
             )
             .await?;
 

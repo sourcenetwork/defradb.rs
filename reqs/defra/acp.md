@@ -518,7 +518,7 @@ After a reconnect or restart, a revocation finalized before a networked DefraDB 
 - **Parents:** ["defra.acp"]
 - **Scenarios:** ["signature::ml_dsa::ml_dsa_bearer_authenticates_over_http"]
 
-A Rust HTTP node accepts a bearer signed with `ML-DSA-65` whose `key_type` is `mldsa65`, `sub` is the hex public key, and `iss` is the matching `did:key` with multicodec `0x1211`. The actor can create and read its own protected document, and an ungranted actor reads nothing. A signature that fails verification receives HTTP 403 with `invalid auth token`.
+A Rust HTTP node accepts a bearer signed with `ML-DSA-65` whose `key_type` is `mldsa65`, in either form: the compact form `new_token` mints by default, whose `kid` names a configured key (`defra.auth.ml_dsa_key_reference`), or the legacy form, whose `sub` is the hex public key and `iss` the matching `did:key` with multicodec `0x1211`. Either way the actor's DID is that `did:key`. The actor can create and read its own protected document, and an ungranted actor reads nothing. A signature that fails verification receives HTTP 403 with `invalid auth token`.
 
 # `defra.acp.nac_collection_scope`: Collections are scoped to their creator
 

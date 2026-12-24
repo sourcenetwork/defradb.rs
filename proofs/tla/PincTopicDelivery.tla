@@ -107,8 +107,8 @@
 \*     is a reach the code allows, not one this model forbids.
 \*   * Time is not modeled: a hold may end at any step, which covers every
 \*     length of the 60 seconds. A publish refreshing a hold is a Hold on a
-\*     node that holds already. The cap on holds (MAX_FANOUT) only leaves a
-\*     publish unheld, which is a Publish with no Hold.
+\*     node that holds already. The cap on holds (fanout_limit, at most
+\*     MAX_FANOUT) only leaves a publish unheld, which is a Publish with no Hold.
 
 EXTENDS Naturals, FiniteSets
 \* Naturals gives the range 2..3; FiniteSets gives Cardinality.
