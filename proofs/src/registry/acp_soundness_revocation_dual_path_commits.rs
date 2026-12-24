@@ -101,27 +101,29 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
-        // A delete keeps the document's ACP object, so the history the node
-        // retains reads under the same decision as before; a purge removes
-        // the object with the history, and a deleted DocID cannot be added
-        // again until then. Truncate is outside this model: it keeps the
-        // object and grants for Go parity and is covered by
-        // go.collection.truncate.acp.
+        // A delete and a purge leave the policy's relationship log alone, so
+        // the history the node retains reads under the same decision as
+        // before, and a document its owner adds again after a purge keeps
+        // its grants; a deleted DocID cannot be added again while its
+        // history is there; the DocID commits to its creator's signature; a
+        // document whose create the log does not hold is nobody's. Truncate
+        // is outside this model: it keeps the grants for Go parity and is
+        // covered by go.collection.truncate.acp.
         family: "ACP soundness + revocation + dual-path commits",
-        name: "INV_NoUnintendedRead: nobody reads a document's history whom its current owner has not let read it, across delete, revocation, purge and re-creation",
+        name: "INV_NoUnintendedRead / INV_IntendedReads / INV_OwnerFixed / INV_NoResurrection: a document's history reads to whom its owner allows and still to them, across delete, revocation, purge and re-creation",
         axis: Tla,
-        anchor: "crates/database/db/src/write/autocommit/helpers.rs register_created_doc; crates/engine/query/src/runner/mutation.rs execute_single_mutation; crates/database/db/src/merge/merge_handler/composite_persist.rs handle_deletion; crates/engine/acp/src/read_access.rs DirectChecker",
-        model_ref: "MC_DeletedHistory_{Green,Red_UnregisterOnDelete,Red_KeepOnPurge,Red_NoFence}.cfg",
+        anchor: "crates/database/db/src/write/autocommit/helpers.rs register_created_doc; crates/engine/query/src/runner/mutation.rs execute_single_mutation; crates/database/db/src/collection/ops/purge.rs DB::purge_documents; crates/database/db/src/block/builder/compute.rs compute_document_blocks_with_access; crates/engine/acp/src/zanzibar/acp/document_acp.rs ZanzibarDocumentACP::check_doc_access",
+        model_ref: "MC_DeletedHistory_{Green,Red_UnregisterOnDelete,Red_ReleaseOnPurge,Red_NoFence,Red_UnboundDocID,Red_UnknownIsPublic}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/acp/dac/deleted_history.rs a_deleted_documents_history_stays_hidden_from_an_actor_without_access, a_delete_committed_in_a_transaction_keeps_the_history_hidden, a_reader_keeps_a_deleted_documents_history_until_revoked, a_purged_document_added_again_takes_no_earlier_grant, a_deleted_documents_history_stays_hidden_after_peer_replication",
+        bound_by: "tools/integration-test/tests/testo/acp/dac/deleted_history.rs a_deleted_documents_history_stays_hidden_from_an_actor_without_access, a_delete_committed_in_a_transaction_keeps_the_history_hidden, a_reader_keeps_a_deleted_documents_history_until_revoked, a_purged_document_added_again_by_its_creator_keeps_its_relationships, a_deleted_documents_history_stays_hidden_after_peer_replication",
     },
     Property {
         family: "ACP soundness + revocation + dual-path commits",
-        name: "DeletedHistory.delete_keeps_access / deleted_history_hidden_from_foreign / owner_reads_deleted_history / reader_keeps_grant_after_delete / revoke_after_delete_denies_reader / unregister_on_delete_leaks / recreate_refused_while_deleted / purged_then_recreated_has_no_reader / purged_document_recreated_by_another_denies_previous_owner / kept_object_carries_the_grant",
+        name: "DeletedHistory.delete_keeps_access / deleted_history_hidden_from_foreign / owner_reads_deleted_history / reader_keeps_grant_after_delete / revoke_after_delete_denies_reader / unknown_is_nobodys / unregister_on_delete_denies_owner / recreate_refused_while_deleted / purged_then_recreated_keeps_reader / purged_then_recreated_hides_from_foreign / release_on_purge_loses_reader",
         axis: Lean,
-        anchor: "crates/engine/query/src/runner/mutation.rs execute_single_mutation; crates/database/db/src/write/autocommit/helpers.rs register_created_doc; crates/engine/acp/src/read_access.rs DirectChecker",
+        anchor: "crates/engine/query/src/runner/mutation.rs execute_single_mutation; crates/database/db/src/collection/ops/purge.rs DB::purge_documents; crates/database/db/src/write/autocommit/helpers.rs register_created_doc; crates/engine/acp/src/zanzibar/acp/document_acp.rs ZanzibarDocumentACP::check_doc_access",
         model_ref: "DeletedHistory (lake build)",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/acp/dac/deleted_history.rs a_deleted_documents_history_stays_hidden_from_an_actor_without_access, a_reader_keeps_a_deleted_documents_history_until_revoked, a_purged_document_added_again_takes_no_earlier_grant",
+        bound_by: "tools/integration-test/tests/testo/acp/dac/deleted_history.rs a_deleted_documents_history_stays_hidden_from_an_actor_without_access, a_reader_keeps_a_deleted_documents_history_until_revoked, a_purged_document_added_again_by_its_creator_keeps_its_relationships",
     },
 ];
