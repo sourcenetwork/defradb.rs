@@ -38,7 +38,9 @@
 \* And what must happen: when registrations race and nothing is deleted, one
 \* of them wins.
 \*
-\* Code this models (defradb.rs):
+\* Code this models (defradb.rs), the store of the fixed-rule LocalDocumentACP
+\* provider, which only tests install now; under a policy a document is bound
+\* to its creator by its first block and the policy's log (CreateGate.tla):
 \*   crates/engine/acp/src/store.rs        AcpStore::register_doc_atomic (the contract)
 \*   crates/engine/acp/src/persistent.rs   PersistentAcpStore::register_doc_atomic,
 \*                                  PersistentAcpStore::delete_doc_tuples

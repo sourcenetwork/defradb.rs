@@ -4,7 +4,11 @@
 \* plans the page on a snapshot: the entries there up to some position. Then
 \* it prepares the page outside any transaction: a kind of work that needs
 \* something from the network, such as an embedding for a chunk, fetches it
-\* now. Then it applies the page in a transaction, and truncates the log
+\* now, and the judgements a policy's log owes documents offer their heads to
+\* the collection's replicators again (offer_again, called from the documents'
+\* prepare in crates/database/db/src/access/documents/owed.rs). An offer
+\* registers a retry marker, so making it twice after a crash is harmless;
+\* this model counts it with the fetches. Then it applies the page in a transaction, and truncates the log
 \* through the position it planned. The transaction may lose a race and run
 \* again; it runs on what was prepared and never fetches.
 \*

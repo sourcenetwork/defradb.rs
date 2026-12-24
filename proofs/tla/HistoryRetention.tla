@@ -47,7 +47,10 @@
 \*   removed blindly, a validated owner scan deciding each delete, through
 \*   crate::docid::map::block_has_owners); and the merge's publication check
 \*   crates/database/db/src/merge/merge_handler/history.rs composite_was_applied,
-\*   which reads the priority index entries the prune keeps; and the version
+\*   which reads the priority index entries the prune keeps, and, for a block of
+\*   a document under a policy, whether the block is kept apart (held with a
+\*   verdict that does not count, so a peer sending it again adds nothing),
+\*   which no prune touches; and the version
 \*   read crates/database/db/src/read/versioned.rs
 \*   VersionedFetcher::collect_blocks_to_genesis and refuse_pruned.
 EXTENDS Naturals, FiniteSets

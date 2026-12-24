@@ -14,7 +14,8 @@
 \* counts from queueing, so that wait is spent from it.
 \* Correspondence: crates/database/db/src/write/prepare/embedding_batches.rs
 \* resolve_in_windows; crates/database/db/src/write/prepare.rs resolve_inputs
-\* (try_join of the signature, embedding and other inputs);
+\* (try_join of the signature, embedding, relationship-operation and other
+\* inputs; only the embedding windows are this model's);
 \* crates/building-blocks/inputs/src/service.rs Service::get_many.
 EXTENDS Naturals, FiniteSets
 

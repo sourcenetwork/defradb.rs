@@ -18,6 +18,10 @@ rewrite-closure semantics for:
 The separate positive fragment omits `Difference` and proves the monotonic
 revocation/removal law.  That law is false for arbitrary expressions containing
 difference: removing a tuple from the subtract side can intentionally grant.
+The checker this models is the `zanzibar` crate's, which now decides node
+access control (NAC) alone. Document access under a policy is decided by
+acp.rs's evaluator over the view its relationship log writes; acp.rs carries
+its own models of that evaluator, and this file says nothing about it.
 -/
 
 namespace Acp

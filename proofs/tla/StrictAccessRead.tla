@@ -10,6 +10,11 @@
 \* run first, and only a check still unanswered after them is a failure here.
 \* A check can also break for another reason (a storage error, a malformed
 \* answer); that is no answer either.
+\* The remote provider whose waits these late answers came from was removed
+\* with Vera: on this branch the provider is local (ZanzibarDocumentACP over
+\* the log's view), so a check fails to answer only for a reason of the
+\* second kind. The model keeps both kinds; the strict read's rules are
+\* unchanged.
 \*
 \* By default a row whose check failed is dropped and the scan goes on (fail
 \* closed): the caller sees fewer rows than it may, and no error. That stays

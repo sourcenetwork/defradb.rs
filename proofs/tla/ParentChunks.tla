@@ -1,4 +1,8 @@
 ---- MODULE ParentChunks ----
+\* Under a policy the node judges with its relationship log no chunk is ever
+\* deleted (crates/database/db/src/chunk/peer_delete.rs): chunks are kept and
+\* the visibility rule hides those the parent's counting text does not use.
+\* This model is of a parent with no policy.
 \* The story: an article has a long text field marked `@chunk`. defradb keeps
 \* one small chunk document per piece of the text. Writers update the article's
 \* text or delete the article, several at the same time. Each write is one

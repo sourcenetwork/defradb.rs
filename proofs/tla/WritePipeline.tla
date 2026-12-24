@@ -29,7 +29,12 @@
 \* memo and is never retried by the engine; it mints its keys directly
 \* (BatchMutator::create_as and update_as, the branch without a memo). Nor are
 \* the heads an update builds on: a head set is a blind merge, so two updates
-\* on the same heads both commit and both become heads.
+\* on the same heads both commit and both become heads. Nor is the create's
+\* operation in its policy's relationship log (record_create in create.rs):
+\* its request names the document's ID, which comes from the blocks and so
+\* from the keys, and chains after the operation the request wrote before it,
+\* so it is asked of the memo in a later wave than the keys, signed outside
+\* the attempt (resolve_inputs in prepare.rs, its RelationshipOperation kind).
 \*
 \* Code it models (crates/database/db/src/write):
 \*   create.rs              embed, identity, seed_identity, memo_identity (the memo ordinal keeps the short ID), prepare_keys, compute, compute_many, persist

@@ -15,6 +15,10 @@
 \* Rust it models:
 \*   crates/engine/acp/src/local.rs check and add/delete relationship
 \*   crates/engine/acp/src/persistent.rs tuple put/delete/has
+\* These are the fixed-rule LocalDocumentACP provider and its store, which only
+\* tests install now. A node under a policy keeps its tuples as the policy's
+\* relationship log, where a revocation that reaches a node takes the tuple
+\* out of the view it reads (remove-wins); no repository model covers the log.
 EXTENDS FiniteSets
 \* FiniteSets is the standard set library; only plain set operations are used.
 
