@@ -15,6 +15,10 @@
             // Deferred index fixtures check pending keys on cleanup and
             // legacy whole-key position records during a drain or rebuild.
             { path: "crates/database/db/src/index/deferred/", source: "content", pattern: "*.rs" },
+            // These DB tests cover arrival retention, marking and visibility.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
+            { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },
@@ -40,12 +44,20 @@
             // configures (a node's shutdown is one caller of it).
             { path: "crates/foundation/workers/", source: "content", pattern: "*.rs" },
             // DB fixtures control encoded priorities, history pages and dependency commits.
+            // The chunk follow and delete checks install a misreporting cutter in memory to
+            // prove a cut refuses a bad hash where a testo client cannot toggle one.
+            { path: "crates/database/db/tests/chunk/", source: "content", pattern: "*/follow.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_delete.rs" },
             { path: "crates/database/db/tests/block/", source: "content", pattern: "*/builder_write_priority_tests.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_history_control.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_block_links.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_embedding_switch.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/dispatch_retry.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/batch_retry.rs" },
+            // The governed-root policy clauses: testo cannot install the merge
+            // validator or drive the local and peer policy-CID patch paths.
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/governance/rooted.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/broadcast_mutator_broadcast.rs" },
             // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
             // The embedded node's tests are already covered by crates/engine/vera-embedded/.
             { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },

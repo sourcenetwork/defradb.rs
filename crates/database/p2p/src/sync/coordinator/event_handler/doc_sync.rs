@@ -7,12 +7,12 @@ use futures::future::join_all;
 use super::super::authorizer::AccessAuthorizer;
 use super::super::dag_context::{block_context_from_data, DagFetchContext};
 use super::super::SyncCoordinator;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, DOC_SYNC_FAILED_MESSAGE};
 use crate::message::{DocSyncItem, DocSyncReply, DocSyncRequest, MAX_DOC_IDS};
 use crate::signing::sign_with_transport;
 use crate::sync::doc_sync_continuation::DocSyncExpectation;
 use crate::sync::doc_sync_ids::{
-    check_doc_id_limit, page_with_followers, snapshot, with_followers, DocIdPage,
+    check_doc_id_limit, page_with_followers, snapshot, with_followers, DocIdPage, FollowerError,
 };
 use crate::transport::{DynResponseToken, P2PTransport, PeerId};
 
@@ -159,7 +159,7 @@ impl SyncCoordinator {
         };
 
         let page = if request.paging {
-            page_with_followers(
+            match page_with_followers(
                 self.subscriptions.head_provider.as_ref(),
                 &request.doc_ids,
                 request.followers_only,
@@ -167,6 +167,19 @@ impl SyncCoordinator {
                 page_size,
             )
             .await
+            {
+                Ok(page) => page,
+                Err(error) => {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        error = %error,
+                        "Failed to find documents following a DocSync document"
+                    );
+                    let reply = DocSyncReply::error(&request.message_id, DOC_SYNC_FAILED_MESSAGE);
+                    self.send_doc_sync_reply(&peer_id, token, reply).await?;
+                    return Err(error);
+                }
+            }
         } else {
             let doc_ids = match with_followers(
                 self.subscriptions.head_provider.as_ref(),
@@ -177,14 +190,30 @@ impl SyncCoordinator {
             {
                 Ok(doc_ids) => doc_ids,
                 Err(refusal) => {
-                    tracing::warn!(
-                        peer_id = %peer_id,
-                        doc_ids_count = refusal.count(),
-                        max = max_doc_ids,
-                        error = %refusal,
-                        "DocSyncRequest exceeds configured doc ID limit, rejecting"
-                    );
-                    return Err(refusal.into());
+                    let error = match refusal {
+                        FollowerError::TooMany(refusal) => {
+                            tracing::warn!(
+                                peer_id = %peer_id,
+                                doc_ids_count = refusal.count(),
+                                max = max_doc_ids,
+                                error = %refusal,
+                                "DocSyncRequest exceeds configured doc ID limit, rejecting"
+                            );
+                            Error::from(refusal)
+                        }
+                        FollowerError::Lookup(error) => {
+                            tracing::warn!(
+                                peer_id = %peer_id,
+                                error = %error,
+                                "Failed to find documents following a DocSync document"
+                            );
+                            let reply =
+                                DocSyncReply::error(&request.message_id, DOC_SYNC_FAILED_MESSAGE);
+                            self.send_doc_sync_reply(&peer_id, token, reply).await?;
+                            return Err(error);
+                        }
+                    };
+                    return Err(error);
                 }
             };
             DocIdPage {

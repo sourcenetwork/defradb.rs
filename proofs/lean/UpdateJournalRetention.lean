@@ -18,7 +18,7 @@ not missing" (the oldest kept row is past the next cursor) means the same
 thing as "the next row was dropped".
 
 Rust owners: crates/database/db/src/event/update_retention.rs (drop_rows,
-oldest_row, missing_row) and crates/database/db/src/event/updates.rs (read,
+drop_through, oldest_row, missing_row) and crates/database/db/src/event/updates.rs (read,
 rows, scanned).
 -/
 

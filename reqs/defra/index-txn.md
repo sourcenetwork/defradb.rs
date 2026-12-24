@@ -68,6 +68,13 @@ A unique composite index allows several documents with null in either or both fi
 
 A filter with `_eq` on the first field of a composite index and `_none` on its second (array) field uses the index to narrow by the first field, applies `_none` to the fetched documents, and returns the same documents as without the index (sourcenetwork/defradb#3401). `_none` on the second field alone does not use the index and still returns the right documents. The indexed `_eq` plus `_none`-on-a-later-field shape is also covered, without an unindexed twin, by `go.index.array.composite` (`index::array_composite::array_composite_index_with_filter_on_indexed_array_using_none_should_use_index`). An empty array also matches `_none`, including when the first field uses the composite index.
 
+# `defra.index.query.composite-prefix-scan`: A match on a composite index's leading fields reads them all
+
+- **Parents:** ["go.index.query"]
+- **Scenarios:** ["index::query_with_composite_index_partial_match::join_through_a_foreign_key_that_leads_a_composite_index_returns_every_child", "index::query_with_composite_index_partial_match::filter_through_a_relation_whose_foreign_key_leads_a_composite_index_returns_every_match"]
+
+A read of a composite index that gives values for only its leading fields finds every document whose leading fields match. This covers the reads no filter asks for by name: a relation join looking a parent's children up by the foreign key and a filter through that relation. When `Book` declares `@index(includes: [{field: "_authorID"}, {field: "title"}])`, joining `Author { books { title } }` returns each author's books, `Book(filter: {author: {name: {_eq: "Ann"}}})` returns Ann's books, and neither fails with `index iteration error: index key missing doc short ID suffix`. A match naming every field of the index returns every entry whose indexed fields match: one document for a unique index, and every document that shares those values for a non-unique one.
+
 # `go.index.query.combined`: Indexed and non-indexed conditions together
 
 - **Parents:** ["go.index.query"]
@@ -313,6 +320,34 @@ With `type User { name: String @index(unique: true) age: Int }`, an explicit tra
 
 `NewIndex` with the same fields, in the same order and with the same directions, and the same kind as an index the collection already lists (an ordered index with the same uniqueness, or a vector index with the same configuration once the defaults fill its unset HNSW parameters: a zero parameter or no `HNSW` block is the same as the defaults) fails with `index with the same definition already exists. Name: User_name_ASC`, naming the existing index, and creates nothing. This holds whether the new index's name is generated or given, and whether the existing index came from `NewIndex` or from an `@index` directive. A given name that is already taken fails first with `index with name already exists. Name: <name>`. An index that differs in any field, the field order, a direction or uniqueness is created, and so is a vector index with a different metric or HNSW parameter. The unlisted index the node adds on its own for a primary relation's `_<name>ID` field does not count. The refusal applies to index creation requests (`NewIndex`, inside a transaction or not); the node's reconcile API for embedders (`ensure_ordinary_index`) still defines its stable name beside an index of the same definition. Go instead creates a copy named `User_name_ASC_2`; Rust refuses it because the copy only doubles every write's index maintenance.
 
+# `defra.index.cli.new-output`: `client index new` prints Go's public JSON shape
+
+- **Parents:** ["go.index.definition.create"]
+- **Scenarios:** ["index::new_output::client_index_new_prints_the_public_json_shape", "index::new_output::client_index_new_preserves_vector_configuration", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_new_prints_gos_key_order", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_list_prints_gos_key_order", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_list_without_collection_prints_gos_collection_map"]
+
+`defradb client index new` prints the server's index description, as Go's CLI does: `Name`, `ID`, `Fields` (each with `Name` and `Descending`), `Kind`, `KindDescription` and `Unique`, in that key order. Ordered create-response kind descriptions include `Unique` and the same `Fields`, in that order; vector create responses include their field names followed by their vector configuration, as Go declares `VectorIndexDescription`. `defradb client index list`, with or without `--collection`, prints Go's `{CollectionName, Description, Execution}` entries in that key order, matching the server's inner key order; unscoped `client index list` prints its outer collection map with collection names sorted.
+
+# `defra.index.cli.new-directions`: `client index new` accepts field directions
+
+- **Parents:** ["go.index.definition.create"]
+- **Scenarios:** ["index::new_output::client_index_new_preserves_descending_fields", "index::new_output::client_index_new_accepts_explicit_case_insensitive_directions"]
+
+For ordered indexes, `defradb client index new` fields accept `name`, `name:ASC` or `name:DESC`, with case-insensitive directions and ASC as the default. A direction reaches the stored definition, including through autocommit HTTP, and subsequent listings retain it. A descending vector field is refused as in `defra.index.vector.direction`.
+
+# `defra.index.cli.new-refusals`: `client index new` refuses malformed field directions
+
+- **Parents:** ["go.index.definition.create"]
+- **Scenarios:** ["index::new_output::malformed_index_field_directions_are_refused", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_new_refusal_echoes_the_error_prefix"]
+
+An invalid direction fails with `Error: invalid order: expected ASC or DESC. Field: <input>`; more than one colon fails with `Error: invalid or malformed field description. Field: <input>`. Neither refusal creates an index.
+
+# `defra.index.http.listing-fields`: Index listings carry fields only at the top level
+
+- **Parents:** ["go.index.definition.list"]
+- **Scenarios:** ["index::new_output::http_index_listings_omit_kind_description_fields", "index::new_output::http_txn_index_listing_for_permitted_member_omits_kind_description_fields"]
+
+An ordered index listing's top-level `Fields` carry directions, and its `KindDescription` contains the existing configuration without an additional `Fields` member. This deliberately differs from Go's listing, whose `KindDescription` also includes `Fields`; clients can use the top-level `Fields`. This holds for both collection-scoped and all-collection HTTP listings. Collection-scoped listings also preserve this shape in explicit transactions.
+
 # `go.txn.definitions.commit-visible`: Committed definition changes take effect
 
 - **Parents:** ["go.txn.definitions"]
@@ -357,6 +392,13 @@ A transaction can query its patched schema immediately. Outside it, the original
 
 `VerifySignature` inside a transaction checks NAC `SignatureVerify`, reads the block and checks document access as the caller, all at the transaction's view, its own writes included. With a `users` policy whose `read` is `reader`, a document that identity 1 creates in a transaction begun anonymously is registered to identity 1 there, before the transaction commits, so it is not public: the anonymous caller verifying the signature of its composite block in that transaction gets `missing permission`. The block's collection is found at the transaction's view too: when the protected collection itself is created in the transaction, the same anonymous verification gets `missing permission`, never a signature served without a document access check.
 
+# `defra.txn.indexes.list-all`: Listing every collection's indexes inside a transaction
+
+- **Parents:** ["go.txn.indexes"]
+- **Scenarios:** ["crates/surfaces/http/tests/index_txn_listing.rs::an_unscoped_listing_in_a_transaction_sees_its_own_index_until_commit", "crates/surfaces/http/tests/index_txn_listing.rs::a_dropped_index_is_gone_inside_its_transaction_until_discard"]
+
+An unscoped index listing (HTTP `GET /api/v0/collections/indexes`, the CLI's `client index list` without `--collection`) given a transaction (`x-defradb-tx`) lists each collection's active definition's indexes as that transaction sees them, as Go's `ensureContextTxn` does: an index created in the transaction is listed and one deleted in it is gone, while a listing outside the transaction still returns the committed indexes until it commits; a discarded transaction leaves the committed listing unchanged. Go's unscoped listing also walks inactive collection versions, so an index dropped on the active version can survive on an old one there; Rust deliberately lists only each collection's active definition, matching its autocommit and scoped listings. The answer is Go's object keyed by collection name, with collections that have no index left out. NAC checks node permission `list-index` in the transaction.
+
 # `defra.txn.indexes.list-all-encrypted`: Listing every encrypted index inside a transaction
 
 - **Parents:** ["go.txn.indexes"]
@@ -376,7 +418,7 @@ A transaction can query its patched schema immediately. Outside it, the original
 - **Parents:** ["defra.bm25"]
 - **Scenarios:** ["index::dynamic_fulltext::a_populated_collection_gains_lists_and_loses_a_fulltext_index", "index::dynamic_fulltext::a_fulltext_backfill_resumes_after_restart_and_indexes_writes_made_while_gated", "index::dynamic_fulltext::fulltext_creation_validates_requests", "index::dynamic_fulltext::sdl_index_can_be_replaced_with_a_transactional_index_using_defaults", "index::dynamic_fulltext::fulltext_creation_requires_node_authorization"]
 
-The native scope operations and `POST /api/v0/collections/{name}/indexes` accept a `FullText` configuration on one `String` field, with `Language` defaulting to `english`, `K1` to `1.2` and `B` to `0.75`. The definition is added to the existing collection without changing its identity or documents, and the existing bounded, checkpointed backfill indexes the documents already stored. Writes made while the backfill is building maintain the index themselves. `ListIndexes` reports kind `2`, the configuration, the canonical name `__fulltext__:field` and the backfill action state; it reports the index ready only after backfill completes, and after a restart an unfinished build remains building until it resumes. `BM25(query:, fields:)` reads the dynamic index once backfill completes, including after reopen. An explicit name must match the canonical name. Listing and deletion also include indexes declared with SDL `@fulltext`. `DELETE /api/v0/collections/{name}/indexes/__fulltext__:field` accepts the listed canonical name, removes the definition and entries, and a reopen does not reconstruct it. Collection reads and index creation check `get-collection` and `create-index`, listing checks `list-indexes`, and removal checks `delete-index`.
+The native scope operations and `POST /api/v0/collections/{name}/indexes` accept a `FullText` configuration on one `String` field, with `Language` defaulting to `english`, `K1` to `1.2` and `B` to `0.75`. The HTTP create response reports `Kind: 2` with `FieldName`, `Language`, `K1` and `B` in `KindDescription`, without a nested `Fields` member. The definition is added to the existing collection without changing its identity or documents, and the existing bounded, checkpointed backfill indexes the documents already stored. Writes made while the backfill is building maintain the index themselves. `ListIndexes` reports kind `2`, the configuration, the canonical name `__fulltext__:field` and the backfill action state; it reports the index ready only after backfill completes, and after a restart an unfinished build remains building until it resumes. `BM25(query:, fields:)` reads the dynamic index once backfill completes, including after reopen. An explicit name must match the canonical name. Listing and deletion also include indexes declared with SDL `@fulltext`. `DELETE /api/v0/collections/{name}/indexes/__fulltext__:field` accepts the listed canonical name, removes the definition and entries, and a reopen does not reconstruct it. Collection reads and index creation check `get-collection` and `create-index`, listing checks `list-indexes`, and removal checks `delete-index`.
 
 The path uses the existing `IndexDropBackfill.tla`, `IndexBuildGateClose.tla` and `IndexMaintenanceConsistency.tla` models; a dynamic full-text index gets a fresh retired-sequence ID like every other created index, and its backfill and removal use the same validated definition and checkpoint owners as ordered and vector indexes.
 
