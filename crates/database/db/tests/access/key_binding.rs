@@ -265,7 +265,7 @@ fn b_key_is_withheld_before_any_crafted_block() {
 }
 
 #[test]
-#[ignore = "the genesis is merged with no create held, (B's key, it) is recorded, and the unregistered document makes N serve B's key to Mallory and to an anonymous peer"]
+#[ignore = "the genesis is merged with no create held and its document is recorded as an owner of B's key; N withholds the key itself from Mallory and from an anonymous peer"]
 fn a_genesis_whose_create_never_arrived_does_not_release_a_named_key() {
     workers::block_on(async {
         let holder = holder().await;
@@ -284,7 +284,7 @@ fn a_genesis_whose_create_never_arrived_does_not_release_a_named_key() {
 }
 
 #[test]
-#[ignore = "the genesis pinning an operation N does not hold is merged, (B's key, it) is recorded, and N serves B's key to Mallory and to an anonymous peer"]
+#[ignore = "the genesis pinning an operation N does not hold is merged and its document is recorded as an owner of B's key; N withholds the key itself from Mallory and from an anonymous peer"]
 fn a_genesis_waiting_on_an_unknown_pin_does_not_release_a_named_key() {
     workers::block_on(async {
         let holder = holder().await;
@@ -305,7 +305,7 @@ fn a_genesis_waiting_on_an_unknown_pin_does_not_release_a_named_key() {
 }
 
 #[test]
-#[ignore = "Mallory's own registered document, whose genesis names B's key, is recorded as its owner and N serves B's key to Mallory"]
+#[ignore = "Mallory's own document, whose genesis names B's key, is recorded as an owner of it and N serves B's key to Mallory (an anonymous peer is refused it)"]
 fn a_document_of_ones_own_does_not_release_a_key_it_names() {
     workers::block_on(async {
         let holder = holder().await;
@@ -329,7 +329,7 @@ fn a_document_of_ones_own_does_not_release_a_key_it_names() {
 }
 
 #[test]
-#[ignore = "a block void at the time it arrives (its author revoked after its pin) still records its document as an owner of the key it names"]
+#[ignore = "a block void when it arrives (its author revoked after the operation it pins) still records its document as an owner of the key it names"]
 fn a_void_block_records_no_key() {
     workers::block_on(async {
         let holder = holder().await;

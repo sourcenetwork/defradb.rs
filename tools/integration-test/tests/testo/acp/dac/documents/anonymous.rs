@@ -18,7 +18,8 @@ const NODE_SEED: u64 = 41;
 /// The node's own identity, as a caller.
 const NODE: u64 = NODE_IDENTITY_BASE + NODE_SEED;
 
-const ANONYMOUS_REFUSED: &str = "is refused: a caller with no identity does not finalize the document in the relationship log";
+const ANONYMOUS_REFUSED: &str =
+    "is refused: a caller with no identity does not finalize the document in the relationship log";
 
 fn run(actions: Vec<Action>) {
     TestCase {

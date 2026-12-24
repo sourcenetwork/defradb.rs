@@ -578,23 +578,26 @@ mod tests {
         );
     }
 
+    /// A block written at a collection's first version still names that
+    /// version once the schema moved on, and is classified under the
+    /// collection's policy, which every version shares: a stranger and an
+    /// anonymous peer may not read it.
     #[nuclei::test]
-    async fn a_bound_policy_governs_blocks_retained_at_the_previous_version() {
-        let owner =
-            identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
+    async fn a_block_retained_at_an_earlier_version_keeps_the_collections_policy() {
         let stranger =
             identity::Did::new("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR").unwrap();
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let db = Arc::new(DB::from_arc(store.clone()).unwrap());
-        let context = defra_core::RequestContext::default().with_identity(Some(owner.to_string()));
+        let context = defra_core::RequestContext::ambient();
         db.add_collection(
             &context,
-            r#"type User @governed(root: "users-root") { name: String }"#,
+            r#"type User @policy(id: "users-policy", resource: "users") { name: String }"#,
         )
         .await
         .unwrap();
-        let collection = db.get_collection("User").unwrap().unwrap();
-        let mut document = Document::new(collection.schema_arc());
+        let first = collection(&db, "User").await;
+        let collection_arc = db.get_collection("User").unwrap().unwrap();
+        let mut document = Document::new(collection_arc.schema_arc());
         document.set("name", "Alice").unwrap();
         let created = AutoCommitMutator::new(db.clone())
             .create("User", document)
@@ -602,33 +605,31 @@ mod tests {
             .unwrap();
         let bytes = created.commit_block.expect("created block bytes");
         let cid = created.commit_cid.expect("created block CID");
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/User/Fields/-","value":{"Name":"email","Kind":"String"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+        let active = collection(&db, "User").await;
+        assert_ne!(active.version_id, first.version_id, "the schema moved on");
 
         let acp: Arc<dyn DocumentACP> = Arc::new(ZanzibarDocumentACP::new(Arc::new(
             PersistentZanzibarStore::from_store(store),
         )));
         db.set_document_acp(acp.clone());
-        db.patch_collection(
-            &context,
-            r#"[{"op":"add","path":"/User/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
-            None,
-        )
-        .await
-        .unwrap();
-
         let classifier = DbBlockClassifier::new(db);
         let BlockClass::Data(meta) = classifier.classify(&cid, &bytes).await else {
             panic!("the retained block must be attributed");
         };
+        assert_eq!(meta.collection_id, active.collection_id);
         assert_eq!(
             meta.policy,
             Some(("users-policy".to_string(), "users".to_string()))
         );
 
         let gate = DbBlockReadGate::new(acp);
-        assert!(
-            gate.may_read(&Identity::Authenticated(owner), &meta).await,
-            "the binding caller owns the retained document"
-        );
         assert!(
             !gate
                 .may_read(&Identity::Authenticated(stranger), &meta)

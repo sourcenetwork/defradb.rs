@@ -209,11 +209,13 @@ where
 
     /// The policy that currently governs `version`'s collection.
     ///
-    /// A bound policy lives on the active version, while retained document
-    /// blocks still name the policy-less version that created them. Resolve
-    /// by stable collection ID so serving and verification enforce the active
-    /// binding. An older policy is kept when the cache holds no newer one, so
-    /// a missing active version never turns a protected lineage public.
+    /// Retained document blocks name the version that wrote them, while the
+    /// collection may have moved on to a later version. A collection's policy
+    /// is set when it is defined and cannot be changed, so every version
+    /// shares it; resolving by stable collection ID reads it from the active
+    /// version, and `version`'s own policy is kept when the cache holds no
+    /// active version, so a missing active version never turns a protected
+    /// lineage public.
     pub fn effective_policy_for_version(
         &self,
         version: &schema::CollectionVersion,

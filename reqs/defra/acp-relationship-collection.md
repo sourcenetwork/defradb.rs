@@ -2,7 +2,7 @@
 
 - **Parents:** ["defra.acp"]
 
-With document ACP, every DAC policy has one relationship collection: a log of signed, immutable operations that grant and revoke relations, create documents, and bump collections to a later policy revision. Nothing in it is changed or removed. Which relationships hold is a function of the operations the node holds, computed by fixed rules (who may grant what, a revocation cancelling every grant it had not seen, a revocation or a bump withdrawing tentative work it had not seen), and the permission checks of every read and write decide from that. Collections without a policy and node access control are unchanged. Operations are kept on one node for now: none is exchanged with peers.
+With document ACP, every DAC policy has one relationship collection: a log of signed, immutable operations that grant and revoke relations, create documents, and bump collections to a later policy revision. Nothing in it is changed or removed. Which relationships hold is a function of the operations the node holds, computed by fixed rules (who may grant what, a revocation cancelling every grant it had not seen, a revocation or a bump withdrawing tentative work it had not seen), and the permission checks of every read and write decide from that. Collections without a policy and node access control are unchanged. A node exchanges its operations with the peers it replicates the policy's collections with (`defra.acp.exchange`), and an operation it attested for a caller whose key it does not hold stays on it (`defra.acp.exchange.attested`).
 
 # `defra.acp.relationship_collection.operation`: An operation is a signed block and the document it links
 
