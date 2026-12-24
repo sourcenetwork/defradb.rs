@@ -1,6 +1,7 @@
 use super::SweepPage;
 use crate::index::pages::PAGE_ITEMS;
 use crate::DB;
+use defra_core::view_block::GroupingId;
 use storage::corekv::{IterOptions, Key};
 use storage::keys::datastore::ViewCacheKey;
 use storage::keys::view::{ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewTreeRootKey};
@@ -198,7 +199,7 @@ fn rows_stored_before_generations_are_swept() {
 async fn write_local_keys(db: &DB, view: u32, id: u64) {
     let txn = db.new_txn(false).await.unwrap();
     let (headstore, datastore) = (txn.headstore().unwrap(), txn.datastore().unwrap());
-    for group in [[1u8; 32], [2u8; 32]] {
+    for group in [GroupingId([1; 32]), GroupingId([2; 32])] {
         let head = ViewGroupHeadKey::new(view, id, group).bytes();
         headstore.set(&head, b"head").await.unwrap();
         let position = ViewPositionKey::new(view, id, group, 0).bytes();
