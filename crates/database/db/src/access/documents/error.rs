@@ -47,6 +47,11 @@ pub enum DocumentError {
     #[error("the stamp of document {doc_id} by {author} is refused: its author does not finalize the document in the relationship log")]
     NotFinalizer { doc_id: String, author: String },
 
+    /// A stamp asked for with no caller identity, when a grant to everyone
+    /// does not give `finalize` on the document.
+    #[error("the stamp of document {doc_id} by an anonymous caller is refused: a caller with no identity does not finalize the document in the relationship log")]
+    AnonymousNotFinalizer { doc_id: String },
+
     #[error(transparent)]
     NoAuthor(#[from] NoAuthor),
 

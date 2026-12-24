@@ -1,6 +1,7 @@
 //! An explicit finalize: an empty block on top of a document's heads, pinning
 //! the log's heads, by a finalizer of the document; a caller who does not
-//! finalize it in the log the transaction reads is refused. In a document whose
+//! finalize it in the log the transaction reads is refused, and a caller with
+//! no identity is decided as everyone. In a document whose
 //! create is final it is a stamp, and vouches for every block beneath it
 //! whose author its pinned view accepts as a writer.
 //!
@@ -107,19 +108,33 @@ where
                 // Decided on the log this transaction reads, so a revocation
                 // that commits first aborts the stamp and the re-run refuses.
                 let log = current(&Stores::of(&systemstore), &policy_id).await?;
+                // A caller with no identity is decided as everyone, as its
+                // update is, though the node writes the stamp as itself.
+                let anonymous = context.identity().is_none_or(str::is_empty);
+                let decided = if anonymous {
+                    super::share::EVERYONE.to_owned()
+                } else {
+                    author.clone()
+                };
                 let finalizes = log
                     .state
-                    .holds_permission(&doc_id, &author, FINALIZE)
+                    .holds_permission(&doc_id, &decided, FINALIZE)
                     .map_err(|e| crate::access::relationships::RelationshipError::Judge {
                         policy_id: policy_id.clone(),
                         reason: e.to_string(),
                     })?;
                 if !finalizes {
-                    return Err(DocumentError::NotFinalizer {
-                        doc_id: doc_id.clone(),
-                        author: author.clone(),
-                    }
-                    .into());
+                    let refused = if anonymous {
+                        DocumentError::AnonymousNotFinalizer {
+                            doc_id: doc_id.clone(),
+                        }
+                    } else {
+                        DocumentError::NotFinalizer {
+                            doc_id: doc_id.clone(),
+                            author: author.clone(),
+                        }
+                    };
+                    return Err(refused.into());
                 }
                 let access = db
                     .block_access(&collection, &systemstore, &context, doc_ref.doc_short_id)

@@ -120,6 +120,7 @@ mod dac {
     mod relation_filters;
     mod relation_objects;
     mod documents {
+        mod anonymous;
         mod common;
         mod demo;
         mod encrypted;
