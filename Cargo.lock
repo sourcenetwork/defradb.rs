@@ -5903,6 +5903,7 @@ dependencies = [
  "ciborium",
  "cid",
  "crdt",
+ "crypto",
  "cursor",
  "datastore",
  "defra-core",

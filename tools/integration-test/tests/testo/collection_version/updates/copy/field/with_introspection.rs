@@ -98,6 +98,10 @@ fn collection_version_updates_copy_field_introspection_with_remove_id_and_replac
                                 },
                             },
                             {
+                                "name": "_creator",
+                                "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                            },
+                            {
                                 "name": "_deleted",
                                 "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
                             },
@@ -129,6 +133,7 @@ fn collection_version_updates_copy_field_introspection_with_remove_id_and_replac
             }
             .into(),
         ],
+        // Deviates from Go: defradb.rs adds the `_creator` system field to every collection type (`defra.query.simple.creator`), so an introspected field list names it before `_deleted`.
         ..Default::default()
     }
     .execute();

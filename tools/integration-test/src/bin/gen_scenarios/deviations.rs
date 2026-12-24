@@ -32,6 +32,9 @@ enum Edit {
     /// resource that names `read`, with `read`'s expression
     /// (`super::required_permissions`).
     RequiredPermissions,
+    /// Every introspected list of a collection type's fields that names
+    /// `_deleted` also names `_creator`, a `String`, just before it.
+    CreatorField,
 }
 
 const BRANCHABLE: &[Edit] = &[
@@ -118,25 +121,38 @@ const BY_OP: &[(&str, &[Edit], &str)] = &[
     ),
 ];
 
+const CREATOR_FIELD: &[Edit] = &[Edit::CreatorField];
+
+const CREATOR_FIELD_REASON: &str = "defradb.rs adds the `_creator` system field to every \
+     collection type (`defra.query.simple.creator`), so an introspected field list names it before \
+     `_deleted`.";
+
+/// Deviations of every scenario whose steps they change.
+const ALWAYS: &[(&[Edit], &str)] = &[(CREATOR_FIELD, CREATOR_FIELD_REASON)];
+
 /// Applies the deviation of scenario `id`, then that of every op its `steps`
 /// run, to `steps`, the corpus steps in wire form, and returns the reason of
 /// each that changed them; none, and `steps` untouched, when there is none.
 pub fn apply(id: &str, steps: &mut [Value]) -> Vec<&'static str> {
-    let by_id = ENTRIES.iter().filter(|(entry, _, _)| *entry == id);
+    let by_id = ENTRIES
+        .iter()
+        .filter(|(entry, _, _)| *entry == id)
+        .map(|(_, edits, reason)| (*edits, *reason));
     let by_op: Vec<_> = BY_OP
         .iter()
         .filter(|(op, _, _)| steps.iter().any(|step| has_op(step, op)))
+        .map(|(_, edits, reason)| (*edits, *reason))
         .collect();
     let mut reasons = Vec::new();
-    for (_, edits, reason) in by_id.chain(by_op) {
+    for (edits, reason) in by_id.chain(by_op).chain(ALWAYS.iter().copied()) {
         let before = steps.to_vec();
-        for edit in *edits {
+        for edit in edits {
             for step in steps.iter_mut() {
                 edit_step(edit, step);
             }
         }
         if steps != before.as_slice() {
-            reasons.push(*reason);
+            reasons.push(reason);
         }
     }
     reasons
@@ -155,6 +171,10 @@ fn edit_step(edit: &Edit, step: &mut Value) {
         if has_op(step, "query.benchmarkIndex") {
             benchmark_factor(step, *factor);
         }
+        return;
+    }
+    if let Edit::CreatorField = edit {
+        creator_field(step);
         return;
     }
     if let Edit::RequiredPermissions = edit {
@@ -231,6 +251,37 @@ fn positive_scan_metric(value: &mut Value, metric: &str) {
     }
 }
 
+fn creator_field(value: &mut Value) {
+    match value {
+        Value::Object(map) => map.values_mut().for_each(creator_field),
+        Value::Array(items) => {
+            items.iter_mut().for_each(creator_field);
+            let deleted = serde_json::json!({
+                "name": "_deleted",
+                "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
+            });
+            let named = |items: &[Value], name: &str| {
+                items
+                    .iter()
+                    .any(|item| item.get("name").and_then(Value::as_str) == Some(name))
+            };
+            if named(items, "_creator") || !named(items, "_docID") {
+                return;
+            }
+            if let Some(at) = items.iter().position(|item| *item == deleted) {
+                items.insert(
+                    at,
+                    serde_json::json!({
+                        "name": "_creator",
+                        "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                    }),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
 fn benchmark_factor(value: &mut Value, factor: u64) {
     match value {
         Value::Object(map) => {
@@ -265,4 +316,49 @@ pub fn steps(
         .map(|step| serde_json::from_value(step).expect("an edited step parses"))
         .collect();
     (steps, reasons)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::apply;
+
+    fn introspection(fields: serde_json::Value) -> serde_json::Value {
+        json!({
+            "op": "query.request",
+            "args": { "expectedData": { "__type": { "name": "Users", "fields": fields } } },
+        })
+    }
+
+    #[test]
+    fn a_collection_field_list_names_creator_before_deleted() {
+        let boolean = json!({ "kind": "SCALAR", "name": "Boolean", "ofType": null });
+        let id = json!({ "kind": "SCALAR", "name": "ID", "ofType": null });
+        let string = json!({ "kind": "SCALAR", "name": "String", "ofType": null });
+        let mut steps = vec![introspection(json!([
+            { "name": "_deleted", "type": boolean },
+            { "name": "_docID", "type": id },
+        ]))];
+        let reasons = apply("query.simple.any", &mut steps);
+        assert_eq!(reasons.len(), 1);
+        assert_eq!(
+            steps,
+            vec![introspection(json!([
+                { "name": "_creator", "type": string },
+                { "name": "_deleted", "type": boolean },
+                { "name": "_docID", "type": id },
+            ]))]
+        );
+        assert!(apply("query.simple.any", &mut steps).is_empty());
+    }
+
+    #[test]
+    fn a_list_without_doc_id_is_left_alone() {
+        let boolean = json!({ "kind": "SCALAR", "name": "Boolean", "ofType": null });
+        let mut steps = vec![introspection(
+            json!([{ "name": "_deleted", "type": boolean }]),
+        )];
+        assert!(apply("query.simple.any", &mut steps).is_empty());
+    }
 }

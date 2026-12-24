@@ -1035,23 +1035,27 @@ where
 
             let mut results = Vec::new();
             let mut result_doc_ids = Vec::new();
+            let mut row_doc_ids = Vec::new();
 
             while plan.next().await.map_err(map_doc_not_found)? {
                 let doc = plan.value();
-                if let Some(doc_id) = doc.doc_id() {
-                    result_doc_ids.push(doc_id.to_string());
+                let doc_id = doc.doc_id().map(|doc_id| doc_id.to_string());
+                if let Some(doc_id) = &doc_id {
+                    result_doc_ids.push(doc_id.clone());
                 }
+                row_doc_ids.push(doc_id);
                 let json = self.doc_to_json(doc, &mapping)?;
                 results.push(json);
             }
 
-            Ok((results, result_doc_ids))
+            Ok((results, result_doc_ids, row_doc_ids))
         }
         .await;
 
-        let (mut results, result_doc_ids) = plan_drive::close_after(plan.as_mut(), outcome)
-            .await
-            .map_err(map_doc_not_found)?;
+        let (mut results, result_doc_ids, row_doc_ids) =
+            plan_drive::close_after(plan.as_mut(), outcome)
+                .await
+                .map_err(map_doc_not_found)?;
 
         if let Some(prepared) = prepared {
             for (created, actual) in prepared.creates.iter().zip(&result_doc_ids) {
@@ -1071,6 +1075,21 @@ where
                 elapsed = ?plan_execution_elapsed,
                 "Mutation plan execution completed"
             );
+        }
+
+        let creator_outputs = super::creator::mutation_outputs(&mutation.fields);
+        if !creator_outputs.is_empty() {
+            for (row, doc_id) in results.iter_mut().zip(&row_doc_ids) {
+                let creator = match doc_id {
+                    Some(doc_id) => super::creator::creator_of(fetcher.as_ref(), doc_id).await?,
+                    None => JsonValue::Null,
+                };
+                if let JsonValue::Object(row) = row {
+                    for output in &creator_outputs {
+                        row.insert(output.clone(), creator.clone());
+                    }
+                }
+            }
         }
 
         // Enrich results with _version data if requested.

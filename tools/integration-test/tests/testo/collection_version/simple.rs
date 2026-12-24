@@ -193,6 +193,10 @@ fn collection_version_simple_adds_collection_given_type_with_blob_field() {
                                 },
                             },
                             {
+                                "name": "_creator",
+                                "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                            },
+                            {
                                 "name": "_deleted",
                                 "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
                             },
@@ -223,6 +227,7 @@ fn collection_version_simple_adds_collection_given_type_with_blob_field() {
             }
             .into(),
         ],
+        // Deviates from Go: defradb.rs adds the `_creator` system field to every collection type (`defra.query.simple.creator`), so an introspected field list names it before `_deleted`.
         ..Default::default()
     }
     .execute();
@@ -310,6 +315,10 @@ fn collection_version_simple_adds_collection_given_type_with_string_field() {
                                 },
                             },
                             {
+                                "name": "_creator",
+                                "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                            },
+                            {
                                 "name": "_deleted",
                                 "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
                             },
@@ -340,6 +349,7 @@ fn collection_version_simple_adds_collection_given_type_with_string_field() {
             }
             .into(),
         ],
+        // Deviates from Go: defradb.rs adds the `_creator` system field to every collection type (`defra.query.simple.creator`), so an introspected field list names it before `_deleted`.
         ..Default::default()
     }
     .execute();
@@ -425,6 +435,10 @@ fn collection_version_simple_adds_collection_with_default_fields_given_empty_typ
                                 },
                             },
                             {
+                                "name": "_creator",
+                                "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                            },
+                            {
                                 "name": "_deleted",
                                 "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
                             },
@@ -451,6 +465,7 @@ fn collection_version_simple_adds_collection_with_default_fields_given_empty_typ
             }
             .into(),
         ],
+        // Deviates from Go: defradb.rs adds the `_creator` system field to every collection type (`defra.query.simple.creator`), so an introspected field list names it before `_deleted`.
         ..Default::default()
     }
     .execute();
@@ -705,6 +720,10 @@ fn collection_version_simple_with_all_types_adds_collection_given_types() {
                                 },
                             },
                             {
+                                "name": "_creator",
+                                "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                            },
+                            {
                                 "name": "_deleted",
                                 "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
                             },
@@ -864,6 +883,7 @@ fn collection_version_simple_with_all_types_adds_collection_given_types() {
             }
             .into(),
         ],
+        // Deviates from Go: defradb.rs adds the `_creator` system field to every collection type (`defra.query.simple.creator`), so an introspected field list names it before `_deleted`.
         ..Default::default()
     }
     .execute();
@@ -951,6 +971,10 @@ fn collection_version_simple_with_float_field_adds_collection_given_type() {
                                 },
                             },
                             {
+                                "name": "_creator",
+                                "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                            },
+                            {
                                 "name": "_deleted",
                                 "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
                             },
@@ -981,6 +1005,7 @@ fn collection_version_simple_with_float_field_adds_collection_given_type() {
             }
             .into(),
         ],
+        // Deviates from Go: defradb.rs adds the `_creator` system field to every collection type (`defra.query.simple.creator`), so an introspected field list names it before `_deleted`.
         ..Default::default()
     }
     .execute();
@@ -1068,6 +1093,10 @@ fn collection_version_simple_with_float32_field_adds_collection_given_type() {
                                 },
                             },
                             {
+                                "name": "_creator",
+                                "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                            },
+                            {
                                 "name": "_deleted",
                                 "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
                             },
@@ -1098,6 +1127,7 @@ fn collection_version_simple_with_float32_field_adds_collection_given_type() {
             }
             .into(),
         ],
+        // Deviates from Go: defradb.rs adds the `_creator` system field to every collection type (`defra.query.simple.creator`), so an introspected field list names it before `_deleted`.
         ..Default::default()
     }
     .execute();
@@ -1185,6 +1215,10 @@ fn collection_version_simple_with_float64_field_adds_collection_given_type() {
                                 },
                             },
                             {
+                                "name": "_creator",
+                                "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                            },
+                            {
                                 "name": "_deleted",
                                 "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
                             },
@@ -1215,6 +1249,7 @@ fn collection_version_simple_with_float64_field_adds_collection_given_type() {
             }
             .into(),
         ],
+        // Deviates from Go: defradb.rs adds the `_creator` system field to every collection type (`defra.query.simple.creator`), so an introspected field list names it before `_deleted`.
         ..Default::default()
     }
     .execute();
@@ -1302,6 +1337,10 @@ fn collection_version_simple_with_json_field_adds_collection_given_type() {
                                 },
                             },
                             {
+                                "name": "_creator",
+                                "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                            },
+                            {
                                 "name": "_deleted",
                                 "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
                             },
@@ -1332,6 +1371,7 @@ fn collection_version_simple_with_json_field_adds_collection_given_type() {
             }
             .into(),
         ],
+        // Deviates from Go: defradb.rs adds the `_creator` system field to every collection type (`defra.query.simple.creator`), so an introspected field list names it before `_deleted`.
         ..Default::default()
     }
     .execute();

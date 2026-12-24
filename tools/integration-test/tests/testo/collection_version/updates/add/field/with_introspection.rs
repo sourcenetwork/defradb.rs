@@ -96,6 +96,10 @@ fn collection_version_updates_add_field_introspection_does_not_amend_gql_types_g
                                 },
                             },
                             {
+                                "name": "_creator",
+                                "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                            },
+                            {
                                 "name": "_deleted",
                                 "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
                             },
@@ -119,6 +123,7 @@ fn collection_version_updates_add_field_introspection_does_not_amend_gql_types_g
             }
             .into(),
         ],
+        // Deviates from Go: defradb.rs adds the `_creator` system field to every collection type (`defra.query.simple.creator`), so an introspected field list names it before `_deleted`.
         ..Default::default()
     }
     .execute();
@@ -213,6 +218,10 @@ fn collection_version_updates_add_field_introspection() {
                                 },
                             },
                             {
+                                "name": "_creator",
+                                "type": { "kind": "SCALAR", "name": "String", "ofType": null },
+                            },
+                            {
                                 "name": "_deleted",
                                 "type": { "kind": "SCALAR", "name": "Boolean", "ofType": null },
                             },
@@ -240,6 +249,7 @@ fn collection_version_updates_add_field_introspection() {
             }
             .into(),
         ],
+        // Deviates from Go: defradb.rs adds the `_creator` system field to every collection type (`defra.query.simple.creator`), so an introspected field list names it before `_deleted`.
         ..Default::default()
     }
     .execute();

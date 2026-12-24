@@ -35,6 +35,26 @@ where
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<JsonValue> {
+        let Some((select, creators)) = super::super::creator::CreatorShape::of(select) else {
+            return self
+                .execute_select_retrying(select, fetcher, caller_identity, warnings)
+                .await;
+        };
+        let mut result = self
+            .execute_select_retrying(&select, fetcher, caller_identity, warnings)
+            .await?;
+        self.fill_creators(fetcher, &select, &creators, &mut result)
+            .await?;
+        Ok(result)
+    }
+
+    async fn execute_select_retrying(
+        &self,
+        select: &Select,
+        fetcher: &dyn DocFetcher,
+        caller_identity: Option<Did>,
+        warnings: &mut Vec<GqlWarning>,
+    ) -> Result<JsonValue> {
         let warnings_before = warnings.len();
         match self
             .execute_select_attempt(select, fetcher, caller_identity.clone(), warnings)

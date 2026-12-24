@@ -40,6 +40,7 @@ inputs = { path = "../../building-blocks/inputs" }
 chunk-split = { path = "../../building-blocks/chunk-split" }
 cursor = { path = "../../foundation/cursor" }
 defra-core = { path = "../../foundation/defra-core" }
+crypto = { path = "../../foundation/crypto" }
 document = { path = "../../building-blocks/document" }
 crdt = { path = "../../building-blocks/crdt" }
 storage = { path = "../../engine/storage" }

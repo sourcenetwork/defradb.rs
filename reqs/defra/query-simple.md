@@ -611,3 +611,10 @@ This also applies inside explicit transactions. Malformed GraphQL still reports
 `Syntax Error GraphQL` when the request contains variables. Rust reports the
 first variable-position mismatch; Go may report several. The Go baseline
 does not recognize the executable `@skip` directive.
+
+# `defra.query.simple.creator`: The `_creator` field names the signer of a document's first block
+
+- **Parents:** ["go.query.simple"]
+- **Scenarios:** ["query::creator::an_unsigned_document_has_no_creator", "query::creator::a_signed_document_names_its_signer_through_every_selection", "query::creator::a_related_document_names_its_own_creator", "query::creator::a_replica_shows_the_same_creator", "acp::dac::documents::creator::a_reader_sees_the_creator_and_a_stranger_sees_no_document"]
+
+Every collection that is not a view has a read-only field `_creator` of type `String`. Selected on a document, at the top of a query, on a related document or on a document inside `GROUP`, and in a mutation's result, it is the DID of the key that signed the document's first composite block: the block of height 1 that the document ID is derived from. It is read from the document's own blocks, not from a document policy's relationship log, so it is the same on every node that holds the document and stays the same after any update by anyone. A document whose first block carries no signature gives `null`. A first block that a node signed for a caller it attests names the node, the signer. `_creator` is returned only with its document, so a caller who may not read the document does not see its creator. It is not an argument of `filter`, `order` or `groupBy`, and no index covers it. A query that does not select it reads nothing for it; one that does reads, per document, the document's height-1 composite block and its signature block through the commit height index.

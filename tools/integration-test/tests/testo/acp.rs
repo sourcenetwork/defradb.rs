@@ -126,6 +126,7 @@ mod dac {
     mod documents {
         mod anonymous;
         mod common;
+        mod creator;
         mod demo;
         mod encrypted;
         mod events;

@@ -18,6 +18,8 @@ pub(super) const DELETED_FIELD: &str =
     "\nIndicates as to whether or not this document has been deleted.\n";
 pub(super) const DOC_ID_FIELD: &str =
     "\nThe immutable identifier/docID (primary key) value for this document.\n";
+pub(super) const CREATOR_FIELD: &str =
+    "\nThe DID of the key that signed this document's first block, or null when it is unsigned.\n";
 pub(super) const VERSION_FIELD: &str = "\nReturns the head commit for this document.\n";
 pub(super) const ALIAS_OPERATOR: &str =
     "The alias operator allows filters to target aliased fields.";

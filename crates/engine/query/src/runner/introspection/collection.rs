@@ -24,7 +24,7 @@ pub(super) fn build_collection_type(
     // We'll collect fields as Field objects (not just name+type) so we can add args
     let mut named_fields: Vec<(String, Field)> = Vec::new();
 
-    // Views don't expose _docID, _deleted, or _version virtual fields
+    // Views don't expose _docID, _creator, _deleted, or _version virtual fields
     if !is_view {
         named_fields.push((
             "_docID".to_string(),
@@ -32,6 +32,13 @@ pub(super) fn build_collection_type(
                 FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
             })
             .description(d::DOC_ID_FIELD),
+        ));
+        named_fields.push((
+            "_creator".to_string(),
+            Field::new("_creator", TypeRef::named("String"), |_| {
+                FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
+            })
+            .description(d::CREATOR_FIELD),
         ));
         named_fields.push((
             "_deleted".to_string(),

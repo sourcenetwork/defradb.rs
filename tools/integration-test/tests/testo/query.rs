@@ -44,6 +44,7 @@ mod bm25 {
     mod relation_paths;
     mod simple;
 }
+mod creator;
 mod cyclic_fragments;
 mod exact_sum;
 mod export_directive;
