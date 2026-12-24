@@ -27,7 +27,7 @@ use storage::corekv::{AppendLog, Store};
 use super::error::{DocumentError, Result};
 use super::release::Release;
 use super::settle::{settle, Incoming};
-use crate::access::relationships::{current, writing_heads, Stores};
+use crate::access::relationships::{current, pinning_heads, Stores};
 use crate::access::signed::{signature_request, Signer};
 use crate::block::builder::{
     composite_on, write_composite_block, BlockAccess, BuildError, DocHeadsSnapshot,
@@ -237,7 +237,12 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
                 worked.moved.push(doc);
                 continue;
             }
-            let heads = writing_heads(&stores, &policy.id, false).await?;
+            let parents = DocHeadsSnapshot::load(&headstore, doc)
+                .await
+                .map_err(|e| crate::Error::Other(e.to_string()))?
+                .field_heads("C");
+            let attested = plan.context.attested().is_some();
+            let heads = pinning_heads(&stores, &policy.id, attested, &parents).await?;
             let access = BlockAccess {
                 pin: Some(heads.iter().map(ToString::to_string).collect()),
                 attested: plan.context.attested().map(str::to_owned),
@@ -351,16 +356,18 @@ where
     };
     let systemstore = snapshot.systemstore()?;
     let headstore = snapshot.headstore()?;
-    let heads = writing_heads(&Stores::of(&systemstore), &policy.id, false).await?;
-    let access = BlockAccess {
-        pin: Some(heads.iter().map(ToString::to_string).collect()),
-        attested: context.attested().map(str::to_owned),
-    };
+    let stores = Stores::of(&systemstore);
     let failed = |e: String| DocumentError::from(crate::Error::Other(e));
     for &doc in docs {
         let held = DocHeadsSnapshot::load(&headstore, doc)
             .await
             .map_err(|e| failed(e.to_string()))?;
+        let attested = context.attested().is_some();
+        let heads = pinning_heads(&stores, &policy.id, attested, &held.field_heads("C")).await?;
+        let access = BlockAccess {
+            pin: Some(heads.iter().map(ToString::to_string).collect()),
+            attested: context.attested().map(str::to_owned),
+        };
         let stamp = composite_on(&held, collection.version_id(), &access, 1);
         let bytes = stamp.to_dag_cbor().map_err(|e| failed(e.to_string()))?;
         let request =

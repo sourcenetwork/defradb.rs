@@ -9,9 +9,9 @@ use query::error::QueryError;
 use storage::corekv::Store;
 
 use super::settle::Incoming;
-use crate::access::relationships::{writing_heads, Stores};
+use crate::access::relationships::{pinning_heads, Stores};
 use crate::access::signed::Signer;
-use crate::block::builder::BlockAccess;
+use crate::block::builder::{BlockAccess, DocHeadsSnapshot};
 use crate::collection::Collection;
 use crate::database::DB;
 
@@ -52,20 +52,29 @@ where
         Ok(authorship.apply(context))
     }
 
-    /// What an update or delete of a document of `collection` carries in the
-    /// transaction of `systemstore`: the heads of the policy's log as the
-    /// transaction reads them, and the attested caller.
+    /// What an update, delete or stamp of the document `doc_short_id` of
+    /// `collection` carries in the transaction of `systemstore`: the heads of
+    /// the policy's log as the transaction reads them, covering what the
+    /// document's heads pin, and the attested caller.
     pub(crate) async fn block_access(
         &self,
         collection: &Collection,
         systemstore: &datastore::NamespaceView,
         context: &RequestContext,
+        doc_short_id: u64,
     ) -> query::error::Result<BlockAccess> {
         let Some(policy_id) = self.judged_policy(collection) else {
             return Ok(BlockAccess::default());
         };
+        let parents = DocHeadsSnapshot::load(
+            &systemstore.sibling(storage::namespace::Namespace::Headstore),
+            doc_short_id,
+        )
+        .await
+        .map_err(|e| QueryError::execution(e.to_string()))?
+        .field_heads("C");
         let attested = context.attested().is_some();
-        let heads = writing_heads(&Stores::of(systemstore), &policy_id, attested)
+        let heads = pinning_heads(&Stores::of(systemstore), &policy_id, attested, &parents)
             .await
             .map_err(|e| QueryError::execution(e.to_string()))?;
         Ok(BlockAccess {

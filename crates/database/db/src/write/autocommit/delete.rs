@@ -325,7 +325,7 @@ where
             let context = &self.db.policy_context(&collection, &attempt.context)?;
             let access = self
                 .db
-                .block_access(&collection, &systemstore, context)
+                .block_access(&collection, &systemstore, context, doc_short_id)
                 .await?;
             let block_result = crate::block::builder::write_delete_block_with_access(
                 &blockstore,
@@ -574,7 +574,7 @@ where
                 let context = &self.db.policy_context(&collection, &attempt.context)?;
                 let access = self
                     .db
-                    .block_access(&collection, &systemstore, context)
+                    .block_access(&collection, &systemstore, context, doc_short_id)
                     .await?;
                 let block_result = crate::block::builder::write_delete_block_with_access(
                     &blockstore,

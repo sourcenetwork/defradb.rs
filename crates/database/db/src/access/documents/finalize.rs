@@ -122,7 +122,7 @@ where
                     .into());
                 }
                 let access = db
-                    .block_access(&collection, &systemstore, &context)
+                    .block_access(&collection, &systemstore, &context, doc_ref.doc_short_id)
                     .await
                     .map_err(|e| crate::Error::Other(e.to_string()))?;
                 let written = write_composite_block(

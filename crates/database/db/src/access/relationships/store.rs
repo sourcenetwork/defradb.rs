@@ -154,16 +154,8 @@ pub(crate) async fn writing_heads(
         if !seen.insert(cid) {
             continue;
         }
-        let refused = stores
-            .systemstore
-            .get_parts(&keys::refused(policy_id, &cid), &[])
-            .await
-            .map_err(store)?
-            .is_some();
-        let attesting = !attested
-            && held_part::<super::held::Authorship>(stores, policy_id, &cid)
-                .await?
-                .is_some_and(|held| held.signer != held.author);
+        let refused = is_refused(stores, policy_id, &cid).await?;
+        let attesting = !attested && is_attested(stores, policy_id, &cid).await?;
         if !(refused || attesting) {
             chosen.insert(cid);
             continue;
@@ -173,6 +165,71 @@ pub(crate) async fn writing_heads(
         }
     }
     Ok(chosen.into_iter().collect())
+}
+
+/// The operations a document block written now on the composite blocks
+/// `parents` pins: [`writing_heads`], so that it never pins less than a
+/// parent did (`defra.acp.documents.pin_covers_parents`). The attested
+/// operations are kept when the write is `attested`, and also when a parent
+/// is an attested block or pins an attested operation: peers refuse such a
+/// parent, so leaving them out would only shrink the pin below it. Every
+/// refused operation a parent pins is pinned too, since the heads pass over
+/// refused operations. A parent the node does not hold adds nothing.
+pub(crate) async fn pinning_heads(
+    stores: &Stores,
+    policy_id: &str,
+    attested: bool,
+    parents: &[Cid],
+) -> Result<Vec<Cid>> {
+    let mut keep_attested = attested;
+    let mut refused = std::collections::BTreeSet::new();
+    for parent in parents {
+        let Some(bytes) = stores
+            .blockstore
+            .get(&parent.to_bytes())
+            .await
+            .map_err(store)?
+        else {
+            continue;
+        };
+        let Ok(block) = defra_core::block::Block::from_dag_cbor(&bytes) else {
+            continue;
+        };
+        keep_attested |= block.attested.is_some();
+        for text in block.pin.iter().flatten() {
+            let Ok(op) = text.parse::<Cid>() else {
+                continue;
+            };
+            if is_refused(stores, policy_id, &op).await? {
+                refused.insert(op);
+            } else if !keep_attested {
+                keep_attested = is_attested(stores, policy_id, &op).await?;
+            }
+        }
+    }
+    let mut heads: std::collections::BTreeSet<Cid> =
+        writing_heads(stores, policy_id, keep_attested)
+            .await?
+            .into_iter()
+            .collect();
+    heads.extend(refused);
+    Ok(heads.into_iter().collect())
+}
+
+async fn is_refused(stores: &Stores, policy_id: &str, cid: &Cid) -> Result<bool> {
+    Ok(stores
+        .systemstore
+        .get_parts(&keys::refused(policy_id, cid), &[])
+        .await
+        .map_err(store)?
+        .is_some())
+}
+
+/// Whether the held operation `cid` was signed by a node for its author.
+async fn is_attested(stores: &Stores, policy_id: &str, cid: &Cid) -> Result<bool> {
+    Ok(held_part::<super::held::Authorship>(stores, policy_id, cid)
+        .await?
+        .is_some_and(|held| held.signer != held.author))
 }
 
 /// The creator `object` is bound to, when it is.

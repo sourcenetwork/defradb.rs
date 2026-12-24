@@ -98,7 +98,7 @@ where
     let collection = target.collection;
     let context = &db.policy_context(collection, context)?;
     let access = db
-        .block_access(collection, stores.systemstore, context)
+        .block_access(collection, stores.systemstore, context, target.doc_short_id)
         .await?;
     let built = build_document_blocks_with_access(
         stores.blockstore,

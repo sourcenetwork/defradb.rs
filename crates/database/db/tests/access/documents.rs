@@ -144,6 +144,21 @@ impl Peer {
         heads: &[Cid],
         pin: Option<&[Cid]>,
     ) -> (Cid, Vec<u8>) {
+        self.block_attesting(byte, None, value, priority, heads, pin)
+            .await
+    }
+
+    /// [`Self::block`], naming the holder of key `attested` as its author
+    /// when given: a block the holder of key `byte` attests for them.
+    pub(super) async fn block_attesting(
+        &self,
+        byte: u8,
+        attested: Option<u8>,
+        value: &str,
+        priority: u64,
+        heads: &[Cid],
+        pin: Option<&[Cid]>,
+    ) -> (Cid, Vec<u8>) {
         let field = Block::new(
             CrdtDelta::Lww(LwwDeltaPayload {
                 field_name: "name".to_owned(),
@@ -165,6 +180,7 @@ impl Peer {
             vec![DAGLink::new("name", field_cid)],
         );
         composite.pin = pin.map(|pin| pin.iter().map(ToString::to_string).collect());
+        composite.attested = attested.map(did);
         let (sig_cid, sig) = db::block::builder::compute_signature(&composite, &key(byte).0)
             .unwrap()
             .unwrap();

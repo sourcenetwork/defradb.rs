@@ -846,7 +846,7 @@ where
         let context = &self.db.policy_context(&collection, context)?;
         let access = self
             .db
-            .block_access(&collection, &systemstore, context)
+            .block_access(&collection, &systemstore, context, doc_short_id)
             .await?;
         let sign_config = context.signing();
 

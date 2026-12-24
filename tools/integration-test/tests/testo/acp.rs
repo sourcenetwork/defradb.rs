@@ -124,6 +124,7 @@ mod dac {
         mod demo;
         mod encrypted;
         mod events;
+        mod mixed_signers;
         mod read_check;
         mod rules;
     }

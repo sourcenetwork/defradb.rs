@@ -16,6 +16,12 @@ A write to a document of a collection with a policy signs its blocks whatever th
 
 An update or a delete of a document under a policy carries, signed with it, the heads of the policy's relationship log as the writing transaction read them; that transaction also checks the write and writes the block. A document's first block pins its create operation. A node writes a block only when it would itself count its data (or, for an empty block, count it as a stamp); otherwise the write fails with `the write to document <docID> by <did> would not count: <reason>`.
 
+# `defra.acp.documents.pin_covers_parents`: A block a node writes pins at least what its parents pin
+
+- **Parents:** ["defra.acp.documents"]
+
+A block a node writes (an update, a delete, a stamp by `finalize` or as a local authority) pins every operation of the log a parent of it pins, whoever writes it, so it never pins less of the log than a parent did. A block written for a caller the node attests pins the operations the node attested too; a block the node writes as its own identity, or for a caller whose key it holds, leaves them out, since peers refuse them, unless a parent pins one, and then it pins them as well. So once a caller the node attests has written to a document, its owner, its writers and its finalizers keep writing and stamping it, as the node's own identity or as anyone else, and none of them is refused with `it pins less of the relationship log than its parent <cid> did`. Such a block stays on the node, as the attested block beneath it does: a peer refuses the attested block and holds no attested operation, so a block built on them waits there for good. A document no attested block has been written to is written as before, and its blocks reach peers.
+
 # `defra.acp.documents.delete_by_owner`: Only a document's owner deletes it
 
 - **Parents:** ["defra.acp.documents"]

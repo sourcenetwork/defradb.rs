@@ -54,4 +54,4 @@ pub(crate) use judge::{current, judge_again};
 pub(crate) use prepare::{prepare, Prepared};
 pub(crate) use record::record;
 pub(crate) use records::{records_of, records_stored};
-pub(crate) use store::{writing_heads, Stores};
+pub(crate) use store::{pinning_heads, writing_heads, Stores};

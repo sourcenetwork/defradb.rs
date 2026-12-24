@@ -17,6 +17,7 @@ mod fork_counts_again;
 mod key_binding;
 mod nac_toggle_race;
 mod order;
+mod pin_covers;
 mod policy_store;
 mod regrant;
 mod relationships;
