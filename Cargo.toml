@@ -141,7 +141,7 @@ pinc-core = "0.1.0"
 postcard = { version = "1.0", features = ["alloc"] }
 
 # Storage
-regolith = "0.2.5"
+regolith = "0.2.6"
 
 # Cryptography
 ed25519-dalek = { version = "3.0", features = ["serde", "zeroize"] }
@@ -618,16 +618,14 @@ opt-level = "z"
 
 [patch.crates-io]
 # Use one Vera revision for the client and embedded node.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7ec406e0b8868c1dac5aa4fa81748a155f170a92" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7ec406e0b8868c1dac5aa4fa81748a155f170a92" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7ec406e0b8868c1dac5aa4fa81748a155f170a92" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7ec406e0b8868c1dac5aa4fa81748a155f170a92" }
-vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7ec406e0b8868c1dac5aa4fa81748a155f170a92" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7ec406e0b8868c1dac5aa4fa81748a155f170a92" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7ec406e0b8868c1dac5aa4fa81748a155f170a92" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "57fac6c327421e402c113b0cc2b22a5af195a4dd" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "57fac6c327421e402c113b0cc2b22a5af195a4dd" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "57fac6c327421e402c113b0cc2b22a5af195a4dd" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "57fac6c327421e402c113b0cc2b22a5af195a4dd" }
+vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "57fac6c327421e402c113b0cc2b22a5af195a4dd" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "57fac6c327421e402c113b0cc2b22a5af195a4dd" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "57fac6c327421e402c113b0cc2b22a5af195a4dd" }
 
-# regolith v0.2.6 carries the typed WAL-latch refusal; use crates.io once published.
-regolith = { git = "https://github.com/sourcenetwork/regolith", tag = "v0.2.6" }
 # Temporary: pinc 0.1.0 lacks Identity::from_seed_alg (#3920) and
 # Builder::optional_relay_role / Option<Box<Part>> runtime role toggle (#4534).
 # Replace this path patch with an upstream revision once sourcenetwork/pinc publishes both.

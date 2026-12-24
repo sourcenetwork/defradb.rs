@@ -133,8 +133,8 @@ mantra-macros = "0.9"
 vera-client = { version = "0.3.0", default-features = false }
 # The genesis record of a home that lists several devices' voter keys, each
 # generated in its own device's directory.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7ec406e0b8868c1dac5aa4fa81748a155f170a92" }
-vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7ec406e0b8868c1dac5aa4fa81748a155f170a92" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "57fac6c327421e402c113b0cc2b22a5af195a4dd" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "57fac6c327421e402c113b0cc2b22a5af195a4dd" }
 vera-domain = "0.3.0"
 commonware-codec.workspace = true
 # One-shot submission fault injection for embedded Vera takeover retry tests.
