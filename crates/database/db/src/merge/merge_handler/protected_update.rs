@@ -12,6 +12,22 @@ pub(crate) enum Refusal {
     Parked(MergeOutcome),
 }
 
+/// What a held document's stored genesis says about an owner the provider does
+/// not know.
+enum HeldOwner {
+    /// Nothing to register: the document is registered or not held here, or
+    /// its genesis states that it has no owner.
+    Settled,
+    /// The genesis names nobody by a valid signature.
+    Unsigned,
+    /// The genesis's verified signer, who owns the document.
+    Signer(identity::Did),
+}
+
+fn unsigned_refusal() -> MergeOutcome {
+    MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_LOCAL_POLICY)
+}
+
 impl Refusal {
     pub(crate) fn into_outcome(self) -> MergeOutcome {
         match self {
@@ -32,21 +48,12 @@ impl DbMergeHandler {
         doc_id: &str,
         collection: &CollectionVersion,
         view: Option<datastore::NamespaceView>,
-        is_restore: bool,
     ) -> std::result::Result<Option<Refusal>, MergeError> {
         if block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
             return Ok(None);
         }
-        self.check_signed_update(
-            cid,
-            block,
-            payload.status,
-            doc_id,
-            collection,
-            view,
-            is_restore,
-        )
-        .await
+        self.check_signed_update(cid, block, payload.status, doc_id, collection, view)
+            .await
     }
 
     /// Judge `block` by its own signature as a change with `status` to
@@ -60,7 +67,6 @@ impl DbMergeHandler {
         doc_id: &str,
         collection: &CollectionVersion,
         view: Option<datastore::NamespaceView>,
-        is_restore: bool,
     ) -> std::result::Result<Option<Refusal>, MergeError> {
         let Some(hook) = self.composite_merge_hook() else {
             return Ok(None);
@@ -71,6 +77,11 @@ impl DbMergeHandler {
         }
         if collection.policy.is_none() || !hook.guards_protected_updates() {
             return Ok(None);
+        }
+        if let Some(view) = &view {
+            if let Some(refused) = self.register_held_owner(doc_id, collection, view).await? {
+                return Ok(Some(Refusal::Outcome(refused)));
+            }
         }
         let scoped = view.and_then(|view| hook.bind_transaction(view));
         let hook = scoped.as_ref().unwrap_or(hook);
@@ -85,7 +96,6 @@ impl DbMergeHandler {
                 collection,
                 CompositeFrame {
                     is_genesis: false,
-                    is_restore,
                     status,
                     signer: signer.as_ref(),
                 },
@@ -104,19 +114,22 @@ impl DbMergeHandler {
     }
 
     /// A Local ACP receiver can hold a signed protected replica that predates
-    /// owner registration, or was restored before its relationships. Register
-    /// the owner named by its stored genesis before judging a later frame, in
-    /// its own transaction so a refusal of the later frame cannot roll the
-    /// registration back. A stored genesis that states it has no owner remains
-    /// public.
+    /// owner registration, or was restored before its relationships. Before a
+    /// later root frame is judged, register the owner its stored genesis names,
+    /// in its own transaction so a refusal of the frame cannot roll the
+    /// registration back. Frames another block carries, and a chunk's parent,
+    /// are covered inside the merge transaction by
+    /// [`Self::register_held_owner`].
     pub(crate) async fn recover_local_owner_before_update(
         &self,
         block: &Block,
         doc_id: &str,
         collection_id: Option<&str>,
-        is_restore: bool,
     ) -> std::result::Result<Option<MergeOutcome>, MergeError> {
-        if is_restore {
+        if !self
+            .composite_merge_hook()
+            .is_some_and(|hook| hook.guards_protected_updates())
+        {
             return Ok(None);
         }
         if block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
@@ -132,84 +145,38 @@ impl DbMergeHandler {
             return Ok(None);
         };
         let collection = collection.schema();
-        let Some(provider) = self.db.document_acp().cloned() else {
+        let Some((provider, policy)) = self.registers_locally(collection, doc_id) else {
             return Ok(None);
         };
-        let Some(policy) = collection.policy.as_ref() else {
-            return Ok(None);
-        };
-        if !provider.supports_transactions() || provider.is_foreign_policy(&policy.id) {
-            return Ok(None);
-        }
-        if collection.is_branchable && collection.collection_id == doc_id {
-            return Ok(None);
-        }
 
         let txn = self.db.new_txn(true).await.map_err(MergeError::Database)?;
         let view = txn.acpstore().map_err(MergeError::Database)?;
-        let Some(reader) = provider.bind_read_transaction(view.clone()) else {
-            drop(view);
-            txn.discard().map_err(MergeError::Database)?;
-            return Ok(None);
+        let owner = match provider.bind_read_transaction(view.clone()) {
+            Some(reader) => {
+                self.unregistered_owner(&*reader, policy, doc_id, &view)
+                    .await?
+            }
+            None => HeldOwner::Settled,
         };
-        let registration = reader
-            .document_registration(&policy.id, &policy.resource_name, doc_id)
-            .await
-            .map_err(|error| {
-                MergeError::MergeFailed(format!("ACP registration lookup failed: {error}"))
-            })?;
-        let branch_registered = collection.is_branchable
-            && reader
-                .is_doc_registered(&policy.id, &policy.resource_name, &collection.collection_id)
-                .await
-                .map_err(|error| {
-                    MergeError::MergeFailed(format!("ACP registration lookup failed: {error}"))
-                })?;
-        if registration != acp::DocumentRegistration::Public || branch_registered {
-            drop(reader);
-            drop(view);
-            txn.discard().map_err(MergeError::Database)?;
-            return Ok(None);
-        }
-
-        let stored = self.stored_genesis(doc_id, &view).await?;
-        drop(reader);
         drop(view);
         txn.discard().map_err(MergeError::Database)?;
-        let Some((genesis_cid, genesis)) = stored else {
-            return Ok(None);
-        };
-        if genesis.states_no_owner() {
-            return Ok(None);
-        }
-        let signer = match self
-            .verify_block_signature_merge(&genesis_cid, &genesis, &[])
-            .await
-        {
-            Ok(Some(signer)) => identity::Did::new(signer).ok(),
-            _ => None,
-        };
-        let Some(signer) = signer else {
-            return Ok(Some(MergeOutcome::rejected(
-                MergeOutcome::UNSIGNED_UNDER_LOCAL_POLICY,
-            )));
+        let signer = match owner {
+            HeldOwner::Settled => return Ok(None),
+            HeldOwner::Unsigned => return Ok(Some(unsigned_refusal())),
+            HeldOwner::Signer(signer) => signer,
         };
 
         let policy_id = policy.id.clone();
         let resource = policy.resource_name.clone();
         let doc_id = doc_id.to_owned();
-        let collection_id = collection.collection_id.clone();
-        let branchable = collection.is_branchable;
         self.db
             .transact_db(move |txn| {
                 let provider = Arc::clone(&provider);
                 let signer = signer.clone();
                 let (policy_id, resource, doc_id) =
                     (policy_id.clone(), resource.clone(), doc_id.clone());
-                let collection_id = collection_id.clone();
                 Box::pin(async move {
-                    let acpstore = txn.acpstore()?;
-                    let Some(scoped) = provider.bind_transaction(acpstore) else {
+                    let Some(scoped) = provider.bind_transaction(txn.acpstore()?) else {
                         return Ok(());
                     };
                     if scoped
@@ -217,14 +184,6 @@ impl DbMergeHandler {
                         .await
                         .map_err(crate::Error::DocumentAcp)?
                         != acp::DocumentRegistration::Public
-                    {
-                        return Ok(());
-                    }
-                    if branchable
-                        && scoped
-                            .is_doc_registered(&policy_id, &resource, &collection_id)
-                            .await
-                            .map_err(crate::Error::DocumentAcp)?
                     {
                         return Ok(());
                     }
@@ -239,7 +198,105 @@ impl DbMergeHandler {
         Ok(None)
     }
 
+    /// Inside the merge transaction, register the owner a held but
+    /// unregistered document's stored genesis names, so the change about to
+    /// be judged never finds the document public for want of it. Returns the
+    /// refusal when the stored genesis is unsigned.
+    async fn register_held_owner(
+        &self,
+        doc_id: &str,
+        collection: &CollectionVersion,
+        view: &datastore::NamespaceView,
+    ) -> std::result::Result<Option<MergeOutcome>, MergeError> {
+        let Some((provider, policy)) = self.registers_locally(collection, doc_id) else {
+            return Ok(None);
+        };
+        let Some(scoped) = provider.bind_transaction(view.clone()) else {
+            return Ok(None);
+        };
+        match self
+            .unregistered_owner(&*scoped, policy, doc_id, view)
+            .await?
+        {
+            HeldOwner::Settled => Ok(None),
+            HeldOwner::Unsigned => Ok(Some(unsigned_refusal())),
+            HeldOwner::Signer(signer) => {
+                super::genesis_access::register_signed_genesis(
+                    &*scoped,
+                    &signer,
+                    &policy.id,
+                    &policy.resource_name,
+                    doc_id,
+                    None,
+                )
+                .await
+                .map_err(MergeError::SignedGenesisRegistration)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// The provider that registers `doc_id` in this node's own transactions,
+    /// with the policy it registers it under. A `@branchable` collection's own
+    /// object is not a document with a genesis.
+    fn registers_locally<'collection>(
+        &self,
+        collection: &'collection CollectionVersion,
+        doc_id: &str,
+    ) -> Option<(
+        Arc<dyn acp::DocumentACP>,
+        &'collection schema::PolicyDescription,
+    )> {
+        let provider = self.db.document_acp()?;
+        let policy = collection.policy.as_ref()?;
+        let own_object = collection.is_branchable && collection.collection_id == doc_id;
+        (provider.supports_transactions() && !provider.is_foreign_policy(&policy.id) && !own_object)
+            .then(|| (Arc::clone(provider), policy))
+    }
+
+    /// What the stored genesis of `doc_id` says about its owner, read only
+    /// while the provider holds no registration for the document.
+    async fn unregistered_owner(
+        &self,
+        acp: &dyn acp::DocumentACP,
+        policy: &schema::PolicyDescription,
+        doc_id: &str,
+        view: &datastore::NamespaceView,
+    ) -> std::result::Result<HeldOwner, MergeError> {
+        let registration = acp
+            .document_registration(&policy.id, &policy.resource_name, doc_id)
+            .await
+            .map_err(|error| {
+                MergeError::MergeFailed(format!("ACP registration lookup failed: {error}"))
+            })?;
+        if registration != acp::DocumentRegistration::Public {
+            return Ok(HeldOwner::Settled);
+        }
+        let Some((cid, genesis)) = self.stored_genesis(doc_id, view).await? else {
+            return Ok(HeldOwner::Settled);
+        };
+        if genesis.states_no_owner() {
+            return Ok(HeldOwner::Settled);
+        }
+        let Some(signature) = &genesis.signature else {
+            return Ok(HeldOwner::Unsigned);
+        };
+        // A signature block this node cannot read says nothing about the
+        // signer: the change is tried again, never refused for good.
+        let signature = self
+            .blockstore
+            .get(signature)
+            .await
+            .map_err(|error| MergeError::Storage(error.to_string()))?
+            .ok_or_else(|| {
+                MergeError::Storage(format!("signature block of genesis {cid} not found"))
+            })?;
+        let verified = verify_signature_data(&cid, &genesis, &signature).map(Some);
+        Ok(frame_signer(&cid, verified).map_or(HeldOwner::Unsigned, HeldOwner::Signer))
+    }
+
     /// The stored genesis reached through `doc_id`'s current composite head.
+    /// The walk merges nothing, so the merge depth limit does not apply.
     async fn stored_genesis(
         &self,
         doc_id: &str,
@@ -282,21 +339,13 @@ impl DbMergeHandler {
         let Some(mut current) = cid else {
             return Ok(None);
         };
-        for depth in 0.. {
-            self.ensure_merge_depth_merge(&current, depth)?;
-            let bytes = self
-                .cached_block_bytes(&current)
-                .await
-                .map_err(|error| MergeError::Storage(error.to_string()))?
-                .ok_or_else(|| MergeError::Storage(format!("block {current} not found")))?;
-            let block = Block::from_dag_cbor(&bytes)
-                .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
+        loop {
+            let block = self.cached_block(&current).await?;
             match block.heads.as_deref().and_then(<[Cid]>::first) {
                 Some(parent) => current = *parent,
                 None => return Ok(Some((current, block))),
             }
         }
-        unreachable!("the depth check ends the walk")
     }
 }
 

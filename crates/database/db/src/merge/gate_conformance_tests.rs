@@ -194,7 +194,6 @@ async fn check(line: &str) {
             &collection,
             CompositeFrame {
                 is_genesis: false,
-                is_restore: false,
                 status: 1,
                 signer: signed.then_some(&signer),
             },

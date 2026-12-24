@@ -98,7 +98,6 @@ impl DbMergeHandler {
                     context.doc_id_str,
                     collection.schema(),
                     Some(systemstore.sibling(storage::namespace::Namespace::Acpstore)),
-                    context.metadata.is_restore,
                 )
                 .await?
             {
@@ -328,8 +327,7 @@ impl DbMergeHandler {
                         {
                             // A local provider registers every signed protected
                             // genesis's signer as owner in this transaction. A
-                            // host opt-in still decides the initial reader. A CAR
-                            // restore keeps the backup's relationships instead.
+                            // host opt-in still decides the initial reader.
                             let access = crate::document_projection::genesis_read_access(
                                 datastore,
                                 collection.name(),

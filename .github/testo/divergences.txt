@@ -304,7 +304,9 @@ testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch
 # Go leaves a replicated Local ACP document unregistered and public, so a non-owner may update it; Rust registers a signed
 # protected genesis's signer as owner, checks replicated updates against the owner policy, and refuses unsigned replicas.
 # Covered by acp::dac::p2p::incoming_genesis::a_replica_of_a_collection_not_opted_in_is_owned_by_its_signer,
-# a_replica_checks_updates_against_its_owner_policy, a_replica_refuses_a_replicated_non_owner_update, and
+# a_replica_checks_updates_against_its_owner_policy, a_replica_refuses_a_replicated_non_owner_update,
+# an_update_that_arrives_before_its_genesis_waits_for_owner_registration,
+# a_non_owner_update_that_arrives_before_its_genesis_is_refused_after_it, and
 # an_unsigned_replica_is_refused_on_a_local_acp_node.
 
 # Go treats a replicator registration as sufficient to receive every protected document; Rust

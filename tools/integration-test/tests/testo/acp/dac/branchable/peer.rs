@@ -255,7 +255,6 @@ resources:
             }
             .into(),
         ],
-        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }
@@ -970,6 +969,8 @@ resources:
             }
             .into(),
         ],
+        // Only the in-process client signs with the requester's own key.
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }

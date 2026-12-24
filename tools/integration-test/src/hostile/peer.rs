@@ -33,8 +33,8 @@ impl HostilePeer {
         Self::dial_with(p2p_addrs, None).await
     }
 
-    /// Connect to the node and serve every CAR fetch from `blocks`. Requests
-    /// for anything else stay open until the peer drops.
+    /// Connect to the node and serve a CAR fetch whose roots are all in
+    /// `blocks`. Requests for anything else stay open until the peer drops.
     pub async fn dial_serving(p2p_addrs: &[String], blocks: Vec<(Cid, Vec<u8>)>) -> Self {
         Self::dial_with(p2p_addrs, Some(blocks)).await
     }
@@ -61,10 +61,10 @@ impl HostilePeer {
                         request,
                         token: Some(token),
                         ..
-                    } if blocks.is_some() => {
+                    } if holds_all(blocks.as_deref(), &request.response_roots()) => {
                         let car = encode_car(
                             &request.response_roots(),
-                            blocks.as_deref().expect("checked above"),
+                            blocks.as_deref().unwrap_or_default(),
                         );
                         let _ = serving_transport.send_car_response_token(token, car).await;
                     }
@@ -145,6 +145,15 @@ impl HostilePeer {
             .await
             .expect("the node answers the push")
     }
+}
+
+/// Whether `blocks` holds every one of `roots`.
+fn holds_all(blocks: Option<&[(Cid, Vec<u8>)]>, roots: &[Cid]) -> bool {
+    blocks.is_some_and(|blocks| {
+        roots
+            .iter()
+            .all(|root| blocks.iter().any(|(cid, _)| cid == root))
+    })
 }
 
 fn encode_car(roots: &[Cid], blocks: &[(Cid, Vec<u8>)]) -> Vec<u8> {

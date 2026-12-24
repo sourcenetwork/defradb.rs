@@ -318,12 +318,7 @@ impl DbMergeHandler {
         if let (Some(doc_id), Some(block)) = (doc_id.as_deref(), decoded_block.as_ref()) {
             if matches!(&block.delta, defra_core::block::CrdtDelta::Composite(_)) {
                 if let Some(outcome) = self
-                    .recover_local_owner_before_update(
-                        block,
-                        doc_id,
-                        collection_id.as_deref(),
-                        metadata.is_restore,
-                    )
+                    .recover_local_owner_before_update(block, doc_id, collection_id.as_deref())
                     .await?
                 {
                     return Ok(outcome);

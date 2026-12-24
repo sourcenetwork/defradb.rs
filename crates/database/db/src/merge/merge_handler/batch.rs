@@ -444,7 +444,10 @@ impl DbMergeHandler {
             let Ok(decoded) = Block::from_dag_cbor(&block.block_data) else {
                 continue;
             };
+            // A genesis recovers no owner, so it must not stand for the
+            // later changes to its document in this batch.
             if !matches!(decoded.delta, CrdtDelta::Composite(_))
+                || decoded.heads.as_deref().is_none_or(<[Cid]>::is_empty)
                 || !owner_checked.insert(block.doc_id.clone())
             {
                 continue;
@@ -454,7 +457,6 @@ impl DbMergeHandler {
                     &decoded,
                     &block.doc_id,
                     Some(&block.collection_id),
-                    restore,
                 )
                 .await?
                 .is_some()

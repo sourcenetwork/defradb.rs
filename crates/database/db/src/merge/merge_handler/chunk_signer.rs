@@ -81,7 +81,6 @@ impl DbMergeHandler {
                 &parent_id,
                 parent.schema(),
                 Some(view),
-                context.metadata.is_restore,
             )
             .await?;
         match refusal.map(Refusal::into_outcome) {
@@ -225,15 +224,7 @@ impl DbMergeHandler {
             return Ok(None);
         }
         let refusal = self
-            .check_signed_update(
-                cid,
-                block,
-                UPDATE_STATUS,
-                &parent_id,
-                parent.schema(),
-                None,
-                metadata.is_restore,
-            )
+            .check_signed_update(cid, block, UPDATE_STATUS, &parent_id, parent.schema(), None)
             .await?;
         Ok(refusal.map(|refusal| match refusal {
             Refusal::Outcome(outcome) => CompositeMergePreparation::Complete(outcome),

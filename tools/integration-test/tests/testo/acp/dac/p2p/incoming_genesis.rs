@@ -313,10 +313,46 @@ fn a_replica_checks_updates_against_its_owner_policy() {
     run(integration_test::scenario_id!(), actions);
 }
 
-#[test]
-#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
-fn an_update_that_arrives_before_its_genesis_waits_for_owner_registration() {
-    let mut actions = pair(None, POLICY);
+/// A change `writer` signed reaches db1 ahead of its document's genesis, waits
+/// without showing anything, and is tried again once the genesis arrives.
+/// `counter` is the outcome db1 then records for it.
+fn change_before_genesis(writer: u64, counter: &str) -> Vec<Actions> {
+    let push = |update_seed, capture| -> Actions {
+        PushCommit {
+            target: "db1".into(),
+            collection_id: Text::reference("collection"),
+            version_id: Text::reference("version"),
+            fields: json!({ "name": "Alice" })
+                .as_object()
+                .cloned()
+                .expect("an object"),
+            owner_seed: Some(OWNER),
+            update_seed,
+            expected_data: json!({
+                "peerID": m::nonempty_string(),
+                "docID": m::doc_id(),
+                "cid": m::cid(),
+            }),
+            common: Common {
+                capture: captures([("doc", "/docID"), (capture, "/cid")]),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    let counted = |name: &str| -> Actions {
+        SyncCounters {
+            at_least: [(name.to_owned(), 1)].into(),
+            common: Common {
+                eventually: Some(Eventually::default()),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut actions = pair(None, WRITER_POLICY);
     actions.extend([
         GetCollections {
             collection_name: Some("Users".into()),
@@ -331,32 +367,22 @@ fn an_update_that_arrives_before_its_genesis_waits_for_owner_registration() {
             ..Default::default()
         }
         .into(),
-        PushCommit {
-            target: "db1".into(),
-            collection_id: Text::reference("collection"),
-            version_id: Text::reference("version"),
-            fields: json!({ "name": "Alice" })
-                .as_object()
-                .cloned()
-                .expect("an object"),
-            before_genesis: true,
-            expected_data: json!({
-                "peerID": m::nonempty_string(),
-                "docID": m::doc_id(),
-                "genesisCID": m::cid(),
-                "updateCID": m::cid(),
-            }),
-            common: Common {
-                capture: captures([
-                    ("doc", "/docID"),
-                    ("genesisHead", "/genesisCID"),
-                    ("updateHead", "/updateCID"),
-                ]),
-                ..on("db1")
-            },
-            ..Default::default()
-        }
-        .into(),
+        push(Some(writer), "updateHead"),
+        counted("pending_dags"),
+        reads(Some(OWNER), json!([])),
+        reads(Some(writer), json!([])),
+        reads(None, json!([])),
+        push(None, "genesisHead"),
+        counted(counter),
+    ]);
+    actions
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn an_update_that_arrives_before_its_genesis_waits_for_owner_registration() {
+    let mut actions = change_before_genesis(OWNER, "pending_dag_terminal_merged");
+    actions.extend([
         WaitForSync {
             doc_id: Some(Text::reference("doc")),
             cid: Some(Text::reference("updateHead")),
@@ -365,17 +391,38 @@ fn an_update_that_arrives_before_its_genesis_waits_for_owner_registration() {
             ..Default::default()
         }
         .into(),
-        SyncCounters {
-            at_least: [("pending_dag_terminal_merged".into(), 1)].into(),
-            common: Common {
-                eventually: Some(Eventually::default()),
-                ..on("db1")
-            },
+        reads(Some(OWNER), json!([{ "name": "Alice" }])),
+        reads(Some(FOREIGN), json!([])),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_non_owner_update_that_arrives_before_its_genesis_is_refused_after_it() {
+    let mut actions = change_before_genesis(FOREIGN, "pending_dag_terminal_quarantined");
+    actions.extend([
+        WaitForSync {
+            doc_id: Some(Text::reference("doc")),
+            cid: Some(Text::reference("genesisHead")),
+            expected_data: json!({}),
+            common: on("db1"),
             ..Default::default()
         }
         .into(),
         reads(Some(OWNER), json!([{ "name": "Alice" }])),
         reads(Some(FOREIGN), json!([])),
+        Request {
+            request: Text::concat([
+                "query { _commits(docID: \"".into(),
+                Text::reference("doc"),
+                "\", fieldName: \"_C\") { cid } }".into(),
+            ]),
+            expected_data: json!({ "_commits": [{ "cid": Text::reference("genesisHead") }] }),
+            common: as_seed("db1", Some(OWNER)),
+            ..Default::default()
+        }
+        .into(),
     ]);
     run(integration_test::scenario_id!(), actions);
 }

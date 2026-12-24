@@ -28,7 +28,8 @@ refusal is final. A local provider, or a node without strict access, keeps
 the old behaviour: a refusal is a rejection.
 
 What must never happen: a signed change under a remote provider with strict
-access rejected for good; a change merged that the provider does not allow;
+access rejected for good; a change merged that the provider does not allow,
+unless a local provider holds no registration for its document;
 a change parked anywhere else than a signed refusal under a remote provider
 with strict access.
 
@@ -144,12 +145,6 @@ def gate (n : Node) (registered : Bool) (owed : Owed) (f : Frame) : Outcome :=
   -- Anything else passes through unchanged.
   | o => o
 
-/-- The gate as it was before refusals were parked: the hook's judgement as
-it stands. -/
-def oldGate (n : Node) (registered : Bool) (owed : Owed) (f : Frame) : Outcome :=
-  -- Nothing turned a refusal into anything else.
-  hook n registered owed f
-
 /-- The hook itself never parks a change. -/
 theorem hook_never_parks (n : Node) (registered : Bool) (owed : Owed) (f : Frame) :
     hook n registered owed f ≠ .parked := by
@@ -239,8 +234,7 @@ theorem rejected_only_on_refusal (n : Node) (registered : Bool) (owed : Owed) (f
   revert h; cases p <;> revert s l registered r g a sg ir ic h' <;> decide
 
 /-- While an owed registration names someone else than the signer, nobody is
-rejected or parked: the change waits, or, without strict access on an
-unregistered document, goes through. -/
+rejected or parked: the change waits. -/
 theorem owed_registration_rejects_nobody (n : Node) (registered : Bool) (owed : Owed)
     (f : Frame) (h : (owedRead n owed).registration = true)
     (hn : (f.signed && f.isRegistrant) = false) :

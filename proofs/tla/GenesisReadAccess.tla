@@ -40,10 +40,11 @@ Writers == {"author", "other"}
 \* write_attempted: whether that write was attempted.
 \* waiting: whether that write is waiting for its document's genesis.
 \* write_applied: whether the attempted later write was applied.
-VARIABLES signed, address, config, no_owner, registered, reader, revoked, arrivals, writer, write_attempted, waiting, write_applied
+\* held: the node stored the genesis before it had a provider to register with.
+VARIABLES signed, address, config, no_owner, registered, reader, revoked, arrivals, writer, write_attempted, waiting, write_applied, held
 
 \* Every variable, for stuttering steps.
-vars == <<signed, address, config, no_owner, registered, reader, revoked, arrivals, writer, write_attempted, waiting, write_applied>>
+vars == <<signed, address, config, no_owner, registered, reader, revoked, arrivals, writer, write_attempted, waiting, write_applied, held>>
 
 \* Any genesis, any address, any host configuration; nothing is stored yet.
 Init == /\ signed \in BOOLEAN
@@ -53,6 +54,7 @@ Init == /\ signed \in BOOLEAN
         /\ registered = FALSE /\ reader = FALSE /\ revoked = FALSE
         /\ arrivals = 0
         /\ writer = "author" /\ write_attempted = FALSE /\ waiting = FALSE /\ write_applied = FALSE
+        /\ held \in BOOLEAN
 
 \* The genesis names this node in the field the host chose.
 \* The "address" bug grants to any address.
@@ -85,31 +87,42 @@ Registers == IF Bug = "neverregister" THEN FALSE
              ELSE signed /\ ~no_owner
 
 \* The genesis arrives (again). A signed protected genesis registers its author;
-\* the initial reader is granted only by the first registration.
+\* the initial reader is granted only by the first registration. A genesis the
+\* node already holds is skipped as merged, so it changes nothing.
 Arrive == /\ arrivals < 3
+          /\ ~held
           /\ arrivals' = arrivals + 1
           /\ registered' = (registered \/ Registers)
           /\ reader' = (reader \/ (First /\ Grantable))
-          /\ UNCHANGED <<signed, address, config, no_owner, revoked, writer, write_attempted, waiting, write_applied>>
+          /\ UNCHANGED <<held, signed, address, config, no_owner, revoked, writer, write_attempted, waiting, write_applied>>
 
 \* The owner revokes the initial reader.
 Revoke == /\ reader
           /\ reader' = FALSE /\ revoked' = TRUE
-          /\ UNCHANGED <<signed, address, config, no_owner, registered, arrivals, writer, write_attempted, waiting, write_applied>>
+          /\ UNCHANGED <<held, signed, address, config, no_owner, registered, arrivals, writer, write_attempted, waiting, write_applied>>
+
+\* The document is stored here, by an arrival or from before the provider.
+Stored == held \/ arrivals > 0
+
+\* The registration a change is judged by. A change to a stored document that
+\* has none first registers the owner its stored genesis names. The
+\* "norecovery" bug judges it by the registration as it stands.
+JudgedRegistered == registered \/ (Stored /\ Registers /\ Bug # "norecovery")
 
 \* A later write arrives. Before its genesis it waits to be retried, unless the
-\* "latewrite" bug applies it without a registration. After a genesis, an
-\* unregistered document is treated as public, so the write applies; a
-\* registered protected document accepts only its owner's write. The
+\* "latewrite" bug applies it without a registration. Once the document is
+\* stored, one that names no owner is treated as public, so the write applies;
+\* a registered protected document accepts only its owner's write. The
 \* "neverregister" bug therefore applies every non-owner write for want of the
 \* owner the genesis should have registered.
 Write(signer) == /\ ~write_attempted
                  /\ writer' = signer
                  /\ write_attempted' = TRUE
-                 /\ waiting' = (arrivals = 0 /\ Bug # "latewrite")
-                 /\ write_applied' = ((arrivals > 0) \/ Bug = "latewrite")
-                                      /\ (IF ~registered THEN TRUE ELSE signer = "author")
-                 /\ UNCHANGED <<signed, address, config, no_owner, registered, reader, revoked, arrivals>>
+                 /\ waiting' = (~Stored /\ Bug # "latewrite")
+                 /\ registered' = JudgedRegistered
+                 /\ write_applied' = (Stored \/ Bug = "latewrite")
+                                      /\ (~JudgedRegistered \/ signer = "author")
+                 /\ UNCHANGED <<held, signed, address, config, no_owner, reader, revoked, arrivals>>
 
 \* Once the genesis has registered the document, a write that was waiting is
 \* tried again and judged by the registered policy.
@@ -117,7 +130,7 @@ Retry == /\ waiting
          /\ arrivals > 0
          /\ waiting' = FALSE
          /\ write_applied' = IF ~registered THEN TRUE ELSE writer = "author"
-         /\ UNCHANGED <<signed, address, config, no_owner, registered, reader, revoked, arrivals, writer, write_attempted>>
+         /\ UNCHANGED <<held, signed, address, config, no_owner, registered, reader, revoked, arrivals, writer, write_attempted>>
 
 \* Arrivals, revocations and later writes interleave in any order.
 Next == Arrive \/ Revoke \/ Retry \/ \E signer \in Writers : Write(signer)
@@ -154,8 +167,8 @@ INV_NoOwnerNoReader == (no_owner /\ arrivals > 0) => ~reader
 
 \* A non-owner write to a signed protected document is never applied.
 INV_NonOwnerWriteNotApplied ==
-    (signed /\ ~no_owner /\ arrivals > 0 /\ write_attempted /\ writer = "other") => ~write_applied
+    (signed /\ ~no_owner /\ Stored /\ write_attempted /\ writer = "other") => ~write_applied
 
 \* A write that arrives before its document's genesis waits instead of applying.
-INV_LateWriteWaits == (arrivals = 0 /\ write_attempted) => (~write_applied /\ waiting)
+INV_LateWriteWaits == (~Stored /\ write_attempted) => (~write_applied /\ waiting)
 =============================================================================

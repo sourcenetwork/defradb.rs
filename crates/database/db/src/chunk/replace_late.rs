@@ -190,7 +190,6 @@ impl DbMergeHandler {
                         &fields.parent_id,
                         parent_col.schema(),
                         Some(view),
-                        metadata.is_restore,
                     )
                     .await?
                 {
