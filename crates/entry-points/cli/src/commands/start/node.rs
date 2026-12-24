@@ -210,6 +210,7 @@ impl Node {
         peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         node_identity: Option<Arc<identity::RawIdentity>>,
+        hardware_owner: Option<&identity::Did>,
         se_key: Option<[u8; 32]>,
         store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
@@ -228,6 +229,7 @@ impl Node {
             acp_store,
             zanzibar_store,
             node_identity,
+            hardware_owner,
             se_key,
             store_backups,
             pool,
@@ -252,8 +254,17 @@ impl Node {
     /// Create a new node, serving on the network runtime `edge`.
     #[doc(hidden)]
     pub async fn new(
+        config: Config,
+        user_identity: Option<Arc<identity::RawIdentity>>,
+        edge: edge::Edge,
+    ) -> Result<Self> {
+        Self::new_with_owner(config, user_identity, None, edge).await
+    }
+
+    pub(super) async fn new_with_owner(
         mut config: Config,
-        user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
+        user_identity: Option<Arc<identity::RawIdentity>>,
+        hardware_owner: Option<identity::Did>,
         edge: edge::Edge,
     ) -> Result<Self> {
         config.discover_api_certificates();
@@ -331,6 +342,7 @@ impl Node {
                     acp_store,
                     zanzibar_store,
                     node_identity.clone(),
+                    hardware_owner.as_ref(),
                     se_key,
                     backups,
                     &pool,
@@ -362,6 +374,7 @@ impl Node {
                     peer_seed,
                     user_identity.clone(),
                     node_identity.clone(),
+                    hardware_owner.as_ref(),
                     se_key,
                     backups,
                     &pool,
