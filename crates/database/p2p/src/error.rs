@@ -9,6 +9,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Error text used when the coordinator rejects a request due to peer backpressure.
 pub const RATE_LIMITED_MESSAGE: &str = "rate limited: too many requests, retry later";
 
+/// Reply text when a DocSync request fails before a page is built. The
+/// internal reason stays in the node's log, not on the wire.
+pub const DOC_SYNC_FAILED_MESSAGE: &str = "document sync failed";
+
 /// Reply text for a receiver whose pending-DAG registry is FULL.
 ///
 /// Distinct from `RATE_LIMITED_MESSAGE` on purpose (defradb#1112). A token-bucket
