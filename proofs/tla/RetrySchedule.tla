@@ -15,6 +15,12 @@
 \* head behind that push; if the older push then lands, the newer marker stays,
 \* and the acknowledgement is still a delivery. The deadline is wall-clock
 \* time, and the wall clock can step back.
+\* Every document is under a policy, and the peer may hold no share on some of
+\* them in this node's log. Before a connected peer is sent a document, live or
+\* replayed, the node asks; a document the peer holds no share on is sent
+\* nothing, and its marker is cleared without an acknowledgement, so it is no
+\* delivery and moves no clock. A refused replay still returns success to the
+\* pass, and the pass counts it as progress, just as it counts one that landed.
 \*
 \* Who acts: local writes and their live pushes, the sweep (a pass over a due
 \* peer), the wall clock (ticks toward the deadline, or a step back), and the
@@ -36,7 +42,22 @@
 \*     storm;
 \*   - a peer that is not due waits longer than the longest rung
 \*     (INV_HeldWithinLongestRung): otherwise a backward step of the wall
-\*     clock holds a connected peer for as long as the step.
+\*     clock holds a connected peer for as long as the step;
+\*   - a document reaches a peer that holds no share on it
+\*     (ACT_SentOnlyWithShare).
+\*
+\* Found by this model, and kept (MC_RetrySchedule_Red_RefusalIsProgress): a
+\* pass in which one replay was refused for want of share and another failed
+\* restarts the peer at the first rung, as if something had landed, though
+\* nothing was delivered. ACT_SilentPeerBacksOff fails on it. A real node does
+\* this whenever a marker for a document the peer may not be sent is still
+\* owed when a pass runs: a write registers its marker before its live push
+\* runs, so a pass that comes first finds it (TLC's shortest trace), and a push
+\* parked while the peer was offline leaves one too. Each such marker brings
+\* the clock of a connected peer that keeps failing on another document back to
+\* the first rung once (the pass clears it), so a writer who keeps writing
+\* documents the peer may not be sent keeps that failing document on the first
+\* rung (30 s in the code) instead of letting it climb to the last (32 min).
 \*
 \* Every promise is safety; no action is given fairness. Time passes only
 \* while the peer is not due: the sweep runs every two seconds, so a due peer
@@ -73,6 +94,10 @@
 \*                                            record_failure (live acknowledgements and failures)
 \*   crates/database/p2p/src/sync/coordinator/push_worker.rs  run_push_job (a superseded push reports its acknowledgement)
 \*   crates/database/db/src/merge/push_docs_common.rs  complete_document_retry_if_current (replay acknowledgements)
+\*   crates/database/db/src/merge/push_docs.rs  retry_doc (SendCheck::allows; a refusal is complete_retry_scope with
+\*                                            no acknowledged heads, and returns success to the pass)
+\*   crates/database/p2p/src/sync/coordinator/push_worker.rs  run_push_job, report_not_shared (a live refusal: the
+\*                                            recorder completes the marker with no acknowledged heads)
 \* Rust tests: crates/surfaces/p2p-adapter/src/retry_sweep_tests.rs
 \*   a_live_ack_returns_an_escalated_peer_to_the_first_rung,
 \*   a_superseded_live_ack_returns_an_escalated_peer_to_the_first_rung,
@@ -91,7 +116,9 @@ CONSTANTS
                   \*   write, or replayed: the fix, one rule in CompleteMarker),
                   \*   "Register" or "Activate" (no delivery: mutants)
   Steps,          \* how far the wall clock can step back, in ticks; none in the restart REDs
-  BoundDeadlines  \* the sweep reads a deadline past the longest rung as due (RetryInfo::bounded_by)
+  BoundDeadlines, \* the sweep reads a deadline past the longest rung as due (RetryInfo::bounded_by)
+  Unshared,       \* documents the peer holds no share on in this node's log
+  ShareGate       \* every send asks share first (FALSE: the mutant sends anyway)
 
 \* The ladder has at least one rung, and every rung waits some time.
 ASSUME Ladder \in Seq(Nat \ {0}) /\ Len(Ladder) >= 1
@@ -105,6 +132,10 @@ ASSUME RestartOn \subseteq {"LiveAck", "SupersededAck", "ReplayAck", "Register",
 ASSUME Steps \subseteq Nat \ {0}
 \* The bound is on or off.
 ASSUME BoundDeadlines \in BOOLEAN
+\* The unshared documents are some of the documents.
+ASSUME Unshared \subseteq Scopes
+\* The share gate is on or off.
+ASSUME ShareGate \in BOOLEAN
 
 \* The last rung's number.
 Top == Len(Ladder)
@@ -134,6 +165,9 @@ vars == <<up, markers, rung, wait, sending, stale>>
 \* The sweep's due test on the deadline it reads: passed, or, with the bound,
 \* further ahead than any rung writes one.
 Due == wait = 0 \/ (BoundDeadlines /\ wait > Longest)
+
+\* The documents the share gate refuses: none when the gate is off.
+Refusable == IF ShareGate THEN Unshared ELSE {}
 
 \* The peer is reachable, nothing is owed, and there is no clock yet.
 Init ==
@@ -229,8 +263,10 @@ PushLands(s) ==
   /\ up
   \* a push of s is in flight,
   /\ s \in sending
-  \* and s can land.
+  \* s can land,
   /\ s \notin Poison
+  \* and the share gate let it out.
+  /\ s \notin Refusable
   /\ IF s \in stale
      \* Superseded: the newer head goes out, its marker stays.
      THEN /\ stale' = stale \ {s}
@@ -246,6 +282,31 @@ PushLands(s) ==
      ELSE AfterDelivery(IF s \in stale THEN "SupersededAck" ELSE "LiveAck")
   \* The peer did not move.
   /\ UNCHANGED up
+
+\* The live push of s, still current, finds the connected peer holds no share
+\* on s: nothing is sent, and the recorder completes s's marker with no
+\* acknowledged heads (report_not_shared). That is no delivery: the clock is
+\* kept, or deleted with the last marker. A superseded push is retired before
+\* the gate asks (PushBacklog::is_current), which is PushFails.
+PushRefused(s) ==
+  \* The peer is connected (an offline push is parked before the gate),
+  /\ up
+  \* a push of s is in flight and is the newest one,
+  /\ s \in sending
+  /\ s \notin stale
+  \* and the gate refuses s.
+  /\ s \in Refusable
+  \* The push is done, and s is no longer owed.
+  /\ sending' = sending \ {s}
+  /\ markers' = markers \ {s}
+  /\ IF markers' = {}
+     \* No marker left: the clock is deleted.
+     THEN /\ rung' = 0
+          /\ wait' = 0
+     \* Not a delivery: the clock is kept.
+     ELSE UNCHANGED <<rung, wait>>
+  \* The peer and the queued heads did not move.
+  /\ UNCHANGED <<up, stale>>
 
 \* One tick of the wall clock toward the deadline. A due peer is swept first.
 Tick ==
@@ -289,47 +350,59 @@ Redial ==
   /\ UNCHANGED <<up, markers, sending, stale>>
 
 \* The sweep replays the due, reachable peer's markers (run_retry_pass): those
-\* in `landed` land, and the pass ends. Every marker landed, or a replay failed
-\* or hung (`stopped`), or the cap cut the pass short with nothing failed.
-Replay(landed, stopped) ==
+\* in `landed` land, those in `refused` are refused by the share gate and
+\* cleared with no acknowledged heads (retry_doc), and the pass ends. Every
+\* marker was done, or a replay failed or hung (`stopped`), or the cap cut the
+\* pass short with nothing failed. A refused replay returns success, so the
+\* pass counts it as progress, as it counts one that landed.
+Replay(landed, refused, stopped) ==
   \* There is a clock, it is due, and the peer is reachable.
   /\ markers # {}
   /\ Due
   /\ up
-  \* Only owed documents that can land do.
-  /\ landed \subseteq markers \ Poison
-  \* The landed documents are no longer owed.
-  /\ markers' = markers \ landed
+  \* Only owed documents the gate refuses are refused,
+  /\ refused \subseteq markers \cap Refusable
+  \* and only owed documents that can land and that the gate lets out land.
+  /\ landed \subseteq markers \ (Poison \cup Refusable)
+  \* The landed and the refused documents are no longer owed.
+  /\ markers' = markers \ (landed \cup refused)
   /\ IF markers' = {}
-     \* Everything landed: the clock is deleted (finish_peer).
+     \* Every marker is done: the clock is deleted (finish_peer).
      THEN /\ rung' = 0
           /\ wait' = 0
      ELSE IF stopped
           \* A replay failed or hung (failed in run_retry_pass).
-          THEN IF landed # {}
-               \* Some landed: back to the first rung (Restart).
+          THEN IF landed \cup refused # {}
+               \* Some returned success: back to the first rung (Restart).
                THEN /\ rung' = 1
                     /\ wait' = First
-               \* Nothing landed: one rung up.
+               \* None did: one rung up.
                ELSE Charge
           \* Cut short with nothing failed. The cap is reached only after
-          \* replays, and none failed, so some landed; the pass itself leaves
-          \* the clock, and only its replays' acknowledgements move it.
-          ELSE /\ landed # {}
-               /\ AfterDelivery("ReplayAck")
+          \* replays, and none failed, so some returned success; the pass
+          \* itself leaves the clock, and only its replays' acknowledgements
+          \* move it: a refusal acknowledges nothing.
+          ELSE /\ landed \cup refused # {}
+               /\ IF landed # {} THEN AfterDelivery("ReplayAck") ELSE UNCHANGED <<rung, wait>>
   \* Live pushes and the peer did not move.
   /\ UNCHANGED <<up, sending, stale>>
 
 \* The sweep reaches the due peer.
 Pass ==
   \/ Redial
-  \/ \E landed \in SUBSET Scopes, stopped \in BOOLEAN : Replay(landed, stopped)
+  \/ \E landed, refused \in SUBSET Scopes, stopped \in BOOLEAN : Replay(landed, refused, stopped)
 
 \* A step in which the peer took a delivery, live (superseded or not) or replayed.
 Delivery ==
   \/ \E s \in Scopes : PushLands(s)
-  \/ \E landed \in SUBSET Scopes, stopped \in BOOLEAN :
-       landed # {} /\ Replay(landed, stopped)
+  \/ \E landed, refused \in SUBSET Scopes, stopped \in BOOLEAN :
+       landed # {} /\ Replay(landed, refused, stopped)
+
+\* A step in which document s reached the peer, live or replayed.
+Delivers(s) ==
+  \/ PushLands(s)
+  \/ \E landed, refused \in SUBSET Scopes, stopped \in BOOLEAN :
+       s \in landed /\ Replay(landed, refused, stopped)
 
 \* Any one step: the network, the clock, the sweep, or a write's live push.
 Next ==
@@ -338,7 +411,7 @@ Next ==
   \/ Tick
   \/ \E d \in Steps : ClockBack(d)
   \/ Pass
-  \/ \E s \in Scopes : Write(s) \/ PushLands(s) \/ PushFails(s)
+  \/ \E s \in Scopes : Write(s) \/ PushLands(s) \/ PushFails(s) \/ PushRefused(s)
 
 \* Every behavior from the start.
 Spec == Init /\ [][Next]_vars
@@ -363,6 +436,10 @@ ACT_SilentPeerBacksOff ==
   [][(markers # {} /\ markers' # {}) =>
        /\ (rung' < rung => Delivery)
        /\ (wait' < wait => (Tick \/ Pass \/ Reconnect \/ Delivery))]_vars
+
+\* Promise: no step sends the peer a document it holds no share on.
+ACT_SentOnlyWithShare ==
+  [][\A s \in Unshared : ~Delivers(s)]_vars
 
 \* Promise: a peer that is not due is due within the longest rung.
 INV_HeldWithinLongestRung ==
