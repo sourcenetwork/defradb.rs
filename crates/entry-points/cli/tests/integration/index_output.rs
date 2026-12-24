@@ -89,7 +89,7 @@ fn client_index_new_prints_gos_key_order() {
     for (args, served, expected) in [
         (
             vec!["new", "--collection", "Book", "--fields", "title"],
-            r#"{"Name":"Book_title_ASC","ID":1,"Fields":[{"Name":"title","Descending":false}],"Kind":0,"KindDescription":{"Unique":false,"Fields":[{"Name":"title","Descending":false}]},"Unique":false}"#,
+            r#"{"Unique":false,"KindDescription":{"Fields":[{"Descending":false,"Name":"title"}],"Unique":false},"Kind":0,"Fields":[{"Descending":false,"Name":"title"}],"ID":1,"Name":"Book_title_ASC"}"#,
             r#"{
   "Name": "Book_title_ASC",
   "ID": 1,
@@ -124,7 +124,7 @@ fn client_index_new_prints_gos_key_order() {
                 "--vector",
                 r#"{"Metric":"COSINE","Dimensions":3,"HNSW":{}}"#,
             ],
-            r#"{"Name":"by_embedding","ID":3,"Fields":[{"Name":"embedding","Descending":false}],"Kind":1,"KindDescription":{"Fields":["embedding"],"Algorithm":"HNSW","Metric":"COSINE","Dimensions":3,"HNSW":{"M":16,"EfConstruction":128,"EfSearch":64}},"Unique":false}"#,
+            r#"{"Unique":false,"KindDescription":{"HNSW":{"EfSearch":64,"M":16,"EfConstruction":128},"Dimensions":3,"Metric":"COSINE","Algorithm":"HNSW","Fields":["embedding"]},"Kind":1,"Fields":[{"Descending":false,"Name":"embedding"}],"ID":3,"Name":"by_embedding"}"#,
             r#"{
   "Name": "by_embedding",
   "ID": 3,
@@ -158,8 +158,9 @@ fn client_index_new_prints_gos_key_order() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.cli.new-output")]
 fn client_index_list_prints_gos_key_order() {
-    let served = r#"[{"CollectionName":"Book","Description":{"Name":"by_year","ID":2,"Fields":[{"Name":"year","Descending":true}],"Kind":0,"KindDescription":{"Unique":false},"Unique":false},"Execution":{"CollectionID":"bafy","Action":0,"Subject":"2","Status":3,"Reason":""}}]"#;
+    let served = r#"[{"Execution":{"Reason":"","Status":3,"Subject":"2","Action":0,"CollectionID":"bafy"},"Description":{"Unique":false,"KindDescription":{"Unique":false},"Kind":0,"Fields":[{"Descending":true,"Name":"year"}],"ID":2,"Name":"by_year"},"CollectionName":"Book"}]"#;
     let printed = client(&["list", "--collection", "Book"], served);
     assert_eq!(
         printed,
@@ -195,6 +196,74 @@ fn client_index_list_prints_gos_key_order() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.cli.new-output")]
+fn client_index_list_without_collection_prints_gos_collection_map() {
+    let served = r#"{"Book":[{"Execution":{"Reason":"","Status":3,"Subject":"2","Action":0,"CollectionID":"bafybook"},"Description":{"Unique":false,"KindDescription":{"Unique":false},"Kind":0,"Fields":[{"Descending":true,"Name":"year"}],"ID":2,"Name":"by_year"},"CollectionName":"Book"}],"Author":[{"Execution":{"Reason":"","Status":3,"Subject":"1","Action":0,"CollectionID":"bafyauthor"},"Description":{"Unique":true,"KindDescription":{"Unique":true},"Kind":0,"Fields":[{"Descending":false,"Name":"name"}],"ID":1,"Name":"Author_name_ASC"},"CollectionName":"Author"}]}"#;
+    let printed = client(&["list"], served);
+    assert_eq!(
+        printed,
+        r#"{
+  "Author": [
+    {
+      "CollectionName": "Author",
+      "Description": {
+        "Name": "Author_name_ASC",
+        "ID": 1,
+        "Fields": [
+          {
+            "Name": "name",
+            "Descending": false
+          }
+        ],
+        "Kind": 0,
+        "KindDescription": {
+          "Unique": true
+        },
+        "Unique": true
+      },
+      "Execution": {
+        "CollectionID": "bafyauthor",
+        "Action": 0,
+        "Subject": "1",
+        "Status": 3,
+        "Reason": ""
+      }
+    }
+  ],
+  "Book": [
+    {
+      "CollectionName": "Book",
+      "Description": {
+        "Name": "by_year",
+        "ID": 2,
+        "Fields": [
+          {
+            "Name": "year",
+            "Descending": true
+          }
+        ],
+        "Kind": 0,
+        "KindDescription": {
+          "Unique": false
+        },
+        "Unique": false
+      },
+      "Execution": {
+        "CollectionID": "bafybook",
+        "Action": 0,
+        "Subject": "2",
+        "Status": 3,
+        "Reason": ""
+      }
+    }
+  ]
+}
+"#
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.cli.new-refusals")]
 fn client_index_new_refusal_echoes_the_error_prefix() {
     let root = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_defradb"))

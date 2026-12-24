@@ -353,10 +353,8 @@ impl HttpClient {
         &self,
         txn: Option<&str>,
     ) -> Result<BTreeMap<String, Vec<GoListedIndex>>> {
-        self.send(Method::GET, "collections/indexes", &[], None, txn)
-            .await?
-            .json()
-            .await
+        let url = format!("{}/api/v0/collections/indexes", self.base_url);
+        self.request_json_with_txn("GET", &url, None, txn).await
     }
 
     /// Delete index `name` of `collection`, in transaction `txn` when given.

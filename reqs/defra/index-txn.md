@@ -316,7 +316,7 @@ With `type User { name: String @index(unique: true) age: Int }`, an explicit tra
 # `defra.index.cli.new-output`: `client index new` prints Go's public JSON shape
 
 - **Parents:** ["go.index.definition.create"]
-- **Scenarios:** ["index::new_output::client_index_new_prints_the_public_json_shape", "index::new_output::client_index_new_preserves_vector_configuration", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_new_prints_gos_key_order", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_list_prints_gos_key_order"]
+- **Scenarios:** ["index::new_output::client_index_new_prints_the_public_json_shape", "index::new_output::client_index_new_preserves_vector_configuration", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_new_prints_gos_key_order", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_list_prints_gos_key_order", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_list_without_collection_prints_gos_collection_map"]
 
 `defradb client index new` prints the server's index description, as Go's CLI does: `Name`, `ID`, `Fields` (each with `Name` and `Descending`), `Kind`, `KindDescription` and `Unique`, in that key order. Ordered create-response kind descriptions include `Unique` and the same `Fields`, in that order; vector create responses include their field names followed by their vector configuration, as Go declares `VectorIndexDescription`. `defradb client index list`, with or without `--collection`, prints Go's `{CollectionName, Description, Execution}` entries in that key order, matching the server's answer and not sorting its keys.
 
@@ -384,6 +384,13 @@ A transaction can query its patched schema immediately. Outside it, the original
 - **Scenarios:** ["signature::txn_acp::an_anonymous_caller_cannot_verify_a_block_the_txn_created", "signature::txn_acp::an_anonymous_caller_cannot_verify_a_block_of_a_collection_the_txn_created"]
 
 `VerifySignature` inside a transaction checks NAC `SignatureVerify`, reads the block and checks document access as the caller, all at the transaction's view, its own writes included. With a `users` policy whose `read` is `reader`, a document that identity 1 creates in a transaction begun anonymously is registered to identity 1 there, before the transaction commits, so it is not public: the anonymous caller verifying the signature of its composite block in that transaction gets `missing permission`. The block's collection is found at the transaction's view too: when the protected collection itself is created in the transaction, the same anonymous verification gets `missing permission`, never a signature served without a document access check.
+
+# `defra.txn.indexes.list-all`: Listing every collection's indexes inside a transaction
+
+- **Parents:** ["go.txn.indexes"]
+- **Scenarios:** ["crates/surfaces/http/tests/index_txn_listing.rs::an_unscoped_listing_in_a_transaction_sees_its_own_index_until_commit"]
+
+An unscoped index listing (HTTP `GET /api/v0/collections/indexes`, the CLI's `client index list` without `--collection`) given a transaction (`x-defradb-tx`) lists every collection's indexes as that transaction sees them, as Go's `ensureContextTxn` does: an index created in the transaction is listed and one deleted in it is gone, while a listing outside the transaction still returns the committed indexes until it commits. The answer is Go's object keyed by collection name, with collections that have no index left out. NAC checks node permission `list-index` in the transaction.
 
 # `defra.txn.indexes.list-all-encrypted`: Listing every encrypted index inside a transaction
 

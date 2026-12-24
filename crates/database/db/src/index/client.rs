@@ -8,10 +8,16 @@ use schema::{
     FullTextIndexDescription, IndexDescription, IndexedFieldDescription, VectorIndexDescription,
 };
 
+use rapidhash::RapidHashMap;
+use schema::CollectionVersion;
+use storage::corekv::IterOptions;
+use storage::keys::systemstore::CollectionNameKey;
+
 use super::listing::report_pending;
 use super::{index_listing, IndexManager};
 use crate::collection::loader::load_collection_from_systemstore_query;
 use crate::database::action::index_listing_executions;
+use crate::txn::DbTxn;
 use crate::{Error, Result, DB};
 
 /// A collection's visible indexes and their build states.
@@ -112,6 +118,53 @@ impl DB {
         drop(datastore);
         drop(systemstore);
         txn.discard()?;
+        Ok(listings)
+    }
+
+    /// Every collection's indexes and build states as `txn` sees them, its
+    /// own uncommitted index changes included, by collection name. A
+    /// collection deleted in `txn` is gone and one created in it is listed.
+    pub async fn all_indexes_in(
+        &self,
+        txn: &DbTxn,
+    ) -> Result<Vec<(CollectionVersion, RapidHashMap<u32, ActionExecution>)>> {
+        let systemstore = txn.systemstore()?;
+        let datastore = txn.datastore()?;
+        let prefix = CollectionNameKey::name_prefix();
+        let mut iter = systemstore
+            .iterator(IterOptions::new().with_prefix(prefix.clone()))
+            .await
+            .map_err(Error::from)?;
+        let mut names = Vec::new();
+        while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+            let name = pair
+                .key
+                .strip_prefix(prefix.as_slice())
+                .unwrap_or(pair.key.as_slice());
+            names.push(String::from_utf8(name.to_vec()).map_err(|error| {
+                Error::text_decode("collection key contains invalid UTF-8", error)
+            })?);
+        }
+        iter.close().await.map_err(Error::Storage)?;
+
+        let mut listings = Vec::new();
+        for name in names {
+            let Some(collection) = load_collection_from_systemstore_query(&systemstore, &name)
+                .await
+                .map_err(|error| Error::Other(error.to_string()))?
+            else {
+                continue;
+            };
+            if self.is_collection_forbidden(collection.collection_id())?
+                && !txn.was_collection_created(collection.collection_id())
+            {
+                continue;
+            }
+            let mut actions =
+                index_listing_executions(&systemstore, collection.collection_id()).await?;
+            report_pending(&datastore, collection.schema(), &mut actions).await?;
+            listings.push((collection.schema().clone(), actions));
+        }
         Ok(listings)
     }
 

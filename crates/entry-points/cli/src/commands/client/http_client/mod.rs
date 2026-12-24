@@ -375,6 +375,7 @@ impl HttpClient {
             max_retries,
             is_write,
             commits,
+            txn,
         )
         .await
     }
@@ -447,6 +448,11 @@ impl HttpClient {
                         method
                     )))
                 }
+            };
+
+            let request = match txn {
+                Some(id) => request.header("x-defradb-tx", id),
+                None => request,
             };
 
             match request.send().await {
@@ -698,6 +704,25 @@ impl HttpClient {
         T: DeserializeOwned,
     {
         let response = self.send_with_retry(method, url, body).await?;
+        if !response.status().is_success() {
+            return Err(Self::extract_error(response).await);
+        }
+        response.json().await
+    }
+
+    /// Like [`Self::request_json`], carrying the transaction header `txn`
+    /// when given.
+    async fn request_json_with_txn<T>(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        txn: Option<&str>,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        let response = self.send_with_retry_txn(method, url, body, txn).await?;
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);
         }

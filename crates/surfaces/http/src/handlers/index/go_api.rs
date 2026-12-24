@@ -363,7 +363,20 @@ fn validate_index_name(name: &str) -> crate::Result<()> {
 pub async fn go_list_all_indexes(
     State(state): State<AppState>,
     identity: ExtractIdentity,
+    headers: HeaderMap,
 ) -> crate::Result<Json<RapidHashMap<String, Vec<GoListIndexesResult>>>> {
+    let mut grouped: RapidHashMap<String, Vec<GoListIndexesResult>> = RapidHashMap::new();
+    if let Some(context) = txn_context(&identity, &headers)? {
+        let listings = state.executor.all_indexes_in_txn_as(&context).await?;
+        for (version, actions) in listings {
+            let listing = txn_listing(&version, &actions);
+            if !listing.is_empty() {
+                grouped.entry(version.name).or_default().extend(listing);
+            }
+        }
+        return Ok(Json(grouped));
+    }
+
     let index_ops = bound(state.require_index()?, &identity.context());
 
     let indexes = index_ops
@@ -371,7 +384,6 @@ pub async fn go_list_all_indexes(
         .await
         .map_err(crate::error::internal_operation)?;
 
-    let mut grouped: RapidHashMap<String, Vec<GoListIndexesResult>> = RapidHashMap::new();
     for idx in indexes {
         let collection = idx.collection.clone();
         grouped
