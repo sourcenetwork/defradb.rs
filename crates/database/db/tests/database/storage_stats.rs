@@ -345,6 +345,7 @@ fn searchable_encryption_and_cached_views_resolve_collections() {
 #[test]
 fn view_position_keys_count_as_their_views_indexes() {
     workers::block_on(async {
+        use defra_core::view_block::GroupingId;
         use storage::keys::ViewPositionKey;
 
         let store = RegolithStore::in_memory().unwrap();
@@ -353,14 +354,20 @@ fn view_position_keys_count_as_their_views_indexes() {
         let positions = stats_entries(
             txn.as_mut(),
             vec![
-                ViewPositionKey::new(7, 1, [1; 32], 0).bytes(),
-                ViewPositionKey::new(7, 2, [2; 32], ViewPositionKey::EMPTY_GROUP_INDEX).bytes(),
+                ViewPositionKey::new(7, 1, GroupingId([1; 32]), 0).bytes(),
+                ViewPositionKey::new(
+                    7,
+                    2,
+                    GroupingId([2; 32]),
+                    ViewPositionKey::EMPTY_GROUP_INDEX,
+                )
+                .bytes(),
             ],
         )
         .await;
         let unknown = stats_entries(
             txn.as_mut(),
-            vec![ViewPositionKey::new(999, 1, [3; 32], 0).bytes()],
+            vec![ViewPositionKey::new(999, 1, GroupingId([3; 32]), 0).bytes()],
         )
         .await;
         txn.commit().await.unwrap();
