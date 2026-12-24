@@ -7,6 +7,15 @@ A typed PostgreSQL frontend message declares a signed length including its four 
 
 Once the header is complete, a shorter length ends the session with `FATAL` SQLSTATE `08P01`, `invalid frontend message length`, without a `ReadyForQuery`. The bytes of any following message do not count toward the minimum.
 
+# `defra.pgwire.frame.budget`: PostgreSQL input is bounded during startup and after login
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::frames::oversized_headers_are_refused_without_waiting_for_the_body", "wire::connection::tests::the_frame_limit_includes_the_tag_only_after_startup", "a_full_listener_keeps_its_clients_and_refuses_an_extra_socket"]
+
+A PostgreSQL listener serves at most 64 connections concurrently, including clients starting up. It closes an extra accepted socket without starting a session or disturbing existing sessions. A completed connection frees its slot.
+
+Each connection buffers at most 16 MiB of unread input. The frame limit counts the length word and, for typed messages, the tag. A length exceeding that allowance is refused as soon as the length word arrives, with `FATAL` SQLSTATE `08P01` and connection closure. An exact fit is allowed by this check; individual message types may impose tighter limits. This bounds input bytes, not memory used by decoded queries or results.
+
 # `defra.pgwire.prepared.arity`: Describe and Bind agree on the prepared statement's parameter count
 
 - **Parents:** ["defra"]

@@ -758,6 +758,32 @@ async fn anonymous_startup(client: &mut TcpStream) {
         .expect("the server completes startup");
 }
 
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.budget")]
+fn a_full_listener_keeps_its_clients_and_refuses_an_extra_socket() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (address, server) = real_server(&edge, &scope, Arc::new(UnusedExecutor)).await;
+        let mut held = Vec::with_capacity(pg_compat::PgServer::MAX_CONNECTIONS);
+        for _ in 0..pg_compat::PgServer::MAX_CONNECTIONS {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            anonymous_startup(&mut client).await;
+            held.push(client);
+        }
+        let mut extra = TcpStream::connect(address).await.unwrap();
+        assert_eq!(
+            timeout(LIMIT, extra.read(&mut [0])).await.unwrap().unwrap(),
+            0
+        );
+        let mut active = held.pop().unwrap();
+        send(&mut active, &sync_message()).await;
+        assert_eq!(timeout(LIMIT, receive(&mut active)).await.unwrap().0, b'Z');
+        shut_down(scope, active, server).await;
+    })
+    .unwrap();
+}
+
 /// Runs `sql` on `client`: the kinds of the messages answering it and the
 /// body of the first.
 async fn statement(client: &mut TcpStream, sql: &str) -> (Vec<u8>, Vec<u8>) {
