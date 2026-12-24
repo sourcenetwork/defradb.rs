@@ -635,6 +635,13 @@ This also applies inside explicit transactions. Malformed GraphQL still reports
 first variable-position mismatch; Go may report several. The Go baseline
 does not recognize the executable `@skip` directive.
 
+# `defra.query.aggregate.sum.signed_boundary`: Top-level sums keep the signed boundary
+
+- **Parents:** ["go.query.simple.aggregate"]
+- **Scenarios:** ["query::float_json_boundary::top_level_sum_signed_boundary", "query::float_json_boundary::top_level_sum_signed_boundary_volcano"]
+
+A top-level `SUM` over a Float value of `2^63` returns that finite value rather than `i64::MAX`. An Int sum of `i64::MAX` remains that exact integer. Whole Float totals inside the signed range and empty Float sums retain integer JSON spelling.
+
 # `defra.query.simple.similarity.stored_values`: `SIMILARITY` scores the 32-bit values a `[Float32!]` field stores
 
 - **Parents:** ["go.query.simple.similarity"]
