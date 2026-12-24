@@ -13,7 +13,9 @@ mod paged;
 mod pull;
 pub(crate) mod sweep;
 mod switch;
+mod switch_run;
 mod sync_eligibility;
 
 pub use client::ViewError;
 pub use pull::{LocalTree, PulledView};
+pub use switch_run::{RunningSwitch, ViewSwitchDriver};

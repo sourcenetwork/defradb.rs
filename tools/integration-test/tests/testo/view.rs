@@ -19,7 +19,9 @@ mod generation {
 }
 mod sync {
     mod eligibility;
+    mod large_items;
     mod pull;
+    mod switch;
     mod view_only;
 }
 mod settings {

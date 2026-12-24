@@ -18,6 +18,7 @@ pub mod role;
 mod selection;
 pub mod single;
 pub mod switch_status;
+pub mod switch_wait;
 pub mod sync;
 mod targets;
 pub mod tree;
