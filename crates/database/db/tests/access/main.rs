@@ -5,6 +5,7 @@ mod common;
 mod chunk_wait;
 mod context_enforcement;
 mod coverage;
+mod create_event_order;
 mod dac_bypass_writes;
 mod dac_policy;
 mod definition_sync;
