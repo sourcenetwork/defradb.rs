@@ -12,7 +12,7 @@ use query::fetcher::{RawDocEntry, RawDocStream};
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
 use rapidhash::{HashSetExt, RapidHashSet};
 use storage::corekv::{IterOptions, Iterator as KvIterator, KvPair};
-use storage::index::{ExactMatchIterator, IndexEntry, IndexIterator, RangeIterator};
+use storage::index::{IndexEntry, IndexIterator};
 use storage::keys::doc_id_index::decode_doc_short_id;
 use tracing::warn;
 
@@ -290,36 +290,29 @@ impl RawDocStream for RawCollectionStream {
     }
 }
 
-enum ActiveIndexIter {
-    Exact(ExactMatchIterator),
-    Range(RangeIterator),
-}
+struct ActiveIndexIter(Box<dyn IndexIterator>);
 
 impl ActiveIndexIter {
+    fn from_boxed(iter: Box<dyn IndexIterator>) -> Self {
+        Self(iter)
+    }
+
+    fn new(iter: impl IndexIterator + 'static) -> Self {
+        Self(Box::new(iter))
+    }
+
     async fn next(&mut self) -> Result<Option<IndexEntry>> {
-        match self {
-            Self::Exact(it) => it
-                .next()
-                .await
-                .map_err(|e| QueryError::execution(format!("index iteration error: {e}"))),
-            Self::Range(it) => it
-                .next()
-                .await
-                .map_err(|e| QueryError::execution(format!("index iteration error: {e}"))),
-        }
+        self.0
+            .next()
+            .await
+            .map_err(|e| QueryError::execution(format!("index iteration error: {e}")))
     }
 
     async fn close(&mut self) -> Result<()> {
-        match self {
-            Self::Exact(it) => it
-                .close()
-                .await
-                .map_err(|e| QueryError::execution(format!("index iteration error: {e}"))),
-            Self::Range(it) => it
-                .close()
-                .await
-                .map_err(|e| QueryError::execution(format!("index iteration error: {e}"))),
-        }
+        self.0
+            .close()
+            .await
+            .map_err(|e| QueryError::execution(format!("index iteration error: {e}")))
     }
 }
 
@@ -440,10 +433,10 @@ impl RawIndexStream {
         match &params.scan_type {
             IndexScanType::ExactMatch { values } => {
                 let iter = index
-                    .get(&datastore, values)
+                    .get_matching(&datastore, values)
                     .await
                     .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                active_iter = Some(ActiveIndexIter::Exact(iter));
+                active_iter = Some(ActiveIndexIter::from_boxed(iter));
             }
             IndexScanType::PrefixScan {
                 prefix_values,
@@ -453,7 +446,7 @@ impl RawIndexStream {
                     .scan_prefix(&datastore, prefix_values, *reverse)
                     .await
                     .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                active_iter = Some(ActiveIndexIter::Range(iter));
+                active_iter = Some(ActiveIndexIter::new(iter));
             }
             IndexScanType::RangeScan {
                 prefix_values,
@@ -471,7 +464,7 @@ impl RawIndexStream {
                     )
                     .await
                     .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                active_iter = Some(ActiveIndexIter::Range(iter));
+                active_iter = Some(ActiveIndexIter::new(iter));
             }
             IndexScanType::InScan {
                 values,
@@ -589,19 +582,19 @@ impl RawIndexStream {
                         .get(&self.datastore, &key_values)
                         .await
                         .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                    self.active_iter = Some(ActiveIndexIter::Exact(iter));
+                    self.active_iter = Some(ActiveIndexIter::new(iter));
                 } else if in_state.is_composite {
                     let iter = index
                         .scan_prefix(&self.datastore, &[value], false)
                         .await
                         .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                    self.active_iter = Some(ActiveIndexIter::Range(iter));
+                    self.active_iter = Some(ActiveIndexIter::new(iter));
                 } else {
                     let iter = index
                         .get(&self.datastore, &[value])
                         .await
                         .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                    self.active_iter = Some(ActiveIndexIter::Exact(iter));
+                    self.active_iter = Some(ActiveIndexIter::new(iter));
                 }
             } else {
                 self.exhausted = true;
