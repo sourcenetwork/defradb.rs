@@ -141,6 +141,12 @@ Worker auto sizing (`WorkerAutoCount`):
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
+Peer key loading (`PeerKeyLoad`):
+
+- `start_key_is_used`, `start_key_leaves_store`, `plain_after_start_key`: *(no axioms)*
+- `lost_seed_is_refused`: `[Quot.sound]`
+- `keyring_start_records_the_pair`, `recorded_pair_is_used`, `keyring_restart_keeps_the_pair`: `[propext, Quot.sound]`
+
 Hybrid pinc identity (`PincHybridIdentity`): `independent_ml_dsa_seed_is_kept`
 and `same_seeds_same_identity` use no axioms; the acceptance/rejection and
 different-ML-DSA-seed theorems use `[propext]`.

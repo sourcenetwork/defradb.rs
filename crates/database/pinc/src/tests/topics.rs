@@ -1077,7 +1077,7 @@ fn a_node_back_after_the_hub_log_moved_past_it_hears_its_topic_was_missed() {
 fn topics_full_is_classified_and_counted() {
     run(async {
         let hub = hub().await;
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
         config.max_connections = 8;
         config.max_topics = 4;
         config.hubs = vec![hub];
@@ -1113,7 +1113,7 @@ fn topics_full_is_classified_and_counted() {
 fn fanout_holds_leave_room_for_subscriptions_under_small_max_topics() {
     run(async {
         let hub = hub().await;
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
         config.max_connections = 8;
         config.max_topics = 8;
         config.hubs = vec![hub.clone()];
@@ -1230,7 +1230,7 @@ fn fanout_holds_leave_room_for_subscriptions_under_small_max_topics() {
 fn subscribed_publishes_do_not_consume_the_fanout_budget() {
     run(async {
         let hub = hub().await;
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
         config.max_connections = 8;
         config.max_topics = 8; // fanout_limit(8) = 2
         config.hubs = vec![hub.clone()];
@@ -1273,7 +1273,7 @@ fn subscribed_publishes_do_not_consume_the_fanout_budget() {
 fn publish_then_subscribe_does_not_consume_the_fanout_budget() {
     run(async {
         let hub = hub().await;
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
         config.max_connections = 8;
         config.max_topics = 8; // fanout_limit(8) = 2
         config.hubs = vec![hub.clone()];
@@ -1331,7 +1331,7 @@ fn invalid_max_topics_is_refused() {
     assert!(PincEndpointConfig::check_max_topics(PincEndpointConfig::MAX_TOPICS).is_ok());
 
     run(async {
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
         config.max_topics = 0;
         let err = crate::spawn_endpoint(config, edge::testing::edge())
             .await
@@ -1358,13 +1358,13 @@ fn invalid_max_topics_is_refused() {
 fn collection_only_publishes_well_past_topic_limit_deliver_every_document() {
     run(async {
         let hub = hub().await;
-        let mut pub_cfg = PincEndpointConfig::new(seed(), loopback());
+        let mut pub_cfg = PincEndpointConfig::new(seeds(), loopback());
         pub_cfg.max_connections = 8;
         pub_cfg.max_topics = 8;
         pub_cfg.hubs = vec![hub.clone()];
         let publisher = TestNode::with_config(pub_cfg).await;
 
-        let mut sub_cfg = PincEndpointConfig::new(seed(), loopback());
+        let mut sub_cfg = PincEndpointConfig::new(seeds(), loopback());
         sub_cfg.max_connections = 8;
         sub_cfg.max_topics = 8;
         sub_cfg.hubs = vec![hub];

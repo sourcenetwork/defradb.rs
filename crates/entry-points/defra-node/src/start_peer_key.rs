@@ -18,9 +18,9 @@ pub struct StartPeerKey {
 }
 
 impl StartPeerKey {
-    /// A private key in either the legacy Ed25519 form (32-byte seed or
-    /// 64-byte seed and public key) or the 96-byte hybrid form (the 64-byte
-    /// Ed25519 key followed by the 32-byte ML-DSA-65 seed).
+    /// A private key in either the 64-byte Ed25519 form (seed, then public
+    /// key) or the 96-byte hybrid form (the 64-byte Ed25519 key followed by
+    /// the 32-byte ML-DSA-65 seed).
     pub fn from_private_key(bytes: &[u8]) -> Result<Self> {
         match bytes.len() {
             96 => {
@@ -38,8 +38,8 @@ impl StartPeerKey {
         }
     }
 
-    /// The start key an Ed25519 private key's bytes name: its 32-byte seed,
-    /// or the 64-byte seed and public key.
+    /// The start key the 64 bytes of an Ed25519 private key name: its
+    /// 32-byte seed, then its public key.
     pub fn from_ed25519_private_key(bytes: &[u8]) -> Result<Self> {
         use crypto::Key;
         let key = crypto::Ed25519PrivateKey::from_bytes(bytes)

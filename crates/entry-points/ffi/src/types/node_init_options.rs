@@ -86,7 +86,7 @@ pub struct NodeInitOptions {
     /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved1: u32,
     /// The private key the node's peer identity uses for this start: an
-    /// Ed25519 key (its 32-byte seed, or 64-byte seed and public key), or a
+    /// Ed25519 key (64 bytes: its seed, then its public key), or a
     /// 96-byte hybrid key (the 64-byte Ed25519 key followed by the 32-byte
     /// ML-DSA-65 seed), or null for the node's stored key. An Ed25519-only
     /// start key gets a fresh independent ML-DSA-65 seed for that start. As
@@ -195,8 +195,11 @@ pub struct NodeInitOptions {
     /// `DefraKeyringGetCallback`, spelled out so C sees a nullable function
     /// pointer.
     ///
-    /// The node reads the key under the name `peer-key` when it starts, and
-    /// stores a new one there on its first start. A keyring failure stops
+    /// The peer key is two entries, which the node reads when it starts and
+    /// stores on its first start: the 64-byte Ed25519 key under the name
+    /// `peer-key` and the 32-byte ML-DSA-65 seed under `peer-key-ml-dsa`. A
+    /// keyring that holds only `peer-key` gets a seed once; after that, a
+    /// start that finds either entry missing or changed fails. A keyring failure stops
     /// `defra_node_new`, which never falls back to the store; a store that
     /// already holds a plaintext peer key is refused. The C API has no
     /// migration entry point, so such a store must keep starting without a

@@ -27,8 +27,8 @@ queue. The adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapt
   both ways until an explicit connect lifts it; the gate is a bounded FIFO. (modeled)
 - **Fetch stats** (`fetch_stats.rs`): per-peer rolling CAR-fetch speed and reliability
   that DAG fetches rank providers by. (modeled, Lean)
-- **Hybrid peer identity** (`identity.rs`, `serve.rs`, `topics.rs`): a stored seed
-  deterministically names a tagged hybrid node ID; hybrid request and relayed-origin
+- **Hybrid peer identity** (`identity.rs`, `serve.rs`, `topics.rs`): two independently
+  stored seeds deterministically name a tagged hybrid node ID; hybrid request and relayed-origin
   signatures are accepted only when both halves and the key binding verify, while a
   relayed legacy Ed25519 origin uses its untagged node ID as the key. (modeled, Lean)
 - **Admission gate** (`admission.rs`): allowlist as pinc's access hook, revocation
@@ -37,7 +37,8 @@ queue. The adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapt
   every connected peer as a signed PushLog request. Routing only.
 - **Framing, addresses, seed** (`wire.rs`, `addr.rs`, `seed.rs`, `services.rs`):
   length-prefixed CBOR, peer-id/address text forms, the key file, ALPN and stream tags.
-  Plumbing; unit-tested.
+  Plumbing; unit-tested. Starts racing to create or upgrade the key file are modeled
+  (`PeerKeyFileUpgrade.tla`).
 
 ## Candidates
 

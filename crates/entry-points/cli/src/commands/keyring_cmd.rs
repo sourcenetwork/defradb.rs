@@ -94,16 +94,21 @@ impl NewArgs {
         } else {
             // Go-compatible mode: generate peer-key and/or encryption-key
             if !self.no_peer_key {
-                if !self.force && key_exists(keyring.as_ref(), "peer-key")? {
-                    return Err(Error::Keyring(
-                        "key peer-key already exists, use --force to overwrite".to_string(),
-                    ));
+                for name in [keyring::PEER_KEY, keyring::PEER_ML_DSA_KEY] {
+                    if !self.force && key_exists(keyring.as_ref(), name)? {
+                        return Err(Error::Keyring(format!(
+                            "key {name} already exists, use --force to overwrite"
+                        )));
+                    }
                 }
                 let private_key = crypto::generate_ed25519().map_err(|e| {
                     Error::Keyring(format!("failed to generate Ed25519 key: {}", e))
                 })?;
+                // The old key's ML-DSA-65 half goes with it: the next start
+                // pairs the new key with a seed of its own.
+                delete_if_present(keyring.as_ref(), keyring::PEER_ML_DSA_KEY)?;
                 keyring
-                    .set("peer-key", private_key.raw())
+                    .set(keyring::PEER_KEY, private_key.raw())
                     .map_err(|e| Error::Keyring(e.to_string()))?;
             }
 
@@ -130,6 +135,13 @@ fn key_exists(keyring: &dyn keyring::Keyring, name: &str) -> Result<bool> {
     match keyring.get(name) {
         Ok(_) => Ok(true),
         Err(keyring::Error::NotFound(_)) => Ok(false),
+        Err(e) => Err(Error::Keyring(e.to_string())),
+    }
+}
+
+pub(crate) fn delete_if_present(keyring: &dyn keyring::Keyring, name: &str) -> Result<()> {
+    match keyring.delete(name) {
+        Ok(()) | Err(keyring::Error::NotFound(_)) => Ok(()),
         Err(e) => Err(Error::Keyring(e.to_string())),
     }
 }

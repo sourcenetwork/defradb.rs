@@ -190,6 +190,7 @@ fn a_restart_keeps_the_hybrid_peer_id() {
     let mut case = TestCase::from_actions(vec![
         NewNode {
             network: true,
+            database_dir: Some(String::new()),
             common: on_db0(),
             ..Default::default()
         }

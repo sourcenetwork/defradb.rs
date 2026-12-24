@@ -45,6 +45,8 @@ pinc-crypto = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 zeroize = "1"
+# Constant-time comparison of peer seeds.
+subtle = "2.5"
 
 # Native only: the endpoint runs on a nuclei UDP socket.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

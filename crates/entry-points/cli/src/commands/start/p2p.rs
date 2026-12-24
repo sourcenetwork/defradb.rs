@@ -69,7 +69,9 @@ fn load_or_create_peer_seeds(kr: &dyn keyring::Keyring) -> Result<defra_pinc::Pe
     Ok(defra_pinc::PeerSeeds::new(ed25519, ml_dsa))
 }
 
-fn ml_dsa_seed(bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+/// The ML-DSA-65 seed of a peer key as the keyring holds it: the one parser
+/// for it, for seeds loaded and seeds the wizard checks.
+pub(crate) fn ml_dsa_seed(bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     let seed: [u8; 32] = bytes.try_into().map_err(|_| {
         Error::InvalidPeerKey(format!(
             "ML-DSA-65 peer seed must be 32 bytes, got {}",

@@ -7,8 +7,9 @@ use std::{fmt, sync::Arc};
 /// keys require explicit migration before enabling this option, even if they
 /// match the keyring. No migration helper is provided here.
 ///
-/// Startup records the public identity in the database and requires the same
-/// keyring on subsequent starts. Older binaries do not enforce that marker;
+/// The key is two entries, [`keyring::PEER_KEY`] and
+/// [`keyring::PEER_ML_DSA_KEY`]. Startup records the peer id, which commits to
+/// both, in the database and requires the same keyring on subsequent starts. Older binaries do not enforce that marker;
 /// do not reopen a keyring-backed database with them.
 /// Custom backends must return [`keyring::Error::NotFound`] only for missing
 /// keys, not for a locked backend or a failed read.
