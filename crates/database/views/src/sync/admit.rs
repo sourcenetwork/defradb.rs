@@ -147,8 +147,7 @@ pub async fn held_everywhere(
     }
     let grouping_id = header
         .grouping_id()
-        .map_err(|error| Error::CorruptGroupHead(format!("{header_cid}: {error}")))?
-        .0;
+        .map_err(|error| Error::CorruptGroupHead(format!("{header_cid}: {error}")))?;
     let blockstore = headstore.sibling(Namespace::Blockstore);
     let mut headers = Headers::new(&blockstore, [(header_cid, header.clone())]);
     for generation in generations {
