@@ -4,11 +4,12 @@ Backlog item #2 (`proofs/README.md` Coverage map / `survey/query-plan.md`): *Def
 overlay consistency — a txn-local ACP projection gates reads exactly as the committed state
 would; fail-closed across commit/rollback.*
 
-This slice models the **deferred-ACP overlay**: the ACP registrations an explicit DefraDB
-transaction has written but not committed. They are the transaction's own writes in its ACP
-namespace. The provider joins the transaction (`DocumentACP::bind_transaction`) and
-registers through its view. Access checks within the txn consult the projection FIRST;
-the writes reach committed ACP state only when the storage txn commits.
+This slice models the **deferred-ACP overlay**: the registrations an explicit DefraDB
+transaction has written but not committed. A create in the transaction records its
+operation in the policy's relationship log, and the judge writes the access view, in that
+transaction (`DB::record_create`, `judge`). Access checks within the txn read through the
+provider bound to it (`ZanzibarDocumentACP::bind_transaction`), which reads that view; the
+writes reach committed state only when the storage txn commits.
 
 It is **distinct from the Acp and Commits slices**, which both assume an *already-committed*
 ACP state (Zanzibar soundness + revocation cache; dual-path commit gating). This slice is the
@@ -16,13 +17,15 @@ only one that models the **uncommitted projection → committed transition** its
 between concurrent txns, atomic commit-time hook application, no-op rollback, and the
 fail-closed gate across the projected→committed boundary.
 
-The model assumes public access to unregistered objects, as the engine gives.
+The model reads an unregistered object as nobody's, as the engine does since unknown
+objects stopped being public (`defra.acp.documents.unknown_unread`). Nothing unregisters an
+object any more: a delete and a purge leave the log alone (`DeletedHistory.tla`).
 Branchable collection inheritance is outside this slice.
 
 ## Property
 
-The model proves, over all interleavings of **two concurrent txns** doing register /
-unregister / read / commit / rollback:
+The model proves, over all interleavings of **two concurrent txns** doing create / read /
+commit / rollback:
 
 | Invariant | Statement |
 |---|---|
@@ -34,7 +37,7 @@ unregister / read / commit / rollback:
 ### Independent oracle (why GREEN is not vacuous)
 
 Correctness is judged from `committed` — the actually-committed ACP registration state — via
-`Grant(state, d, r)`, the modeled backend's ACP rule (`Unregistered ⇒ anyone`; `Registered{o} ⇒
+`Grant(state, d, r)`, the ACP rule (`Unregistered ⇒ nobody`; `Registered{o} ⇒
 only the authenticated identity o`). This is **not** the overlay's own decision
 (`OverlayGrant`). The `Read` action records, for each granted read, the *oracle* verdict
 `Grant(ProspectiveCommitted(t), d, r)` computed by the independent `Grant`. `ProspectiveCommitted(t)`
@@ -58,14 +61,13 @@ states, so the invariants hold over a non-trivial space:
 
 | Symbol in model | Code | Anchor |
 |---|---|---|
-| `Reg(o)` (a projected registration and its owner) | the bound provider's own owner record | `crates/engine/acp/src/persistent.rs` |
-| `proj[t]` (the txn's own ACP writes) | the transaction's ACP namespace view | `DbTxn::acpstore` in `crates/database/db/src/txn/mod.rs` |
-| `proj[t][d] := Reg(o)` (`Register` action) | `register_created_doc`: `bind_transaction` then `register_doc_object` | `crates/database/db/src/write/autocommit/helpers.rs` |
-| `proj[t][d] := Unreg` (`Unregister` action) | `release_purged_doc_objects` (a purge; a delete or truncate keeps the object): `unregister_doc_object` through the bound provider | `crates/database/db/src/collection/acp.rs` |
-| `EffectiveProj` / `OverlayGrant` (the gate: projection-first, else committed) | `check_doc_access_with_projection`, `document_registration_with_projection` | `crates/engine/query/src/txn/context.rs` |
-| `OwnerCheck="Strict"` (Registered grants only to owner) | `is_creator` | `crates/engine/query/src/txn/context.rs` |
-| projected `Unregistered ⇒ open` for the modeled backend | `acp.unregistered_documents_are_public()` | `crates/engine/query/src/txn/context.rs` |
-| `Commit` applies the projection atomically (one action) | the storage transaction's commit publishes its ACP-namespace writes with its rows | `DbTxn::commit` in `crates/database/db/src/txn/mod.rs` |
+| `Reg(o)` (a projected registration and its owner) | the create operation and the owner grant the judge writes into the view | `DB::record_create` in `crates/database/db/src/access/relationships/create.rs`, `judge` in `crates/database/db/src/access/relationships/judge.rs` |
+| `proj[t]` (the txn's own ACP writes) | the transaction's own writes to the log and the view | `DbTxn::acpstore` in `crates/database/db/src/txn/mod.rs` |
+| `proj[t][d] := Reg(o)` (`Register` action) | a create in the transaction: `register_created_doc` takes the DocID, `record_create` records the create | `crates/database/db/src/write/autocommit/helpers.rs`, `crates/database/db/src/write/create.rs` |
+| `EffectiveProj` / `OverlayGrant` (the gate: the transaction's own view) | the provider bound to the transaction, reading its view | `ZanzibarDocumentACP::bind_transaction`, `ZanzibarDocumentACP::check_doc_access` in `crates/engine/acp/src/zanzibar/acp/document_acp.rs` |
+| `OwnerCheck="Strict"` (Registered grants only to owner) | acp.rs's evaluation over the view: the owner holds every permission | `ZanzibarDocumentACP::check_doc_access` |
+| `Unregistered ⇒ nobody` | an object the view does not hold is nobody's | `ZanzibarDocumentACP::check_doc_access` |
+| `Commit` applies the projection atomically (one action) | the storage transaction's commit publishes its log and view writes with its rows | `DbTxn::commit` in `crates/database/db/src/txn/mod.rs` |
 | `Rollback` changes nothing | the writes are the transaction's own, dropped by `DbTxn::discard` | `crates/database/db/src/txn/mod.rs` |
 
 ### Go (origin/develop — the live upstream, not the stale checkout)
@@ -97,7 +99,7 @@ model.
 | `MC_DeferredAcp_Green` | `PerTxn / NoHooks / Strict` | **GREEN — all hold** | correct mechanism |
 | `MC_DeferredAcp_Red_SharedOverlay` | `Shared / NoHooks / Strict` | **RED** — `INV_FailClosedActive` *and* `INV_NoCrossTxnLeak` violated | one projection shared by both txns, not one view each; txn B reads off txn A's uncommitted projection → access B's own commit would never grant |
 | `MC_DeferredAcp_Red_RollbackHooks` | `PerTxn / RunHooks / Strict` | **RED** — `INV_RollbackNoOp` violated | rollback applies the projected writes (as if a discard committed them) → committed ACP mutated though the txn aborted |
-| `MC_DeferredAcp_Red_OwnerBypass` | `PerTxn / NoHooks / Any` | **RED** — `INV_FailClosedActive` violated | overlay grants a projected `Registered{owner}` to ANY authenticated identity (the `is_creator` check dropped) → a stranger reads what committed denies |
+| `MC_DeferredAcp_Red_OwnerBypass` | `PerTxn / NoHooks / Any` | **RED** — `INV_FailClosedActive` violated | overlay grants a projected `Registered{owner}` to ANY authenticated identity (the owner check dropped) → a stranger reads what committed denies |
 
 The `SharedOverlay` case violates `INV_NoCrossTxnLeak` even checked alone (verified) — the
 dedicated isolation invariant is not subsumed by the headline; it pins the cross-txn-leak
@@ -114,18 +116,20 @@ export JAVA=/opt/homebrew/opt/openjdk/bin/java   # or any JDK 11+; the tlc wrapp
 ./tools/tlc -metadir states/b_dacp_ob    -config MC_DeferredAcp_Red_OwnerBypass.cfg   MC_DeferredAcp_Red_OwnerBypass.tla
 ```
 
-Observed: GREEN reports "No error has been found" (120420 distinct states). Each RED reports
+Observed: GREEN reports "No error has been found" (1072 distinct states). Each RED reports
 the named invariant "is violated" with a concrete two-txn counterexample trace.
 
 ## Boundaries
 
-- **Bounded instance:** 2 txns, 1 doc, 2 candidate owners + the anonymous principal, ≤2
-  projection ops per txn. The doc starts committed-Registered to `u1` (genuinely protected),
-  so any over-grant to `u2`/anon or any cross-txn leak is a real violation. This is the minimal
+- **Bounded instance:** 2 txns, 2 docs, 2 candidate owners + the anonymous principal, ≤2
+  creates per txn. `d1` starts committed-Registered to `u1`, `d2` is free for a create; both
+  are protected, so any over-grant or any cross-txn leak is a real violation. Two txns that
+  create the same `d2` both commit here; on a node one of them conflicts on the DocID
+  mapping, which `RegisterDocOnce.tla` and `CreateGate.tla` cover. This is the minimal
   witnessing shape; conclusions are structural (the gate, the isolation boundary, the
   commit-vs-rollback split), not quantity-sensitive.
 - **Abstracted:** the actual Zanzibar/`DocumentACP` relation evaluation is collapsed into the
-  `Grant` rule for public-absence backends (Unregistered ⇒ anyone; Registered{owner} ⇒ owner-only). Branchable collection inheritance is not modeled. Multi-relation policies,
+  `Grant` rule (Unregistered ⇒ nobody; Registered{owner} ⇒ owner-only). Branchable collection inheritance is not modeled. Multi-relation policies,
   and the bearer token a settlement runs under
   are out of scope — modeled as an atomic, total commit application. The relation engine itself
   is the Acp slice's job and is exercised by `--test acp`.
@@ -137,9 +141,9 @@ the named invariant "is violated" with a concrete two-txn counterexample trace.
   (the Commits slice). This slice assumes those gates and models only the deferred overlay on
   top of committed ACP.
 - **Integrator TODO:** no automated model↔code conformance harness yet (repo-wide policy,
-  `proofs/README.md` "Model ≠ code"). Keep anchors in step manually if `txn/context.rs` changes
-  the projection-first gate or the owner check, or if `DbTxn::acp_registration_projection`
-  stops reading through the transaction's own view.
+  `proofs/README.md` "Model ≠ code"). Keep anchors in step manually if `document_acp.rs` changes
+  the bound provider or the owner check, or if `ZanzibarDocumentACP::bind_transaction` stops
+  reading through the transaction's own view.
 - **Integrator TODO (run-all):** the four `MC_DeferredAcp_*` configs below
   must run in `proofs/tla/run-all.sh` (it now picks up every top-level
   `*.cfg`, taking the module and verdict from each cfg's `\* run-all:` header,

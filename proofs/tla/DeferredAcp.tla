@@ -2,21 +2,22 @@
 \* Deferred-ACP overlay consistency: a transaction's own, uncommitted ACP registrations
 \* gate its reads as the committed state would. Anchors are in DeferredAcp_DESIGN.md.
 \*
-\* THE CODE THIS ABSTRACTS.  The projection is the transaction's own writes in its ACP
-\* namespace: the provider joins the transaction (DocumentACP::bind_transaction) and
-\* registers or unregisters through the transaction's view (register_created_doc in
-\* crates/database/db/src/write/autocommit/helpers.rs; a purge's
-\* release_purged_doc_objects in crates/database/db/src/collection/acp.rs: a delete
-\* keeps the object, DeletedHistory.tla).
+\* THE CODE THIS ABSTRACTS.  The projection is the transaction's own writes: a create in
+\* the transaction records its operation in the policy's relationship log and the judge
+\* writes the access view in that same transaction (DB::record_create in
+\* crates/database/db/src/access/relationships/create.rs; judge in
+\* crates/database/db/src/access/relationships/judge.rs). Reads in the transaction decide
+\* through the provider bound to it (ZanzibarDocumentACP::bind_transaction in
+\* crates/engine/acp/src/zanzibar/acp/document_acp.rs), which reads that view. Nothing
+\* unregisters a document: a delete and a purge leave the log alone (DeletedHistory.tla).
 \*
-\* THE MECHANISM.  An explicit DefraDB transaction writes ACP registrations and
-\* unregistrations into its own view (`proj` below). Access checks within the txn read that
-\* projection FIRST (check_doc_access_with_projection): a not-yet-committed
-\* Registered{owner} already gates reads to the owner (is_creator), a projected Unregistered
-\* opens reads. The writes reach committed ACP state only when the storage txn commits; on
-\* rollback (discard) they are dropped with the rest of the transaction's writes and
-\* committed ACP is untouched. Each txn reads through its OWN view, so one txn's projection
-\* is invisible to another.
+\* THE MECHANISM.  An explicit DefraDB transaction writes a document's registration into
+\* its own view (`proj` below). Access checks within the txn read that view: a
+\* not-yet-committed Registered{owner} already gates reads to the owner. A document the
+\* view does not know is nobody's. The writes reach committed state only when the storage
+\* txn commits; on rollback (discard) they are dropped with the rest of the transaction's
+\* writes and committed state is untouched. Each txn reads through its OWN view, so one
+\* txn's projection is invisible to another.
 \*
 \* THE PROPERTY (fail-closed across projected -> committed):
 \*   (1) Isolation: a read in txn T consults only T's own projection, never the other txn's
@@ -30,7 +31,7 @@
 \*
 \* INDEPENDENT ORACLE.  Correctness is judged from `committed` -- the actually-committed ACP
 \* registration state -- NOT from the overlay's own decision. `Grant(state, d, r)` is the
-\* ground-truth ACP rule (Unregistered => anyone; Registered{o} => only o). The prospective
+\* ground-truth ACP rule (Unregistered => nobody; Registered{o} => only o). The prospective
 \* committed state for a txn T is `committed` overlaid with T's OWN projection (because T's
 \* commit hooks produce exactly that). Every granted read is recorded with the txn that
 \* produced it; the invariant re-derives ground truth and compares. The overlay cannot fake
@@ -52,7 +53,7 @@ CONSTANTS
   Idents,          \* authenticated identities that can own / read docs
   Anon,            \* the anonymous (unauthenticated) identity, Anon \notin Idents
   InitCommitted,   \* [Docs -> Reg]  committed ACP state before any txn acts
-  MaxOps,          \* bound on register/unregister projection ops per txn
+  MaxOps,          \* bound on registration ops per txn
   IsolationMode,   \* "PerTxn" | "Shared"
   RollbackMode,    \* "NoHooks" | "RunHooks"
   OwnerCheck       \* "Strict" | "Any"
@@ -113,10 +114,11 @@ Init ==
   /\ rbDirtied = FALSE
 
 \* ---- The ground-truth ACP rule (the oracle) -------------------------------------------
-\* Independent of the overlay mechanism: Unregistered => anyone may read; Registered{o} =>
-\* only o (an authenticated identity equal to the owner). Mirrors DocumentACP.check_doc_access.
+\* Independent of the overlay mechanism: Unregistered => nobody may read (a document the
+\* log does not know is nobody's); Registered{o} => only o (an authenticated identity equal
+\* to the owner). Mirrors ZanzibarDocumentACP::check_doc_access.
 Grant(state, d, r) ==
-  CASE state[d].tag = "U" -> TRUE
+  CASE state[d].tag = "U" -> FALSE
     [] OTHER              -> (r \in Idents /\ r = state[d].owner)
 
 \* The committed state that txn T's OWN commit would produce: committed, overlaid with
@@ -127,7 +129,7 @@ ProspectiveCommitted(t) ==
   [d \in Docs |-> IF proj[t][d] = NoProj THEN committed[d] ELSE proj[t][d]]
 
 \* ---- The overlay gate (the MECHANISM under test) --------------------------------------
-\* check_doc_access_with_projection: which projection does a read in txn t consult?
+\* The bound provider: which projection does a read in txn t consult?
 \*   PerTxn (real): exactly t's own proj.
 \*   Shared (bug):  a single global map -- if ANY active txn has projected this doc, that
 \*                  projection is seen (models a projection not bound to one txn's view).
@@ -149,7 +151,7 @@ OverlayGrant(t, d, r) ==
   LET e == EffectiveProj(t, d) IN
   IF e = NoProj
   THEN Grant(committed, d, r)                       \* fall through to acp.check_doc_access
-  ELSE CASE e.tag = "U" -> TRUE                       \* projected Unregistered: open
+  ELSE CASE e.tag = "U" -> FALSE                      \* projected Unregistered: nobody's
          [] OTHER ->                                  \* projected Registered{owner}
               IF OwnerCheck = "Strict"
               THEN (r \in Idents /\ r = e.owner)       \* real: owner-only
@@ -159,21 +161,15 @@ OverlayGrant(t, d, r) ==
 \* ACTIONS
 \* ======================================================================================
 
-\* register_created_doc: set the txn-local projection to Registered{owner}. Commit applies
-\* the projection.
+\* A create in txn t: its log operation and view set the txn-local projection to
+\* Registered{owner}. Only a document nobody holds is created (register_created_doc refuses
+\* a taken DocID). Commit applies the projection.
 Register(t, d, o) ==
   /\ status[t] = "active"
   /\ ops[t] < MaxOps
+  /\ committed[d] = Unreg
+  /\ proj[t][d] = NoProj
   /\ proj' = [proj EXCEPT ![t][d] = Reg(o)]
-  /\ ops'  = [ops  EXCEPT ![t] = @ + 1]
-  /\ UNCHANGED << committed, status, reads, rbDirtied >>
-
-\* release_purged_doc_objects (a purge): set the txn-local projection to
-\* Unregistered.
-Unregister(t, d) ==
-  /\ status[t] = "active"
-  /\ ops[t] < MaxOps
-  /\ proj' = [proj EXCEPT ![t][d] = Unreg]
   /\ ops'  = [ops  EXCEPT ![t] = @ + 1]
   /\ UNCHANGED << committed, status, reads, rbDirtied >>
 
@@ -219,7 +215,6 @@ Rollback(t) ==
 
 Next ==
   \/ \E t \in Txns, d \in Docs, o \in Idents : Register(t, d, o)
-  \/ \E t \in Txns, d \in Docs              : Unregister(t, d)
   \/ \E t \in Txns, d \in Docs, r \in Readers : Read(t, d, r)
   \/ \E t \in Txns : Commit(t)
   \/ \E t \in Txns : Rollback(t)
@@ -254,7 +249,7 @@ INV_FailClosedActive ==
 \* to acp.*). So any read GRANTED with
 \* ownHadProj=FALSE must be granted by the BARE committed state -- it can never be justified by
 \* a SIBLING txn's uncommitted projection. RED under IsolationMode="Shared": a txn with no own
-\* projection is granted off a sibling's buffered Unregister, but committed still denies.
+\* projection is granted off a sibling's buffered registration, but committed still denies.
 INV_NoCrossTxnLeak ==
   \A x \in reads : (~x.ownHadProj) => x.oracleCommittedNow
 
