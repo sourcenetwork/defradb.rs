@@ -22,6 +22,8 @@ mod http_client_tests;
 mod hub;
 #[path = "integration/identity_token.rs"]
 mod identity_token;
+#[path = "integration/index_output.rs"]
+mod index_output;
 #[path = "integration/index_vector_args.rs"]
 mod index_vector_args;
 #[path = "integration/node_identity_tests.rs"]

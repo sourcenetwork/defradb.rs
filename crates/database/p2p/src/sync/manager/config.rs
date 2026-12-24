@@ -230,6 +230,12 @@ pub struct SyncConfig {
     /// How long a parked head hint waits for its origin to connect before
     /// aging out. Values below one second are normalized to one second.
     pub gossip_hint_ttl: Duration,
+
+    /// Whether local document broadcasts also publish on per-document topics
+    /// in addition to collection topics. Embedders that replicate only by
+    /// collection set this to `false` so topic count stays bounded by the
+    /// number of collections rather than growing with every document.
+    pub publish_document_topics: bool,
 }
 
 impl Default for SyncConfig {
@@ -259,6 +265,7 @@ impl Default for SyncConfig {
             gossip_hint_max_total: DEFAULT_GOSSIP_HINT_MAX_TOTAL,
             gossip_hint_max_bytes: DEFAULT_GOSSIP_HINT_MAX_BYTES,
             gossip_hint_ttl: DEFAULT_GOSSIP_HINT_TTL,
+            publish_document_topics: true,
         }
     }
 }
