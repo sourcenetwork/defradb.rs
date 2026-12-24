@@ -65,6 +65,9 @@ pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
 /// ends a half of its stream with its own code: [`ProtocolSendStream::reset`]
 /// the reply, [`ProtocolRecvStream::stop`] the upload. Codes from
 /// [`APP_CODE_MIN`] to [`APP_CODE_MAX`] reach the other side unchanged.
+/// pinc itself refuses a stream with 66 ([`pinc::BUSY`]) when the session's
+/// queue of streams waiting to be accepted is full, so a protocol whose opener
+/// must tell the two apart leaves 66 out of its own codes.
 ///
 /// A peer may hold at most [`max_streams_per_peer`](Self::max_streams_per_peer)
 /// streams of one protocol open at once; a stream past that is reset with
