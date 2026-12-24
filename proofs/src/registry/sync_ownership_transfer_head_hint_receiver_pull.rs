@@ -87,7 +87,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",
-        name: "Selected transfer owns its acknowledgements independently of subscriptions; replay stays fenced, scoped and grant-bound; nothing is sent to a peer without share, and a selection naming such a document fails",
+        name: "Selected transfer owns its acknowledgements independently of subscriptions; replay stays fenced, scoped and grant-bound; nothing is sent to a peer without share, and a selection naming such a document fails and names it with the share refusal",
         axis: Tla,
         anchor: "crates/database/db/src/merge/push_docs.rs push_existing_docs_by_id, push_existing_docs_owned; crates/database/db/src/merge/push_docs_share.rs SendCheck::allows",
         model_ref: "MC_DocumentPush_{Green,Red_*}.cfg",
@@ -130,7 +130,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",
-        name: "selection_owns_acknowledgements / absent_replay_is_refused / selected_failure_is_not_deferred / selected_retains_heads / absent_peer_has_no_observation / no_progress_stops / pause_expiry_does_not_stop / expired_head_leaves_the_rest / stopped_admits_nothing / stopped_selection_fails / selected_success_needs_every_acknowledgement / unshared_cannot_send / shared_send_is_canSend / selected_owes_withheld / replay_excuses_withheld / selected_withheld_fails",
+        name: "selection_owns_acknowledgements / absent_replay_is_refused / selected_failure_is_not_deferred / selected_retains_heads / absent_peer_has_no_observation / no_progress_stops / pause_expiry_does_not_stop / expired_head_leaves_the_rest / stopped_admits_nothing / stopped_selection_fails / selected_success_needs_every_acknowledgement / unshared_cannot_send / shared_send_is_canSend / selected_owes_withheld / replay_excuses_withheld / selected_withheld_fails / withheld_names_share / fallback_is_not_share",
         axis: Lean,
         anchor: "crates/database/db/src/merge/push_docs.rs; crates/database/db/src/merge/push_docs/stop.rs; crates/database/db/tests/merge/push_docs_selection.rs",
         model_ref: "DocumentPush.lean; selected_document_transfers_match_executed_model",

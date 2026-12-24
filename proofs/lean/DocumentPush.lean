@@ -24,7 +24,13 @@ asks whether the peer holds `share` on it in this node's log
 document it does not hold share on is withheld: nothing is granted or sent, and
 a replay's marker for it is cleared. A replay owes nothing for a withheld
 document; an explicit selection that named one cannot succeed
-(`canSendShared`, `owedDocument`, the theorems after them).
+(`canSendShared`, `owedDocument`, the theorems after them). Its error gives each
+withheld document the share refusal as its reason ("document <id> is not served
+to <peer>: it does not hold share on it here"), which the `NotShared` branch of
+`push_existing_docs_owned` records in `failures` for a selection; a pending
+document with no recorded reason gets the fallback, which for a call that was
+neither stopped nor failed in preparation is "document not found in collection"
+(`pendingReason`, `withheld_names_share`, `fallback_is_not_share`).
 -/
 namespace DocumentPush
 
@@ -132,6 +138,45 @@ theorem replay_excuses_withheld : owedDocument .replicator false = false := rfl
 -- Promise: a selected call that owes an unacknowledged document fails.
 theorem selected_withheld_fails (retryRetained : Bool) :
     completion .selected false retryRetained = .failed := rfl
+
+-- The reason a failed selection's error gives one pending document.
+inductive Reason where
+  -- The share gate withheld it.
+  | notShared
+  -- Another failure the call recorded for it (a send error, a refusal, ...).
+  | other
+  -- The fallbacks, for a document with nothing recorded.
+  | preparationFailed | stopped | notFound
+  deriving DecidableEq, Repr
+
+-- What the call records for a document: the share refusal when the gate
+-- withheld it (it is then never sent, so nothing else is recorded), else
+-- whatever its send recorded, if anything.
+def recordedReason (withheld : Bool) (sendFailure : Option Reason) : Option Reason :=
+  -- The `NotShared` branch records, then moves on to the next document.
+  if withheld then some .notShared else sendFailure
+
+-- The reason the error prints: the recorded one, else the fallback in the
+-- order the code tries them.
+def pendingReason (recorded : Option Reason) (preparationFailed stopped : Bool) : Reason :=
+  match recorded with
+  -- A recorded reason wins.
+  | some r => r
+  -- Otherwise the first fallback that applies.
+  | none => if preparationFailed then .preparationFailed else if stopped then .stopped else .notFound
+
+-- Promise: a withheld selected document is reported with the share refusal,
+-- whatever else happened to the call.
+theorem withheld_names_share (sendFailure : Option Reason) (preparationFailed stopped : Bool) :
+    pendingReason (recordedReason true sendFailure) preparationFailed stopped = .notShared := rfl
+
+-- Promise: the fallbacks never claim a share refusal, so a document the gate
+-- let through is reported that way only if its own send recorded it.
+theorem fallback_is_not_share (preparationFailed stopped : Bool) :
+    pendingReason none preparationFailed stopped ≠ .notShared := by
+  -- Each of the three fallbacks is a different constructor.
+  unfold pendingReason
+  cases preparationFailed <;> cases stopped <;> simp
 
 /-- One reply or the expiry of the current head's pause allowance. -/
 inductive SendOutcome where

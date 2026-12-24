@@ -3831,6 +3831,7 @@ dependencies = [
  "defra-harness",
  "defra-http",
  "defra-node",
+ "defra-p2p-adapter",
  "defra-pinc",
  "defra-version",
  "document",

@@ -7,7 +7,7 @@
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
     ConnectPeers, DeleteDACActorRelationship, GetRelationshipOperations, NewNode,
-    ObserveDocumentBlocks, Request, SyncCounters, UpdateDoc, WaitForPeersEvents,
+    ObserveDocumentBlocks, PushDocuments, Request, SyncCounters, UpdateDoc, WaitForPeersEvents,
 };
 use integration_test::m;
 use integration_test::scenario::identity::{node_did, NODE_IDENTITY_BASE};
@@ -459,6 +459,39 @@ fn a_replicator_that_never_gains_share_is_left_nothing_to_retry() {
         add_note("c", "c1"),
         grant("c", "reader", "other"),
         write("a", "a2"),
+        reads(as_owner_on("other"), &["c1"]),
+        no_retry_marker(OWNER),
+    ]);
+    run(actions);
+}
+
+/// The owner sends `notes` to `target` by name.
+fn push_named(target: &str, notes: &[&str], expected_error: &str) -> Actions {
+    PushDocuments {
+        target: target.into(),
+        collection: "Notes".into(),
+        doc_ids: notes.iter().map(|note| Text::reference(note)).collect(),
+        expected_error: Some(expected_error.into()),
+        common: eventually(on(OWNER)),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// A send that names a note the peer holds no `share` on fails and says so,
+/// as the push path does; the shared note named beside it is acknowledged,
+/// and the refusal leaves nothing to retry.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.selected_send")]
+fn a_selected_send_names_the_note_the_peer_may_not_be_sent() {
+    let mut actions = nodes(&[OWNER, "other"], POLICY);
+    actions.extend([
+        add_note("a", "a1"),
+        add_note("c", "c1"),
+        grant("c", "reader", "other"),
+        connect("other", OWNER),
+        push_named("other", &["a", "c"], "(1 of 2 acknowledged): Notes/"),
+        push_named("other", &["a"], ": it does not hold share on it here"),
         reads(as_owner_on("other"), &["c1"]),
         no_retry_marker(OWNER),
     ]);

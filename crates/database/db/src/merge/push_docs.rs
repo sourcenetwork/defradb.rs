@@ -444,6 +444,14 @@ where
                 match send_check.allows(collection.collection_id(), doc_id).await {
                     SendDecision::Send => {}
                     SendDecision::NotShared => {
+                        if selected {
+                            failures.insert(
+                                (col_name.clone(), doc_id.clone()),
+                                format!(
+                                    "document {doc_id} is not served to {peer_id}: it does not hold share on it here"
+                                ),
+                            );
+                        }
                         if let Some(marker_generation) = marker_generation {
                             if let Err(error) = peerstore
                                 .complete_retry_scope(

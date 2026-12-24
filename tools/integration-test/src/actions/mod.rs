@@ -240,6 +240,7 @@ client_actions! {
         NewStreamNode,
         OpenStream,
         PushCommit,
+        PushDocuments,
         ReadKeptStream,
         UnblockStreamHandlers,
         Await,

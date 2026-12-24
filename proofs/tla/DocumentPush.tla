@@ -13,7 +13,9 @@
 \* document it does not hold share on is withheld: nothing is granted or sent,
 \* and a replay's marker for it is cleared, so a replay owes it nothing. An
 \* explicit selection that named it cannot succeed: it asked for that
-\* document, and the peer did not get it.
+\* document, and the peer did not get it. Its error then names every such
+\* document with the share refusal ("document <id> is not served to <peer>:
+\* it does not hold share on it here"), and names no other document that way.
 \*
 \* Who acts: the caller (its call), an operator (removing the replicator, or
 \* reclaiming the replicator's grants), writers (changing the heads), and the
@@ -31,12 +33,17 @@
 \*   - a document is sent to a peer that holds no share on it
 \*     (INV_SentOnlyWithShare);
 \*   - an explicit selection succeeds though the peer holds no share on one of
-\*     its documents (INV_SelectedNeedsShare).
+\*     its documents (INV_SelectedNeedsShare);
+\*   - a failed selection's error gives a withheld document another reason
+\*     than the share refusal, or gives that reason to a document the peer
+\*     holds share on (INV_RefusalNamed).
 \*
 \* Rust: crates/database/db/src/merge/push_docs.rs push_existing_docs_owned
 \* (PushOwnership::{Selected, Replicator}; the marker before the share check;
-\* SendCheck::allows; grant_selected_car_root; the pending set of a selection
-\* and its "selected document push incomplete" error), push_docs/selected.rs
+\* SendCheck::allows, whose NotShared branch records a selection's share
+\* reason in `failures`; grant_selected_car_root; the pending set of a
+\* selection and its "selected document push incomplete" error, which gives
+\* each pending document its recorded reason), push_docs/selected.rs
 \* send, push_docs/stop.rs; crates/database/db/src/merge/push_docs_share.rs
 \* SendCheck::allows; crates/database/db/src/merge/push_docs_replay.rs
 \* persist_owned_replay_failures.
@@ -53,7 +60,8 @@ CONSTANTS
   CheckAcknowledgements, \* "acknowledged" needs every owed document acknowledged and the heads stable
   CheckRetained,         \* an acknowledged call records the accepted heads for an installed peer
   CheckShare,            \* a document is granted and sent only if the peer holds share on it
-  ExcuseSelected         \* TRUE: the mutant counts a withheld selected document as done
+  ExcuseSelected,        \* TRUE: the mutant counts a withheld selected document as done
+  NameRefusal            \* a selection records the share reason for a withheld document (FALSE: the old code)
 
 \* The variables, each state the code holds for one call.
 VARIABLES
@@ -73,11 +81,12 @@ VARIABLES
   result,           \* the call's outcome: "pending" until it finishes
   retained,         \* heads recorded as the installed peer's acknowledged heads
   crossedFence,     \* a replay prepared a document after its replicator was removed
-  unshared          \* documents the peer holds no share on in this node's log
+  unshared,         \* documents the peer holds no share on in this node's log
+  shareNamed        \* documents a failed selection's error names with the share refusal
 
 \* Every variable, for stuttering steps.
 vars == <<explicit, initiallyPresent, present, owner, durable, grants, prepared, withheld, sent,
-          acknowledged, refused, markers, stable, result, retained, crossedFence, unshared>>
+          acknowledged, refused, markers, stable, result, retained, crossedFence, unshared, shareNamed>>
 
 \* Two documents stand for all of them.
 Docs == {1, 2}
@@ -101,6 +110,7 @@ Init == /\ explicit \in BOOLEAN /\ present \in BOOLEAN                      \* t
         /\ markers = {} /\ retained = {} /\ stable = TRUE                  \* no markers, nothing recorded, heads still
         /\ result = "pending" /\ crossedFence = FALSE                      \* no result; the fence held
         /\ unshared \in SUBSET Docs                                        \* the peer lacks share on any of them
+        /\ shareNamed = {}                                                 \* no error yet
 
 \* The call picks its owner once. An explicit call is the selection's; the
 \* ownership mutant lets an installed subscription take it.
@@ -108,14 +118,14 @@ Choose == /\ owner = "new"                                                  \* n
           /\ owner' = IF explicit /\ AllowSelected /\ (CheckExplicitOwner \/ ~present)
                        THEN "selected" ELSE IF present THEN "replicator" ELSE "refused" \* who owns it
           /\ UNCHANGED <<explicit, initiallyPresent, present, durable, grants, prepared, withheld, sent,
-                         acknowledged, refused, markers, stable, result, retained, crossedFence, unshared>>
+                         acknowledged, refused, markers, stable, result, retained, crossedFence, unshared, shareNamed>>
 
 \* An operator removes the replicator during the call: its markers and its
 \* recorded heads go with it.
 Remove == /\ Active /\ present                                              \* a call runs, the replicator is there
           /\ present' = FALSE /\ markers' = {} /\ retained' = {}            \* it is removed with its state
           /\ UNCHANGED <<explicit, initiallyPresent, owner, durable, grants, prepared, withheld, sent,
-                         acknowledged, refused, stable, result, crossedFence, unshared>>
+                         acknowledged, refused, stable, result, crossedFence, unshared, shareNamed>>
 
 \* The call prepares document d. A replay registers d's retry marker first,
 \* before it asks share (the marker mutant lets a selection register one too).
@@ -127,7 +137,7 @@ Prepare(d) == /\ Active /\ d \in Docs \ prepared                            \* d
                              THEN markers \cup {d} ELSE markers            \* a replay's marker
               /\ crossedFence' = (crossedFence \/ (owner = "replicator" /\ ~present)) \* a replay past removal
               /\ UNCHANGED <<explicit, initiallyPresent, present, owner, durable, grants, withheld, sent,
-                             acknowledged, refused, stable, result, retained, unshared>>
+                             acknowledged, refused, stable, result, retained, unshared, shareNamed>>
 
 \* The share gate refuses prepared document d: nothing is granted or sent, and
 \* a replay clears d's marker (complete_retry_scope with no heads).
@@ -136,19 +146,19 @@ Withhold(d) == /\ Active /\ d \in prepared \ (durable \cup sent \cup withheld) \
                /\ withheld' = withheld \cup {d}                            \* d is withheld
                /\ markers' = markers \ {d}                                 \* and owed nothing
                /\ UNCHANGED <<explicit, initiallyPresent, present, owner, durable, grants, prepared, sent,
-                              acknowledged, refused, stable, result, retained, crossedFence, unshared>>
+                              acknowledged, refused, stable, result, retained, crossedFence, unshared, shareNamed>>
 
 \* A selection commits d's serving grant, once the share gate let d through.
 Authorize(d) == /\ Active /\ owner = "selected" /\ d \in prepared \ durable \* a prepared selected document
                 /\ ~Withholds(d)                                           \* the gate let it through
                 /\ durable' = durable \cup {d}                             \* its grant is committed
                 /\ UNCHANGED <<explicit, initiallyPresent, present, owner, grants, prepared, withheld, sent,
-                               acknowledged, refused, markers, stable, result, retained, crossedFence, unshared>>
+                               acknowledged, refused, markers, stable, result, retained, crossedFence, unshared, shareNamed>>
 
 \* An operator reclaims the replicator's grants.
 Reclaim == /\ grants # {} /\ grants' = {}                                   \* every replicator grant goes
            /\ UNCHANGED <<explicit, initiallyPresent, present, owner, durable, prepared, withheld, sent,
-                          acknowledged, refused, markers, stable, result, retained, crossedFence, unshared>>
+                          acknowledged, refused, markers, stable, result, retained, crossedFence, unshared, shareNamed>>
 
 \* The call sends prepared document d under its grant, once the share gate let it through.
 Send(d) == /\ Active /\ d \in prepared \ sent                               \* prepared, not sent yet
@@ -156,29 +166,31 @@ Send(d) == /\ Active /\ d \in prepared \ sent                               \* p
            /\ (~CheckGrant \/ d \in (IF owner = "selected" THEN durable ELSE grants)) \* under its grant
            /\ sent' = sent \cup {d}                                        \* it is sent
            /\ UNCHANGED <<explicit, initiallyPresent, present, owner, durable, grants, prepared, withheld,
-                          acknowledged, refused, markers, stable, result, retained, crossedFence, unshared>>
+                          acknowledged, refused, markers, stable, result, retained, crossedFence, unshared, shareNamed>>
 
 \* The peer acknowledges sent document d.
 Acknowledge(d) == /\ Active /\ d \in sent \ (acknowledged \cup refused)     \* sent, no reply yet
                   /\ acknowledged' = acknowledged \cup {d}                 \* acknowledged
                   /\ UNCHANGED <<explicit, initiallyPresent, present, owner, durable, grants, prepared, withheld,
-                                 sent, refused, markers, stable, result, retained, crossedFence, unshared>>
+                                 sent, refused, markers, stable, result, retained, crossedFence, unshared, shareNamed>>
 
 \* The peer refuses sent document d.
 Refuse(d) == /\ Active /\ d \in sent \ (acknowledged \cup refused)          \* sent, no reply yet
             /\ refused' = refused \cup {d}                                 \* refused
             /\ UNCHANGED <<explicit, initiallyPresent, present, owner, durable, grants, prepared, withheld,
-                           sent, acknowledged, markers, stable, result, retained, crossedFence, unshared>>
+                           sent, acknowledged, markers, stable, result, retained, crossedFence, unshared, shareNamed>>
 
 \* A writer changes the heads during the call.
 ChangeHeads == /\ Active /\ stable /\ stable' = FALSE                       \* the heads moved
                /\ UNCHANGED <<explicit, initiallyPresent, present, owner, durable, grants, prepared, withheld,
-                              sent, acknowledged, refused, markers, result, retained, crossedFence, unshared>>
+                              sent, acknowledged, refused, markers, result, retained, crossedFence, unshared, shareNamed>>
 
 \* The call ends once every send has a reply. It is acknowledged when every
 \* owed document was acknowledged under stable heads (and, for a selection,
 \* granted); otherwise a replay with markers left keeps them for its retry,
-\* and anything else fails.
+\* and anything else fails. A failed selection's error gives each withheld
+\* document the share refusal as its reason (the mutant, the old code: the
+\* fallback reason, which names no refusal).
 Finish == /\ Active /\ sent \subseteq (acknowledged \cup refused)           \* every send answered
           /\ LET owed == Wanted \ Excused                                  \* what the call must deliver
                  complete == (owed \subseteq acknowledged) /\ stable       \* all of it, under stable heads
@@ -190,6 +202,8 @@ Finish == /\ Active /\ sent \subseteq (acknowledged \cup refused)           \* e
                 /\ markers' = IF accepted THEN {} ELSE markers             \* success clears the markers
                 /\ retained' = IF accepted /\ present /\ CheckRetained
                                  THEN retained \cup acknowledged ELSE retained \* and records the heads
+                /\ shareNamed' = IF owner = "selected" /\ ~accepted /\ NameRefusal
+                                   THEN withheld ELSE {}                    \* the share reasons of its error
           /\ UNCHANGED <<explicit, initiallyPresent, present, owner, durable, grants, prepared, withheld,
                          sent, acknowledged, refused, stable, crossedFence, unshared>>
 
@@ -208,6 +222,7 @@ TypeOK == /\ explicit \in BOOLEAN /\ initiallyPresent \in BOOLEAN /\ present \in
           /\ retained \subseteq acknowledged
           /\ stable \in BOOLEAN /\ crossedFence \in BOOLEAN
           /\ result \in {"pending", "acknowledged", "retainedRetry", "failed"}
+          /\ shareNamed \subseteq Docs
 
 \* Promise: an explicit call that chose is the selection's.
 INV_SelectedAdmitted == (owner # "new" /\ explicit) => owner = "selected"
@@ -231,4 +246,10 @@ INV_SentOnlyWithShare == sent \cap unshared = {}
 \* Promise: an explicit selection that names a document the peer holds no
 \* share on never succeeds.
 INV_SelectedNeedsShare == (owner = "selected" /\ result = "acknowledged") => Wanted \cap unshared = {}
+\* Promise: a failed selection's error names each document the share gate
+\* withheld with the share refusal, and names no document the peer holds
+\* share on that way.
+INV_RefusalNamed ==
+  /\ (owner = "selected" /\ result = "failed") => withheld \subseteq shareNamed
+  /\ shareNamed \subseteq unshared
 ====
