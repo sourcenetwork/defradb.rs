@@ -3,17 +3,33 @@
 use std::sync::Arc;
 
 use events::{Bus, Message, P2PBroadcastDroppedData};
-use p2p::sync::{BroadcastResult, SyncCoordinator};
+use p2p::sync::{BroadcastResult, SyncCoordinator, BROADCAST_FAILURE_SUMMARY_WINDOW};
 use query::mutator::BroadcastStatus;
 
 use crate::block::builder::BlockResult;
 
-fn is_expected_fire_and_forget_failure(err: &str) -> bool {
+fn is_expected_single_failure(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("insufficientpeers")
         || lower.contains("channel send error")
         || lower.contains("channel receive error")
+        || lower.contains("topics full")
+        || lower.contains("tracks as many topics as it can")
+        || lower.contains(&p2p::error::BROADCAST_SLOT_ELAPSED.to_ascii_lowercase())
         || p2p::error::Error::is_connection_loss_reason(&lower)
+}
+
+fn is_expected_fire_and_forget_failure(err: &str) -> bool {
+    // Combined dual-topic failures (`doc=..., collection=...`) are only
+    // expected when both topics failed for expected reasons; otherwise an
+    // expected failure on one topic must not mask an unexpected error on the
+    // other.
+    if let Some((_, rest)) = err.split_once("doc=") {
+        if let Some((doc_err, col_err)) = rest.split_once(", collection=") {
+            return is_expected_single_failure(doc_err) && is_expected_single_failure(col_err);
+        }
+    }
+    is_expected_single_failure(err)
 }
 
 /// A root a committed write announces over gossip: its CID, document ID
@@ -71,20 +87,38 @@ fn report_dropped(
     }
 }
 
-/// Log broadcast failures for asynchronous propagation paths.
-pub(crate) fn log_broadcast_failure(status: &BroadcastStatus) {
-    if let BroadcastStatus::Failed(err) = status {
-        if is_expected_fire_and_forget_failure(err) {
-            tracing::warn!(
-                error = %err,
-                "Fire-and-forget broadcast could not reach peers; document committed locally but was not replicated"
-            );
-        } else {
-            tracing::error!(
-                error = %err,
-                "Fire-and-forget broadcast failed — document committed locally but NOT replicated"
-            );
-        }
+/// Log broadcast failures for asynchronous propagation paths as one
+/// rate-limited summary per window on the coordinator, with independent
+/// windows for expected (`warn!`) and unexpected (`error!`) failures.
+pub(crate) fn log_broadcast_failure(sync: &SyncCoordinator, status: &BroadcastStatus) {
+    let BroadcastStatus::Failed(err) = status else {
+        return;
+    };
+    let expected = is_expected_fire_and_forget_failure(err);
+    let Some(suppressed) =
+        sync.admit_broadcast_failure_log(expected, BROADCAST_FAILURE_SUMMARY_WINDOW)
+    else {
+        tracing::debug!(
+            error = %err,
+            expected,
+            "Fire-and-forget broadcast failed (suppressed into rate-limited summary)"
+        );
+        return;
+    };
+    if expected {
+        tracing::warn!(
+            error = %err,
+            suppressed,
+            window_secs = BROADCAST_FAILURE_SUMMARY_WINDOW.as_secs(),
+            "Fire-and-forget broadcast could not reach peers; document committed locally but was not replicated"
+        );
+    } else {
+        tracing::error!(
+            error = %err,
+            suppressed,
+            window_secs = BROADCAST_FAILURE_SUMMARY_WINDOW.as_secs(),
+            "Fire-and-forget broadcast failed — document committed locally but NOT replicated"
+        );
     }
 }
 
@@ -135,7 +169,7 @@ pub async fn broadcast_with_creator(
         Ok(BroadcastResult::PartialDocumentOnly {
             collection_error, ..
         }) => {
-            tracing::warn!(
+            tracing::debug!(
                 doc_id = %block_result.doc_id,
                 collection = %collection_name,
                 error = %collection_error,
@@ -147,7 +181,7 @@ pub async fn broadcast_with_creator(
             ))
         }
         Ok(BroadcastResult::PartialCollectionOnly { document_error, .. }) => {
-            tracing::warn!(
+            tracing::debug!(
                 doc_id = %block_result.doc_id,
                 collection = %collection_name,
                 error = %document_error,
@@ -159,7 +193,7 @@ pub async fn broadcast_with_creator(
             ))
         }
         Ok(other) => {
-            tracing::warn!(
+            tracing::debug!(
                 doc_id = %block_result.doc_id,
                 collection = %collection_name,
                 result = ?other,
@@ -168,23 +202,58 @@ pub async fn broadcast_with_creator(
             BroadcastStatus::Failed(format!("Unexpected broadcast result: {:?}", other))
         }
         Err(e) => {
-            tracing::warn!(
+            tracing::debug!(
                 doc_id = %block_result.doc_id,
                 collection = %collection_name,
                 error = %e,
                 "Failed to broadcast document to P2P network - local mutation succeeded"
             );
-            if e.to_string().contains(p2p::error::BROADCAST_SLOT_ELAPSED) {
-                report_dropped(
-                    bus,
-                    block_result.cid,
-                    block_result.doc_id.clone(),
-                    collection_id.to_string(),
-                );
-            }
             BroadcastStatus::Failed(e.to_string())
         }
     };
+    if status.is_failed() {
+        report_dropped(
+            bus,
+            block_result.cid,
+            block_result.doc_id.clone(),
+            collection_id.to_string(),
+        );
+    }
     sync.record_broadcast_outcome(status.is_failed());
     status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_expected_fire_and_forget_failure;
+
+    #[test]
+    fn dual_topic_failure_is_unexpected_when_either_side_is_unexpected() {
+        assert!(!is_expected_fire_and_forget_failure(
+            "failed to publish to both topics: doc=failed to publish to topic: InsufficientPeers, collection=signing failed: key missing"
+        ));
+        assert!(!is_expected_fire_and_forget_failure(
+            "topics full: doc=topics full: tracks as many topics as it can, collection=codec error: bad cbor"
+        ));
+        assert!(!is_expected_fire_and_forget_failure(
+            "failed to publish to both topics: doc=signing failed: key missing, collection=failed to publish to topic: InsufficientPeers"
+        ));
+    }
+
+    #[test]
+    fn dual_topic_failure_is_expected_only_when_both_sides_are_expected() {
+        assert!(is_expected_fire_and_forget_failure(
+            "topics full: doc=topics full: tracks as many topics as it can, collection=failed to publish to topic: InsufficientPeers"
+        ));
+        assert!(is_expected_fire_and_forget_failure(
+            "topics full: collection topic succeeded, document topic failed: tracks as many topics as it can"
+        ));
+        assert!(is_expected_fire_and_forget_failure(&format!(
+            "failed to publish to topic: {}",
+            p2p::error::BROADCAST_SLOT_ELAPSED
+        )));
+        assert!(!is_expected_fire_and_forget_failure(
+            "signing failed: key missing"
+        ));
+    }
 }

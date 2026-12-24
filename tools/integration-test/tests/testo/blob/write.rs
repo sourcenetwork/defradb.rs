@@ -20,7 +20,7 @@ fn hello_blob() -> serde_json::Value {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.blob.write")]
+#[mantra_macros::req_test("defra.blob.write.base64")]
 fn a_create_answers_the_blob_object_the_query_reads_back() {
     // The create's own answer holds the field, not only its `_docID`.
     TestCase::from_actions(vec![
@@ -52,7 +52,7 @@ fn a_create_answers_the_blob_object_the_query_reads_back() {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.blob.write")]
+#[mantra_macros::req_test("defra.blob.write.base64")]
 fn base64_that_does_not_decode_is_refused_and_writes_nothing() {
     TestCase::from_actions(vec![
         add(recording(None)),

@@ -362,3 +362,5 @@ testo query::simple::with_filter::with_like_blob::query_simple_with_like_op_on_b
 testo query::simple::with_order::query_simple_with_blob_order_ascending
 # Go orders by a Blob's hex text; Rust refuses ordering on a Blob field.
 testo query::simple::with_order::query_simple_with_blob_order_descending
+# Go reports a peer's synced patch of a materialized view as materialized (IsMaterialized true), though the peer holds no cached rows for it; Rust marks every synced view version non-materialized, because materialization is local state and is not carried in the block.
+testo net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized

@@ -196,7 +196,7 @@ fn a_negative_offset_is_refused() {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.blob.write")]
+#[mantra_macros::req_test("defra.blob.write.base64")]
 fn a_mutation_writes_base64_bytes_and_answers_the_blob_object() {
     case(vec![
         add(recording(None)),
@@ -235,7 +235,7 @@ fn a_mutation_writes_base64_bytes_and_answers_the_blob_object() {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.blob.write")]
+#[mantra_macros::req_test("defra.blob.write.base64")]
 fn base64_that_does_not_decode_is_refused() {
     case(vec![
         add(recording(None)),

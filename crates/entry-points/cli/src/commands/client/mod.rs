@@ -10,6 +10,7 @@ mod dump;
 mod encrypted_index;
 pub mod http_client;
 pub mod index;
+mod index_fields;
 mod lens;
 mod node_identity;
 mod p2p;
@@ -160,7 +161,13 @@ impl ClientArgs {
     ) -> Result<()> {
         let url = get_url(&config, url_override);
 
-        let identity_key_bytes = if let Some(ref identity_hex) = self.identity {
+        let yubikey_name = self.identity_name.as_deref().filter(|_| {
+            self.identity.is_none()
+                && config.keyring.backend == crate::config::KeyringBackend::YubiKey
+        });
+        let identity_key_bytes = if yubikey_name.is_some() {
+            None
+        } else if let Some(ref identity_hex) = self.identity {
             Some(decode_identity_hex(identity_hex)?)
         } else if let Some(ref name) = self.identity_name {
             Some(load_identity_bytes_from_keyring(&config, name)?)
@@ -170,7 +177,32 @@ impl ClientArgs {
         let authorized_account =
             (!config.acp.remote_address.is_empty()).then(|| config.acp.remote_address.clone());
 
-        let auth_token = if let Some(ref key_bytes) = identity_key_bytes {
+        if yubikey_name.is_some()
+            && matches!(&self.command, ClientCommand::P2p(args) if args.requires_inline_identity())
+        {
+            return Err(Error::MissingInput(
+                "YubiKey identities cannot mint local P2P actor capabilities; pass --identity with a private key for this command".into(),
+            ));
+        }
+
+        let auth_token = if let Some(name) = yubikey_name {
+            let name = name.to_owned();
+            let audience = url.clone();
+            let account = authorized_account.clone();
+            let token = edge
+                .spawn_blocking(move || {
+                    super::yubikey::auth_token(
+                        super::open_keyring(&config)?,
+                        &name,
+                        &audience,
+                        account.as_deref(),
+                        AUTH_TOKEN_LIFETIME,
+                    )
+                })
+                .await
+                .map_err(|error| Error::Keyring(error.to_string()))??;
+            Some(token)
+        } else if let Some(ref key_bytes) = identity_key_bytes {
             let identity_name = self.identity_name.as_deref().unwrap_or("inline identity");
             match vera_delegation::for_node(&url, identity_name, key_bytes, &edge).await? {
                 Some(delegation) => Some(delegation),
@@ -229,7 +261,7 @@ fn load_identity_bytes_from_keyring(config: &Config, name: &str) -> Result<Vec<u
     let keyring = super::open_keyring(config)?;
 
     keyring
-        .get(name)
+        .get_private_key(name)
         .map(|bytes| bytes.to_vec())
         .map_err(|e| Error::Keyring(e.to_string()))
 }
@@ -266,6 +298,34 @@ pub(crate) fn generate_auth_token_from_key_bytes(
     )
 }
 
+/// A bearer token signed by a keyring-held signer, which signs without
+/// exporting a private key (a YubiKey's PIV slot).
+#[cfg(feature = "yubikey")]
+pub(super) fn generate_auth_token_from_identity_with_lifetime<I>(
+    identity: &I,
+    audience: &str,
+    authorized_account: Option<&str>,
+    lifetime: std::time::Duration,
+) -> Result<String>
+where
+    I: identity::SigningIdentity,
+{
+    let audience = defra_http::audience_for_url(audience)
+        .ok_or_else(|| Error::InvalidUrl(audience.to_owned(), "it names no host".to_owned()))?;
+    // A CLI caller's key is not registered on the target node.
+    let token_bytes = identity::new_token_with_format(
+        identity,
+        lifetime,
+        Some(audience),
+        authorized_account.map(str::to_string),
+        identity::TokenFormat::FullKey,
+    )
+    .map_err(|e| Error::InvalidIdentity(format!("failed to generate token: {}", e)))?;
+
+    String::from_utf8(token_bytes)
+        .map_err(|e| Error::InvalidIdentity(format!("token is not valid UTF-8: {}", e)))
+}
+
 /// A bearer token the key `key_bytes` signs for the node at `audience` (a
 /// URL or a bare host:port), valid for `lifetime` from now. The token names
 /// the host and port the node checks it against.
@@ -287,10 +347,10 @@ pub(crate) fn mint_auth_token(
         authorized_account.map(str::to_string),
         identity::TokenFormat::FullKey,
     )
-    .map_err(|e| Error::InvalidIdentity(format!("failed to generate token: {}", e)))?;
+    .map_err(|e| Error::InvalidIdentity(format!("failed to generate token: {e}")))?;
 
     String::from_utf8(token_bytes)
-        .map_err(|e| Error::InvalidIdentity(format!("token is not valid UTF-8: {}", e)))
+        .map_err(|e| Error::InvalidIdentity(format!("token is not valid UTF-8: {e}")))
 }
 
 /// Get the URL to connect to, prioritizing command-line override.
