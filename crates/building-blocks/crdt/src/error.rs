@@ -18,6 +18,10 @@ pub enum Error {
     /// its own.
     #[error("{0}")]
     InvalidSetInput(String),
+    /// A set field's stored state that conflicts with its declaration or the
+    /// operation, which a later operation can make consistent.
+    #[error("{0}")]
+    InvalidSetState(String),
     #[error("unsupported counter field {0}")]
     UnsupportedKind(String),
     #[error("cannot decode the data of field {field}: {message}")]

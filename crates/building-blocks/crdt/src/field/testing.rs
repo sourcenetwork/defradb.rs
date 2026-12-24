@@ -455,7 +455,7 @@ pub fn check_causal(
     let replay = |history: &[CausalBlock]| causal.replay(field, history).expect("history replays");
     let block_op = |value: &NormalValue, op: Option<&FieldOp>| {
         let data = crdt
-            .block_data(value, op)
+            .block_data(field, value, op)
             .expect("block data encodes")
             .expect("a write of a value makes a block");
         causal.block_op(field, &data).expect("block data decodes")
@@ -471,7 +471,7 @@ pub fn check_causal(
         );
         assert_eq!(block_op(value, Some(&op)), op, "{op:?} round trips");
         let data = crdt
-            .block_data(value, Some(&op))
+            .block_data(field, value, Some(&op))
             .expect("block data encodes")
             .expect("an edit makes a block");
         causal
@@ -482,7 +482,7 @@ pub fn check_causal(
     let values: Vec<&NormalValue> = values.iter().filter(|value| !value.is_nil()).collect();
     for &base in &values {
         let first_data = crdt
-            .block_data(base, None)
+            .block_data(field, base, None)
             .expect("block data encodes")
             .expect("a write of a value makes a block");
         let first = block(0, &[], block_op(base, None));

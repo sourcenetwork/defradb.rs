@@ -68,6 +68,7 @@ impl FieldCrdt for UnregisteredField {
 
     fn block_data(
         &self,
+        _field: &FieldDescription,
         _value: &NormalValue,
         _op: Option<&FieldOp>,
     ) -> crate::Result<Option<Vec<u8>>> {

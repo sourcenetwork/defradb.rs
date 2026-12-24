@@ -94,7 +94,8 @@ impl DbMergeHandler {
         // A block whose own operations are invalid is never retried: the same
         // bytes fail identically on every replay.
         let effect_failed = |error: crdt::FieldCrdtError| match error {
-            crdt::FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. }) => {
+            crdt::FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. })
+            | crdt::FieldCrdtError::InvalidSetInput(_) => {
                 MergeError::BlockDecode(format!("field '{}': {error}", field.name))
             }
             error => MergeError::MergeFailed(error.to_string()),

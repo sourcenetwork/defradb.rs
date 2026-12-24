@@ -140,10 +140,11 @@ pub trait FieldCrdt: Send + Sync {
         op: Option<&'value FieldOp>,
     ) -> FieldWrite<'value>;
 
-    /// The data of the block a local write of `value`, by `op` when it has
-    /// one, carries; `None` when the write leaves nothing to replicate.
+    /// The data of the block a local write of `value` on `field`, by `op` when
+    /// it has one, carries; `None` when the write leaves nothing to replicate.
     fn block_data(
         &self,
+        _field: &FieldDescription,
         value: &NormalValue,
         op: Option<&FieldOp>,
     ) -> crate::Result<Option<Vec<u8>>> {

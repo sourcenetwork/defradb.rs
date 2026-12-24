@@ -187,7 +187,7 @@ impl ClientUpdateSignatures {
                 continue;
             }
             let data = crdt
-                .block_data(value.value(), doc.pending_op(name))
+                .block_data(field, value.value(), doc.pending_op(name))
                 .map_err(|error| ClientUpdateError::Build(error.to_string()))?
                 .ok_or(ClientUpdateError::InvalidGraph)?;
             let priority = next_block_priority(snapshot.priorities.get(name).copied().unwrap_or(0))

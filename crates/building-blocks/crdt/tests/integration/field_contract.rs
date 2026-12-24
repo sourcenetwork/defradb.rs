@@ -464,7 +464,11 @@ fn an_add_beats_a_concurrent_remove_at_equal_priority_whatever_the_id_order() {
 fn a_set_created_as_null_writes_no_block() {
     assert_eq!(
         crdt(CType::Set)
-            .block_data(&NormalValue::Null, None)
+            .block_data(
+                &field(FieldKind::string_array(), CType::Set),
+                &NormalValue::Null,
+                None
+            )
             .unwrap(),
         None
     );
@@ -1598,7 +1602,11 @@ fn a_text_history_whose_heads_write_null_replays_to_null() {
     let crdt = crdt(CType::Text);
     let causal = crdt.causal().unwrap();
     let nil = crdt
-        .block_data(&NormalValue::Null, Some(&FieldOp::Set(NormalValue::Null)))
+        .block_data(
+            &text,
+            &NormalValue::Null,
+            Some(&FieldOp::Set(NormalValue::Null)),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(nil, [0xf6]);
@@ -1608,7 +1616,7 @@ fn a_text_history_whose_heads_write_null_replays_to_null() {
         op: causal.block_op(&text, data).unwrap(),
     };
     let typed = crdt
-        .block_data(&NormalValue::String("ab".into()), None)
+        .block_data(&text, &NormalValue::String("ab".into()), None)
         .unwrap()
         .unwrap();
     let first = block(1, &[], &typed);
@@ -1776,9 +1784,60 @@ fn a_set_operation_refuses_elements_of_another_kind() {
     let error = tagged
         .effect(&field, None, &data, b"id", 1, &|_| true)
         .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "value set elements have the wrong type",
+        "a mismatched element is refused"
+    );
+}
+
+/// A stored set state whose element kind differs from the operation names the
+/// field in its refusal.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_operation_refuses_stored_state_of_another_kind() {
+    let field = field(FieldKind::float64_array(), CType::Set);
+    let tagged = crdt(CType::Set).tagged().unwrap();
+    let mut state = Vec::new();
+    ciborium::into_writer(
+        &serde_json::json!({
+            "kind": "String",
+            "ops": [vec![0u8; 32]],
+            "winners": [{
+                "priority": 1,
+                "op": 0,
+                "present": false,
+                "element": {"String": "a"},
+            }],
+        }),
+        &mut state,
+    )
+    .unwrap();
+    let stored = StoredField {
+        name: "value".into(),
+        kind: crdt::stored::ValueKind::Set,
+        priority: 1,
+        value: state,
+    };
+    let error = tagged
+        .effect(
+            &field,
+            Some(stored.part()),
+            &set_op(
+                "Float64",
+                vec![ciborium::Value::Map(vec![(
+                    ciborium::Value::Text("Float64".into()),
+                    ciborium::Value::Float(1.0),
+                )])],
+            ),
+            b"id",
+            2,
+            &|_| true,
+        )
+        .unwrap_err();
     assert!(
-        error.to_string().contains("wrong type"),
-        "a mismatched element is refused, got {error}"
+        matches!(&error, FieldCrdtError::InvalidSetState(message) if message == "value set element type changed"),
+        "{error}"
     );
 }
 
@@ -1841,17 +1900,19 @@ fn a_set_operation_refuses_invalid_elements() {
         let error = tagged
             .effect(&float_field, None, &data, b"id", 1, &|_| true)
             .unwrap_err();
-        assert!(
-            error.to_string().contains("non-finite number"),
-            "{value} is refused, got {error}"
+        assert_eq!(
+            error.to_string(),
+            "value cannot hold a non-finite number",
+            "{value} is refused"
         );
         let remove = set_op_with_remove("Float64", Vec::new(), vec![non_finite(value)]);
         let error = tagged
             .effect(&float_field, None, &remove, b"id", 1, &|_| true)
             .unwrap_err();
-        assert!(
-            error.to_string().contains("non-finite number"),
-            "{value} is refused in remove, got {error}"
+        assert_eq!(
+            error.to_string(),
+            "value cannot hold a non-finite number",
+            "{value} is refused in remove"
         );
     }
 
@@ -1871,34 +1932,85 @@ fn a_set_operation_refuses_invalid_elements() {
             ]),
         )])
     };
-    let out_of_range = tagged
-        .effect(
-            &time_field,
-            None,
-            &set_op("Time", vec![time(i64::MAX, 0)]),
-            b"id",
-            1,
-            &|_| true,
-        )
+    for (element, expected) in [
+        (
+            time(i64::MAX, 0),
+            "value cannot hold an unrepresentable time",
+        ),
+        (time(59, 1_000_000_000), "value cannot hold a leap second"),
+    ] {
+        let add = set_op("Time", vec![element.clone()]);
+        let error = tagged
+            .effect(&time_field, None, &add, b"id", 1, &|_| true)
+            .unwrap_err();
+        assert_eq!(error.to_string(), expected, "add is refused");
+        let remove = set_op_with_remove("Time", Vec::new(), vec![element]);
+        let error = tagged
+            .effect(&time_field, None, &remove, b"id", 1, &|_| true)
+            .unwrap_err();
+        assert_eq!(error.to_string(), expected, "remove is refused");
+    }
+}
+
+/// Block data built for a set field names that field in its refusal.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_block_data_names_the_field_in_its_refusal() {
+    let set = crdt(CType::Set);
+    let floats = FieldDescription::new("1", "floats", FieldKind::float64_array(), CType::Set);
+    let error = set
+        .block_data(&floats, &NormalValue::Float64Array(vec![f64::NAN]), None)
         .unwrap_err();
-    assert!(
-        out_of_range.to_string().contains("unrepresentable time"),
-        "an unrepresentable instant is refused, got {out_of_range}"
-    );
-    let leap = tagged
-        .effect(
-            &time_field,
-            None,
-            &set_op("Time", vec![time(59, 1_000_000_000)]),
-            b"id",
-            1,
-            &|_| true,
-        )
+    assert_eq!(error.to_string(), "floats cannot hold a non-finite number");
+
+    let times = FieldDescription::new("1", "times", FieldKind::datetime_array(), CType::Set);
+    let leap = document::rfc3339::from_instant_seconds(59, 1_000_000_000).unwrap();
+    assert!(document::is_leap_second(&leap));
+    let error = set
+        .block_data(&times, &NormalValue::TimeArray(vec![leap]), None)
         .unwrap_err();
-    assert!(
-        leap.to_string().contains("leap second"),
-        "a leap second is refused, got {leap}"
+    assert_eq!(error.to_string(), "times cannot hold a leap second");
+}
+
+/// Signed-year UTC spelling is a DateTime array projection rule; a scalar
+/// DateTime register refuses it.
+#[test]
+fn lww_scalar_datetime_refuses_signed_year_text() {
+    let lww = crdt(CType::LwwRegister);
+    let scalar = field(FieldKind::datetime(), CType::LwwRegister);
+    let array = field(FieldKind::datetime_array(), CType::LwwRegister);
+    let text = "0000-01-01T00:00:00+01:00";
+    let early = document::rfc3339::parse_rfc3339(text).unwrap();
+    let expected = early.to_utc().fixed_offset();
+    assert!(expected.format("%Y").to_string().starts_with('-'));
+    let signed_year = document::encoding::format_time_rfc3339_nano(&expected);
+
+    let scalar_wire = encode_text(&signed_year);
+    let error = lww.block_state(&scalar, 1, &scalar_wire).unwrap_err();
+    assert!(matches!(error, FieldCrdtError::Decode { .. }), "{error}");
+
+    let array_wire = encode_array_text(&signed_year);
+    let value = lww.block_state(&array, 1, &array_wire).unwrap();
+    assert_eq!(
+        value.value,
+        lww_state(&array, &NormalValue::TimeArray(vec![expected]), 1).value
     );
+}
+
+fn encode_text(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&ciborium::Value::Text(text.into()), &mut bytes).unwrap();
+    bytes
+}
+
+fn encode_array_text(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(
+        &ciborium::Value::Array(vec![ciborium::Value::Text(text.into())]),
+        &mut bytes,
+    )
+    .unwrap();
+    bytes
 }
 
 /// The peer path folds `-0.0` and `0.0` into one element, matching a local

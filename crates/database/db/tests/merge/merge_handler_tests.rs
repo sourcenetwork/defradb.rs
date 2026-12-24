@@ -20,6 +20,7 @@ use defra_core::block::CrdtDelta;
 use defra_core::block::DAGLink;
 use defra_core::block::Encryption;
 use defra_core::block::LwwDeltaPayload;
+use defra_core::block::SetDeltaPayload;
 use defra_core::block::Signature;
 use defra_core::block::SignatureHeader;
 use defra_core::block::SignatureType;
@@ -5141,4 +5142,173 @@ async fn assert_remote_merge_invalidates_stable_scope_after_schema_patch(batch: 
     assert_eq!(batch.changes[0].doc_id, built.doc_id);
     assert!(!batch.changes[0].has_local_write);
     assert!(!batch.resync_required);
+}
+
+fn set_peer_operation(kind: &str, add: Vec<ciborium::Value>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(
+        &ciborium::Value::Map(vec![
+            (
+                ciborium::Value::Text("kind".into()),
+                ciborium::Value::Text(kind.into()),
+            ),
+            (
+                ciborium::Value::Text("add".into()),
+                ciborium::Value::Array(add),
+            ),
+            (
+                ciborium::Value::Text("remove".into()),
+                ciborium::Value::Array(vec![]),
+            ),
+            (
+                ciborium::Value::Text("nonce".into()),
+                ciborium::Value::Integer(0.into()),
+            ),
+        ]),
+        &mut bytes,
+    )
+    .unwrap();
+    bytes
+}
+
+/// A peer's set field operation whose own element is invalid fails the same way
+/// on every replay, so its merge error is terminal.
+#[test]
+fn invalid_peer_set_operation_is_terminal_while_state_mismatch_is_retryable() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        handler
+            .db()
+            .add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type Items { floats: [Float64!] @crdt(type: set) }",
+            )
+            .await
+            .unwrap();
+        let collection = handler.db().get_collection("Items").unwrap().unwrap();
+        let version = collection.version_id().to_string();
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set("floats", NormalValue::Float64Array(vec![1.0]))
+            .unwrap();
+        doc.set_collection_version_id(version.clone());
+        let (doc_id, short_id, created) =
+            create_doc_locally(&handler, &collection, &mut doc).await;
+        let doc_id_string = doc_id.to_string();
+        let metadata = BlockMetadata::normal(
+            &doc_id_string,
+            collection.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+        let add_peer = |priority: u64, data: Vec<u8>| {
+            let blockstore = blockstore.clone();
+            let version = version.clone();
+            let created_cid = created.cid;
+            async move {
+                let field = Block::new(
+                    CrdtDelta::Set(SetDeltaPayload {
+                        field_name: "floats".into(),
+                        priority,
+                        collection_version_id: version.clone(),
+                        data,
+                    }),
+                    vec![created_cid],
+                    vec![],
+                );
+                let field_cid = field.generate_cid().unwrap();
+                blockstore
+                    .put(&field_cid, &field.to_dag_cbor().unwrap())
+                    .await
+                    .unwrap();
+                let payload = CompositeDeltaPayload {
+                    collection_version_id: version,
+                    priority,
+                    status: 1,
+                };
+                let composite = Block::new(
+                    CrdtDelta::Composite(payload.clone()),
+                    vec![created_cid],
+                    vec![DAGLink::new("floats", field_cid)],
+                );
+                let cid = composite.generate_cid().unwrap();
+                let bytes = composite.to_dag_cbor().unwrap();
+                blockstore.put(&cid, &bytes).await.unwrap();
+                (cid, composite, payload)
+            }
+        };
+
+        let non_finite = ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Float64".into()),
+            ciborium::Value::Float(f64::NAN),
+        )]);
+        let (cid, block, payload) =
+            add_peer(2, set_peer_operation("Float64", vec![non_finite])).await;
+        let error = MergeError::from(
+            handler
+                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                .await
+                .unwrap_err(),
+        );
+        assert!(matches!(error, MergeError::BlockDecode(_)), "{error}");
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Terminal
+        );
+
+        let mut stored_state = Vec::new();
+        ciborium::into_writer(
+            &serde_json::json!({
+                "kind": "String",
+                "ops": [vec![0u8; 32]],
+                "winners": [{
+                    "priority": 1,
+                    "op": 0,
+                    "present": false,
+                    "element": {"String": "a"},
+                }],
+            }),
+            &mut stored_state,
+        )
+        .unwrap();
+        let txn = handler.db().new_txn(false).await.unwrap();
+        {
+            let datastore = txn.datastore().unwrap();
+            let key = collection.doc_key(short_id);
+            let bytes = datastore.get(&key).await.unwrap().unwrap();
+            let mut stored = crdt::stored::StoredDocument::decode(&bytes).unwrap();
+            let part = stored
+                .fields
+                .values_mut()
+                .find(|field| field.name == "floats")
+                .unwrap();
+            part.value = stored_state;
+            datastore
+                .set(&key, &stored.encode().unwrap())
+                .await
+                .unwrap();
+        }
+        txn.force_commit().await.unwrap();
+
+        let finite = ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Float64".into()),
+            ciborium::Value::Float(1.0),
+        )]);
+        let (cid, block, payload) = add_peer(3, set_peer_operation("Float64", vec![finite])).await;
+        let error = MergeError::from(
+            handler
+                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                .await
+                .unwrap_err(),
+        );
+        assert!(
+            matches!(&error, MergeError::MergeFailed(message) if message.contains("floats set element type changed")),
+            "{error}"
+        );
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Retryable
+        );
+    })
+    .unwrap();
 }

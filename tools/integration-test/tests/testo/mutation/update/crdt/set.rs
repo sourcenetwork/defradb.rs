@@ -434,8 +434,12 @@ fn a_signed_year_set_value_can_be_removed_using_its_utc_read() {
 #[mantra_macros::req_test("defra.crdt.lww_projection.offset")]
 fn a_signed_year_lww_datetime_array_survives_an_update() {
     let mut actions = add_item(
-        "type Item { name: String times: [DateTime!] }",
-        json!({ "name": "early", "times": ["-0001-12-31T23:00:00Z"] }),
+        "type Item { name: String times: [DateTime!] maybe: [DateTime] }",
+        json!({
+            "name": "early",
+            "times": ["-0001-12-31T23:00:00Z"],
+            "maybe": ["-0001-12-31T23:00:00Z"],
+        }),
     );
     actions.extend([
         Request {
@@ -443,7 +447,14 @@ fn a_signed_year_lww_datetime_array_survives_an_update() {
             ..Default::default()
         }
         .into(),
-        read("name times", json!({ "name": "later", "times": ["-0001-12-31T23:00:00Z"] })),
+        read(
+            "name times maybe",
+            json!({
+                "name": "later",
+                "times": ["-0001-12-31T23:00:00Z"],
+                "maybe": ["-0001-12-31T23:00:00Z"],
+            }),
+        ),
     ]);
     run(integration_test::scenario_id!(), actions);
 }
@@ -459,6 +470,177 @@ fn a_set_left_out_of_the_create_reads_null() {
     );
     actions.push(read("nums tags", json!({ "nums": null, "tags": [] })));
     run(integration_test::scenario_id!(), actions);
+}
+
+/// GraphQL create and update refuse a Float32 that overflows to infinity, and
+/// fold the two zero spellings into one positive zero that reads back.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_graphql_set_refuses_non_finite_and_folds_zero() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            AddCollection {
+                sdl: "type Item { name: String floats: [Float32!] @crdt(type: set) }".into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation { add_Item(input: {name: "one", floats: [1e39]}) { _docID } }"#
+                    .into(),
+                expected_error: Some("floats cannot hold a non-finite number".into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request:
+                    r#"mutation { add_Item(input: {name: "one", floats: [-0.0, 0.0]}) { floats } }"#
+                        .into(),
+                expected_data: json!({ "add_Item": [{ "floats": [0] }] }),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request:
+                    r#"mutation { update_Item(filter: {name: {_eq: "one"}}, input: {add: {floats: [1e39]}}) { _docID } }"#
+                        .into(),
+                expected_error: Some("floats cannot hold a non-finite number".into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request:
+                    r#"mutation { update_Item(filter: {name: {_eq: "one"}}, input: {floats: [1e39]}) { _docID } }"#
+                        .into(),
+                expected_error: Some("floats cannot hold a non-finite number".into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request:
+                    r#"mutation { update_Item(filter: {name: {_eq: "one"}}, input: {floats: [-0.0, 0.0]}) { floats } }"#
+                        .into(),
+                expected_data: json!({ "update_Item": [{ "floats": [0] }] }),
+                ..Default::default()
+            }
+            .into(),
+            read("floats", json!({ "floats": [0] })),
+        ],
+    );
+}
+
+/// GraphQL create and update pass a leap second through to the set guard, which
+/// refuses it with the field's name, and the add/remove spelling does too.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_graphql_set_refuses_a_leap_second() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            AddCollection {
+                sdl: "type Item { name: String times: [DateTime!] @crdt(type: set) }".into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request:
+                    r#"mutation { add_Item(input: {name: "one", times: ["2016-12-31T23:59:60Z"]}) { _docID } }"#
+                        .into(),
+                expected_error: Some("times cannot hold a leap second".into()),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Item".into(),
+                doc_map: Some(json!({ "name": "one", "times": ["2024-01-01T00:00:00Z"] })),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request:
+                    r#"mutation { update_Item(filter: {name: {_eq: "one"}}, input: {add: {times: ["2016-12-31T23:59:60Z"]}}) { _docID } }"#
+                        .into(),
+                expected_error: Some("times cannot hold a leap second".into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request:
+                    r#"mutation { update_Item(filter: {name: {_eq: "one"}}, input: {times: ["2016-12-31T23:59:60Z"]}) { _docID } }"#
+                        .into(),
+                expected_error: Some("times cannot hold a leap second".into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request:
+                    r#"mutation { update_Item(filter: {name: {_eq: "one"}}, input: {remove: {times: ["2016-12-31T23:59:60Z"]}}) { _docID } }"#
+                        .into(),
+                expected_error: Some("times cannot hold a leap second".into()),
+                ..Default::default()
+            }
+            .into(),
+            read(
+                "times",
+                json!({ "times": ["2024-01-01T00:00:00Z"] }),
+            ),
+        ],
+    );
+}
+
+/// A peer operation carrying an unrepresentable instant is refused with the
+/// field's name; no client can send one through GraphQL.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_peer_set_operation_refuses_an_unrepresentable_time() {
+    use schema::{CType, FieldDescription, FieldKind};
+
+    let mut data = Vec::new();
+    ciborium::into_writer(
+        &ciborium::Value::Map(vec![
+            (
+                ciborium::Value::Text("kind".into()),
+                ciborium::Value::Text("Time".into()),
+            ),
+            (
+                ciborium::Value::Text("add".into()),
+                ciborium::Value::Array(vec![ciborium::Value::Map(vec![(
+                    ciborium::Value::Text("Time".into()),
+                    ciborium::Value::Map(vec![
+                        (
+                            ciborium::Value::Text("seconds".into()),
+                            ciborium::Value::Integer(i64::MAX.into()),
+                        ),
+                        (
+                            ciborium::Value::Text("nanoseconds".into()),
+                            ciborium::Value::Integer(0.into()),
+                        ),
+                    ]),
+                )])]),
+            ),
+            (
+                ciborium::Value::Text("remove".into()),
+                ciborium::Value::Array(vec![]),
+            ),
+            (
+                ciborium::Value::Text("nonce".into()),
+                ciborium::Value::Integer(0.into()),
+            ),
+        ]),
+        &mut data,
+    )
+    .unwrap();
+    let field = FieldDescription::new("1", "times", FieldKind::datetime_array(), CType::Set);
+    let set = crdt::field::native(CType::Set).unwrap();
+    let error = set
+        .tagged()
+        .unwrap()
+        .effect(&field, None, &data, b"peer", 1, &|_| true)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "times cannot hold an unrepresentable time"
+    );
 }
 
 /// Direct create and update through the set CRDT refuse non-finite floats and
@@ -503,9 +685,10 @@ fn a_set_create_and_update_refuse_invalid_elements() {
                 )
                 .await
                 .unwrap_err();
-            assert!(
-                error.to_string().contains("cannot hold a non-finite number"),
-                "{value} create error: {error}"
+            assert_eq!(
+                error.to_string(),
+                "failed to compute document blocks: floats cannot hold a non-finite number",
+                "{value} create error"
             );
         }
         let error = auto
@@ -518,9 +701,10 @@ fn a_set_create_and_update_refuse_invalid_elements() {
             )
             .await
             .unwrap_err();
-        assert!(
-            error.to_string().contains("cannot hold a leap second"),
-            "leap second create error: {error}"
+        assert_eq!(
+            error.to_string(),
+            "failed to compute document blocks: times cannot hold a leap second",
+            "leap second create error"
         );
 
         let created = auto
@@ -551,12 +735,12 @@ fn a_set_create_and_update_refuse_invalid_elements() {
             (
                 NormalValue::Float64Array(vec![f64::NAN]),
                 fine.clone(),
-                "cannot hold a non-finite number",
+                "floats cannot hold a non-finite number",
             ),
             (
                 NormalValue::Float64Array(vec![1.0]),
                 NormalValue::TimeArray(vec![leap]),
-                "cannot hold a leap second",
+                "times cannot hold a leap second",
             ),
         ] {
             let mut patch = auto.get_for_update("Item", &id).await.unwrap().unwrap();
@@ -566,7 +750,7 @@ fn a_set_create_and_update_refuse_invalid_elements() {
                 .update("Item", patch, fields(&["floats", "times"]))
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains(expected), "update error: {error}");
+            assert_eq!(error.to_string(), expected, "update error");
         }
         let stored = auto.get_for_update("Item", &id).await.unwrap().unwrap();
         assert_eq!(

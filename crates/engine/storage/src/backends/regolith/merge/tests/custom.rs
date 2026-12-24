@@ -85,6 +85,7 @@ impl FieldCrdt for MaxRegister {
 
     fn block_data(
         &self,
+        _field: &FieldDescription,
         value: &NormalValue,
         _op: Option<&FieldOp>,
     ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
@@ -259,6 +260,7 @@ impl FieldCrdt for AppendRegister {
 
     fn block_data(
         &self,
+        _field: &FieldDescription,
         value: &NormalValue,
         _op: Option<&FieldOp>,
     ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
@@ -365,10 +367,11 @@ impl FieldCrdt for RecordingAppend {
 
     fn block_data(
         &self,
+        field: &FieldDescription,
         value: &NormalValue,
         op: Option<&FieldOp>,
     ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
-        AppendRegister.block_data(value, op)
+        AppendRegister.block_data(field, value, op)
     }
 
     fn decode(&self, field: &FieldDescription, data: &[u8]) -> Result<NormalValue, FieldCrdtError> {
@@ -445,10 +448,11 @@ fn a_long_run_of_exact_operands_folds_before_it_lands() {
         }
         fn block_data(
             &self,
+            field: &FieldDescription,
             value: &NormalValue,
             op: Option<&FieldOp>,
         ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
-            self.0.block_data(value, op)
+            self.0.block_data(field, value, op)
         }
         fn decode(
             &self,

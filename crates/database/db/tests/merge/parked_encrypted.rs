@@ -81,10 +81,11 @@ impl FieldCrdt for CustomText {
 
     fn block_data(
         &self,
+        field: &FieldDescription,
         value: &NormalValue,
         op: Option<&FieldOp>,
     ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
-        TextField.block_data(value, op)
+        TextField.block_data(field, value, op)
     }
 
     fn encode(&self, data: &NormalValue) -> Result<Vec<u8>, FieldCrdtError> {

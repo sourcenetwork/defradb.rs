@@ -362,7 +362,7 @@ fn normal_from_elements(
         .map(|(_, element)| element)
         .collect::<Vec<_>>();
     let mismatch =
-        || FieldCrdtError::InvalidSetInput("set state holds an element of the wrong type".into());
+        || FieldCrdtError::InvalidSetState("set state holds an element of the wrong type".into());
     Ok(match kind {
         SetKind::Bool => NormalValue::BoolArray(
             elements
@@ -549,7 +549,7 @@ fn current_elements(
     };
     let decoded = SetState::decode(field, state.value)?;
     if decoded.kind.is_some_and(|state_kind| state_kind != kind) {
-        return Err(FieldCrdtError::InvalidSetInput(format!(
+        return Err(FieldCrdtError::InvalidSetState(format!(
             "{} set element type changed",
             field.name
         )));
@@ -574,7 +574,7 @@ fn operand_from_op(
         Some(state) => {
             let state = SetState::decode(field, state.value)?;
             if state.kind.is_some_and(|kind| kind != op.kind) {
-                return Err(FieldCrdtError::InvalidSetInput(format!(
+                return Err(FieldCrdtError::InvalidSetState(format!(
                     "{} set element type changed",
                     field.name
                 )));
@@ -758,6 +758,7 @@ impl FieldCrdt for SetField {
 
     fn block_data(
         &self,
+        field: &FieldDescription,
         value: &NormalValue,
         op: Option<&FieldOp>,
     ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
@@ -765,15 +766,13 @@ impl FieldCrdt for SetField {
             Some(FieldOp::Operand { data, .. }) => Ok(Some(data.clone())),
             _ if value.is_nil() => Ok(None),
             Some(op) => {
-                let field = FieldDescription::new("", "", value_kind_for_set(value)?, CType::Set);
-                let operation = self.operation(&field, None, op, 0)?;
+                let operation = self.operation(field, None, op, 0)?;
                 encode_op(&operation).map(Some)
             }
             None => {
-                let field = FieldDescription::new("", "", value_kind_for_set(value)?, CType::Set);
                 let operation = SetOp {
-                    kind: set_kind(&field)?,
-                    add: elements_from_value(&field, value)?,
+                    kind: set_kind(field)?,
+                    add: elements_from_value(field, value)?,
                     remove: Vec::new(),
                     nonce: 0,
                 };
@@ -1059,24 +1058,6 @@ impl TaggedCrdt for SetField {
 }
 
 type SetFieldState = SetState;
-
-fn value_kind_for_set(value: &NormalValue) -> Result<schema::FieldKind, FieldCrdtError> {
-    let kind = match value {
-        NormalValue::BoolArray(_) => ScalarArrayKind::BoolArray,
-        NormalValue::IntArray(_) => ScalarArrayKind::IntArray,
-        NormalValue::Float64Array(_) => ScalarArrayKind::Float64Array,
-        NormalValue::Float32Array(_) => ScalarArrayKind::Float32Array,
-        NormalValue::StringArray(_) => ScalarArrayKind::StringArray,
-        NormalValue::TimeArray(_) => ScalarArrayKind::DateTimeArray,
-        NormalValue::Null => ScalarArrayKind::StringArray,
-        _ => {
-            return Err(FieldCrdtError::InvalidSetInput(
-                "set values must be arrays".into(),
-            ))
-        }
-    };
-    Ok(schema::FieldKind::ScalarArray(kind))
-}
 
 #[cfg(test)]
 mod tests {
