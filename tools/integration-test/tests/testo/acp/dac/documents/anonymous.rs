@@ -1,6 +1,6 @@
-//! A caller with no identity stamps a document only as everyone may: a
-//! document the node owns because it was created with no identity is not
-//! the anonymous caller's to stamp, as it is not theirs to update.
+//! A stamp always needs an identity: a caller with none stamps nothing, not
+//! a document the node owns because it was created with no identity, and not
+//! one whose `finalize` a grant gives to everyone.
 
 use integration_test::actions::{
     AddDACActorRelationship, AddDoc, FinalizeDocument, NewNode, UpdateDoc,
@@ -19,7 +19,7 @@ const NODE_SEED: u64 = 41;
 const NODE: u64 = NODE_IDENTITY_BASE + NODE_SEED;
 
 const ANONYMOUS_REFUSED: &str =
-    "is refused: a caller with no identity does not finalize the document in the relationship log";
+    "is refused: a stamp needs a caller identity, even where everyone holds finalize";
 
 fn run(actions: Vec<Action>) {
     TestCase {
@@ -107,11 +107,11 @@ fn an_anonymous_caller_is_refused_a_stamp_of_the_nodes_document() {
     run(actions);
 }
 
-/// Once a grant to everyone makes everyone a finalizer of identity 1's
-/// note, an anonymous caller stamps it.
+/// A grant to everyone makes every identity a finalizer of identity 1's
+/// note, and still not an anonymous caller.
 #[test]
 #[mantra_macros::req_test("defra.acp.documents.finalize")]
-fn a_grant_to_everyone_lets_an_anonymous_caller_stamp() {
+fn a_grant_to_everyone_does_not_let_an_anonymous_caller_stamp() {
     let mut actions = start();
     actions.extend([
         AddDoc {
@@ -139,7 +139,8 @@ fn a_grant_to_everyone_lets_an_anonymous_caller_stamp() {
             ..Default::default()
         }
         .into(),
-        finalize(None, None),
+        finalize(None, Some(ANONYMOUS_REFUSED)),
+        finalize(Some(2), None),
     ]);
     run(actions);
 }

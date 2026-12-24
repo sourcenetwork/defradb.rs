@@ -7,14 +7,13 @@
 \* itself. The owner may grant `finalize` to everyone at any time.
 \*
 \* The node decides each stamp before writing it. An identified caller is
-\* decided as itself. An anonymous caller is decided as everyone, the way
-\* its update, delete and grant are: it holds only what a grant to everyone
-\* gives, never what the node that signs for it holds.
+\* decided as itself. A stamp always needs an identity: an anonymous caller
+\* is refused outright, even where a grant to everyone gives `finalize`.
 \*
 \* What must never happen:
-\*   - an anonymous caller stamps a document though no grant to everyone
-\*     gives `finalize` on it, which would give it the node's owner power
-\*     over the node's documents (INV_AnonymousOnlyAsEveryone);
+\*   - an anonymous caller stamps any document: not the node's own, which
+\*     would give it the node's owner power, and not one whose `finalize`
+\*     a grant gives to everyone (INV_AnonymousNeverStamps);
 \*   - an identified caller stamps a document it does not finalize
 \*     (INV_IdentifiedAsItself).
 \*
@@ -23,9 +22,10 @@
 \* stamp is written; DocumentError::AnonymousNotFinalizer, NotFinalizer).
 EXTENDS FiniteSets
 
-\* One switch: TRUE plants the code before this fix.
+\* One switch: how the node treats an anonymous caller. "refused" is the code
+\* as built; the other two plant the code of earlier fixes.
 CONSTANTS
-  DecideAsSigner  \* TRUE: an anonymous caller is decided as the node that signs for it
+  Anonymous  \* "refused"; "everyone": decided as everyone; "signer": decided as the node that signs for it
 
 \* The callers: a user, the node's own identity, and nobody.
 Callers == {"user", "node", "anonymous"}
@@ -53,12 +53,19 @@ TypeOK ==
 \* does, and so does anyone when a grant to everyone gives it.
 Finalizes(actor, d) == actor = Owner(d) \/ d \in everyone
 
-\* Who the node decides caller c as: itself, an anonymous caller as everyone,
-\* or, in the planted bug, as the node that signs for it.
+\* Who the node decides caller c as: itself; an anonymous caller, in the
+\* planted bugs, as everyone or as the node that signs for it.
 DecidedAs(c) ==
   IF c = "anonymous"
-    THEN IF DecideAsSigner THEN "node" ELSE "everyone"  \* the guard, or the bug
-    ELSE c                                              \* an identified caller is itself
+    THEN IF Anonymous = "signer" THEN "node" ELSE "everyone"  \* only used by a planted bug
+    ELSE c                                                    \* an identified caller is itself
+
+\* Whether the node lets caller c stamp document d: never an anonymous
+\* caller (the guard), unless a bug plants a decision for it.
+Allowed(c, d) ==
+  IF c = "anonymous" /\ Anonymous = "refused"
+    THEN FALSE                                        \* the guard: no identity, no stamp
+    ELSE Finalizes(DecidedAs(c), d)                   \* decided as who it is taken for
 
 \* Nothing is granted or stamped at the start.
 Init ==
@@ -73,7 +80,7 @@ GrantEveryone(d) ==
 \* Caller c asks for a stamp of d; the node writes it when it decides yes,
 \* and refuses otherwise, writing nothing.
 Stamp(c, d) ==
-  /\ Finalizes(DecidedAs(c), d)                      \* the node's decision
+  /\ Allowed(c, d)                                   \* the node's decision
   /\ stamps' = stamps \cup {<<c, d>>}                \* the stamp is written
   /\ UNCHANGED everyone                              \* the grants are unchanged
 
@@ -85,10 +92,9 @@ Next ==
 \* The whole behaviour.
 Spec == Init /\ [][Next]_vars
 
-\* An anonymous caller's stamp is written only where a grant to everyone
-\* gives `finalize`.
-INV_AnonymousOnlyAsEveryone ==
-  \A d \in Docs : <<"anonymous", d>> \in stamps => d \in everyone
+\* An anonymous caller's stamp is never written, whatever is granted.
+INV_AnonymousNeverStamps ==
+  \A d \in Docs : <<"anonymous", d>> \notin stamps    \* no document carries an anonymous stamp
 
 \* An identified caller's stamp is written only where it finalizes.
 INV_IdentifiedAsItself ==

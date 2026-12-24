@@ -108,33 +108,27 @@ where
                 // Decided on the log this transaction reads, so a revocation
                 // that commits first aborts the stamp and the re-run refuses.
                 let log = current(&Stores::of(&systemstore), &policy_id).await?;
-                // A caller with no identity is decided as everyone, as its
-                // update is, though the node writes the stamp as itself.
-                let anonymous = context.identity().is_none_or(str::is_empty);
-                let decided = if anonymous {
-                    super::share::EVERYONE.to_owned()
-                } else {
-                    author.clone()
-                };
+                // A stamp always needs an identity: a caller with none is
+                // refused, even where a grant to everyone gives `finalize`.
+                if context.identity().is_none_or(str::is_empty) {
+                    return Err(DocumentError::AnonymousNotFinalizer {
+                        doc_id: doc_id.clone(),
+                    }
+                    .into());
+                }
                 let finalizes = log
                     .state
-                    .holds_permission(&doc_id, &decided, FINALIZE)
+                    .holds_permission(&doc_id, &author, FINALIZE)
                     .map_err(|e| crate::access::relationships::RelationshipError::Judge {
                         policy_id: policy_id.clone(),
                         reason: e.to_string(),
                     })?;
                 if !finalizes {
-                    let refused = if anonymous {
-                        DocumentError::AnonymousNotFinalizer {
-                            doc_id: doc_id.clone(),
-                        }
-                    } else {
-                        DocumentError::NotFinalizer {
-                            doc_id: doc_id.clone(),
-                            author: author.clone(),
-                        }
-                    };
-                    return Err(refused.into());
+                    return Err(DocumentError::NotFinalizer {
+                        doc_id: doc_id.clone(),
+                        author: author.clone(),
+                    }
+                    .into());
                 }
                 let access = db
                     .block_access(&collection, &systemstore, &context, doc_ref.doc_short_id)
