@@ -98,8 +98,8 @@ fn assert_waits(outcome: &MergeOutcome, why: &str) {
 #[test]
 fn a_peer_cannot_delete_a_chunk_its_live_parent_uses() {
     workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
+        let author = node_with_policy(false).await;
+        let peer = node_with_policy(false).await;
         let parent = add_article(&peer).await;
         let chunk_id = merge_updated_chunk(&author, &peer, &parent).await;
         let delete = write_chunk_delete(&author, &chunk_id).await;
@@ -140,8 +140,8 @@ fn a_peer_deletes_a_chunk_its_live_parent_does_not_use() {
 #[test]
 fn a_held_back_delete_merges_once_the_parent_stops_using_the_chunk() {
     workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
+        let author = node_with_policy(false).await;
+        let peer = node_with_policy(false).await;
         let parent = add_article(&peer).await;
         let chunk_id = merge_updated_chunk(&author, &peer, &parent).await;
         let delete = write_chunk_delete(&author, &chunk_id).await;
@@ -175,8 +175,8 @@ fn a_held_back_delete_merges_once_the_parent_stops_using_the_chunk() {
 #[test]
 fn a_chunk_delete_that_arrives_before_its_parents_merges_after_it() {
     workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
+        let author = node_with_policy(false).await;
+        let peer = node_with_policy(false).await;
         let parent = add_article(&peer).await;
         let chunk_id = merge_updated_chunk(&author, &peer, &parent).await;
         let delete = write_chunk_delete(&author, &chunk_id).await;

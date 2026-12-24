@@ -12,6 +12,7 @@ pub mod fixture;
 pub mod gated_lens_store;
 pub mod guard_events;
 pub mod http;
+pub mod logged;
 pub mod owned;
 pub mod refusing_lens_store;
 pub mod schema;

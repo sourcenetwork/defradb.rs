@@ -1,23 +1,15 @@
-//! Every read surface shows a merged chunk only to a reader of its live parent
-//! whose current text uses it.
+//! Read surfaces of merged chunks: what a peer's merge leaves for the
+//! surfaces to show. Who is shown a chunk under a policy is in
+//! `read::chunk_visibility`, on a node that judges the policy's log.
 
-use std::sync::Arc;
-
-use async_trait::async_trait;
 use crypto::{Key as _, PrivateKey as _};
 use defra_core::signing::{SigningConfig, SigningKeyType};
 use defra_core::RequestContext;
 use document::DocID;
 use identity::Did;
-use query::access_hooks::{ReadRequest, ReadValidator};
-use schema::CollectionVersion;
 use serde_json::Value;
 
-use super::chunk_update_journal::{
-    merge_chunk, merge_updated_chunk, node, owner, stranger, Node, BODY, CHUNKS,
-};
-
-const NEW_BODY: &str = "A new short story.";
+use super::chunk_update_journal::{merge_chunk, node, owner, stranger, Node, BODY, CHUNKS};
 
 pub(super) async fn add_article(node: &Node) -> String {
     add_article_with(node, owner(), BODY).await
@@ -103,76 +95,6 @@ fn a_chunk_block_whose_parent_has_not_arrived_is_not_served() {
             denied.to_string().contains("parent is not known here"),
             "{denied}"
         );
-    })
-    .unwrap()
-}
-
-#[test]
-fn a_parent_edit_hides_the_old_chunk_and_shows_the_new_one() {
-    workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
-        let parent = add_article(&peer).await;
-        let (old, _) = merge_chunk(&author, &peer, &parent, BODY, None).await;
-        assert_eq!(chunks(&peer, Some(owner())).await, std::slice::from_ref(&old));
-
-        peer.run(
-            &format!(
-                r#"mutation {{ update_Article(docID: "{parent}", input: {{body: "{NEW_BODY}"}}) {{ _docID }} }}"#
-            ),
-            Some(owner()),
-        )
-        .await;
-        let (new, _) = merge_chunk(&author, &peer, &parent, NEW_BODY, None).await;
-
-        assert_eq!(chunks(&peer, Some(owner())).await, std::slice::from_ref(&new));
-        assert_eq!(commits(&peer, &old, Some(owner())).await, 0);
-        assert!(commits(&peer, &new, Some(owner())).await > 0);
-    })
-    .unwrap()
-}
-
-/// An app read validator that governs only the chunk collection and refuses every read.
-struct RefuseChunks;
-
-#[async_trait]
-impl ReadValidator for RefuseChunks {
-    fn governs(&self, collection: &CollectionVersion) -> bool {
-        collection.name == CHUNKS
-    }
-
-    async fn may_read(&self, _request: &ReadRequest<'_>) -> query::Result<bool> {
-        Ok(false)
-    }
-}
-
-#[test]
-fn the_chunk_collections_own_app_validator_hides_chunks_from_a_parent_reader() {
-    workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
-        let parent = add_article(&peer).await;
-        let chunk_id = merge_updated_chunk(&author, &peer, &parent).await;
-        let refuse: Arc<dyn ReadValidator> = Arc::new(RefuseChunks);
-        let run = |query: String| {
-            let refuse = Arc::clone(&refuse);
-            let peer = &peer;
-            async move { peer.run_with(&query, Some(owner()), Some(refuse)).await }
-        };
-
-        let listed = run(format!("{{ {CHUNKS} {{ _docID }} }}")).await;
-        assert!(doc_ids(&listed[CHUNKS]).is_empty());
-        let history = run(format!(r#"{{ _commits(docID: "{chunk_id}") {{ cid }} }}"#)).await;
-        assert!(history["_commits"].as_array().unwrap().is_empty());
-        let updates = run(format!(
-            r#"{{ _documentUpdates(collection: "{CHUNKS}") {{ entries {{ docID }} }} }}"#
-        ))
-        .await;
-        assert!(updates["_documentUpdates"]["entries"]
-            .as_array()
-            .unwrap()
-            .is_empty());
-        assert_eq!(peer.journal(Some(owner())).await, [chunk_id]);
     })
     .unwrap()
 }

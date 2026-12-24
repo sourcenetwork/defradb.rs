@@ -218,7 +218,9 @@ where
             return Ok(result);
         }
         let object = Object::new(resource_name, doc_id);
-        let granted = match self
+        // An object the log does not know yet is nobody's (`holds` answers
+        // `None`), and so is one under a policy this node holds no view of.
+        let granted = self
             .holds(
                 &acp_view::caller(identity)?,
                 permission.as_str(),
@@ -226,12 +228,7 @@ where
                 &object,
             )
             .await?
-        {
-            Some(granted) => granted,
-            // An object the log does not know yet is nobody's, under a
-            // policy with a view; a policy with none restricts nothing yet.
-            None => !document::logs_objects(self.view()?, policy_id).await?,
-        };
+            .unwrap_or_default();
         tracing::debug!(
             target: "acp::audit",
             event = if granted { "permission_granted" } else { "permission_denied" },

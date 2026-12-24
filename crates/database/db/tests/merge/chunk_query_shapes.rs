@@ -4,33 +4,16 @@
 use serde_json::json;
 
 use super::chunk_surfaces::add_article;
-use super::chunk_update_journal::{merge_chunk, node, owner, Node, BODY, CHUNKS};
+use super::chunk_update_journal::{merge_chunk, node_with_policy, owner, Node, BODY, CHUNKS};
 
-/// A peer holding one merged chunk of an owner's article, and the chunk's ID.
+/// A peer holding one merged chunk of an article no policy governs, and the
+/// chunk's ID. Its explain under a policy is in `read::chunk_visibility`.
 async fn one_chunk() -> (Node, String, String) {
-    let author = node().await;
-    let peer = node().await;
+    let author = node_with_policy(false).await;
+    let peer = node_with_policy(false).await;
     let parent = add_article(&peer).await;
     let (chunk_id, _) = merge_chunk(&author, &peer, &parent, BODY, None).await;
     (peer, parent, chunk_id)
-}
-
-#[test]
-fn a_chunk_query_can_be_explained() {
-    workers::block_on(async {
-        let (peer, _, _) = one_chunk().await;
-        for explain in ["@explain", "@explain(type: execute)"] {
-            let plan = peer
-                .run(
-                    &format!("query {explain} {{ {CHUNKS} {{ _docID }} }}"),
-                    Some(owner()),
-                )
-                .await;
-            assert!(plan["explain"]["executionErrors"].is_null(), "{plan}");
-            assert!(plan.to_string().contains("permissionFilterNode"), "{plan}");
-        }
-    })
-    .unwrap()
 }
 
 #[test]

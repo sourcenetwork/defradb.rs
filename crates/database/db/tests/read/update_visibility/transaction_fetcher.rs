@@ -38,6 +38,40 @@ fn documents(page: DocumentUpdatePage) -> Vec<String> {
 }
 
 #[test]
+fn a_delete_during_the_page_hides_the_row() {
+    workers::block_on(async {
+        let node = Node::new(true).await;
+        let removed = node.updated_document("removed").await;
+        let kept = node.updated_document("kept").await;
+        let racing = DeletesMidPage::new(node.acp.clone(), node.db.clone(), removed.clone());
+
+        let read = page(
+            node.db.new_txn(true).await.unwrap(),
+            &racing,
+            acp::Identity::Anonymous,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read.next, 2);
+        assert!(
+            read.entries.is_empty(),
+            "deleted after the page began, shown to nobody: {:?}",
+            read.entries
+        );
+
+        let owned = page(
+            node.db.new_txn(true).await.unwrap(),
+            &DeletesMidPage::outside(node.acp.clone(), node.db.clone()),
+            acp::Identity::Authenticated(owner()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(documents(owned), [kept]);
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_page_in_a_writing_transaction_reads_its_later_snapshot_too() {
     workers::block_on(async {
         let node = Node::new(true).await;

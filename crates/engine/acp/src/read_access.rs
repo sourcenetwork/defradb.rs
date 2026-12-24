@@ -44,10 +44,27 @@ impl ObjectAccessChecker for DirectChecker<'_> {
             .is_doc_registered(policy_id, resource_name, object_id)
             .await?
         {
-            let unknown = self.acp.logs_objects(policy_id).await?;
+            if self.acp.logs_objects(policy_id).await? {
+                return Ok(DocAccess {
+                    has_access: false,
+                    explicit: true,
+                });
+            }
+            // What an object the provider holds nothing of means is the
+            // provider's to say: nobody's under a relationship log.
+            let has_access = self
+                .acp
+                .check_doc_access(
+                    self.identity,
+                    DocumentPermission::Read,
+                    policy_id,
+                    resource_name,
+                    object_id,
+                )
+                .await?;
             return Ok(DocAccess {
-                has_access: !unknown,
-                explicit: unknown,
+                has_access,
+                explicit: false,
             });
         }
 

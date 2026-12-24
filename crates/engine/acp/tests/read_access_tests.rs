@@ -207,3 +207,65 @@ fn local_unregistered_document_keeps_public_read_access() {
     })
     .unwrap()
 }
+
+/// Under a policy this node holds no view of, an object is nobody's: every
+/// permission check answers no and the read rule serves it to nobody. It
+/// was served as public before (`defra.acp.documents.unknown_unread`).
+#[test]
+#[mantra_macros::req_test("defra.acp.documents.unknown_unread")]
+fn an_object_under_a_policy_with_no_view_is_nobodys() {
+    workers::block_on(async {
+        use acp::{
+            DirectChecker, DocumentACP, DocumentPermission, Identity, PersistentZanzibarStore,
+            ZanzibarDocumentACP,
+        };
+        let acp = ZanzibarDocumentACP::new(Arc::new(PersistentZanzibarStore::from_store(
+            Arc::new(storage::RegolithStore::in_memory().unwrap()),
+        )));
+        assert!(!acp.logs_objects("policy").await.unwrap());
+        let reader = Identity::Authenticated(
+            identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap(),
+        );
+        for identity in [Identity::Anonymous, reader] {
+            for permission in [
+                DocumentPermission::Read,
+                DocumentPermission::Update,
+                DocumentPermission::Delete,
+            ] {
+                assert!(
+                    !acp.check_doc_access(&identity, permission, "policy", "resource", "doc")
+                        .await
+                        .unwrap(),
+                    "{permission:?}"
+                );
+            }
+            let checker = DirectChecker {
+                acp: &acp,
+                identity: &identity,
+            };
+            assert!(
+                !checker
+                    .object_access("policy", "resource", "doc")
+                    .await
+                    .unwrap()
+                    .has_access
+            );
+            for branchable in [false, true] {
+                assert!(
+                    !check_doc_read_access(
+                        &checker,
+                        "policy",
+                        "resource",
+                        "collection",
+                        branchable,
+                        "doc"
+                    )
+                    .await
+                    .unwrap(),
+                    "branchable: {branchable}"
+                );
+            }
+        }
+    })
+    .unwrap()
+}

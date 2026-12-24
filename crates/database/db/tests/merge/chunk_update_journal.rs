@@ -130,23 +130,6 @@ impl Node {
             .collect()
     }
 
-    pub(super) async fn journal(&self, identity: Option<Did>) -> Vec<String> {
-        let data = self
-            .run(
-                &format!(
-                    r#"{{ _documentUpdates(collection: "{CHUNKS}") {{ entries {{ docID }} }} }}"#
-                ),
-                identity,
-            )
-            .await;
-        data["_documentUpdates"]["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| entry["docID"].as_str().unwrap().to_string())
-            .collect()
-    }
-
     /// The chunk collection's journal rows as stored, before a reader's chunk
     /// checks: those hide a chunk whose parent this node does not hold.
     async fn journal_rows(&self) -> Vec<String> {

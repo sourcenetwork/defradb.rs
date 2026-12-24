@@ -1,54 +1,8 @@
-//! A chunk's parent decides its reads: its own policy and app validator, and
-//! each parent apart from the others.
+//! A chunk of a parent without a policy shows to every reader. Under a
+//! policy, and through the parent's app validator: `read::chunk_visibility`.
 
-use std::sync::Arc;
-
-use async_trait::async_trait;
-use query::access_hooks::{ReadRequest, ReadValidator};
-use schema::CollectionVersion;
-
-use super::chunk_surfaces::{add_article, chunks, commits, doc_ids, readers};
-use super::chunk_update_journal::{merge_chunk, node, node_with_policy, owner, BODY, CHUNKS};
-
-/// An app read validator that governs only the parent collection and refuses every read.
-struct RefuseArticles;
-
-#[async_trait]
-impl ReadValidator for RefuseArticles {
-    fn governs(&self, collection: &CollectionVersion) -> bool {
-        collection.name == "Article"
-    }
-
-    async fn may_read(&self, _request: &ReadRequest<'_>) -> query::Result<bool> {
-        Ok(false)
-    }
-}
-
-#[test]
-fn the_parents_app_validator_hides_its_chunks() {
-    workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
-        let parent = add_article(&peer).await;
-        let (chunk_id, _) = merge_chunk(&author, &peer, &parent, BODY, None).await;
-        assert_eq!(
-            chunks(&peer, Some(owner())).await,
-            std::slice::from_ref(&chunk_id)
-        );
-        let refuse: Arc<dyn ReadValidator> = Arc::new(RefuseArticles);
-        let run = |query: String| {
-            let refuse = Arc::clone(&refuse);
-            let peer = &peer;
-            async move { peer.run_with(&query, Some(owner()), Some(refuse)).await }
-        };
-
-        let listed = run(format!("{{ {CHUNKS} {{ _docID }} }}")).await;
-        assert!(doc_ids(&listed[CHUNKS]).is_empty());
-        let history = run(format!(r#"{{ _commits(docID: "{chunk_id}") {{ cid }} }}"#)).await;
-        assert!(history["_commits"].as_array().unwrap().is_empty());
-    })
-    .unwrap()
-}
+use super::chunk_surfaces::{add_article, chunks, commits, readers};
+use super::chunk_update_journal::{merge_chunk, node_with_policy, BODY};
 
 #[test]
 fn a_chunk_of_a_parent_without_a_policy_shows_to_every_reader() {
