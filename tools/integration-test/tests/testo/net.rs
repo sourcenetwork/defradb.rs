@@ -5,6 +5,7 @@ mod cli_hub;
 mod completion_lane;
 mod disjoint_groups;
 mod gossip_admission;
+mod governed;
 mod hub_members;
 mod hubless;
 mod large_update;

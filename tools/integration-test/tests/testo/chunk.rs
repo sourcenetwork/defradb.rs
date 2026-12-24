@@ -8,6 +8,7 @@ mod access_verify;
 mod access_writes;
 mod backup_export;
 mod cutter_default;
+mod cutter_hash;
 mod declare_already_exists;
 mod declare_collection;
 mod declare_cutter;

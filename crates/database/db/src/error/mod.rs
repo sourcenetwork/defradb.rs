@@ -386,6 +386,10 @@ pub enum Error {
         source: chunk_split::Error,
     },
 
+    /// A `@chunk` cutter returned a chunk whose hash is not its text's.
+    #[error("@chunk cutter for {field} returned a chunk whose hash {hash} is not its text's")]
+    CutterMisreportedHash { field: String, hash: String },
+
     /// A view names a lens transform CID with no committed lens config.
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),
