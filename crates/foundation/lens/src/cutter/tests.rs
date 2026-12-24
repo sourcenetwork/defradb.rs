@@ -206,5 +206,5 @@ fn a_growth_that_fails_after_accepting_gives_back_its_reservation() {
     assert!(data.memory_growing(0, 32 << 20, None).unwrap());
     data.memory_grow_failed(wasmtime::format_err!("no room"))
         .unwrap();
-    assert!(data.memory_growing(0, 32 << 20, None).unwrap());
+    assert!(data.memory_growing(0, 48 << 20, None).unwrap());
 }
