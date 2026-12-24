@@ -95,11 +95,14 @@ impl BaseHeads {
                     }
                     other => query::error::QueryError::execution(other.to_string()),
                 })?;
-            let snapshot = DocHeadsSnapshot::load(&headstore, doc_short_id)
-                .await
-                .map_err(|error| failed(&error))?;
             let mut heads = RapidHashMap::default();
-            heads.insert(doc_short_id, snapshot);
+            // A dagless update reads its priorities from the value, in its attempt.
+            if !collection.schema().is_dagless {
+                let snapshot = DocHeadsSnapshot::load(&headstore, doc_short_id)
+                    .await
+                    .map_err(|error| failed(&error))?;
+                heads.insert(doc_short_id, snapshot);
+            }
             Ok((canonical, Self(heads)))
         }
         .await;

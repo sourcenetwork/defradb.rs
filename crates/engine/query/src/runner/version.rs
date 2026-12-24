@@ -60,6 +60,7 @@ impl QueryRunner {
 
         // Collection schema: scopes the fetch below, then builds the mapping.
         let collection = self.get_collection(&select.collection_name).await?;
+        collection.require_history("a read at a commit")?;
 
         // Fetch document(s) at the specified CIDs.
         // For collection-level CIDs (branchable), this returns multiple documents.

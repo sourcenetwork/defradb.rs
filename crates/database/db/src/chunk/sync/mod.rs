@@ -173,6 +173,10 @@ impl ChunkWrites<'_> {
         commit: &[u8],
         plans: Vec<FieldChunks>,
     ) -> Result<Vec<DerivedWrite>> {
+        // A dagless parent has no commit, and no chunked fields.
+        if commit.is_empty() {
+            return Ok(Vec::new());
+        }
         let links = defra_core::block::Block::from_dag_cbor(commit)
             .map_err(|e| QueryError::execution(format!("parent block: {e}")))?
             .links

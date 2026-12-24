@@ -255,6 +255,10 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.list_collections()
     }
 
+    fn require_history(&self, name: &str, operation: &'static str) -> P2PResult<()> {
+        self.inner.require_history(name, operation)
+    }
+
     fn validate_replication_filters(&self, filters: &p2p::ReplicationFilters) -> P2PResult<()> {
         self.inner.validate_replication_filters(filters)
     }

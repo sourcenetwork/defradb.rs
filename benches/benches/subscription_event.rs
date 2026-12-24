@@ -45,7 +45,7 @@ const COLLECTION_SUBSCRIPTION: &str = "subscription { Doc(limit: 1) { _docID obj
 /// What one shape runs against the document `doc` at head `cid`, height `height`.
 fn shape_query(shape: &str, doc: &str, cid: &str, height: u64) -> String {
     let scoped = |subscription| {
-        query::subscription::subscription_to_scoped_query(subscription, doc, cid, None)
+        query::subscription::subscription_to_scoped_query(subscription, doc, Some(cid), None)
             .expect("the subscription scopes")
     };
     match shape {

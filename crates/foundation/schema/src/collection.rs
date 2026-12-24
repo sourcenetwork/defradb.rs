@@ -183,6 +183,15 @@ pub struct CollectionVersion {
     )]
     pub retention_max_depth: Option<u64>,
 
+    /// Whether `@dagless` keeps each document as its current value only: no
+    /// commit blocks, history, signatures or replication.
+    #[serde(
+        rename = "IsDagless",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_dagless: bool,
+
     /// Whether the collection history is tracked as a single verifiable entity
     #[serde(rename = "IsBranchable", default)]
     pub is_branchable: bool,
@@ -288,6 +297,7 @@ impl CollectionVersion {
             downsample_retention: None,
             downsample_source: None,
             retention_max_depth: None,
+            is_dagless: false,
             is_branchable: false,
             is_embedded_only: false,
             is_placeholder: false,
@@ -484,6 +494,7 @@ impl CollectionVersion {
         self.validate_policy()?;
         self.validate_downsample()?;
         self.validate_retention()?;
+        self.validate_dagless()?;
         Ok(())
     }
 
@@ -499,6 +510,56 @@ impl CollectionVersion {
                 self.name
             ))),
             Some(_) => Ok(()),
+        }
+    }
+
+    /// Refuses `operation`, which works on commits, when this collection keeps none.
+    pub fn require_history(&self, operation: &'static str) -> Result<()> {
+        if self.is_dagless {
+            return Err(SchemaError::NoHistory {
+                collection: self.name.clone(),
+                operation,
+            });
+        }
+        Ok(())
+    }
+
+    /// `@dagless` keeps no commits, so nothing that is made of commits works on it.
+    fn validate_dagless(&self) -> Result<()> {
+        if !self.is_dagless {
+            return Ok(());
+        }
+        let refused = [
+            (self.is_branchable, "@branchable"),
+            (self.governance_root.is_some(), "@governed"),
+            (self.retention_max_depth.is_some(), "@retention"),
+            (self.downsample_interval.is_some(), "@downsample"),
+            (
+                !self.chunked_fields.is_empty() || self.chunk_of.is_some(),
+                "@chunk",
+            ),
+            (!self.encrypted_indexes.is_empty(), "@encryptedIndex"),
+            (
+                self.fields.iter().any(|field| {
+                    !matches!(
+                        field.crdt_type,
+                        crate::CType::None
+                            | crate::CType::LwwRegister
+                            | crate::CType::Object
+                            | crate::CType::Composite
+                            | crate::CType::PnCounter
+                            | crate::CType::PCounter
+                    )
+                }),
+                "a CRDT other than lww, pncounter and pcounter",
+            ),
+        ];
+        match refused.iter().find(|(used, _)| *used) {
+            Some((_, feature)) => Err(SchemaError::InvalidDagless(format!(
+                "{feature} needs the commit history. Collection: {}",
+                self.name
+            ))),
+            None => Ok(()),
         }
     }
 

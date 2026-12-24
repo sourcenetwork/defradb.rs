@@ -325,6 +325,13 @@ impl DbMergeHandler {
                 ));
             }
 
+            if let Err(error) = collection.schema().require_history("a merge") {
+                tracing::warn!(%cid, %doc_id, %error, "Refusing a peer's commit");
+                return Ok(CompositeMergePreparation::Complete(MergeOutcome::rejected(
+                    error.to_string(),
+                )));
+            }
+
             if self.composite_merge_hook().is_some_and(|hook| {
                 crate::merge::unsigned::refuses_unsigned(
                     hook.refuses_unsigned(collection.schema()),

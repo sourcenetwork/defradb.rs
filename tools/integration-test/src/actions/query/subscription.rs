@@ -23,7 +23,7 @@ mod error_sse;
 
 /// How long reading a subscription waits for each event it still expects.
 const EVENT_WAIT: Duration = Duration::from_secs(10);
-/// How long it waits for one more event when it expects no count.
+/// How long it waits for one more event when it expects none or no count.
 const IDLE_WAIT: Duration = Duration::from_millis(500);
 /// How long an SSE subscription stream may stay open.
 const STREAM_LIFETIME: Duration = Duration::from_secs(600);
@@ -442,10 +442,7 @@ impl SubscriptionRequest {
         let node = state.node_on(&open.node)?;
         let doc_ids = subscription_doc_ids(&open.query, open.variables.as_ref(), None);
         let mut delivered = Vec::new();
-        while open
-            .expected
-            .is_none_or(|expected| delivered.len() < expected)
-        {
+        while open.wants_more(delivered.len()) {
             let Ok(Some(message)) = state.block_on(workers::timeout(open.wait(), events.recv()))
             else {
                 break;
@@ -465,7 +462,7 @@ impl SubscriptionRequest {
             let scoped = subscription_to_scoped_query(
                 &open.query,
                 &update.doc_id,
-                &update.cid.to_string(),
+                update.commit().map(ToString::to_string).as_deref(),
                 None,
             )
             .map_err(|e| Failure::operation(e.to_string()))?;
@@ -483,11 +480,18 @@ impl SubscriptionRequest {
 }
 
 impl OpenSubscription {
+    /// Whether a read that has `delivered` responses waits for another. One
+    /// that expects none still waits for a first, so it sees an unwanted one.
+    fn wants_more(&self, delivered: usize) -> bool {
+        self.expected
+            .is_none_or(|expected| delivered < expected.max(1))
+    }
+
     /// How long a read waits for the next response.
     fn wait(&self) -> Duration {
         match self.expected {
+            None | Some(0) => IDLE_WAIT,
             Some(_) => EVENT_WAIT,
-            None => IDLE_WAIT,
         }
     }
 }
@@ -504,10 +508,7 @@ fn read_http(
         .iter()
         .map(|response| json!({ "data": response.get("data").cloned().unwrap_or(Value::Null) }))
         .collect();
-    while open
-        .expected
-        .is_none_or(|expected| delivered.len() < expected)
-    {
+    while open.wants_more(delivered.len()) {
         let Ok(Ok(response)) = state.block_on(workers::timeout(open.wait(), responses.recv()))
         else {
             break;

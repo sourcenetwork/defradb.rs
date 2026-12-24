@@ -193,6 +193,9 @@ impl AutoCommitMutator {
         let Some((cid, block, col_data)) = commit else {
             return Ok(UpdateResult::new(doc, fields_modified));
         };
+        if block.is_empty() {
+            return Ok(UpdateResult::new(doc, fields_modified));
+        }
         let mut result = UpdateResult::with_commit(doc, fields_modified, cid, block);
         if let Some((col_cid, col_bytes)) = col_data {
             result.broadcast_cid = Some(col_cid);
@@ -400,7 +403,14 @@ impl AutoCommitMutator {
                     doc_short_id,
                     doc_id: &doc_id_text,
                 };
-                let heads = attempt.heads.for_attempt(&headstore, doc_short_id).await?;
+                let heads = if collection.schema().is_dagless {
+                    std::borrow::Cow::Owned(
+                        super::helpers::load_update_heads(&collection, &datastore, doc_short_id)
+                            .await?,
+                    )
+                } else {
+                    attempt.heads.for_attempt(&headstore, doc_short_id).await?
+                };
                 pipeline::write_local(
                     &self.db,
                     &stores,

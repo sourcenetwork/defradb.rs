@@ -205,10 +205,14 @@ pub fn subscription_collection_filter(collection: &schema::CollectionVersion) ->
 /// Normal collection subscriptions are narrowed by both `docID` and `cid`, matching Go's
 /// `Select.ToSubscriptionSelect(docID, cid)` semantics. `_commits` subscriptions preserve
 /// the original arguments and replace only `cid`, matching Go's commit subscription path.
+///
+/// `event_cid` is `None` for a document that has no commits
+/// (`events::Update::commit`): its current state answers a collection
+/// subscription, and a `_commits` subscription selects no commit.
 pub fn subscription_to_scoped_query(
     subscription_query: &str,
     event_doc_id: &str,
-    event_cid: &str,
+    event_cid: Option<&str>,
     operation_name: Option<&str>,
 ) -> Result<String> {
     subscription_to_scoped_query_with_limits(
@@ -226,7 +230,7 @@ pub fn subscription_to_scoped_query(
 pub fn subscription_to_scoped_query_with_limits(
     subscription_query: &str,
     event_doc_id: &str,
-    event_cid: &str,
+    event_cid: Option<&str>,
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> Result<String> {
@@ -391,7 +395,7 @@ fn scoped_subscription_query(
     subscription: Subscription<'static, String>,
     fragments: &FragmentMap<'_, 'static>,
     event_doc_id: &str,
-    event_cid: &str,
+    event_cid: Option<&str>,
     max_nesting: usize,
 ) -> Result<GqlQuery<'static, String>> {
     let mut selection_set = subscription.selection_set;
@@ -416,7 +420,7 @@ fn scope_root_selection(
     selection_set: &mut SelectionSet<'static, String>,
     fragments: &FragmentMap<'_, 'static>,
     event_doc_id: &str,
-    event_cid: &str,
+    event_cid: Option<&str>,
     max_nesting: usize,
 ) -> Result<()> {
     let mut field = single_root_field(selection_set, fragments, max_nesting)?.clone();
@@ -467,14 +471,17 @@ fn root_shape_name(name: &str) -> Result<SubscriptionRootShape> {
 fn scope_root_field(
     field: &mut Field<'static, String>,
     event_doc_id: &str,
-    event_cid: &str,
+    event_cid: Option<&str>,
 ) -> Result<()> {
     match root_shape(field)? {
         SubscriptionRootShape::Commits => replace_argument(field, "cid", cid_argument(event_cid)),
         SubscriptionRootShape::Collection => {
             remove_argument(field, "docID");
             remove_argument(field, "docIDs");
-            replace_argument(field, "cid", cid_argument(event_cid));
+            match event_cid {
+                Some(_) => replace_argument(field, "cid", cid_argument(event_cid)),
+                None => remove_argument(field, "cid"),
+            }
             field
                 .arguments
                 .push(("docID".to_string(), Value::String(event_doc_id.to_string())));
@@ -492,8 +499,12 @@ fn remove_argument(field: &mut Field<'static, String>, name: &str) {
     field.arguments.retain(|(arg_name, _)| arg_name != name);
 }
 
-fn cid_argument(cid: &str) -> Value<'static, String> {
-    Value::List(vec![Value::String(cid.to_string())])
+fn cid_argument(cid: Option<&str>) -> Value<'static, String> {
+    Value::List(
+        cid.map(|cid| Value::String(cid.to_owned()))
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// Why a subscription's open check did not accept it.
@@ -602,9 +613,13 @@ mod tests {
     /// a plain root field does.
     #[test]
     fn a_root_fragment_resolves_to_the_field_it_selects() {
-        let plain =
-            subscription_to_scoped_query("subscription { User { name } }", "bae-1", "cid-1", None)
-                .unwrap();
+        let plain = subscription_to_scoped_query(
+            "subscription { User { name } }",
+            "bae-1",
+            Some("cid-1"),
+            None,
+        )
+        .unwrap();
 
         for query in [
             "subscription { ...F } fragment F on Subscription { User { name } }",
@@ -614,7 +629,7 @@ mod tests {
              fragment Outer on Subscription { ...Inner } \
              subscription { ...Outer }",
         ] {
-            let scoped = subscription_to_scoped_query(query, "bae-1", "cid-1", None).unwrap();
+            let scoped = subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None).unwrap();
             let (scoped_op, _) = scoped.split_once("fragment").unwrap_or((&scoped, ""));
             let (plain_op, _) = plain.split_once("fragment").unwrap_or((&plain, ""));
             assert_eq!(scoped_op.trim(), plain_op.trim(), "for: {query}");
@@ -627,7 +642,7 @@ mod tests {
             "subscription { ...F } fragment F on Subscription { User { name } Device { label } }";
         let error = validate_subscription(query, None).unwrap_err().to_string();
         assert!(error.contains("exactly one root field"), "{error}");
-        assert!(subscription_to_scoped_query(query, "bae-1", "cid-1", None).is_err());
+        assert!(subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None).is_err());
     }
 
     #[test]
@@ -652,7 +667,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("nests fragments more than"), "{error}");
-        assert!(subscription_to_scoped_query(&document, "bae-1", "cid-1", None).is_err());
+        assert!(subscription_to_scoped_query(&document, "bae-1", Some("cid-1"), None).is_err());
     }
 
     #[test]
@@ -671,7 +686,7 @@ mod tests {
             }
         }
         validate_subscription(&document, None).unwrap();
-        assert!(subscription_to_scoped_query(&document, "bae-1", "cid-1", None).is_ok());
+        assert!(subscription_to_scoped_query(&document, "bae-1", Some("cid-1"), None).is_ok());
     }
 
     /// A plain collection selection names its collection however deep its
@@ -753,11 +768,11 @@ mod tests {
         };
         validate_subscription_with_limits(&deep, None, raised).unwrap();
         let scoped =
-            subscription_to_scoped_query_with_limits(&deep, "bae-1", "cid-1", None, raised)
+            subscription_to_scoped_query_with_limits(&deep, "bae-1", Some("cid-1"), None, raised)
                 .unwrap();
         assert!(scoped.contains("bae-1"), "{scoped}");
 
-        let error = subscription_to_scoped_query(&deep, "bae-1", "cid-1", None)
+        let error = subscription_to_scoped_query(&deep, "bae-1", Some("cid-1"), None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("more than 32 deep"), "{error}");
@@ -765,7 +780,7 @@ mod tests {
         let error = subscription_to_scoped_query_with_limits(
             &root_chain(49),
             "bae-1",
-            "cid-1",
+            Some("cid-1"),
             None,
             raised,
         )
@@ -800,16 +815,16 @@ mod tests {
 
         // Ambiguous without a name, on both paths.
         assert!(validate_subscription(document, None).is_err());
-        assert!(subscription_to_scoped_query(document, "bae-1", "cid-1", None).is_err());
+        assert!(subscription_to_scoped_query(document, "bae-1", Some("cid-1"), None).is_err());
 
         validate_subscription(document, Some("Watch")).unwrap();
         let scoped =
-            subscription_to_scoped_query(document, "bae-1", "cid-1", Some("Watch")).unwrap();
+            subscription_to_scoped_query(document, "bae-1", Some("cid-1"), Some("Watch")).unwrap();
         assert!(scoped.contains("User"), "{scoped}");
         assert!(!scoped.contains("Device"), "{scoped}");
 
         let scoped =
-            subscription_to_scoped_query(document, "bae-1", "cid-1", Some("Other")).unwrap();
+            subscription_to_scoped_query(document, "bae-1", Some("cid-1"), Some("Other")).unwrap();
         assert!(scoped.contains("Device"), "{scoped}");
 
         assert!(validate_subscription(document, Some("Missing")).is_err());
@@ -831,7 +846,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_subscription(query, None).is_ok(),
-                subscription_to_scoped_query(query, "bae-1", "cid-1", None).is_ok(),
+                subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None).is_ok(),
                 "disagreement for: {query}"
             );
         }
@@ -852,7 +867,7 @@ mod tests {
                 format!("Cannot query field \"{name}\" on type \"Subscription\"."),
                 "for: {query}"
             );
-            assert!(subscription_to_scoped_query(query, "bae-1", "cid-1", None).is_err());
+            assert!(subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None).is_err());
         }
     }
 
@@ -864,7 +879,7 @@ mod tests {
             error,
             "Cannot query field \"COUNT\" on type \"Subscription\"."
         );
-        let error = subscription_to_scoped_query(query, "bae-1", "cid-1", None)
+        let error = subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None)
             .unwrap_err()
             .to_string();
         assert_eq!(
@@ -905,7 +920,7 @@ mod tests {
                 format!("Cannot query field \"{name}\" on type \"Subscription\"."),
                 "for: {query}"
             );
-            assert!(subscription_to_scoped_query(query, "bae-1", "cid-1", None).is_err());
+            assert!(subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None).is_err());
         }
     }
 
@@ -934,7 +949,7 @@ mod tests {
         let scoped = subscription_to_scoped_query(
             r#"subscription { User(docID: "old-doc", filter: {active: {_eq: true}}) { _docID name } }"#,
             "event-doc",
-            "event-cid",
+            Some("event-cid"),
             None,
         )
         .expect("subscription should scope");
@@ -951,7 +966,7 @@ mod tests {
         let scoped = subscription_to_scoped_query(
             r#"subscription { _commits(docID: ["target-doc"], cid: ["old-cid"], depth: 3) { cid docID } }"#,
             "ignored-doc",
-            "event-cid",
+            Some("event-cid"),
             None,
         )
         .expect("commit subscription should scope");
@@ -985,7 +1000,7 @@ mod tests {
         );
 
         let scoped =
-            subscription_to_scoped_query(query, "event-doc", "event-cid", Some("WatchUser"))
+            subscription_to_scoped_query(query, "event-doc", Some("event-cid"), Some("WatchUser"))
                 .expect("subscription should scope");
         let select = parse_scoped_select(&scoped, Some(&variables), Some("WatchUser"));
 

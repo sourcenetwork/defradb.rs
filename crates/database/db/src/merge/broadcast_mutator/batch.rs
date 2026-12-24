@@ -95,6 +95,17 @@ impl BroadcastBatchMutator {
         Ok(collection.collection_id().to_string())
     }
 
+    /// Whether the collection is `@dagless`, whose writes make no commit to
+    /// broadcast.
+    fn keeps_no_history(&self, collection_name: &str) -> query::error::Result<bool> {
+        let collection = self
+            .db
+            .get_collection(collection_name)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))?
+            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+        Ok(collection.schema().is_dagless)
+    }
+
     fn generate_se_artifacts(
         &self,
         collection_name: &str,
@@ -135,6 +146,9 @@ impl BroadcastBatchMutator {
         let (cid, block) = match (commit_cid, commit_block) {
             (Some(cid), Some(block)) => (cid, block.clone()),
             _ => {
+                if self.keeps_no_history(collection_name)? {
+                    return Ok(());
+                }
                 warn!(
                     collection = %collection_name,
                     doc_id = %doc_id,

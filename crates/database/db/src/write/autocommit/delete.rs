@@ -235,6 +235,9 @@ impl AutoCommitMutator {
         let Some((cid, block, col_data)) = commit_result else {
             return Ok(DeleteResult::new(doc_id.clone(), false));
         };
+        if block.is_empty() {
+            return Ok(DeleteResult::new(canonical_doc_id, true));
+        }
         let mut result = DeleteResult::with_commit(canonical_doc_id, true, cid, block);
         if let Some((col_cid, col_bytes)) = col_data {
             result.broadcast_cid = Some(col_cid);
@@ -324,28 +327,33 @@ impl AutoCommitMutator {
             )
             .await?;
             let doc_id_string = canonical_doc_id.to_string();
-            let heads = attempt.heads.for_attempt(&headstore, doc_short_id).await?;
-            let block_result = write_delete_block_with_inputs(
-                &blockstore,
-                &headstore,
-                &doc_id_string,
-                crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
-                collection.version_id(),
-                attempt.context.signing(),
-                attempt.context.batch_session(),
-                attempt.prepared_inputs.as_ref(),
-                Some(heads.into_owned()),
-                Some(&self.db.owed.requests),
-            )
-            .await
-            .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
-            crate::docid::map::set_block_doc_id_mapping(
-                &systemstore,
-                &block_result.cid.to_string(),
-                &doc_id_string,
-            )
-            .await
-            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+            let block_result = if collection.schema().is_dagless {
+                crate::write::dagless::changed(&doc_id_string, 0)?
+            } else {
+                let heads = attempt.heads.for_attempt(&headstore, doc_short_id).await?;
+                let block_result = write_delete_block_with_inputs(
+                    &blockstore,
+                    &headstore,
+                    &doc_id_string,
+                    crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
+                    collection.version_id(),
+                    attempt.context.signing(),
+                    attempt.context.batch_session(),
+                    attempt.prepared_inputs.as_ref(),
+                    Some(heads.into_owned()),
+                    Some(&self.db.owed.requests),
+                )
+                .await
+                .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
+                crate::docid::map::set_block_doc_id_mapping(
+                    &systemstore,
+                    &block_result.cid.to_string(),
+                    &doc_id_string,
+                )
+                .await
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+                block_result
+            };
             let col_data = write_branchable_collection_block(
                 &self.db,
                 &attempt.collection_name,
@@ -577,28 +585,36 @@ impl AutoCommitMutator {
                     acp::StagedCount::new(),
                 )
                 .await?;
-                let heads = attempt.heads.for_attempt(&headstore, doc_short_id).await?;
-                let block_result = write_delete_block_with_inputs(
-                    &blockstore,
-                    &headstore,
-                    &canonical_id.to_string(),
-                    crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
-                    collection.version_id(),
-                    attempt.context.signing(),
-                    attempt.context.batch_session(),
-                    attempt.prepared_inputs.as_ref(),
-                    Some(heads.into_owned()),
-                    Some(&self.db.owed.requests),
-                )
-                .await
-                .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
-                crate::docid::map::set_block_doc_id_mapping(
-                    &systemstore,
-                    &block_result.cid.to_string(),
-                    &canonical_id.to_string(),
-                )
-                .await
-                .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+                let block_result = if collection.schema().is_dagless {
+                    crate::write::dagless::changed(&canonical_id.to_string(), 0)?
+                } else {
+                    let heads = attempt.heads.for_attempt(&headstore, doc_short_id).await?;
+                    let block_result = write_delete_block_with_inputs(
+                        &blockstore,
+                        &headstore,
+                        &canonical_id.to_string(),
+                        crate::block::builder::DocRef::new(
+                            collection.resolved_root_id(),
+                            doc_short_id,
+                        ),
+                        collection.version_id(),
+                        attempt.context.signing(),
+                        attempt.context.batch_session(),
+                        attempt.prepared_inputs.as_ref(),
+                        Some(heads.into_owned()),
+                        Some(&self.db.owed.requests),
+                    )
+                    .await
+                    .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
+                    crate::docid::map::set_block_doc_id_mapping(
+                        &systemstore,
+                        &block_result.cid.to_string(),
+                        &canonical_id.to_string(),
+                    )
+                    .await
+                    .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+                    block_result
+                };
                 let col_data = write_branchable_collection_block(
                     &self.db,
                     &attempt.collection_name,

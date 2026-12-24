@@ -189,8 +189,9 @@ impl DbMergeHandler {
         // it supersedes, rather than by rebuilding from the delta alone.
         //
         // A delta carries a name, and per field a name, kind and CRDT type; it
-        // also carries the governance root and whether the history is
-        // branchable, which only the merge of an initial version reads. It
+        // also carries the governance root, whether the history is branchable
+        // and whether there is one, which only the merge of an initial version
+        // reads. It
         // carries none of the rest — the policy, the indexes in all four of
         // their flavours, the embeddings, the downsample configuration, the
         // collection set, or whether the collection is embedded-only. Listing
@@ -219,13 +220,14 @@ impl DbMergeHandler {
         schema.is_active = false;
         // This block is a definition, whatever stood in for it before.
         schema.is_placeholder = false;
-        // Both are in the delta and in the identity, so a record rebuilt from
+        // All three are in the delta and in the identity, so a record rebuilt from
         // one that dropped them would describe a different collection from the
         // one the block names. Being in the identity is also why a patch writes
-        // the same values as the version it supersedes: changing either would
+        // the same values as the version it supersedes: changing one would
         // change the collection ID.
         if previous.is_none() {
             schema.is_branchable = payload.is_branchable;
+            schema.is_dagless = payload.is_dagless;
             schema.governance_root.clone_from(&payload.governance_root);
         }
         // Every version's block carries the `@chunk` settings, so this peer

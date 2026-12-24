@@ -376,11 +376,11 @@ fn subscribe(
                 continue;
             }
 
-            let cid_str = update.cid.to_string();
+            let event_cid = update.commit().map(ToString::to_string);
             let query_text = match subscription_to_scoped_query(
                 &query_str,
                 &event_doc_id,
-                &cid_str,
+                event_cid.as_deref(),
                 op_name.as_deref(),
             ) {
                 Ok(query) => query,

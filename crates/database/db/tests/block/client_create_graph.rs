@@ -1123,3 +1123,42 @@ fn signed_create_evidence_matches_the_modeled_exact_handoff() {
         assert_eq!(observed, expected["creates"].as_bool().unwrap());
     }
 }
+
+/// A client can't sign for a `@dagless` collection, whose writes make no
+/// block, and the refusal says so.
+#[test]
+#[mantra_macros::req_test("defra.dagless.refused")]
+fn client_signing_names_a_dagless_collection() {
+    let (plain, signer) = fixture();
+    let mut schema = CollectionVersion::clone(plain.collection());
+    schema.is_dagless = true;
+    let input = json!({"display_name": "Example"});
+    let crdts = storage::Crdts::default();
+    let create = ClientCreateSignatures::from_input(&crdts, &schema, &input, &signer).err();
+    let genesis = Block::new(
+        CrdtDelta::Composite(defra_core::block::CompositeDeltaPayload {
+            collection_version_id: schema.version_id.clone(),
+            priority: 1,
+            status: 1,
+        }),
+        vec![],
+        vec![],
+    );
+    let head = genesis.generate_cid().unwrap();
+    let doc_id = document::DocID::new_v0(head).to_string();
+    let snapshot =
+        ClientUpdateSnapshot::from_blocks(&doc_id, &[genesis.to_dag_cbor().unwrap()], &[head])
+            .unwrap();
+    let update =
+        ClientUpdateSignatures::from_input(&crdts, &schema, &doc_id, &input, &snapshot, &signer)
+            .err();
+    let delete = db::block::builder::ClientDeleteSignatures::from_snapshot(
+        &schema, &doc_id, &snapshot, &signer,
+    )
+    .err();
+    for refused in [create, update, delete] {
+        assert!(refused.unwrap().to_string().contains(
+            "collection Agent is @dagless: it keeps no commit history, which client signing needs"
+        ));
+    }
+}

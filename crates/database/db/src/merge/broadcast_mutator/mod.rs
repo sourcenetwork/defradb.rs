@@ -410,6 +410,9 @@ impl BroadcastMutator {
             .get_collection(collection_name)
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?
             .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+        if collection.schema().is_dagless {
+            return Ok(result);
+        }
         let collection_id = collection.collection_id().to_string();
         let derived_heads = Self::derived_heads(context, &result.derived, || {
             followed(&collection_id, &result.document)
@@ -739,6 +742,9 @@ impl DocMutator for BroadcastMutator {
 
         // Execute the create mutation
         let result = self.inner.create_as(context, collection_name, doc).await?;
+        if collection.schema().is_dagless {
+            return Ok(result);
+        }
         let derived_heads = Self::derived_heads(context, &result.derived, || {
             followed(&collection_id, &result.document)
         });
@@ -916,6 +922,9 @@ impl DocMutator for BroadcastMutator {
             .inner
             .create_many_as(context, collection_name, docs)
             .await?;
+        if collection.schema().is_dagless {
+            return Ok(results);
+        }
         let mut derived_heads = Vec::new();
         let mut derived_writes = Vec::new();
         for result in &results {
@@ -1246,6 +1255,9 @@ impl DocMutator for BroadcastMutator {
             .inner
             .delete_as(context, collection_name, doc_id)
             .await?;
+        if collection.schema().is_dagless {
+            return Ok(result);
+        }
         let derived_heads = Self::derived_heads(context, &result.derived, || FollowedParent {
             collection_id: collection_id.clone(),
             document: pre_delete_document_json.clone().map(Arc::new),
