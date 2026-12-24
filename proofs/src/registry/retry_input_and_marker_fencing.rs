@@ -15,12 +15,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Retry input and marker fencing",
-        name: "INV_SweepReadsBounded / LIVE_VanishedMarkerDischarged — a sweep tick reads one probe and at most one page of markers; a purged document's marker is discharged under scheduler fairness only",
+        name: "INV_SweepReadsBounded / LIVE_VanishedMarkerDischarged / INV_SentOnlyWithShare / LIVE_UnsharedMarkerDischarged — a sweep tick reads one probe and at most one page of markers; a purged document's marker is discharged under scheduler fairness only; a replay asks share, and one the share gate refuses sends nothing and discharges its marker",
         axis: Tla,
-        anchor: "crates/surfaces/p2p-adapter/src/retry.rs run_retry_pass; crates/engine/storage/src/stores/peerstore.rs get_retry_page, load_scope_markers, reschedule_retry_peer_for_incarnation; crates/database/db/src/merge/push_docs.rs retry_doc; crates/database/db/src/merge/push_docs_common.rs complete_document_retry_if_absent",
-        model_ref: "MC_RetryMarkerGeneration_{Green,Red_UnboundedReads,Red_KeepVanished,Red_NoRotation}.cfg",
+        anchor: "crates/surfaces/p2p-adapter/src/retry.rs run_retry_pass; crates/engine/storage/src/stores/peerstore.rs get_retry_page, load_scope_markers, reschedule_retry_peer_for_incarnation; crates/database/db/src/merge/push_docs.rs retry_doc; crates/database/db/src/merge/push_docs_share.rs SendCheck::allows; crates/database/db/src/merge/push_docs_common.rs complete_document_retry_if_absent",
+        model_ref: "MC_RetryMarkerGeneration_{Green,Green_Share,Red_UnboundedReads,Red_KeepVanished,Red_NoRotation,Red_NoShareGate,Red_KeepUnshared}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/acp/dac/p2p/share.rs a_replicator_that_never_gains_share_is_left_nothing_to_retry",
     },
     Property {
         family: "Retry input and marker fencing",
