@@ -21,6 +21,7 @@ use defra_pinc::prolly_pull::{stream_protocol, PullHandler, RootExchange};
 use defra_pinc::{MessageSigner, StreamProtocol, StreamRegistration};
 use p2p::message::{ViewPullAnswer, ViewPullRequest};
 
+pub(crate) use puller::admission_target;
 pub use puller::{refuse_doc_ids, PeerPull, ViewPuller};
 pub use source::ViewPullSource;
 pub use switch::SwitchPull;

@@ -48,11 +48,12 @@ impl ViewPusher {
         db: Arc<db::DB>,
         transport: PincTransport,
         coordinator: Arc<PincSyncCoordinator>,
+        intake: super::IntakeCell,
         edge: &edge::Edge,
     ) -> (Arc<Self>, edge::Service) {
         let (queue, mut written) = mpsc::channel(QUEUE_PAGES);
         let pusher = Arc::new(Self {
-            receiver: ViewPushReceiver::new(Arc::clone(&db)),
+            receiver: ViewPushReceiver::new(Arc::clone(&db), intake),
             signer: transport.message_signer(),
             db: Arc::clone(&db),
             transport,

@@ -104,6 +104,9 @@
 \*                                                  a view ineligible here or in the served
 \*                                                  generation), DB::view_pull_local (takes nothing
 \*                                                  into an ineligible generation)
+\*   crates/database/db/src/view/staging.rs         DB::view_group_page (answers no deferred group
+\*                                                  fetch of a view ineligible here or in the
+\*                                                  served generation)
 \*   crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs refuse_unsyncable_views,
 \*                                                  refuse_unsyncable_view_pull (the add and
 \*                                                  SyncDocuments refusals), without_unsyncable_views

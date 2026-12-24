@@ -4,7 +4,8 @@
 use proptest::prelude::*;
 
 use super::{
-    GroupingIdBytes, ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewTreeRootKey,
+    GroupingIdBytes, ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewStagingKey,
+    ViewTreeRootKey,
 };
 use crate::corekv::Key;
 use crate::keys::utils::{InstanceType, SEPARATOR};
@@ -222,4 +223,56 @@ fn malformed_keys_read_as_nothing() {
     assert!(ViewPositionKey::parse(&[position.as_slice(), b"\x01"].concat()).is_none());
     let too_large = [position.as_slice(), b"/\xfc\x01\x00\x00\x00\x00"].concat();
     assert!(ViewPositionKey::parse(&too_large).is_none());
+}
+
+/// A CID over `digest`, as a header CID is: CIDv1, DAG-CBOR, SHA-256.
+fn header_cid(digest: [u8; 32]) -> cid::Cid {
+    cid::Cid::new_v1(
+        0x71,
+        cid::multihash::Multihash::<64>::wrap(0x12, &digest).expect("32 bytes fit"),
+    )
+}
+
+proptest! {
+    /// A marker and an item key read back, the marker never as an item, and
+    /// both start with the view's staging prefix; only the item starts with
+    /// the version's item prefix (`readVt_marker`, `readVt_item`,
+    /// `isMarker_item`).
+    #[test]
+    fn a_staging_key_reads_back_as_a_marker_or_an_item(
+        view in collections(),
+        digest in any::<[u8; 32]>(),
+        index in any::<u32>(),
+    ) {
+        let header = header_cid(digest);
+        let marker = ViewStagingKey::marker(view, header);
+        let item = ViewStagingKey::item(view, header, index);
+        prop_assert_eq!(ViewStagingKey::parse(&marker.bytes()), Some(marker));
+        prop_assert_eq!(ViewStagingKey::parse(&item.bytes()), Some(item));
+        prop_assert!(marker.is_marker());
+        prop_assert!(!item.is_marker());
+        prop_assert_ne!(marker.bytes(), item.bytes());
+        let prefix = ViewStagingKey::view_prefix(view);
+        prop_assert!(marker.bytes().starts_with(&prefix));
+        prop_assert!(item.bytes().starts_with(&ViewStagingKey::items_prefix(view, &header)));
+        prop_assert!(!marker.bytes().starts_with(&ViewStagingKey::items_prefix(view, &header)));
+        let longer = [item.bytes().as_slice(), b"\x00"].concat();
+        prop_assert!(ViewStagingKey::parse(&longer).is_none());
+    }
+
+    /// The range under one version's marker holds that version's keys and no
+    /// other's (`vt_range_exact_marker`, `vt_range_exact_item`).
+    #[test]
+    fn a_versions_range_holds_only_its_keys(
+        view in collections(),
+        first in any::<[u8; 32]>(),
+        second in any::<[u8; 32]>(),
+        index in any::<u32>(),
+    ) {
+        prop_assume!(first != second);
+        let (first, second) = (header_cid(first), header_cid(second));
+        let range = ViewStagingKey::marker(view, first).bytes();
+        prop_assert!(!ViewStagingKey::marker(view, second).bytes().starts_with(&range));
+        prop_assert!(!ViewStagingKey::item(view, second, index).bytes().starts_with(&range));
+    }
 }

@@ -70,6 +70,13 @@ pub enum Error {
     /// A group's member tree could not be built.
     #[error("failed to build a view group's member tree: {0}")]
     MemberTree(#[source] prolly::Error),
+    /// A staging key or its marker holds bytes that are not what staging
+    /// wrote.
+    #[error("corrupt view staging key {0}")]
+    CorruptStaging(String),
+    /// An item fetched for a staged version is not one of its items.
+    #[error("invalid item fetched for a staged view version: {0}")]
+    InvalidStagedItem(String),
     /// A group head key holds bytes that are not a head set of header CIDs.
     /// A view-level tree could not be read, edited or built.
     #[error("failed to edit or build a view-level tree: {0}")]

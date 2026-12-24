@@ -107,10 +107,21 @@ impl PincPeer {
                 Arc::clone(&database),
                 defra_pinc::MessageSigner::from_seed(&endpoint.seed)?,
             ));
-        // Direct view pushes are answered from the database too.
+        // Direct view pushes are answered from the database too; what they
+        // bring is taken in once the transport exists.
+        let view_intake = crate::view_push::intake_cell();
         endpoint
             .stream_protocols
             .push(crate::view_push::view_push_registration(
+                Arc::clone(&database),
+                defra_pinc::MessageSigner::from_seed(&endpoint.seed)?,
+                Arc::clone(&view_intake),
+            ));
+        // The items of a version pushed with its header alone are fetched
+        // a group page at a time, answered from the database.
+        endpoint
+            .stream_protocols
+            .push(crate::view_push::view_group_registration(
                 Arc::clone(&database),
                 defra_pinc::MessageSigner::from_seed(&endpoint.seed)?,
             ));
@@ -323,6 +334,7 @@ impl PincPeer {
             Arc::clone(&database),
             transport.clone(),
             Arc::clone(&coordinator),
+            Arc::clone(&view_intake),
             &edge,
         );
         match coordinator.get_subscribed_collections().await {
@@ -393,6 +405,17 @@ impl PincPeer {
         );
         if let Err(error) = database.set_view_switch_driver(&switch_pull).await {
             tracing::warn!(%error, "could not resume the view switches that run");
+        }
+        let intake = crate::view_push::PushIntake::new(
+            &database,
+            transport.clone(),
+            transport.message_signer(),
+            edge.clone(),
+            Arc::clone(&switch_pull),
+        );
+        if view_intake.set(Arc::clone(&intake)).is_ok() {
+            edge.spawn_service(async move { intake.resume().await })
+                .detach();
         }
         let mut adapter = PincP2PAdapter::with_full_context(
             transport.clone(),

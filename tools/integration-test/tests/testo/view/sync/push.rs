@@ -4,8 +4,8 @@
 //! the first refusal that applies, the sender counts each refusal, and a
 //! view that is not eligible on the sender is never sent.
 //!
-//! A view-only peer takes a push, and its admission is #4711: until then a
-//! taken push is seen here only as a push no refusal was counted for.
+//! A view-only peer takes a push and admits it; what it then serves is
+//! covered in `push_admission`.
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACPolicy, AddDoc, AddReplicator, AddView, AddViewToSync,

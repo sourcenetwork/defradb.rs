@@ -1,0 +1,291 @@
+//! A view-only peer admits the versions producers push to it
+//! (`defra.view.sync.admission`): competing versions of one group from two
+//! producers leave it serving the one the head choice picks, whichever
+//! arrives first, and a version too large to push inline is fetched a page
+//! at a time and served only once whole.
+//!
+//! db0 and db1 each maintain `UserView` over their own `User`, both holding
+//! the same `John`, so the group is one; db2 holds no `User` and switches to
+//! the view by pull, then takes what db0 and db1 push to it as replicators.
+//! A producer sends its pushes in commit order and each is admitted before
+//! it is answered, so once db2 serves a later group of a producer's, every
+//! earlier push of that producer was admitted.
+
+use integration_test::actions::{
+    Actions, AddCollection, AddDoc, AddView, AddViewToSync, ConnectPeers, GetCollections, NewNode,
+    ReceiveView, RefreshViews, Request, UpdateDoc, ViewBuildStatus, WaitForViewBuild,
+};
+use integration_test::scenario::{captures, Common, Eventually, Text};
+use integration_test::test_case::TestCase;
+use integration_test::ClientType;
+use serde_json::json;
+
+const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
+/// The clients that can carry a document past the inline push budget: the
+/// CLI takes a document as one command-line argument, which the operating
+/// system caps far below it.
+const LARGE_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp];
+
+/// How long a pushed version, or a view-only peer's first switch, may take.
+const ADMIT_MILLIS: u64 = 30_000;
+
+fn on(node: &str) -> Common {
+    Common {
+        node: Some(node.into()),
+        ..Default::default()
+    }
+}
+
+fn node(name: &str) -> Actions {
+    NewNode {
+        network: true,
+        common: on(name),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn users(node: &str) -> Actions {
+    AddCollection {
+        sdl: "type User { name: String }".into(),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `node` creates the user `name`, its docID captured as `capture`.
+fn user(node: &str, name: &str, capture: &str) -> Actions {
+    AddDoc {
+        collection: "User".into(),
+        doc_map: Some(json!({"name": name})),
+        common: Common {
+            capture: captures([(capture, "/docID")]),
+            ..on(node)
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `node` renames the user captured as `doc` to `name`.
+fn rename(node: &str, doc: &str, name: &str) -> Actions {
+    UpdateDoc {
+        collection: "User".into(),
+        doc_id: Text::reference(doc),
+        doc_map: json!({"name": name}),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn connect(from: &str, to: &str) -> Actions {
+    ConnectPeers {
+        target: to.into(),
+        common: on(from),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `node` takes db0's definition of `UserView`.
+fn receive(node: &str) -> Actions {
+    ReceiveView {
+        from: "db0".into(),
+        view: "UserView".into(),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `from` replicates `UserView` to db2.
+fn replicate(from: &str) -> Actions {
+    AddViewToSync {
+        view: "UserView".into(),
+        replicator: Some("db2".into()),
+        common: on(from),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `node`'s build of `UserView` completed.
+fn built(node: &str) -> Actions {
+    WaitForViewBuild {
+        collection_id: Text::reference("view"),
+        status: ViewBuildStatus::NotListed,
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `node` refreshes its views and its build completes, writing a version of
+/// each changed group, which it pushes.
+fn refresh(node: &str) -> [Actions; 2] {
+    [
+        RefreshViews {
+            common: on(node),
+            ..Default::default()
+        }
+        .into(),
+        built(node),
+    ]
+}
+
+fn rows(names: &[&str]) -> serde_json::Value {
+    json!({
+        "UserView": names.iter().map(|name| json!({"name": name})).collect::<Vec<_>>()
+    })
+}
+
+/// `node`'s view comes to return `names`.
+fn comes_to_serve(node: &str, names: &[&str]) -> Actions {
+    Request {
+        request: "query { UserView(order: {name: ASC}) { name } }".into(),
+        expected_data: rows(names),
+        common: Common {
+            eventually: Some(Eventually {
+                timeout_millis: Some(ADMIT_MILLIS),
+                ..Default::default()
+            }),
+            ..on(node)
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+/// db0 and db1 maintain `UserView`, both over the same `John`; db2 is a
+/// view-only peer serving it, replicated to by both.
+fn setup() -> Vec<Actions> {
+    vec![
+        node("db0"),
+        node("db1"),
+        node("db2"),
+        users("db0"),
+        users("db1"),
+        user("db0", "John", "john"),
+        user("db1", "John", "john1"),
+        AddView {
+            query: "User { name }".into(),
+            sdl: "type UserView { name: String }".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("UserView".into()),
+            filtered: true,
+            common: Common {
+                capture: captures([("view", "/collections/0/CollectionID")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        built("db0"),
+        connect("db0", "db1"),
+        connect("db0", "db2"),
+        connect("db1", "db2"),
+        receive("db1"),
+        built("db1"),
+        receive("db2"),
+        comes_to_serve("db2", &["John"]),
+        replicate("db0"),
+        replicate("db1"),
+    ]
+}
+
+/// db0 renames `John` twice, refreshing after each: its versions follow each
+/// other, the last two steps along the group's history.
+fn db0_writes() -> Vec<Actions> {
+    let mut actions = vec![rename("db0", "john", "Jon")];
+    actions.extend(refresh("db0"));
+    actions.push(rename("db0", "john", "Jonathan"));
+    actions.extend(refresh("db0"));
+    actions
+}
+
+/// db1 renames `John` once and refreshes: its version competes with db0's
+/// first one, one step along. Then it adds `Zed` and refreshes again, a
+/// later push db2 can be seen to have admitted.
+fn db1_writes() -> Vec<Actions> {
+    let mut actions = vec![rename("db1", "john1", "Johnny")];
+    actions.extend(refresh("db1"));
+    actions.push(user("db1", "Zed", "zed"));
+    actions.extend(refresh("db1"));
+    actions
+}
+
+fn run(id: &'static str, clients: &'static [ClientType], actions: Vec<Actions>) {
+    TestCase {
+        id,
+        client_types: Some(clients),
+        without_db: true,
+        actions: actions.into_iter().map(Into::into).collect(),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// db1's version arrives first: db2 serves it, then db0's two versions
+/// arrive and db2 serves db0's last one, the furthest along.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.merge.head_choice")]
+#[mantra_macros::req_test("defra.view.sync.admission.existence")]
+#[mantra_macros::req_test("defra.view.sync.push.replicator")]
+fn competing_pushes_serve_the_head_choice_when_the_lagging_one_arrives_first() {
+    let mut actions = setup();
+    actions.extend(db1_writes());
+    actions.push(comes_to_serve("db2", &["Johnny", "Zed"]));
+    actions.extend(db0_writes());
+    actions.push(comes_to_serve("db2", &["Jonathan", "Zed"]));
+    run(integration_test::scenario_id!(), RUST_CLIENTS, actions);
+}
+
+/// db0's two versions arrive first, then db1's competing one: db2 keeps
+/// serving db0's last version, the same one as when db1's came first.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.merge.head_choice")]
+#[mantra_macros::req_test("defra.view.sync.admission.existence")]
+#[mantra_macros::req_test("defra.view.sync.push.replicator")]
+fn competing_pushes_serve_the_head_choice_when_the_lagging_one_arrives_last() {
+    let mut actions = setup();
+    actions.extend(db0_writes());
+    actions.push(comes_to_serve("db2", &["Jonathan"]));
+    actions.extend(db1_writes());
+    actions.push(comes_to_serve("db2", &["Jonathan", "Zed"]));
+    run(integration_test::scenario_id!(), RUST_CLIENTS, actions);
+}
+
+/// A version whose item passes the inline budget is pushed with its header
+/// alone; db2 fetches its item from db0 and serves it once it is local, and
+/// serves the group's earlier output until then.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.push.large_version")]
+#[mantra_macros::req_test("defra.view.sync.admission.complete")]
+fn a_version_past_the_inline_budget_is_fetched_and_served_whole() {
+    let large = "L".repeat(1024 * 1024 + 1024);
+    let mut actions = setup();
+    actions.push(rename("db0", "john", &large));
+    actions.extend(refresh("db0"));
+    actions.push(comes_to_serve("db2", &[large.as_str()]));
+    run(integration_test::scenario_id!(), LARGE_CLIENTS, actions);
+}
+
+/// A version whose one item, of 5 MiB, passes the old 4 MiB group reply
+/// limit: db2 fetches it alone, in a page of its own, and serves it.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.pull.large_items")]
+fn a_pushed_item_of_five_mib_is_fetched_alone_and_served() {
+    let large = "L".repeat(5 * 1024 * 1024);
+    let mut actions = setup();
+    actions.push(rename("db0", "john", &large));
+    actions.extend(refresh("db0"));
+    actions.push(comes_to_serve("db2", &[large.as_str()]));
+    run(integration_test::scenario_id!(), LARGE_CLIENTS, actions);
+}

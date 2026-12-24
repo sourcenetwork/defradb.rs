@@ -567,6 +567,7 @@ pub(crate) fn install(provider: &opentelemetry_sdk::metrics::SdkMeterProvider) -
 
     crate::engine_tickers::register(&meter);
     crate::view_switch::register(&meter);
+    crate::view_staged::register(&meter);
     crate::view_push::register(&meter);
 
     let installation = NEXT_INSTALLATION.fetch_add(1, Ordering::Relaxed) + 1;

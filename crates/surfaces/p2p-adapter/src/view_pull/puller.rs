@@ -311,7 +311,7 @@ impl ViewPuller {
 }
 
 /// The worker a view's admissions and switch transactions run on.
-fn admission_target(view: u32) -> Target {
+pub(crate) fn admission_target(view: u32) -> Target {
     Target::Key(u64::from(view).wrapping_mul(0x9e37_79b9_7f4a_7c15))
 }
 

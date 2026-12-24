@@ -62,6 +62,10 @@ The proofs:
 - `page_split`, `page_whole_entries`, `page_bound`, `page_nonempty`: a page is a run of whole
   entries from the front, within the byte budget unless it is one entry larger than the
   budget, never empty while entries remain;
+- `size_bounded`, `fill_over`, `page_within_or_lone`, `page_within_cap`, `reply_fits`: a page
+  is within the budget or its first entry alone; with every item block within the 16 MiB
+  message limit the responder enforces, a page is within that limit and its CID, and every
+  reply fits `MAX_VIEW_GROUP_REPLY`, given the codec's bounds (`hone`, `hpage`);
   the prolly pull's node fetch (`ProllyNodeRequest`, `ProllyNodeReply`), which view sync's
   tree catch-up runs on, pages its nodes the same way and is modeled in
   `ProllyPullMessages.lean`;
@@ -95,9 +99,15 @@ Rust this stands for:
 - `crates/database/p2p/src/message/view_push.rs` `ViewPush` (`ViewPush`), built by
   `ViewPush::of_version` (`mkPush`) within the inline budget `VIEW_PUSH_INLINE_BUDGET`
   (`inlineBudget`);
-- planned: in `crates/database/p2p/src/message/view.rs`, `ViewGroupRequest`, `ViewGroupReply`,
-  `ViewLeafSetRequest`, `ViewLeafSetReply`, and the responder's page reader over `d/vi/`
-  position keys (#4711, #4717).
+- `crates/database/p2p/src/message/view_group.rs` `ViewGroupRequest` (`GroupRequest`) and
+  `ViewGroupReply` (`GroupReply`, its page read back by `ViewGroupReply::into_page`), and
+  the responder's page reader over `d/vi/` position keys,
+  `crates/database/views/src/sync/group_page.rs` `group_page` (`pageOf`, within
+  `VIEW_GROUP_PAGE_BUDGET` of `crates/surfaces/p2p-adapter/src/view_push/group.rs`), whose
+  `ViewGroupHandler::page` refuses an item past `MAX_VIEW_GROUP_ITEM` (`maxBlockBytes`,
+  `entryBounded`) and whose `fetch_page` reads a reply within `MAX_VIEW_GROUP_REPLY`
+  (`maxGroupReply`, `reply_fits`);
+- planned: `ViewLeafSetRequest`, `ViewLeafSetReply` (#4717).
 -/
 namespace ViewSyncMessages
 
@@ -1124,6 +1134,134 @@ theorem page_bound (budget : Nat) (e : Entry) (es : List Entry) :
   simp only [pageOf, sizes]
   -- Arithmetic.
   omega
+
+/-! ## The lone-item cap and the group fetch's reply limit -/
+
+-- `MAX_VIEW_GROUP_ITEM`: the largest view item block a page carries, the message limit
+-- document sync works under (`MAX_MESSAGE_SIZE`), 16 MiB.
+def maxBlockBytes : Nat := 16777216
+
+-- The most bytes an item's CID takes: a `cid::Cid` holds a digest of at most 64 bytes, behind
+-- its version, codec, hash code and length.
+def maxCidBytes : Nat := 86
+
+-- The largest entry a responder sends: a block within the cap, and its CID.
+def maxEntryBytes : Nat := maxBlockBytes + maxCidBytes
+
+-- `VIEW_GROUP_PAGE_BUDGET`: the item bytes a page carries beyond its first item, 1 MiB.
+def groupPageBudget : Nat := 1048576
+
+-- `MAX_VIEW_GROUP_REPLY`: a lone item at the cap, with room to spare of four budgets, which also
+-- holds a full page and the CIDs and lengths of its many small items.
+def maxGroupReply : Nat := maxBlockBytes + 4 * groupPageBudget
+
+-- An entry the responder sends: its block within the cap (the responder's `page` in
+-- `group.rs` refuses a larger one, ending the fetch unanswered) and its CID a `cid::Cid`.
+def entryBounded (e : Entry) : Prop :=
+  -- The block within the cap, and the CID within its most.
+  e.2.2.val.length ≤ maxBlockBytes ∧ e.2.1.val.bytes.length ≤ maxCidBytes
+
+-- An entry within the cap takes at most `maxEntryBytes` of a reply.
+theorem size_bounded (e : Entry) (h : entryBounded e) : size e ≤ maxEntryBytes := by
+  -- The block's bound and the CID's.
+  obtain ⟨h1, h2⟩ := h
+  -- The size is the CID's bytes and the block's.
+  unfold size maxEntryBytes
+  -- Arithmetic.
+  omega
+
+-- Once the bytes used pass the budget, `fill` takes nothing more.
+theorem fill_over (budget used : Nat) (h : budget < used) :
+    ∀ l : List Entry, (fill budget used l).1 = []
+  -- Nothing given.
+  | [] => rfl
+  -- An entry: it cannot fit, since the budget is already passed.
+  | e :: es => by
+    -- Taken or not.
+    unfold fill
+    -- Look at the branch.
+    split
+    -- Taken would need it to fit, which it cannot.
+    · rename_i hf; exact absurd hf (by omega)
+    -- Not taken: nothing.
+    · rfl
+
+-- A page is within its budget, or is its first entry alone: the lone-item case.
+theorem page_within_or_lone (budget : Nat) (e : Entry) (es : List Entry) :
+    sizes (pageOf budget (e :: es)).1 ≤ budget ∨ (pageOf budget (e :: es)).1 = [e] := by
+  -- The first entry fits the budget or not.
+  by_cases h : size e ≤ budget
+  -- It fits: the page stays within the budget.
+  · left
+    -- The page's bound.
+    have := page_bound budget e es
+    -- `max budget (size e)` is the budget here.
+    omega
+  -- It does not: nothing fits after it, so it is alone.
+  · right
+    -- The first entry, then what fill takes after it.
+    simp only [pageOf]
+    -- Which is nothing.
+    rw [fill_over budget (size e) (by omega) es]
+
+-- A page of entries within the cap, under a budget the cap holds, is within the entry cap:
+-- within the budget, or one lone item of up to 16 MiB and its CID.
+theorem page_within_cap (budget : Nat) (l : List Entry) (hb : budget ≤ maxEntryBytes)
+    (hl : ∀ e ∈ l, entryBounded e) : sizes (pageOf budget l).1 ≤ maxEntryBytes := by
+  -- No entries, or a first one.
+  cases l with
+  -- No entries: an empty page.
+  | nil => simp [pageOf, sizes]
+  -- A first entry: within the budget or alone.
+  | cons e es =>
+    -- The two cases.
+    rcases page_within_or_lone budget e es with h | h
+    -- Within the budget, which the cap holds.
+    · omega
+    -- Alone: within the cap.
+    · rw [h]
+      -- The lone entry's size.
+      have := size_bounded e (hl e (by simp))
+      -- Count it.
+      simp only [sizes]; omega
+
+-- Every reply of the group fetch fits `MAX_VIEW_GROUP_REPLY`, given the codec's bounds: a reply
+-- holding one entry takes at most 64 KiB past it (`hone`: the header CID, the next index and the
+-- signer's fields), and a page within the budget at most four budgets in all (`hpage`), the CIDs
+-- and lengths of many small entries included. The old limit, four budgets alone, refused every
+-- lone item past it.
+theorem reply_fits (frameLen : List Entry → Nat) (hone : ∀ e, frameLen [e] ≤ size e + 65536)
+    (hpage : ∀ p, sizes p ≤ groupPageBudget → frameLen p ≤ 4 * groupPageBudget)
+    (l : List Entry) (hl : ∀ e ∈ l, entryBounded e) :
+    frameLen (pageOf groupPageBudget l).1 ≤ maxGroupReply := by
+  -- No entries, or a first one.
+  cases l with
+  -- No entries: an empty page, within the budget.
+  | nil =>
+    -- The empty page's frame.
+    have := hpage [] (by simp [sizes])
+    -- The page is empty.
+    simp only [pageOf]
+    -- Within the limit.
+    simp only [maxGroupReply, maxBlockBytes] at *; omega
+  -- A first entry: within the budget or alone.
+  | cons e es =>
+    -- The two cases.
+    rcases page_within_or_lone groupPageBudget e es with h | h
+    -- Within the budget: four budgets at most.
+    · have := hpage _ h
+      -- Within the limit.
+      simp only [maxGroupReply, maxBlockBytes] at *; omega
+    -- Alone: the item and 64 KiB.
+    · rw [h]
+      -- The frame of one entry.
+      have h1 := hone e
+      -- The entry within the cap.
+      have h2 := size_bounded e (hl e (by simp))
+      -- Within the limit.
+      simp only [maxGroupReply, maxEntryBytes, maxCidBytes, maxBlockBytes, groupPageBudget] at *
+      -- Arithmetic.
+      omega
 
 -- The responder's answer to a request from index `fromIdx`: a page of the entries from there
 -- on, and the index of the first entry left, if any.

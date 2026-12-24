@@ -3,7 +3,8 @@
 //! gives, or taken; a broadcast the gate would refuse is dropped. A message
 //! whose signature does not verify against the peer that carries it is taken
 //! as never received (`defra.view.sync.messages_signed`): no answer, nothing
-//! taken.
+//! taken. A taken version goes to the intake (`view_push/intake.rs`), which
+//! admits it, or stages it and starts its fetch, before the push is answered.
 
 use std::sync::Arc;
 
@@ -12,9 +13,10 @@ use defra_pinc::{verify_signed, InboundStream, MessageSigner, StreamHandler};
 use p2p::message::{decode_signed, encode_signed, ViewPush, ViewPushReply};
 use p2p::sync::receive_gate::ArrivalRefusal;
 use p2p::transport::PeerId;
-use views::sync::{PushedBlocks, PushedVersion, Verdict};
+use views::sync::{PushedBlocks, Verdict};
 use workers::Target;
 
+use super::intake::IntakeCell;
 use crate::{P2PError, P2PResult};
 
 /// The refusal a direct push gets for `verdict`; `None` when it is taken.
@@ -28,15 +30,18 @@ pub fn refusal_of(verdict: Verdict) -> Option<ArrivalRefusal> {
     }
 }
 
-/// Judges the view versions peers push or broadcast to this node.
+/// Judges the view versions peers push or broadcast to this node, and hands
+/// a taken one to its intake.
 pub struct ViewPushReceiver {
     db: Arc<db::DB>,
+    intake: IntakeCell,
 }
 
 impl ViewPushReceiver {
-    /// A receiver for `db`'s views.
-    pub fn new(db: Arc<db::DB>) -> Self {
-        Self { db }
+    /// A receiver for `db`'s views, taking versions in through `intake` once
+    /// it is set.
+    pub fn new(db: Arc<db::DB>, intake: IntakeCell) -> Self {
+        Self { db, intake }
     }
 
     /// The gate's verdict on `push`, a message `peer` sent and signed;
@@ -66,23 +71,25 @@ impl ViewPushReceiver {
                 .await
         })
         .await??;
-        if let Some(version) = arrival.version {
-            take(peer, &view.collection, version);
+        if let (Some(version), Some(short_id)) = (arrival.version, arrival.view) {
+            match self.intake.get() {
+                Some(intake) => {
+                    Box::pin(intake.take(
+                        peer,
+                        &view.collection,
+                        short_id,
+                        version,
+                        arrival.building,
+                    ))
+                    .await;
+                }
+                None => {
+                    tracing::debug!(%peer, collection = %view.collection, "a view push taken before the peer started was not admitted");
+                }
+            }
         }
         Ok(arrival.verdict)
     }
-}
-
-/// Where a taken version goes. Admitting a pushed version on a view-only
-/// peer (staging, competing heads, the head choice) is #4711; until it is
-/// built, a taken version is acknowledged and not admitted, and the view
-/// keeps what its pulls brought.
-fn take(peer: &PeerId, collection: &str, version: PushedVersion) {
-    let header = match &version {
-        PushedVersion::Whole(version) => version.header_cid,
-        PushedVersion::HeaderOnly { header_cid, .. } => *header_cid,
-    };
-    tracing::debug!(%peer, collection, %header, "a pushed view version was taken; its admission is #4711");
 }
 
 /// Answers direct view pushes.

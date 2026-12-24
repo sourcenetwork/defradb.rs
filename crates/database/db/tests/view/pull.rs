@@ -20,10 +20,10 @@ use views::generation::{Generation, GenerationRecord};
 use views::role::ViewRole;
 use views::sync::{Admitted, Assembly, ReceivedVersion, Refusal};
 
-const USERS: &str = "type Users { name: String }";
+pub(super) const USERS: &str = "type Users { name: String }";
 
 /// A node holding `names` as users and a Single view over their names.
-async fn node(names: &[&str]) -> (Arc<DB>, CollectionVersion) {
+pub(super) async fn node(names: &[&str]) -> (Arc<DB>, CollectionVersion) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS)
         .await
@@ -45,7 +45,7 @@ async fn node(names: &[&str]) -> (Arc<DB>, CollectionVersion) {
     (db, view)
 }
 
-async fn add_user(db: &Arc<DB>, name: &str) {
+pub(super) async fn add_user(db: &Arc<DB>, name: &str) {
     let schema = query::parse_sdl(USERS).unwrap().remove(0);
     let mut doc = Document::new(schema);
     doc.set("name", name).unwrap();
@@ -63,7 +63,7 @@ const SWITCH: u64 = 1 << 40;
 /// (`defra.view.sync.view_only.switch`), so it takes other nodes' versions
 /// (`defra.view.sync.admission.maintained_refusal`). A node that adds a view
 /// maintains it, so the record is written as the switch's start writes it.
-async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
+pub(super) async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
     let (db, view) = node(&[]).await;
     let switch = Generation {
         id: SWITCH,
@@ -142,7 +142,7 @@ async fn served_tree(db: &DB, view: &CollectionVersion) -> (prolly::MemStore, pr
 }
 
 /// Every name the view serves, sorted.
-async fn served(db: &DB, view: &CollectionVersion) -> Vec<String> {
+pub(super) async fn served(db: &DB, view: &CollectionVersion) -> Vec<String> {
     let txn = db.new_txn(true).await.unwrap();
     let mut stream = views::CacheStream::open(
         &txn.headstore().unwrap(),
@@ -181,10 +181,10 @@ struct Pulled {
 
 /// What a pull fetched: the answer's definition, the versions it assembled
 /// whole, and what was refused.
-struct Fetched {
-    definition: Cid,
-    versions: Vec<ReceivedVersion>,
-    refused: Vec<(Cid, Refusal)>,
+pub(super) struct Fetched {
+    pub(super) definition: Cid,
+    pub(super) versions: Vec<ReceivedVersion>,
+    pub(super) refused: Vec<(Cid, Refusal)>,
 }
 
 /// Pulls `into`'s view from `from`, as a pull over the network does, with
@@ -211,7 +211,12 @@ where
 
 /// Fetches the versions `into` lacks of `from`'s view, as a pull over the
 /// network does, with `tamper` changing the blocks `from` sends first.
-async fn fetch<T>(from: &DB, into: &Arc<DB>, view: &CollectionVersion, tamper: T) -> Fetched
+pub(super) async fn fetch<T>(
+    from: &DB,
+    into: &Arc<DB>,
+    view: &CollectionVersion,
+    tamper: T,
+) -> Fetched
 where
     T: Tamper,
 {
@@ -252,12 +257,12 @@ where
 }
 
 /// Changes a block on its way.
-trait Tamper {
+pub(super) trait Tamper {
     fn block(&self, cid: Cid, bytes: Vec<u8>) -> (Cid, Vec<u8>);
 }
 
 /// Sends every block as it is.
-struct Untouched;
+pub(super) struct Untouched;
 
 impl Tamper for Untouched {
     fn block(&self, cid: Cid, bytes: Vec<u8>) -> (Cid, Vec<u8>) {

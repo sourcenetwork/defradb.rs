@@ -43,9 +43,11 @@ We prove:
 
 The Rust this models. Existing: the member tree root,
 `crates/foundation/prolly/src/tree.rs`, and block hashing in
-`crates/foundation/defra-core/src/block_encode.rs`. Planned: the member root
-comparison in `db::view::group::merge` (planned `equivalent_heads`) and the
-leaf hash in `db::view::group::leaf` (planned `read_heads_hash`).
+`crates/foundation/defra-core/src/block_encode.rs`. The member root
+comparison is `crates/database/views/src/single/winner.rs`
+`equivalent_heads` (and `competing`, a group split only by heads that are not
+equivalent), and the leaf hash is
+`crates/foundation/defra-core/src/view_block/leaf.rs` `ReadHeads::leaf_hash`.
 -/
 
 namespace ViewGroupMergeEquivalence

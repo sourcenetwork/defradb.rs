@@ -57,8 +57,9 @@ pre-fix design is kept as RED witnesses (`red_entity_vs_pre_fix_none`,
 Rust this stands for:
 - `crates/engine/storage/src/backends/regolith/families.rs` `FAMILIES`, `family_of`,
   `entity_len`, `Part`: `currentStarts`, `plannedStarts`, `familyOf`, `entityLen`, `Part` here;
-  the `h/vh/`, `h/vn/` and `d/vi/` rows are in `FAMILIES`; the other six rows and the
-  self-delimited CID part (`Part.cidSelf` here) are planned;
+  the `h/vh/`, `h/vn/`, `d/vi/` and `d/vt/` rows are in `FAMILIES`, with the
+  self-delimited CID part (`Part.cidSelf` here, `Part::CidSelf` there); the other rows are
+  planned;
 - `crates/engine/storage/src/keys/utils/mod.rs` `encode_uvarint_ascending`, `read_uvarint`;
 - `crates/engine/storage/src/keys/datastore/data_store_key.rs` `DataStoreKey`,
   `collection_prefix`: the document-value keys `d/[Coll]/...`;
@@ -70,8 +71,11 @@ Rust this stands for:
   (`readUvarSep`, `readUvarEnd`, `readGidSep`, `readGidEnd`);
 - `crates/engine/storage/src/keys/view/generation.rs` `ViewGenerationKey` and its decoder;
   the `h/vg/` row of `FAMILIES`;
+- `crates/engine/storage/src/keys/view/staging.rs` `ViewStagingKey`: `marker` is
+  `vtMarkerKey`, `item` is `vtItemKey`, its `parse` is `readVt` (the header CID by its own
+  length, `cidSelf`);
 - planned: `ViewSplitCountKey`, `ViewReverseKey`, `ViewMemberKey`,
-  `ViewLeafSetKey`, `ViewStagingKey` and their decoders, under `keys/view/`.
+  `ViewLeafSetKey` and their decoders, under `keys/view/`.
 -/
 namespace ViewStateKeys
 
@@ -538,7 +542,7 @@ inductive Part where
   | docShortId
   -- A binary CID followed by a separator, as every families.rs part is (the pre-fix design).
   | cid
-  -- A binary CID that ends at its own length, with no separator after it (planned in families.rs).
+  -- A binary CID that ends at its own length, with no separator after it (families.rs `Part::CidSelf`).
   | cidSelf
 
 -- Whether a part ends at its own length rather than at a separator.
@@ -786,7 +790,7 @@ def currentStarts : List Bytes :=
     [97, 47, 122, 97, 110, 122, 105, 98, 97, 114, 47], [97, 47, 97, 99, 112, 47] ]
 
 -- The planned table: the four `h/v?/` rows after `h/r/`, the five `d/v?/` rows before `d/`.
--- families.rs has the `h/vh/`, `h/vn/` and `d/vi/` rows of it; the rest are planned.
+-- families.rs has the `h/vh/`, `h/vn/`, `d/vi/` and `d/vt/` rows of it; the rest are planned.
 def plannedStarts : List Bytes :=
   [ [98, 109], [98], [116], [102, 112], [102], [115, 47, 97, 114, 114, 105, 118, 97, 108, 47],
     [115, 47, 118, 105, 101, 119, 45, 111, 117, 116, 99, 111, 109, 101, 47],
