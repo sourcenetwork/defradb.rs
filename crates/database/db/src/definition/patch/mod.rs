@@ -79,7 +79,7 @@ impl crate::database::DB {
     /// * `context` - The core params shared by most Defra functions
     /// * `patch` - JSON array of patch operations
     /// * `migration` - Optional Lens migration to apply to documents transiting between the
-    ///    old and new versions; the patch must then change exactly one collection
+    ///    old and new versions of each collection the patch versions
     ///
     /// # Errors
     ///
@@ -362,11 +362,6 @@ impl crate::database::DB {
                 "a lens cannot be supplied with a chunk embedding switch".into(),
             ));
         }
-        if migration.is_some() && changed.len() > 1 {
-            return Err(Error::InvalidPatch(
-                "a migration applies to one collection, but this patch changes several".to_string(),
-            ));
-        }
 
         // Removed versions go first and together: the batch may remove a
         // version and the newer versions built on it, is checked as a whole
@@ -387,7 +382,6 @@ impl crate::database::DB {
             let position = order.iter().position(|named| *named == version_id);
             (!is_deactivated(patched), position)
         });
-        let mut migration = migration;
         let mut stored = Vec::new();
         for patched in changed {
             if patched.new_schema.is_active {
@@ -415,6 +409,8 @@ impl crate::database::DB {
             if self.update_version_in_place(txn, &patched).await? {
                 continue;
             }
+            // Every new version gets the lens, as Go gives it to each one.
+            let migration = migration.clone();
             // A new version is active unless the patch says otherwise.
             let activates = patched.new_schema.is_active || !patched.is_active_explicitly_set;
             if activates && !patched.new_schema.is_active {
@@ -435,7 +431,7 @@ impl crate::database::DB {
                         policy_bound: patched.policy_bound,
                         lens_store: lens_store.clone(),
                     },
-                    migration.take(),
+                    migration,
                 )
                 .await?,
             );
