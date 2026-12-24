@@ -19,6 +19,7 @@ pub mod auth;
 mod context;
 mod did;
 mod error;
+mod key_resolver;
 mod key_type;
 #[cfg(feature = "keyring-signing")]
 mod keyring_identity;
@@ -31,11 +32,13 @@ pub use context::IdentityContext;
 pub use crypto::KeyType;
 pub use did::{Did, DID_KEY_PREFIX};
 pub use error::{Error, Result};
+pub use key_resolver::{key_reference, ConfiguredKeys, KeyResolver, ResolvedKey};
 pub use key_type::IdentityKeyType;
 pub use raw::RawIdentity;
 pub use token::{
-    from_token, new_token, new_token_with_custom_claims, sign_claims, IdentityClaims,
-    TokenIdentity, DEFAULT_CLOCK_SKEW_SECONDS,
+    from_token, from_token_with_resolver, new_token, new_token_with_custom_claims,
+    new_token_with_format, sign_claims, IdentityClaims, TokenFormat, TokenIdentity,
+    DEFAULT_CLOCK_SKEW_SECONDS,
 };
 
 #[cfg(any(test, feature = "testing"))]

@@ -458,6 +458,8 @@ mod tests {
 
     #[test]
     fn a_signature_below_the_retry_floor_is_refused_without_sending_the_pin() {
+        // The order (retry count read before sending the PIN) is asserted in
+        // `DeviceLock::verify_pin`; `sign` calls this helper and is card-bound.
         struct PinCounter {
             retries: u8,
             checked: bool,

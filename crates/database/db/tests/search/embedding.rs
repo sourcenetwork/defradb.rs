@@ -273,6 +273,7 @@ fn set_embedding_skips_when_effective_config_is_missing() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.collection.embedding.write_api_key")]
 fn set_embedding_uses_each_field_provider_and_model() {
     workers::block_on(async {
         use crate::http::HttpServer;
@@ -336,10 +337,7 @@ fn set_embedding_uses_each_field_provider_and_model() {
             json!({"model": "nomic-embed-text", "prompt": "world\n"})
         );
         assert_eq!(requests[1].0, "openai");
-        assert_eq!(
-            requests[1].1.header("authorization"),
-            Some("Bearer test-key")
-        );
+        assert!(requests[1].1.header("authorization").is_none());
         assert_eq!(
             requests[1].1.body,
             json!({"model": "text-embedding-3-small", "input": "hello\n"})

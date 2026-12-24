@@ -18,7 +18,7 @@ Compatible with Go DefraDB v1.0.0-rc1. Full feature parity across CLI, HTTP API 
 ## Features
 
 - **GraphQL query engine** — queries, mutations, subscriptions, aggregates, explain - full coverage of the defradb test suite
-- **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc) (encrypted, over UDP): blocks move on direct peer sessions; update announcements and KMS key exchange go through hubs (`defradb hub`). A hub admits only the nodes it lists with `--member <peer-id>`; `--open` admits every node, as hubs did before members existed. `--diagnostics` serves a hub's counters, such as the peers it refused, at `GET /api/v1/hub/stats` (loopback by default)
+- **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc) (encrypted, over UDP): blocks move on direct peer sessions; update announcements and KMS key exchange go through hubs (`defradb hub`) or directly between connected peers when no hubs are configured. A hub admits only the nodes it lists with `--member <peer-id>`; `--open` admits every node, as hubs did before members existed. `--diagnostics` serves a hub's counters, such as the peers it refused, at `GET /api/v1/hub/stats` (loopback by default)
 - **Access control** — local Zanzibar engine, and remote via [`vera.rs`](https://github.com/sourcenetwork/vera.rs) (Commonware)
 - **Full-text search** — (rust only) BM25 ranking with language-aware tokenization
 - **Schema migration** — non-destructive evolution via WASM transforms (Lens)
@@ -170,9 +170,12 @@ Run clients for a card under one service account. On Unix the first client
 creates `/tmp/defradb-yubikey-<serial>.lock` with mode `0600`. For several
 accounts, an administrator can provision an empty root-owned regular file at
 that path with read access for the participating group. Never replace or
-remove the file while a client is running. Windows clients use the machine
-ProgramData known folder and require a single service account with access to
-the claim file. Other PC/SC tools do not observe these locks.
+remove the file while a client is running. Because the Unix claim lives in the
+shared temporary directory, any local account can pre-create that path and
+deny a claim; it can deny the card's use but cannot acquire the card. Windows
+clients use the machine ProgramData known folder and require a single service
+account with access to the claim file. Other PC/SC tools do not observe these
+locks.
 
 For node access control, run
 `defradb start --keyring-backend yubikey --identity 9c --node-acp-enable`

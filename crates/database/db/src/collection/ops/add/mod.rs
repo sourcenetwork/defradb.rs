@@ -63,7 +63,7 @@ impl crate::database::DB {
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
         let collections = query::sdl_parse::SdlParser::new(sdl)
             .with_known_collections(known_collections)
-            .with_kept_collections(kept)
+            .with_kept_collections(kept.clone())
             .with_cutters(self.options().cutters().clone())
             .parse()
             .map_err(|e| match e {
@@ -80,7 +80,7 @@ impl crate::database::DB {
             .iter()
             .map(|collection| schema::with_resolved_embeddings(collection, &node_defaults))
             .collect();
-        schema::definition_validation::validate_new_collections(&resolved)
+        schema::definition_validation::validate_new_collections_beside(&resolved, &kept)
             .map_err(AddCollectionError::Validation)?;
         self.check_policies(&collections).await?;
         self.check_policy_bindings(&collections).await?;
