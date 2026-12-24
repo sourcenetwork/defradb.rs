@@ -81,9 +81,10 @@ async fn listings_keep_the_embedded_description_shape_for_every_kind() {
             serde_json::to_value(scoped).unwrap()[0]["Description"],
             expected
         );
-        let Json(all) = go_list_all_indexes(State(state), ExtractIdentity::anonymous())
-            .await
-            .unwrap();
+        let Json(all) =
+            go_list_all_indexes(State(state), ExtractIdentity::anonymous(), HeaderMap::new())
+                .await
+                .unwrap();
         assert_eq!(
             serde_json::to_value(all).unwrap()["Book"][0]["Description"],
             expected
