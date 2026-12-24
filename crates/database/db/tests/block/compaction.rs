@@ -949,7 +949,10 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             evidence,
         };
 
-        let receiver = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
+        let mut receiver = DB::open(RegolithStore::in_memory().unwrap()).await.unwrap();
+        let bus: Arc<dyn events::Bus> = Arc::new(events::ChannelBus::new());
+        receiver.set_event_bus(bus.clone());
+        let receiver = Arc::new(receiver);
         receiver
             .add_collection(&RequestContext::ambient(), SDL)
             .await
@@ -962,6 +965,7 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             .await
             .unwrap()
             .doc_id;
+        let mut conflicts = bus.subscribe(&[events::EventName::UniqueIndexConflict]);
         let target = CheckpointStore::new(&receiver, TestAuthority);
         target
             .stage_car_checkpoint(&initial, &notice)
@@ -1034,6 +1038,15 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             )
             .await
             .unwrap();
+        let message = workers::timeout(std::time::Duration::from_secs(5), conflicts.recv())
+            .await
+            .expect("checkpoint conflict event")
+            .expect("subscription open");
+        let conflict = message.as_unique_index_conflict().unwrap();
+        let mut ids = [owner_id.to_string(), doc_id.to_string()];
+        ids.sort();
+        assert_eq!(conflict.winner_doc_id, ids[0]);
+        assert_eq!(conflict.unindexed_doc_id, ids[1]);
         {
             let txn = receiver.new_txn(true).await.unwrap();
             let system = txn.systemstore().unwrap();
@@ -1103,6 +1116,7 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             .restore_lww_checkpoint("Entry", &doc_id.to_string(), &intermediate, &cut)
             .await
             .unwrap();
+        assert!(conflicts.try_recv().is_err(), "replay repeated the conflict");
         {
             use query::{QueryExecutor, QueryRequest};
             let runner = query::QueryRunner::with_provider(
@@ -1113,7 +1127,7 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
                 r#"{ _documentUpdates(collection: "Entry", after: "0") { entries { docID } } }"#,
             )).await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
-            assert!(response.data.unwrap()["_documentUpdates"]["entries"].as_array().unwrap().iter().all(|row| row["docID"] != doc_id.to_string()));
+            assert_eq!(response.data.unwrap()["_documentUpdates"]["entries"], serde_json::json!([]));
         }
         assert_eq!(
             receiver
@@ -2186,12 +2200,15 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
             bytes: 4096,
         };
         let composite = &composite;
+        async fn refused_fetch(_: Cid, _: usize) -> db::Result<bytes::Bytes> {
+            panic!("denied reader requested a head")
+        }
         let fetch = |cid: Cid, _: usize| async move {
             assert_eq!(cid, cut);
             Ok(bytes::Bytes::from(composite.to_dag_cbor().unwrap()))
         };
         let denied = checkpoints
-            .recover_staged_lww("Entry", &doc_id, &missing, &cut, limits, fetch)
+            .recover_staged_lww("Entry", &doc_id, &missing, &cut, limits, refused_fetch)
             .await
             .unwrap_err();
         assert!(
@@ -2223,19 +2240,40 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
         )
         .await
         .unwrap();
-        acp.delete_actor_relationship(
-            &owner,
-            &reader,
-            "policy1",
-            "entries",
-            &doc_id,
-            "reader",
-            &[],
-        )
-        .await
-        .unwrap();
+        let revoke = || {
+            acp.delete_actor_relationship(
+                &owner,
+                &reader,
+                "policy1",
+                "entries",
+                &doc_id,
+                "reader",
+                &[],
+            )
+        };
+        let revoked = checkpoints
+            .recover_staged_lww(
+                "Entry",
+                &doc_id,
+                &missing,
+                &cut,
+                limits,
+                |cid, limit| async move {
+                    let head = fetch(cid, limit).await?;
+                    revoke().await.unwrap();
+                    Ok(head)
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            revoked
+                .to_string()
+                .contains("checkpoint document is not readable by this replica"),
+            "{revoked}"
+        );
         let denied = checkpoints
-            .recover_staged_lww("Entry", &doc_id, &missing, &cut, limits, fetch)
+            .recover_staged_lww("Entry", &doc_id, &missing, &cut, limits, refused_fetch)
             .await
             .unwrap_err();
         assert!(

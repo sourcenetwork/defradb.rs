@@ -314,6 +314,25 @@ pub struct LwwRestoreAccess {
     reader: Option<(Arc<dyn acp::DocumentACP>, identity::Did)>,
 }
 
+async fn require_local_reader(
+    txn: &crate::txn::DbTxn,
+    provider: &dyn acp::DocumentACP,
+    did: &identity::Did,
+    policy: &schema::PolicyDescription,
+    doc_id: &str,
+) -> Result<()> {
+    let scoped = provider.bind_transaction(txn.acpstore()?).ok_or_else(|| {
+        Error::Other("document ACP cannot join the checkpoint transaction".into())
+    })?;
+    require_registered_reader(
+        scoped.as_ref(),
+        &acp::Identity::Authenticated(did.clone()),
+        policy,
+        doc_id,
+    )
+    .await
+}
+
 async fn require_registered_reader(
     provider: &dyn acp::DocumentACP,
     identity: &acp::Identity,
@@ -378,7 +397,8 @@ where
     /// Get the exact blocks to fetch for a staged LWW restore.
     ///
     /// The caller supplies the document and collection version from the sync
-    /// request. A matching notice is verified again before returning its heads.
+    /// request. Check access before the transport can persist any requested
+    /// blocks. Installation independently checks for revocation during fetch.
     pub async fn staged_lww_restore_heads(
         &self,
         missing: &Cid,
@@ -405,6 +425,25 @@ where
         }
         if !heads.contains(cut) {
             return Err(Error::Other("checkpoint restore heads omit the cut".into()));
+        }
+        let collection = self
+            .db
+            .get_collection_by_version_id_full(collection_version)
+            .await?
+            .ok_or_else(|| Error::CollectionNotFound(collection_version.to_owned()))?;
+        let access = self
+            .prepare_lww_restore_access(collection.name(), doc_id, missing, cut)
+            .await?;
+        if access.version != collection_version {
+            return Err(Error::Other(
+                "checkpoint collection policy changed during restore".into(),
+            ));
+        }
+        if let (Some((provider, did)), Some(policy)) = (&access.reader, &access.policy) {
+            if provider.supports_transactions() {
+                let txn = self.db.new_txn(true).await?;
+                require_local_reader(&txn, provider.as_ref(), did, policy, doc_id).await?;
+            }
         }
         Ok(Some(heads.into_iter().collect()))
     }
@@ -626,20 +665,8 @@ where
                 Box::pin(async move {
                     if let (Some((provider, identity)), Some(policy)) = (&reader, &policy) {
                         if provider.supports_transactions() {
-                            let scoped =
-                                provider.bind_transaction(txn.acpstore()?).ok_or_else(|| {
-                                    Error::Other(
-                                        "document ACP cannot join the checkpoint transaction"
-                                            .into(),
-                                    )
-                                })?;
-                            require_registered_reader(
-                                scoped.as_ref(),
-                                &acp::Identity::Authenticated(identity.clone()),
-                                policy,
-                                &doc_id,
-                            )
-                            .await?;
+                            require_local_reader(txn, provider.as_ref(), identity, policy, &doc_id)
+                                .await?;
                         }
                     }
                     if !fetched.is_empty() {

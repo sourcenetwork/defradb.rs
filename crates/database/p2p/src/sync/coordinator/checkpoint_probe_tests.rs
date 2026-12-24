@@ -44,7 +44,7 @@ async fn fetch_with_verifier(root_only: bool, completed: bool, durable: bool) ->
         transport.set_early_success_completion(completion.clone());
     }
     let provider = PeerId::new("provider".to_owned());
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc".to_owned(),
         String::new(),
         String::new(),
@@ -56,10 +56,10 @@ async fn fetch_with_verifier(root_only: bool, completed: bool, durable: bool) ->
     let outcome = poll_fetch_blocks(
         &root,
         &[field],
-        &transport,
-        &local,
+        &DynTransport::from_transport(transport.clone()),
+        local.as_ref(),
         &provider,
-        &context,
+        &mut context,
         ClosureDepth::initial(),
     )
     .await;
@@ -142,7 +142,7 @@ async fn completed_root_probes_once(named_have: bool) {
     transport.set_early_success_completion(completion.clone());
     transport.set_root_only_replies();
     let provider = PeerId::new("provider".to_owned());
-    let context =
+    let mut context =
         DagFetchContext::new("doc".into(), String::new(), String::new(), provider.clone())
             .with_haves(if named_have { vec![have] } else { Vec::new() })
             .with_block_sync_completions(completion)
@@ -152,10 +152,10 @@ async fn completed_root_probes_once(named_have: bool) {
         poll_fetch_blocks_with_reply(
             &root,
             &[root],
-            &transport,
-            &local,
+            &DynTransport::from_transport(transport.clone()),
+            local.as_ref(),
             &provider,
-            &context,
+            &mut context,
             ClosureDepth::initial(),
             &mut completed_reply,
         )
@@ -166,10 +166,10 @@ async fn completed_root_probes_once(named_have: bool) {
         poll_fetch_blocks_with_reply(
             &root,
             &[gap],
-            &transport,
-            &local,
+            &DynTransport::from_transport(transport.clone()),
+            local.as_ref(),
             &provider,
-            &context,
+            &mut context,
             ClosureDepth::initial(),
             &mut completed_reply,
         )
@@ -214,7 +214,7 @@ async fn an_ordinary_deep_history_with_a_verifier_keeps_one_rooted_request() {
     let transport = TestTransport::new(local.clone(), RapidHashMap::default());
     transport.set_closure_provider(remote);
     let provider = PeerId::new("provider".into());
-    let context =
+    let mut context =
         DagFetchContext::new("doc".into(), String::new(), String::new(), provider.clone())
             .with_haves(vec![*have])
             .with_checkpoint_receiver(Arc::new(Receiver));
@@ -222,10 +222,10 @@ async fn an_ordinary_deep_history_with_a_verifier_keeps_one_rooted_request() {
         poll_fetch_blocks(
             root,
             &[blocks[10].0],
-            &transport,
-            &local,
+            &DynTransport::from_transport(transport.clone()),
+            local.as_ref(),
             &provider,
-            &context,
+            &mut context,
             ClosureDepth::initial()
         )
         .await,
@@ -340,7 +340,7 @@ async fn a_held_root_completed_reply_never_authorizes_a_probe() {
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
     transport.set_early_success_completion(completion.clone());
     let provider = PeerId::new("remote-peer".into());
-    let context =
+    let mut context =
         DagFetchContext::new("doc".into(), String::new(), String::new(), provider.clone())
             .with_haves(vec![root])
             .with_block_sync_completions(completion)
@@ -350,10 +350,10 @@ async fn a_held_root_completed_reply_never_authorizes_a_probe() {
         poll_fetch_blocks_with_reply(
             &root,
             &[child],
-            &transport,
-            &local,
+            &DynTransport::from_transport(transport.clone()),
+            local.as_ref(),
             &provider,
-            &context,
+            &mut context,
             ClosureDepth::initial(),
             &mut completed_reply,
         )
@@ -400,7 +400,7 @@ async fn an_exact_fetch_does_not_download_ancestors_when_the_receiver_has_a_have
     let transport = TestTransport::new(local.clone(), RapidHashMap::default());
     transport.set_closure_provider(remote);
     let provider = PeerId::new("provider".to_owned());
-    let context =
+    let mut context =
         DagFetchContext::new("doc".into(), String::new(), String::new(), provider.clone())
             .with_haves(vec![have])
             .with_checkpoint_receiver(Arc::new(Receiver));
@@ -408,10 +408,10 @@ async fn an_exact_fetch_does_not_download_ancestors_when_the_receiver_has_a_have
         poll_fetch_blocks(
             &cut,
             &[cut],
-            &transport,
-            &local,
+            &DynTransport::from_transport(transport.clone()),
+            local.as_ref(),
             &provider,
-            &context,
+            &mut context,
             ClosureDepth::EXACT,
         )
         .await,

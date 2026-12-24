@@ -3,6 +3,12 @@ frontier. Evidence is keyed by provider, spent only for that provider, and
 discarded when a new fetch attempt begins. Named haves never grant evidence.
 Rust: dag_fetcher.rs poll_fetch_blocks_with_reply and ProviderFetchState. -/
 namespace CheckpointProbeBudget
+-- DynTransport::block_sync_success_is_durable forwards the concrete guarantee.
+def landingDelay (durable : Bool) (grace : Nat) := if durable then 0 else grace
+-- A positive grace in poll_fetch_blocks_with_reply is skipped exactly for durable replies.
+theorem skips_grace (durable : Bool) (grace : Nat) (positive : grace ≠ 0) :
+    landingDelay durable grace = 0 ↔ durable = true := by
+  cases durable <;> simp [landingDelay, positive] -- Check both transport guarantees.
 -- Provider identifiers are compared by equality.
 abbrev Provider := Nat
 -- One request may probe when its provider has rooted-reply evidence; probing

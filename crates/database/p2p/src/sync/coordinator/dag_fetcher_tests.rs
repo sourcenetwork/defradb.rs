@@ -2213,6 +2213,7 @@ async fn checkpoint_recovery_fetches_only_certified_heads_of_a_reachable_cut() {
     });
     let transport = TestTransport::new(local.clone(), RapidHashMap::default());
     transport.set_closure_provider(remote);
+    let network = DynTransport::from_transport(transport.clone());
     let provider = PeerId::new("provider".to_owned());
     let context = DagFetchContext::new(
         "doc".to_owned(),
@@ -2222,17 +2223,29 @@ async fn checkpoint_recovery_fetches_only_certified_heads_of_a_reachable_cut() {
     )
     .with_checkpoint_receiver(receiver.clone());
 
-    assert!(
-        !recover_checkpoint(&root, &cut, &missing, &transport, &local, &provider, &context)
-            .await
-            .unwrap()
-    );
+    assert!(!recover_checkpoint(
+        &root,
+        &cut,
+        &missing,
+        &network,
+        local.as_ref(),
+        &provider,
+        &context
+    )
+    .await
+    .unwrap());
     assert!(!receiver.installed.load(Ordering::Acquire));
-    assert!(
-        recover_checkpoint(&root, &missing, &cut, &transport, &local, &provider, &context)
-            .await
-            .unwrap()
-    );
+    assert!(recover_checkpoint(
+        &root,
+        &missing,
+        &cut,
+        &network,
+        local.as_ref(),
+        &provider,
+        &context
+    )
+    .await
+    .unwrap());
     assert!(receiver.installed.load(Ordering::Acquire));
     assert_eq!(transport.sync_batches(), vec![vec![field]]);
     assert!(!local.has(&missing).await.unwrap());
@@ -2268,8 +2281,8 @@ async fn checkpoint_recovery_fetches_only_certified_heads_of_a_reachable_cut() {
                 &root,
                 &missing,
                 &cut,
-                &transport,
-                &local,
+                &network,
+                local.as_ref(),
                 &provider,
                 fetch_context
             )

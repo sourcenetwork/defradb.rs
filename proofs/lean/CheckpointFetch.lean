@@ -1,6 +1,11 @@
 -- In snapshot.rs recover_staged_lww, a fetched head belongs to the restore
 -- transaction. A refusal or rollback cannot publish it or remove an old head.
 namespace CheckpointFetch
+-- snapshot.rs staged_lww_restore_heads requires registration and read permission.
+def fetch (live readable : Bool) : Bool := live && readable
+-- A missing registration or denied read prevents a head request.
+theorem fetchAccess (live readable : Bool) : fetch live readable = true ↔ live = true ∧ readable = true := by
+  simp [fetch] -- Both checks must pass.
 -- A block is present if it was there before or the authorized restore committed.
 def present (prior allowed committed : Bool) : Bool := prior || (allowed && committed)
 -- Refusing a read leaves the blockstore unchanged.

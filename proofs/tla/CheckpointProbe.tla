@@ -13,6 +13,8 @@ EXTENDS Naturals, FiniteSets
 \* missing heads, or installation without a successful install
 \* (Bug = "noinstall"). Bug = "none" is the production guard set.
 CONSTANT Bug
+\* DynTransport::block_sync_success_is_durable forwards the transport's guarantee.
+Durable(flag) == IF Bug = "forgetDurability" THEN FALSE ELSE flag
 \* Both ordinary and compacted histories run with a checkpoint receiver present.
 \* Providers A and B are the two identities that can answer a fetch attempt.
 Providers == {"A", "B"}
@@ -24,6 +26,8 @@ VARIABLES phase, compacted, requests, resent, gap, headsLanded, installed,
           rootedDone, probed, haves, attempt, currentProvider, rootWasMissing,
           rootLanded, evidenceAvailable, rootedProvider, rootedAttempt,
           probeProvider, probeAttempt
+\* Once a reply completes, poll_fetch_blocks_with_reply waits only for non-durable transports.
+LandingGrace == rootedDone => (\A flag \in BOOLEAN : (~Durable(flag)) = (~flag))
 \* Every variable participates in the transition relation.
 vars == <<phase, compacted, requests, resent, gap, headsLanded, installed,
           rootedDone, probed, haves, attempt, currentProvider, rootWasMissing,

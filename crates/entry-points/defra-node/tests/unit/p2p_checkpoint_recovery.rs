@@ -296,6 +296,16 @@ async fn recover_pruned_document(proof_history: bool, branchable: bool, successi
                 .unwrap(),
             newer,
         );
+        let updates = advanced
+            .execute(
+                r#"{ _documentUpdates(collection: "User", after: "0") { entries { docID cid } } }"#,
+            )
+            .await;
+        assert!(updates.errors.is_empty(), "{:?}", updates.errors);
+        assert_eq!(
+            updates.data.unwrap()["_documentUpdates"]["entries"],
+            serde_json::json!([{"docID": doc_id, "cid": newer.to_string()}])
+        );
         let refused = restore_from(&sender, diverged, &doc_id, retired, limits)
             .await
             .unwrap_err();

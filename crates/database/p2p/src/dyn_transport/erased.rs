@@ -181,6 +181,8 @@ pub(super) trait ErasedTransport: Send + Sync + 'static {
         missing: Vec<Cid>,
     ) -> TransportFuture<'a, Result<QueryId>>;
 
+    fn block_sync_success_is_durable(&self) -> bool;
+
     fn sync_blocks_within<'a>(
         &'a self,
         root: Cid,
@@ -503,6 +505,10 @@ where
         missing: Vec<Cid>,
     ) -> TransportFuture<'a, Result<QueryId>> {
         <T as P2PTransport>::sync_blocks(self, root, providers, missing)
+    }
+
+    fn block_sync_success_is_durable(&self) -> bool {
+        <T as P2PTransport>::block_sync_success_is_durable(self)
     }
 
     fn sync_blocks_within<'a>(
