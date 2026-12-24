@@ -264,6 +264,20 @@ where
                 continue;
             }
         };
+        // A first version states its owner and is taken on its content;
+        // only a later one must carry the owner's signature.
+        if record.body.follows.is_none() {
+            match record.body.policy == policy {
+                true => pending.push((cid, bytes.to_vec(), record)),
+                false => received.rejected.push((
+                    cid.to_string(),
+                    format!(
+                        "collection version {cid} is refused: it does not name policy {policy}"
+                    ),
+                )),
+            }
+            continue;
+        }
         match record.signer() {
             Err(e) => received.rejected.push((
                 cid.to_string(),

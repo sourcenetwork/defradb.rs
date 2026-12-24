@@ -850,7 +850,11 @@ impl<'a> SdlParser<'a> {
         let policy = type_def.directives.policy.as_ref().map(|policy_config| {
             let mut policy =
                 schema::PolicyDescription::new(&policy_config.id, &policy_config.resource);
-            policy.owner = self.policy_owner.clone();
+            // The owner the directive names, else the one defining it.
+            policy.owner = policy_config
+                .owner
+                .clone()
+                .or_else(|| self.policy_owner.clone());
             policy.nonce = policy_config.nonce.clone();
             policy.revision = policy_config
                 .revision

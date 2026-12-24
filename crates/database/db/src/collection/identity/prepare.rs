@@ -98,8 +98,8 @@ impl PolicyIdentity {
         crate::access::dac::parse(&held.body.definition).map_err(AddCollectionError::Policy)
     }
 
-    /// Check every collection with a policy in `collections`, and sign its
-    /// first version as its owner.
+    /// Check every collection with a policy in `collections`, and record its
+    /// first version, which states its owner and nobody signs.
     pub(crate) fn sign_first_versions(
         &self,
         collections: &[CollectionVersion],
@@ -124,8 +124,9 @@ impl PolicyIdentity {
         collections: &[CollectionVersion],
         memo: Option<&PreparedInputMemo>,
     ) -> Result<Result<Vec<SignedVersion>, PreparedInputRequest>, AddCollectionError> {
+        // A first version is signed by nobody, so no signature is wanted.
+        let _ = memo;
         let mut signed = Vec::new();
-        let mut missing = None;
         if !self.enabled {
             return Ok(Ok(signed));
         }
@@ -142,11 +143,22 @@ impl PolicyIdentity {
             let Some(chain) = self.chains.get(&policy.id) else {
                 return Err(AddCollectionError::Policy(acp::policy_not_held(&policy.id)));
             };
-            let Some(publisher) = &self.publisher else {
-                return Err(AddCollectionError::Policy(format!(
-                    "a collection with a policy must be signed by its owner, but the node holds no key for the caller and has no identity of its own. Collection: {}",
-                    collection.name
-                )));
+            let owner = match &policy.owner {
+                Some(owner) => {
+                    identity::Did::new(owner.clone()).map_err(|e| {
+                        AddCollectionError::Policy(format!(
+                            "invalid owner '{owner}' of collection {}: {e}",
+                            collection.name
+                        ))
+                    })?;
+                    owner.clone()
+                }
+                None => {
+                    return Err(AddCollectionError::Policy(format!(
+                        "a collection with a policy names its owner, but the @policy directive names none, the request has no identity and the node has no identity of its own. Collection: {}",
+                        collection.name
+                    )))
+                }
             };
             let text = policy.revision.clone().unwrap_or_default();
             let revision: Cid = text.parse().map_err(|e| {
@@ -174,39 +186,20 @@ impl PolicyIdentity {
                 )
                 .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
             }
-            let body = VersionBody {
+            let record = super::genesis_record(VersionBody {
                 collection: collection.collection_id.clone(),
                 version: collection.version_id.clone(),
                 policy: policy.id.clone(),
                 resource: policy.resource_name.clone(),
                 revision,
                 follows: None,
-                owner: publisher.owner.clone(),
-            };
-            let record = match memo {
-                Some(memo) => {
-                    match CollectionVersionRecord::sign_prepared(body, &publisher.signer, memo)
-                        .map_err(|e| AddCollectionError::Policy(e.to_string()))?
-                    {
-                        Ok(record) => record,
-                        Err(request) => {
-                            missing.get_or_insert(request);
-                            continue;
-                        }
-                    }
-                }
-                None => CollectionVersionRecord::sign(body, &publisher.signer)
-                    .map_err(|e| AddCollectionError::Policy(e.to_string()))?,
-            };
+                owner,
+            });
             let (cid, bytes) = record
                 .block()
                 .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
             signed.push(SignedVersion { record, cid, bytes });
         }
-        // Every miss was noted as wanted, so one wave answers them all.
-        Ok(match missing {
-            Some(request) => Err(request),
-            None => Ok(signed),
-        })
+        Ok(Ok(signed))
     }
 }

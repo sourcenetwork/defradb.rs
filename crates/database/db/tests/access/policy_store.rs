@@ -438,3 +438,118 @@ fn a_signed_genesis_is_one_policy_wherever_it_is_submitted() {
     })
     .unwrap()
 }
+
+/// A collection's genesis states its owner and nobody signs it: two nodes
+/// that define the same schema naming a developer whose key neither holds
+/// define the same collection with the same first record. Naming the owner
+/// gives the namer nothing: a later version needs the owner's own signature,
+/// which a peer takes and refuses from anyone else.
+#[test]
+fn a_collection_naming_its_owner_is_the_same_collection_on_every_node() {
+    use db::access::dac::revision::{sign_genesis, DEFAULT_NONCE};
+    use db::access::exchange::PolicyBundle;
+    use db::collection::identity::{CollectionVersionRecord, VersionBody};
+    workers::block_on(async {
+        let developer = Signer::from_key_bytes(crypto::KeyType::Secp256k1, &[7; 32]).unwrap();
+        let policy = sign_genesis(&developer, DEFAULT_NONCE, FIRST).unwrap();
+        let sdl = format!(
+            r#"type Users @policy(id: "{}", resource: "doc", owner: "{}") {{ name: String }}"#,
+            policy.policy_id,
+            developer.did()
+        );
+        let (left, right) = (local_db(), local_db());
+        let mut added = Vec::new();
+        for (db, caller) in [(&left, 2), (&right, 3)] {
+            db.add_signed_dac_policy_as(&RequestContext::default(), &policy.record)
+                .await
+                .unwrap();
+            let collection = db.add_collection(&signed_by(caller), &sdl).await.unwrap();
+            added.push(collection[0].clone());
+        }
+        assert_eq!(added[0].collection_id, added[1].collection_id);
+        assert_eq!(added[0].version_id, added[1].version_id);
+        assert_eq!(
+            added[0].policy.as_ref().unwrap().owner.as_deref(),
+            Some(developer.did())
+        );
+        let lookups = [
+            left.policy_lookup(&policy.policy_id)
+                .await
+                .unwrap()
+                .unwrap(),
+            right
+                .policy_lookup(&policy.policy_id)
+                .await
+                .unwrap()
+                .unwrap(),
+        ];
+        let firsts: Vec<_> = lookups
+            .iter()
+            .map(|lookup| lookup.records.keys().copied().collect::<Vec<_>>())
+            .collect();
+        assert_eq!(firsts[0], firsts[1], "the genesis record is the same");
+        assert_eq!(
+            lookups[0].collections[&added[0].collection_id].owner,
+            developer.did()
+        );
+
+        let patch =
+            r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"age","Kind":"Int"}}]"#;
+        let refused = left
+            .patch_collection(&signed_by(2), patch, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("only the owner of collection Users publishes its versions"),
+            "{refused}"
+        );
+
+        let first = firsts[0][0];
+        let later = |signer: &Signer| {
+            let record = CollectionVersionRecord::sign(
+                VersionBody {
+                    collection: added[0].collection_id.clone(),
+                    version: added[0].version_id.clone(),
+                    policy: policy.policy_id.clone(),
+                    resource: "doc".to_owned(),
+                    revision: policy.cid,
+                    follows: Some(first),
+                    owner: developer.did().to_owned(),
+                },
+                signer,
+            )
+            .unwrap();
+            record.block().unwrap()
+        };
+        let bundle = |bytes: Vec<u8>| PolicyBundle {
+            policy_id: policy.policy_id.clone(),
+            versions: vec![serde_bytes::ByteBuf::from(bytes)],
+            ..PolicyBundle::default()
+        };
+        let mallory = Signer::from_key_bytes(crypto::KeyType::Secp256k1, &[8; 32]).unwrap();
+        let (forged, forged_bytes) = later(&mallory);
+        let received = right
+            .receive_policy_bundle(bundle(forged_bytes))
+            .await
+            .unwrap();
+        assert!(received.versions_stored.is_empty());
+        assert!(
+            received
+                .rejected
+                .iter()
+                .any(|(cid, reason)| *cid == forged.to_string()
+                    && reason.contains(&format!("is signed by {}", mallory.did()))),
+            "{:?}",
+            received.rejected
+        );
+        let (signed, signed_bytes) = later(&developer);
+        let received = right
+            .receive_policy_bundle(bundle(signed_bytes))
+            .await
+            .unwrap();
+        assert_eq!(received.versions_stored, vec![signed]);
+        assert!(received.rejected.is_empty(), "{:?}", received.rejected);
+    })
+    .unwrap()
+}

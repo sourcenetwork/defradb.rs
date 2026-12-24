@@ -12,7 +12,7 @@ mod prepare;
 mod store;
 mod view;
 
-pub use body::{CollectionVersionRecord, VersionBody};
+pub use body::{genesis_record, CollectionVersionRecord, VersionBody};
 pub(crate) use lookup::lookup_in;
 pub use lookup::{AcpDomain, PolicyLookup};
 pub(crate) use prepare::{PolicyIdentity, SignedVersion};

@@ -25,3 +25,20 @@ pub struct VersionBody {
 
 /// A collection version as stored and exchanged. A bump names one by CID.
 pub type CollectionVersionRecord = Signed<VersionBody>;
+
+/// The first version of a collection, `body`, as every node records it: it
+/// states its owner and is signed by nobody, so the same definition naming
+/// the same owner is the same record, with the same CID, everywhere. Its
+/// signature is empty and never verified.
+pub fn genesis_record(body: VersionBody) -> CollectionVersionRecord {
+    CollectionVersionRecord {
+        body,
+        signature: defra_core::block::Signature::new(
+            defra_core::block::SignatureHeader::new(
+                defra_core::block::SignatureType::EdDSA,
+                Vec::new(),
+            ),
+            Vec::new(),
+        ),
+    }
+}

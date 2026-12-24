@@ -268,6 +268,7 @@ pub(super) fn parse_policy_directive(directive: &Directive<'_, String>) -> Resul
         resource: resource.unwrap(),
         revision: string_arg(directive, "revision")?,
         nonce: string_arg(directive, "nonce")?,
+        owner: string_arg(directive, "owner")?,
     })
 }
 

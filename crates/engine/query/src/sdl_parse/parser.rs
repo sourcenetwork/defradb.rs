@@ -98,6 +98,9 @@ pub(super) struct PolicyConfig {
     pub(super) revision: Option<String>,
     /// The owner's nonce for the collection ID.
     pub(super) nonce: Option<String>,
+    /// The collection's owner, when the directive names one rather than
+    /// the identity defining it.
+    pub(super) owner: Option<String>,
 }
 
 #[derive(Debug)]

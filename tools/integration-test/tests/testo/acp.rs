@@ -22,6 +22,7 @@ mod dac {
         mod common;
         mod field_bindings;
         mod later_version;
+        mod named_owner;
         mod not_branchable;
         mod owner;
         mod start_revision;
