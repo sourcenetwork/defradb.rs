@@ -1,15 +1,15 @@
 //! A mock of the core's client API for testing the HTTP handlers: it records
 //! every call it is made with and answers each with a fixed result.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use db::backup::{BackupError, ImportHost, ImportStats};
+use db::backup::{BackupError, BackupUpload};
 use db::{DocRelationship, RelationshipChange, Result};
 use defra_core::RequestContext;
 use identity::Did;
 use kovan::Atom;
-use query::QueryRequest;
 use schema::{CollectionSelector, CollectionVersion};
 
 use super::update_vec;
@@ -34,11 +34,23 @@ pub struct MockCall {
 pub struct MockClient {
     calls: Atom<Vec<MockCall>>,
     refreshes: Atom<Vec<CollectionSelector>>,
-    backup: Atom<String>,
+    /// The file an export answers with, the last import's once one ran.
+    backup: Arc<Atom<Vec<u8>>>,
     document_acp: bool,
     allowed: bool,
     added: AtomicUsize,
-    imported_on_worker: AtomicBool,
+    /// Whether the node holds any collection an export names.
+    collections: bool,
+    /// Where a store backup create or purge waits, once one is set.
+    store_backup_gate: Option<StoreBackupGate>,
+}
+
+/// A store backup create or purge sets `entered`, then waits for `release`:
+/// a backup as long as a test needs.
+#[derive(Debug, Clone)]
+pub struct StoreBackupGate {
+    pub entered: Arc<regolith::sync::Event>,
+    pub release: Arc<regolith::sync::Event>,
 }
 
 impl Default for MockClient {
@@ -54,12 +66,26 @@ impl MockClient {
         Self {
             calls: Atom::new(Vec::new()),
             refreshes: Atom::new(Vec::new()),
-            backup: Atom::new(r#"{"Users": [{"_docID": "bae-123", "name": "Alice"}]}"#.into()),
+            backup: Arc::new(Atom::new(b"backup".to_vec())),
             document_acp: true,
             allowed: true,
             added: AtomicUsize::new(0),
-            imported_on_worker: AtomicBool::new(false),
+            collections: true,
+            store_backup_gate: None,
         }
+    }
+
+    /// This client on a node holding no collection: an export that names one
+    /// is refused.
+    pub fn without_collections(mut self) -> Self {
+        self.collections = false;
+        self
+    }
+
+    /// This client's store backup creates and purges waiting at `gate`.
+    pub fn with_store_backup_gate(mut self, gate: StoreBackupGate) -> Self {
+        self.store_backup_gate = Some(gate);
+        self
     }
 
     /// This client on a node without document ACP.
@@ -97,9 +123,11 @@ impl MockClient {
         self.added.load(Ordering::Relaxed)
     }
 
-    /// Whether the last import ran on a database worker.
-    pub fn imported_on_worker(&self) -> bool {
-        self.imported_on_worker.load(Ordering::SeqCst)
+    async fn hold_store_backup(&self) {
+        if let Some(gate) = &self.store_backup_gate {
+            gate.entered.set();
+            gate.release.wait().await;
+        }
     }
 
     fn record(
@@ -119,17 +147,6 @@ impl MockClient {
         };
         update_vec(&self.calls, |calls| calls.push(call.clone()));
     }
-}
-
-/// The JSON `data` holds, pretty when asked.
-fn exported(data: String, pretty: bool) -> Result<String> {
-    if !pretty {
-        return Ok(data);
-    }
-    let parsed: serde_json::Value = serde_json::from_str(&data)
-        .map_err(|error| BackupError::Export(format!("invalid JSON: {error}")))?;
-    serde_json::to_string_pretty(&parsed)
-        .map_err(|error| BackupError::Export(format!("failed to serialize: {error}")).into())
 }
 
 #[async_trait]
@@ -178,38 +195,68 @@ impl db::Client for MockClient {
         Ok(())
     }
 
+    async fn may_export_backup(&self, context: &RequestContext) -> Result<()> {
+        self.record("may_export_backup", context, &[]);
+        Ok(())
+    }
+
     async fn export_backup(
         &self,
         context: &RequestContext,
-        collections: &[String],
-        pretty: bool,
-    ) -> Result<String> {
-        let names: Vec<_> = collections.iter().map(|name| Some(name.as_str())).collect();
+        options: db::backup::ExportOptions,
+    ) -> Result<db::backup::BackupStream> {
+        let names: Vec<_> = options
+            .collections
+            .iter()
+            .map(|name| Some(name.as_str()))
+            .collect();
         self.record("export_backup", context, &names);
-        exported(self.backup.load_clone(), pretty)
+        if let (false, Some(name)) = (self.collections, options.collections.first()) {
+            return Err(BackupError::CollectionNotFound(name.clone()).into());
+        }
+        Ok(db::backup::BackupStream::from_bytes(
+            self.backup.load_clone(),
+        ))
     }
 
-    /// Validates `data`, sends one write through `host` and keeps `data` as
-    /// the backup.
-    async fn import_backup(
+    /// Keeps the file the caller sends as the backup an export answers with.
+    async fn import_backup(&self, context: &RequestContext) -> Result<BackupUpload> {
+        self.record("import_backup", context, &[]);
+        let backup = Arc::clone(&self.backup);
+        Ok(BackupUpload::gathering(move |file| {
+            backup.store(file);
+            Ok(())
+        }))
+    }
+
+    async fn create_store_backup(
         &self,
         context: &RequestContext,
-        host: &dyn ImportHost,
-        data: &str,
-    ) -> Result<ImportStats> {
-        self.record("import_backup", context, &[]);
-        self.imported_on_worker
-            .store(workers::on_worker(), Ordering::SeqCst);
-        let parsed: serde_json::Value = serde_json::from_str(data)
-            .map_err(|error| BackupError::Import(format!("invalid JSON: {error}")))?;
-        host.run(QueryRequest::new("{ users { name } }")).await;
-        let mut stats = ImportStats::default();
-        for (collection, documents) in parsed.as_object().into_iter().flatten() {
-            stats.collections_affected.push(collection.clone());
-            stats.documents_imported += documents.as_array().map_or(0, Vec::len) as u64;
-        }
-        self.backup.store(data.to_owned());
-        Ok(stats)
+    ) -> Result<db::backup::ListedStoreBackup> {
+        self.record("create_store_backup", context, &[]);
+        self.hold_store_backup().await;
+        Ok(db::backup::ListedStoreBackup::Readable(
+            db::backup::StoreBackup {
+                id: 1,
+                created_at: 0,
+                files: 0,
+                bytes: 0,
+            },
+        ))
+    }
+
+    async fn list_store_backups(
+        &self,
+        context: &RequestContext,
+    ) -> Result<Vec<db::backup::ListedStoreBackup>> {
+        self.record("list_store_backups", context, &[]);
+        Ok(Vec::new())
+    }
+
+    async fn purge_store_backups(&self, context: &RequestContext, _keep: usize) -> Result<()> {
+        self.record("purge_store_backups", context, &[]);
+        self.hold_store_backup().await;
+        Ok(())
     }
 
     async fn print_dump(&self, context: &RequestContext) -> Result<Vec<String>> {

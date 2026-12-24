@@ -49,7 +49,7 @@ fn a_sample_archive_is_written() {
 
     let genesis = record_cid(b"genesis").expect("cid");
     let collection = record_cid(b"collection").expect("cid");
-    let record = Record::Doc(DocRecord::new(genesis, collection, vec![genesis]));
+    let record = Record::Doc(DocRecord::new(genesis, collection, vec![genesis], None));
     chunks.extend(writer.record(&record).expect("record"));
     chunks.extend(writer.finish().expect("finish").chunks);
 

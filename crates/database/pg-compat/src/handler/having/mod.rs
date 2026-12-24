@@ -1,35 +1,66 @@
 mod aggregate;
 mod average;
 mod bind;
+mod decimal;
 mod expression;
+mod join;
+mod memory;
 mod pattern;
-pub(super) mod plan;
+mod plan;
 mod value;
 
-use crate::identifier::FoldedIdent as _;
 use identity::auth::Caller;
 use pgwire::api::results::{FieldInfo, Response};
 use pgwire::api::Type;
 use pgwire::error::{PgWireError, PgWireResult};
-use schema::FieldKind;
+use query::{QueryRequest, TransactionGuard};
+use schema::{FieldDescription, FieldKind};
 use serde_json::Value;
-use sqlparser::ast::{Query, SetExpr, TableFactor};
+use sqlparser::ast::{Query, Select, SetExpr, TableFactor};
 
 use super::{pg_error, DefraQueryHandler};
+use crate::bridge::join::{alias_name, has_joins};
+use memory::Budget;
 use plan::Plan;
 
+/// Rows asked for at once. The byte budget also bounds each page.
+const PAGE_ROWS: usize = 1000;
+
 pub(super) struct Input {
+    /// Which relation of the FROM clause holds the field.
+    pub slot: usize,
     pub source: String,
     pub field: String,
     pub datatype: Type,
 }
 
+struct Source {
+    table: String,
+    /// A view's rows have no document IDs to page by.
+    view: bool,
+    inputs: Vec<Input>,
+}
+
+/// Whether a row holds this field's own value, not another document.
+fn has_values(field: &FieldDescription) -> bool {
+    field.kind.is_scalar() || matches!(field.kind, FieldKind::ScalarArray(_))
+}
+
+fn selected(query: &Query) -> PgWireResult<&Select> {
+    match crate::bridge::unwrap_query(query).body.as_ref() {
+        SetExpr::Select(select) => Ok(select),
+        _ => Err(bind::unsupported("HAVING requires SELECT")),
+    }
+}
+
 impl DefraQueryHandler {
-    async fn having_inputs(&self, query: &Query) -> PgWireResult<(String, Vec<Input>)> {
-        let query = crate::bridge::unwrap_query(query);
-        let SetExpr::Select(select) = query.body.as_ref() else {
-            return Err(bind::unsupported("HAVING requires SELECT"));
-        };
+    async fn having_source(
+        &self,
+        query: &Query,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Source> {
+        let select = selected(query)?;
         if select.from.len() != 1 {
             return Err(bind::unsupported("HAVING requires exactly one FROM source"));
         }
@@ -39,10 +70,10 @@ impl DefraQueryHandler {
         let table = crate::bridge::object_name_to_string(name);
         let source = alias
             .as_ref()
-            .map(|alias| alias.name.folded())
+            .map(|alias| alias_name(&alias.name).into_owned())
             .unwrap_or_else(|| table.clone());
         let collection = self
-            .collections
+            .statement_collections(txn_id, caller)?
             .get_collection(&table)
             .await
             .map_err(|error| PgWireError::ApiError(Box::new(error)))?
@@ -50,26 +81,32 @@ impl DefraQueryHandler {
         let inputs = collection
             .fields
             .iter()
-            .filter(|field| {
-                field.kind.is_scalar() || matches!(&field.kind, FieldKind::ScalarArray(_))
-            })
+            .filter(|field| has_values(field))
             .map(|field| Input {
+                slot: 0,
                 source: source.clone(),
                 field: field.name.clone(),
                 datatype: crate::types::field_kind_to_pg_type(&field.kind),
             })
             .collect();
-        Ok((table, inputs))
+        Ok(Source {
+            table,
+            view: collection.query.is_some(),
+            inputs,
+        })
     }
 
-    pub(super) async fn describe_having(&self, query: &Query) -> PgWireResult<Vec<FieldInfo>> {
-        if let SetExpr::Select(select) = crate::bridge::unwrap_query(query).body.as_ref() {
-            if crate::bridge::join::has_joins(select) {
-                return self.describe_join_having(query).await;
-            }
+    pub(super) async fn describe_having(
+        &self,
+        query: &Query,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Vec<FieldInfo>> {
+        if has_joins(selected(query)?) {
+            return self.describe_join_having(query, txn_id, caller).await;
         }
-        let (_, inputs) = self.having_inputs(query).await?;
-        Plan::describe(query, &inputs)
+        let source = self.having_source(query, txn_id, caller).await?;
+        Plan::describe(query, &source.inputs, None)
     }
 
     pub(super) async fn handle_having(
@@ -78,18 +115,49 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        if let SetExpr::Select(select) = crate::bridge::unwrap_query(query).body.as_ref() {
-            if crate::bridge::join::has_joins(select) {
-                return self.handle_join_having(query, txn_id, caller).await;
+        // Every page reads one snapshot: the session's transaction, or a
+        // read-only one that ends with this statement.
+        let guard;
+        let snapshot;
+        let txn_id = match txn_id {
+            Some(id) => id,
+            None => {
+                guard = TransactionGuard::begin_as(
+                    self.executor.as_ref(),
+                    super::session_context(caller),
+                    true,
+                )
+                .await
+                .map_err(|error| pg_error("XX000", error.to_string()))?;
+                snapshot = guard.handle().map(ToString::to_string).unwrap_or_default();
+                &snapshot
             }
+        };
+        if has_joins(selected(query)?) {
+            return self.handle_join_having(query, txn_id, caller).await;
         }
-        let (table, inputs) = self.having_inputs(query).await?;
-        let mut plan = Plan::bind(query, &inputs)?;
-        if plan.returns_no_rows() {
-            return plan.finish();
+        let source = self.having_source(query, Some(txn_id), caller).await?;
+        let mut plan = Plan::bind(query, &source.inputs, None)?;
+        let mut budget = Budget(self.join_memory_bytes);
+        if !plan.returns_no_rows() {
+            self.push_rows(&source, &mut plan, &mut budget, txn_id, caller)
+                .await?;
         }
+        plan.finish(budget).await
+    }
+
+    async fn push_rows(
+        &self,
+        source: &Source,
+        plan: &mut Plan,
+        budget: &mut Budget,
+        txn_id: &str,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<()> {
+        let table = &source.table;
         let slots = plan.input_slots();
-        let fields = inputs
+        let fields = source
+            .inputs
             .iter()
             .enumerate()
             .filter(|(index, _)| slots.contains(index))
@@ -97,25 +165,45 @@ impl DefraQueryHandler {
             .collect::<Vec<_>>()
             .join(" ");
         let fields = if fields.is_empty() { "_docID" } else { &fields };
-        let graphql = format!("query {{ {table} {{ {fields} }} }}");
-        let response = self.execute_graphql(&graphql, txn_id, caller).await?;
-        if response.has_errors() {
-            return Err(pg_error("XX000", super::format_errors(&response.errors)));
-        }
-        if let Some(rows) = response
-            .data
-            .as_ref()
-            .and_then(|data| data.get(&table))
-            .and_then(Value::as_array)
-        {
-            for doc in rows {
-                let row = inputs
+        let mut after = String::new();
+        loop {
+            let graphql = if source.view {
+                format!("query {{ {table} {{ {fields} }} }}")
+            } else {
+                format!(
+                    "query {{ _cursor {{ {table}(first: {PAGE_ROWS}{after}) {{ {fields} }} \
+                     _pageInfo {{ hasNext endCursor }} }} }}"
+                )
+            };
+            let mut request = Self::session_request(QueryRequest::new(graphql), caller);
+            request.context = request.context.with_result_memory_bytes(budget.0);
+            let response =
+                Self::execute_request_on(self.executor.as_ref(), request, Some(txn_id)).await?;
+            if response.has_errors() {
+                if response
+                    .errors
+                    .iter()
+                    .any(|error| error.code() == Some(query::limits::RESULT_MEMORY_EXCEEDED))
+                {
+                    return Err(Budget::exceeded());
+                }
+                return Err(pg_error("XX000", super::format_errors(&response.errors)));
+            }
+            let data = response.data.unwrap_or_default();
+            let page = if source.view { &data } else { &data["_cursor"] };
+            for doc in page[table.as_str()].as_array().into_iter().flatten() {
+                let row = source
+                    .inputs
                     .iter()
                     .map(|input| doc.get(&input.field).cloned().unwrap_or(Value::Null))
                     .collect::<Vec<_>>();
-                plan.push(&row)?;
+                plan.push(&row, budget)?;
+            }
+            let info = &page["_pageInfo"];
+            match info["endCursor"].as_str() {
+                Some(end) if info["hasNext"] == true => after = format!(", after: \"{end}\""),
+                _ => return Ok(()),
             }
         }
-        plan.finish()
     }
 }

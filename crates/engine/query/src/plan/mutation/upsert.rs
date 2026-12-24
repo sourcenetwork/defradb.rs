@@ -439,7 +439,7 @@ impl UpsertNode {
         // Map each field from the document
         for (field_name, field_value) in document.values() {
             if let Some(index) = self.document_mapping.first_index_of_name(field_name) {
-                let json_value = normal_value_to_json(field_value.value());
+                let json_value = normal_value_to_json(field_value.value())?;
                 doc.set(index, json_value);
             }
         }
@@ -548,13 +548,17 @@ impl PlanNode for UpsertNode {
             return Ok(false);
         }
 
-        self.current_doc = self.upserted_docs[self.position].deep_clone();
+        self.current_doc = std::mem::take(&mut self.upserted_docs[self.position]);
         self.position += 1;
         Ok(true)
     }
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

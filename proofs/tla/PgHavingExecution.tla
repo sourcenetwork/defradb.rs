@@ -1,81 +1,116 @@
 ---------------- MODULE PgHavingExecution ----------------
-\* Two groups arrive one row at a time; only complete groups may pass HAVING.
-\* The count column, distinct count and filtered count have different identities.
-\* A duplicate output label must never select the other expression's value.
-\* Rust: crates/database/pg-compat/src/handler/having/aggregate.rs accumulate.
-\* Rust: crates/database/pg-compat/src/handler/having/plan.rs finish.
-\* Joined paths feed these same accumulators through crates/database/pg-compat/src/handler/query_join/having.rs.
-EXTENDS Naturals, Sequences
-\* Every negative control removes just one execution contract.
+\* A clerk counts four rows that arrive two at a time and fall into two groups.
+\* Only a group whose rows were all counted may be tested by HAVING, and LIMIT
+\* applies to the groups that pass. The clerk may never hold more than one page
+\* of rows, and pays from a fixed allowance for each group and each different
+\* value kept. Two columns carry the same label; HAVING must test the aggregate
+\* the client wrote, not the first column with that label.
+\* This model does not cover parsing, arithmetic, ORDER BY or concurrent writers:
+\* the pages all read one snapshot.
+\* Rust: crates/database/pg-compat/src/handler/having/mod.rs push_rows fetches the pages.
+\* Rust: crates/database/pg-compat/src/handler/having/bind.rs Binder::function gives aggregates slots.
+\* Rust: crates/database/pg-compat/src/handler/having/aggregate.rs Aggregate::accumulate counts a row.
+\* Rust: crates/database/pg-compat/src/handler/having/plan.rs Plan::push, Plan::finish.
+EXTENDS Naturals, Sequences, FiniteSets
+\* Every negative control removes just one guard from the steps below.
 CONSTANT Bug
-\* Track input progress, the accumulated counts and the final output.
-VARIABLES next, counts, output, finished, identity, nonnull, distinct, filtered
+\* The page in hand, the next row to fetch, the rows counted, both groups'
+\* counters, the allowance and what was paid from it, and the answer.
+VARIABLES page, cursor, done, counts, seen, budget, paid, failed, output, finished, tested
 \* List every state component for stuttering steps.
-vars == <<next, counts, output, finished, identity, nonnull, distinct, filtered>>
-\* Group A has two rows; B has one. LIMIT one belongs after HAVING count > one.
-Input == <<1, 1, 2>>
-\* Start before the first row, with no groups or projected values yet.
-Init == /\ next = 1 /\ counts = <<0, 0>> /\ output = <<>> /\ finished = FALSE
-        /\ identity = 1 /\ nonnull = 2 /\ distinct = 1 /\ filtered = 0
-\* A page adds its row to the owning group without consuming output LIMIT.
-Read == /\ ~finished /\ next <= Len(Input)
-        /\ counts' = [counts EXCEPT ![Input[next]] = @ + 1]
-        /\ next' = next + 1
-        /\ UNCHANGED <<output, finished, identity, nonnull, distinct, filtered>>
-\* Finish only after all rows; every identity keeps its own null/distinct/filter semantics.
-Finish == /\ ~finished /\ (next > Len(Input) \/ (Bug = "window" /\ next = 2))
-          /\ output' = IF counts[1] > 1 THEN <<1>> ELSE <<>>
-          /\ finished' = TRUE /\ identity' = IF Bug = "alias" THEN 3 ELSE 1
-          /\ nonnull' = IF Bug = "null" THEN 3 ELSE 2
-          /\ distinct' = IF Bug = "distinct" THEN 2 ELSE 1
-          /\ filtered' = IF Bug = "filter" THEN 3 ELSE 0
-          /\ UNCHANGED <<next, counts>>
-\* The actors either read another row or finish the query.
-Next == Read \/ Finish
-\* Parentheses do not truncate the ordered groups before an outer offset.
-Candidates == IF Bug = "early-limit" THEN <<1, 2>> ELSE <<1, 2, 3>>
-\* Skipping one group must still leave two for LIMIT 2.
-CombinedPage == finished => Tail(Candidates) = <<2, 3>>
-\* Only a nonempty page may ask the implicit group for a projection.
-Project(limit) == limit > 0 \/ Bug = "project-zero"
-\* LIMIT 0 cannot cause an expression error in an unrequested row.
-EmptyPage == finished => ~Project(0)
-\* A cast or wildcard translated as a literal can drop the first matching row.
-Source(kind) == IF Bug = kind THEN Tail(Input) ELSE Input
-\* Both matching rows must reach the SQL filter before counting.
-SqlFilter == finished => \A kind \in {"cast", "pattern"} : SelectSeq(Source(kind), LAMBDA x : x = 1) = <<1, 1>>
-\* The outer page skips group A after HAVING, leaving no rows.
-OuterPage == IF Bug = "unwrap" THEN output ELSE IF output = <<>> THEN <<>> ELSE Tail(output)
-\* Removing parentheses must not remove the client's OFFSET.
-OuterWindow == finished => OuterPage = <<>>
-\* NULL NOT LIKE a pattern is unknown, not a successful comparison.
-NullLike == IF Bug = "negate-null" THEN "true" ELSE "unknown"
-\* Unknown cannot admit the group, even when the operator is negated.
-NullRejected == finished => NullLike = "unknown"
-\* In 'a!%' ESCAPE '!', the percent sign is a literal, not a wildcard.
-PercentToken == IF Bug = "drop-escape" THEN "wildcard" ELSE "literal"
-\* A quoted percent cannot match the suffix of 'abc'.
-QuotedPercent == finished => PercentToken = "literal"
-\* Rust: crates/database/pg-compat/src/handler/having/expression.rs Expression::evaluate
-\* calls pattern.rs escape_char before matching. Model the two possible errors separately.
-LikeResult(hasPattern, hasValue, invalid, dangling) ==
-    IF ~hasPattern /\ Bug # "early-escape" THEN "unknown" \* No pattern to prepare.
-    ELSE IF ~hasValue /\ Bug = "late-escape" THEN "unknown" \* Bug: hide a bad escape.
-    ELSE IF invalid THEN "invalid" \* Preparing the pattern checks escape length.
-    ELSE IF ~hasValue /\ Bug # "early-match" THEN "unknown" \* No text to match.
-    ELSE IF dangling THEN "dangling" ELSE "matched" \* Matching reads the final character.
-\* A bad escape is visible with missing text but not with a missing pattern.
-EscapeOrder == finished =>
-    /\ LikeResult(FALSE, TRUE, TRUE, FALSE) = "unknown" \* NULL pattern skips preparation.
-    /\ LikeResult(TRUE, FALSE, TRUE, FALSE) = "invalid" \* NULL text cannot hide this error.
-    /\ LikeResult(TRUE, FALSE, FALSE, TRUE) = "unknown" \* NULL text skips matching.
-    /\ LikeResult(TRUE, TRUE, FALSE, TRUE) = "dangling" \* Present text reaches the matcher.
-\* Duplicate labels cannot redirect expression lookup to COUNT(*)'s slot.
-Identity == finished => identity = 1
-\* Nulls, distinctness and FILTER are three separate count decisions.
-CountSemantics == finished => nonnull = 2 /\ distinct = 1 /\ filtered = 0
-\* The complete group A survives; limiting its input rows instead would lose it.
+vars == <<page, cursor, done, counts, seen, budget, paid, failed, output, finished, tested>>
+\* The group of each row: three rows belong to group one and one to group two.
+Input == <<1, 1, 1, 2>>
+\* Zero stands for SQL NULL in the counted column.
+Null == 0
+\* Group one holds a seven, a NULL and the same seven again.
+Cell == <<7, Null, 7, 7>>
+\* The FILTER predicate accepts only the first row of group one and group two's row.
+Passes == <<TRUE, FALSE, FALSE, TRUE>>
+\* COUNT(*), COUNT(v), COUNT(DISTINCT v) and COUNT(v) FILTER each have a slot.
+Slots == {"star", "value", "distinct", "filtered"}
+\* A page holds at most two rows.
+PageRows == 2
+\* SELECT COUNT(*) AS x, COUNT(v) AS x: one label, two aggregates.
+Projection == <<[label |-> "x", slot |-> "star"], [label |-> "x", slot |-> "value"]>>
+\* HAVING COUNT(v) = 2 names the second aggregate.
+Wanted == "value"
+\* Find the slot by the whole aggregate. The planted bug takes the first equal label.
+Bound == IF Bug = "alias"
+         THEN Projection[CHOOSE i \in DOMAIN Projection :
+                Projection[i].label = "x" /\ \A j \in 1..(i - 1) : Projection[j].label # "x"].slot
+         ELSE Wanted
+\* Nothing is fetched or counted yet; try an allowance that is one short and one that fits.
+Init == /\ page = <<>> /\ cursor = 1 /\ done = 0
+        /\ counts = [g \in {1, 2} |-> [s \in Slots |-> 0]]
+        /\ seen = [g \in {1, 2} |-> {}]
+        /\ budget \in {3, 4} /\ paid = 0 /\ failed = FALSE
+        /\ output = <<>> /\ finished = FALSE /\ tested = 0
+\* Ask for the next page only once the last one is used up.
+Fetch == /\ ~finished /\ ~failed /\ page = <<>> /\ cursor <= Len(Input)
+         \* The planted bug asks for the whole collection at once.
+         /\ LET last == IF Bug = "whole" THEN Len(Input)
+                        ELSE IF cursor + PageRows - 1 < Len(Input) THEN cursor + PageRows - 1
+                        ELSE Len(Input)
+            IN /\ page' = [i \in 1..(last - cursor + 1) |-> cursor + i - 1]
+               /\ cursor' = last + 1
+         /\ UNCHANGED <<done, counts, seen, budget, paid, failed, output, finished, tested>>
+\* Whether this row reaches COUNT(v) and the aggregates built on it.
+Present(row) == Cell[row] # Null \/ Bug = "null"
+\* Whether COUNT(DISTINCT v) has not kept this value yet.
+New(row) == Present(row) /\ (Cell[row] \notin seen[Input[row]] \/ Bug = "distinct")
+\* Whether the FILTER clause admits this row.
+Admitted(row) == Present(row) /\ (Passes[row] \/ Bug = "filter")
+\* A group is kept from its first row on.
+Kept(group) == counts[group]["star"] > 0
+\* What keeping this row's group and value costs. The planted bug forgets the value.
+Cost(row) == (IF Kept(Input[row]) THEN 0 ELSE 1)
+             + (IF New(row) /\ Bug # "uncharged" THEN 1 ELSE 0)
+\* Count the page's next row in its group, or stop when the allowance cannot pay for it.
+Read == /\ ~finished /\ ~failed /\ page # <<>>
+        /\ LET row == Head(page)
+               group == Input[row]
+               one(yes) == IF yes THEN 1 ELSE 0
+           IN IF paid + Cost(row) > budget
+              THEN failed' = TRUE /\ UNCHANGED <<page, done, counts, seen, paid>>
+              ELSE /\ failed' = FALSE /\ page' = Tail(page) /\ done' = done + 1
+                   /\ paid' = paid + Cost(row)
+                   /\ counts' = [counts EXCEPT ![group] =
+                        [star |-> @["star"] + 1,
+                         value |-> @["value"] + one(Present(row)),
+                         distinct |-> @["distinct"] + one(New(row)),
+                         filtered |-> @["filtered"] + one(Admitted(row))]]
+                   /\ seen' = IF New(row) THEN [seen EXCEPT ![group] = @ \cup {Cell[row]}] ELSE seen
+        /\ UNCHANGED <<cursor, budget, output, finished, tested>>
+\* HAVING COUNT(v) = 2 LIMIT 1, after every row. The planted bug spends LIMIT on input rows.
+Finish == /\ ~finished /\ ~failed
+          /\ (page = <<>> /\ cursor > Len(Input)) \/ (Bug = "window" /\ done = 2)
+          /\ LET kept == SelectSeq(<<1, 2>>, LAMBDA g : counts[g][Bound] = 2)
+             IN output' = IF kept = <<>> THEN <<>> ELSE <<Head(kept)>>
+          /\ tested' = counts[1][Bound] /\ finished' = TRUE
+          /\ UNCHANGED <<page, cursor, done, counts, seen, budget, paid, failed>>
+\* The clerk fetches a page, counts a row or answers.
+Next == Fetch \/ Read \/ Finish
+\* The rows of one group counted so far.
+Rows(group) == {row \in 1..done : Input[row] = group}
+\* HAVING tested the aggregate the client wrote, whatever its column is called.
+Identity == finished => tested = counts[1][Wanted]
+\* Each counter equals its definition over the rows read: all rows, the rows with
+\* a value, the different values, and the rows with a value that pass FILTER.
+CountSemantics == \A g \in {1, 2} :
+    /\ counts[g]["star"] = Cardinality(Rows(g))
+    /\ counts[g]["value"] = Cardinality({row \in Rows(g) : Cell[row] # Null})
+    /\ counts[g]["distinct"] = Cardinality({Cell[row] : row \in Rows(g)} \ {Null})
+    /\ counts[g]["filtered"] = Cardinality({row \in Rows(g) : Cell[row] # Null /\ Passes[row]})
+\* The complete group one passes; limiting its input rows instead would lose it.
 WindowAfterHaving == finished => output = <<1>>
-\* Weak fairness ensures every finite input query eventually finishes.
-Spec == Init /\ [][Next]_vars /\ WF_vars(Read) /\ WF_vars(Finish)
+\* The clerk never holds more than one page of rows.
+OnePage == Len(page) <= PageRows
+\* Everything kept was paid for and fits the allowance.
+WithinBudget == Cardinality({g \in {1, 2} : Kept(g)})
+                + Cardinality(seen[1]) + Cardinality(seen[2]) <= budget
+\* An allowance that fits the whole answer never refuses the query.
+NoFalseRefusal == budget = 4 => ~failed
+\* Weak fairness ensures every query eventually answers or is refused.
+Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 ==========================================================

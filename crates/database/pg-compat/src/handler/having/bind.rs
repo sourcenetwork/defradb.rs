@@ -1,20 +1,24 @@
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
+use schema::ScalarKind;
 use sqlparser::ast::{
     BinaryOperator, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
-    FunctionArguments, Value,
+    FunctionArguments, Ident, UnaryOperator, Value,
 };
 
-use super::super::pg_error;
+use super::super::{pg_error, translation_error};
 use super::aggregate::Aggregate;
+use super::decimal::Decimal;
 use super::expression::Expression;
-use super::value::number;
 use super::Input;
+use crate::bridge::expr::typed_graphql_value;
+use crate::bridge::join::{alias_name, JoinPlan};
 use crate::bridge::AggFunc;
-use crate::identifier::FoldedIdent as _;
 
 pub(super) struct Binder<'query> {
     pub inputs: &'query [Input],
+    /// Resolves the qualifiers of a joined query as its ON and WHERE do.
+    join: Option<&'query JoinPlan>,
     pub group_ast: Vec<Expr>,
     pub keys: Vec<Expression>,
     pub aggregates: Vec<Aggregate>,
@@ -23,9 +27,10 @@ pub(super) struct Binder<'query> {
 }
 
 impl<'query> Binder<'query> {
-    pub fn new(inputs: &'query [Input], describe: bool) -> Self {
+    pub fn new(inputs: &'query [Input], join: Option<&'query JoinPlan>, describe: bool) -> Self {
         Self {
             inputs,
+            join,
             group_ast: Vec::new(),
             keys: Vec::new(),
             aggregates: Vec::new(),
@@ -34,17 +39,33 @@ impl<'query> Binder<'query> {
         }
     }
 
-    pub fn column(&self, parts: &[&str]) -> PgWireResult<usize> {
-        let name = parts.last().unwrap();
-        let qualifier = parts.len().checked_sub(2).map(|index| parts[index]);
+    pub fn column(&self, parts: &[Ident]) -> PgWireResult<usize> {
+        let name = &parts.last().unwrap().value;
+        let qualifier = parts.len().checked_sub(2).map(|index| &parts[index]);
+        let slot = match (self.join, qualifier) {
+            (Some(join), Some(_)) => join
+                .predicate_table(&Expr::CompoundIdentifier(parts.to_vec()))
+                .map_err(translation_error)?
+                .map(|table| table.slot()),
+            _ => None,
+        };
         let mut matches = self.inputs.iter().enumerate().filter(|(_, input)| {
-            input.field == *name && qualifier.is_none_or(|qualifier| input.source == qualifier)
+            input.field == *name
+                && match (slot, qualifier) {
+                    (Some(slot), _) => input.slot == slot,
+                    (None, Some(qualifier)) => {
+                        input.source == qualifier.value || input.source == alias_name(qualifier)
+                    }
+                    (None, None) => true,
+                }
         });
         let index = matches.next().map(|(index, _)| index).ok_or_else(|| {
-            pg_error(
-                "42703",
-                format!("column \"{}\" does not exist", parts.join(".")),
-            )
+            let column = parts
+                .iter()
+                .map(|part| part.value.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            pg_error("42703", format!("column \"{column}\" does not exist"))
         })?;
         if matches.next().is_some() {
             return Err(pg_error(
@@ -68,20 +89,11 @@ impl<'query> Binder<'query> {
             }
         }
         Ok(match expr {
-            Expr::Identifier(ident) => self.input(&[&ident.folded()], grouped)?,
-            Expr::CompoundIdentifier(parts) => self.input(
-                &parts
-                    .iter()
-                    .map(|part| part.folded())
-                    .collect::<Vec<_>>()
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>(),
-                grouped,
-            )?,
+            Expr::Identifier(ident) => self.input(std::slice::from_ref(ident), grouped)?,
+            Expr::CompoundIdentifier(parts) => self.input(parts, grouped)?,
             Expr::Value(value) => Expression::Literal(match &value.value {
                 Value::Placeholder(_) if self.describe => serde_json::Value::Null,
-                Value::Number(text, _) => number(text)?,
+                Value::Number(text, _) => return number(text),
                 Value::SingleQuotedString(value) => value.clone().into(),
                 Value::Boolean(value) => (*value).into(),
                 Value::Null => serde_json::Value::Null,
@@ -107,13 +119,26 @@ impl<'query> Binder<'query> {
                 ) {
                     return Err(unsupported(format!("unsupported HAVING operator: {op}")));
                 }
-                Expression::Binary(
-                    Box::new(self.expression(left, grouped)?),
-                    op.clone(),
-                    Box::new(self.expression(right, grouped)?),
-                )
+                let mut sides = (
+                    self.expression(left, grouped)?,
+                    self.expression(right, grouped)?,
+                );
+                if matches!(op, Eq | NotEq | Gt | GtEq | Lt | LtEq) {
+                    let typed = (
+                        typed_literal(left, right, &sides.1, grouped)?,
+                        typed_literal(right, left, &sides.0, grouped)?,
+                    );
+                    sides = (typed.0.unwrap_or(sides.0), typed.1.unwrap_or(sides.1));
+                }
+                Expression::Binary(Box::new(sides.0), op.clone(), Box::new(sides.1))
             }
             Expr::UnaryOp { op, expr } => {
+                // The sign belongs to the literal: -9223372036854775808 fits.
+                match (op, number_text(expr)) {
+                    (UnaryOperator::Minus, Some(text)) => return number(&format!("-{text}")),
+                    (UnaryOperator::Plus, Some(text)) => return number(text),
+                    _ => {}
+                }
                 Expression::Unary(*op, Box::new(self.expression(expr, grouped)?))
             }
             Expr::IsNull(expr) => {
@@ -131,7 +156,7 @@ impl<'query> Binder<'query> {
             } => Expression::Pattern {
                 escape: escape_char.clone(),
                 value: Box::new(self.expression(expr, grouped)?),
-                pattern: Box::new(self.expression(pattern, grouped)?),
+                pattern: Box::new(self.pattern(pattern, grouped)?),
                 negated: *negated,
                 case_insensitive: false,
             },
@@ -144,7 +169,7 @@ impl<'query> Binder<'query> {
             } => Expression::Pattern {
                 escape: escape_char.clone(),
                 value: Box::new(self.expression(expr, grouped)?),
-                pattern: Box::new(self.expression(pattern, grouped)?),
+                pattern: Box::new(self.pattern(pattern, grouped)?),
                 negated: *negated,
                 case_insensitive: true,
             },
@@ -153,41 +178,46 @@ impl<'query> Binder<'query> {
                 operand,
                 conditions,
                 else_result,
-            } => Expression::Case(
-                operand
-                    .as_ref()
-                    .map(|expression| self.expression(expression, grouped).map(Box::new))
-                    .transpose()?,
-                conditions
+            } => {
+                let compared = operand
+                    .as_deref()
+                    .map(|expression| {
+                        PgWireResult::Ok((expression, self.expression(expression, grouped)?))
+                    })
+                    .transpose()?;
+                let cases = conditions
                     .iter()
                     .map(|case| {
-                        Ok((
-                            self.expression(&case.condition, grouped)?,
-                            self.expression(&case.result, grouped)?,
-                        ))
+                        let mut condition = self.expression(&case.condition, grouped)?;
+                        if let Some((expression, operand)) = &compared {
+                            condition =
+                                typed_literal(&case.condition, expression, operand, grouped)?
+                                    .unwrap_or(condition);
+                        }
+                        Ok((condition, self.expression(&case.result, grouped)?))
                     })
-                    .collect::<PgWireResult<_>>()?,
-                else_result
+                    .collect::<PgWireResult<_>>()?;
+                let otherwise = else_result
                     .as_ref()
                     .map(|expression| self.expression(expression, grouped).map(Box::new))
-                    .transpose()?,
-            ),
+                    .transpose()?;
+                Expression::Case(
+                    compared.map(|(_, operand)| Box::new(operand)),
+                    cases,
+                    otherwise,
+                )
+            }
             Expr::Cast {
                 expr, data_type, ..
             } => {
-                let name = data_type.to_string().to_lowercase();
-                let datatype = if name.contains("int") {
-                    Type::INT8
-                } else if name.contains("float")
-                    || name.contains("double")
-                    || name.contains("numeric")
-                    || name.contains("decimal")
-                {
-                    Type::FLOAT8
-                } else if name.contains("text") || name.contains("char") {
-                    Type::TEXT
-                } else {
-                    return Err(unsupported(format!("unsupported cast type: {data_type}")));
+                let datatype = match data_type.to_string().to_lowercase().as_str() {
+                    "smallint" | "int2" => Type::INT2,
+                    "int" | "integer" | "int4" => Type::INT4,
+                    "bigint" | "int8" => Type::INT8,
+                    "float" | "float4" | "float8" | "double" | "double precision" | "numeric"
+                    | "decimal" => Type::FLOAT8,
+                    "text" | "varchar" | "character varying" => Type::TEXT,
+                    _ => return Err(unsupported(format!("unsupported cast type: {data_type}"))),
                 };
                 Expression::Cast(Box::new(self.expression(expr, grouped)?), datatype)
             }
@@ -199,9 +229,23 @@ impl<'query> Binder<'query> {
         })
     }
 
-    fn input(&self, parts: &[&str], grouped: bool) -> PgWireResult<Expression> {
+    /// A pattern is text, also when a parameter such as 123 looks numeric.
+    fn pattern(&mut self, expr: &Expr, grouped: bool) -> PgWireResult<Expression> {
+        if matches!(literal(expr), Some(Value::Number(..))) {
+            return literal_as(expr, ScalarKind::NillableString);
+        }
+        self.expression(expr, grouped)
+    }
+
+    fn input(&self, parts: &[Ident], grouped: bool) -> PgWireResult<Expression> {
         if grouped {
-            return Err(pg_error("42803",format!("column \"{}\" must appear in the GROUP BY clause or be used in an aggregate function",parts.last().unwrap())));
+            return Err(pg_error(
+                "42803",
+                format!(
+                    "column \"{}\" must appear in the GROUP BY clause or be used in an aggregate function",
+                    parts.last().unwrap().value
+                ),
+            ));
         }
         let index = self.column(parts)?;
         Ok(Expression::Column(
@@ -328,6 +372,70 @@ pub(super) fn peel(mut expr: &Expr) -> &Expr {
         expr = inner;
     }
     expr
+}
+
+/// The literal under parentheses and signs.
+fn literal(mut expr: &Expr) -> Option<&Value> {
+    loop {
+        match expr {
+            Expr::Nested(inner)
+            | Expr::UnaryOp {
+                op: UnaryOperator::Plus | UnaryOperator::Minus,
+                expr: inner,
+            } => expr = inner,
+            Expr::Value(value) => return Some(&value.value),
+            _ => return None,
+        }
+    }
+}
+
+/// A literal compared with a typed value, read as that type by the rules a
+/// plain WHERE uses. Parameters arrive as such literals. HAVING leaves text
+/// that does not parse to the comparison, which refuses it.
+fn typed_literal(
+    expr: &Expr,
+    other: &Expr,
+    other_side: &Expression,
+    grouped: bool,
+) -> PgWireResult<Option<Expression>> {
+    let kind = match (literal(expr), literal(other), other_side.datatype()) {
+        (Some(Value::SingleQuotedString(_)), Some(Value::SingleQuotedString(_)), _) => {
+            return Ok(None)
+        }
+        (Some(Value::SingleQuotedString(_)), _, Type::BOOL) => ScalarKind::NillableBool,
+        (Some(Value::SingleQuotedString(_)), _, Type::INT8) => ScalarKind::NillableInt,
+        (Some(Value::SingleQuotedString(_)), _, Type::FLOAT8) => ScalarKind::NillableFloat64,
+        (Some(Value::Number(..)), None, Type::TEXT) => ScalarKind::NillableString,
+        _ => return Ok(None),
+    };
+    match literal_as(expr, kind) {
+        Err(_) if grouped => Ok(None),
+        typed => typed.map(Some),
+    }
+}
+
+fn literal_as(expr: &Expr, kind: ScalarKind) -> PgWireResult<Expression> {
+    let text = typed_graphql_value(expr, Some(&kind)).map_err(translation_error)?;
+    serde_json::from_str(&text)
+        .map(Expression::Literal)
+        .map_err(|_| unsupported(format!("invalid literal: {text}")))
+}
+
+fn number_text(expr: &Expr) -> Option<&str> {
+    match peel(expr) {
+        Expr::Value(value) => match &value.value {
+            Value::Number(text, _) => Some(text),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn number(text: &str) -> PgWireResult<Expression> {
+    Ok(match text.parse::<i64>() {
+        Ok(value) => Expression::Literal(value.into()),
+        Err(_) => Expression::Decimal(Decimal::parse(text)?),
+    })
 }
 
 pub(super) fn unsupported(message: impl Into<String>) -> pgwire::error::PgWireError {

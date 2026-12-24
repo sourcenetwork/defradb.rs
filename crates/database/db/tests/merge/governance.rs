@@ -31,6 +31,8 @@ use storage::RegolithStore;
 
 mod definition;
 mod lookup;
+mod rooted;
+mod rooted_policied;
 mod sweep;
 
 type Blocks = DefraBlockstore;
@@ -136,7 +138,7 @@ impl RedrivenMergeSink for RecordingSink {
 struct Node {
     db: Arc<DB>,
     blockstore: Arc<Blocks>,
-    handler: Arc<DbMergeHandler<Blocks>>,
+    handler: Arc<DbMergeHandler>,
     sink: Arc<RecordingSink>,
 }
 

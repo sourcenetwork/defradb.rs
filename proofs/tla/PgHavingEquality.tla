@@ -2,7 +2,7 @@
 \* A SQL client asks which groups have a particular aggregate value, or
 \* which groups have a different one. A tiny difference still separates
 \* two groups. The old tolerance could both hide and invent matches.
-\* Rust: crates/database/pg-compat/src/handler/query_aggregate.rs evaluate_single_having
+\* Rust: crates/database/pg-compat/src/handler/having/value.rs compare
 \* The aggregate is already computed at this boundary.
 EXTENDS Naturals
 

@@ -9,9 +9,7 @@ use std::sync::Arc;
 
 use crate::block::builder::BlockResult;
 use crate::event::emission::{BroadcastDone, TxnBroadcastEvent, TxnBroadcaster};
-use blockstore::Blockstore;
 use p2p::sync::SyncCoordinator;
-use p2p::transport::P2PTransport;
 use regolith::sync::{Atom, Event};
 
 use crate::merge::broadcast_mutator::broadcast::{
@@ -25,24 +23,16 @@ use crate::merge::broadcast_mutator::broadcast::{
 /// which starts only once the task of the write submitted before it
 /// finished, so durable delivery markers are registered in commit-receipt
 /// order without the committing transaction waiting for earlier ones.
-pub struct SyncTxnBroadcaster<B, T>
-where
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
-    T: P2PTransport + 'static,
-{
-    sync: Arc<SyncCoordinator<B, T>>,
+pub struct SyncTxnBroadcaster {
+    sync: Arc<SyncCoordinator>,
     /// Where a push that found no peers is reported.
     bus: Option<Arc<dyn events::Bus>>,
     /// Set when the last submitted write's task finished.
     last: Atom<Arc<Event>>,
 }
 
-impl<B, T> SyncTxnBroadcaster<B, T>
-where
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
-    T: P2PTransport + 'static,
-{
-    pub fn new(sync: Arc<SyncCoordinator<B, T>>, bus: Option<Arc<dyn events::Bus>>) -> Self {
+impl SyncTxnBroadcaster {
+    pub fn new(sync: Arc<SyncCoordinator>, bus: Option<Arc<dyn events::Bus>>) -> Self {
         let finished = Event::new();
         finished.set();
         Self {
@@ -90,11 +80,7 @@ impl Drop for Unregistered {
     }
 }
 
-impl<B, T> TxnBroadcaster for SyncTxnBroadcaster<B, T>
-where
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
-    T: P2PTransport + 'static,
-{
+impl TxnBroadcaster for SyncTxnBroadcaster {
     fn submit_update(&self, event: TxnBroadcastEvent, done: BroadcastDone) {
         let mine = Arc::new(Event::new());
         let previous = Arc::clone(&*self.last.swap(Arc::clone(&mine)));
@@ -119,14 +105,11 @@ where
     }
 }
 
-async fn broadcast<B, T>(
-    sync: &Arc<SyncCoordinator<B, T>>,
+async fn broadcast(
+    sync: &Arc<SyncCoordinator>,
     bus: Option<&Arc<dyn events::Bus>>,
     event: TxnBroadcastEvent,
-) where
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
-    T: P2PTransport + 'static,
-{
+) {
     let TxnBroadcastEvent {
         collection_name,
         collection_id,
@@ -235,6 +218,7 @@ async fn broadcast<B, T>(
                 encryption_cids: vec![],
             };
             log_broadcast_failure(
+                &gossip,
                 &broadcast_with_creator(
                     &gossip,
                     bus.as_ref(),
@@ -255,6 +239,7 @@ async fn broadcast<B, T>(
                     encryption_cids: vec![],
                 };
                 log_broadcast_failure(
+                    &gossip,
                     &broadcast_with_creator(
                         &gossip,
                         bus.as_ref(),

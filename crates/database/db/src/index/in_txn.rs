@@ -46,6 +46,7 @@ impl DB {
                 &collection,
                 collection_name,
                 IndexCreation { name, fields, kind },
+                false,
             )
             .await?;
         // The rest of the transaction reads and maintains the new definition.

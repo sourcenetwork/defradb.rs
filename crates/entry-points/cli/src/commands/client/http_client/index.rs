@@ -127,74 +127,13 @@ pub struct IndexFieldInfo {
 }
 
 impl HttpClient {
-    /// Create an index on `collection`, in transaction `txn` when given.
-    pub async fn index_create(
-        &self,
-        txn: Option<&str>,
-        collection: &str,
-        fields: &[String],
-        name: Option<&str>,
-        unique: bool,
-        vector: Option<schema::VectorIndexDescription>,
-    ) -> Result<IndexInfo> {
-        self.index_create_with_build_mode(
-            txn, collection, fields, name, unique, vector, None, false,
-        )
-        .await
-    }
-
-    /// Create an index and optionally return while its backfill runs.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn index_create_with_build_mode(
-        &self,
-        txn: Option<&str>,
-        collection: &str,
-        fields: &[String],
-        name: Option<&str>,
-        unique: bool,
-        vector: Option<schema::VectorIndexDescription>,
-        fulltext: Option<schema::FullTextIndexDescription>,
-        build_in_background: bool,
-    ) -> Result<IndexInfo> {
-        let vector = vector.map(serde_json::to_value).transpose()?;
-        self.index_create_vector_with_build_mode(
-            txn,
-            collection,
-            fields,
-            name,
-            unique,
-            vector,
-            fulltext,
-            build_in_background,
-        )
-        .await
-    }
-
-    /// [`Self::index_create`] with the vector configuration left as JSON, so a
-    /// caller can exercise the server's validation of its own wire shape.
-    pub async fn index_create_vector_value(
-        &self,
-        txn: Option<&str>,
-        collection: &str,
-        fields: &[String],
-        name: Option<&str>,
-        unique: bool,
-        vector: Option<Value>,
-    ) -> Result<IndexInfo> {
-        self.index_create_vector_with_build_mode(
-            txn, collection, fields, name, unique, vector, None, false,
-        )
-        .await
-    }
-
-    /// [`Self::index_create`] with the vector configuration left as JSON and
-    /// an explicit backfill mode.
+    /// Create an index with structured field directions and an explicit backfill mode.
     #[allow(clippy::too_many_arguments)]
     pub async fn index_create_vector_with_build_mode(
         &self,
         txn: Option<&str>,
         collection: &str,
-        fields: &[String],
+        fields: &[schema::IndexedFieldDescription],
         name: Option<&str>,
         unique: bool,
         vector: Option<Value>,
@@ -205,9 +144,9 @@ impl HttpClient {
             name: name.map(|s| s.to_string()),
             fields: fields
                 .iter()
-                .map(|name| GoIndexedField {
-                    name: name.clone(),
-                    descending: false,
+                .map(|field| GoIndexedField {
+                    name: field.name.clone(),
+                    descending: field.descending,
                 })
                 .collect(),
             unique,

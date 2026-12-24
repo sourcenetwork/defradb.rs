@@ -10,7 +10,7 @@ use super::{SyncCoordinator, NON_AUTHORITATIVE_BROADCAST_TASK_LIMIT};
 use crate::network::Network;
 use crate::sync::{BroadcastResult, SyncConfig};
 
-type Coordinator = Arc<SyncCoordinator<DefraBlockstore, NoopTransport>>;
+type Coordinator = Arc<SyncCoordinator>;
 
 /// The bytes of pending gossip the room-bounded tests allow.
 const ROOM: usize = 1_000;
@@ -348,4 +348,33 @@ async fn a_write_with_no_peer_subscribed_is_not_held_for_a_peer_that_subscribes(
         "the write was announced to the peer that subscribed after it: {announced:?}"
     );
     assert!(transport.published().is_empty());
+}
+
+/// A collection block has an empty `doc_id`: `broadcast_update_with_policy`
+/// must never publish on `DefraTopic::document("")`, even with
+/// `publish_document_topic = true`.
+#[nuclei::test(threads = 0)]
+async fn empty_doc_id_skips_document_topic_even_when_document_topics_enabled() {
+    let transport = NoopTransport::new();
+    let broadcaster = crate::sync::Broadcaster::new(transport.clone());
+    let collection_block = crate::message::PushLogBroadcast::new(
+        String::new(),
+        bytes::Bytes::from_static(&[0x01]),
+        "collection-1".to_string(),
+        "did:key:creator".to_string(),
+        bytes::Bytes::from_static(b"block"),
+    );
+
+    let result = broadcaster
+        .broadcast_update_with_policy(&collection_block, true)
+        .await
+        .unwrap();
+
+    assert_eq!(result, BroadcastResult::Success);
+    let published = transport.published();
+    assert_eq!(published.len(), 1);
+    assert_eq!(
+        published[0],
+        crate::topics::DefraTopic::collection("collection-1")
+    );
 }

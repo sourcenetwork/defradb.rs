@@ -5,7 +5,7 @@ use serde::Serialize;
 use testo::prelude::*;
 
 use self::Request::{Bind, Describe, Query};
-use super::{read_message, run_session, send_query, sql, Session, WireError};
+use super::{read_message, run_session, send_describe, send_query, sql, Session, WireError};
 
 const TEXT: u32 = 25;
 const FLOAT8: u32 = 701;
@@ -59,7 +59,11 @@ async fn exchange<const N: usize>(edge: edge::Edge, requests: [Request<'_>; N]) 
 impl Session for &[Request<'_>] {
     type Output = Vec<Reply>;
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         for query in [
             "CREATE TABLE People (code TEXT, name TEXT)",
             "CREATE TABLE Passes (code TEXT, price DOUBLE PRECISION, tier TEXT)",
@@ -74,16 +78,7 @@ impl Session for &[Request<'_>] {
         for request in self {
             match request {
                 Query(query) => send_query(&mut client, query).await?,
-                Describe(query) => {
-                    // Unnamed statement, no supplied parameter OIDs.
-                    client.write_all(b"P").await?;
-                    client
-                        .write_all(&((query.len() + 8) as u32).to_be_bytes())
-                        .await?;
-                    client.write_all(b"\0").await?;
-                    client.write_all(query.as_bytes()).await?;
-                    client.write_all(b"\0\0\0D\0\0\0\x06S\0S\0\0\0\x04").await?;
-                }
+                Describe(query) => send_describe(&mut client, query).await?,
                 Bind(value) => {
                     // Unnamed portal and statement, one text parameter, text results.
                     client.write_all(b"B").await?;
@@ -277,14 +272,19 @@ async fn check_groups(edge: edge::Edge) {
 }
 
 async fn check_prepared(edge: edge::Edge) {
-    let [statement, portal] = exchange(edge, [
+    let [statement, portal, nested, page] = exchange(edge, [
         Describe("SELECT p.name, s.price FROM People p LEFT JOIN Passes s ON p.code = s.code LIMIT $1"),
         Bind("0"),
+        Describe("(SELECT p.name, s.price FROM People p LEFT JOIN Passes s ON p.code = s.code) LIMIT $1"),
+        Bind("1"),
     ]).await;
     let header = [("name", TEXT), ("price", FLOAT8)];
     statement.described(&header);
     portal.expect_tags(b"2TC");
     assert!(portal.rows(&header).is_empty());
+    nested.described(&header);
+    page.expect_tags(b"2TDC");
+    assert_eq!(page.rows(&header).len(), 1);
 }
 
 async fn check_group_key(edge: edge::Edge) {
@@ -358,17 +358,17 @@ async fn check_errors(edge: edge::Edge) {
     .await;
     create.expect_tags(b"C");
     insert.expect_tags(b"C");
-    let unknown = r#"Cannot query field "nonexistent" on type "passes"."#;
+    let unknown = r#"column "s.nonexistent" does not exist"#;
     for reply in [normal, zero, nulls] {
-        reply.error(b"E", "XX000", unknown);
+        reply.error(b"E", "42703", unknown);
     }
-    field.error(b"1E", "XX000", unknown);
+    field.error(b"1E", "42703", unknown);
     ambiguous.error(
         b"E",
         "42702",
-        r#"column reference "people.code" is ambiguous"#,
+        r#"column reference "People.code" is ambiguous"#,
     );
-    let absent = r#"relation "nope" does not exist"#;
+    let absent = r#"relation "Nope" does not exist"#;
     relation.error(b"1E", "42P01", absent);
     execute.error(b"E", "42P01", absent);
 }

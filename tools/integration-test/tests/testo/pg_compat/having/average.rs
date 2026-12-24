@@ -20,7 +20,11 @@ impl Action for AverageBoundary {
 
 impl Session for AverageBoundary {
     type Output = ();
-    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
         sql(
             &mut client,
             "CREATE TABLE Bounds (id INTEGER, v BIGINT, f DOUBLE PRECISION)",
@@ -68,6 +72,13 @@ impl Session for AverageBoundary {
             response.error,
             Some(("22003".into(), "integer out of range".into()))
         );
+        // Only the final sum has to fit, not each running one.
+        rows(
+            &mut client,
+            "SELECT SUM(v) FROM Bounds HAVING SUM(v) < 0",
+            &[&[Some("-2")]],
+        )
+        .await?;
         Ok(())
     }
 }

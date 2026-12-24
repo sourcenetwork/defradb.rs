@@ -20,6 +20,7 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<JsonValue> {
         NormalValue::Bytes(b) => bytes_to_json(b),
         NormalValue::Time(t) => Ok(JsonValue::String(format_time_rfc3339_nano(t))),
         NormalValue::Json(j) => Ok(j.clone()),
+        NormalValue::UnrenderableJson(_) => Err(document::Error::StoredJsonTooDeep.into()),
         NormalValue::IntArray(arr) => Ok(JsonValue::Array(
             arr.iter().map(|i| JsonValue::Number((*i).into())).collect(),
         )),
@@ -198,6 +199,16 @@ fn float32_array_to_json(arr: &[f32]) -> Result<JsonValue> {
     Ok(JsonValue::Array(values?))
 }
 
+/// A `Float32` array at the values it stores. [`normal_value_to_json`] widens
+/// each to the `f64` nearest its shortest decimal form so a render shows
+/// `0.1`; a value no render shows is read as it is stored, which is how the
+/// reference reads a `float32` it scores, and costs no decimal round trip per
+/// element.
+pub(crate) fn float32_array_exact_to_json(arr: &[f32]) -> Result<JsonValue> {
+    let values: Result<Vec<_>> = arr.iter().map(|f| float64_to_json(f64::from(*f))).collect();
+    Ok(JsonValue::Array(values?))
+}
+
 fn nillable_float64_array_to_json(opt: Option<&Vec<f64>>) -> Result<JsonValue> {
     match opt {
         Some(arr) => float64_array_to_json(arr),
@@ -228,6 +239,21 @@ fn nillable_float32_element_array_to_json(arr: &[Option<f32>]) -> Result<JsonVal
         .iter()
         .map(|opt| match opt {
             Some(f) => float32_to_json(*f),
+            None => Ok(JsonValue::Null),
+        })
+        .collect();
+    Ok(JsonValue::Array(values?))
+}
+
+/// A `NillableFloat32ElementArray` at the values it stores, preserving null
+/// elements; see [`float32_array_exact_to_json`].
+pub(crate) fn nillable_float32_element_array_exact_to_json(
+    arr: &[Option<f32>],
+) -> Result<JsonValue> {
+    let values: Result<Vec<_>> = arr
+        .iter()
+        .map(|opt| match opt {
+            Some(f) => float64_to_json(f64::from(*f)),
             None => Ok(JsonValue::Null),
         })
         .collect();
@@ -293,6 +319,40 @@ mod tests {
     #[test]
     fn test_float32_to_json_preserves_negative_zero() {
         assert_eq!(float32_to_json(-0.0).unwrap().to_string(), "-0.0");
+    }
+
+    #[test]
+    fn float32_array_exact_to_json_reads_stored_float32_values() {
+        assert_eq!(
+            float32_array_exact_to_json(&[0.1, 0.0]).unwrap(),
+            serde_json::json!([0.100_000_001_490_116_12, 0])
+        );
+        assert_eq!(
+            normal_value_to_json(&NormalValue::Float32Array(vec![0.1, 0.0])).unwrap(),
+            serde_json::json!([0.1, 0])
+        );
+        assert_eq!(
+            float32_array_exact_to_json(&[f32::NAN])
+                .unwrap_err()
+                .to_string(),
+            "json: unsupported value: NaN"
+        );
+    }
+
+    #[test]
+    fn nillable_float32_element_array_exact_keeps_null_and_stored_values() {
+        assert_eq!(
+            nillable_float32_element_array_exact_to_json(&[None, Some(0.1)]).unwrap(),
+            serde_json::json!([null, 0.100_000_001_490_116_12])
+        );
+        assert_eq!(
+            normal_value_to_json(&NormalValue::NillableFloat32ElementArray(vec![
+                None,
+                Some(0.1)
+            ]))
+            .unwrap(),
+            serde_json::json!([null, 0.1])
+        );
     }
 
     #[test]

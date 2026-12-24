@@ -4,11 +4,13 @@ use serde_json::Value;
 use sqlparser::ast::{BinaryOperator, UnaryOperator};
 
 use super::super::pg_error;
-use super::value::{arithmetic, compare, number, truth};
+use super::decimal::Decimal;
+use super::value::{arithmetic, cast_integer, compare, integer, truth};
 
 #[derive(Clone, PartialEq)]
 pub(super) enum Expression {
     Literal(Value),
+    Decimal(Decimal),
     Column(usize, Type),
     Key(usize, Type),
     Aggregate(usize, Type),
@@ -68,10 +70,10 @@ impl Expression {
     pub fn datatype(&self) -> Type {
         use BinaryOperator::*;
         match self {
-            Self::Column(_, kind)
-            | Self::Key(_, kind)
-            | Self::Aggregate(_, kind)
-            | Self::Cast(_, kind) => kind.clone(),
+            Self::Column(_, kind) | Self::Key(_, kind) | Self::Aggregate(_, kind) => kind.clone(),
+            Self::Cast(_, Type::INT2 | Type::INT4) => Type::INT8,
+            Self::Cast(_, kind) => kind.clone(),
+            Self::Decimal(_) => Type::FLOAT8,
             Self::Literal(Value::Number(number)) if number.is_f64() => Type::FLOAT8,
             Self::Literal(Value::Number(_)) => Type::INT8,
             Self::Literal(Value::Bool(_))
@@ -111,6 +113,7 @@ impl Expression {
         let evaluate = |expression: &Self| expression.evaluate(row, keys, aggregates);
         match self {
             Self::Literal(value) => Ok(value.clone()),
+            Self::Decimal(decimal) => Ok(decimal.nearest.clone()),
             Self::Column(index, _) => Ok(row[*index].clone()),
             Self::Key(index, _) => Ok(keys[*index].clone()),
             Self::Aggregate(index, _) => Ok(aggregates[*index].clone()),
@@ -133,7 +136,16 @@ impl Expression {
                     });
                 }
                 if matches!(op, Eq | NotEq | Gt | GtEq | Lt | LtEq) {
-                    let Some(order) = compare(&a, &b)? else {
+                    let order = match (left.as_ref(), right.as_ref()) {
+                        (Self::Decimal(literal), _) if integer(&b).is_some() => {
+                            integer(&b).map(|value| literal.order_of(value).reverse())
+                        }
+                        (_, Self::Decimal(literal)) if integer(&a).is_some() => {
+                            integer(&a).map(|value| literal.order_of(value))
+                        }
+                        _ => compare(&a, &b)?,
+                    };
+                    let Some(order) = order else {
                         return Ok(Value::Null);
                     };
                     return Ok(match op {
@@ -268,14 +280,13 @@ impl Expression {
                         .unwrap_or_else(|| value.to_string())
                         .into());
                 }
-                let parsed = number(value.as_str().unwrap_or(&value.to_string()))?;
-                if *kind == Type::FLOAT8 {
-                    return Ok(Value::from(parsed.as_f64().unwrap()));
+                if *kind != Type::FLOAT8 {
+                    return cast_integer(&value, kind, matches!(**inner, Self::Decimal(_)));
                 }
-                parsed
-                    .as_i64()
-                    .map(Value::from)
-                    .ok_or_else(|| pg_error("22003", "integer out of range".into()))
+                let text = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                Ok(Decimal::parse(text.trim())?.nearest)
             }
         }
     }

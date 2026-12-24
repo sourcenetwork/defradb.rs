@@ -3,26 +3,28 @@
 
 use std::net::SocketAddr;
 
-use vera_node::{EmbeddedConfig, SoloDeployment, Switching};
+use vera_node::{EmbeddedConfig, Switching};
 
 use super::{active, genesis, HostConfig, HostError};
 
-/// Which device of the account a hosted node is, and where its deployment's
-/// key material lives.
+/// Which device of the account a hosted node is. No device holds another
+/// device's key material: each validates under its own transport key and
+/// the ML-DSA-65 voter key it generated in its own directory.
 #[derive(Clone, Debug, Default)]
 pub enum HostDevice {
     /// The deployment's only device. The node creates the deployment from
-    /// [`HostConfig::deployment`] on first start and keeps its validator key
-    /// and consensus share in files in its directory. It cannot switch.
+    /// [`HostConfig::deployment`] on first start under the transport key it
+    /// keeps in its directory. It cannot switch.
     #[default]
     Alone,
-    /// The active device of a deployment whose key material the host holds,
-    /// in its keystore. The node opens `deployment`, in an empty directory or
-    /// in one that already holds it, signs from memory and writes neither the
-    /// validator key nor the share. [`HostConfig::deployment`] is not read:
-    /// the identity is the record's.
+    /// The device that validates the deployment.
     Active {
-        deployment: Box<SoloDeployment>,
+        /// The deployment's genesis record, for a device that took the
+        /// deployment over ([`HostedNode::record`](super::HostedNode::record)
+        /// on any device). `None` for the device that creates it from
+        /// [`HostConfig::deployment`], the holder of term 0, whose
+        /// [`Switching::device_key`] the deployment's devices list.
+        record: Option<Vec<u8>>,
         /// This device's transport key and the account's other devices, so
         /// the active role can move between them and the host can admit a
         /// device later ([`HostedNode::set_devices`](super::HostedNode::set_devices)).
@@ -34,20 +36,23 @@ pub enum HostDevice {
         /// sizes the peer channels of such a node for the devices it may
         /// admit, whether or not any is listed.
         ///
-        /// `None` is a lone validator whose key material the host holds: it
-        /// never switches and runs as a node with no peers. It refuses
-        /// devices at runtime ([`HostError::Devices`](super::HostError::Devices)),
-        /// and a start with `Some` is needed to take any.
+        /// `None` keeps the transport key in the directory: the device never
+        /// switches and runs as a node with no peers. It refuses devices at
+        /// runtime ([`HostError::Devices`](super::HostError::Devices)), and a
+        /// start with `Some` is needed to take any.
         switching: Option<Switching>,
     },
     /// A backup of the device that validates the deployment. It holds the
-    /// deployment's genesis record and no key material, follows the active
-    /// device it reaches at `active`, and serves reads and proofs from its
-    /// own state. It refuses submissions with a retryable error.
-    /// [`HostConfig::deployment`] is not read: the identity is the record's.
+    /// deployment's genesis record, follows the active device it reaches at
+    /// `active`, and serves reads and proofs from its own state. It refuses
+    /// submissions with a retryable error. [`HostConfig::deployment`] is not
+    /// read: the identity is the record's. Once the account key listed it
+    /// and enrolled its voter key
+    /// ([`HostedNode::voter_enrollment`](super::HostedNode::voter_enrollment)),
+    /// it can take the deployment over from the next epoch on.
     Backup {
-        /// The deployment's genesis record, as [`SoloDeployment::record`]
-        /// returns it on the active device.
+        /// The deployment's genesis record, as
+        /// [`HostedNode::record`](super::HostedNode::record) returns it.
         record: Vec<u8>,
         /// The active device's consensus listener.
         active: SocketAddr,
@@ -58,6 +63,10 @@ pub enum HostDevice {
 }
 
 impl HostDevice {
+    pub(super) const fn is_backup(&self) -> bool {
+        matches!(self, Self::Backup { .. })
+    }
+
     /// The account's devices, when this device may switch.
     pub fn switching(&self) -> Option<&Switching> {
         match self {
@@ -67,27 +76,19 @@ impl HostDevice {
     }
 }
 
-/// Two configurations of one device: the same role, the same record and key
-/// material, and the same devices under the same transport key.
+/// Two configurations of one device: the same role, the same record, and the
+/// same devices under the same transport key.
 impl PartialEq for HostDevice {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Alone, Self::Alone) => true,
             (
+                Self::Active { record, switching },
                 Self::Active {
-                    deployment,
-                    switching,
-                },
-                Self::Active {
-                    deployment: theirs,
+                    record: theirs,
                     switching: their_switching,
                 },
-            ) => {
-                deployment.record() == theirs.record()
-                    && *deployment.keys().validator_key() == *theirs.keys().validator_key()
-                    && *deployment.keys().share() == *theirs.keys().share()
-                    && same_switching(switching.as_ref(), their_switching.as_ref())
-            }
+            ) => record == theirs && same_switching(switching.as_ref(), their_switching.as_ref()),
             (
                 Self::Backup {
                     record,
@@ -137,17 +138,32 @@ pub(super) fn settings(config: &HostConfig) -> Result<EmbeddedConfig, HostError>
             config.listen,
         ),
         HostDevice::Active {
-            deployment,
+            record: None,
             switching,
         } => {
-            let mut settings = EmbeddedConfig::adopt(
+            let mut settings = EmbeddedConfig::new(
                 config.data_dir.clone(),
-                SoloDeployment::clone(deployment),
+                genesis(config.deployment.clone())?,
+                config.listen,
+            );
+            settings.switching = switching.clone();
+            settings
+        }
+        // A device that took the deployment over validates under its own
+        // keys, as the backup it was (`EmbeddedConfig::validating`).
+        HostDevice::Active {
+            record: Some(record),
+            switching,
+        } => {
+            let mut settings = EmbeddedConfig::backup(
+                config.data_dir.clone(),
+                record.clone(),
+                config.listen,
                 config.listen,
             )
             .map_err(HostError::Device)?;
             settings.switching = switching.clone();
-            settings
+            settings.validating()
         }
         HostDevice::Backup {
             record,
@@ -166,6 +182,7 @@ pub(super) fn settings(config: &HostConfig) -> Result<EmbeddedConfig, HostError>
         }
     };
     settings.p2p_dialable = config.dialable;
+    settings.transport = config.transport.clone();
     if let Some(pacing) = settings.pacing.as_mut() {
         pacing.batch = std::time::Duration::ZERO;
     }

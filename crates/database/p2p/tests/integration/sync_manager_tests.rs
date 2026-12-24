@@ -674,7 +674,7 @@ async fn test_process_pushlog_pending_capacity_returns_typed_error() {
         result
     );
     assert_eq!(manager.pending_dag_count(), 1, "registration was dropped");
-    // Cheap shed happens before verification, storage, and DAG decoding.
+    // The rejected block never reaches storage.
     assert!(!blockstore.has(&comp_b_cid).await.unwrap());
 }
 
@@ -724,7 +724,7 @@ mod pending_persistence {
     async fn manager_with_store(
         store: Arc<RegolithStore>,
     ) -> (
-        SyncManager<DefraBlockstore>,
+        SyncManager,
         p2p::sync::SyncEventReceiver,
         Arc<PendingDagStore>,
     ) {
@@ -1689,15 +1689,34 @@ mod pending_persistence {
         async fn load_all(&self) -> p2p::error::Result<Vec<(Cid, PersistedPendingDag)>> {
             Ok(Vec::new())
         }
+        async fn restorable(&self, _: &Cid) -> p2p::error::Result<Option<PersistedPendingDag>> {
+            Ok(None)
+        }
+        async fn expire_quarantined(
+            &self,
+            _now_unix_secs: u64,
+            _view: &Arc<PersistedView>,
+        ) -> p2p::error::Result<usize> {
+            Ok(0)
+        }
+
         async fn is_quarantined(&self, _root_cid: &Cid) -> p2p::error::Result<bool> {
             Ok(false)
         }
+        async fn quarantined_count(&self) -> p2p::error::Result<usize> {
+            Ok(0)
+        }
+
         async fn load_quarantined(
             &self,
         ) -> p2p::error::Result<Vec<(Cid, PersistedQuarantinedDag)>> {
             Ok(Vec::new())
         }
-        async fn remove_quarantined(&self, _root_cid: &Cid) -> p2p::error::Result<()> {
+        async fn remove_quarantined(
+            &self,
+            _root_cid: &Cid,
+            _view: &Arc<p2p::sync::pending_store::PersistedView>,
+        ) -> p2p::error::Result<()> {
             Ok(())
         }
     }

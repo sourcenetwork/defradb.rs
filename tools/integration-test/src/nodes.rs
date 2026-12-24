@@ -30,6 +30,9 @@ pub struct NodeSpec {
     /// The node's data stays here across a restart; `None` keeps it in
     /// memory, where a restart is a no-op, as in Go's harness.
     pub dir: Option<Arc<TempDir>>,
+    /// The node's store backup directory, beside a store on disk
+    /// (`defra.backup.store`).
+    pub backups: Option<Arc<TempDir>>,
     /// The P2P addresses a restarted node listens on again.
     pub listen: Vec<String>,
     /// A stopped Go node's `listen` ports, held so nothing else binds them
@@ -59,6 +62,8 @@ pub struct NodeSpec {
     pub max_merge_depth: Option<usize>,
     /// The model URL the node embeds with when an `@embedding` gives none.
     pub embedding_url: Option<String>,
+    /// The credential sent only to the node's trusted embedding endpoint.
+    pub embedding_api_key: Option<String>,
     pub accept_truncate: Option<bool>,
     pub expected_truncate_filters: Vec<serde_json::Value>,
     /// The node was configured through the Rust CLI's loader, from a
@@ -88,15 +93,22 @@ pub struct NodeSpec {
     /// The node names `RELAY_HUB` in place of `PINC_HUB`: a Rust node
     /// under every client.
     pub relay_hub: bool,
-    /// The hubs the node names in place of the process's shared ones: a
-    /// Rust node under every client.
+    /// The node's pinc hubs, if overriding the process's shared ones.
     pub pinc_hubs: Vec<String>,
+    /// The most topics the node's pinc endpoint tracks at once; `None` keeps
+    /// the default.
+    pub pinc_max_topics: Option<usize>,
+    /// Whether local document broadcasts also publish on per-document topics;
+    /// `None` keeps the default (`true`).
+    pub publish_document_topics: Option<bool>,
     /// The certificate the node trusts besides the system's roots for a
     /// `wss://` hub carrier, as a PEM path.
     pub pinc_hub_ca: Option<std::path::PathBuf>,
     /// The node's pinc key seed for every start, so its peer id is known
     /// before it starts: a Rust node under every client.
     pub peer_key: Option<[u8; 32]>,
+    /// The node names no hub and carries topic messages over direct sessions.
+    pub without_hub: bool,
     /// The pinc addresses the node dials at start, its `bootstrap_peers`
     /// (`net.peers`): a Rust node under every client.
     pub bootstrap_peers: Vec<String>,
@@ -122,6 +134,11 @@ pub struct NodeSpec {
     /// not the default.
     pub max_txn_retries: Option<u32>,
     pub deferred_index_sweep: Option<Duration>,
+    /// How often the vector index rebuild and merge sweep runs, if not the
+    /// default; zero disables it.
+    pub vector_index_sweep: Option<Duration>,
+    /// The orphan block sweep schedule, if on.
+    pub orphan_sweep: Option<db::block::orphan_gc::OrphanSweepConfig>,
     /// The bytes the node's vector indexes may keep in memory between
     /// searches, if not the default.
     pub vector_memory_budget: Option<u64>,
@@ -138,8 +155,13 @@ pub struct NodeSpec {
     /// The gate explicit commits pass before they begin, for a real-node
     /// scenario that holds a commit past its HTTP bound.
     pub commit_gate: Option<Arc<crate::commit_gate::TestCommitGate>>,
+    /// The gate an in-process node's backup exports pass, which holds one
+    /// with a `meanwhile` write at its first document check.
+    pub export_hold: Arc<crate::export_hold::TestExportHold>,
     /// The HTTP server's bound on answering a commit; `None` leaves it off.
     pub commit_timeout: Option<Duration>,
+    /// The HTTP server's cap on a backup import's bytes; `None` leaves it off.
+    pub max_backup_size: Option<u64>,
     /// The node's bound on each step of a request; `None` keeps the default.
     pub query_timeout: Option<Duration>,
     /// Compiled queries on or off; `None` keeps the node default.
@@ -148,6 +170,11 @@ pub struct NodeSpec {
     pub compiled_query_sharing: Option<bool>,
     /// The on-disk limit of the compiled queries; `None` keeps the default.
     pub compiled_query_cache_bytes: Option<u64>,
+    /// The gate the node's replicator adds and removals pass between their
+    /// durable write and their live apply; it lives across a restart.
+    pub replicator_gate: Option<Arc<crate::replicator_gate::TestReplicatorGate>>,
+    /// The gate every compiled-query round passes before it runs.
+    pub compiled_query_gate: Option<Arc<crate::compiled_query_gate::TestCompiledQueryGate>>,
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.
     pub stream: Option<crate::actions::stream::StreamNodeSpec>,
@@ -280,13 +307,26 @@ impl Started {
 }
 
 impl NodeSpec {
-    /// Admission limits, replay pacing, a loaded Go config, a refused-reads
-    /// hook, a write validator, a replication filter, a Badger datastore, a
-    /// relaying hub, a pinc bind, bootstrap peers and an inbound allowlist are
-    /// a Rust node's options: under go-http such a node is a Rust node reached
-    /// over HTTP, as rust-http does.
+    /// Whether [`TestNode::try_start`] builds the node in this process,
+    /// where the harness's backup directory reaches it. A node in a process
+    /// of its own keeps its store and its backups where its own config puts
+    /// them, under its rootdir.
+    pub fn built_here(&self, client_type: ClientType) -> bool {
+        self.stream.is_none()
+            && self.process.is_none()
+            && !(self.own_process && matches!(client_type, ClientType::RustHttp | ClientType::Cli))
+            && (client_type != ClientType::GoHttp || self.needs_rust_node())
+    }
+
+    /// Admission limits, a replicator gate, replay pacing, a loaded Go
+    /// config, a refused-reads hook, a write validator, a replication
+    /// filter, a Badger datastore, a relaying hub, a pinc bind, bootstrap
+    /// peers and an inbound allowlist are a Rust node's options: under
+    /// go-http such a node is a Rust node reached over HTTP, as rust-http
+    /// does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
+            || self.replicator_gate.is_some()
             || self.replay_pacing.is_some()
             || self.go_config
             || self.max_join_rows.is_some()
@@ -294,12 +334,15 @@ impl NodeSpec {
             || self.go_datastore
             || self.refused_reads.is_some()
             || self.embedding_url.is_some()
+            || self.embedding_api_key.is_some()
             || self.genesis_read_access.is_some()
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
             || self.replication_filter.is_some()
             || self.merge_hold.is_some()
+            || self.compiled_query_gate.is_some()
             || self.relay_hub
+            || self.without_hub
             || self.pinc_bind.is_some()
             || self.cli_default_port
             || !self.pinc_allowed_peers.is_empty()
@@ -410,6 +453,9 @@ impl TestNode {
                 if let Some(bound) = spec.commit_timeout {
                     config = config.with_commit_timeout(bound);
                 }
+                if let Some(cap) = spec.max_backup_size {
+                    config = config.with_max_backup_size(cap);
+                }
                 let node = Arc::new(build(&spec, &listen, Some(config))?);
                 Ok(Self::new(None, Some(url), spec, Some(node), Vec::new()))
             }
@@ -466,9 +512,11 @@ impl TestNode {
                 .as_deref()
                 .and_then(crate::action_gate::TestActionGate::go_dir)
                 .map(std::path::Path::to_owned),
-            hub: (binary == ProcessBinary::Rust).then(|| match spec.relay_hub {
-                true => RELAY_HUB.clone(),
-                false => PINC_HUB.clone(),
+            hub: (binary == ProcessBinary::Rust && !spec.without_hub).then(|| {
+                match spec.relay_hub {
+                    true => RELAY_HUB.clone(),
+                    false => PINC_HUB.clone(),
+                }
             }),
         })?);
         let url = process.url()?;
@@ -562,6 +610,7 @@ impl TestNode {
             EventName::TopicPeerEvent,
             EventName::PeerConnection,
             EventName::P2PGossipHeadDropped,
+            EventName::P2PBroadcastDropped,
             EventName::SEArtifactReceived,
             EventName::PeersLearned,
             EventName::ReplicatorCompleted,
@@ -675,6 +724,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(dir) = &spec.dir {
         builder = builder.data_path(dir.path());
     }
+    if let Some(backups) = &spec.backups {
+        builder = builder.with_backup_dir(backups.path());
+    }
     if let Some(fault) = &spec.fault {
         let mut options = storage::RegolithStoreOptions::default();
         options.engine = options.engine.env(fault.clone());
@@ -696,6 +748,7 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         || spec.refused_reads.is_some()
         || write_validator.is_some()
         || spec.merge_hold.is_some()
+        || spec.orphan_sweep.is_some()
     {
         builder = pinc_transport(builder, spec, listen);
     }
@@ -743,11 +796,17 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(url) = &spec.embedding_url {
         builder = builder.with_embedding_url(url.clone());
     }
+    if let Some(key) = &spec.embedding_api_key {
+        builder = builder.with_embedding_api_key(key.clone());
+    }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
     }
     if let Some(every) = spec.deferred_index_sweep {
         builder = builder.with_deferred_index_sweep(every);
+    }
+    if let Some(every) = spec.vector_index_sweep {
+        builder = builder.with_vector_index_sweep(every);
     }
     if let Some(bytes) = spec.vector_memory_budget {
         builder = builder.with_vector_memory_budget(bytes);
@@ -763,6 +822,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(bytes) = spec.compiled_query_cache_bytes {
         builder = builder.with_compiled_query_cache_bytes(bytes);
+    }
+    if let Some(gate) = &spec.compiled_query_gate {
+        builder = builder.with_compiled_query_gate(gate.clone());
     }
     if spec.max_join_rows.is_some() || spec.max_fragment_nesting.is_some() {
         let mut limits = query::QueryLimits::default();
@@ -789,6 +851,7 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(gate) = &spec.commit_gate {
         builder = builder.with_commit_gate(gate.clone());
     }
+    builder = builder.with_backup_export_gate(spec.export_hold.clone());
     if spec.registered_identity {
         builder = builder
             .with_node_identity_did(register_node_identity(spec).map_err(crate::Error::operation)?);
@@ -867,10 +930,11 @@ fn pinc_transport(
         false => held.or(configured),
     }
     .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
-    let hubs = match (spec.pinc_hubs.is_empty(), spec.relay_hub) {
-        (false, _) => spec.pinc_hubs.clone(),
-        (true, true) => vec![RELAY_HUB.clone()],
-        (true, false) => vec![PINC_HUB.clone()],
+    let hubs = match (spec.without_hub, spec.pinc_hubs.is_empty(), spec.relay_hub) {
+        (true, _, _) => Vec::new(),
+        (false, false, _) => spec.pinc_hubs.clone(),
+        (false, true, true) => vec![RELAY_HUB.clone()],
+        (false, true, false) => vec![PINC_HUB.clone()],
     };
     let builder = match spec.peer_key {
         Some(seed) => {
@@ -903,8 +967,17 @@ fn pinc_transport(
         bootstrap_peers: spec.bootstrap_peers.clone(),
         ..Default::default()
     };
+    if let Some(max_topics) = spec.pinc_max_topics {
+        config.max_topics = max_topics;
+    }
+    if let Some(publish_document_topics) = spec.publish_document_topics {
+        config.sync.publish_document_topics = publish_document_topics;
+    }
     if let Some(depth) = spec.max_merge_depth {
         config.max_merge_depth = depth;
+    }
+    if let Some(sweep) = spec.orphan_sweep {
+        config.orphan_sweep = sweep;
     }
     if let Some(limits) = &spec.admission {
         config.sync.max_pending_dags = limits.max_pending_dags;
@@ -919,6 +992,9 @@ fn pinc_transport(
         if let Some(max) = limits.max_doc_sync_request_doc_ids {
             config.sync.max_doc_sync_request_doc_ids = max;
         }
+    }
+    if let Some(gate) = &spec.replicator_gate {
+        config.replicator_change_gate = Some(defra_node::ReplicatorChangeGateHandle(gate.clone()));
     }
     if let Some(pacing) = &spec.replay_pacing {
         config.sync.replay_rate_limit_burst = pacing.burst;
@@ -1074,6 +1150,8 @@ struct EventLog {
     disconnected: VecDeque<String>,
     /// Gossip heads the node dropped past a deferral budget, not yet awaited.
     gossip_dropped: VecDeque<events::P2PGossipHeadDroppedData>,
+    /// Committed writes whose gossip broadcast was dropped or failed, not yet awaited.
+    broadcast_dropped: VecDeque<events::P2PBroadcastDroppedData>,
     /// The peers whose lists the node read and settled the dials of, not yet
     /// awaited, oldest first.
     peers_learned: VecDeque<String>,
@@ -1170,6 +1248,9 @@ impl Events {
             }
             MessageData::P2PGossipHeadDropped(event) => {
                 self.update(|log| log.gossip_dropped.push_back(event))
+            }
+            MessageData::P2PBroadcastDropped(event) => {
+                self.update(|log| log.broadcast_dropped.push_back(event))
             }
             MessageData::SEArtifactReceived(event) => self.update(|log| {
                 log.se_synced.insert(event.doc_id);
@@ -1305,6 +1386,28 @@ impl Events {
                     "{} of {count} dropped gossip heads: {reason}",
                     dropped.len()
                 )
+            })?;
+        }
+        Ok(dropped)
+    }
+
+    pub(crate) fn broadcast_dropped_harness(
+        &self,
+        count: usize,
+        deadline: Duration,
+    ) -> Result<Vec<events::P2PBroadcastDroppedData>, String> {
+        let end = std::time::Instant::now() + deadline;
+        let mut dropped = Vec::with_capacity(count);
+        while dropped.len() < count {
+            let mut log = self.log.load_clone();
+            if let Some(event) = log.broadcast_dropped.pop_front() {
+                self.log.store(log);
+                dropped.push(event);
+                continue;
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            self.receive(left).map_err(|reason| {
+                format!("{} of {count} dropped broadcasts: {reason}", dropped.len())
             })?;
         }
         Ok(dropped)

@@ -15,7 +15,11 @@ impl Action for Joined {
 
 impl Session for Joined {
     type Output = ();
-    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
         sql(&mut client, "CREATE TABLE Persons (id TEXT, name TEXT)").await?;
         sql(
             &mut client,
@@ -107,6 +111,58 @@ impl Session for Joined {
             &[&[Some("Alice"), Some("2")]],
         )
         .await?;
+        // A condition the reads cannot decide is applied to the joined rows,
+        // together with one they can.
+        for (condition, expected) in [
+            ("o.amount IS NULL", vec!["Cara"]),
+            ("o.amount IS NULL OR o.amount > 25", vec!["Bob", "Cara"]),
+            ("NOT (o.amount > 15)", vec!["Alice"]),
+            ("o.amount > 5 AND p.name LIKE '_ob'", vec!["Bob"]),
+            ("p.name = 'Bob' AND o.amount > 5", vec!["Bob"]),
+            ("p.name LIKE o.owner", vec![]),
+        ] {
+            let response = query(
+                &mut client,
+                &format!(
+                    "SELECT p.name {join} WHERE {condition} GROUP BY p.name HAVING COUNT(*)>0 ORDER BY 1"
+                ),
+            )
+            .await?;
+            assert!(response.error.is_none(), "{condition}: {response:?}");
+            let names: Vec<_> = response
+                .rows
+                .iter()
+                .filter_map(|row| row[0].as_deref())
+                .collect();
+            assert_eq!(names, expected, "{condition}");
+        }
+        // Names resolve as in any other join: folded aliases and base names.
+        rows(
+            &mut client,
+            "SELECT P.name, COUNT(*) FROM Persons P INNER JOIN Orders ON P.id = Orders.owner \
+             GROUP BY p.name HAVING MAX(Orders.amount) = 20",
+            &[&[Some("Alice"), Some("2")]],
+        )
+        .await?;
+        for (text, code, message) in [
+            (
+                format!("SELECT q.name {join} GROUP BY p.name HAVING COUNT(*)>0"),
+                "42P01",
+                "missing FROM-clause entry for table \"q\"",
+            ),
+            (
+                format!("SELECT p.name {join} GROUP BY p.nope HAVING COUNT(*)>0 LIMIT 0"),
+                "42703",
+                "column \"p.nope\" does not exist",
+            ),
+        ] {
+            let response = query(&mut client, &text).await?;
+            assert_eq!(
+                response.error,
+                Some((code.into(), message.into())),
+                "{text}"
+            );
+        }
         let response = query(
             &mut client,
             &format!("SELECT p.name,COUNT(*) {join} GROUP BY p.name HAVING COUNT(*) OVER ()>1"),

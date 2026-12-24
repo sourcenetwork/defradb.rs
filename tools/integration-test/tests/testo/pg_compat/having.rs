@@ -6,6 +6,7 @@ use testo::prelude::*;
 
 mod average;
 mod join;
+mod memory;
 
 use super::{read_message, run_session, send_query, sql, Session, WireError};
 
@@ -178,7 +179,11 @@ async fn rows(
 
 impl Session for Having {
     type Output = ();
-    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
         sql(
             &mut client,
             "CREATE TABLE Samples (name TEXT, age INTEGER, big BIGINT)",
@@ -214,6 +219,38 @@ impl Session for Having {
                 rows(&mut client,"SELECT SUM(DISTINCT age), AVG(age), MIN(age), MAX(big) FROM Samples HAVING MAX(big)>9007199254740992",&[&[Some("10"),Some("10.0"),Some("10"),Some("9007199254740993")]]).await?;
                 rows(&mut client,"SELECT COUNT(DISTINCT CASE WHEN name='Bob' THEN 1.0 ELSE 1 END) FROM Samples HAVING COUNT(*)>0",&[&[Some("1")]]).await?;
                 rows(&mut client, "SELECT COUNT(*) FROM Samples HAVING NULL", &[]).await?;
+                // Decimal and oversized literals keep their exact position
+                // between bigints, on either side and under a sign.
+                for (predicate, kept) in [
+                    ("MAX(big) = 9007199254740993.0", true),
+                    ("MAX(big) = 9007199254740992.0", false),
+                    ("MAX(big) < 9007199254740993.5", true),
+                    ("9007199254740992.5 < MAX(big)", true),
+                    ("-MAX(big) = -9007199254740993.0", true),
+                    ("MAX(big) < 9223372036854775808", true),
+                    ("MIN(big) > -9223372036854775808", true),
+                    ("CAST(40000 AS INTEGER) > 0", true),
+                    ("CAST(2.5 AS INTEGER) = 3", true),
+                    ("CAST('12' AS SMALLINT) = 12", true),
+                    // A literal takes the type it is compared with.
+                    ("COUNT(*) = '3'", true),
+                    ("'+3' < COUNT(*)", false),
+                    ("AVG(age) = '10.0'", true),
+                    ("(COUNT(*) = 3) = 'TRUE'", true),
+                    ("COUNT(*) FILTER (WHERE name = 5) = 0", true),
+                    ("SUM(CASE age WHEN '10' THEN 1 END) = 2", true),
+                ] {
+                    let one: &[&[Option<&str>]] = &[&[Some("3")]];
+                    let text = format!("SELECT COUNT(*) FROM Samples HAVING {predicate}");
+                    rows(&mut client, &text, if kept { one } else { &[] }).await?;
+                }
+                let result = rows(
+                    &mut client,
+                    "SELECT 9223372036854775808 FROM Samples HAVING COUNT(*) > 0",
+                    &[&[Some("9.223372036854776e18")]],
+                )
+                .await?;
+                assert_eq!(result.types, [701]);
                 rows(&mut client,"SELECT COUNT(*),SUM(age),AVG(age),MIN(age),MAX(age) FROM Samples WHERE age>100 HAVING COUNT(*)=0",&[&[Some("0"),None,None,None,None]]).await?;
                 rows(
                     &mut client,
@@ -232,6 +269,13 @@ impl Session for Having {
                     ("COUNT(age,age)>1","42601","unsupported SQL: aggregate functions require exactly one argument"),
                     ("COUNT(*)+0","42804","argument of HAVING must be type boolean"),
                     ("COUNT(*)>1e999","22003","numeric value out of range: 1e999"),
+                    ("COUNT(*)='many'","42804","values cannot be compared"),
+                    ("COUNT(*) FILTER (WHERE age='many')>0","42601","unsupported SQL: invalid integer: many"),
+                    ("(COUNT(*)>1)='maybe'","42804","values cannot be compared"),
+                    ("CAST(40000 AS SMALLINT)>0","22003","smallint out of range"),
+                    ("CAST(3000000000 AS INTEGER)>0","22003","integer out of range"),
+                    ("CAST(1e30 AS BIGINT)>0","22003","bigint out of range"),
+                    ("CAST('x' AS BIGINT)>0","22P02","invalid input syntax for type bigint: \"x\""),
                 ] {
                     let text=format!("SELECT COUNT(*) FROM Samples HAVING {predicate}");
                     let response=query(&mut client,&text).await?;
@@ -246,6 +290,8 @@ impl Session for Having {
                     "('x' LIKE NULL) IS NULL",
                     "('x' LIKE NULL ESCAPE '!!') IS NULL",
                     "(NULL LIKE 'a!' ESCAPE '!') IS NULL",
+                    // How a parameter bound to `123` reads.
+                    "'123' LIKE 123",
                     "'a%' LIKE 'a!%' ESCAPE '!'",
                     "'abc' NOT LIKE 'a!%' ESCAPE '!'",
                     "'A%' ILIKE 'a!%' ESCAPE '!'",
@@ -279,6 +325,42 @@ impl Session for Having {
                     assert_eq!(response.kinds, b"EZ", "{text}");
                 }
                 rows(&mut client, "(SELECT age, COUNT(*) FROM Samples GROUP BY age HAVING COUNT(*)>0) ORDER BY age NULLS FIRST LIMIT 1 OFFSET 1", &[&[Some("10"),Some("2")]]).await?;
+                rows(
+                    &mut client,
+                    "SELECT 1 / COUNT(*) FROM Samples WHERE age > 100 HAVING true LIMIT 0",
+                    &[],
+                )
+                .await?;
+                for (text, message) in [
+                    (
+                        "(SELECT COUNT(*) FROM Samples HAVING true LIMIT 1) LIMIT 1",
+                        "multiple LIMIT clauses not allowed",
+                    ),
+                    (
+                        "(SELECT COUNT(*) FROM Samples HAVING true OFFSET 1) OFFSET 1",
+                        "multiple OFFSET clauses not allowed",
+                    ),
+                    (
+                        "(SELECT COUNT(*) FROM Samples HAVING true ORDER BY 1) ORDER BY 1",
+                        "multiple ORDER BY clauses not allowed",
+                    ),
+                    (
+                        "SELECT COUNT(*) FROM Samples HAVING true FETCH FIRST 1 ROW ONLY",
+                        "unsupported SQL: FETCH is not supported in HAVING queries",
+                    ),
+                    (
+                        "SELECT COUNT(*) FROM Samples HAVING true FOR UPDATE",
+                        "unsupported SQL: FOR is not supported in HAVING queries",
+                    ),
+                ] {
+                    let response = query(&mut client, text).await?;
+                    assert_eq!(
+                        response.error,
+                        Some(("42601".into(), message.into())),
+                        "{text}"
+                    );
+                    assert_eq!(response.kinds, b"EZ", "{text}");
+                }
                 sql(&mut client, "CREATE TABLE Single (age INTEGER)").await?;
                 sql(&mut client, "INSERT INTO Single (age) VALUES (30)").await?;
                 rows(
@@ -320,6 +402,7 @@ impl Session for Having {
 #[test]
 #[mantra_macros::req_test("defra.postgres.aggregate.having")]
 #[mantra_macros::req_test("defra.pg_compat.having.aggregate_binding")]
+#[mantra_macros::req_test("defra.pg_compat.having.exact_equality")]
 fn implicit_groups_keep_expression_identity() {
     testo::action::execute::<State, Having, Having>(
         State::default(),

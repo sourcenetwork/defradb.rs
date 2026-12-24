@@ -937,14 +937,7 @@ fn embedded_sdl_for(url: &str) -> String {
     )
 }
 
-/// Copies a composite block and all its linked field/signature blocks from
-/// `from` into `to`'s blockstore, then merges it via `DbMergeHandler`.
-async fn replicate_composite_block(
-    from: &Node,
-    to: &Node,
-    cid: &Cid,
-    collection_id: &str,
-) -> MergeOutcome {
+async fn copy_composite_block(from: &Node, to: &Node, cid: &Cid) -> bytes::Bytes {
     let bytes = from
         .blockstore
         .get(cid)
@@ -967,6 +960,16 @@ async fn replicate_composite_block(
         }
     }
     to.blockstore.put(cid, &bytes).await.unwrap();
+    bytes
+}
+
+async fn replicate_composite_block(
+    from: &Node,
+    to: &Node,
+    cid: &Cid,
+    collection_id: &str,
+) -> MergeOutcome {
+    let bytes = copy_composite_block(from, to, cid).await;
     DbMergeHandler::new(to.db.clone(), to.blockstore.clone())
         .handle_block(
             cid,
@@ -1746,7 +1749,8 @@ fn collection_owner_switches_own_embedding_and_non_owner_is_refused() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.switch.replicate")]
-fn late_replacement_persists_retry_marker_atomically_with_commit() {
+#[mantra_macros::req_test("defra.document.block_priority_reserved")]
+fn late_replacement_rejects_reserved_fields_and_commits_the_valid_chunk_with_its_retry_marker() {
     workers::block_on(async {
         use query::mutator::DocMutator as _;
         use storage::corekv::Key as _;
@@ -1793,14 +1797,17 @@ fn late_replacement_persists_retry_marker_atomically_with_commit() {
         // TxnBroadcaster wired (simulating a crash right after commit before any
         // post-commit broadcast action runs).
         let replicator_peer = "12D3KooWLateReplacementReplicator".to_string();
-        let rep_info = p2p::ReplicatorInfo::from_raw(
-            replicator_peer.clone(),
-            vec![v0.collection_id.clone()],
-            Vec::new(),
-        );
+        let rep_bytes = serde_json::to_vec(&serde_json::json!({
+            "ID": replicator_peer,
+            "Addresses": [],
+            "CollectionIDs": [v0.collection_id],
+            "Status": 0,
+            "LastStatusChange": "0001-01-01T00:00:00Z",
+        }))
+        .unwrap();
         peer.db
             .peerstore()
-            .create_replicator(&replicator_peer, &rep_info.to_bytes().unwrap())
+            .create_replicator(&replicator_peer, &rep_bytes)
             .await
             .unwrap();
 
@@ -1840,6 +1847,30 @@ fn late_replacement_persists_retry_marker_atomically_with_commit() {
                 .await;
         assert!(parent_outcome.is_merged());
 
+        // Change only the priority in a complete, replaceable V0 chunk. Even
+        // the obsolete vector, which V1 will not reuse, must be judged.
+        let bytes = copy_composite_block(&author, &peer, &v0_chunk_cid).await;
+        let handler = DbMergeHandler::new(peer.db.clone(), peer.blockstore.clone());
+        let metadata = || BlockMetadata::normal("", &v0.collection_id, "peer-did", Some("peer"), false);
+        for name in [schema::CHUNK_TEXT_FIELD, "body_v"] {
+            let mut chunk = Block::from_dag_cbor(&bytes).unwrap();
+            let link = chunk.links.iter_mut().flatten().find(|link| link.name == name).unwrap();
+            let mut field = Block::from_dag_cbor(&peer.blockstore.get(&link.link).await.unwrap().unwrap()).unwrap();
+            field.delta.set_priority(u64::MAX);
+            link.link = field.generate_cid().unwrap();
+            peer.blockstore.put(&link.link, &field.to_dag_cbor().unwrap()).await.unwrap();
+            let cid = chunk.generate_cid().unwrap();
+            let data = chunk.to_dag_cbor().unwrap();
+            peer.blockstore.put(&cid, &data).await.unwrap();
+            let outcome = handler.handle_block(&cid, &data, metadata()).await.unwrap();
+            assert_eq!(
+                outcome,
+                MergeOutcome::rejected(db::merge::MergeError::UnadvanceablePriority.to_string()),
+                "{name}"
+            );
+            assert_eq!(handler.deferred_composites(), 0);
+        }
+
         // Seed ToMergeIndexKey for the late old-gen chunk to verify it is cleared atomically.
         {
             let txn = peer.db.new_txn(false).await.unwrap();
@@ -1854,8 +1885,7 @@ fn late_replacement_persists_retry_marker_atomically_with_commit() {
             txn.force_commit().await.unwrap();
         }
 
-        let outcome =
-            replicate_composite_block(&author, &peer, &v0_chunk_cid, &v0.collection_id).await;
+        let outcome = handler.handle_block(&v0_chunk_cid, &bytes, metadata()).await.unwrap();
         assert!(
             outcome.is_merged(),
             "late old-gen chunk must be replaced on arrival, got {outcome:?}"
@@ -2754,7 +2784,8 @@ fn synced_switch_with_unheld_target_policy_is_refused_before_activation() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.switch.replicate")]
-fn late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives() {
+#[mantra_macros::req_test("defra.net.merge.dependency_commit")]
+fn late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives_after_batch_commit() {
     workers::block_on(async {
         use query::mutator::DocMutator as _;
 
@@ -2860,17 +2891,11 @@ fn late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives() {
         };
         let late_v0_chunk_cid = composite_head_cid(&author, &late_v0_chunk_id).await;
 
-        let handler = Arc::new(DbMergeHandler::new(
-            peer.db.clone(),
-            peer.blockstore.clone(),
-        ));
-        handler.install_local_commit_release();
+        let handler = DbMergeHandler::new(peer.db.clone(), peer.blockstore.clone());
 
-        // Helper to copy a composite and its links into peer's blockstore and feed `handler`.
-        let feed = |cid: Cid, collection_id: String| {
+        let copy_composite = |cid: Cid| {
             let author_bs = author.blockstore.clone();
             let peer_bs = peer.blockstore.clone();
-            let handler = Arc::clone(&handler);
             async move {
                 let bytes = author_bs.get(&cid).await.unwrap().expect("composite");
                 let block = Block::from_dag_cbor(&bytes).unwrap();
@@ -2879,20 +2904,21 @@ fn late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives() {
                     peer_bs.put(&link.link, &field).await.unwrap();
                 }
                 peer_bs.put(&cid, &bytes).await.unwrap();
-                handler
-                    .handle_block(
-                        &cid,
-                        &bytes,
-                        BlockMetadata::normal("", &collection_id, "peer-did", Some("peer"), false),
-                    )
-                    .await
-                    .unwrap()
+                bytes
             }
         };
 
         // Deliver ONLY the late V0 chunk BEFORE the parent update composite:
         // it must defer on `WaitKey::Block(sourceCID_2)` rather than getting stranded.
-        let late_outcome = feed(late_v0_chunk_cid, v0.collection_id.clone()).await;
+        let late_bytes = copy_composite(late_v0_chunk_cid).await;
+        let late_outcome = handler
+            .handle_block(
+                &late_v0_chunk_cid,
+                &late_bytes,
+                BlockMetadata::normal("", &v0.collection_id, "peer-did", Some("peer"), false),
+            )
+            .await
+            .unwrap();
         assert!(
             matches!(
                 late_outcome,
@@ -2909,20 +2935,27 @@ fn late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives() {
             "late chunk must be indexed on WaitKey::Block(sourceCID)"
         );
 
-        // Now deliver the parent update composite: merging it must release WaitKey::Block(sourceCID)
-        // and automatically re-drive and replace the deferred late chunk under V1!
-        let parent_outcome = feed(parent_update_cid, article_col.collection_id.clone()).await;
+        // The parent update commits through the batch path, which must wake
+        // the chunk waiting on the linked source field, not the composite CID.
+        let parent_outcomes = handler
+            .try_batch_merge(&[defra_core::merge::MergeBlock {
+                cid: parent_update_cid,
+                block_data: copy_composite(parent_update_cid).await,
+                doc_id: parent_id,
+                collection_id: article_col.collection_id,
+                creator: "peer-did".into(),
+                sender_peer: Some("peer".into()),
+                is_explicit_replicator: false,
+                explicit_replay_authorization: None,
+                verified_creator: None,
+            }])
+            .await
+            .expect("parent must commit in the batch transaction");
         assert!(
-            parent_outcome.is_merged(),
-            "expected parent update merge, got {parent_outcome:?}"
+            matches!(parent_outcomes.as_slice(), [Ok(outcome)] if outcome.is_merged()),
+            "expected parent update merge, got {parent_outcomes:?}"
         );
-        for _ in 0..100 {
-            if handler.deferred_composites() == 0 {
-                break;
-            }
-            workers::yield_now().await;
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        handler.redrive_deferred().await;
         assert_eq!(
             handler.deferred_composites(),
             0,
