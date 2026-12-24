@@ -2,7 +2,6 @@ mod bridge;
 mod encode;
 pub mod error;
 mod handler;
-mod identifier;
 mod metadata;
 mod types;
 pub mod wire;
@@ -21,13 +20,16 @@ use handler::{DefraHandlerFactory, DefraQueryHandler};
 pub use error::{PgCompatError, Result};
 pub use handler::SchemaManager;
 
+/// Working memory available to one SQL join, in bytes.
+pub const DEFAULT_JOIN_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+
 /// Postgres wire protocol compatibility server for DefraDB.
 ///
 /// Accepts psql connections and translates SQL queries to GraphQL,
 /// executing them through the existing query engine.
 pub struct PgServer {
     address: SocketAddr,
-    factory: Arc<DefraHandlerFactory>,
+    handler: DefraQueryHandler,
     edge: Edge,
 }
 
@@ -40,17 +42,17 @@ impl PgServer {
         schema_manager: Option<Arc<dyn SchemaManager>>,
         edge: Edge,
     ) -> Self {
-        let handler = Arc::new(DefraQueryHandler::new(
-            executor,
-            collections,
-            schema_manager,
-        ));
-        let factory = Arc::new(DefraHandlerFactory::new(handler, address.to_string()));
         Self {
             address,
-            factory,
+            handler: DefraQueryHandler::new(executor, collections, schema_manager),
             edge,
         }
+    }
+
+    /// Limit each join on this listener independently, including its result rows.
+    pub fn with_join_memory_bytes(mut self, bytes: usize) -> Self {
+        self.handler.join_memory_bytes = bytes;
+        self
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -68,6 +70,10 @@ impl PgServer {
             self.address
         );
 
+        let factory = Arc::new(DefraHandlerFactory::new(
+            Arc::new(self.handler),
+            self.address.to_string(),
+        ));
         let mut connections = TaskSet::new(self.edge.clone());
         let mut closing = pin!(self.edge.closing());
         loop {
@@ -79,7 +85,7 @@ impl PgServer {
             let (socket, peer) = accepted?;
             info!("PG connection from {}", peer);
 
-            let factory = self.factory.clone();
+            let factory = factory.clone();
             let edge = self.edge.clone();
             connections.spawn(async move {
                 if let Err(e) = wire::serve(socket, peer, factory, edge).await {

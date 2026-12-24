@@ -1,173 +1,195 @@
 mod bind;
+mod grouped;
+mod predicate;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod width;
 
+use std::collections::hash_map::Entry;
+use std::io;
 use std::sync::Arc;
 
+use bytes::{BufMut, Bytes, BytesMut};
 use futures::stream;
 use identity::auth::Caller;
-use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response};
+use pgwire::api::results::{FieldInfo, QueryResponse, Response};
 use pgwire::api::Type;
 use pgwire::error::{PgWireError, PgWireResult};
+use pgwire::messages::data::DataRow;
+use pgwire::types::ToSqlText;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
-use schema::CollectionVersion;
 use serde_json::Value;
 use tracing::debug;
 
-use crate::bridge::join::{join_selection, JoinSelection};
+use crate::bridge::expr::Filter;
+use crate::bridge::join::{JoinClause, JoinItem, JoinPlan};
 use crate::bridge::JoinType;
-use crate::encode;
 
-use self::bind::{BoundJoin, JoinPlan};
 use super::{pg_error, DefraQueryHandler};
+use bind::{BoundJoin, GroupedJoin, OnTypes, Projection};
+use grouped::{encode_grouped_join_rows, Budget, Key};
+use predicate::{key_predicate, KeyPredicate};
 
 impl DefraQueryHandler {
-    pub(super) async fn describe_join(
+    async fn bind_join<'plan>(
         &self,
-        select: &sqlparser::ast::Select,
-    ) -> PgWireResult<Vec<FieldInfo>> {
-        let selection =
-            join_selection(select).map_err(|error| pg_error("42601", error.to_string()))?;
-        let sources = self.join_sources(&selection).await?;
-        Ok(JoinPlan::bind(&sources, &selection)?.fields)
-    }
-
-    async fn join_sources<'query>(
-        &self,
-        selection: &'query JoinSelection,
-    ) -> PgWireResult<Vec<JoinSource<'query>>> {
-        let mut sources = Vec::with_capacity(selection.joins.len() + 1);
-        for (table, alias) in std::iter::once((
-            selection.primary_table.as_str(),
-            selection.primary_alias.as_str(),
-        ))
-        .chain(
-            selection
-                .joins
-                .iter()
-                .map(|join| (join.table_name.as_str(), join.alias.as_str())),
-        ) {
-            let collection = self
-                .collections
+        plan: &'plan mut JoinPlan,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<BoundJoin<'plan>> {
+        let collections = self.statement_collections(txn_id, caller)?;
+        let mut schemas = Vec::with_capacity(plan.tables.len());
+        for table in &plan.tables {
+            let schema = collections
                 .get_collection(table)
                 .await
                 .map_err(|e| PgWireError::ApiError(Box::new(e)))?
                 .ok_or_else(|| pg_error("42P01", format!("relation \"{table}\" does not exist")))?;
-            sources.push(JoinSource { alias, collection });
+            schemas.push(schema);
         }
-        Ok(sources)
+        BoundJoin::bind(plan, &schemas)
     }
 
-    async fn join_documents(
+    pub(super) async fn describe_join(
         &self,
-        table: &str,
-        graphql: &str,
+        mut plan: JoinPlan,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
-    ) -> PgWireResult<Vec<Value>> {
-        debug!(graphql, "JOIN: querying table");
-        #[cfg(test)]
-        self.join_reads
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut response = self.execute_graphql(graphql, txn_id, caller).await?;
-        if response.has_errors() {
-            return Err(pg_error("XX000", super::format_errors(&response.errors)));
-        }
-        Ok(response
-            .data
-            .as_mut()
-            .and_then(|data| data.get_mut(table))
-            .and_then(Value::as_array_mut)
-            .map(std::mem::take)
-            .unwrap_or_default())
+    ) -> PgWireResult<Vec<FieldInfo>> {
+        Ok(self
+            .bind_join(&mut plan, txn_id, caller)
+            .await?
+            .projection
+            .into_fields())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn handle_join(
         &self,
-        selection: &JoinSelection,
-        filter: Option<&str>,
-        _order: Option<&str>,
-        limit: Option<&str>,
-        offset: Option<&str>,
+        mut plan: JoinPlan,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        let sources = self.join_sources(selection).await?;
-        let JoinPlan {
-            joins,
-            columns,
-            fields,
-            group_slots,
-        } = JoinPlan::bind(&sources, selection)?;
-        let offset_n = offset.and_then(|o| o.parse().ok()).unwrap_or(0);
-        let take = limit.and_then(|l| l.parse().ok()).unwrap_or(usize::MAX);
-        if take == 0 {
+        let BoundJoin {
+            plan,
+            on,
+            filters,
+            projection,
+        } = self.bind_join(&mut plan, txn_id, caller).await?;
+        if plan.limit == 0 {
             #[cfg(test)]
             self.join_visits
                 .store(0, std::sync::atomic::Ordering::Relaxed);
             return Ok(Response::Query(QueryResponse::new(
-                Arc::new(fields),
+                Arc::new(projection.into_fields()),
                 stream::empty(),
             )));
         }
-
-        let mut documents = Vec::with_capacity(sources.len());
-        let primary_table = &selection.primary_table;
-        let args = filter
-            .map(|f| format!("(filter: {{{f}}})"))
-            .unwrap_or_default();
-        let requested = build_field_list(0, &columns, &joins);
-        let graphql = format!("query {{ {primary_table}{args} {{ {requested} }} }}");
-        documents.push(
-            self.join_documents(primary_table, &graphql, txn_id, caller)
-                .await?,
-        );
-
-        for (index, join) in joins.iter().enumerate() {
-            // Match the right-hand filter's scalar type before the walker
-            // compares keys. Numeric spelling is safe inside a string literal.
-            let mut list = Vec::new();
-            for key in documents[join.left_source]
-                .iter()
-                .filter_map(|doc| doc.get(join.left_col))
-                .filter(|v| v.is_string() || v.is_number() || v.is_boolean())
-            {
-                list.push(if list.is_empty() { b'[' } else { b',' });
-                let quote = join.right_is_text && key.is_number();
-                if quote {
-                    list.push(b'"');
+        let group = match &projection {
+            Projection::Grouped(group) => Some(group),
+            Projection::Rows(_) => None,
+        };
+        let mut budget = Budget(self.join_memory_bytes);
+        let mut docs: Vec<Vec<Value>> = Vec::with_capacity(plan.tables.len());
+        let mut slice = WorkSlice::default();
+        for (idx, (table, mut predicates)) in plan.tables.iter().zip(filters).enumerate() {
+            // Temporary predicates only overlap request construction. The
+            // request itself stays live while the engine collects rows.
+            let response = {
+                let mut scratch = Budget(budget.0);
+                if idx != 0 {
+                    let join = &plan.joins[idx - 1];
+                    let keys = if docs[0].is_empty() {
+                        KeyPredicate::Empty
+                    } else {
+                        key_predicate(
+                            join,
+                            &on[idx - 1],
+                            &docs[join.left.slot()],
+                            &budget,
+                            &mut slice,
+                        )
+                        .await?
+                    };
+                    match keys {
+                        KeyPredicate::Empty if predicates.is_empty() => {
+                            if join.join_type == JoinType::Inner {
+                                docs.clear();
+                                budget = Budget(self.join_memory_bytes);
+                            }
+                            docs.push(Vec::new());
+                            continue;
+                        }
+                        KeyPredicate::Empty => {
+                            // Let the backend validate predicates even when
+                            // this input cannot contribute any rows.
+                            predicates.push(Filter::Compare(
+                                &join.right.field,
+                                "_in",
+                                Box::new(Filter::List(Vec::new())),
+                            ));
+                        }
+                        KeyPredicate::In(predicate) => {
+                            scratch.debit(predicate.capacity())?;
+                            predicates.push(Filter::Raw(predicate.into()));
+                        }
+                        KeyPredicate::Scan => {}
+                    }
                 }
-                serde_json::to_writer(&mut list, key).expect("scalar join keys serialize");
-                if quote {
-                    list.push(b'"');
+                let fields = build_field_list(plan, idx, group);
+                scratch.debit(fields.capacity())?;
+                let graphql = join_request(table, &predicates, &fields, scratch)?;
+                drop(fields);
+                drop(predicates);
+                let result_bytes = budget.0.saturating_sub(graphql.capacity());
+                debug!(%graphql, "JOIN: querying table");
+                #[cfg(test)]
+                self.join_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut request = Self::session_request(query::QueryRequest::new(graphql), caller);
+                request.context = request.context.with_result_memory_bytes(result_bytes);
+                Self::execute_request_on(self.executor.as_ref(), request, txn_id).await?
+            };
+            if response.has_errors() {
+                if response
+                    .errors
+                    .iter()
+                    .any(|error| error.code() == Some(query::limits::RESULT_MEMORY_EXCEEDED))
+                {
+                    return Err(Budget::exceeded());
                 }
+                let message = super::format_errors(&response.errors);
+                return Err(pg_error("XX000", format!("JOIN input {table}: {message}")));
             }
-            if list.is_empty() {
-                if join.clause.join_type == JoinType::Inner {
-                    documents[0].clear();
-                    break;
-                }
-                documents.push(Vec::new());
+            let rows = match response
+                .data
+                .and_then(|mut data| data.get_mut(table).map(Value::take))
+            {
+                Some(Value::Array(rows)) => rows,
+                _ => vec![],
+            };
+            // No path survives a missing required input. Still run the
+            // aggregate encoder, which emits one row for an ungrouped count.
+            if rows.is_empty() && (idx == 0 || plan.joins[idx - 1].join_type == JoinType::Inner) {
+                docs.clear();
+                docs.push(Vec::new());
+                budget = Budget(self.join_memory_bytes);
                 continue;
             }
-
-            list.push(b']');
-            let list = String::from_utf8(list).expect("JSON scalars are UTF-8");
-            let requested = build_field_list(index + 1, &columns, &joins);
-            let table = &join.clause.table_name;
-            let graphql = format!(
-                "query {{ {table}(filter: {{{}: {{_in: {list}}}}}) {{ {requested} }} }}",
-                join.right_col
-            );
-            documents.push(self.join_documents(table, &graphql, txn_id, caller).await?);
+            // Charge the final post-processed rows to subsequent join phases.
+            budget.debit(rows.capacity() * size_of::<Value>())?;
+            for row in &rows {
+                slice.step().await;
+                budget.document(row)?;
+            }
+            docs.push(rows);
         }
-        documents.resize_with(sources.len(), Vec::new);
-        let mut walker = JoinWalker::from_joins(&sources, &joins, &documents);
-
-        let response = if group_slots.is_empty() {
-            let rows = walker.window(offset_n, take, &columns);
-            encode_join_rows(&rows, fields)
-        } else {
-            encode_grouped_join_rows(&mut walker, &columns, &group_slots, fields, offset_n, take)
+        let mut walker = JoinWalker::bound(plan, &docs, on, &mut budget).await?;
+        let response = match projection {
+            Projection::Grouped(group) => {
+                encode_grouped_join_rows(group, &mut walker, budget).await
+            }
+            Projection::Rows(fields) => encode_join_rows(&mut walker, fields, budget).await,
         };
         #[cfg(test)]
         self.join_visits
@@ -176,436 +198,451 @@ impl DefraQueryHandler {
     }
 }
 
-/// A clause's fetched rows, and the join key its table is matched on.
-struct JoinRows<'a> {
-    table: &'a str,
-    join_type: JoinType,
-    right_col: &'a str,
-    left_col: &'a str,
-    /// The table the left key is read from: the primary's, or an earlier
-    /// clause's. A context's map is keyed by table name, so the most recent
-    /// decided clause of that name wins, as it did before.
-    left_table: &'a str,
-    docs: &'a [serde_json::Value],
+// Measure escaped literals with the same writer that emits the request.
+impl io::Write for Budget {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.debit(bytes.len())
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
-/// One clause's decision on the current path: the row it matched, or `None`
-/// for the null row a `LEFT` join emits, and the next row to try.
+/// Charge the whole request before allocating its only text buffer.
+fn join_request(
+    table: &str,
+    filters: &[Filter<'_>],
+    fields: &str,
+    mut scratch: Budget,
+) -> PgWireResult<String> {
+    let available = scratch.0;
+    write_request(&mut scratch, table, filters, fields).map_err(|_| Budget::exceeded())?;
+    let mut request = Vec::with_capacity(available - scratch.0);
+    write_request(&mut request, table, filters, fields).expect("writing to a Vec cannot fail");
+    Ok(String::from_utf8(request).expect("GraphQL is UTF-8"))
+}
+
+fn write_request(
+    out: &mut impl io::Write,
+    table: &str,
+    filters: &[Filter<'_>],
+    fields: &str,
+) -> io::Result<()> {
+    let (prefix, suffix) = match filters.len() {
+        0 => ("", ""),
+        1 => ("(filter: {", "})"),
+        _ => ("(filter: {_and: [{", "}]})"),
+    };
+    write!(out, "query {{ {table}{prefix}")?;
+    for (i, filter) in filters.iter().enumerate() {
+        if i != 0 {
+            out.write_all(b"}, {")?;
+        }
+        filter.write(out)?;
+    }
+    write!(out, "{suffix} {{ {fields} }} }}")
+}
+
+fn build_field_list(plan: &JoinPlan, table: usize, group: Option<&GroupedJoin<'_>>) -> String {
+    let mut fields = RapidHashSet::new();
+    if let Some(group) = group {
+        fields.extend(group.inputs(table));
+    } else {
+        for item in &plan.projection {
+            if let JoinItem::Column { source, .. } = item {
+                if source.slot() == table {
+                    fields.insert(source.field.as_str());
+                }
+            }
+        }
+    }
+    for (idx, join) in plan.joins.iter().enumerate() {
+        if join.left.slot() == table {
+            fields.insert(&join.left.field);
+        }
+        if idx + 1 == table {
+            fields.insert(&join.right.field);
+        }
+    }
+    fields.into_iter().collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Default)]
+pub(super) struct WorkSlice(usize);
+
+impl WorkSlice {
+    pub(super) async fn step(&mut self) {
+        if self.0 == 256 {
+            self.0 = 0;
+            nuclei::task::yield_now().await;
+        }
+        self.0 += 1;
+    }
+}
+
+/// The next sibling, if any, of the row on the current path.
+#[derive(Clone, Copy, Default)]
 struct Frame {
-    chosen: Option<usize>,
-    next: usize,
+    next: Option<usize>,
 }
 
-/// A depth-first walk over the nested loops the join describes. It holds one
-/// row per table and visits each complete path once, in the same order the
-/// old product enumeration produced, so a `LIMIT` can stop the walk instead of
-/// one row context ever existing per match.
-struct JoinWalker<'a> {
-    primary_table: &'a str,
-    primary: &'a [serde_json::Value],
-    clauses: Vec<JoinRows<'a>>,
+struct WalkOn<'docs> {
+    types: OnTypes,
+    first: RapidHashMap<Key<'docs>, usize>,
+    next: Vec<usize>,
+}
+
+impl<'docs> WalkOn<'docs> {
+    async fn build(
+        types: OnTypes,
+        field: &str,
+        rows: &'docs [Value],
+        budget: &mut Budget,
+        slice: &mut WorkSlice,
+    ) -> PgWireResult<Self> {
+        budget.debit(rows.len() * size_of::<usize>())?;
+        let mut first = RapidHashMap::new();
+        let mut next = vec![rows.len(); rows.len()];
+        // Prepending in reverse fetch order preserves duplicates and their
+        // order without allocating a separate vector for every distinct key.
+        for (index, doc) in rows.iter().enumerate().rev() {
+            slice.step().await;
+            let Some(value) = doc.get(field).filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let key = Key::on(&types.right, &types.left, value)?;
+            match first.entry(key) {
+                Entry::Occupied(mut entry) => next[index] = entry.insert(index),
+                Entry::Vacant(entry) => {
+                    budget.debit(4 * (size_of::<(Key, usize)>() + 1))?;
+                    entry.insert(index);
+                }
+            }
+        }
+        Ok(Self { types, first, next })
+    }
+}
+
+/// Walk the matching chains in fetch order. The current path holds one borrowed
+/// document per SQL relation slot, even when several slots name one collection.
+struct JoinWalker<'docs> {
+    plan: &'docs JoinPlan,
+    docs: &'docs [Vec<Value>],
+    on: Vec<WalkOn<'docs>>,
     frames: Vec<Frame>,
-    /// The primary row the current path starts from.
+    row: Vec<&'docs Value>,
     primary_pos: usize,
-    /// Completed paths reached, including those skipped by OFFSET.
-    #[cfg(test)]
-    visited: usize,
-    /// How many clauses have a decision on the current path.
     depth: usize,
     started: bool,
+    slice: WorkSlice,
+    /// Complete paths reached, including those skipped by OFFSET.
+    #[cfg(test)]
+    visited: usize,
 }
 
-impl<'a> JoinWalker<'a> {
-    fn from_joins(
-        sources: &[JoinSource<'a>],
-        joins: &[BoundJoin<'a>],
-        documents: &'a [Vec<serde_json::Value>],
-    ) -> Self {
-        let clauses = joins
+type Projected<'docs> = (&'docs str, Option<&'docs Value>);
+
+trait VisitJoinedRow<'docs>: FnMut(&JoinWalker<'docs>) -> PgWireResult<()> {}
+
+impl<'docs, F> VisitJoinedRow<'docs> for F where F: FnMut(&JoinWalker<'docs>) -> PgWireResult<()> {}
+
+impl<'docs> JoinWalker<'docs> {
+    #[cfg(test)]
+    fn new(plan: &'docs JoinPlan, docs: &'docs [Vec<Value>]) -> Self {
+        use futures::FutureExt;
+        Self::untyped(plan, docs).now_or_never().unwrap()
+    }
+
+    #[cfg(test)]
+    async fn untyped(plan: &'docs JoinPlan, docs: &'docs [Vec<Value>]) -> Self {
+        let on = plan
+            .joins
             .iter()
-            .zip(&documents[1..])
-            .map(|(join, docs)| JoinRows {
-                table: &join.clause.alias,
-                join_type: join.clause.join_type.clone(),
-                right_col: join.right_col,
-                left_col: join.left_col,
-                left_table: sources[join.left_source].alias,
-                docs,
+            .map(|_| OnTypes {
+                left: Type::UNKNOWN,
+                right: Type::UNKNOWN,
             })
             .collect();
-        Self::new(sources[0].alias, &documents[0], clauses)
+        let mut budget = Budget::DEFAULT;
+        Self::bound(plan, docs, on, &mut budget).await.unwrap()
     }
 
-    fn new(
-        primary_table: &'a str,
-        primary: &'a [serde_json::Value],
-        clauses: Vec<JoinRows<'a>>,
-    ) -> Self {
-        Self {
-            primary_table,
-            primary,
-            frames: clauses
-                .iter()
-                .map(|_| Frame {
-                    chosen: None,
-                    next: 0,
-                })
-                .collect(),
-            clauses,
+    async fn bound(
+        plan: &'docs JoinPlan,
+        docs: &'docs [Vec<Value>],
+        types: Vec<OnTypes>,
+        budget: &mut Budget,
+    ) -> PgWireResult<Self> {
+        let mut slice = WorkSlice::default();
+        let mut on = Vec::with_capacity(types.len());
+        for ((clause, types), rows) in plan.joins.iter().zip(types).zip(&docs[1..]) {
+            on.push(WalkOn::build(types, &clause.right.field, rows, budget, &mut slice).await?);
+        }
+        Ok(Self {
+            plan,
+            docs,
+            on,
+            frames: vec![Frame::default(); plan.joins.len()],
+            row: vec![&Value::Null; docs.len()],
             primary_pos: 0,
-            #[cfg(test)]
-            visited: 0,
             depth: 0,
             started: false,
-        }
+            slice,
+            #[cfg(test)]
+            visited: 0,
+        })
     }
 
-    /// Move to the next complete path; false when the walk is over.
-    fn advance(&mut self) -> bool {
-        if !self.started {
-            self.started = true;
-        } else {
+    async fn advance(&mut self) -> PgWireResult<bool> {
+        if self.started {
             self.backtrack();
+        } else {
+            self.started = true;
         }
-        loop {
-            if self.primary_pos >= self.primary.len() {
-                return false;
+        while self.primary_pos < self.docs[0].len() {
+            self.slice.step().await;
+            if self.depth == 0 {
+                self.row[0] = &self.docs[0][self.primary_pos];
             }
-            if self.depth == self.clauses.len() {
+            if self.depth == self.frames.len() {
                 #[cfg(test)]
                 {
                     self.visited += 1;
                 }
-                return true;
+                return Ok(true);
             }
-            let level = self.depth;
-            if self.descend(level) {
+            if self.descend(self.depth)? {
                 self.depth += 1;
             } else {
                 self.backtrack();
             }
         }
+        Ok(false)
     }
 
-    /// Decide `level` for the current path. False when it has no row left to
-    /// try, so the walk must back out of a shallower decision.
-    fn descend(&mut self, level: usize) -> bool {
-        let clause = &self.clauses[level];
-        let start = self.frames[level].next;
-        let found = {
-            let left = self.left_value(level);
-            (start..clause.docs.len())
-                .find(|&row| values_match(left, clause.docs[row].get(clause.right_col)))
+    fn descend(&mut self, level: usize) -> PgWireResult<bool> {
+        let clause = &self.plan.joins[level];
+        let docs = &self.docs[level + 1];
+        let frame = &mut self.frames[level];
+        let on = &self.on[level];
+        let index = match frame.next.take() {
+            Some(next) => Some(next),
+            None => self.row[clause.left.slot()]
+                .get(&clause.left.field)
+                .filter(|value| !value.is_null())
+                .map(|value| Key::on(&on.types.left, &on.types.right, value))
+                .transpose()?
+                .and_then(|key| on.first.get(&key).copied()),
         };
-        if let Some(row) = found {
-            self.frames[level].chosen = Some(row);
-            return true;
+        if let Some(index) = index {
+            self.row[level + 1] = &docs[index];
+            let next = on.next[index];
+            frame.next = (next < docs.len()).then_some(next);
+            return Ok(true);
         }
-        // No match at all: a LEFT join continues once with the table's
-        // columns null. On a re-descent the cursor is past the first row, so
-        // this happens only on the first visit to the table.
-        if start == 0 && matches!(clause.join_type, JoinType::Left) {
-            self.frames[level].chosen = None;
-            return true;
+        if clause.join_type == JoinType::Left {
+            self.row[level + 1] = &Value::Null;
+            return Ok(true);
         }
-        false
+        Ok(false)
     }
 
-    /// Undo the deepest decision and point its frame past it, cascading to a
-    /// shallower one when that table has no further row; with none left, the
-    /// walk moves to the next primary row.
     fn backtrack(&mut self) {
         while self.depth > 0 {
-            let level = self.depth - 1;
-            self.depth = level;
-            let further = match self.frames[level].chosen {
-                Some(row) => {
-                    self.frames[level].next = row + 1;
-                    self.frames[level].chosen = None;
-                    row + 1 < self.clauses[level].docs.len()
-                }
-                // The null row is a table's only option.
-                None => false,
-            };
-            for deeper in &mut self.frames[level + 1..] {
-                deeper.chosen = None;
-                deeper.next = 0;
-            }
-            if further {
+            self.depth -= 1;
+            // A LEFT miss has no sibling. An exhausted chain is already
+            // clear for the next prefix and must not emit a synthetic miss.
+            if self.frames[self.depth].next.is_some() {
                 return;
             }
         }
         self.primary_pos += 1;
-        for frame in &mut self.frames {
-            frame.chosen = None;
-            frame.next = 0;
-        }
     }
 
-    /// The left key of `level`'s clause on the current path.
-    fn left_value(&self, level: usize) -> Option<&serde_json::Value> {
-        let clause = &self.clauses[level];
-        self.current_doc(clause.left_table)
-            .and_then(|doc| doc.get(clause.left_col))
+    fn projected(&self) -> impl Iterator<Item = Projected<'docs>> + '_ {
+        self.plan.projection.iter().map(|item| {
+            let JoinItem::Column { source, alias } = item else {
+                unreachable!("ordinary join projections contain only bound columns")
+            };
+            let doc = self.row[source.slot()];
+            (alias.as_str(), doc.get(&source.field))
+        })
     }
 
-    /// The row the current path holds for `table`, if any. Later clauses
-    /// overwrite earlier ones of the same name, as the old per-context map
-    /// did.
-    fn current_doc(&self, table: &str) -> Option<&serde_json::Value> {
-        for level in (0..self.depth.min(self.clauses.len())).rev() {
-            let clause = &self.clauses[level];
-            if clause.table == table {
-                if let Some(row) = self.frames[level].chosen {
-                    return clause.docs.get(row);
-                }
-            }
-        }
-        (self.primary_table == table).then(|| &self.primary[self.primary_pos])
-    }
-
-    /// The complete paths a window returns: skip whole paths, then at most
-    /// `take` projected rows. `take == 0` advances nothing.
-    fn window(&mut self, skip: usize, take: usize, projection: &[JoinColumn<'_>]) -> Vec<Row<'a>> {
-        let mut rows = Vec::with_capacity(take.min(64));
-        let mut skip = skip;
-        while rows.len() < take && self.advance() {
+    /// Ordinary queries stop before searching for another path. Grouped
+    /// queries instead consume `advance` to exhaustion and page the groups.
+    async fn window<F>(
+        &mut self,
+        mut skip: usize,
+        mut take: usize,
+        mut visit: F,
+    ) -> PgWireResult<()>
+    where
+        F: VisitJoinedRow<'docs>,
+    {
+        while take != 0 && self.advance().await? {
             if skip != 0 {
                 skip -= 1;
                 continue;
             }
-            rows.push(self.project(projection));
+            visit(self)?;
+            take -= 1;
         }
-        rows
+        Ok(())
+    }
+}
+
+// DataRowEncoder grows a private buffer before exposing the encoded size.
+// JOIN fields are text-format, including arrays (JSONB). Write their length
+// prefixes and payloads here so even a single field cannot outrun the budget.
+struct JoinRowEncoder {
+    budget: Budget,
+    data: Vec<u8>,
+    scalar: BytesMut,
+}
+
+impl JoinRowEncoder {
+    fn new(budget: Budget) -> Self {
+        Self {
+            budget,
+            data: Vec::new(),
+            scalar: BytesMut::new(),
+        }
     }
 
-    fn project(&self, projection: &[JoinColumn<'_>]) -> Row<'a> {
-        projection.iter().map(|column| self.value(column)).collect()
+    fn reserve(&mut self, bytes: usize) -> PgWireResult<()> {
+        self.budget.debit(bytes)?;
+        let required = self.data.len() + bytes;
+        let capacity = self.data.capacity();
+        if required > capacity {
+            // Grow geometrically only while the spare space fits. Return
+            // unused capacity before retaining the row.
+            let spare = (capacity * 2).max(16).saturating_sub(required);
+            self.data.reserve_exact(bytes + spare.min(self.budget.0));
+        }
+        Ok(())
     }
 
-    /// Read by occurrence, not by name: a missed LEFT JOIN owns a null
-    /// slot even if a different occurrence has the same column.
-    fn value(&self, column: &JoinColumn<'_>) -> Option<&'a serde_json::Value> {
-        let doc = match column.source {
-            0 => &self.primary[self.primary_pos],
-            source => {
-                let level = source - 1;
-                &self.clauses[level].docs[self.frames[level].chosen?]
+    fn text(&mut self, value: Option<&str>) -> PgWireResult<()> {
+        self.reserve(4 + value.map_or(0, str::len))?;
+        self.data.put_i32(value.map_or(-1, |s| s.len() as i32));
+        if let Some(s) = value {
+            self.data.extend_from_slice(s.as_bytes());
+        }
+        Ok(())
+    }
+
+    // Only fixed-size inputs use scratch space. In particular, keep pgwire's
+    // exact float formatting without guessing its length.
+    fn scalar(&mut self, value: impl ToSqlText, field: &FieldInfo) -> PgWireResult<()> {
+        self.scalar.clear();
+        value.to_sql_text(field.datatype(), &mut self.scalar, field.format_options())?;
+        self.reserve(4 + self.scalar.len())?;
+        self.data.put_i32(self.scalar.len() as i32);
+        self.data.extend_from_slice(&self.scalar);
+        Ok(())
+    }
+
+    fn value(&mut self, value: Option<&Value>, field: &FieldInfo) -> PgWireResult<()> {
+        match value {
+            None | Some(Value::Null) => self.text(None),
+            Some(Value::String(s)) if *field.datatype() != Type::JSONB => self.text(Some(s)),
+            Some(Value::Bool(b)) if *field.datatype() != Type::JSONB => self.scalar(b, field),
+            Some(Value::Number(n)) if *field.datatype() == Type::INT8 => {
+                self.scalar(n.as_i64().unwrap_or(0), field)
             }
-        };
-        doc.get(column.field)
-    }
-}
-
-type Row<'a> = Vec<Option<&'a serde_json::Value>>;
-
-struct JoinSource<'query> {
-    alias: &'query str,
-    collection: Arc<CollectionVersion>,
-}
-
-#[derive(Clone)]
-struct JoinColumn<'query> {
-    item: usize,
-    source: usize,
-    alias: &'query str,
-    field: &'query str,
-    pg_type: Type,
-}
-
-/// Fetch each projected field once, plus any keys used only by ON.
-fn build_field_list(
-    source: usize,
-    projection: &[JoinColumn<'_>],
-    joins: &[BoundJoin<'_>],
-) -> String {
-    let mut fields = RapidHashSet::new();
-    fields.extend(
-        projection
-            .iter()
-            .filter(|col| col.source == source)
-            .map(|col| col.field),
-    );
-    if source != 0 {
-        fields.insert(joins[source - 1].right_col);
-    }
-    for join in &joins[source..] {
-        if join.left_source == source {
-            fields.insert(join.left_col);
+            Some(Value::Number(n)) if *field.datatype() == Type::FLOAT4 => {
+                self.scalar(n.as_f64().unwrap_or(0.0) as f32, field)
+            }
+            Some(Value::Number(n)) if *field.datatype() == Type::FLOAT8 => {
+                self.scalar(n.as_f64().unwrap_or(0.0), field)
+            }
+            Some(json) => {
+                // Charge escaped JSON as it is written, without first building
+                // a potentially much larger temporary string.
+                let pos = self.data.len();
+                self.reserve(4)?;
+                self.data.put_i32(0);
+                serde_json::to_writer(&mut *self, json).map_err(|err| {
+                    if err.io_error_kind() == Some(io::ErrorKind::OutOfMemory) {
+                        Budget::exceeded()
+                    } else {
+                        PgWireError::ApiError(Box::new(err))
+                    }
+                })?;
+                let len = self.data.len() - pos - 4;
+                self.data[pos..pos + 4].copy_from_slice(&(len as i32).to_be_bytes());
+                Ok(())
+            }
         }
     }
-    if fields.is_empty() {
-        "_docID".to_string()
-    } else {
-        fields.into_iter().collect::<Vec<_>>().join(" ")
+
+    fn take_row(&mut self, width: usize) -> DataRow {
+        let mut data = std::mem::take(&mut self.data);
+        data.shrink_to_fit();
+        DataRow::new(Bytes::from(data).into(), width as i16)
     }
 }
 
-fn encode_grouped_join_rows(
+impl io::Write for JoinRowEncoder {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.reserve(bytes.len())
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
+        self.data.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn encode_join_rows(
     walker: &mut JoinWalker<'_>,
-    projection: &[JoinColumn<'_>],
-    slots: &[Option<usize>],
     fields: Vec<FieldInfo>,
-    skip: usize,
-    take: usize,
+    budget: Budget,
 ) -> PgWireResult<Response> {
-    // Count complete paths directly; LIMIT and OFFSET apply to groups. The map
-    // finds a group's place in first-seen order without scanning earlier ones.
-    let mut groups: Vec<(Row<'_>, i64)> = Vec::new();
-    let mut positions: RapidHashMap<Row<'_>, usize> = RapidHashMap::new();
-    let mut key = Vec::with_capacity(projection.len());
-    while walker.advance() {
-        key.clear();
-        key.extend(
-            projection
-                .iter()
-                .map(|column| walker.value(column).filter(|value| !value.is_null())),
-        );
-        match positions.get(&key) {
-            Some(&position) => groups[position].1 += 1,
-            None => {
-                positions.insert(key.clone(), groups.len());
-                groups.push((std::mem::take(&mut key), 1));
-            }
-        }
-    }
-
     let schema = Arc::new(fields);
-    let mut encoded_rows = Vec::with_capacity(groups.len().saturating_sub(skip).min(take));
-    for (key, count) in groups.iter().skip(skip).take(take) {
-        let mut encoder = DataRowEncoder::new(schema.clone());
-        for (slot, field) in slots.iter().zip(schema.iter()) {
-            match slot {
-                Some(index) => encode::encode_value(&mut encoder, key[*index], field.datatype())?,
-                None => encoder.encode_field(count)?,
+    let mut encoder = JoinRowEncoder::new(budget);
+    let mut encoded = Vec::new();
+    walker
+        .window(walker.plan.offset, walker.plan.limit, |row| {
+            encoder
+                .budget
+                .debit(2 * size_of::<PgWireResult<DataRow>>())?;
+            for ((_, value), field) in row.projected().zip(schema.iter()) {
+                encoder.value(value, field)?;
             }
-        }
-        encoded_rows.push(Ok(encoder.take_row()));
-    }
-
-    Ok(Response::Query(QueryResponse::new(
-        schema,
-        stream::iter(encoded_rows),
-    )))
-}
-
-// After the typed GraphQL _in filter, retain the bridge's exact spelling
-// comparison for a numeric key and its text representation. This isn't SQL
-// numeric promotion: 1 and 1.0 differ, and large integers never round via f64.
-fn values_match(a: Option<&serde_json::Value>, b: Option<&serde_json::Value>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) if !a.is_null() && !b.is_null() => {
-            a == b || (a.is_number() || b.is_number()) && value_as_str(a) == value_as_str(b)
-        }
-        _ => false,
-    }
-}
-
-fn value_as_str(v: &serde_json::Value) -> String {
-    match v {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::Bool(b) => b.to_string(),
-        _ => v.to_string(),
-    }
-}
-
-fn join_fields(projection: &[JoinColumn<'_>]) -> Vec<FieldInfo> {
-    projection
-        .iter()
-        .map(|column| {
-            FieldInfo::new(
-                column.alias.to_string(),
-                None,
-                None,
-                column.pg_type.clone(),
-                FieldFormat::Text,
-            )
+            encoded.push(Ok(encoder.take_row(schema.len())));
+            Ok(())
         })
-        .collect()
-}
-
-/// Even a page without rows describes the same typed projection.
-fn encode_join_rows(rows: &[Row<'_>], fields: Vec<FieldInfo>) -> PgWireResult<Response> {
-    let schema = Arc::new(fields);
-    let mut encoded_rows = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut encoder = DataRowEncoder::new(schema.clone());
-        for (idx, field) in schema.iter().enumerate() {
-            encode::encode_value(&mut encoder, row[idx], field.datatype())?;
-        }
-        encoded_rows.push(Ok(encoder.take_row()));
-    }
-
+        .await?;
     Ok(Response::Query(QueryResponse::new(
         schema,
-        stream::iter(encoded_rows),
+        stream::iter(encoded),
     )))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::bind::projection;
+mod walk_tests {
+    use super::tests::plan;
     use super::*;
-    use crate::bridge::join::JoinOutput;
+    use crate::wire::Connection;
+    use futures::{FutureExt, TryStreamExt};
+    use nuclei::net::{TcpListener, TcpStream};
     use serde_json::json;
 
-    fn selection(sql: &str) -> JoinSelection {
-        let crate::bridge::SqlStatement::Join { selection, .. } =
-            crate::bridge::sql_to_graphql(sql).unwrap()
-        else {
-            panic!("expected join")
-        };
-        selection
-    }
+    const INNER: &str = "SELECT a.id AS a_id, b.v AS b_v FROM a JOIN b ON a.id = b.pid";
+    const LEFT: &str = "SELECT a.id AS a_id, b.v AS b_v FROM a LEFT JOIN b ON a.id = b.pid";
 
-    fn source<'a>(alias: &'a str, table: &str, fields: &str) -> JoinSource<'a> {
-        let fields = fields
-            .split_whitespace()
-            .map(|name| {
-                schema::FieldDescription::new(
-                    name,
-                    name,
-                    schema::FieldKind::string(),
-                    schema::CType::LwwRegister,
-                )
-            })
-            .collect();
-        JoinSource {
-            alias,
-            collection: Arc::new(CollectionVersion::new(
-                table,
-                "version",
-                "collection",
-                fields,
-            )),
-        }
-    }
-
-    fn walk_columns(walker: &JoinWalker<'_>) -> Vec<JoinColumn<'static>> {
-        std::iter::once("id")
-            .chain(
-                walker
-                    .clauses
-                    .iter()
-                    .map(|clause| if clause.table == "b" { "v" } else { "w" }),
-            )
-            .enumerate()
-            .map(|(source, field)| JoinColumn {
-                item: source,
-                source,
-                field,
-                alias: field,
-                pg_type: Type::TEXT,
-            })
-            .collect()
-    }
-
-    fn primary() -> Vec<serde_json::Value> {
+    fn primary() -> Vec<Value> {
         vec![json!({"id": 1}), json!({"id": 2})]
     }
 
-    fn docs() -> Vec<serde_json::Value> {
+    fn docs() -> Vec<Value> {
         vec![
             json!({"pid": 1, "v": "x"}),
             json!({"pid": 1, "v": "y"}),
@@ -613,180 +650,566 @@ mod tests {
         ]
     }
 
-    fn simple<'a>(docs: &'a [serde_json::Value], join_type: JoinType) -> Vec<JoinRows<'a>> {
-        vec![JoinRows {
-            table: "b",
-            join_type,
-            right_col: "pid",
-            left_col: "id",
-            left_table: "a",
-            docs,
-        }]
+    fn walk<'docs>(
+        walker: &mut JoinWalker<'docs>,
+        skip: usize,
+        take: usize,
+    ) -> Vec<Vec<Projected<'docs>>> {
+        let mut rows = Vec::new();
+        walker
+            .window(skip, take, |row| {
+                rows.push(row.projected().collect());
+                Ok(())
+            })
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        rows
     }
 
-    fn walk<'a>(walker: &mut JoinWalker<'a>, skip: usize, take: usize) -> Vec<Row<'a>> {
-        walker.window(skip, take, &walk_columns(walker))
+    #[test]
+    fn join_row_charges_repeated_text_and_escaped_arrays_exactly_once() {
+        let mut plan = plan(
+            "SELECT a.name, a.name, e.rate, e.tags FROM Accounts a JOIN Entries e ON a.id = e.owner",
+        );
+        let bound = BoundJoin::bind(&mut plan, &tests::collections()).unwrap();
+        let Projection::Rows(fields) = bound.projection else {
+            panic!("expected ordinary rows");
+        };
+        let name = "é".repeat(256);
+        let tags = json!([{"x": "\u{1}".repeat(128)}, null, "a\"b"]);
+        let docs = [
+            vec![json!({"id": 1, "name": name})],
+            vec![json!({"owner": 1, "tags": tags})],
+        ];
+        let tags = tags.to_string();
+        let bytes = 2 * size_of::<PgWireResult<DataRow>>() + 4 * 4 + name.len() * 2 + tags.len();
+        let run = |budget| {
+            encode_join_rows(
+                &mut JoinWalker::new(bound.plan, &docs),
+                fields.clone(),
+                Budget(budget),
+            )
+            .now_or_never()
+            .unwrap()
+        };
+        let rows = tests::decode(
+            run(bytes).unwrap(),
+            &[
+                ("name", Type::TEXT),
+                ("name", Type::TEXT),
+                ("rate", Type::FLOAT8),
+                ("tags", Type::JSONB),
+            ],
+        );
+        assert_eq!(rows, [[Some(name.clone()), Some(name), None, Some(tags)]]);
+        assert!(
+            matches!(run(bytes - 1), Err(PgWireError::UserError(info)) if info.code == "54000")
+        );
     }
 
-    fn values(rows: &[Row<'_>]) -> Vec<Vec<Option<String>>> {
-        rows.iter()
-            .map(|row| row.iter().map(|value| value.map(value_as_str)).collect())
-            .collect()
+    #[test]
+    fn grouped_json_strings_charge_escaped_bytes_and_preserve_sql_null() {
+        let plan = plan(
+            "SELECT e.tags FROM Accounts a LEFT JOIN Entries e ON a.id = e.owner GROUP BY e.tags",
+        );
+        let escaped = "\u{1}".repeat(1024);
+        let docs = [
+            vec![json!({"id": 1}), json!({"id": 2})],
+            vec![json!({"owner": 1, "tags": escaped})],
+        ];
+        let run = |budget| {
+            let group = GroupedJoin::bind(&plan, &tests::collections()).unwrap();
+            encode_grouped_join_rows(group, &mut JoinWalker::new(&plan, &docs), budget)
+                .now_or_never()
+                .unwrap()
+        };
+        assert_eq!(
+            tests::decode(run(Budget::DEFAULT).unwrap(), &[("tags", Type::JSONB)]),
+            [[Some(json!(escaped).to_string())], [None]]
+        );
+        assert!(
+            matches!(run(Budget(4096)), Err(PgWireError::UserError(info)) if info.code == "54000")
+        );
     }
 
-    /// The walk visits the same paths, in the same order, that enumerating
-    /// the product did.
+    #[test]
+    fn grouped_join_stops_at_oversized_field_before_finishing_later_aggregates() {
+        let plan = plan(
+            "SELECT a.name, MIN(a.name), SUM(e.amount) FROM Accounts a \
+             JOIN Entries e ON a.id = e.owner GROUP BY a.name",
+        );
+        let group = GroupedJoin::bind(&plan, &tests::collections()).unwrap();
+        let docs = [
+            vec![json!({"id": 1, "name": "x".repeat(2304)})],
+            vec![
+                json!({"owner": 1, "amount": i64::MAX}),
+                json!({"owner": 1, "amount": 1}),
+            ],
+        ];
+        let mut walker = JoinWalker::new(&plan, &docs);
+        let result = encode_grouped_join_rows(group, &mut walker, Budget(4096))
+            .now_or_never()
+            .unwrap();
+        // The later SUM would overflow if the whole row were encoded first.
+        assert!(matches!(result, Err(PgWireError::UserError(info)) if info.code == "54000"));
+    }
+
+    #[test]
+    fn timestamp_on_uses_instants_for_the_fetch_and_index() {
+        let mut plan = plan(
+            "SELECT l.owner AS l, r.owner AS r FROM Entries l LEFT JOIN Entries r ON r.at = l.at",
+        );
+        let [_, entries] = tests::collections();
+        let bound = BoundJoin::bind(&mut plan, &[entries.clone(), entries]).unwrap();
+        let docs = [
+            vec![
+                json!({"owner":1, "at":"2020-01-01T01:00:00+01:00"}),
+                json!({"owner":2, "at":"2020-01-01T00:00:00Z"}),
+                json!({"owner":3, "at":null}),
+            ],
+            vec![
+                json!({"owner":4, "at":"2019-12-31T19:00:00-05:00"}),
+                json!({"owner":5, "at":"2020-01-01T00:00:00.001Z"}),
+                json!({"owner":6, "at":"2020-01-01T00:00:00Z"}),
+                json!({"owner":7, "at":null}),
+            ],
+        ];
+        let mut budget = Budget::DEFAULT;
+        let predicate = key_predicate(
+            &bound.plan.joins[0],
+            &bound.on[0],
+            &docs[0],
+            &budget,
+            &mut WorkSlice::default(),
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+        assert!(
+            matches!(predicate, KeyPredicate::In(p) if p == r#"at: {_in: ["2020-01-01T00:00:00Z"]}"#)
+        );
+        let mut walker = JoinWalker::bound(bound.plan, &docs, bound.on, &mut budget)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            walk(&mut walker, 0, usize::MAX),
+            [
+                [("l", Some(&json!(1))), ("r", Some(&json!(4)))],
+                [("l", Some(&json!(1))), ("r", Some(&json!(6)))],
+                [("l", Some(&json!(2))), ("r", Some(&json!(4)))],
+                [("l", Some(&json!(2))), ("r", Some(&json!(6)))],
+                [("l", Some(&json!(3))), ("r", None)],
+            ]
+        );
+    }
+
+    #[test]
+    fn float_on_matches_integer_spellings_without_rounding_bigint_joins() {
+        let docs = [
+            vec![
+                json!({"owner":9007199254740992_i64,"rate":1}),
+                json!({"owner":2,"rate":-0.0}),
+            ],
+            vec![
+                json!({"owner":9007199254740993_i64,"rate":1.0}),
+                json!({"owner":3,"rate":0}),
+            ],
+        ];
+        let [_, entries] = tests::collections();
+        let schemas = [entries.clone(), entries];
+        let mut float =
+            plan("SELECT l.owner, r.owner FROM Entries l JOIN Entries r ON l.rate = r.rate");
+        let bound = BoundJoin::bind(&mut float, &schemas).unwrap();
+        let mut budget = Budget::DEFAULT;
+        let mut walker = JoinWalker::bound(bound.plan, &docs, bound.on, &mut budget)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            walk(&mut walker, 0, usize::MAX),
+            [
+                [
+                    ("owner", Some(&json!(9007199254740992_i64))),
+                    ("owner", Some(&json!(9007199254740993_i64)))
+                ],
+                [("owner", Some(&json!(2))), ("owner", Some(&json!(3)))],
+            ]
+        );
+        let mut int =
+            plan("SELECT l.owner, r.owner FROM Entries l JOIN Entries r ON l.owner = r.owner");
+        let bound = BoundJoin::bind(&mut int, &schemas).unwrap();
+        let mut walker = JoinWalker::bound(bound.plan, &docs, bound.on, &mut budget)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        assert!(walk(&mut walker, 0, usize::MAX).is_empty());
+    }
+
+    #[test]
+    fn mixed_numeric_on_keeps_every_bigint_that_promotes_to_the_float() {
+        let mut plan = plan("SELECT r.owner FROM Entries l JOIN Entries r ON r.owner = l.rate");
+        let [_, entries] = tests::collections();
+        let bound = BoundJoin::bind(&mut plan, &[entries.clone(), entries]).unwrap();
+        let docs = [
+            vec![json!({"rate": 9007199254740992.0})],
+            vec![
+                json!({"owner": 9007199254740992_i64}),
+                json!({"owner": 9007199254740993_i64}),
+                json!({"owner": 9007199254740994_i64}),
+            ],
+        ];
+        let mut budget = Budget::DEFAULT;
+        let predicate = key_predicate(
+            &bound.plan.joins[0],
+            &bound.on[0],
+            &docs[0],
+            &budget,
+            &mut WorkSlice::default(),
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+        assert!(matches!(predicate, KeyPredicate::Scan));
+        let mut walker = JoinWalker::bound(bound.plan, &docs, bound.on, &mut budget)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            walk(&mut walker, 0, usize::MAX),
+            [
+                [("owner", Some(&json!(9007199254740992_i64)))],
+                [("owner", Some(&json!(9007199254740993_i64)))],
+            ]
+        );
+    }
+
     #[test]
     fn the_walk_matches_the_materialized_product() {
-        let primary = primary();
-        let docs = docs();
-        let mut walker = JoinWalker::new("a", &primary, simple(&docs, JoinType::Inner));
+        let plan = plan(INNER);
+        let docs = [primary(), docs()];
+        let mut walker = JoinWalker::new(&plan, &docs);
+        let rows = walk(&mut walker, 0, usize::MAX);
         assert_eq!(
-            values(&walk(&mut walker, 0, usize::MAX)),
-            vec![
-                vec![Some("1".into()), Some("x".into())],
-                vec![Some("1".into()), Some("y".into())],
-                vec![Some("2".into()), Some("z".into())],
+            rows,
+            [
+                [("a_id", Some(&json!(1))), ("b_v", Some(&json!("x")))],
+                [("a_id", Some(&json!(1))), ("b_v", Some(&json!("y")))],
+                [("a_id", Some(&json!(2))), ("b_v", Some(&json!("z")))],
             ]
         );
     }
 
-    /// A left row with no match appears once, with the joined columns null,
-    /// and the walk then continues.
     #[test]
     fn a_left_join_emits_an_unmatched_row_with_null_columns() {
-        let primary = primary();
-        let docs = vec![json!({"pid": 1, "v": "x"})];
-        let mut left = JoinWalker::new("a", &primary, simple(&docs, JoinType::Left));
+        let docs = [primary(), vec![json!({"pid": 1, "v": "x"})]];
+        let left_plan = plan(LEFT);
+        let mut left = JoinWalker::new(&left_plan, &docs);
         assert_eq!(
-            values(&walk(&mut left, 0, usize::MAX)),
-            vec![
-                vec![Some("1".into()), Some("x".into())],
-                vec![Some("2".into()), None],
+            walk(&mut left, 0, usize::MAX),
+            [
+                [("a_id", Some(&json!(1))), ("b_v", Some(&json!("x")))],
+                [("a_id", Some(&json!(2))), ("b_v", None)],
             ]
         );
-        let mut inner = JoinWalker::new("a", &primary, simple(&docs, JoinType::Inner));
-        assert_eq!(values(&walk(&mut inner, 0, usize::MAX)).len(), 1);
+        let inner_plan = plan(INNER);
+        let mut inner = JoinWalker::new(&inner_plan, &docs);
+        assert_eq!(walk(&mut inner, 0, usize::MAX).len(), 1);
     }
 
-    /// A 64×64 all-match join reaches only its first path at `LIMIT 1`.
     #[test]
     fn a_limit_stops_the_walk_after_its_rows() {
-        let pool: Vec<serde_json::Value> = (0..64).map(|id| json!({"id": id, "v": "x"})).collect();
-        let clause = JoinRows {
-            table: "b",
-            join_type: JoinType::Inner,
-            right_col: "v",
-            left_col: "v",
-            left_table: "a",
-            docs: &pool,
-        };
-        let mut walker = JoinWalker::new("a", &pool, vec![clause]);
+        let pool = || (0..64).map(|id| json!({"id": id, "v": "x"})).collect();
+        let docs = [pool(), pool()];
+        let plan = plan("SELECT a.id, b.v FROM a JOIN b ON a.v = b.v");
+        let mut walker = JoinWalker::new(&plan, &docs);
         assert_eq!(walk(&mut walker, 0, 1).len(), 1);
         assert_eq!(
             walker.visited, 1,
             "only the first of 4,096 matching paths is visited"
         );
 
-        let clause = JoinRows {
-            table: "b",
-            join_type: JoinType::Inner,
-            right_col: "v",
-            left_col: "v",
-            left_table: "a",
-            docs: &pool,
-        };
-        let mut none = JoinWalker::new("a", &pool, vec![clause]);
+        let mut none = JoinWalker::new(&plan, &docs);
         assert!(walk(&mut none, 0, 0).is_empty());
         assert!(!none.started, "LIMIT 0 never starts the walk");
         assert_eq!(none.visited, 0, "LIMIT 0 visits nothing");
     }
 
+    async fn rows(
+        handler: &DefraQueryHandler,
+        client: &mut Connection<()>,
+        sql: &str,
+    ) -> Vec<DataRow> {
+        let Response::Query(mut response) = handler.execute_sql(client, sql).await.unwrap() else {
+            panic!("expected rows from {sql}");
+        };
+        response.data_rows().try_collect().await.unwrap()
+    }
+
+    async fn fixture(
+        schema: &str,
+        inputs: &[(&str, &str)],
+    ) -> (DefraQueryHandler, Connection<()>, TcpStream) {
+        use defra_core::RequestContext;
+        use query::{QueryExecutor, QueryRequest, QueryRunner, StaticCollectionProvider};
+
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let database = Arc::new(db::DB::open_from_arc(store).await.unwrap());
+        let versions = database
+            .add_collection(&RequestContext::ambient(), schema)
+            .await
+            .unwrap();
+        let runner = Arc::new(
+            QueryRunner::new(
+                db::AutoCommitFetcher::new(database.clone()),
+                versions.clone(),
+            )
+            .with_mutator(Arc::new(db::write::autocommit::AutoCommitMutator::new(
+                database,
+            ))),
+        );
+        for (table, input) in inputs {
+            let result = runner
+                .execute(QueryRequest::new(format!(
+                    "mutation {{ create_{table}(input: [{input}]) {{ label }} }}"
+                )))
+                .await;
+            assert!(!result.has_errors(), "{:?}", result.errors);
+        }
+        let handler = DefraQueryHandler::new(
+            runner,
+            Arc::new(StaticCollectionProvider::new(versions)),
+            None,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let remote = TcpStream::connect(listener.get_ref().local_addr().unwrap())
+            .await
+            .unwrap();
+        let (socket, peer) = listener.accept().await.unwrap();
+        (handler, Connection::new(socket, peer), remote)
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.joins")]
+    fn describe_and_execute_reject_the_same_unsupported_joins() {
+        let edge = edge::testing::edge();
+        edge.block_on(async {
+            let (handler, mut client, _remote) = fixture(
+                "type Labels { bucket: String ordinal: Int } type Flags { bucket: String note: String }",
+                &[],
+            )
+            .await;
+            let from = "FROM Labels a LEFT JOIN Flags b ON a.bucket = b.bucket";
+            for (query, code) in [
+                (
+                    format!("SELECT a.bucket {from} WHERE b.note IS NULL"),
+                    "42601",
+                ),
+                (
+                    format!("SELECT a.bucket {from} WHERE NOT (b.note IS NOT NULL)"),
+                    "42601",
+                ),
+                (
+                    format!("SELECT a.bucket {from} WHERE a.bucket = $1 OR b.note = $1"),
+                    "42601",
+                ),
+                (format!("SELECT a.bucket {from} FETCH FIRST 1 ROW ONLY"), "42601"),
+                (format!("SELECT a.bucket {from} WHERE a.ordinal LIKE $1 LIMIT 0"), "42883"),
+                (format!("SELECT a.bucket {from} WHERE NOT (b.note IS NOT NULL AND b.bucket = $1)"), "42601"),
+                (format!("SELECT a.bucket {from} GROUP BY b.note"), "42803"),
+                (format!("SELECT a.bucket {from}, Labels c"), "42601"),
+                ("SELECT a.bucket FROM Labels c, Labels a JOIN Flags b ON a.bucket = b.bucket".into(), "42601"),
+                ("SELECT a.bucket FROM Labels a LEFT JOIN Flags b ON a.ordinal = b.bucket WHERE b.note IS NULL".into(), "42601"),
+                (format!("SELECT absent.b.note {from}"), "42P01"),
+                (format!("SELECT absent.b.* {from}"), "42P01"),
+                (format!("SELECT a.bucket {from} WHERE absent.b.note = 'n'"), "42P01"),
+                ("SELECT a.bucket FROM Labels a JOIN Flags b ON absent.a.bucket = b.bucket".into(), "42P01"),
+                (format!("SELECT a.bucket {from} WHERE b.note IN (SELECT title FROM Books)"), "42601"),
+                (format!("SELECT a.bucket {from} WHERE b.note = ARRAY(SELECT title FROM Books)"), "42601"),
+                (format!("SELECT a.bucket {from} WHERE b.nosuch = ARRAY(SELECT title FROM Books)"), "42703"),
+                (format!("SELECT a.bucket {from} WHERE b.nosuch IN (SELECT title FROM Books)"), "42703"),
+                (format!("SELECT a.bucket {from} WHERE b.note = b.bucket"), "42601"),
+                (format!("(SELECT a.bucket {from}) LIMIT -1"), "42601"),
+                (format!("(SELECT a.bucket {from}) OFFSET -1"), "42601"),
+                (format!("SELECT a.bucket {from} WHERE b.note = ARRAY(SELECT bucket FROM Books)"), "42601"),
+                (format!("(SELECT a.bucket {from}) ORDER BY bucket"), "42601"),
+                (format!("(SELECT a.bucket {from} ORDER BY a.bucket DESC) LIMIT 1"), "42601"),
+                (format!("(SELECT a.bucket {from} FETCH FIRST 1 ROW ONLY) LIMIT 1"), "42601"),
+                (format!("((SELECT a.bucket {from}) ORDER BY bucket) LIMIT 1"), "42601"),
+                (format!("((SELECT a.bucket {from} FETCH FIRST 1 ROW ONLY)) LIMIT 1"), "42601"),
+                (format!("(SELECT a.bucket {from} WHERE b.note = 'n') ORDER BY 1"), "42601"),
+                (format!("(SELECT a.bucket {from} WHERE b.nosuch = 'n') ORDER BY bucket"), "42601"),
+                ("(SELECT a.bucket FROM absent.Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.note = 'n') ORDER BY bucket".into(), "42601"),
+                (format!("(SELECT DISTINCT a.bucket {from}) ORDER BY 1"), "42601"),
+                (format!("SELECT DISTINCT a.bucket {from}"), "42601"),
+                (
+                    format!(
+                        "SELECT a.bucket {}",
+                        from.replace("Labels", "absent.Labels")
+                    ),
+                    "42P01",
+                ),
+                (
+                    format!(
+                        "SELECT a.bucket {}",
+                        from.replace("Flags", r#""PUBLIC".Flags"#)
+                    ),
+                    "42P01",
+                ),
+            ] {
+                let Err(PgWireError::UserError(description)) =
+                    handler.build_field_infos_for_describe(&client, &query).await
+                else {
+                    panic!("Describe accepted {query}");
+                };
+                let bound = crate::bridge::substitute_params(&query, &[Some("x".into())]);
+                let Err(PgWireError::UserError(execution)) =
+                    handler.execute_sql(&mut client, &bound).await
+                else {
+                    panic!("Execute accepted {bound}");
+                };
+                assert_eq!(description.code, code, "{query}");
+                assert_eq!(execution.code, code, "{query}");
+                assert_eq!(description.message, execution.message, "{query}");
+                if code == "42703" && query.contains("b.nosuch") {
+                    assert_eq!(description.message, r#"column "b.nosuch" does not exist"#);
+                }
+            }
+            let valid = format!("SELECT a.bucket {from} WHERE b.note IS NULL AND b.bucket = $1");
+            assert_eq!(
+                handler
+                    .build_field_infos_for_describe(&client, &valid)
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.parameters")]
+    fn typed_predicates_reach_their_collection() {
+        let edge = edge::testing::edge();
+        edge.block_on(async {
+            let (handler, mut client, _remote) = fixture(
+                "type Labels { bucket: String active: String label: String }
+                 type Flags { bucket: String active: Boolean label: String }",
+                &[
+                    ("Labels", r#"{bucket: "x", active: "true", label: "left"}"#),
+                    (
+                        "Flags",
+                        r#"{bucket: "x", active: true, label: "right"},
+                                  {bucket: "x", active: false, label: "other"}"#,
+                    ),
+                ],
+            )
+            .await;
+            let bind = |sql: &str| crate::bridge::substitute_params(sql, &[Some("true".into())]);
+            let right = rows(
+                &handler,
+                &mut client,
+                "SELECT label FROM Flags WHERE label = 'right'",
+            )
+            .await;
+            assert_eq!(right.len(), 1);
+            let joined = bind(
+                "SELECT b.label FROM Labels a INNER JOIN Flags b ON a.bucket = b.bucket \
+                               WHERE a.active = $1 AND b.active = $1",
+            );
+            assert_eq!(rows(&handler, &mut client, &joined).await, right);
+            let union = bind(
+                "SELECT label FROM Labels WHERE active = $1 UNION ALL \
+                              SELECT label FROM Flags WHERE active = $1",
+            );
+            let mut expected = rows(&handler, &mut client, "SELECT label FROM Labels").await;
+            expected.extend(right);
+            assert_eq!(rows(&handler, &mut client, &union).await, expected);
+            let upsert = bind(
+                "INSERT INTO Flags (bucket, active, label) VALUES ('x', $1, 'unexpected') \
+                               ON CONFLICT (active) DO UPDATE SET label = '+15551234567'",
+            );
+            handler.execute_sql(&mut client, &upsert).await.unwrap();
+            let phone = crate::bridge::substitute_params(
+                "SELECT label FROM Flags WHERE active = true AND label = $1",
+                &[Some("+15551234567".into())],
+            );
+            assert_eq!(rows(&handler, &mut client, &phone).await.len(), 1);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.parameters")]
+    fn prepared_join_filters_follow_their_input() {
+        let sql = crate::bridge::substitute_params(
+            "SELECT a.id FROM users a INNER JOIN flags b ON a.id = b.aid \
+             WHERE a.active = $1 AND (b.active = $1)",
+            &[Some("false".into())],
+        );
+        let schemas: Vec<_> = query::parse_sdl(
+            "type users { id: Int active: String } type flags { aid: Int active: Boolean }",
+        )
+        .unwrap()
+        .into_iter()
+        .map(Arc::new)
+        .collect();
+        let mut plan = plan(&sql);
+        let bound = BoundJoin::bind(&mut plan, &schemas).unwrap();
+        let rendered: Vec<_> = bound
+            .filters
+            .iter()
+            .map(|slot| slot.iter().map(Filter::render).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(
+            rendered,
+            [
+                vec![r#"active: {_eq: "false"}"#],
+                vec!["active: {_eq: false}"]
+            ]
+        );
+        assert_eq!(bound.plan.tables[0], "users");
+        let join = &bound.plan.joins[0];
+        assert_eq!(bound.plan.qualifiers[join.left.slot()], "a");
+        assert_eq!(bound.plan.qualifiers[join.right.slot()], "b");
+    }
+
     #[test]
     #[mantra_macros::req_test("defra.pg_compat.join.group_page")]
     fn sql_limit_visits_only_the_needed_database_join_paths() {
-        use defra_core::RequestContext;
-        use futures::TryStreamExt;
-        use nuclei::net::{TcpListener, TcpStream};
-        use pgwire::messages::data::DataRow;
-        use query::{QueryExecutor, QueryRequest, QueryRunner, StaticCollectionProvider};
         use std::sync::atomic::Ordering;
-
         const SQL: &str = "SELECT JoinA.label AS a, JoinB.label AS b \
                           FROM JoinA p INNER JOIN JoinB s ON p.bucket = s.bucket";
 
-        async fn rows(
-            handler: &DefraQueryHandler,
-            client: &mut crate::wire::Connection<()>,
-            sql: &str,
-        ) -> Vec<DataRow> {
-            let Response::Query(mut response) = handler.execute_sql(client, sql).await.unwrap()
-            else {
-                panic!("expected rows from {sql}");
-            };
-            response.data_rows().try_collect().await.unwrap()
-        }
-
         let edge = edge::testing::edge();
         edge.block_on(async {
-            let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
-            let database = Arc::new(db::DB::open_from_arc(store).await.unwrap());
-            let versions = database
-                .add_collection(
-                    &RequestContext::ambient(),
-                    "type JoinA { bucket: String label: String empty: String }
-                     type JoinB { bucket: String label: String }
-                     type JoinNumber { ordinal: Int label: String }",
-                )
-                .await
-                .unwrap();
-            let runner = Arc::new(
-                QueryRunner::new(
-                    db::AutoCommitFetcher::new(database.clone()),
-                    versions.clone(),
-                )
-                .with_mutator(Arc::new(
-                    db::write::autocommit::AutoCommitMutator::new(database),
-                )),
-            );
             let input = (0..8)
                 .map(|id| format!(r#"{{ bucket: "same\"key", label: "{id}" }}"#))
                 .collect::<Vec<_>>()
                 .join(", ");
-            for table in ["JoinA", "JoinB"] {
-                let result = runner
-                    .execute(QueryRequest::new(format!(
-                        "mutation {{ create_{table}(input: [{input}]) {{ label }} }}"
-                    )))
-                    .await;
-                assert!(!result.has_errors(), "{:?}", result.errors);
-            }
-            let result = runner
-                .execute(QueryRequest::new(
-                    r#"mutation { create_JoinNumber(input: [{ ordinal: 3, label: "three" }]) { ordinal } }"#.to_owned(),
-                ))
-                .await;
-            assert!(!result.has_errors(), "{:?}", result.errors);
-            let handler = DefraQueryHandler::new(
-                runner,
-                Arc::new(StaticCollectionProvider::new(versions)),
-                None,
-            );
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let _socket = TcpStream::connect(listener.get_ref().local_addr().unwrap())
-                .await
-                .unwrap();
-            let (socket, peer) = listener.accept().await.unwrap();
-            let mut client = crate::wire::Connection::new(socket, peer);
+            let (handler, mut client, _remote) = fixture(
+                "type JoinA { bucket: String label: String empty: String tags: String }
+                 type JoinB { bucket: String label: String }
+                 type JoinNumber { ordinal: Int score: Float label: String tags: [String] }",
+                &[
+                    ("JoinA", &input),
+                    ("JoinB", &input),
+                    ("JoinNumber", r#"{ ordinal: 3, score: 3.0, label: "three" }"#),
+                ],
+            )
+            .await;
 
-            for (table, key, expected) in [("JoinB", "label", "3"), ("JoinNumber", "ordinal", "three")] {
-                let sql = format!("SELECT s.label FROM JoinNumber p LEFT JOIN {table} s ON p.ordinal = s.{key}");
+            for key in ["ordinal", "score"] {
+                let sql = format!("SELECT s.label FROM JoinNumber p LEFT JOIN JoinNumber s ON p.ordinal = s.{key}");
                 let data = rows(&handler, &mut client, &sql).await;
                 assert_eq!(data.len(), 1);
-                assert_eq!(&data[0].data[4..], expected.as_bytes());
+                assert_eq!(data[0].field_count, 1);
+                assert_eq!(data[0].data.as_ref(), b"\0\0\0\x05three");
             }
             let wildcard = "SELECT JoinA.label AS k, s.* FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket";
-            let fields = handler.build_field_infos_for_describe(&format!("{wildcard} LIMIT $1")).await.unwrap();
+            let fields = handler.build_field_infos_for_describe(&client, &format!("{wildcard} LIMIT $1")).await.unwrap();
             assert_eq!(fields.iter().map(FieldInfo::name).collect::<Vec<_>>(), ["k", "_docID", "bucket", "label"]);
             for suffix in ["LIMIT 0", "OFFSET 64", "LIMIT 1"] {
                 let Response::Query(mut response) = handler.execute_sql(&mut client, &format!("{wildcard} {suffix}")).await.unwrap() else {
@@ -802,13 +1225,33 @@ mod tests {
                 }
             }
             let reads = handler.join_reads.load(Ordering::Relaxed);
-            let missing = "Cannot query field \"nonexistent\" on type \"JoinB\".";
+            let required = "SELECT COUNT(*) FROM JoinA a JOIN JoinB b ON a.empty = b.bucket \
+                            LEFT JOIN JoinB c ON a.bucket = c.bucket";
+            let count = rows(&handler, &mut client, required).await;
+            assert_eq!(count[0].data.as_ref(), &[0, 0, 0, 1, b'0']);
+            assert_eq!(handler.join_reads.load(Ordering::Relaxed), reads + 1);
+            let optional = required.replace("JOIN JoinB b", "LEFT JOIN JoinB b");
+            let count = rows(&handler, &mut client, &optional).await;
+            assert_eq!(count[0].data.as_ref(), &[0, 0, 0, 2, b'6', b'4']);
+            let reads = handler.join_reads.load(Ordering::Relaxed);
+            let missing = r#"column "s.nonexistent" does not exist"#;
             for (sql, code, message) in [
-                ("SELECT s.nonexistent FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "XX000", missing),
-                ("SELECT p.label, s.nonexistent FROM JoinA p LEFT JOIN JoinB s ON p.empty = s.bucket", "XX000", missing),
-                ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.empty = s.nonexistent", "XX000", missing),
-                ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.nonexistent = s.bucket", "XX000", "Cannot query field \"nonexistent\" on type \"JoinA\"."),
-                ("SELECT COUNT(*) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket GROUP BY s.nonexistent", "XX000", missing),
+                ("SELECT s.label FROM JoinNumber p LEFT JOIN JoinB s ON p.ordinal = s.label", "42883", "operator does not exist: bigint = text"),
+                ("SELECT s.label FROM JoinNumber p INNER JOIN JoinB s ON s.label = p.ordinal", "42883", "operator does not exist: text = bigint"),
+                ("SELECT p.label FROM JoinA p JOIN JoinNumber n ON p.tags = n.tags", "42883", "operator does not exist: text = jsonb"),
+                ("SELECT p.label FROM JoinA p JOIN JoinNumber n ON n.tags = p.tags", "42883", "operator does not exist: jsonb = text"),
+                ("SELECT p.label FROM JoinNumber p JOIN JoinNumber n ON p.tags = n.tags", "0A000", "JOIN ON does not support jsonb equality"),
+                ("SELECT p.label FROM JoinA p JOIN JoinB s ON bucket = s.bucket", "42702", "column reference \"bucket\" is ambiguous"),
+                ("SELECT p.label FROM JoinA p JOIN JoinNumber n ON p.label = n.label WHERE tags = 'x'", "42702", "column reference \"tags\" is ambiguous"),
+                ("SELECT s.nonexistent FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "42703", missing),
+                ("SELECT p.label, s.nonexistent FROM JoinA p LEFT JOIN JoinB s ON p.empty = s.bucket", "42703", missing),
+                ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.empty = s.nonexistent", "42703", "column \"s.nonexistent\" does not exist"),
+                ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.nonexistent = s.bucket", "42703", "column \"p.nonexistent\" does not exist"),
+                ("SELECT COUNT(*) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket GROUP BY s.nonexistent", "42703", "column \"s.nonexistent\" does not exist"),
+                ("SELECT COUNT(*) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket GROUP BY nonexistent", "42703", "column \"nonexistent\" does not exist"),
+                ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket WHERE p.nonexistent = 1", "42703", "column \"p.nonexistent\" does not exist"),
+                ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket WHERE nonexistent = 1", "42703", "column \"nonexistent\" does not exist"),
+                ("SELECT SUM(JoinB.nonexistent) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "42703", "column \"JoinB.nonexistent\" does not exist"),
                 ("SELECT n.label, COUNT(*) FROM JoinA p LEFT JOIN Nope n ON p.bucket = n.bucket GROUP BY n.label", "42P01", "relation \"Nope\" does not exist"),
                 ("SELECT p.label, missing.* FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "42P01", "relation \"missing\" does not exist"),
                 ("SELECT JoinA.label FROM JoinA p LEFT JOIN JoinA q ON p.bucket = q.bucket", "42702", "column reference \"JoinA.label\" is ambiguous"),
@@ -820,25 +1263,16 @@ mod tests {
                     };
                     assert_eq!((error.code.as_str(), error.message.as_str()), (code, message));
                 }
-                let Err(PgWireError::UserError(error)) = handler.build_field_infos_for_describe(&format!("{sql} LIMIT $1")).await else {
+                let Err(PgWireError::UserError(error)) = handler.build_field_infos_for_describe(&client, &format!("{sql} LIMIT $1")).await else {
                     panic!("expected Describe to reject {sql}");
                 };
                 assert_eq!((error.code.as_str(), error.message.as_str()), (code, message));
             }
             assert_eq!(handler.join_reads.load(Ordering::Relaxed), reads);
 
-            // Parentheses must not hide the join from Describe: it answers
-            // what Execute emits, down to the key's declared type.
-            let typed = "SELECT n.ordinal FROM JoinA p LEFT JOIN JoinNumber n \
-                         ON p.bucket = n.label";
-            let plain = handler
-                .build_field_infos_for_describe(&format!("{typed} LIMIT $1"))
-                .await
-                .unwrap();
-            let nested = handler
-                .build_field_infos_for_describe(&format!("({typed}) LIMIT $1"))
-                .await
-                .unwrap();
+            let typed = "SELECT n.ordinal FROM JoinA p LEFT JOIN JoinNumber n ON p.bucket = n.label";
+            let plain = handler.build_field_infos_for_describe(&client, &format!("{typed} LIMIT $1")).await.unwrap();
+            let nested = handler.build_field_infos_for_describe(&client, &format!("({typed}) LIMIT $1")).await.unwrap();
             assert_eq!(*plain[0].datatype(), Type::INT8);
             assert_eq!(nested, plain);
 
@@ -863,22 +1297,33 @@ mod tests {
                     "{suffix}"
                 );
             }
+            let grouped = "SELECT COUNT(*) AS n FROM JoinA a JOIN JoinB b ON a.bucket = b.bucket \
+                           GROUP BY a.label LIMIT 1 OFFSET 2";
+            let response = handler.execute_sql(&mut client, grouped).await.unwrap();
+            assert_eq!(
+                tests::decode(response, &[("n", Type::INT8)]),
+                [[Some("8".to_owned())]]
+            );
+            assert_eq!(handler.join_visits.load(Ordering::Relaxed), 64);
 
             let grouped = "SELECT a.label, COUNT(*) AS n FROM JoinA AS a \
                            INNER JOIN JoinB AS b ON a.bucket = b.bucket GROUP BY a.label";
+            let keys = "SELECT a.label FROM JoinA AS a JOIN JoinB AS b \
+                        ON a.bucket = b.bucket GROUP BY a.label";
+            let distinct = rows(&handler, &mut client, keys).await;
+            assert_eq!(distinct.len(), 8);
+            assert_eq!(
+                rows(&handler, &mut client, &format!("{keys} LIMIT 1 OFFSET 2")).await,
+                &distinct[2..3],
+            );
             let groups = rows(&handler, &mut client, grouped).await;
             assert_eq!(groups.len(), 8);
-            let page = rows(
-                &handler,
-                &mut client,
-                &format!("{grouped} LIMIT 1 OFFSET 2"),
-            )
-            .await;
+            let page = rows(&handler, &mut client, &format!("({grouped}) LIMIT 1 OFFSET 2")).await;
             assert_eq!(page, &groups[2..3]);
             assert_eq!(handler.join_visits.load(Ordering::Relaxed), 64);
             let by_right = "SELECT s.label AS bucket, COUNT(*) AS n FROM JoinA p \
                 LEFT JOIN JoinB s ON s.bucket = p.bucket GROUP BY s.label";
-            let header = handler.build_field_infos_for_describe(&format!("{by_right} LIMIT $1")).await.unwrap();
+            let header = handler.build_field_infos_for_describe(&client, &format!("{by_right} LIMIT $1")).await.unwrap();
             assert_eq!(header.iter().map(FieldInfo::name).collect::<Vec<_>>(), ["bucket", "n"]);
             let Response::Query(mut response) = handler.execute_sql(&mut client, by_right).await.unwrap() else {
                 panic!("expected grouped result")
@@ -891,631 +1336,163 @@ mod tests {
                 assert_eq!(row.data.as_ref(), &[0,0,0,1,b'0'+index as u8,0,0,0,1,b'8']);
             }
             let reads = handler.join_reads.load(Ordering::Relaxed);
-            for query in [SQL, grouped] {
+            for query in [SQL, keys, grouped] {
                 let empty = rows(&handler, &mut client, &format!("{query} LIMIT 0")).await;
                 assert!(empty.is_empty());
                 assert_eq!(handler.join_visits.load(Ordering::Relaxed), 0);
                 assert_eq!(handler.join_reads.load(Ordering::Relaxed), reads);
             }
+
+            let filtered =
+                "SELECT COUNT(DISTINCT a.label) AS lefts, COUNT(DISTINCT b.label) AS rights \
+                            FROM JoinA a JOIN JoinB b ON a.bucket = b.bucket \
+                            WHERE a.label <> '2' AND b.label = '2' GROUP BY a.bucket";
+            let response = handler.execute_sql(&mut client, filtered).await.unwrap();
+            assert_eq!(
+                tests::decode(response, &[("lefts", Type::INT8), ("rights", Type::INT8)]),
+                [[Some("7".to_owned()), Some("1".to_owned())]]
+            );
         })
         .unwrap();
     }
 
     #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.group_page")]
-    fn a_miss_groups_with_null_but_not_empty_text() {
-        use futures::{FutureExt, TryStreamExt};
-
-        let parents = [json!({"x":"a"}), json!({"x":"b"}), json!({"x":"c"})];
-        let passes = [
-            json!({"id":"b", "label":""}),
-            json!({"id":"c", "label":null}),
-        ];
-        let mut walker = JoinWalker::new("P", &parents, vec![left("s", &passes)]);
-        let sources = [
-            source("P", "People", "x"),
-            source("s", "Passes", "id label"),
-        ];
-        let query = selection("SELECT s.label AS bucket, COUNT(*) AS n FROM People P LEFT JOIN Passes s ON P.x = s.id GROUP BY s.label");
-        let plan = JoinPlan::bind(&sources, &query).unwrap();
-        let Response::Query(mut response) = encode_grouped_join_rows(
-            &mut walker,
-            &plan.columns,
-            &plan.group_slots,
-            plan.fields,
-            0,
-            usize::MAX,
-        )
-        .unwrap() else {
-            panic!("expected groups")
-        };
-        assert_eq!(response.row_schema()[0].name(), "bucket");
-        let rows: Vec<_> = response
-            .data_rows()
-            .try_collect()
-            .now_or_never()
-            .unwrap()
-            .unwrap();
-        assert_eq!(rows.len(), 2);
-        // A length of -1 is NULL; zero is a present string with no bytes.
-        assert_eq!(rows[0].data.as_ref(), b"\xff\xff\xff\xff\0\0\0\x012");
-        assert_eq!(rows[1].data.as_ref(), b"\0\0\0\0\0\0\0\x011");
-    }
-
-    #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.width")]
-    fn a_float_slot_keeps_its_type_across_misses_and_integral_samples() {
-        use futures::{FutureExt, TryStreamExt};
-
-        let reading = query::parse_sdl("type Reading { id: String price: Float }")
-            .unwrap()
-            .remove(0);
-        let sources = [
-            source("p", "Person", "x"),
-            JoinSource {
-                alias: "r",
-                collection: Arc::new(reading),
-            },
-        ];
-        let items = [JoinOutput::Field {
-            table: Some("Reading".into()),
-            field: "price".into(),
-            alias: "v".into(),
-        }];
-        let columns = projection(&sources, &items).unwrap();
-        let parents = [json!({"x":"a"}), json!({"x":"b"}), json!({"x":"c"})];
-        let readings = [json!({"id":"b", "price":1}), json!({"id":"c", "price":1.5})];
-        let mut walker = JoinWalker::new("P", &parents, vec![left("r", &readings)]);
-        let rows = walker.window(0, 3, &columns);
-        for page in [&rows[..], &rows[..1], &rows[..0]] {
-            let Response::Query(mut response) =
-                encode_join_rows(page, join_fields(&columns)).unwrap()
-            else {
-                panic!("expected query");
-            };
-            let fields = response.row_schema();
-            assert_eq!(fields.len(), 1);
-            assert_eq!(fields[0].name(), "v");
-            assert_eq!(*fields[0].datatype(), Type::FLOAT8);
-            let encoded: Vec<_> = response
-                .data_rows()
-                .try_collect()
-                .now_or_never()
-                .unwrap()
-                .unwrap();
-            assert_eq!(encoded.len(), page.len());
-            if page.len() == 3 {
-                assert_eq!(encoded[0].data.as_ref(), &(-1i32).to_be_bytes());
-                assert_eq!(&encoded[2].data[4..], b"1.5");
-            }
-        }
-
-        let query = selection("SELECT COUNT(*) AS n, r.price AS v FROM Person p LEFT JOIN Reading r ON p.x = r.id GROUP BY r.price");
-        let plan = JoinPlan::bind(&sources, &query).unwrap();
-        let mut walker = JoinWalker::new("P", &parents, vec![left("r", &readings)]);
-        let Response::Query(mut response) = encode_grouped_join_rows(
-            &mut walker,
-            &plan.columns,
-            &plan.group_slots,
-            plan.fields,
-            0,
-            usize::MAX,
-        )
-        .unwrap() else {
-            panic!("expected groups");
-        };
-        let fields = response.row_schema();
-        assert_eq!(
-            fields.iter().map(FieldInfo::name).collect::<Vec<_>>(),
-            ["n", "v"]
-        );
-        assert_eq!(*fields[0].datatype(), Type::INT8);
-        assert_eq!(*fields[1].datatype(), Type::FLOAT8);
-        let grouped: Vec<_> = response
-            .data_rows()
-            .try_collect()
-            .now_or_never()
-            .unwrap()
-            .unwrap();
-        assert_eq!(grouped.len(), 3);
-        assert_eq!(grouped[0].data.as_ref(), b"\0\0\0\x011\xff\xff\xff\xff");
-        assert_eq!(grouped[2].data.as_ref(), b"\0\0\0\x011\0\0\0\x031.5");
-    }
-
-    /// A parenthesised join is still a join: Describe reads the same SELECT
-    /// Execute does, so its slot types are the ones a row will carry.
-    #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.width")]
-    fn a_parenthesised_join_describes_the_columns_it_executes() {
-        use crate::bridge::join::joined_select;
-
-        let sql =
-            "(SELECT n.ordinal FROM JoinA p LEFT JOIN JoinNumber n ON p.bucket = n.label) LIMIT $1";
-        let statement = crate::bridge::first_statement(sql).unwrap();
-        let sqlparser::ast::Statement::Query(query) = statement else {
-            panic!("expected a query")
-        };
-        let select =
-            joined_select(query.body.as_ref()).expect("the join is inside the parentheses");
-        assert_eq!(select.from[0].joins.len(), 1);
-    }
-
-    /// A select without a join is not one, so Describe keeps its own path.
-    #[test]
-    fn a_plain_select_is_not_a_join_to_describe() {
-        use crate::bridge::join::joined_select;
-
-        let sql = "SELECT name FROM User";
-        let statement = crate::bridge::first_statement(sql).unwrap();
-        let sqlparser::ast::Statement::Query(query) = statement else {
-            panic!("expected a query")
-        };
-        assert!(joined_select(query.body.as_ref()).is_none());
-    }
-
-    /// `OFFSET` skips whole paths and keeps their order.
-    #[test]
     fn an_offset_skips_complete_paths_in_order() {
-        let primary = primary();
-        let docs = docs();
-        let mut walker = JoinWalker::new("a", &primary, simple(&docs, JoinType::Inner));
-        let all = values(&walk(&mut walker, 0, usize::MAX));
-        let mut walker = JoinWalker::new("a", &primary, simple(&docs, JoinType::Inner));
-        assert_eq!(values(&walk(&mut walker, 1, 1)), vec![all[1].clone()]);
+        let plan = plan(INNER);
+        let docs = [primary(), docs()];
+        let all = walk(&mut JoinWalker::new(&plan, &docs), 0, usize::MAX);
+        let mut walker = JoinWalker::new(&plan, &docs);
+        assert_eq!(walk(&mut walker, 1, 1), all[1..2]);
+        assert_eq!(walker.visited, 2);
     }
 
-    /// Empty inputs: an empty primary emits nothing, an empty joined table
-    /// emits nothing for INNER, and one null extension per primary row for
-    /// LEFT.
     #[test]
     fn empty_inputs_emit_only_what_the_join_type_allows() {
-        let none: Vec<serde_json::Value> = Vec::new();
-        let docs = docs();
-        let mut inner = JoinWalker::new("a", &none, simple(&docs, JoinType::Inner));
-        assert!(walk(&mut inner, 0, usize::MAX).is_empty());
-
-        let primary = primary();
-        let mut left = JoinWalker::new("a", &primary, simple(&none, JoinType::Left));
-        let out = walk(&mut left, 0, usize::MAX);
+        let inner = plan(INNER);
+        let empty_primary = [vec![], docs()];
+        assert!(walk(&mut JoinWalker::new(&inner, &empty_primary), 0, usize::MAX).is_empty());
+        let empty_joined = [primary(), vec![]];
+        let left = plan(LEFT);
+        let out = walk(&mut JoinWalker::new(&left, &empty_joined), 0, usize::MAX);
         assert_eq!(out.len(), 2, "one null extension per primary row");
-        assert!(out.iter().all(|row| row[1].is_none()));
-        let mut inner = JoinWalker::new("a", &primary, simple(&none, JoinType::Inner));
-        assert!(walk(&mut inner, 0, usize::MAX).is_empty());
+        assert!(out.iter().all(|row| row[1].1.is_none()));
+        assert!(walk(&mut JoinWalker::new(&inner, &empty_joined), 0, usize::MAX).is_empty());
     }
 
-    /// A quoted `*` is an occurrence name: `"*".name` reads that table alone,
-    /// and `"*".*` expands it alone, while a bare `*` still spans both.
-    #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.width")]
-    fn a_quoted_star_qualifier_binds_only_its_own_table() {
-        let mut sources = [source("*", "People", "x name"), source("s", "Passes", "id")];
-        sources[0].collection = Arc::new(
-            query::parse_sdl("type People { x: String name: String }")
-                .unwrap()
-                .remove(0),
-        );
-
-        let quoted_name = [JoinOutput::Field {
-            table: Some("*".into()),
-            field: "name".into(),
-            alias: "name".into(),
-        }];
-        let columns = projection(&sources, &quoted_name).unwrap();
-        assert_eq!(columns.len(), 1, "only the named occurrence is bound");
-        assert_eq!(columns[0].source, 0);
-        assert_eq!(columns[0].field, "name");
-
-        let quoted_wildcard = [JoinOutput::QualifiedWildcard("*".into())];
-        let columns = projection(&sources, &quoted_wildcard).unwrap();
-        assert!(
-            columns.iter().all(|column| column.source == 0),
-            "`\"*\".*` expands its own table only"
-        );
-
-        let bare = [JoinOutput::Wildcard];
-        let columns = projection(&sources, &bare).unwrap();
-        assert!(columns.iter().any(|column| column.source == 1));
-        assert!(columns.iter().any(|column| column.source == 0));
-    }
-
-    /// A quoted `*` that no table carries still reports a missing relation
-    /// rather than silently expanding a wildcard.
-    #[test]
-    fn a_quoted_star_without_a_match_is_a_missing_relation() {
-        let sources = [source("People", "People", "x"), source("s", "Passes", "id")];
-        let selected = [JoinOutput::QualifiedWildcard("*".into())];
-        let Err(PgWireError::UserError(error)) = projection(&sources, &selected) else {
-            panic!("expected a missing relation");
-        };
-        assert_eq!(error.code.as_str(), "42P01");
-        assert_eq!(error.message.as_str(), r#"relation "*" does not exist"#);
-    }
-
-    /// A downstream join reads the latest matched binding of a repeated
-    /// table name, or the earlier binding if the latest LEFT join misses.
+    /// A repeated table has distinct bindings. The earlier one remains
+    /// accessible when the latest LEFT join misses, without filling its slot.
     #[test]
     fn a_repeated_table_name_resolves_to_the_latest_matched_row() {
-        let first = [
-            json!({"pid": 1, "v": "x", "k": "first"}),
-            json!({"pid": 2, "v": "unmatched", "k": "first"}),
-        ];
-        let second = [json!({"v": "x", "k": "second"})];
-        let third = [
-            json!({"k": "first", "w": "earlier"}),
-            json!({"k": "second", "w": "latest"}),
-        ];
-        let clauses = vec![
-            JoinRows {
-                table: "b",
-                join_type: JoinType::Inner,
-                right_col: "pid",
-                left_col: "id",
-                left_table: "a",
-                docs: &first,
-            },
-            JoinRows {
-                table: "b",
-                join_type: JoinType::Left,
-                right_col: "v",
-                left_col: "v",
-                left_table: "b",
-                docs: &second,
-            },
-            JoinRows {
-                table: "c",
-                join_type: JoinType::Inner,
-                right_col: "k",
-                left_col: "k",
-                left_table: "b",
-                docs: &third,
-            },
-        ];
-        let primary = primary();
-        let mut walker = JoinWalker::new("a", &primary, clauses);
-        let rows = walk(&mut walker, 0, usize::MAX);
-        let from_c: Vec<_> = rows
-            .iter()
-            .map(|row| row[3].and_then(serde_json::Value::as_str))
-            .collect();
-        assert_eq!(from_c, [Some("latest"), Some("earlier")]);
-    }
-
-    /// A second clause reads its key from the first clause's matched row, and
-    /// the walk nests inside it rather than starting over.
-    #[test]
-    fn a_chained_clause_reads_its_key_from_the_previous_table() {
-        let primary = primary();
-        let docs = docs();
-        let inner = vec![json!({"v": "x", "w": "p"}), json!({"v": "x", "w": "q"})];
-        let clauses = vec![
-            JoinRows {
-                table: "b",
-                join_type: JoinType::Inner,
-                right_col: "pid",
-                left_col: "id",
-                left_table: "a",
-                docs: &docs,
-            },
-            JoinRows {
-                table: "c",
-                join_type: JoinType::Inner,
-                right_col: "v",
-                left_col: "v",
-                left_table: "b",
-                docs: &inner,
-            },
-        ];
-        let mut walker = JoinWalker::new("a", &primary, clauses);
-        let mut pairs = Vec::new();
-        let projection = walk_columns(&walker);
-        while walker.advance() {
-            let row = walker.project(&projection);
-            let text: Vec<String> = row[1..]
-                .iter()
-                .filter_map(|value| value.map(value_as_str))
-                .collect();
-            pairs.push(text.join(":"));
-        }
-        // Only the `x` match of `b` has rows in `c`, and it has two, in the
-        // inner table's order.
-        assert_eq!(pairs, vec!["x:p", "x:q"]);
-    }
-
-    fn header<'a>(columns: &[JoinColumn<'a>]) -> Vec<&'a str> {
-        columns.iter().map(|column| column.alias).collect()
-    }
-
-    fn left<'a>(table: &'a str, docs: &'a [serde_json::Value]) -> JoinRows<'a> {
-        JoinRows {
-            table,
-            docs,
-            join_type: JoinType::Left,
-            right_col: "id",
-            left_col: "x",
-            left_table: "P",
-        }
-    }
-
-    #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.width")]
-    fn interleaved_items_keep_select_order_across_a_limited_left_join() {
-        let selected = vec![
-            JoinOutput::Field {
-                table: Some("S".into()),
-                field: "id".into(),
-                alias: "id".into(),
-            },
-            JoinOutput::Field {
-                table: Some("P".into()),
-                field: "x".into(),
-                alias: "id".into(),
-            },
-            JoinOutput::QualifiedWildcard("S".into()),
-        ];
-        let parents = [json!({"x":"miss"}), json!({"x":"7"})];
-        let sessions = [json!({"id":"7"}), json!({"id":"8","z":"later"})];
-        let mut walker = JoinWalker::new("P", &parents, vec![left("S", &sessions)]);
-        let sources = [source("P", "P", "x"), source("S", "S", "id z")];
-        let columns = projection(&sources, &selected).unwrap();
-        assert_eq!(header(&columns), ["id", "id", "id", "z"]);
-        assert_eq!(
-            walker.window(0, 1, &columns)[0],
-            [None, parents[0].get("x"), None, None]
+        let plan = plan(
+            "SELECT latest.w, earlier.w FROM a \
+             JOIN b first_b ON a.id = first_b.pid \
+             LEFT JOIN b second_b ON first_b.v = second_b.v \
+             LEFT JOIN c latest ON second_b.k = latest.k \
+             JOIN c earlier ON first_b.k = earlier.k",
         );
-        assert_eq!(walker.visited, 1);
-    }
-
-    /// Hits and misses fill the same slots from the declared schema.
-    #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.width")]
-    fn a_left_join_miss_pads_the_projection_a_hit_fills() {
-        let all_columns = vec![
-            JoinOutput::Field {
-                table: Some("P".into()),
-                field: "id".into(),
-                alias: "id".into(),
-            },
-            JoinOutput::QualifiedWildcard("P".into()),
-            JoinOutput::QualifiedWildcard("S".into()),
+        let docs = [
+            primary(),
+            vec![
+                json!({"pid": 1, "v": "x", "k": "first"}),
+                json!({"pid": 2, "v": "unmatched", "k": "first"}),
+            ],
+            vec![json!({"v": "x", "k": "second"})],
+            vec![json!({"k": "second", "w": "latest"})],
+            vec![json!({"k": "first", "w": "earlier"})],
         ];
-        let sessions = vec![
-            json!({"pid": "2", "sid": "7", "title": "one"}),
-            json!({"pid": "2", "sid": "8", "title": "two"}),
-        ];
-        let parents = [json!({"id":"1"}), json!({"id":"2"})];
-        let clause = JoinRows {
-            left_col: "id",
-            right_col: "pid",
-            ..left("S", &sessions)
-        };
-        let mut walker = JoinWalker::new("P", &parents, vec![clause]);
-        let sources = [source("P", "P", "id"), source("S", "S", "pid sid title")];
-        let columns = projection(&sources, &all_columns).unwrap();
-        assert_eq!(header(&columns), ["id", "id", "pid", "sid", "title"]);
-        let rows = walker.window(0, 2, &columns);
-        assert_eq!(rows[0].len(), rows[1].len(), "a miss pads what a hit fills");
-        assert_eq!(rows[0].len(), columns.len());
-        assert_eq!(rows[0][2..], [None, None, None]);
+        let rows = walk(&mut JoinWalker::new(&plan, &docs), 0, usize::MAX);
         assert_eq!(
-            rows[1][2..],
+            rows,
             [
-                sessions[0].get("pid"),
-                sessions[0].get("sid"),
-                sessions[0].get("title")
+                [
+                    ("w", Some(&json!("latest"))),
+                    ("w", Some(&json!("earlier")))
+                ],
+                [("w", None), ("w", Some(&json!("earlier")))],
             ]
         );
     }
 
-    /// A table joined twice under the same name contributes one projection per
-    /// occurrence, not one per wildcard marker: the header is `x, y, id, id`,
-    /// and the second occurrence's miss pads its own `id`.
     #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.width")]
-    fn a_repeated_left_join_wildcard_expands_each_occurrence_once() {
-        // `p(x, y) JOIN s(id) ON … LEFT JOIN s(id) ON …`, spelled as two
-        // occurrences of the same table.
-        let query =
-            selection("SELECT * FROM P LEFT JOIN S ON P.y = S.id LEFT JOIN S ON P.x = S.id");
-        let parents = vec![json!({"x": "1", "y": "7"})];
-        let sessions = vec![json!({"id": "7"})];
-
-        let first = JoinRows {
-            left_col: "y",
-            ..left("S", &sessions)
-        };
-        let mut walker = JoinWalker::new("P", &parents, vec![first, left("S", &sessions)]);
-        let sources = [
-            source("P", "P", "x y"),
-            source("S", "S", "id"),
-            source("S", "S", "id"),
+    fn join_keys_match_only_non_null_scalars_of_the_same_kind() {
+        let plan = plan(INNER);
+        let docs = [
+            vec![json!({"id":1}), json!({"id":null})],
+            vec![
+                json!({"pid":1.0, "v":"number"}),
+                json!({"pid":"1", "v":"string"}),
+                json!({"pid":null, "v":"null"}),
+            ],
         ];
-        let columns = JoinPlan::bind(&sources, &query).unwrap().columns;
-        assert_eq!(header(&columns), ["x", "y", "id", "id"]);
-        let rows = walker.window(0, 1, &columns);
-        assert_eq!(rows[0][2..], [sessions[0].get("id"), None]);
-    }
-
-    /// Through the real row builder: aliased occurrences, a chained join and
-    /// a miss before a hit keep every slot with the value its occurrence read.
-    #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.width")]
-    fn aliased_left_join_preserves_slots_through_a_chained_join() {
-        let query = selection(
-            "SELECT p.x, s.*, s.*, t.label, u.code FROM parent AS p
-             LEFT JOIN s ON p.x = s.id
-             LEFT JOIN s AS t ON p.y = t.id
-             LEFT JOIN u ON t.uid = u.id",
-        );
-        // Two parents: the first `t` misses (`p.y` matches nothing), the
-        // second hits and chains to `u`.
-        let primary_docs = vec![
-            json!({"x": "7", "y": "miss"}),
-            json!({"x": "7", "y": "hit"}),
-        ];
-        let s_docs = vec![json!({"id": "7"})];
-        // Fetched with the fields the query needs, `uid` included: a fetch
-        // that omitted it would leave this occurrence unlinked.
-        let sources = [
-            source("p", "parent", "x y"),
-            source("s", "s", "id"),
-            source("t", "s", "id label uid"),
-            source("u", "u", "id code"),
-        ];
-        let JoinPlan { columns, joins, .. } = JoinPlan::bind(&sources, &query).unwrap();
-        let t_fields = build_field_list(2, &columns, &joins);
-        assert!(
-            t_fields.split_whitespace().any(|f| f == "uid"),
-            "{t_fields}"
-        );
-        let t_docs = vec![json!({"id": "hit", "label": "label-a", "uid": "9"})];
-        let u_docs = vec![json!({"id": "9", "code": "code-z"})];
-        let documents = [primary_docs, s_docs, t_docs, u_docs];
-        let mut walker = JoinWalker::from_joins(&sources, &joins, &documents);
-        let rows = walker.window(0, usize::MAX, &columns);
-        assert_eq!(header(&columns), ["x", "id", "id", "label", "code"]);
-        assert_eq!(rows.len(), 2);
-
-        let values = |row: &Row<'_>| -> Vec<String> {
-            row.iter()
-                .map(|value| value.map(|v| v.to_string()).unwrap_or_default())
-                .collect()
-        };
+        let mut budget = Budget::DEFAULT;
+        let on = vec![OnTypes {
+            left: Type::INT8,
+            right: Type::JSONB,
+        }];
+        let mut walker = JoinWalker::bound(&plan, &docs, on, &mut budget)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            values(&rows[0]),
-            ["\"7\"", "\"7\"", "\"7\"", "", ""],
-            "the miss pads `label` and `code`, not `s`'s slots"
+            walk(&mut walker, 0, usize::MAX),
+            [[("a_id", Some(&json!(1))), ("b_v", Some(&json!("number")))]]
         );
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.joins")]
+    fn datetime_keys_compare_instants_but_text_keys_compare_spelling() {
+        let collection = Arc::new(
+            query::parse_sdl("type Event { stamp: DateTime spelling: String label: String }")
+                .unwrap()
+                .remove(0),
+        );
+        let sources = [collection.clone(), collection];
+        let utc = "2026-01-01T00:00:00Z";
+        let offset = "2026-01-01T01:00:00+01:00";
+        let documents = [
+            vec![
+                json!({"stamp": utc, "spelling": utc}),
+                json!({"stamp": null}),
+            ],
+            vec![
+                json!({"stamp": offset, "spelling": offset, "label": "same instant"}),
+                json!({"stamp": "2026-01-01T01:00:00Z", "label": "later"}),
+                json!({"stamp": null, "label": "null"}),
+            ],
+        ];
+        for (key, expected) in [("stamp", Some("same instant")), ("spelling", None)] {
+            let mut query = plan(&format!(
+                "SELECT b.label FROM Event a LEFT JOIN Event b ON a.{key} = b.{key}"
+            ));
+            let bound = BoundJoin::bind(&mut query, &sources).unwrap();
+            let mut budget = Budget::DEFAULT;
+            let mut walker = JoinWalker::bound(bound.plan, &documents, bound.on, &mut budget)
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+            let rows = walk(&mut walker, 0, usize::MAX);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0][0].1.and_then(Value::as_str), expected);
+            assert_eq!(rows[1][0].1, None);
+        }
+    }
+
+    #[test]
+    fn a_chained_clause_reads_its_key_from_the_previous_table() {
+        let plan = plan("SELECT b.v, c.w FROM a JOIN b ON a.id = b.pid JOIN c ON b.v = c.v");
+        let docs = [
+            primary(),
+            docs(),
+            vec![json!({"v": "x", "w": "p"}), json!({"v": "x", "w": "q"})],
+        ];
+        let rows = walk(&mut JoinWalker::new(&plan, &docs), 0, usize::MAX);
         assert_eq!(
-            values(&rows[1]),
-            ["\"7\"", "\"7\"", "\"7\"", "\"label-a\"", "\"code-z\""]
+            rows,
+            [
+                [("v", Some(&json!("x"))), ("w", Some(&json!("p")))],
+                [("v", Some(&json!("x"))), ("w", Some(&json!("q")))],
+            ]
         );
-    }
-
-    /// An aliased occurrence fetches its own columns and its own key: the
-    /// field list is looked up by the name the query uses, not the table's.
-    #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.width")]
-    fn an_aliased_occurrence_fetches_its_own_columns_and_key() {
-        let query = selection(
-            "SELECT p.x, s.*, t.label, u.code FROM parent AS p
-             LEFT JOIN s ON p.x = s.id
-             LEFT JOIN s AS t ON p.y = t.id
-             LEFT JOIN u ON t.uid = u.id",
-        );
-        // `s` and `t` read the same table but neither borrows the other's
-        // columns; `t` carries its own select item and its own key.
-        let sources = [
-            source("p", "parent", "x y"),
-            source("s", "s", "id label uid extra"),
-            source("t", "s", "id label uid extra"),
-            source("u", "u", "id code"),
-        ];
-        let JoinPlan { columns, joins, .. } = JoinPlan::bind(&sources, &query).unwrap();
-        let s_fields = build_field_list(1, &columns, &joins);
-        let t_fields = build_field_list(2, &columns, &joins);
-        assert!(s_fields.split_whitespace().any(|f| f == "extra"));
-        assert!(!t_fields.split_whitespace().any(|f| f == "extra"));
-        assert_ne!(s_fields, t_fields);
-        assert!(t_fields.split_whitespace().any(|f| f == "label"));
-        assert!(
-            t_fields.split_whitespace().any(|f| f == "id"),
-            "the occurrence's own join key is fetched, whatever the table: {t_fields}"
-        );
-        assert!(!t_fields.split_whitespace().any(|f| f == "x"));
-        assert!(s_fields.split_whitespace().any(|f| f == "id"));
-
-        // A chained join's key is fetched for the occurrence it reads from:
-        // `u` needs `t`'s `uid`, and `t` is a different occurrence of `s`.
-        assert_eq!(sources[joins[2].left_source].alias, "t");
-        let u_fields = build_field_list(3, &columns, &joins);
-        assert!(
-            u_fields.split_whitespace().any(|f| f == "code"),
-            "the select item is fetched: {u_fields}"
-        );
-        assert!(u_fields.split_whitespace().any(|f| f == "id"));
-        assert!(
-            t_fields.split_whitespace().any(|f| f == "uid"),
-            "`t`'s own key, needed by the chained join, is fetched: {t_fields}"
-        );
-
-        // The primary's own marker belongs to its alias.
-        let primary = build_field_list(0, &columns, &joins);
-        assert!(primary.split_whitespace().any(|f| f == "x"));
-    }
-
-    /// Two joins of one table under different aliases are different
-    /// projections: `s.*, s.*` names `s` alone, so the aliased `t` occurrence
-    /// pads nothing and cannot take a slot the query asked `s` for.
-    #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.width")]
-    fn an_aliased_join_does_not_take_another_occurrences_slot() {
-        // `SELECT s.*, s.* FROM p LEFT JOIN s ON p.x = s.id
-        //  LEFT JOIN s AS t ON p.y = t.id`, with `p.y` unmatched.
-        let all_columns = vec![
-            JoinOutput::QualifiedWildcard("s".into()),
-            JoinOutput::QualifiedWildcard("s".into()),
-        ];
-        let sessions = vec![json!({"id": "7"})];
-
-        let parents = [json!({"x":"7","y":"miss"})];
-        let clauses = vec![
-            left("s", &sessions),
-            JoinRows {
-                left_col: "y",
-                ..left("t", &sessions)
-            },
-        ];
-        let mut walker = JoinWalker::new("P", &parents, clauses);
-        let sources = [
-            source("P", "P", "x y"),
-            source("s", "s", "id"),
-            source("t", "s", "id"),
-        ];
-        let columns = projection(&sources, &all_columns).unwrap();
-        assert_eq!(header(&columns), ["id", "id"]);
-        assert!(
-            columns.iter().all(|column| column.source == 1),
-            "the aliased occurrence was not selected"
-        );
-        let rows = walker.window(0, 1, &columns);
-        assert_eq!(rows[0], [sessions[0].get("id"), sessions[0].get("id")]);
-    }
-
-    /// An explicit `s.*, s.*` names two items over a *single* join of `s`:
-    /// both belong to that one occurrence, so it carries `id` twice.
-    #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.width")]
-    fn a_repeated_qualified_wildcard_preserves_both_projections() {
-        // `SELECT s.*, s.* FROM p LEFT JOIN s ON p.x = s.id`
-        let all_columns = vec![
-            JoinOutput::QualifiedWildcard("P".into()),
-            JoinOutput::QualifiedWildcard("S".into()),
-            JoinOutput::QualifiedWildcard("S".into()),
-        ];
-        let sessions = vec![json!({"id": "7"})];
-
-        let parents = [json!({"x":"7"}), json!({"x":"miss"})];
-        let mut walker = JoinWalker::new("P", &parents, vec![left("S", &sessions)]);
-        let sources = [source("P", "P", "x"), source("S", "S", "id")];
-        let columns = projection(&sources, &all_columns).unwrap();
-        assert_eq!(header(&columns), ["x", "id", "id"]);
-        let rows = walker.window(0, 2, &columns);
-        assert_eq!(rows[0][1..], [sessions[0].get("id"), sessions[0].get("id")]);
-        assert_eq!(rows[1][1..], [None, None]);
-    }
-
-    /// A table the join fetched nothing from still names every field the query
-    /// asked for — `_docID` included, which can be the join key itself — so a
-    /// `LEFT JOIN` miss cannot shrink the response or lose a column.
-    #[test]
-    #[mantra_macros::req_test("defra.pg_compat.join.width")]
-    fn an_empty_join_side_still_resolves_its_requested_fields() {
-        let all_columns = vec![JoinOutput::QualifiedWildcard("S".into())];
-        let parents = [json!({"x":"7"})];
-        let mut walker = JoinWalker::new("P", &parents, vec![left("S", &[])]);
-        let sources = [source("P", "P", "x"), source("S", "S", "_docID title pid")];
-        let columns = projection(&sources, &all_columns).unwrap();
-        assert_eq!(header(&columns), ["_docID", "title", "pid"]);
-        assert_eq!(walker.window(0, 1, &columns)[0], [None, None, None]);
     }
 }

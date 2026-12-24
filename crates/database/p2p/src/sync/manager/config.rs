@@ -43,6 +43,11 @@ pub const DEFAULT_MAX_ACTIVE_PUSHES_PER_PEER: usize = 4;
 /// `max_concurrent_dag_fetches` fit without waiting.
 pub const DEFAULT_MAX_ACTIVE_CAR_SERVES: usize = 16;
 
+/// Default number of completion events the event dispatcher runs at once.
+/// More than the fetch slots (four by default), so reply and terminal events
+/// find a free one.
+pub const DEFAULT_MAX_ACTIVE_COMPLETIONS: usize = 16;
+
 /// Default maximum document IDs accepted in one DocSync request.
 pub const DEFAULT_MAX_DOC_SYNC_REQUEST_DOC_IDS: usize = MAX_DOC_IDS;
 
@@ -78,6 +83,12 @@ pub const DEFAULT_BROADCAST_PENDING_BYTES: usize = 64 * 1024 * 1024;
 /// `RATE_LIMITED_MESSAGE` (#1088 W1) so its retry ladder keeps the doc queued.
 pub const DEFAULT_MAX_PENDING_DAGS: usize = 1000;
 
+/// Default bound on the forward frontier one pending root may hold: the
+/// distinct absent links a peer names in the blocks it pushes. The registry's
+/// reverse index allocates an entry per frontier CID, so without this bound a
+/// peer chooses the size of an index that outlives its connection.
+pub const DEFAULT_MAX_PENDING_FRONTIER_PER_ROOT: usize = 1024;
+
 /// Default byte budget for one peer's deferred gossip heads: room for a
 /// million Shinzo Log heads, measured at 653 bytes each (record key and value
 /// plus its sender scope's head entry, #2489).
@@ -85,6 +96,20 @@ pub const DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES: u64 = 640 * 1024 * 1024;
 
 /// Default byte budget for every peer's deferred gossip heads together.
 pub const DEFAULT_GOSSIP_DEFERRAL_TOTAL_BYTES: u64 = 4 * DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES;
+
+/// Default bound on relayed head hints parked per unroutable origin.
+pub const DEFAULT_GOSSIP_HINT_MAX_PER_ORIGIN: usize = 64;
+
+/// Default bound on all relayed head hints parked together.
+pub const DEFAULT_GOSSIP_HINT_MAX_TOTAL: usize = 1024;
+
+/// Default byte bound on all relayed head hints parked together: each hint can
+/// carry a topic-sized block, so the count bounds alone would let a peer pin
+/// tens of megabytes.
+pub const DEFAULT_GOSSIP_HINT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Default lifetime of a relayed head hint parked for an unroutable origin.
+pub const DEFAULT_GOSSIP_HINT_TTL: Duration = Duration::from_secs(300);
 
 /// Default rate-limit backoff ladder as durations.
 pub fn default_rate_limit_backoff() -> Vec<Duration> {
@@ -127,6 +152,12 @@ pub struct SyncConfig {
     /// and is answered busy past that wait. Values below 1 are normalized to 1.
     pub max_active_car_serves: usize,
 
+    /// Maximum completion events (fetch completions, replies, peer lifecycle)
+    /// handled at once by the event dispatcher. Values below 1 are normalized
+    /// to 1, values above `regolith::sync::Semaphore::MAX_PERMITS`
+    /// (`usize::MAX >> 6`) to that limit.
+    pub max_active_completions: usize,
+
     /// Maximum document IDs accepted in a single DocSync request.
     ///
     /// Keeps pull-based document sync bounded while allowing deployments to tune
@@ -152,6 +183,13 @@ pub struct SyncConfig {
     /// missing-link push forever).
     pub max_pending_dags: usize,
 
+    /// Maximum distinct absent links one pending root keeps resident. A wider
+    /// DAG is admitted and completed a window at a time: the reverse index
+    /// charges memory per link, and the frontier is the peer's choice, so only
+    /// this many are indexed until arriving blocks refill the window. Values
+    /// below 1 are normalized to 1.
+    pub max_pending_frontier_per_root: usize,
+
     /// How long an unacknowledged pending-DAG entry lives before it is
     /// evicted (`PendingDag::is_expired`); an acknowledged entry never
     /// expires. Values below one second are normalized to one second.
@@ -174,6 +212,30 @@ pub struct SyncConfig {
     /// Bytes of committed writes' gossip that may wait to be published at
     /// once. A writer that finds it full waits for room (#2489).
     pub broadcast_pending_bytes: usize,
+
+    /// Maximum relayed head hints parked per origin that is not yet
+    /// transport-routable. The oldest hint of that origin is evicted first.
+    /// Values below 1 are normalized to 1.
+    pub gossip_hint_max_per_origin: usize,
+
+    /// Maximum relayed head hints parked for all origins together. The oldest
+    /// hint is evicted first. Values below 1 are normalized to 1.
+    pub gossip_hint_max_total: usize,
+
+    /// Maximum resident bytes of all relayed head hints parked together. The
+    /// oldest hint is evicted first; a hint larger than the whole bound is
+    /// dropped instead of admitted.
+    pub gossip_hint_max_bytes: usize,
+
+    /// How long a parked head hint waits for its origin to connect before
+    /// aging out. Values below one second are normalized to one second.
+    pub gossip_hint_ttl: Duration,
+
+    /// Whether local document broadcasts also publish on per-document topics
+    /// in addition to collection topics. Embedders that replicate only by
+    /// collection set this to `false` so topic count stays bounded by the
+    /// number of collections rather than growing with every document.
+    pub publish_document_topics: bool,
 }
 
 impl Default for SyncConfig {
@@ -186,17 +248,24 @@ impl Default for SyncConfig {
             push_queue_byte_capacity: DEFAULT_PUSH_QUEUE_BYTE_CAPACITY,
             max_active_pushes_per_peer: DEFAULT_MAX_ACTIVE_PUSHES_PER_PEER,
             max_active_car_serves: DEFAULT_MAX_ACTIVE_CAR_SERVES,
+            max_active_completions: DEFAULT_MAX_ACTIVE_COMPLETIONS,
             max_doc_sync_request_doc_ids: DEFAULT_MAX_DOC_SYNC_REQUEST_DOC_IDS,
             rate_limit_burst: DEFAULT_RATE_LIMIT_BURST,
             rate_limit_rate: DEFAULT_RATE_LIMIT_RATE,
             rate_limit_backoff: default_rate_limit_backoff(),
             push_send_timeout: DEFAULT_PUSH_SEND_TIMEOUT,
             max_pending_dags: DEFAULT_MAX_PENDING_DAGS,
+            max_pending_frontier_per_root: DEFAULT_MAX_PENDING_FRONTIER_PER_ROOT,
             pending_dag_ttl: super::pending::PENDING_DAG_TTL,
             gossip_deferral_peer_bytes: DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES,
             gossip_deferral_total_bytes: DEFAULT_GOSSIP_DEFERRAL_TOTAL_BYTES,
             broadcast_wait_deadline: DEFAULT_BROADCAST_WAIT_DEADLINE,
             broadcast_pending_bytes: DEFAULT_BROADCAST_PENDING_BYTES,
+            gossip_hint_max_per_origin: DEFAULT_GOSSIP_HINT_MAX_PER_ORIGIN,
+            gossip_hint_max_total: DEFAULT_GOSSIP_HINT_MAX_TOTAL,
+            gossip_hint_max_bytes: DEFAULT_GOSSIP_HINT_MAX_BYTES,
+            gossip_hint_ttl: DEFAULT_GOSSIP_HINT_TTL,
+            publish_document_topics: true,
         }
     }
 }

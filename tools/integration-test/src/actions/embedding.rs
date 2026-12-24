@@ -54,11 +54,17 @@ pub fn shifted_model_url(shift: u32) -> String {
     format!("{}{SHIFT_PATH}{shift}", model().url)
 }
 
+/// The endpoint the test schema names, for a matching node configuration.
+pub fn embedding_model_url() -> String {
+    model().url.clone()
+}
+
 /// An OpenAI-compatible model on a local port that records every text it
 /// embeds under the model name it was asked with.
 struct Model {
     url: String,
     embedded: Atom<Vec<(String, Vec<String>)>>,
+    authorizations: Atom<Vec<(String, Option<String>)>>,
     reject_text: Atom<Vec<(String, String)>>,
     /// The texts the model refused as too long, by model name.
     refused: Atom<Vec<(String, String)>>,
@@ -67,6 +73,8 @@ struct Model {
     limits: Atom<Vec<(String, u32, bool, bool)>>,
     /// The model names that answer every request with a server error.
     failing: Atom<Vec<String>>,
+    /// The model names that answer every text with this vector.
+    fixed: Atom<Vec<(String, Vec<f64>)>>,
     /// The model names that answer each request only after this many ms.
     delays: Atom<Vec<(String, u64)>>,
     runs: AtomicU64,
@@ -86,10 +94,12 @@ fn model() -> &'static Model {
         Model {
             url,
             embedded: Atom::new(Vec::new()),
+            authorizations: Atom::new(Vec::new()),
             reject_text: Atom::new(Vec::new()),
             refused: Atom::new(Vec::new()),
             limits: Atom::new(Vec::new()),
             failing: Atom::new(Vec::new()),
+            fixed: Atom::new(Vec::new()),
             delays: Atom::new(Vec::new()),
             runs: AtomicU64::new(0),
         }
@@ -111,6 +121,7 @@ fn answer(mut stream: TcpStream) {
         .and_then(|rest| rest.split('/').next())
         .and_then(|shift| shift.parse::<f64>().ok())
         .unwrap_or(0.0);
+    let mut authorization = None;
     while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
         let header = line.trim().to_ascii_lowercase();
         if header.is_empty() {
@@ -118,6 +129,11 @@ fn answer(mut stream: TcpStream) {
         }
         if let Some(value) = header.strip_prefix("content-length:") {
             length = value.trim().parse().unwrap_or(0);
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("authorization") {
+                authorization = Some(value.trim().to_owned());
+            }
         }
         line.clear();
     }
@@ -185,6 +201,11 @@ fn answer(mut stream: TcpStream) {
     }
     let request: Value = serde_json::from_slice(&body).unwrap_or_default();
     let name = request["model"].as_str().unwrap_or_default().to_owned();
+    model().authorizations.rcu(|seen| {
+        let mut seen = seen.clone();
+        seen.push((name.clone(), authorization.clone()));
+        seen
+    });
     // Ollama's form asks for one `prompt`; the OpenAI form for `input`.
     let prompt = request["prompt"].as_str();
     let texts: Vec<String> = match (prompt, &request["input"]) {
@@ -260,11 +281,20 @@ fn answer(mut stream: TcpStream) {
         embedded.push((name.clone(), texts.clone()));
         embedded
     });
+    let fixed = model()
+        .fixed
+        .load_clone()
+        .into_iter()
+        .find(|(seen, _)| *seen == name)
+        .map(|(_, vector)| vector);
     let data: Vec<Value> = texts
         .iter()
         .enumerate()
         .map(|(index, text)| {
-            let embedding: Vec<f64> = embedding_of(text).iter().map(|v| v + shift).collect();
+            let embedding: Vec<f64> = match &fixed {
+                Some(vector) => vector.clone(),
+                None => embedding_of(text).iter().map(|v| v + shift).collect(),
+            };
             json!({ "index": index, "embedding": embedding })
         })
         .collect();
@@ -281,10 +311,10 @@ fn answer(mut stream: TcpStream) {
             // Ollama's answer is normalized, so it may not be all zeros: a
             // text naming neither word answers its length instead.
             let counted = prompt_embedding_of(text);
-            let embedding: Vec<f64> = if counted.iter().all(|v| *v == 0.0) {
-                vec![1.0, text.len() as f64]
-            } else {
-                counted.iter().map(|v| v + shift).collect()
+            let embedding: Vec<f64> = match &fixed {
+                Some(vector) => vector.clone(),
+                None if counted.iter().all(|v| *v == 0.0) => vec![1.0, text.len() as f64],
+                None => counted.iter().map(|v| v + shift).collect(),
             };
             json!({ "embedding": embedding })
         }
@@ -317,7 +347,8 @@ fn decimal_with_commas(value: u32) -> String {
 /// more tokens, a token being a character, naming the limit, and report the
 /// limit in its metadata;
 /// `unreportedLimit` refuses the same way but reports no metadata limit;
-/// `refusalNamesLimit` makes that refusal name the limit.
+/// `refusalNamesLimit` makes that refusal name the limit; `fixedVector`
+/// replaces the counted words as the vector the model answers for every text.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmbeddingModel {
@@ -336,8 +367,14 @@ pub struct EmbeddingModel {
     /// Answer each request of this model only after this many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_ms: Option<u64>,
+    /// Answer every text with this vector instead of counting the model's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_vector: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_max_batch: Option<usize>,
+    /// The exact authorization headers on this model's requests, in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_authorizations: Option<Vec<Option<String>>>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -412,6 +449,17 @@ impl Op for EmbeddingModel {
                 limits
             });
         }
+        if let Some(vector) = &self.fixed_vector {
+            model.fixed.rcu(|rules| {
+                let mut rules: Vec<(String, Vec<f64>)> = rules
+                    .iter()
+                    .filter(|(seen, _)| *seen != name)
+                    .cloned()
+                    .collect();
+                rules.push((name.clone(), vector.clone()));
+                rules
+            });
+        }
         if let Some(ms) = self.delay_ms {
             model.delays.rcu(|rules| {
                 let mut rules = rules.clone();
@@ -427,6 +475,20 @@ impl Op for EmbeddingModel {
             });
         }
         let seen = state.captures[SEEN_CAPTURE].as_u64().unwrap_or(0) as usize;
+        if let Some(expected) = &self.expected_authorizations {
+            let actual: Vec<Option<String>> = model
+                .authorizations
+                .load_clone()
+                .into_iter()
+                .filter(|(model, _)| *model == name)
+                .map(|(_, authorization)| authorization)
+                .collect();
+            if actual != *expected {
+                return Err(Failure::operation(format!(
+                    "embedding authorization headers differ: expected {expected:?}, got {actual:?}"
+                )));
+            }
+        }
         let batches: Vec<Vec<String>> = model
             .embedded
             .load_clone()

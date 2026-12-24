@@ -5,10 +5,7 @@
 use super::*;
 use crate::merge::replica::ReplicaStep;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Plan one frame before its transaction opens. A genesis is judged by
     /// the DID its own signature verifies to; a signature that does not
     /// verify names nobody, and the usual gates decide. `no_owner` says the

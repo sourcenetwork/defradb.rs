@@ -1,73 +1,107 @@
 use pgwire::api::results::Response;
 use pgwire::error::{PgWireError, PgWireResult};
 
+use crate::bridge::{CatalogQuery, Cell};
 use crate::encode;
+use crate::metadata::{ForeignKeyInfo, PrimaryKeyInfo};
 
-use super::{extract_regclass_table, DefraQueryHandler};
+use super::DefraQueryHandler;
 
 impl DefraQueryHandler {
-    pub(super) async fn handle_system_catalog(&self, sql: &str) -> PgWireResult<Response> {
-        let lower = sql.to_lowercase();
-
-        if lower.contains("current_schema") && !lower.contains("information_schema") {
-            return encode::encode_single_value_response("current_schema", "public");
-        }
-
-        if lower.contains("information_schema.tables") && !lower.contains("table_constraints") {
-            return self.handle_info_schema_tables().await;
-        }
-
-        if lower.contains("information_schema.columns") {
-            return self.handle_info_schema_columns().await;
-        }
-
-        if lower.contains("pg_indexes") {
-            return self.handle_pg_indexes().await;
-        }
-
-        if lower.contains("table_constraints") && lower.contains("constraint_column_usage") {
-            return self.handle_fk_constraints().await;
-        }
-
-        if lower.contains("pg_index") && lower.contains("pg_attribute") {
-            return self.handle_pk_columns(sql).await;
-        }
-
-        if lower.contains("pg_type") && !lower.contains("pg_enum") {
-            return Ok(encode::encode_pg_types());
-        }
-
-        Ok(encode::encode_empty_select_with_columns(sql))
+    /// Execute the plan the caller already lowered, so the statement is
+    /// classified once and the answer cannot come from a reparse.
+    pub(super) async fn handle_catalog_plan(
+        &self,
+        plan: crate::bridge::CatalogPlan,
+    ) -> PgWireResult<Response> {
+        let rows = match plan.kind {
+            // The scalar has one row; the plan's own schema and window decide
+            // what the answer is.
+            CatalogQuery::CurrentSchema => vec![vec![(
+                "current_schema".to_string(),
+                Cell::Text("public".to_string()),
+            )]],
+            CatalogQuery::InfoSchemaTables => self.info_schema_table_rows().await?,
+            CatalogQuery::InfoSchemaColumns => self.info_schema_column_rows().await?,
+            CatalogQuery::PgIndexes => self.pg_index_rows().await,
+            CatalogQuery::Relations => self.relation_rows().await?,
+            CatalogQuery::Namespaces => vec![vec![(
+                "pg_namespace.nspname".into(),
+                Cell::Text("public".into()),
+            )]],
+            CatalogQuery::EmptyRegistry => Vec::new(),
+            CatalogQuery::ForeignKeys => self.ddl_metadata.peek(|meta| fk_rows(&meta.foreign_keys)),
+            CatalogQuery::PkColumns => self.pk_column_rows(plan.table()).await,
+            CatalogQuery::PgTypes => encode::pg_type_rows(),
+            CatalogQuery::PgTypeArrayTypes => encode::pg_type_array_rows(),
+        };
+        encode::encode_planned_rows(&plan, rows)
     }
 
-    async fn handle_info_schema_tables(&self) -> PgWireResult<Response> {
+    async fn relation_rows(&self) -> PgWireResult<Vec<Vec<(String, Cell)>>> {
         let names = self
             .collections
             .list_collections()
             .await
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
+        let mut rows = Vec::with_capacity(names.len());
+        for name in names {
+            let Some(version) = self
+                .collections
+                .get_collection(&name)
+                .await
+                .map_err(|e| PgWireError::ApiError(Box::new(e)))?
+            else {
+                continue;
+            };
+            let (kind, label) = if version.query.is_none() && version.downsample_source.is_none() {
+                ("r", "table")
+            } else if version.is_materialized {
+                ("m", "materialized_view")
+            } else {
+                ("v", "view")
+            };
+            rows.push(vec![
+                ("pg_namespace.nspname".into(), Cell::Text("public".into())),
+                ("pg_class.relname".into(), Cell::Text(name)),
+                ("pg_class.relkind".into(), Cell::Text(kind.into())),
+                ("pg_class.kind_label".into(), Cell::Text(label.into())),
+                ("pg_class.relrowsecurity".into(), Cell::Bool(false)),
+            ]);
+        }
+        Ok(rows)
+    }
 
-        let rows: Vec<Vec<(String, String)>> = names
+    async fn info_schema_table_rows(&self) -> PgWireResult<Vec<Vec<(String, Cell)>>> {
+        let names = self
+            .collections
+            .list_collections()
+            .await
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
+        Ok(names
             .into_iter()
             .map(|name| {
                 vec![
-                    ("table_schema".to_string(), "public".to_string()),
-                    ("table_name".to_string(), name),
-                    ("table_type".to_string(), "BASE TABLE".to_string()),
+                    (
+                        "tables.table_schema".to_string(),
+                        Cell::Text("public".to_string()),
+                    ),
+                    ("tables.table_name".to_string(), Cell::Text(name)),
+                    (
+                        "tables.table_type".to_string(),
+                        Cell::Text("BASE TABLE".to_string()),
+                    ),
                 ]
             })
-            .collect();
-
-        encode::encode_text_rows(&rows)
+            .collect())
     }
 
-    async fn handle_info_schema_columns(&self) -> PgWireResult<Response> {
+    async fn info_schema_column_rows(&self) -> PgWireResult<Vec<Vec<(String, Cell)>>> {
         let names = self
             .collections
             .list_collections()
             .await
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-
         let mut rows = Vec::new();
         for name in &names {
             if let Ok(Some(col)) = self.collections.get_collection(name).await {
@@ -76,67 +110,126 @@ impl DefraQueryHandler {
                         continue;
                     }
                     rows.push(vec![
-                        ("table_schema".to_string(), "public".to_string()),
-                        ("table_name".to_string(), name.clone()),
-                        ("column_name".to_string(), field.name.clone()),
-                        ("ordinal_position".to_string(), (pos + 1).to_string()),
                         (
-                            "data_type".to_string(),
-                            encode::field_kind_to_pg_type_name(&field.kind),
+                            "columns.table_schema".to_string(),
+                            Cell::Text("public".to_string()),
                         ),
-                        ("is_nullable".to_string(), "YES".to_string()),
+                        ("columns.table_name".to_string(), Cell::Text(name.clone())),
+                        (
+                            "columns.column_name".to_string(),
+                            Cell::Text(field.name.clone()),
+                        ),
+                        (
+                            "columns.ordinal_position".to_string(),
+                            Cell::Int((pos + 1) as i64),
+                        ),
+                        (
+                            "columns.data_type".to_string(),
+                            Cell::Text(encode::field_kind_to_pg_type_name(&field.kind)),
+                        ),
+                        (
+                            "columns.is_nullable".to_string(),
+                            Cell::Text("YES".to_string()),
+                        ),
                     ]);
                 }
             }
         }
-
-        encode::encode_text_rows(&rows)
+        Ok(rows)
     }
 
-    async fn handle_pg_indexes(&self) -> PgWireResult<Response> {
-        let rows: Vec<Vec<(String, String)>> = self.ddl_metadata.peek(|meta| {
+    async fn pg_index_rows(&self) -> Vec<Vec<(String, Cell)>> {
+        self.ddl_metadata.peek(|meta| {
             meta.indexes
                 .iter()
                 .map(|idx| {
                     vec![
-                        ("schemaname".to_string(), "public".to_string()),
-                        ("tablename".to_string(), idx.table_name.clone()),
-                        ("indexname".to_string(), idx.index_name.clone()),
+                        (
+                            "pg_indexes.schemaname".to_string(),
+                            Cell::Text("public".to_string()),
+                        ),
+                        (
+                            "pg_indexes.tablename".to_string(),
+                            Cell::Text(idx.table_name.clone()),
+                        ),
+                        (
+                            "pg_indexes.indexname".to_string(),
+                            Cell::Text(idx.index_name.clone()),
+                        ),
                     ]
                 })
                 .collect()
-        });
-        encode::encode_text_rows(&rows)
+        })
     }
 
-    async fn handle_fk_constraints(&self) -> PgWireResult<Response> {
-        let rows: Vec<Vec<(String, String)>> = self.ddl_metadata.peek(|meta| {
-            meta.foreign_keys
+    async fn pk_column_rows(&self, table: Option<&str>) -> Vec<Vec<(String, Cell)>> {
+        let Some(table_name) = table else {
+            return Vec::new();
+        };
+        self.ddl_metadata
+            .peek(|meta| pk_rows(meta.primary_key_for(table_name)))
+    }
+}
+
+/// The joined FK discovery rows: the equijoin is on the constraint name alone,
+/// so each source row pairs with every usage row of the same name — one row per
+/// `(constraint, table)` on each side, not one per metadata record.
+pub(crate) fn fk_rows(foreign_keys: &[ForeignKeyInfo]) -> Vec<Vec<(String, Cell)>> {
+    let mut rows = Vec::with_capacity(foreign_keys.len());
+    for from in foreign_keys {
+        for to in foreign_keys
+            .iter()
+            .filter(|other| other.constraint_name == from.constraint_name)
+        {
+            rows.push(vec![
+                (
+                    "table_constraints.table_name".to_string(),
+                    Cell::Text(from.from_table.clone()),
+                ),
+                (
+                    "table_constraints.constraint_name".to_string(),
+                    Cell::Text(from.constraint_name.clone()),
+                ),
+                (
+                    "constraint_column_usage.table_name".to_string(),
+                    Cell::Text(to.to_table.clone()),
+                ),
+                (
+                    "constraint_column_usage.constraint_name".to_string(),
+                    Cell::Text(to.constraint_name.clone()),
+                ),
+                (
+                    "table_constraints.table_schema".to_string(),
+                    Cell::Text("public".to_string()),
+                ),
+                (
+                    "constraint_column_usage.table_schema".to_string(),
+                    Cell::Text("public".to_string()),
+                ),
+                (
+                    "table_constraints.constraint_type".to_string(),
+                    Cell::Text("FOREIGN KEY".to_string()),
+                ),
+            ]);
+        }
+    }
+    rows
+}
+
+/// The primary-key rows: one per key column, carrying the `indisprimary`
+/// predicate the probe filters on.
+pub(crate) fn pk_rows(primary_key: Option<&PrimaryKeyInfo>) -> Vec<Vec<(String, Cell)>> {
+    primary_key
+        .map(|pk| {
+            pk.columns
                 .iter()
-                .map(|fk| {
+                .map(|col| {
                     vec![
-                        ("table_name".to_string(), fk.from_table.clone()),
-                        ("constraint_name".to_string(), fk.constraint_name.clone()),
-                        ("foreign_table_name".to_string(), fk.to_table.clone()),
+                        ("pg_attribute.attname".to_string(), Cell::Text(col.clone())),
+                        ("pg_index.indisprimary".to_string(), Cell::Bool(true)),
                     ]
                 })
                 .collect()
-        });
-        encode::encode_text_rows(&rows)
-    }
-
-    async fn handle_pk_columns(&self, sql: &str) -> PgWireResult<Response> {
-        let table_name = extract_regclass_table(sql).unwrap_or_default();
-        let rows: Vec<Vec<(String, String)>> = self.ddl_metadata.peek(|meta| {
-            meta.primary_key_for(&table_name)
-                .map(|pk| {
-                    pk.columns
-                        .iter()
-                        .map(|col| vec![("attname".to_string(), col.clone())])
-                        .collect()
-                })
-                .unwrap_or_default()
-        });
-        encode::encode_text_rows(&rows)
-    }
+        })
+        .unwrap_or_default()
 }

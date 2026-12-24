@@ -28,7 +28,7 @@ impl PeerStateTracker {
     /// Record that a peer connected.
     pub fn peer_connected(&self, peer_id: &str) {
         let info = self.peer_entry(peer_id);
-        info.connected.store(true, Ordering::Relaxed);
+        info.connected.store(true, Ordering::SeqCst);
         info.connect_count.fetch_add(1, Ordering::Relaxed);
         let now = self.touch(&info);
         info.last_connected_at_ms.store(now, Ordering::Relaxed);
@@ -37,8 +37,9 @@ impl PeerStateTracker {
 
     /// Record that a peer disconnected.
     pub fn peer_disconnected(&self, peer_id: &str) {
-        if let Some(info) = self.peers.get(peer_id) {
-            info.connected.store(false, Ordering::Relaxed);
+        let key = Self::peer_key(peer_id);
+        if let Some(info) = self.peers.get(key.as_ref()) {
+            info.connected.store(false, Ordering::SeqCst);
             info.disconnect_count.fetch_add(1, Ordering::Relaxed);
             let now = self.touch(&info);
             info.last_disconnected_at_ms.store(now, Ordering::Relaxed);
@@ -90,7 +91,8 @@ impl PeerStateTracker {
 
     /// Record that a peer unsubscribed from a collection.
     pub fn peer_unsubscribed(&self, peer_id: &str, collection_id: &str) {
-        if let Some(info) = self.peers.get(peer_id) {
+        let key = Self::peer_key(peer_id);
+        if let Some(info) = self.peers.get(key.as_ref()) {
             info.subscribed_collections.remove(collection_id);
             info.last_seen.store(self.now(), Ordering::Relaxed);
         }
@@ -98,8 +100,9 @@ impl PeerStateTracker {
 
     /// Check if a peer likely has a CID.
     pub fn peer_has(&self, peer_id: &str, cid: &Cid) -> bool {
+        let key = Self::peer_key(peer_id);
         self.peers
-            .get(peer_id)
+            .get(key.as_ref())
             .is_some_and(|info| info.known_cids.contains_key(cid))
     }
 
@@ -133,7 +136,8 @@ impl PeerStateTracker {
     /// them at startup; accepting those would collapse Controlled mode back
     /// to "any connected sync peer".
     pub fn peer_has_data_subscription(&self, peer_id: &str) -> bool {
-        self.peers.get(peer_id).is_some_and(|info| {
+        let key = Self::peer_key(peer_id);
+        self.peers.get(key.as_ref()).is_some_and(|info| {
             info.subscribed_collections
                 .keys()
                 .any(|topic| is_data_subscription_topic(&topic))
@@ -142,8 +146,9 @@ impl PeerStateTracker {
 
     /// Check if a peer has advertised interest in a specific data collection.
     pub fn peer_subscribed_to_collection(&self, peer_id: &str, collection_id: &str) -> bool {
+        let key = Self::peer_key(peer_id);
         self.peers
-            .get(peer_id)
+            .get(key.as_ref())
             .is_some_and(|info| info.subscribed_collections.contains_key(collection_id))
     }
 
@@ -154,6 +159,11 @@ impl PeerStateTracker {
             .filter(|(_, info)| info.is_connected())
             .map(|(peer_id, _)| peer_id.to_string())
             .collect()
+    }
+
+    /// Whether at least one peer is currently connected; stops at the first.
+    pub fn has_connected_peers(&self) -> bool {
+        self.peers.iter().any(|(_, info)| info.is_connected())
     }
 
     /// Whether any connected peer is subscribed to `topic`; stops at the
@@ -177,15 +187,17 @@ impl PeerStateTracker {
 
     /// Get number of CIDs known for a peer.
     pub fn peer_cid_count(&self, peer_id: &str) -> usize {
+        let key = Self::peer_key(peer_id);
         self.peers
-            .get(peer_id)
+            .get(key.as_ref())
             .map_or(0, |info| info.known_cids.len())
     }
 
     /// Check if a peer is connected.
     pub fn is_connected(&self, peer_id: &str) -> bool {
+        let key = Self::peer_key(peer_id);
         self.peers
-            .get(peer_id)
+            .get(key.as_ref())
             .is_some_and(|info| info.is_connected())
     }
 

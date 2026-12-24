@@ -169,6 +169,7 @@ impl Driver {
     /// driver from [`Pool::driven_here`]; one woken through a caller's waker
     /// returns [`Error::Config`].
     #[cfg(not(target_family = "wasm"))]
+    #[track_caller]
     pub fn block_on<F>(&mut self, future: F) -> crate::Result<F::Output>
     where
         F: std::future::Future + 'static,

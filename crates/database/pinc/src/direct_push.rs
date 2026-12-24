@@ -9,7 +9,7 @@
 //! subscribes to or document it follows, and refuses as access denied
 //! otherwise (`handle_pushlog_request`).
 //!
-//! [`MAX_TOPIC_MESSAGE`]: super::hub::MAX_TOPIC_MESSAGE
+//! [`MAX_TOPIC_MESSAGE`]: super::endpoint::MAX_TOPIC_MESSAGE
 
 use futures::stream::{self, StreamExt};
 use tracing::debug;

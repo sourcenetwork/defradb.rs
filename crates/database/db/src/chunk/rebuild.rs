@@ -13,7 +13,7 @@ use storage::namespace::Namespace;
 use crate::block::builder::write_document_blocks_with_inputs;
 use crate::chunk::hash::distinct;
 use crate::chunk::source::{field_heads, set_source, winning_commit};
-use crate::chunk::split::{split, Chunk};
+use crate::chunk::split::Chunk;
 use crate::chunk::sync::{chunk_document, remove, ChunkCollection};
 use crate::collection::Collection;
 use crate::database::DB;
@@ -91,8 +91,8 @@ pub(crate) async fn reconcile(
         let builds = target.collection.schema().vector_embeddings.is_empty();
         let chunks = match text {
             Some(text) => {
-                let config = crate::chunk::chunk_config(&schema.name, chunked).map_err(failed)?;
-                split(text, &config)
+                crate::chunk::verified_cut(&schema.name, chunked, db.options().cutters(), text)
+                    .map_err(failed)?
             }
             None => Vec::new(),
         };
@@ -169,7 +169,8 @@ fn chunk_collection(
         chunks_col.schema(),
         chunks_col.crdts(),
     )
-    .map_err(failed)?;
+    .map_err(failed)?
+    .over_collection(&chunks_col);
     ChunkCollection::new(
         chunks_col,
         datastore.clone(),
@@ -309,6 +310,7 @@ impl Edits<'_> {
             db.kms().as_ref(),
             None,
             None,
+            Some(&db.owed.requests),
         )
         .await
         .map_err(failed)?;

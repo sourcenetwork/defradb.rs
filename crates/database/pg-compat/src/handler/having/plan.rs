@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use crate::identifier::FoldedIdent as _;
 use futures::stream;
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response};
 use pgwire::error::PgWireResult;
@@ -11,12 +10,21 @@ use sqlparser::ast::{Expr, GroupByExpr, OrderByKind, Query, SelectItem, SetExpr}
 use super::aggregate::{Accumulator, Aggregate};
 use super::bind::{peel, unsupported, Binder};
 use super::expression::Expression;
+use super::memory::Budget;
 use super::value::{compare, key, truth};
 use super::Input;
+use crate::bridge::join::alias_name;
+use crate::handler::query_join::WorkSlice;
 
+/// Groups keep the order their first rows arrived in.
 struct Group {
-    keys: Vec<Value>,
+    position: usize,
     states: Vec<Accumulator>,
+}
+
+struct Output {
+    row: Vec<Value>,
+    order: Vec<Value>,
 }
 
 pub(super) struct Plan {
@@ -30,8 +38,7 @@ pub(super) struct Plan {
     skip: usize,
     take: usize,
     distinct: bool,
-    positions: RapidHashMap<Vec<Value>, usize>,
-    groups: Vec<Group>,
+    groups: RapidHashMap<Vec<Value>, Group>,
 }
 
 impl Plan {
@@ -70,12 +77,14 @@ impl Plan {
         let mut output = Vec::new();
         for item in &select.projection {
             output.push(match item {
-                SelectItem::ExprWithAlias { expr, alias } => (expr.clone(), alias.folded()),
+                SelectItem::ExprWithAlias { expr, alias } => {
+                    (expr.clone(), alias_name(alias).into_owned())
+                }
                 SelectItem::UnnamedExpr(expr) => (
                     expr.clone(),
                     match peel(expr) {
-                        Expr::Identifier(ident) => ident.folded(),
-                        Expr::CompoundIdentifier(parts) => parts.last().unwrap().folded(),
+                        Expr::Identifier(ident) => ident.value.clone(),
+                        Expr::CompoundIdentifier(parts) => parts.last().unwrap().value.clone(),
                         Expr::Function(function) => function.name.to_string().to_lowercase(),
                         _ => "?column?".into(),
                     },
@@ -104,10 +113,10 @@ impl Plan {
                         .map(|(expression, _)| expression.clone())
                         .ok_or_else(|| unsupported("GROUP BY position is not in SELECT"))?
                 }
-                Expr::Identifier(name)
-                    if !inputs.iter().any(|input| input.field == name.folded()) =>
-                {
-                    let mut matching = output.iter().filter(|(_, alias)| *alias == name.folded());
+                Expr::Identifier(name) if !inputs.iter().any(|input| input.field == name.value) => {
+                    let mut matching = output
+                        .iter()
+                        .filter(|(_, alias)| *alias == alias_name(name));
                     let first = matching
                         .next()
                         .ok_or_else(|| unsupported(format!("unknown GROUP BY alias: {name}")))?;
@@ -151,7 +160,7 @@ impl Plan {
                 let resolved = match peel(&expression.expr) {
                     Expr::Identifier(name) => output
                         .iter()
-                        .find(|(_, alias)| *alias == name.folded())
+                        .find(|(_, alias)| *alias == alias_name(name))
                         .map(|(expr, _)| expr),
                     Expr::Value(value)
                         if matches!(value.value, sqlparser::ast::Value::Number(..)) =>
@@ -220,28 +229,26 @@ impl Plan {
             skip,
             take,
             distinct: select.distinct.is_some(),
-            positions: RapidHashMap::new(),
-            groups: Vec::new(),
+            groups: RapidHashMap::new(),
         };
         if plan.keys.is_empty() {
-            plan.new_group(Vec::new());
+            // One implicit group exists even for an empty input.
+            let group = plan.new_group();
+            plan.groups.insert(Vec::new(), group);
         }
         Ok(plan)
     }
 
-    fn new_group(&mut self, keys: Vec<Value>) -> usize {
-        let index = self.groups.len();
-        self.positions.insert(keys.clone(), index);
-        self.groups.push(Group {
-            keys,
+    fn new_group(&self) -> Group {
+        Group {
+            position: self.groups.len(),
             states: (0..self.aggregates.len())
                 .map(|_| Accumulator::default())
                 .collect(),
-        });
-        index
+        }
     }
 
-    pub fn push(&mut self, row: &[Value]) -> PgWireResult<()> {
+    pub fn push(&mut self, row: &[Value], budget: &mut Budget) -> PgWireResult<()> {
         if let Some(filter) = &self.filter {
             if truth(&filter.evaluate(row, &[], &[])?, "WHERE")? != Some(true) {
                 return Ok(());
@@ -252,49 +259,65 @@ impl Plan {
             .iter()
             .map(|expression| expression.evaluate(row, &[], &[]).map(key))
             .collect::<PgWireResult<Vec<_>>>()?;
-        let index = self
-            .positions
-            .get(&keys)
-            .copied()
-            .unwrap_or_else(|| self.new_group(keys));
-        for (aggregate, state) in self.aggregates.iter().zip(&mut self.groups[index].states) {
-            aggregate.accumulate(state, row)?;
+        if !self.groups.contains_key(&keys) {
+            budget.entry::<(Vec<Value>, Group)>(&keys)?;
+            budget.debit(self.aggregates.len() * size_of::<Accumulator>())?;
+            let group = self.new_group();
+            self.groups.insert(keys.clone(), group);
+        }
+        let group = self.groups.get_mut(&keys).expect("the group was just kept");
+        for (aggregate, state) in self.aggregates.iter().zip(&mut group.states) {
+            aggregate.accumulate(state, row, budget)?;
         }
         Ok(())
     }
 
-    pub fn finish(self) -> PgWireResult<Response> {
+    pub async fn finish(mut self, mut budget: Budget) -> PgWireResult<Response> {
+        let mut slice = WorkSlice::default();
         let mut rows = Vec::new();
         let mut seen = RapidHashSet::default();
-        for group in &self.groups {
+        budget.debit(self.groups.len() * size_of::<(Vec<Value>, Group)>())?;
+        let mut groups: Vec<_> = std::mem::take(&mut self.groups).into_iter().collect();
+        groups.sort_unstable_by_key(|(_, group)| group.position);
+        for (keys, group) in &groups {
+            slice.step().await;
             let values = self
                 .aggregates
                 .iter()
                 .zip(&group.states)
                 .map(|(aggregate, state)| aggregate.value(state))
-                .collect::<Vec<_>>();
-            if truth(&self.having.evaluate(&[], &group.keys, &values)?, "HAVING")? != Some(true) {
+                .collect::<PgWireResult<Vec<_>>>()?;
+            if truth(&self.having.evaluate(&[], keys, &values)?, "HAVING")? != Some(true) {
                 continue;
             }
             let row = self
                 .projection
                 .iter()
-                .map(|expression| expression.evaluate(&[], &group.keys, &values))
+                .map(|expression| expression.evaluate(&[], keys, &values))
                 .collect::<PgWireResult<Vec<_>>>()?;
-            if self.distinct && !seen.insert(row.clone()) {
-                continue;
+            if self.distinct {
+                if seen.contains(&row) {
+                    continue;
+                }
+                budget.entry::<Vec<Value>>(&row)?;
+                seen.insert(row.clone());
             }
             let order = self
                 .order
                 .iter()
-                .map(|(expression, _, _)| expression.evaluate(&[], &group.keys, &values))
+                .map(|(expression, _, _)| expression.evaluate(&[], keys, &values))
                 .collect::<PgWireResult<Vec<_>>>()?;
-            rows.push((row, order));
+            budget.debit(2 * size_of::<Output>())?;
+            for value in row.iter().chain(&order) {
+                budget.value(value)?;
+            }
+            rows.push(Output { row, order });
         }
+        drop(groups);
         let mut failure = None;
         rows.sort_by(|a, b| {
             for (index, (_, ascending, nulls_first)) in self.order.iter().enumerate() {
-                let (a, b) = (&a.1[index], &b.1[index]);
+                let (a, b) = (&a.order[index], &b.order[index]);
                 let ordering = match (a.is_null(), b.is_null()) {
                     (true, true) => std::cmp::Ordering::Equal,
                     (true, false) => {
@@ -336,21 +359,20 @@ impl Plan {
             return Err(error);
         }
         let schema = Arc::new(self.fields);
-        let rows = rows
-            .into_iter()
-            .skip(self.skip)
-            .take(self.take)
-            .map(|(row, _)| {
-                let mut encoder = DataRowEncoder::new(schema.clone());
-                for (value, field) in row.iter().zip(schema.iter()) {
-                    crate::encode::encode_value(&mut encoder, Some(value), field.datatype())?;
-                }
-                Ok(encoder.take_row())
-            })
-            .collect::<PgWireResult<Vec<_>>>()?;
+        let mut encoded = Vec::new();
+        for output in rows.into_iter().skip(self.skip).take(self.take) {
+            slice.step().await;
+            let mut encoder = DataRowEncoder::new(schema.clone());
+            for (value, field) in output.row.iter().zip(schema.iter()) {
+                crate::encode::encode_value(&mut encoder, Some(value), field.datatype())?;
+            }
+            let row = encoder.take_row();
+            budget.debit(2 * size_of_val(&row) + row.data.len())?;
+            encoded.push(Ok(row));
+        }
         Ok(Response::Query(QueryResponse::new(
             schema,
-            stream::iter(rows.into_iter().map(Ok)),
+            stream::iter(encoded),
         )))
     }
 }

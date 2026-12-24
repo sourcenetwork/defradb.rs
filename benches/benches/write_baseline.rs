@@ -1,5 +1,7 @@
 //! Concurrent writes through the HTTP execution path, on a fresh on-disk store
-//! at Immediate durability for every sample. No network, signing or ACP.
+//! at Immediate durability for every sample, placed on a worker pool of its own
+//! and routed as a node routes them: each document's writes on its owner
+//! worker, one at a time. No network, signing or ACP.
 //!
 //! `cargo bench -p benches --bench write_baseline --profile release-fast`
 //! runs 1, 4, 16 and 64 writers, 256 requests each, three times. Override with
@@ -10,7 +12,9 @@
 //! DEFRA_BASELINE_PROJECTOR=empty installs a document projector that changes
 //! nothing. DEFRA_BASELINE_VECTOR=sync|deferred adds a 128-dimension HNSW
 //! vector to every create and emits the families with a `_vector_<mode>`
-//! suffix; DEFRA_BASELINE_SCENARIOS (comma-separated names) runs only those. Raw samples and provenance go to stdout as JSON
+//! suffix; DEFRA_BASELINE_SYNC_QUERY=<filter JSON> registers a sync query
+//! first, reports the drain's catch-up time per sample and adds a
+//! `_sync_query` suffix; DEFRA_BASELINE_SCENARIOS (comma-separated names) runs only those. Raw samples and provenance go to stdout as JSON
 //! lines; dashboard families use DEFRA_BENCH_OUT through the existing emitter.
 
 use defra_perf::emit::{Family, Group, Row, Trust};
@@ -104,7 +108,7 @@ fn main() {
         serde_json::json!({
             "baseline_run": {
                 "revision": git(&["rev-parse", "HEAD"]),
-                "dirty": !git(&["status", "--porcelain"]).is_empty(),
+                "dirty": !git(&["--no-optional-locks", "status", "--porcelain"]).is_empty(),
                 "host": defra_perf::run_meta::host(),
                 "toolchain": defra_perf::run_meta::toolchain(),
                 "profile": std::env::var("DEFRA_BASELINE_PROFILE").unwrap_or_else(|_| "unspecified".into()),
@@ -127,7 +131,13 @@ fn main() {
             let mut values: Vec<Vec<f64>> = Vec::new();
             for repetition in 0..repetitions {
                 let sample = edge
-                    .block_on(workload::run(&edge, scenario, count, operations))
+                    .block_on(workload::run(
+                        &edge,
+                        workers::Config::default(),
+                        scenario,
+                        count,
+                        operations,
+                    ))
                     .unwrap();
                 let metrics = metrics(&sample);
                 if groups.is_empty() {
@@ -155,6 +165,7 @@ fn main() {
                             "client_conflicts": sample.client_conflicts,
                             "engine_exhaustions": sample.engine_exhaustions,
                             "elapsed_seconds": sample.elapsed.as_secs_f64(),
+                            "sync_query_drain_seconds": sample.sync_query_drain.map(|drain| drain.as_secs_f64()),
                             "metrics": metrics.iter().map(|(name, _, _, value)| (*name, *value)).collect::<std::collections::BTreeMap<_, _>>(),
                         }
                     })
@@ -173,7 +184,7 @@ fn main() {
             }
         }
         let mut family = Family::new(
-            format!("Concurrent writes: {}", scenario.name()),
+            format!("Concurrent writes on the worker pool: {}", scenario.name()),
             format!("On-disk Immediate durability; {operations} requests per writer; {repetitions} fresh-store repetitions. HTTP execution without sockets, signing or ACP. Latencies include client-conflict and engine-exhausted requests. Storage conflicts exclude pre-commit query conflicts; client conflicts count requests returned with a transaction conflict. Engine retries count replay executions after a losing attempt; exhaustion is reported separately. Retired retry layers report zero by definition."),
         ).trust(if guard.passed { Trust::Clean } else { Trust::Contaminated });
         for group in groups {
@@ -191,7 +202,13 @@ fn main() {
         if let Some(mode) = workload::vector_maintenance() {
             suffix.push_str(&format!("_vector_{mode}"));
         }
-        family.emit(&format!("write_baseline_{}{suffix}", scenario.name()));
+        if workload::sync_query().is_some() {
+            suffix.push_str("_sync_query");
+        }
+        family.emit(&format!(
+            "write_baseline_pooled_{}{suffix}",
+            scenario.name()
+        ));
     }
     server.shutdown().unwrap();
 }

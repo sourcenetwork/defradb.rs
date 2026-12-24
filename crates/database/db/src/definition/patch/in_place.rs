@@ -56,13 +56,8 @@ impl crate::database::DB {
 
         new_schema.version_id = old_version_id.clone();
 
-        if !new_schema.is_active
-            && old_schema.is_active
-            && self.collection_has_data_with_txn(txn, old_schema).await?
-        {
-            return Err(Error::InvalidPatch(
-                "cannot delete a collection that has documents, first delete the documents and then delete the version".to_string(),
-            ));
+        if !new_schema.is_active && old_schema.is_active {
+            self.ensure_collection_empty(txn, old_schema).await?;
         }
 
         let name_key = CollectionNameKey::new(actual_name);
@@ -86,6 +81,18 @@ impl crate::database::DB {
             } else if old_schema.is_active {
                 systemstore.delete(&name_key.bytes()).await?;
             }
+            if !old_schema.is_active && new_schema.is_active {
+                crate::database::action::retire_active_refresh(
+                    &systemstore,
+                    &old_schema.collection_id,
+                )
+                .await?;
+            } else if !new_schema.is_active
+                || old_schema.query != new_schema.query
+                || crate::is_refreshable_view(old_schema) != crate::is_refreshable_view(&new_schema)
+            {
+                crate::database::action::retire_view_refresh(&systemstore, old_schema).await?;
+            }
         }
         let has_transform = |schema: &CollectionVersion| {
             schema
@@ -107,6 +114,19 @@ impl crate::database::DB {
             )
             .await?;
         }
+        // An activation or a changed transform changes how stored documents
+        // migrate to the active version, which no write notes.
+        let transform_changed = new_schema.previous_version != old_schema.previous_version;
+        if (is_isactive_only_change && new_schema.is_active) || transform_changed {
+            crate::sync_query::restart_backfills(
+                &txn.systemstore()?,
+                &txn.datastore()?,
+                old_schema.resolved_root_id(),
+                Some(&self.owed.requests),
+            )
+            .await?;
+        }
+        let lens_collection = has_transform(&new_schema).then(|| new_schema.collection_id.clone());
         if new_schema.is_active || old_schema.is_active {
             let cached_collection = match new_schema.is_active {
                 true => Some(
@@ -116,8 +136,8 @@ impl crate::database::DB {
             };
             if txn.is_explicit() {
                 match &cached_collection {
-                    Some(collection) => txn.cache_collection(collection.clone()),
-                    None => txn.uncache_collection(actual_name),
+                    Some(collection) => txn.cache_collection_named(actual_name, collection.clone()),
+                    None => txn.forget_collection(actual_name, &new_schema.collection_id),
                 }
             }
             let collections = std::sync::Arc::clone(&self.collections);
@@ -134,9 +154,21 @@ impl crate::database::DB {
                             ),
                         ),
                         None => {
-                            cache.remove(&registered_name);
+                            cache.remove_id(&new_schema.collection_id);
                         }
                     }
+                    cache
+                });
+            })))?;
+        }
+        if let Some(collection_id) = lens_collection {
+            // The cached version may be another one: a transform anywhere in
+            // the history puts a lens in it.
+            let collections = std::sync::Arc::clone(&self.collections);
+            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    cache.note_lens(&collection_id);
                     cache
                 });
             })))?;

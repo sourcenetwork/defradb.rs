@@ -70,17 +70,21 @@ pub mod merge;
 pub mod nac;
 pub mod owed;
 pub mod read;
+#[cfg(feature = "p2p")]
 pub mod receive_gate;
 pub(crate) mod remote_inputs;
 pub mod replication_filter;
 pub mod search;
 pub mod stream;
+pub mod sync_query;
 pub mod txn;
 pub(crate) mod view;
 pub mod write;
 pub use datastore::multistore::GenesisReadAccess;
 pub use datastore::NamespaceView as DocumentMutationView;
-pub use document_projection::{DocumentMutationContext, DocumentMutationProjector};
+pub use document_projection::{
+    DocumentMutationContext, DocumentMutationProjector, GenesisReceiver,
+};
 
 // Re-export commonly used types
 pub use crate::block::builder::{build_blocks_from_document, BlockResult};

@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 
+use pgwire::api::Type;
 use pgwire::error::PgWireResult;
 use serde_json::Value;
 use sqlparser::ast::BinaryOperator;
@@ -21,20 +22,6 @@ pub(super) fn key(value: Value) -> Value {
         }
     }
     value
-}
-
-pub(super) fn number(text: &str) -> PgWireResult<Value> {
-    if let Ok(value) = text.parse::<i64>() {
-        return Ok(value.into());
-    }
-    if let Ok(value) = text.parse::<u64>() {
-        return Ok(value.into());
-    }
-    text.parse::<f64>()
-        .ok()
-        .and_then(serde_json::Number::from_f64)
-        .map(Value::Number)
-        .ok_or_else(|| pg_error("22003", format!("numeric value out of range: {text}")))
 }
 
 pub(super) fn integer(value: &Value) -> Option<i128> {
@@ -89,6 +76,44 @@ pub(super) fn truth(value: &Value, context: &str) -> PgWireResult<Option<bool>> 
             format!("argument of {context} must be type boolean"),
         )),
     }
+}
+
+/// Convert to an integer type, rounding as PostgreSQL does: a numeric literal
+/// away from zero at a half, a double to the even neighbour.
+pub(super) fn cast_integer(value: &Value, kind: &Type, literal: bool) -> PgWireResult<Value> {
+    let (name, low, high) = match *kind {
+        Type::INT2 => ("smallint", i16::MIN.into(), i16::MAX.into()),
+        Type::INT4 => ("integer", i32::MIN.into(), i32::MAX.into()),
+        _ => ("bigint", i64::MIN, i64::MAX),
+    };
+    let out_of_range = || pg_error("22003", format!("{name} out of range"));
+    let number = match value {
+        Value::String(text) => match text.trim().parse::<i128>() {
+            Ok(number) => number,
+            Err(_) => {
+                return Err(pg_error(
+                    "22P02",
+                    format!("invalid input syntax for type {name}: \"{text}\""),
+                ))
+            }
+        },
+        Value::Bool(value) if *kind == Type::INT4 => (*value).into(),
+        Value::Number(number) => match (integer(value), number.as_f64()) {
+            (Some(number), _) => number,
+            // The cast saturates, so a huge double still fails the range.
+            (None, Some(float)) if literal => float.round() as i128,
+            (None, Some(float)) => float.round_ties_even() as i128,
+            (None, None) => return Err(out_of_range()),
+        },
+        _ => {
+            return Err(pg_error("42846", format!("cannot cast value to {name}")));
+        }
+    };
+    i64::try_from(number)
+        .ok()
+        .filter(|number| (low..=high).contains(number))
+        .map(Value::from)
+        .ok_or_else(out_of_range)
 }
 
 pub(super) fn arithmetic(left: &Value, op: &BinaryOperator, right: &Value) -> PgWireResult<Value> {
