@@ -14,6 +14,7 @@ mod catalog;
 mod conflict_target;
 mod grouped_join;
 mod join_width;
+mod predicate_depth;
 mod prepared;
 mod regclass;
 
