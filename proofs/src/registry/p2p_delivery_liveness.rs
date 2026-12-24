@@ -5,6 +5,19 @@ pub(super) const CRATES: &str = "p2p, p2p-adapter, db-merge, storage";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        // Every push over an edge, live or from the retry sweep, asks whether
+        // the receiver holds share on the document in the sender's log; a
+        // refusal sends nothing and clears the marker, so that edge owes
+        // nothing.
+        family: "P2P delivery liveness",
+        name: "ACT_SentOnlyWithShare — no head is pushed over an edge whose receiver holds no share on the document",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/coordinator/push_worker.rs run_push_job, report_not_shared; crates/database/db/src/merge/push_docs_share.rs SendCheck::allows; crates/database/db/src/merge/push_docs.rs retry_doc",
+        model_ref: "MC_P2PDelivery_{Green_E2E_Share,Red_NoShareGate}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
         // Composes the sender's markers, the receiver's admission and durable
         // records, the fetch pool and the hub's forward. The GREENs are the
         // target contract, not main: main violates this today, and REDs
@@ -13,10 +26,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // the drain before P2P stops covers a graceful stop only, and no
         // durable state covers that window.
         family: "P2P delivery liveness",
-        name: "INV_ObligationOwned — every head merged on a sender stays owed over each edge until the receiver merged it or holds a durable record whose DAG brings it, judged by ancestry",
+        name: "INV_ObligationOwned — every head merged on a sender stays owed over each edge whose receiver holds share until the receiver merged it or holds a durable record whose DAG brings it, judged by ancestry",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/head_scope.rs ScopeDecision::of; crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner; crates/database/p2p/src/sync/coordinator/broadcast.rs admit_replicator_push; crates/database/p2p/src/sync/replication/handlers.rs handle_block_received; crates/database/db/src/merge/txn_broadcaster.rs SyncTxnBroadcaster::submit_update; crates/entry-points/defra-node/src/lib.rs Node::shutdown; crates/surfaces/p2p-adapter/src/pinc_peer/peer.rs PincPeer::assemble",
-        model_ref: "MC_P2PDelivery_{Green_Receiver,Green_E2E,Red_F1_PriorityCover,Red_F2_MarkerAfterCommit,Red_F3_DischargeBeforeForward,Red_F4_LoopFirst,Red_F5_FanoutAbort,Red_F5_FailedDropped}.cfg",
+        model_ref: "MC_P2PDelivery_{Green_Receiver,Green_E2E,Green_E2E_Share,Red_F1_PriorityCover,Red_F2_MarkerAfterCommit,Red_F3_DischargeBeforeForward,Red_F4_LoopFirst,Red_F5_FanoutAbort,Red_F5_FailedDropped}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -33,10 +46,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // Finding_AdvisoryPermits is that gap. Eventual connectivity and the
         // bounded instance are assumed.
         family: "P2P delivery liveness",
-        name: "LIVE_HeadDelivered — a deliverable head reaches every node its replicator edges lead to, through any hub, under task-level fairness only",
+        name: "LIVE_HeadDelivered — a deliverable head reaches every node its replicator edges with share lead to, through any hub, under task-level fairness only",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/coordinator/mod.rs dispatch_due_pending_dag_fetches, DagFetchLimiter; crates/database/p2p/src/sync/coordinator/dag_fetcher.rs poll_fetch_dag, fetch_dag_attempt; crates/database/p2p/src/sync/coordinator/dag_retry.rs CLOCK_ATTEMPT_QUANTUM; crates/database/p2p/src/sync/coordinator/dag_context.rs DagFetchContext::finish_clock_attempt; crates/database/p2p/src/sync/manager/process/pending_dag.rs PendingDagLease::finish_attempt, due_pending_dag_retries, resync_persisted_pending_dags, records_after_resync_cursor, consume_pending_merge_continuation; crates/database/p2p/src/sync/manager/pending.rs PendingDag::is_expired, PENDING_ROTATE_AFTER_DISPATCHES; crates/surfaces/p2p-adapter/src/retry.rs run_retry_pass; crates/database/db/src/merge/push_docs.rs retry_doc",
-        model_ref: "MC_P2PDelivery_{Green_Receiver,Green_E2E,Red_F8_SlotBeforePermit,Red_F9_MergeFifo,Finding_AdvisoryPermits}.cfg",
+        model_ref: "MC_P2PDelivery_{Green_Receiver,Green_E2E,Green_E2E_Share,Red_F8_SlotBeforePermit,Red_F9_MergeFifo,Finding_AdvisoryPermits}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

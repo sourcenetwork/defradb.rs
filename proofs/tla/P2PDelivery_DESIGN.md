@@ -21,7 +21,17 @@ Code basis: `origin/main` at `d23a8cf47`. Line numbers below are for that commit
 |---|---|---|
 | `INV_ObligationOwned` | Every head merged on a sender stays owed over each of its edges: a marker, a registration still running, or a durable record on the sender whose DAG brings it, or the receiver has merged it or holds a durable record whose DAG brings it. Ancestry decides on both sides. | Violated: F1, F2, F3, F4, F5 |
 | `INV_ReverseBorrowServed` | No node sends a request on a connection its peer does not serve. | Violated: F27 (the pin holds it) |
-| `LIVE_HeadDelivered` | A deliverable head written on a node is eventually merged on every node its replicator edges lead to, through any hub. | Violated: F8, F9 |
+| `LIVE_HeadDelivered` | A deliverable head written on a node is eventually merged on every node its replicator edges with share lead to, through any hub. | Violated: F8, F9 |
+| `ACT_SentOnlyWithShare` | No head is pushed over an edge whose receiver holds no `share` on the document in the sender's log. | Holds (the share gate, `run_push_job` and `retry_doc`) |
+
+The document is under a policy. Every push, live or from the retry sweep, asks the
+sender's log whether the receiver holds `share`; a refusal (`Refuse`) sends nothing and
+clears the marker, so an edge whose receiver lacks share (`Unshared`) owes nothing.
+`INV_ObligationOwned` is promised for the other edges, and `LIVE_HeadDelivered` for the
+nodes those edges lead to. `MC_P2PDelivery_Green_E2E_Share` takes share from the spoke
+`b` in the hub's log; `MC_P2PDelivery_Red_NoShareGate` skips the gate and fails
+`ACT_SentOnlyWithShare`. Every other configuration has `Unshared = {}`; so do the
+generated trace configurations (`src/model_trace.rs`).
 
 `INV_ObligationOwned` subsumes the ack contracts the two audit specs stated
 separately (`INV_AckBackedByAncestry`, `INV_AckedHeadReachable`, `INV_AckBacked`): an

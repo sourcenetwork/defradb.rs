@@ -406,6 +406,8 @@ impl Trace {
              \x20 SlotBeforePermit = FALSE\n\
              \x20 DispatchPath = \"Direct\"\n\
              \x20 ConnMode = \"Served\"\n\
+             \x20 Unshared = {{}}\n\
+             \x20 ShareGate = TRUE\n\
              INVARIANT INV_TypeOK\n\
              INVARIANT INV_Bounded\n\
              INVARIANT INV_ObligationOwned\n\

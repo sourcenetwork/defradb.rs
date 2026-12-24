@@ -47,4 +47,7 @@ eStorm == {}
 eCrashable == {"a", "h"}
 \* Every pair starts disconnected, so the first contact decides how it connects.
 eConnectedAtStart == "down"
+\* For the share configurations: the spoke holds no share on the document in
+\* the hub's log, so the edge from h to b is refused.
+eUnshared == {<<"h", "b">>}
 =============================================================================

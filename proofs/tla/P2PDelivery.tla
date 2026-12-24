@@ -20,6 +20,13 @@
 \* fetches that hold transport permits, flood the merge loop's channel, and
 \* start local merge continuations that hold places in the in-memory map.
 \*
+\* The document is under a policy, and the receiver of an edge may hold no
+\* `share` on it in the sender's log. Every push over such an edge, live or
+\* from the retry sweep, asks first and is refused: nothing is sent, and the
+\* marker is cleared, so the edge owes nothing (a later grant offers the heads
+\* again, which LiveMarkerGeneration.tla models). A head is owed, and must be
+\* delivered, only over edges whose receiver holds share.
+\*
 \* What must never happen:
 \*   - a head merged on a sender is owed by nobody: no marker, registration in
 \*     flight or durable record on the sender covers it, and the receiver has
@@ -27,6 +34,8 @@
 \*     (INV_ObligationOwned; "covers" is judged by ancestry, never by priority);
 \*   - a node sends a request on a connection whose other side does not serve
 \*     it (INV_ReverseBorrowServed);
+\*   - a head is pushed over an edge whose receiver holds no share on the
+\*     document (ACT_SentOnlyWithShare);
 \*   - a head that can be delivered is never delivered (LIVE_HeadDelivered).
 \*     Fairness goes to each task (the dispatch clock, the backoff timer, the
 \*     resync sweep, the recorder, the retry sweep, a fetch task that already
@@ -89,6 +98,8 @@
 \*                                                           accepted, is served before it is tracked)
 \*   crates/database/pinc/src/serve.rs                       Node::serve_connection (Reconnect: both sides serve it)
 \*   crates/surfaces/p2p-adapter/src/pinc_peer/peer.rs       PincPeer::assemble (Crash, RestoreReplicators)
+\*   crates/database/p2p/src/sync/coordinator/push_worker.rs run_push_job, report_not_shared (Refuse: a live push)
+\*   crates/database/db/src/merge/push_docs_share.rs          SendCheck::allows, asked by retry_doc (Refuse: the sweep)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
@@ -127,7 +138,9 @@ CONSTANTS
   FanoutMode,       \* "PerPeer" | "AbortOnFirstFail": the other peers' intents         (F5)
   SlotBeforePermit, \* BOOLEAN: a dispatch takes a slot before its permits              (F8)
   DispatchPath,     \* "Direct" | "MergeFifo": how the clock hands a fetch out          (F9)
-  ConnMode          \* "Served" | "HalfRegistered": a connection dialed for a request   (F27)
+  ConnMode,         \* "Served" | "HalfRegistered": a connection dialed for a request   (F27)
+  Unshared,         \* edges whose receiver holds no share on the document in the sender's log
+  ShareGate         \* BOOLEAN: every push asks share first (FALSE: the mutant sends anyway)
 
 \* The mode constants take only their named values.
 ASSUME CoverRule \in {"Ancestry", "Priority"}
@@ -139,6 +152,8 @@ ASSUME FanoutMode \in {"PerPeer", "AbortOnFirstFail"}
 ASSUME SlotBeforePermit \in BOOLEAN
 ASSUME DispatchPath \in {"Direct", "MergeFifo"}
 ASSUME ConnMode \in {"Served", "HalfRegistered"}
+\* The unshared edges are some of the edges, and the gate is on or off.
+ASSUME Unshared \subseteq Repl /\ ShareGate \in BOOLEAN
 \* Every head is in the key order exactly once.
 ASSUME Len(KeyOrder) = Cardinality(Heads) /\ {KeyOrder[i] : i \in 1..Len(KeyOrder)} = Heads
 \* Every bound lets at least one thing through.
@@ -205,12 +220,16 @@ SrcOf == [r \in Nodes, hd \in Heads |->
 \* provider not dead, their DAG finite.
 Deliverable == {hd \in Heads \ Base : hd \notin Trickle /\ Author[hd] \notin Dead}
 \* Edges followed transitively: who a head written on a node must reach.
-RECURSIVE Hops(_, _)
-Hops(S, n) ==
+\* S grows by one edge of E at a time, n times.
+RECURSIVE Hops(_, _, _)
+Hops(S, E, n) ==
   IF n = 0 THEN S                                                             \* done growing
-  ELSE Hops(S \cup {pr \in Nodes \X Nodes : \E e \in S, f \in Repl : e[2] = f[1] /\ pr = <<e[1], f[2]>>}, n - 1) \* add one more hop
-\* Every <<writer, node>> a head must travel.
-ReplPlus == Hops(Repl, Cardinality(Nodes))
+  ELSE Hops(S \cup {pr \in Nodes \X Nodes : \E e \in S, f \in E : e[2] = f[1] /\ pr = <<e[1], f[2]>>}, E, n - 1) \* add one more hop
+\* Every <<writer, node>> a head must travel: over the edges whose receiver
+\* holds share, the only ones a head is owed over.
+ReplPlus == Hops(Repl \ Unshared, Repl \ Unshared, Cardinality(Nodes))
+\* The gate refuses every push over edge e.
+Refused(e) == ShareGate /\ e \in Unshared
 
 \* --------------------------------------------------------------------------
 \* What the receiver's memory holds, derived from the variables.
@@ -351,6 +370,7 @@ Push(e, hd) ==
   IN
   /\ hd \in owed[e]                                               \* a marker drives the push
   /\ PushOk(s, r)                                                 \* the connection carries it
+  /\ ~Refused(e)                                                  \* the share gate lets it out
   /\ \/ /\ hd \in merged[r] \/ Covered(r, s, hd)                  \* merged or covered: ack only
         /\ UNCHANGED <<pendDur, poolVars>>                        \* nothing written
      \/ /\ hd \notin merged[r]                                    \* a new obligation
@@ -365,6 +385,17 @@ Push(e, hd) ==
         /\ UNCHANGED cursor                                       \* the sweep is untouched
   /\ owed' = [owed EXCEPT ![e] = @ \ {hd}]                        \* the ack clears the marker
   /\ UNCHANGED <<merged, outbox, known, envVars>>                 \* nothing else moves
+
+\* The sender is about to push hd over edge e, live or from the retry sweep, and
+\* the share gate refuses it: the receiver holds no share. Nothing is sent, and
+\* the marker is cleared with no acknowledged heads (report_not_shared, retry_doc).
+\* The gate asks only a connected peer, which proves its identity.
+Refuse(e, hd) ==
+  /\ hd \in owed[e]                                               \* a marker drives the push
+  /\ PushOk(e[1], e[2])                                           \* the peer is connected
+  /\ Refused(e)                                                   \* the gate refuses it
+  /\ owed' = [owed EXCEPT ![e] = @ \ {hd}]                        \* the marker clears, unsent
+  /\ UNCHANGED <<merged, outbox, pendDur, known, poolVars, envVars>> \* nothing else moves
 
 \* --------------------------------------------------------------------------
 \* Receiver actions: the dispatch clock, the fetch pool, the merge.
@@ -648,7 +679,7 @@ Init ==
 \* Every step anyone can take.
 Next ==
   \/ \E n \in Nodes, hd \in Heads : Commit(n, hd)                             \* a write
-  \/ \E e \in Repl, hd \in Heads : Register(e, hd) \/ RegFail(e, hd) \/ Push(e, hd) \* the sender's recorder and pushes
+  \/ \E e \in Repl, hd \in Heads : Register(e, hd) \/ RegFail(e, hd) \/ Push(e, hd) \/ Refuse(e, hd) \* the sender's recorder, pushes, refusals
   \/ \E r \in Receivers :                                                     \* a receiver's
        \/ Schedule(r) \/ BecomeDue(r) \/ Resync(r)                            \* clock and sweep
        \/ \E hd \in Heads :                                                   \* fetch tasks
@@ -687,7 +718,7 @@ SenderStep(n) ==
 \* connectivity, assumed.
 Fairness ==
   /\ \A n \in Nodes : WF_vars(SenderStep(n))                     \* the recorder drains, startup ends
-  /\ \A e \in Repl : WF_vars(\E hd \in Heads : Push(e, hd))       \* the retry sweep runs
+  /\ \A e \in Repl : WF_vars(\E hd \in Heads : Push(e, hd) \/ Refuse(e, hd)) \* the retry sweep runs
   /\ \A r \in Receivers :                                                     \* for each receiver,
        /\ WF_vars(Schedule(r))                                   \* the dispatch clock runs
        /\ WF_vars(BecomeDue(r))                                  \* backoffs run out
@@ -730,7 +761,11 @@ Owned(e, hd) ==
 \* until that receiver has it. An acknowledgement may clear a marker only once
 \* the receiver owns the head by ancestry.
 INV_ObligationOwned ==
-  \A e \in Repl : \A hd \in merged[e[1]] : Owned(e, hd)                       \* every edge, every head its sender merged
+  \A e \in Repl \ Unshared : \A hd \in merged[e[1]] : Owned(e, hd)            \* every edge with share, every head its sender merged
+
+\* Promise: no head is pushed over an edge whose receiver holds no share.
+ACT_SentOnlyWithShare ==
+  [][\A e \in Unshared : \A hd \in Heads : ~Push(e, hd)]_vars               \* no push over an unshared edge
 
 \* Promise: no node has a request for its peer on a connection that peer does
 \* not serve.
@@ -750,7 +785,8 @@ INV_Bounded ==
     /\ Resident(r) \subseteq pendDur[r]                              \* memory is backed
 
 \* Promise: a deliverable head written on a node eventually reaches every node
-\* the replicator edges lead it to, through any hub. Fairness assumes
+\* the replicator edges whose receivers hold share lead it to, through any hub.
+\* Fairness assumes
 \* connections come back; nothing else.
 LIVE_HeadDelivered ==
   \A hd \in Deliverable : \A n \in Nodes \ {Author[hd]} :                     \* every deliverable head, every other node
