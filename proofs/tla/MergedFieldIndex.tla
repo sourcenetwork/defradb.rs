@@ -27,7 +27,7 @@
 \* Code it models (crates/database/db/src/merge/merge_handler):
 \*   composite_fields.rs  process_linked_field_blocks (field merges, and the
 \*                        document read the index update starts from)
-\*   composite_persist.rs persist_merged_document (index update from that
+\*   composite_persist.rs persist_merged_document_unjudged (index update from that
 \*                        read to the merged document)
 \*   block_reads.rs       BlockReads::document and wrote_field (the kept read)
 \*   parked.rs            replay_in_txn (a parked block merged later)

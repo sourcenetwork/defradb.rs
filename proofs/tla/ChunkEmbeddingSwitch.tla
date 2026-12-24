@@ -58,7 +58,7 @@
 \*                                                                    (NacManagerApi::decide_bound_in_txn, require_active)
 \*   crates/database/db/src/collection/ops/version.rs                DB::set_active_collection_version_as
 \*   crates/database/db/src/merge/merge_handler/chunk_identity.rs    DbMergeHandler::genesis_doc_id
-\*   crates/database/db/src/merge/merge_handler/composite_persist.rs DbMergeHandler::persist_merged_document
+\*   crates/database/db/src/merge/merge_handler/composite_persist.rs DbMergeHandler::persist_merged_document_unjudged
 \*   crates/database/db/src/merge/merge_handler/dispatch.rs          DbMergeHandler::merge_with_retries
 \*   crates/building-blocks/crdt/src/field/lww.rs                    LwwField::merge
 

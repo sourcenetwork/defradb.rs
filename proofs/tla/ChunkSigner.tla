@@ -45,7 +45,7 @@
 \*     (the parent's first merge re-drives the chunks waiting for it)
 \*   crates/database/db/src/merge/merge_handler/protected_update.rs  check_signed_update
 \*     (the chunk is judged by its own signature as an update of its parent)
-\*   crates/database/db/src/merge/merge_handler/composite_persist.rs  persist_merged_document
+\*   crates/database/db/src/merge/merge_handler/composite_persist.rs  persist_merged_document_unjudged
 \*     (a new chunk is checked before it is stored)
 \*   crates/database/db/src/chunk/sync/mod.rs  plan_chunks (a protected parent's chunks are signed)
 \*   crates/database/db/src/chunk/sync/write.rs  ChunkWrites::create (signs them)

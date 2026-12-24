@@ -32,7 +32,7 @@
 \* writes access state), so this model is stale.
 \* process_linked_field_blocks is in
 \* `crates/database/db/src/merge/merge_handler/composite_fields.rs`.
-\* persist_merged_document is in
+\* persist_merged_document_unjudged is in
 \* `crates/database/db/src/merge/merge_handler/composite_persist.rs`.
 \* Only the standard operators on numbers are used.
 EXTENDS Naturals

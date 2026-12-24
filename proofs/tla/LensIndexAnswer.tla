@@ -63,7 +63,7 @@
 (*     lens into the active version is read from that definition, any      *)
 (*     other from a validated scan of the versions, in the same            *)
 (*     transaction);                                                       *)
-(*     composite_persist.rs persist_merged_document compares it with the   *)
+(*     composite_persist.rs persist_merged_document_unjudged compares it with the   *)
 (*     version the payload stores the document at (Merge's `ver`); a       *)
 (*     walk that merges several blocks in one transaction owes once        *)
 (*     (block_reads.rs BlockReads), as one Merge step writes one token     *)

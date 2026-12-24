@@ -15,7 +15,7 @@ The code: `genesis_reader` in
 `crates/database/db/src/merge/merge_handler/genesis_access.rs` (the
 registration it fed was deleted: the relationship log alone writes access
 state, so this model is stale), and the opt-in
-check in `persist_merged_document` in
+check in `persist_merged_document_unjudged` in
 `crates/database/db/src/merge/merge_handler/composite_persist.rs`. -/
 namespace EnrollmentGenesis
 open Lean

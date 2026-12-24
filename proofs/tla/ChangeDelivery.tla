@@ -35,7 +35,7 @@
 \* Rust owners: crates/database/db/src/event/updates.rs (record, read,
 \* once_key), crates/database/db/src/event/gate.rs (Gate::admits),
 \* crates/database/db/src/merge/merge_handler/composite_persist.rs
-\* (persist_merged_document), crates/foundation/events/src/channel_bus.rs
+\* (persist_merged_document_unjudged), crates/foundation/events/src/channel_bus.rs
 \* (ChannelBus::publish_raw, Subscriber::record_overflow),
 \* crates/foundation/events/src/document_changes.rs (ChangePublisher::publish)
 \* and crates/engine/query/src/runner/arrivals.rs (execute_arrivals_query).

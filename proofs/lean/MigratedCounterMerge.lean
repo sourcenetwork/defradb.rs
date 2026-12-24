@@ -14,7 +14,7 @@ where the guarantee stops, and such a lens needs an inverse.
 Rust anchors: `crates/database/db/src/merge/merge_handler/field_ops.rs`
 `counter_on_active_version`, `apply_field_op_once`;
 `crates/database/db/src/merge/merge_handler/composite_persist.rs`
-`persist_merged_document`.
+`persist_merged_document_unjudged`.
 -/
 
 namespace MigratedCounterMerge

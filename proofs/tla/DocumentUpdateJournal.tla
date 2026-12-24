@@ -31,7 +31,7 @@
 \* crates/database/db/src/event/gate.rs (Gate::decide, Gate::confirm),
 \* crates/database/db/src/txn/mod.rs (DbTxn::later),
 \* crates/database/db/src/write/update.rs (write_blocks),
-\* crates/database/db/src/merge/merge_handler/composite_persist.rs (persist_merged_document)
+\* crates/database/db/src/merge/merge_handler/composite_persist.rs (persist_merged_document_unjudged)
 \* and crates/engine/query/src/runner/arrivals.rs (execute_arrivals_query).
 EXTENDS Naturals, FiniteSets, Sequences
 

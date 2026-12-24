@@ -51,7 +51,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Index-maintenance consistency",
         name: "INV_IndexMatchesValue / INV_NoLostEdit — after a merge the index holds exactly the merged value, and every edit counts",
         axis: Tla,
-        anchor: "crates/database/db/src/merge/merge_handler/composite_fields.rs process_linked_field_blocks; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document; crates/database/db/src/merge/merge_handler/block_reads.rs BlockReads::wrote_field; crates/database/db/src/merge/merge_handler/parked.rs replay_in_txn",
+        anchor: "crates/database/db/src/merge/merge_handler/composite_fields.rs process_linked_field_blocks; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document_unjudged; crates/database/db/src/merge/merge_handler/block_reads.rs BlockReads::wrote_field; crates/database/db/src/merge/merge_handler/parked.rs replay_in_txn",
         model_ref: "MC_MergedFieldIndex_{Green,Green_Clear,Red_ReadAfterPart,Red_StaleCache}.cfg",
         tiers: &[Boundary],
         bound_by: "",

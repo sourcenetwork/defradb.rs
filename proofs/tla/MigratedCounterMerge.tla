@@ -34,7 +34,7 @@
 (*   crates/database/db/src/merge/merge_handler/field_ops.rs               *)
 (*     counter_on_active_version, apply_field_op_once                      *)
 (*   crates/database/db/src/merge/merge_handler/composite_persist.rs       *)
-(*     persist_merged_document (the translated active result is put whole) *)
+(*     persist_merged_document_unjudged (the translated active result is put whole) *)
 (***************************************************************************)
 EXTENDS Naturals
 
