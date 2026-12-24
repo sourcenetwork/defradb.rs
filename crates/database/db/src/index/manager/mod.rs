@@ -577,6 +577,19 @@ impl IndexManager {
         // `try_new`, so a vector index with out-of-range parameters is refused
         // here rather than becoming an ordered index over the vector field.
         let index = IndexType::try_new(self.collection_short_id, desc.clone())?;
+        if desc
+            .vector()
+            .is_some_and(|vector| vector.algorithm == schema::VectorAlgorithm::DiskAnn)
+        {
+            let mut datastore = datastore.clone();
+            crate::index::vector::index::seed_untrained_live(
+                &mut datastore,
+                self.collection_short_id,
+                index_id,
+            )
+            .await
+            .map_err(Error::Storage)?;
+        }
         self.indexes.insert(name, index);
 
         Ok(desc)

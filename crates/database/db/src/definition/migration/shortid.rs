@@ -442,6 +442,20 @@ async fn rebuild_indexes(
         for name in &index_names {
             if let Some(index) = manager.get_index(name) {
                 index.remove_all(&mut datastore.clone()).await?;
+                if index
+                    .description()
+                    .vector()
+                    .is_some_and(|vector| vector.algorithm == schema::VectorAlgorithm::DiskAnn)
+                {
+                    let mut view = datastore.clone();
+                    crate::index::vector::index::seed_untrained_live(
+                        &mut view,
+                        collection.resolved_root_id(),
+                        index.description().id,
+                    )
+                    .await
+                    .map_err(Error::Storage)?;
+                }
             }
         }
 

@@ -247,26 +247,29 @@ where
                 .add_aux_counter(codec::UNTRAINED_LIVE, b"", delta)
                 .await;
         }
-        let current = self
+        // The tracked read records the absent counter so a concurrent
+        // initializer conflicts rather than overwriting this scan.
+        let _ = self.store().get_aux(codec::UNTRAINED_LIVE, b"").await?;
+        // The scan sees this transaction's own node write or tombstone already,
+        // so it is the count itself, not a base to adjust by `delta`.
+        let live = self.scanned_live_count().await?;
+        self.put_untrained_live(live).await
+    }
+
+    /// Initializes an absent untrained live count after a replacement, which
+    /// does not change the count. An existing counter is left untouched.
+    async fn initialize_untrained_live(&mut self) -> Result<()> {
+        if self
             .store()
-            .get_aux(codec::UNTRAINED_LIVE, b"")
+            .get_aux_advisory(codec::UNTRAINED_LIVE, b"")
             .await?
-            .map(|bytes| codec::decode_untrained_live(&bytes))
-            .transpose()?;
-        match current {
-            Some(_) => {
-                self.store_mut()
-                    .add_aux_counter(codec::UNTRAINED_LIVE, b"", delta)
-                    .await
-            }
-            None => {
-                // The scan sees this transaction's own node write or
-                // tombstone already, so it is the count itself, not a base
-                // to adjust by `delta`.
-                let live = self.scanned_live_count().await?;
-                self.put_untrained_live(live).await
-            }
+            .is_some()
+        {
+            return Ok(());
         }
+        let _ = self.store().get_aux(codec::UNTRAINED_LIVE, b"").await?;
+        let live = self.scanned_live_count().await?;
+        self.put_untrained_live(live).await
     }
 
     pub(super) async fn graph_state(&self) -> Result<GraphState> {
@@ -366,7 +369,8 @@ where
                 .await?
                 .is_some_and(|node| !node.deleted);
             if was_live {
-                return self.staging.insert_prepared(id, vector).await;
+                self.staging.insert_prepared(id, vector).await?;
+                return self.initialize_untrained_live().await;
             }
             self.staging.insert_prepared(id, vector).await?;
             return self.change_untrained_live(1).await;
