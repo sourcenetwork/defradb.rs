@@ -73,6 +73,19 @@ again. A generation-carrying ack is fenced: with its marker gone it writes nothi
 | `MC_PushCoalescing_Green_Siblings.cfg` | 2 and 3 over 1 | `Frontier` | GREEN: all six invariants |
 | `MC_PushCoalescing_Red_SiblingClear.cfg` | 2 and 3 over 1 | `Generation` | RED: `INV_ClearedScopeDelivered` (3 retires queued 2, 3's ack clears the marker) |
 | `MC_PushCoalescing_Red_UnfencedAck.cfg` | 2 and 3 over 1 | `Unfenced` | RED: `INV_AckRecordCurrent` (the ladder records {2, 3}, then 3's live ack records {3}) |
+| `MC_PushCoalescing_Green_Share.cfg` | linear, a second peer without share | `Frontier` | GREEN: all seven invariants |
+| `MC_PushCoalescing_Red_NoShareGate.cfg` | linear, a second peer without share, `ShareGate = FALSE` | `Frontier` | RED: `INV_NothingToUnshared` |
+
+## The share gate
+
+The document is under a policy. A current live job and the retry ladder ask whether the
+peer holds `share` on it in this node's log (`ServeAcp::may_send_document`,
+`SendCheck::allows`). A refusal sends nothing and completes the marker at its generation
+with no acknowledged heads (`report_not_shared`, `retry_doc`), which clears the marker and
+deletes the acked-heads record. A peer without share is owed nothing, so
+`INV_NewestRetained` and `INV_ClearedScopeDelivered` are promised for the peers that hold
+share, and `INV_NothingToUnshared` says a peer without it gets no head. A grant offers the
+heads again (`LiveMarkerGeneration.tla`).
 
 The model makes `Fail` and its current-version check atomic. The runtime check and
 peerstore write are separated by an asynchronous recorder channel, but the write's own

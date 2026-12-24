@@ -636,10 +636,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // live_ack_of_a_sibling_head_does_not_clear_the_scope_marker and
         // db push_docs_common.rs multi_head_doc_reads_acknowledged_after_ladder.
         family: "Sync ownership transfer (head hint / receiver pull)",
-        name: "INV_OneLiveHead / INV_NoStaleRetry / INV_NewestRetained / INV_ClearedScopeDelivered / INV_AckRecordCurrent: latest-head coalescing, a cleared marker never hides an undelivered sibling, and its acked-heads record is the current frontier",
+        name: "INV_OneLiveHead / INV_NoStaleRetry / INV_NewestRetained / INV_ClearedScopeDelivered / INV_AckRecordCurrent / INV_NothingToUnshared: latest-head coalescing, a cleared marker never hides an undelivered sibling from a peer that holds share, its acked-heads record is the current frontier, and a peer without share is sent no head",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/push_backlog.rs BacklogOwner::enqueue; crates/database/p2p/src/sync/coordinator/push_worker.rs run_push_job, is_whole_frontier; crates/engine/storage/src/stores/peerstore.rs refresh_push_failure_with_generation, complete_retry_scope, record_acknowledged_heads",
-        model_ref: "MC_PushCoalescing_{Green,Green_Siblings,Red_AppendEvery,Red_StaleRetry,Red_SiblingClear,Red_UnfencedAck}.cfg",
+        anchor: "crates/database/p2p/src/sync/push_backlog.rs BacklogOwner::enqueue; crates/database/p2p/src/sync/coordinator/push_worker.rs run_push_job, is_whole_frontier, report_not_shared; crates/engine/storage/src/stores/peerstore.rs refresh_push_failure_with_generation, complete_retry_scope, record_acknowledged_heads; crates/database/db/src/merge/push_docs_share.rs SendCheck::allows",
+        model_ref: "MC_PushCoalescing_{Green,Green_Siblings,Green_Share,Red_AppendEvery,Red_StaleRetry,Red_SiblingClear,Red_UnfencedAck,Red_NoShareGate}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

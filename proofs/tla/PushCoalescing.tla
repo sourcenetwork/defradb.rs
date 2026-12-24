@@ -21,7 +21,14 @@
 \*   - an ack that may not clear the marker still records its head as the peer's acked
 \*     heads, with no generation to fence it. Landing after the ladder recorded the whole
 \*     frontier, it overwrites that record with one head, and with the marker clear nothing
-\*     rewrites it until the document moves again: the peer reads as unacknowledged.
+\*     rewrites it until the document moves again: the peer reads as unacknowledged;
+\*   - the document is under a policy, and a peer may hold no `share` on it in this
+\*     node's log. A live job that is current and the retry ladder both ask first; a
+\*     refusal sends nothing and completes the marker at its generation with no
+\*     acknowledged heads, which clears the marker and deletes the acked-heads
+\*     record: nothing is owed to that peer until a grant offers the heads again
+\*     (LiveMarkerGeneration.tla). The promises about a cleared marker are therefore
+\*     made for the peers that hold share; a peer without it must get nothing.
 \*
 \* Every variable is code state (one document scope; per peer unless noted):
 \*   nextHead    heads 1..nextHead-1 are committed: blocks in the local blockstore, and
@@ -52,7 +59,11 @@
 \* admit_push_scope, refresh_push_failure_with_generation, complete_retry_scope,
 \* record_acknowledged_heads, acknowledged_heads), crates/database/db/src/merge/replication_ack.rs,
 \* and the ladder in crates/database/db/src/merge/push_docs.rs (retry_doc,
-\* complete_document_retry_if_current).
+\* complete_document_retry_if_current). The share gate: ServeAcp::may_send_document
+\* (crates/database/p2p/src/access/read_gate.rs), report_not_shared (push_worker.rs),
+\* SendCheck::allows (crates/database/db/src/merge/push_docs_share.rs), and the
+\* CompleteMarker attempt of complete_retry_scope (a completion with no heads deletes
+\* the acked-heads record).
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -61,13 +72,17 @@ CONSTANTS
   Parent,       \* [1..MaxHead -> SUBSET (1..MaxHead)]: the heads each head links
   QueueMode,    \* "LatestOnly" | "AppendEvery"
   RetryMode,    \* "CurrentOnly" | "ReplayEvery"
-  CompleteRule  \* "Frontier" | "Generation" | "Unfenced"
+  CompleteRule, \* "Frontier" | "Generation" | "Unfenced"
+  Unshared,     \* the peers that hold no share on the document in this node's log
+  ShareGate     \* TRUE: a current job and the ladder ask share first (FALSE: the mutant)
 
 ASSUME Peers # {}
 ASSUME MaxHead \in Nat /\ MaxHead >= 2
 ASSUME QueueMode \in {"LatestOnly", "AppendEvery"}
 ASSUME RetryMode \in {"CurrentOnly", "ReplayEvery"}
 ASSUME CompleteRule \in {"Frontier", "Generation", "Unfenced"}
+\* The unshared peers are some of the peers, and the gate is on or off.
+ASSUME Unshared \subseteq Peers /\ ShareGate \in BOOLEAN
 \* A head links only heads committed before it, so the parents form a DAG.
 ASSUME \A h \in 1..MaxHead : Parent[h] \subseteq 1..(h - 1)
 
@@ -99,6 +114,12 @@ Frontier == {h \in Produced : \A g \in Produced : h \notin AncOf(g)}
 
 \* The heads a set of jobs sends.
 HeadsOf(J) == {j[1] : j \in J}
+
+\* The gate refuses peer p: p holds no share and the gate asks.
+Refused(p) == ShareGate /\ p \in Unshared
+
+\* The peers the gate lets through: those the promises about delivery are made for.
+Shared == Peers \ Unshared
 
 \* The backlog's latest entry once job j is done: job_done removes it only if it is j's.
 DoneLatest(p, j) == [latest EXCEPT ![p] = IF @ = j[1] THEN 0 ELSE @]
@@ -142,6 +163,8 @@ Enqueue ==
 \* the job ends unsent.
 Start(p, j) ==
   /\ j \in queued[p]
+  \* A current job of a refused peer goes to the gate's refusal, not to a send.
+  /\ ~(Refused(p) /\ latest[p] = j[1])
   /\ queued' = [queued EXCEPT ![p] = @ \ {j}]
   /\ IF latest[p] = j[1] /\ markerGen[p] = j[2]
        THEN /\ active' = [active EXCEPT ![p] = @ \cup {j}]
@@ -149,6 +172,20 @@ Start(p, j) ==
        ELSE /\ latest' = DoneLatest(p, j)
             /\ UNCHANGED active
   /\ UNCHANGED <<nextHead, nextGen, markerGen, delivered, ackedRecord>>
+
+\* A worker takes the current job of peer p, which holds no share: nothing is sent,
+\* and the recorder completes the marker at the job's generation with no heads, so
+\* the marker clears and the acked-heads record is deleted, if the marker still holds
+\* that generation; a newer generation fences the completion, which then does nothing.
+Refuse(p, j) ==
+  /\ j \in queued[p]
+  /\ Refused(p)
+  /\ latest[p] = j[1]
+  /\ queued' = [queued EXCEPT ![p] = @ \ {j}]
+  /\ markerGen' = [markerGen EXCEPT ![p] = IF @ = j[2] THEN 0 ELSE @]
+  /\ ackedRecord' = [ackedRecord EXCEPT ![p] = IF markerGen[p] = j[2] THEN {} ELSE @]
+  /\ latest' = DoneLatest(p, j)
+  /\ UNCHANGED <<nextHead, nextGen, active, delivered>>
 
 \* The send fails. CurrentOnly: only the newest live head reports it, and the marker takes
 \* a fresh generation, for the ladder, only while it still holds the job's. ReplayEvery
@@ -185,18 +222,20 @@ Ack(p, j) ==
 \* The retry ladder, with the marker set: it sends every current head and, once all are
 \* acked and the heads have not moved, clears the marker and records them as the peer's
 \* acked heads in one transaction.
+\* A refused peer is sent nothing: the ladder completes the marker with no heads,
+\* which deletes the acked-heads record.
 Ladder(p) ==
   /\ markerGen[p] # 0
-  /\ delivered' = [delivered EXCEPT ![p] = @ \cup Frontier]
+  /\ delivered' = [delivered EXCEPT ![p] = IF Refused(p) THEN @ ELSE @ \cup Frontier]
   /\ markerGen' = [markerGen EXCEPT ![p] = 0]
-  /\ ackedRecord' = [ackedRecord EXCEPT ![p] = Frontier]
+  /\ ackedRecord' = [ackedRecord EXCEPT ![p] = IF Refused(p) THEN {} ELSE Frontier]
   /\ UNCHANGED <<nextHead, nextGen, latest, queued, active>>
 
 Next ==
   \/ Enqueue
   \/ \E p \in Peers :
        \/ Ladder(p)
-       \/ \E j \in queued[p] : Start(p, j)
+       \/ \E j \in queued[p] : Start(p, j) \/ Refuse(p, j)
        \/ \E j \in active[p] : Fail(p, j) \/ Ack(p, j)
 
 Spec == Init /\ [][Next]_vars
@@ -216,7 +255,7 @@ INV_NoStaleRetry ==
 \* Retirement never drops the newest committed head: it is queued or in flight, its
 \* marker is set, or the peer holds it.
 INV_NewestRetained ==
-  \A p \in Peers :
+  \A p \in Shared :
     \/ nextHead = 1
     \/ nextHead - 1 \in HeadsOf(queued[p] \cup active[p])
     \/ markerGen[p] # 0
@@ -226,7 +265,11 @@ INV_NewestRetained ==
 \* or a head that links it. A cleared marker with an undelivered sibling is a head nothing
 \* will ever send again.
 INV_ClearedScopeDelivered ==
-  \A p \in Peers : markerGen[p] = 0 => Produced \subseteq Reach(delivered[p])
+  \A p \in Shared : markerGen[p] = 0 => Produced \subseteq Reach(delivered[p])
+
+\* A peer that holds no share on the document is never sent a head of it.
+INV_NothingToUnshared ==
+  \A p \in Unshared : delivered[p] = {}
 
 \* Once a scope's marker is clear, the peer's acked-heads record, when it has one, is the
 \* document's current frontier: replication_acknowledged compares the two for equality,

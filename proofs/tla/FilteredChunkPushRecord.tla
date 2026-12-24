@@ -53,6 +53,13 @@
 \*     (an unreadable or unpairable record is skipped, a loaded one is paired again)
 \*   crates/database/p2p/src/replicator.rs  ReplicatorInfo::admission, remove_collection,
 \*     retain_chunk_sources
+\* The share gate is left out on purpose. Every send of a document under a
+\* policy, the live push, the replay, the retry and a CAR fetch's serving,
+\* also asks whether the receiver holds `share` on it (on the article, for a
+\* chunk), after the record admitted it, and a refusal sends nothing. The gate
+\* reads and writes neither record, and it can only hold back a send the
+\* record let through, so neither promise here depends on it; the gate itself
+\* is FilteredChunkPush.tla's INV_NothingUnshared.
 \* A removal that leaves nothing deletes both records in one step here. The
 \* code changes memory first, and an add of the same peer can land before the
 \* delete on disk; that race is #3599.
