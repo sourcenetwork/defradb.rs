@@ -452,6 +452,7 @@ jobs:
       io_variants: ${{ steps.decide.outputs.io_variants }}
       run: ${{ steps.decide.outputs.run }}
       compiler_cache: ${{ steps.decide.outputs.compiler_cache }}
+      nextest_archive: ${{ steps.decide.outputs.nextest_archive }}
       kache_pr: ${{ steps.decide.outputs.kache_pr }}
       mirror: ${{ steps.decide.outputs.mirror }}
     steps:
@@ -616,6 +617,10 @@ jobs:
             // instead of sccache; the COMPILER_CACHE variable switches every run.
             core.setOutput('compiler_cache', labels.includes('cache:kache') ? 'kache' : (process.env.COMPILER_CACHE || 'sccache'));
             core.setOutput('heavy', heavy ? 'true' : 'false');
+            // The `ci:nextest-archive` label runs this pull request's Linux unit tests from
+            // one nextest archive instead of compiling in each group (a prototype). The
+            // merge queue and unlabelled runs keep the per-group jobs.
+            core.setOutput('nextest_archive', labels.includes('ci:nextest-archive') ? 'true' : 'false');
             // Every pull request, including one in the middle of its stack, checks
             // the CAR backup sample on a hosted runner, so a stale sample fails the
             // pull request rather than ejecting a queue group.
@@ -1038,6 +1043,7 @@ jobs:
     with:
       os: linux
       compiler-cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+      archive: ${{ needs.ci-scope.outputs.nextest_archive == 'true' }}
 
   # The go-compat suite and the go-http testo client both run this binary, so a
   # run builds it at most once.
