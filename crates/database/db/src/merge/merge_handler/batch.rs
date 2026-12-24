@@ -179,6 +179,7 @@ impl BatchMergeRetryAttempt {
             SegQueue::new();
         let mut outcomes = Vec::with_capacity(self.blocks.len());
         let mut batch_error = None;
+        let mut grant_requests = Vec::new();
 
         {
             let datastore = txn.datastore()?;
@@ -210,6 +211,10 @@ impl BatchMergeRetryAttempt {
                     )
                     .await;
                 match result {
+                    // This attempt ends without committing, so the blocks left
+                    // run only to ask for their own fallback in the same pass.
+                    Err(MergeError::NeedsGrantInput(request)) => grant_requests.push(*request),
+                    _ if !grant_requests.is_empty() => {}
                     Ok(MergeOutcome::Rejected { reason }) => {
                         batch_error = Some(MergeError::UniqueConstraintViolation(reason));
                         break;
@@ -230,6 +235,9 @@ impl BatchMergeRetryAttempt {
             }
         }
 
+        if !grant_requests.is_empty() {
+            batch_error = Some(MergeError::NeedsBatchGrantInput(grant_requests));
+        }
         if let Some(error) = batch_error {
             let _ = txn.discard();
             return Err(error);
@@ -518,8 +526,9 @@ impl DbMergeHandler {
                             Err(error) => break Err(MergeError::Kms(error)),
                         }
                     }
-                    Ok(MergeError::NeedsGrantInput(request)) => {
-                        if let Err(error) = self.answer_grant_input(&grant_inputs, *request).await {
+                    Ok(MergeError::NeedsBatchGrantInput(requests)) => {
+                        if let Err(error) = self.answer_grant_inputs(&grant_inputs, requests).await
+                        {
                             break Err(error);
                         }
                     }

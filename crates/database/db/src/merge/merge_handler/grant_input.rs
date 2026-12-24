@@ -105,4 +105,20 @@ impl DbMergeHandler {
         inputs.insert(request.key, answer);
         Ok(())
     }
+
+    /// Answers what one pass over a batch asked, together. Blocks of one
+    /// document can ask the same question, which is answered once.
+    pub(super) async fn answer_grant_inputs(
+        &self,
+        inputs: &GrantInputs,
+        requests: Vec<GrantInput>,
+    ) -> Result<(), MergeError> {
+        let mut asked = RapidHashSet::default();
+        let answers: Vec<_> = requests
+            .into_iter()
+            .filter(|request| asked.insert(request.key.clone()))
+            .map(|request| self.answer_grant_input(inputs, request))
+            .collect();
+        futures::future::try_join_all(answers).await.map(drop)
+    }
 }

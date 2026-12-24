@@ -123,6 +123,11 @@ pub enum MergeError {
     #[error("merge requires prepared ACP fallback")]
     NeedsGrantInput(Box<super::grant_input::GrantInput>),
 
+    /// Every ACP fallback one pass over a batch found missing, at most one
+    /// per block. The batch retry driver answers them together.
+    #[error("batch merge requires {} prepared ACP fallbacks", .0.len())]
+    NeedsBatchGrantInput(Vec<super::grant_input::GrantInput>),
+
     /// Block signature verification failed — block MUST be rejected.
     #[error("block signature verification failed for cid={cid}: {reason}")]
     SignatureVerificationFailed { cid: Cid, reason: String },
@@ -308,6 +313,7 @@ impl MergeError {
             | Self::NeedsBatchDecryptionKey { .. }
             | Self::NeedsInput(_)
             | Self::NeedsGrantInput(_)
+            | Self::NeedsBatchGrantInput(_)
             | Self::HistoryRequired
             | Self::HistoryAborted(_)
             | Self::AdmissionTimedOut => MergeErrorDisposition::Retryable,
