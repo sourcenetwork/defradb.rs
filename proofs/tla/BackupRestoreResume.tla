@@ -181,16 +181,18 @@
 \*   crates/engine/storage/src/stores/blockstore.rs write_blocks, where a put
 \*     of a block already stored changes nothing and a merged mark of a
 \*     missing block changes nothing;
-\*   crates/engine/acp/src/zanzibar/acp/document_acp.rs decide_relationship_change,
-\*     which answers that a change changes nothing for a tuple that is
-\*     already there, so recording a relationship is idempotent (the
-\*     provider no longer writes tuples itself: this part is stale); and
-\*     delete_relationship, which checks the requestor's manage relation and
-\*     removes the tuple, and is the revoke the reconciliation replays;
-\*     crates/engine/acp/src/zanzibar/store/persistent.rs store_relationship,
-\*     which writes the tuple under a key derived from the tuple itself, and
-\*     delete_relationship, which deletes that key and its index entry only
-\*     when the tuple exists, so removing a relationship is idempotent.
+\*   crates/database/db/src/access/dac/client/write.rs RelationshipWrite::run,
+\*     which a restore would install or remove a relationship through: it asks
+\*     decide_relationship_change in
+\*     crates/engine/acp/src/zanzibar/acp/document_acp.rs
+\*     whether the change changes anything, which it does not
+\*     for an add of a grant the view already holds or a delete of one it does
+\*     not, and only then records the grant or the revoke as an operation of
+\*     the policy's log in the same transaction (record_change). So installing
+\*     a relationship twice records it once, and removing an absent one records
+\*     nothing: the set semantics of `dest` below. The node no longer writes
+\*     tuples for a relationship; the log's view does, from the operation, and
+\*     the operation is judged by the log like any other grant or revoke.
 \* The frame-entry check, the mark retry, the relationship reconciliation and
 \* the recorded-CID check are not written yet: they are the restore of #4114.
 \* The frames themselves are the compression cut of #4113, and the records are

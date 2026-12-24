@@ -33,13 +33,11 @@ What the code does, stated so that it cannot change unseen:
 * a pass whose only success was a refusal, and which had a failure, ends on the
   first rung at most (`refused_pass_restarts`).
 
-Rust anchors: `PeerstoreRetryAttempt::CompleteMarker` and `Restart` in
-`crates/engine/storage/src/stores/peerstore.rs`; `run_retry_pass` in
-`crates/surfaces/p2p-adapter/src/retry.rs` (`progressed`, `failed`);
-`retry_doc` in `crates/database/db/src/merge/push_docs.rs` (a refusal is
-`complete_retry_scope` with no heads, then `Ok`); `report_not_shared` in
-`crates/database/p2p/src/sync/coordinator/push_worker.rs` (a live refusal,
-completed by the recorder with no heads).
+Rust anchors, one file per line:
+* `crates/engine/storage/src/stores/peerstore.rs`: `PeerstoreRetryAttempt::CompleteMarker`, `Restart`, `complete_retry_scope`;
+* `crates/surfaces/p2p-adapter/src/retry.rs`: `run_retry_pass`, whose locals progressed and failed decide the end;
+* `crates/database/db/src/merge/push_docs.rs`: `retry_doc`, where a refusal completes the scope with no heads and returns success;
+* `crates/database/p2p/src/sync/coordinator/push_worker.rs`: `report_not_shared`, a live refusal the recorder completes with no heads.
 -/
 
 namespace RetrySchedule

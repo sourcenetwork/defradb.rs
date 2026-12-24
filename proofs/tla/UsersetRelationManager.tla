@@ -4,7 +4,7 @@
 \* checks, in the same transaction, that the requester may make it
 \* (authorize_change): the document's owner may; otherwise the resource must
 \* declare the relation and name a manager for it other than the owner, and
-\* acp.rs's check_management, run over this node's copy of the view, must find
+\* the acp-rs library's check_management, run over this node's copy of the view, must find
 \* the requester among that relation's managers. A manager may be named
 \* directly, by a wildcard, or through a userset on one exact document of
 \* another resource (here a `nodes` document's `owner` or `administrator`

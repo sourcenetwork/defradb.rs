@@ -7,7 +7,7 @@ The story, in plain words. Someone asks to add or remove a relationship on a
 document under a policy. Before the policy's log records it, the node checks
 the requester in the same transaction (`authorize_change`). The document's
 owner may. Anyone else needs a relation the resource declares and manages by
-someone other than the owner, and acp.rs's `Evaluation::check_management`,
+someone other than the owner, and the acp-rs library's `Evaluation::check_management`,
 run over this node's copy of the view (`acp_view::manages`), must find the
 requester among its managers: named directly, by a wildcard, or through a
 userset on one exact document of another resource. In the bound test that
