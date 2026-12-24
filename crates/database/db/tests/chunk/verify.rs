@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use acp::{DocumentACP, Identity, LocalDocumentACP, MemoryAcpStore};
+use acp::{Identity, LocalDocumentACP, MemoryAcpStore};
 use blockstore::{Blockstore as _, DefraBlockstore};
 use cid::Cid;
 use crypto::{Key, PrivateKey};

@@ -2,7 +2,6 @@
 //! document: only a registered document has anybody to refuse, and then the
 //! composite's own signer needs the permission its status asks for.
 
-use acp::DocumentACP;
 use acp::Identity;
 use acp::LocalDocumentACP;
 use acp::MemoryAcpStore;

@@ -488,16 +488,23 @@ where
         Ok(collection.map(|collection| collection.schema_for_queries()))
     }
 
-    async fn transaction_dac_policy(&self, id: &str) -> query::error::Result<Option<acp::Policy>> {
-        use acp::ZanzibarStore;
+    async fn transaction_dac_policy(
+        &self,
+        id: &str,
+    ) -> query::error::Result<Option<acp::DacPolicy>> {
+        let failed = |error: String| query::error::QueryError::execution(error);
         let txn = self.shared_txn()?;
-        let view = txn
-            .acpstore()
-            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        acp::zanzibar::store::TransactionZanzibarStore::new(view)
-            .get_policy(id)
+        let view = txn.acpstore().map_err(|error| failed(error.to_string()))?;
+        let Some(text) = acp::zanzibar::store::TransactionZanzibarStore::new(view)
+            .dac_policy_text(id)
             .await
-            .map_err(|error| query::error::QueryError::execution(error.to_string()))
+            .map_err(|error| failed(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        acp::DacPolicy::from_text(id, &text)
+            .map(Some)
+            .map_err(|error| failed(error.to_string()))
     }
 
     async fn scoped_acp(

@@ -11,15 +11,11 @@ use storage::corekv::{
     RetryOptions, Store, Txn,
 };
 
-use acp::{DocumentACP, DocumentPermission, Identity};
-use identity::Did;
-
 use super::*;
 
 /// What another caller does to the collections.
 enum Other {
     Add(&'static str),
-    AddAs(&'static str, &'static str),
     Patch(&'static str),
     Delete(&'static str),
     /// Only deleting a collection's last version hides it from open transactions.
@@ -54,9 +50,6 @@ impl Script {
             match step {
                 Other::Add(sdl) => {
                     db.add_collection(&ctx, sdl).await.unwrap();
-                }
-                Other::AddAs(did, sdl) => {
-                    db.add_collection(&acting_as(did), sdl).await.unwrap();
                 }
                 Other::Patch(patch) => {
                     db.patch_collection(&ctx, patch, None).await.unwrap();
@@ -427,233 +420,6 @@ fn a_collection_deleted_after_it_was_kept_stays_deleted() {
             .await
             .unwrap();
         assert!(seen.is_empty(), "the deletion's guard was lifted");
-    })
-    .unwrap()
-}
-
-const ALICE: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
-const BOB: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
-const LEDGER: &str =
-    r#"type Ledger @branchable @policy(id: "p1", resource: "ledger") { entry: String }"#;
-
-fn acting_as(did: &str) -> RequestContext {
-    RequestContext::default().with_identity(Some(did.to_owned()))
-}
-
-/// An access control that cannot join a transaction, and notes a registration
-/// made while an attempt runs.
-struct OutsideAcp {
-    inner: acp::LocalDocumentACP,
-    script: Arc<Script>,
-    inside: AtomicUsize,
-    registrations: AtomicUsize,
-}
-
-#[async_trait]
-impl DocumentACP for OutsideAcp {
-    async fn register_doc_object(
-        &self,
-        actor: &Did,
-        policy: &str,
-        resource: &str,
-        doc: &str,
-        relationships: &[acp::DerivedRelationship],
-    ) -> acp::Result<()> {
-        if self.script.in_attempt.load(Ordering::SeqCst) {
-            self.inside.fetch_add(1, Ordering::SeqCst);
-        }
-        self.registrations.fetch_add(1, Ordering::SeqCst);
-        self.inner
-            .register_doc_object(actor, policy, resource, doc, relationships)
-            .await
-    }
-
-    async fn is_doc_registered(
-        &self,
-        policy: &str,
-        resource: &str,
-        doc: &str,
-    ) -> acp::Result<bool> {
-        self.inner.is_doc_registered(policy, resource, doc).await
-    }
-
-    async fn get_doc_owner(
-        &self,
-        policy: &str,
-        resource: &str,
-        doc: &str,
-    ) -> acp::Result<Option<Did>> {
-        self.inner.get_doc_owner(policy, resource, doc).await
-    }
-
-    async fn check_doc_access(
-        &self,
-        actor: &Identity,
-        permission: DocumentPermission,
-        policy: &str,
-        resource: &str,
-        doc: &str,
-    ) -> acp::Result<bool> {
-        self.inner
-            .check_doc_access(actor, permission, policy, resource, doc)
-            .await
-    }
-
-    async fn add_actor_relationship(
-        &self,
-        _requestor: &Did,
-        _target: &Did,
-        _policy: &str,
-        _collection: &str,
-        _doc: &str,
-        _relation: &str,
-        _managing: &[String],
-    ) -> acp::Result<bool> {
-        Ok(false)
-    }
-
-    async fn delete_actor_relationship(
-        &self,
-        _requestor: &Did,
-        _target: &Did,
-        _policy: &str,
-        _collection: &str,
-        _doc: &str,
-        _relation: &str,
-        _managing: &[String],
-    ) -> acp::Result<bool> {
-        Ok(false)
-    }
-
-    async fn unregister_doc_object(
-        &self,
-        policy: &str,
-        resource: &str,
-        doc: &str,
-    ) -> acp::Result<()> {
-        self.inner
-            .unregister_doc_object(policy, resource, doc)
-            .await
-    }
-}
-
-fn outside_acp(db: &DB<RacingStore>, script: &Arc<Script>) -> Arc<OutsideAcp> {
-    let acp = Arc::new(OutsideAcp {
-        inner: acp::LocalDocumentACP::new(Arc::new(acp::MemoryAcpStore::new())),
-        script: Arc::clone(script),
-        inside: AtomicUsize::new(0),
-        registrations: AtomicUsize::new(0),
-    });
-    db.set_document_acp(acp.clone());
-    acp
-}
-
-async fn owner(acp: &OutsideAcp, collection: &schema::CollectionVersion) -> Option<String> {
-    acp.inner
-        .get_doc_owner("p1", "ledger", &collection.collection_id)
-        .await
-        .unwrap()
-        .map(|did| did.to_string())
-}
-
-#[test]
-#[mantra_macros::req_test("defra.collection_version.define.if_missing.missing")]
-fn a_remote_access_control_is_told_outside_the_attempt() {
-    workers::block_on(async {
-        let (db, script) = racing();
-        let acp = outside_acp(&db, &script);
-
-        let added = db
-            .add_collection_with(&acting_as(ALICE), LEDGER, IfExists::KeepSame)
-            .await
-            .unwrap();
-
-        assert_eq!(owner(&acp, &added[0]).await.as_deref(), Some(ALICE));
-        assert_eq!(acp.registrations.load(Ordering::SeqCst), 1);
-        assert_eq!(acp.inside.load(Ordering::SeqCst), 0);
-    })
-    .unwrap()
-}
-
-#[test]
-#[mantra_macros::req_test("defra.collection_version.define.if_missing.concurrent")]
-fn losing_to_another_caller_leaves_the_collection_to_its_owner() {
-    workers::block_on(async {
-        let (db, script) = racing();
-        let acp = outside_acp(&db, &script);
-        script.while_staging.push(vec![Other::AddAs(BOB, LEDGER)]);
-
-        let kept = db
-            .add_collection_with(&acting_as(ALICE), LEDGER, IfExists::KeepSame)
-            .await
-            .unwrap();
-
-        assert_eq!(owner(&acp, &kept[0]).await.as_deref(), Some(BOB));
-        assert_eq!(acp.registrations.load(Ordering::SeqCst), 1);
-        assert_eq!(db.get_all_collection_versions().await.unwrap().len(), 1);
-    })
-    .unwrap()
-}
-
-#[test]
-#[mantra_macros::req_test("defra.collection_version.define.if_missing.concurrent")]
-fn a_registration_that_fails_adds_nothing() {
-    workers::block_on(async {
-        let (db, script) = racing();
-        let acp = outside_acp(&db, &script);
-        let id = query::parse_sdl(LEDGER).unwrap().remove(0).collection_id;
-        acp.inner
-            .register_doc_object(&Did::new(BOB).unwrap(), "p1", "ledger", &id, &[])
-            .await
-            .unwrap();
-
-        let error = db
-            .add_collection_with(&acting_as(ALICE), LEDGER, IfExists::KeepSame)
-            .await
-            .unwrap_err();
-
-        assert!(error.to_string().contains("already registered"), "{error}");
-        assert!(db.list_collections().unwrap().is_empty());
-    })
-    .unwrap()
-}
-
-const JOURNAL: &str =
-    r#"type Journal @branchable @policy(id: "p1", resource: "ledger") { entry: String }"#;
-
-#[test]
-#[mantra_macros::req_test("defra.collection_version.define.if_missing.concurrent")]
-fn a_registration_that_failed_is_forgotten_once_it_is_not_owed() {
-    workers::block_on(async {
-        let (db, script) = racing();
-        let acp = outside_acp(&db, &script);
-        db.add_collection(&acting_as(ALICE), JOURNAL).await.unwrap();
-        let id = query::parse_sdl(LEDGER).unwrap().remove(0).collection_id;
-        acp.inner
-            .register_doc_object(&Did::new(BOB).unwrap(), "p1", "ledger", &id, &[])
-            .await
-            .unwrap();
-        // Alice's registration of Ledger fails. Bob then adds it, so it is not
-        // hers to register, and the Journal she meant to keep is gone.
-        script.before_attempts.push(vec![]);
-        script
-            .before_attempts
-            .push(vec![Other::AddAs(BOB, LEDGER), Other::Delete("Journal")]);
-
-        let added = db
-            .add_collection_with(
-                &acting_as(ALICE),
-                &format!("{JOURNAL} {LEDGER}"),
-                IfExists::KeepSame,
-            )
-            .await
-            .unwrap();
-
-        assert!(script.before_attempts.is_empty());
-        assert_eq!(added.len(), 2);
-        let mut names = db.list_collections().unwrap();
-        names.sort();
-        assert_eq!(names, ["Journal", "Ledger"]);
     })
     .unwrap()
 }

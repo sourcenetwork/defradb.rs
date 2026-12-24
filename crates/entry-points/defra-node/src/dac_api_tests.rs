@@ -393,53 +393,6 @@ fn dac_relationship_requires_a_collection_policy() {
 }
 
 #[test]
-fn document_acp_handle_registers_and_checks_a_document() {
-    workers::block_on(async {
-        let node = Node::builder()
-            .enable_signing()
-            .with_identity_only()
-            .build()
-            .await
-            .unwrap();
-        let policy_id = node
-            .with_identity(identity::Did::new(String::from(DID_A)).unwrap())
-            .add_dac_policy(POLICY_YAML)
-            .await
-            .unwrap();
-        let did_a = identity::Did::new(DID_A).unwrap();
-
-        let document_acp = node.document_acp();
-        document_acp
-            .register_doc_object(&did_a, &policy_id, "users", "doc-x", &[])
-            .await
-            .unwrap();
-
-        assert!(document_acp
-            .check_doc_access(
-                &acp::Identity::Authenticated(did_a),
-                acp::DocumentPermission::Read,
-                &policy_id,
-                "users",
-                "doc-x",
-            )
-            .await
-            .unwrap());
-        assert!(!document_acp
-            .check_doc_access(
-                &acp::Identity::Anonymous,
-                acp::DocumentPermission::Read,
-                &policy_id,
-                "users",
-                "doc-x",
-            )
-            .await
-            .unwrap());
-        node.shutdown().await.unwrap();
-    })
-    .unwrap()
-}
-
-#[test]
 fn node_identity_does_not_bypass_protected_history_reads() {
     workers::block_on(async {
     let _serial = SIGNING_STORE_GUARD.lock().await;

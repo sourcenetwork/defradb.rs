@@ -237,56 +237,6 @@ where
             .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
         if old_doc.is_none() && !doc_is_tombstoned {
-            // On a node whose relationships are a view of the relationship
-            // log, the log alone writes them: a replicated genesis registers
-            // nothing here.
-            let registers = self.db.judged_policy(collection).is_none();
-            if registers && context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
-                if let (Some(provider), Some(policy), Some(signer)) = (
-                    self.db.document_acp(),
-                    collection.schema().policy.as_ref(),
-                    self.verify_block_signature_merge(context.cid, context.block, &[])
-                        .await?,
-                ) {
-                    let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
-                    // Only a collection the host opted into genesis read
-                    // access registers a replicated genesis's signer here:
-                    // its addressed or public reader, and its deleted
-                    // history, rest on that owner. Elsewhere ownership
-                    // stays with the creating node, and the replica is
-                    // unregistered on this node, as in Go.
-                    let access = crate::document_projection::genesis_read_access(
-                        datastore,
-                        collection.name(),
-                        &policy.id,
-                        &policy.resource_name,
-                    )
-                    .map_err(MergeError::Database)?;
-                    if access.is_some() {
-                        if let Some(scoped) = provider.bind_transaction(acpstore) {
-                            let signer = identity::Did::new(signer)
-                                .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
-                            // A public opt-in names everyone whether or not
-                            // the genesis carries an Immutable block; an
-                            // addressed one names nobody without it.
-                            let reader = state.genesis_reader.take().or_else(|| {
-                                super::genesis_access::genesis_reader(access, |_| None, None)
-                            });
-                            super::genesis_access::register_signed_genesis(
-                                &*scoped,
-                                &signer,
-                                &policy.id,
-                                &policy.resource_name,
-                                context.doc_id_str,
-                                reader.as_ref(),
-                            )
-                            .await
-                            .map_err(MergeError::SignedGenesisRegistration)?;
-                        }
-                    }
-                }
-            }
-
             crate::event::arrivals::record(
                 systemstore,
                 collection.resolved_root_id(),

@@ -335,10 +335,10 @@ macro_rules! standalone_ops {
             fn dac_policy_revisions(policy_id: &str) -> crate::Result<Vec<acp::PolicyRevisionInfo>>;
 
             /// Every DAC policy the node holds.
-            fn list_dac_policies() -> crate::Result<Vec<acp::Policy>>;
+            fn list_dac_policies() -> crate::Result<Vec<acp::DacPolicy>>;
 
             /// The DAC policy `policy_id`; `None` when no ACP has it.
-            fn get_dac_policy(policy_id: &str) -> crate::Result<Option<acp::Policy>>;
+            fn get_dac_policy(policy_id: &str) -> crate::Result<Option<acp::DacPolicy>>;
 
             /// The node's NAC status. Go's `GetNACStatus`.
             fn nac_status() -> crate::Result<acp::nac::NacStatus>;

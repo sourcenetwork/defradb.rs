@@ -1,7 +1,6 @@
-//! Giving a document to another owner inside a node-owned transaction.
-//!
-//! The owner tuple is replaced in the transaction, and the change commits or
-//! rolls back with the transaction's rows.
+//! Giving a document to another owner inside a node-owned transaction: the
+//! caller and the transaction are checked as for any relationship change,
+//! and the transfer is then refused (`defra.acp.local_owner_transfer`).
 
 use defra_core::RequestContext;
 use identity::Did;
@@ -122,28 +121,15 @@ where
                         .policy
                         .as_ref()
                         .ok_or(db::DocAcpError::CollectionWithoutPolicy)?;
-                    fetcher
-                        .transaction_dac_policy(&binding.id)
-                        .await?
-                        .ok_or_else(|| db::DocAcpError::PolicyNotFound(binding.id.clone()))?
-                        .get_resource(&binding.resource_name)
-                        .ok_or_else(|| {
-                            db::DocAcpError::ResourceNotFound(binding.resource_name.clone())
-                        })?;
-                    let acp = fetcher.transaction_acp(provider).await?.ok_or_else(|| {
-                        query::QueryError::execution(
-                            "transaction-bound document authorization is unavailable",
-                        )
-                    })?;
-                    acp.transfer_doc_object(
-                        &actor,
-                        &binding.id,
-                        &binding.resource_name,
-                        &doc_id,
-                        &new_owner,
-                    )
-                    .await?;
-                    Ok(())
+                    // The owner is the author of the document's counting
+                    // create in the policy's log, which has no operation
+                    // that moves ownership.
+                    let _ = (&provider, &new_owner);
+                    Err(acp::Error::OwnerTransferRefused {
+                        doc_id: doc_id.clone(),
+                        policy_id: binding.id.clone(),
+                    }
+                    .into())
                 }
                 .await;
                 turn.end_statement(result.is_ok())?;

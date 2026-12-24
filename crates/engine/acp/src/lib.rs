@@ -6,28 +6,28 @@
 //! # Architecture
 //!
 //! - `DocumentACP` trait: the document-scope interface (register, check, share, revoke)
-//! - `ZanzibarDocumentACP`: the node's local DAC, with its tuples in the node's store
-//! - `LocalDocumentACP`: a DAC over an `AcpStore` such as `MemoryAcpStore`, for tests
-//! - `nac`: the node's NAC policy and its lifecycle
-//! - `policy_yaml`: parses and checks a DAC policy before it is stored
+//! - `ZanzibarDocumentACP`: the node's DAC, reading the view of each policy's
+//!   relationship log and deciding with acp.rs's evaluator
+//! - `LocalDocumentACP`: a fixed-rule DAC over an `AcpStore` such as
+//!   `MemoryAcpStore`, a test double for code that only needs a provider
+//! - `nac`: the node's NAC policy and its lifecycle, on the `zanzibar` engine
 //!
 //! # Public vs Registered Documents
 //!
-//! - Document created without an identity: public, anyone can access it
-//! - Document created with an identity: registered, its creator is the owner,
-//!   and the policy decides who else may read, update or delete it
+//! - A document is registered once a create in its policy's log names it;
+//!   the author of its counting create owns it, and the policy decides who
+//!   else holds what on it
 //!
 //! # Policy rules
 //!
 //! The document policy language and its rules are acp.rs's (`acp_rs::defra`),
 //! reached through [`policy_text`], which also maps acp.rs's refusals to
-//! DefraDB's texts. [`policy_yaml`] builds the zanzibar policy the tuple
-//! view is evaluated under.
+//! DefraDB's texts. A held policy is a [`DacPolicy`].
 
 pub mod acp_view;
 mod auth_error;
-pub mod create_decision;
 mod dac;
+mod dac_policy;
 mod derived_relationship;
 pub mod error;
 mod identity;
@@ -35,7 +35,6 @@ mod local;
 pub mod nac;
 mod permission;
 mod policy_cache;
-mod policy_lookup;
 mod policy_revision;
 pub mod projection;
 // Both persistent stores require `S: Store + Send + Sync`, which the wasm
@@ -43,7 +42,6 @@ pub mod projection;
 #[cfg(not(target_arch = "wasm32"))]
 mod persistent;
 pub mod policy_text;
-pub mod policy_yaml;
 pub mod read_access;
 mod relation;
 mod relationship_info;
@@ -53,8 +51,8 @@ mod validation;
 pub mod zanzibar;
 
 pub use auth_error::normalize_auth_error;
-pub use create_decision::{authorize_create, authorize_create_through, CreateCheck};
 pub use dac::{ActorRelationshipObservation, DocumentACP, DocumentRelationship};
+pub use dac_policy::DacPolicy;
 pub use derived_relationship::DerivedRelationship;
 pub use error::{Error, Result};
 pub use identity::Identity;
@@ -62,7 +60,6 @@ pub use local::{LocalDocumentACP, MemoryAcpStore};
 pub use permission::DocumentPermission;
 #[cfg(not(target_arch = "wasm32"))]
 pub use persistent::PersistentAcpStore;
-pub use policy_lookup::{PolicyLookup, StorePolicies};
 pub use policy_revision::{PolicyRevisionInfo, RevisionState};
 pub use read_access::{check_doc_read_access, DirectChecker, DocAccess, ObjectAccessChecker};
 pub use relation::{
@@ -74,9 +71,9 @@ pub use relationship_info::{
 };
 pub use store::AcpStore;
 pub use target_subject::parse_target_subject;
-pub use validation::{
-    validate_relation_binding, validate_resource_interface, REQUIRED_DOCUMENT_PERMISSIONS,
-};
+pub use validation::{validate_relation_binding, validate_resource_interface};
+/// The permissions every document resource declares: acp.rs's.
+pub const REQUIRED_DOCUMENT_PERMISSIONS: &[&str] = acp_rs::defra::REQUIRED_PERMISSIONS;
 
 // Re-export key zanzibar engine types from the standalone zanzibar crate
 pub use zanzibar::PersistentZanzibarStore;

@@ -140,23 +140,16 @@ pub(crate) async fn load_update_heads(
 
 /// Register the identity of a freshly created document (Go `save()` isAdd):
 /// duplicate-check the derived DocID against the mapping, persist the
-/// short-ID <-> DocID mapping, register `creator` as the document's ACP owner
-/// unless `records_create` (the caller records a create operation instead),
-/// and record block ownership for the genesis composite, field, and
+/// short-ID <-> DocID mapping (the caller records the create operation in
+/// the policy's log), and record block ownership for the genesis composite, field, and
 /// encryption blocks. Returns the parsed DocID.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn register_created_doc(
-    acp: Option<&Arc<dyn acp::DocumentACP>>,
-    context: &defra_core::RequestContext,
     systemstore: &NamespaceView,
     datastore: &NamespaceView,
     collection: &Collection,
     doc_short_id: u64,
     block_result: &BlockResult,
-    gate: crate::collection::create_gate::CreateGate,
-    records_create: bool,
 ) -> query::error::Result<DocID> {
-    let relationships = gate.derived.clone();
     let doc_id_str = &block_result.doc_id;
 
     if let Some(existing_id) = crate::docid::map::get_doc_id(systemstore, doc_short_id)
@@ -195,68 +188,6 @@ pub(crate) async fn register_created_doc(
     .await
     .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
 
-    // Registration happens only here, on the create branch, in this
-    // transaction.
-    if let (Some(provider), Some(policy), Some(creator)) =
-        (acp, collection.schema().policy.as_ref(), context.creator())
-    {
-        let creator = identity::Did::new(creator)
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-        let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
-        match provider.bind_transaction(acpstore) {
-            Some(scoped) => {
-                // The local engine decides `create` in this transaction, on
-                // reads the commit validates, before it registers. A node that
-                // logs its relationships has the log decide it instead, with
-                // relation terms on the collection and weak creates.
-                if let Some(create) = gate
-                    .create
-                    .as_deref()
-                    .filter(|_| !context.dac_bypass() && !records_create)
-                {
-                    let allowed = acp::authorize_create_through(
-                        scoped.as_ref(),
-                        &creator,
-                        &policy.id,
-                        create,
-                        &relationships,
-                    )
-                    .await
-                    .map_err(query::error::QueryError::from_acp)?;
-                    if !allowed {
-                        return Err(query::error::QueryError::from_acp(
-                            acp::Error::CreateNotAuthorized {
-                                doc_id: doc_id_str.to_owned(),
-                                reason: format!(
-                                    "{creator} may not create {}/{doc_id_str} in its collection",
-                                    policy.resource_name
-                                ),
-                            },
-                        ));
-                    }
-                }
-                // A node that logs its relationships records the create as an
-                // operation of the policy's log instead (`record_create`).
-                if !records_create {
-                    scoped
-                        .register_doc_object(
-                            &creator,
-                            &policy.id,
-                            &policy.resource_name,
-                            doc_id_str,
-                            &relationships,
-                        )
-                        .await
-                        .map_err(|e| query::error::QueryError::execution(e.to_string()))?
-                }
-            }
-            None => {
-                return Err(query::error::QueryError::execution(
-                    "transaction-bound document authorization is unavailable",
-                ))
-            }
-        }
-    }
     register_block_doc_id_mappings(systemstore, block_result, doc_id_str).await?;
     crate::event::arrivals::record(systemstore, collection.resolved_root_id(), doc_id_str)
         .await

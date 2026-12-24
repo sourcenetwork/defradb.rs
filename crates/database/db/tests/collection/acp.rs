@@ -11,8 +11,6 @@ use acp::UPDATER_RELATION;
 use db::collection::acp::block_unsafe_policy_transition;
 use db::collection::acp::check_doc_permission;
 use db::collection::acp::check_policy_transition;
-use db::collection::acp::register_collection_if_needed;
-use db::collection::acp::register_doc_if_needed;
 use db::collection::acp::warn_on_unsafe_policy_transition;
 use db::collection::acp::AcpContext;
 use db::DB;
@@ -23,6 +21,21 @@ use schema::FieldKind;
 use schema::PolicyDescription;
 use std::sync::Arc;
 use storage::RegolithStore;
+
+/// Register `doc_id` on the test double, owned by `identity`, when the
+/// collection has a policy and an identity is given.
+async fn register_doc_if_needed(
+    acp: &LocalDocumentACP,
+    identity: Option<&Did>,
+    collection: &CollectionVersion,
+    doc_id: &str,
+) -> acp::Result<()> {
+    let (Some(policy), Some(did)) = (&collection.policy, identity) else {
+        return Ok(());
+    };
+    acp.register_doc_object(did, &policy.id, &policy.resource_name, doc_id, &[])
+        .await
+}
 
 fn test_did() -> Did {
     Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap()
@@ -68,18 +81,6 @@ fn collection_with_policy() -> CollectionVersion {
     col
 }
 
-fn branchable_collection_with_policy() -> CollectionVersion {
-    let mut col = collection_with_policy();
-    col.is_branchable = true;
-    col
-}
-
-fn branchable_collection_without_policy() -> CollectionVersion {
-    let mut col = collection_without_policy();
-    col.is_branchable = true;
-    col
-}
-
 #[test]
 fn test_no_policy_allows_all() {
     workers::block_on(async {
@@ -99,220 +100,6 @@ fn test_no_policy_allows_all() {
         .unwrap();
 
         assert!(allowed);
-    })
-    .unwrap()
-}
-
-#[test]
-fn test_register_with_policy_and_identity() {
-    workers::block_on(async {
-        let store = Arc::new(MemoryAcpStore::new());
-        let acp = LocalDocumentACP::new(store);
-        let collection = collection_with_policy();
-        let owner = test_did();
-
-        // Register document
-        register_doc_if_needed(&acp, Some(&owner), &collection, "doc1")
-            .await
-            .unwrap();
-
-        // Verify owner has access
-        let policy = collection.policy.as_ref().unwrap();
-        let is_registered = acp
-            .is_doc_registered(&policy.id, &policy.resource_name, "doc1")
-            .await
-            .unwrap();
-        assert!(is_registered);
-    })
-    .unwrap()
-}
-
-#[test]
-fn test_no_register_without_identity() {
-    workers::block_on(async {
-        let store = Arc::new(MemoryAcpStore::new());
-        let acp = LocalDocumentACP::new(store);
-        let collection = collection_with_policy();
-
-        // Register without identity (public document)
-        register_doc_if_needed(&acp, None, &collection, "doc1")
-            .await
-            .unwrap();
-
-        // Document should NOT be registered
-        let policy = collection.policy.as_ref().unwrap();
-        let is_registered = acp
-            .is_doc_registered(&policy.id, &policy.resource_name, "doc1")
-            .await
-            .unwrap();
-        assert!(!is_registered);
-    })
-    .unwrap()
-}
-
-#[test]
-fn branchable_permissioned_with_identity_registers_collection_object_owned_by_creator() {
-    workers::block_on(async {
-        let acp = LocalDocumentACP::new(Arc::new(MemoryAcpStore::new()));
-        let collection = branchable_collection_with_policy();
-        let owner = test_did();
-
-        register_collection_if_needed(&acp, Some(&owner), &collection)
-            .await
-            .unwrap();
-
-        let policy = collection.policy.as_ref().unwrap();
-        assert!(acp
-            .is_doc_registered(&policy.id, &policy.resource_name, &collection.collection_id)
-            .await
-            .unwrap());
-        assert_eq!(
-            acp.get_doc_owner(&policy.id, &policy.resource_name, &collection.collection_id)
-                .await
-                .unwrap(),
-            Some(owner)
-        );
-    })
-    .unwrap()
-}
-
-#[test]
-fn branchable_permissioned_no_identity_registers_nothing_public() {
-    workers::block_on(async {
-        let acp = LocalDocumentACP::new(Arc::new(MemoryAcpStore::new()));
-        let collection = branchable_collection_with_policy();
-
-        register_collection_if_needed(&acp, None, &collection)
-            .await
-            .unwrap();
-
-        let policy = collection.policy.as_ref().unwrap();
-        assert!(!acp
-            .is_doc_registered(&policy.id, &policy.resource_name, &collection.collection_id)
-            .await
-            .unwrap());
-        assert!(acp
-            .check_doc_access(
-                &Identity::Anonymous,
-                DocumentPermission::Read,
-                &policy.id,
-                &policy.resource_name,
-                &collection.collection_id,
-            )
-            .await
-            .unwrap());
-    })
-    .unwrap()
-}
-
-#[test]
-fn non_branchable_registers_no_collection_object() {
-    workers::block_on(async {
-        let acp = LocalDocumentACP::new(Arc::new(MemoryAcpStore::new()));
-        let collection = collection_with_policy();
-        let owner = test_did();
-
-        register_collection_if_needed(&acp, Some(&owner), &collection)
-            .await
-            .unwrap();
-
-        let policy = collection.policy.as_ref().unwrap();
-        assert!(!acp
-            .is_doc_registered(&policy.id, &policy.resource_name, &collection.collection_id)
-            .await
-            .unwrap());
-    })
-    .unwrap()
-}
-
-#[test]
-fn unpermissioned_branchable_is_fully_public() {
-    workers::block_on(async {
-        let acp = LocalDocumentACP::new(Arc::new(MemoryAcpStore::new()));
-        let collection = branchable_collection_without_policy();
-        let owner = test_did();
-
-        register_collection_if_needed(&acp, Some(&owner), &collection)
-            .await
-            .unwrap();
-
-        assert!(check_doc_permission(
-            &acp,
-            &Identity::Anonymous,
-            DocumentPermission::Read,
-            &collection,
-            &collection.collection_id,
-            None,
-        )
-        .await
-        .unwrap());
-    })
-    .unwrap()
-}
-
-#[test]
-fn double_collection_registration_is_idempotent() {
-    workers::block_on(async {
-        let acp = LocalDocumentACP::new(Arc::new(MemoryAcpStore::new()));
-        let collection = branchable_collection_with_policy();
-        let owner = test_did();
-
-        register_collection_if_needed(&acp, Some(&owner), &collection)
-            .await
-            .unwrap();
-        register_collection_if_needed(&acp, Some(&owner), &collection)
-            .await
-            .unwrap();
-
-        let policy = collection.policy.as_ref().unwrap();
-        assert_eq!(
-            acp.get_doc_owner(&policy.id, &policy.resource_name, &collection.collection_id)
-                .await
-                .unwrap(),
-            Some(owner)
-        );
-    })
-    .unwrap()
-}
-
-#[test]
-fn different_owner_collection_registration_fails_closed() {
-    workers::block_on(async {
-        // Mirrors Go's bridgeDocumentACP.RegisterDocObject: a re-registration that
-        // finds the collection object already owned by a different identity must
-        // error (not silently no-op), so a node cannot persist a protected
-        // collection whose ACP object is owned by someone else.
-        let acp = LocalDocumentACP::new(Arc::new(MemoryAcpStore::new()));
-        let collection = branchable_collection_with_policy();
-        let owner_a = test_did();
-        let owner_b = test_did2();
-
-        register_collection_if_needed(&acp, Some(&owner_a), &collection)
-            .await
-            .unwrap();
-
-        let err = register_collection_if_needed(&acp, Some(&owner_b), &collection)
-            .await
-            .expect_err("different-owner re-registration must fail closed");
-        assert!(
-            err.to_string().contains("different owner"),
-            "error should describe the owner mismatch, got: {err}"
-        );
-
-        let db::Error::DocumentAcp(source) = &err else {
-            panic!("expected the typed ACP cause, got {err:?}");
-        };
-        assert!(matches!(source, acp::Error::DocumentAlreadyRegistered(_)));
-        assert_eq!(err.to_string(), source.to_string());
-
-        // The original owner is unchanged.
-        let policy = collection.policy.as_ref().unwrap();
-        assert_eq!(
-            acp.get_doc_owner(&policy.id, &policy.resource_name, &collection.collection_id)
-                .await
-                .unwrap(),
-            Some(owner_a)
-        );
     })
     .unwrap()
 }
@@ -384,10 +171,10 @@ fn test_acp_context() {
         let collection = collection_with_policy();
         let owner = test_did();
 
+        register_doc_if_needed(&acp, Some(&owner), &collection, "doc1")
+            .await
+            .unwrap();
         let ctx = AcpContext::new(acp, Identity::Authenticated(owner), None);
-
-        // Register document using context
-        ctx.register_doc(&collection, "doc1").await.unwrap();
 
         // Check permission using context
         let allowed = ctx

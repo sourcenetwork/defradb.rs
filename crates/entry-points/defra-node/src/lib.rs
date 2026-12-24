@@ -1098,6 +1098,9 @@ mod request_preparation_tests;
 
 #[cfg(test)]
 mod owner_observation_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../tests/unit/transfer_owner.rs"]
+mod transfer_owner_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/delegated_nac.rs"]
@@ -1360,9 +1363,6 @@ mod p2p_line_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/unit/document_projector.rs"]
 mod document_projector_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "../tests/unit/projection_access_notification.rs"]
-mod projection_access_notification_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/unit/related_projection.rs"]
 mod related_projection_tests;

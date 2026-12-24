@@ -38,16 +38,9 @@ impl DocumentMutationContext<'_> {
             return Err(unbound().into());
         }
         let store = acp::zanzibar::store::TransactionZanzibarStore::new(view);
-        acp::ZanzibarStore::has_relationship(
-            &store,
-            policy,
-            resource,
-            doc,
-            relation,
-            &acp::Subject::entity(target.clone()),
-        )
-        .await
-        .map_err(|error| storage::corekv::Error::Other(error.to_string()).into())
+        acp::acp_view::document::has_actor(&store, policy, resource, doc, relation, target)
+            .await
+            .map_err(|error| storage::corekv::Error::Other(error.to_string()).into())
     }
 
     pub async fn projected_owner(
@@ -133,65 +126,30 @@ impl DocumentMutationContext<'_> {
         {
             return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
         }
-        let acp_view = self.view.sibling(Namespace::Acpstore);
-        let policy_store = acp::zanzibar::store::TransactionZanzibarStore::new(acp_view.clone());
-        let policy = acp::ZanzibarStore::get_policy(&policy_store, &binding.id)
+        let policy_store = acp::zanzibar::store::TransactionZanzibarStore::new(
+            self.view.sibling(Namespace::Acpstore),
+        );
+        let text = policy_store
+            .dac_policy_text(&binding.id)
             .await
             .map_err(|error| storage::corekv::Error::Other(error.to_string()))?
             .ok_or_else(|| storage::corekv::Error::Other("projection policy unavailable".into()))?;
-        if policy
-            .get_relation(&binding.resource_name, relation)
-            .is_none()
-        {
+        let policy = acp::DacPolicy::from_text(&binding.id, &text)
+            .map_err(|error| storage::corekv::Error::Other(error.to_string()))?;
+        if policy.relation(&binding.resource_name, relation).is_none() {
             return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
         }
-        if self.document_acp.supports_transactions() {
-            // The relationships a logged node holds are a view of its
-            // policies' relationship logs, written only by judging them: a
-            // tuple written here would be erased by the next judgement.
-            return Err(storage::corekv::Error::Other(format!(
-                "a projected relationship cannot change {relation} on document {doc_id}: \
-                 the node's relationships are a view of the relationship log of policy {}, \
-                 which records only signed operations",
-                binding.id
-            ))
-            .into());
-        }
-        let acp = self
-            .document_acp
-            .bind_transaction(acp_view)
-            .ok_or_else(unbound)?;
-        if !acp
-            .is_doc_registered(&binding.id, &binding.resource_name, doc_id)
-            .await
-            .map_err(|error| storage::corekv::Error::Other(error.to_string()))?
-        {
-            return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
-        }
-        let result = if delete {
-            acp.delete_relationship(
-                &actor,
-                target,
-                &binding.id,
-                &binding.resource_name,
-                doc_id,
-                relation,
-                &[],
-            )
-            .await
-        } else {
-            acp.add_relationship(
-                &actor,
-                target,
-                &binding.id,
-                &binding.resource_name,
-                doc_id,
-                relation,
-                &[],
-            )
-            .await
-        };
-        result.map_err(|error| storage::corekv::Error::Other(error.to_string()).into())
+        let _ = (target, delete, actor);
+        // The relationships a node holds are a view of its policies'
+        // relationship logs, written only by judging them: a tuple written
+        // here would be erased by the next judgement.
+        Err(storage::corekv::Error::Other(format!(
+            "a projected relationship cannot change {relation} on document {doc_id}: \
+             the node's relationships are a view of the relationship log of policy {}, \
+             which records only signed operations",
+            binding.id
+        ))
+        .into())
     }
     /// Stage a source edge as the actor that caused this projection. Startup,
     /// replication and any other actorless operation cannot mint or revoke

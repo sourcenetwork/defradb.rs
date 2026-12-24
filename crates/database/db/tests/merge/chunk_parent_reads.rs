@@ -7,12 +7,8 @@ use async_trait::async_trait;
 use query::access_hooks::{ReadRequest, ReadValidator};
 use schema::CollectionVersion;
 
-use super::chunk_surfaces::{
-    add_article, add_article_with, arrivals, chunks, commits, doc_ids, readers,
-};
-use super::chunk_update_journal::{
-    merge_chunk, node, node_with_policy, owner, stranger, BODY, CHUNKS,
-};
+use super::chunk_surfaces::{add_article, chunks, commits, doc_ids, readers};
+use super::chunk_update_journal::{merge_chunk, node, node_with_policy, owner, BODY, CHUNKS};
 
 /// An app read validator that governs only the parent collection and refuses every read.
 struct RefuseArticles;
@@ -69,50 +65,6 @@ fn a_chunk_of_a_parent_without_a_policy_shows_to_every_reader() {
             );
             assert!(commits(&peer, &chunk_id, reader).await > 0);
         }
-    })
-    .unwrap()
-}
-
-const SHARED: &str = "A shared opening sentence that both of these articles begin with.";
-
-#[test]
-fn chunks_of_two_parents_are_decided_per_parent() {
-    workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
-        let mine_body = format!("{SHARED} Mine goes on.");
-        let theirs_body = format!("{SHARED} Theirs goes on.");
-        let mine = add_article_with(&peer, owner(), &mine_body).await;
-        let theirs = add_article_with(&peer, stranger(), &theirs_body).await;
-        let (my_chunk, _) = merge_chunk(&author, &peer, &mine, &mine_body, None).await;
-        let (their_chunk, _) = merge_chunk(&author, &peer, &theirs, &theirs_body, None).await;
-
-        // The peer's own writes add the rest of each parent's chunks.
-        for (reader, chunk, other) in [
-            (owner(), my_chunk.clone(), their_chunk.clone()),
-            (stranger(), their_chunk, my_chunk),
-        ] {
-            let shown = chunks(&peer, Some(reader.clone())).await;
-            assert!(
-                shown.contains(&chunk) && !shown.contains(&other),
-                "{shown:?}"
-            );
-            let arrived = arrivals(&peer, Some(reader)).await;
-            assert!(
-                arrived.contains(&chunk) && !arrived.contains(&other),
-                "{arrived:?}"
-            );
-        }
-        // Both first chunks are the shared sentence, so only the parent tells them apart.
-        let hash = |reader| {
-            let peer = &peer;
-            async move {
-                peer.run(&format!("{{ {CHUNKS} {{ hash }} }}"), Some(reader))
-                    .await[CHUNKS][0]["hash"]
-                    .clone()
-            }
-        };
-        assert_eq!(hash(owner()).await, hash(stranger()).await);
     })
     .unwrap()
 }

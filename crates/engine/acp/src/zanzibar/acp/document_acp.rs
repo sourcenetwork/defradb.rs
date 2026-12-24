@@ -1,22 +1,121 @@
-//! DocumentACP trait implementation for ZanzibarDocumentACP.
+//! DocumentACP for ZanzibarDocumentACP: reads only, over the view of the
+//! policy's relationship log.
 
+use acp_rs::domain::{Object, Relationship as Grant, Subject};
 use async_trait::async_trait;
 
 use identity::Did;
 use zanzibar::store::ZanzibarStore;
-use zanzibar::types::{Relationship, Subject};
+use zanzibar::types::Subject as TupleSubject;
 
-use super::{ZanzibarDocumentACP, OWNER_RELATION};
+use super::{resource, ZanzibarDocumentACP, OWNER_RELATION};
+use crate::acp_view::{self, document};
 use crate::dac::{DocumentACP, DocumentRelationship};
 use crate::error::{Error, Result};
 use crate::identity::Identity;
 use crate::permission::DocumentPermission;
 
-fn actor_subject(actor: &Did) -> Subject {
-    if actor.is_wildcard() {
-        Subject::Wildcard
-    } else {
-        Subject::Entity(actor.clone())
+impl<S> ZanzibarDocumentACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
+    /// Whether `actor` holds `permission` on the object, by acp.rs's
+    /// evaluator; `None` for an object no create in the log names.
+    async fn holds(
+        &self,
+        actor: &acp_rs::domain::Actor,
+        permission: &str,
+        policy_id: &str,
+        object: &Object,
+    ) -> Result<Option<bool>> {
+        let Some((_, compiled)) = self.model(policy_id, object).await? else {
+            return Ok(None);
+        };
+        acp_view::holds(
+            self.view()?,
+            policy_id,
+            &compiled,
+            acp_view::LIMITS,
+            object,
+            permission,
+            actor,
+        )
+        .await
+        .map(Some)
+    }
+
+    /// The checks a relationship change runs before the log judges it, in
+    /// Go's order: the `owner` relation, the requestor's authority over the
+    /// relation, and for an add the subject against the relation's types.
+    async fn authorize_change(
+        &self,
+        requestor: &Did,
+        subject: &Subject,
+        policy_id: &str,
+        object: &Object,
+        relation: &str,
+        delete: bool,
+    ) -> Result<()> {
+        let operation = if delete { "delete" } else { "create" };
+        if relation == OWNER_RELATION {
+            return Err(Error::InvalidRelation(format!(
+                "cannot {} owner relation",
+                if delete { "delete" } else { "add" }
+            )));
+        }
+        let not_owner = || Error::NotOwner {
+            operation: format!("{operation} actor relationship"),
+        };
+        let Some((_, compiled)) = self.model(policy_id, object).await? else {
+            return Err(not_owner());
+        };
+        let view = self.view()?;
+        let resource = resource(&compiled, object.resource.as_str())?;
+        let declared = resource
+            .relations
+            .iter()
+            .find(|declared| declared.name.as_str() == relation);
+        let managed = resource
+            .management
+            .iter()
+            .find(|rule| rule.relation.as_str() == relation)
+            .is_some_and(|rule| {
+                rule.managers
+                    .iter()
+                    .any(|manager| manager.as_str() != OWNER_RELATION)
+            });
+        let actor = acp_view::actor(requestor)?;
+        let owner = acp_view::holds(
+            view,
+            policy_id,
+            &compiled,
+            acp_view::LIMITS,
+            object,
+            OWNER_RELATION,
+            &actor,
+        )
+        .await?;
+        if !owner {
+            if declared.is_none() || !managed {
+                return Err(not_owner());
+            }
+            if !acp_view::manages(view, policy_id, &compiled, object, relation, &actor).await? {
+                return Err(Error::NotManager {
+                    operation: format!("{operation} relationship"),
+                });
+            }
+        }
+        if !delete && declared.is_some() {
+            let grant = Grant::new(object.clone(), relation, subject.clone());
+            acp_rs::policy::validate_relationship(&compiled.policy, &compiled.model, &grant)
+                .map_err(|error| Error::SubjectRestrictionViolation {
+                    message: format!(
+                        "relation '{relation}' on resource '{}': {error}",
+                        object.resource
+                    ),
+                })?;
+        }
+        Ok(())
     }
 }
 
@@ -56,74 +155,6 @@ where
         ))))
     }
 
-    async fn register_doc_object(
-        &self,
-        identity: &Did,
-        policy_id: &str,
-        resource_name: &str,
-        doc_id: &str,
-        relationships: &[crate::DerivedRelationship],
-    ) -> Result<()> {
-        if let Some(scope) = self.store.begin_scope(false).await? {
-            let scoped = self.scoped(scope.store());
-            let result = scoped
-                .register_doc_object(identity, policy_id, resource_name, doc_id, relationships)
-                .await?;
-            drop(scoped);
-            scope.commit().await?;
-            return Ok(result);
-        }
-
-        let known = self.engine.snapshot().lookup.has_policy(policy_id)
-            || self.store.has_policy(policy_id).await?;
-        if !known {
-            self.store
-                .store_policy(&Self::create_default_policy(policy_id, resource_name))
-                .await?;
-        }
-
-        let subjects = self
-            .store
-            .get_relation_subjects(policy_id, resource_name, doc_id, OWNER_RELATION)
-            .await?;
-
-        if subjects.len() == 1 && subjects[0].as_entity() == Some(identity) {
-            return Ok(());
-        }
-        if !subjects.is_empty() {
-            tracing::warn!(
-                target: "acp::audit",
-                event = "document_registration_failed",
-                owner = %identity,
-                collection = %resource_name,
-                doc_id = %doc_id,
-                reason = "already_registered",
-                "Document registration failed: already registered"
-            );
-            return Err(Error::DocumentAlreadyRegistered(format!(
-                "{}:{}",
-                resource_name, doc_id
-            )));
-        }
-
-        let rel =
-            Relationship::with_entity(resource_name, doc_id, OWNER_RELATION, identity.clone());
-        self.store.store_relationship(policy_id, &rel).await?;
-        self.store_derived(policy_id, resource_name, doc_id, relationships)
-            .await?;
-
-        tracing::info!(
-            target: "acp::audit",
-            event = "document_registered",
-            owner = %identity,
-            collection = %resource_name,
-            doc_id = %doc_id,
-            "Document registered with Zanzibar ACP"
-        );
-
-        Ok(())
-    }
-
     async fn is_doc_registered(
         &self,
         policy_id: &str,
@@ -131,38 +162,26 @@ where
         doc_id: &str,
     ) -> Result<bool> {
         if let Some(scope) = self.store.begin_scope(true).await? {
-            let scoped = self.scoped(scope.store());
-            let result = scoped
+            let result = self
+                .scoped(scope.store())
                 .is_doc_registered(policy_id, resource_name, doc_id)
                 .await?;
-            drop(scoped);
             scope.commit().await?;
             return Ok(result);
         }
-
-        let subjects = self
-            .store
-            .get_relation_subjects(policy_id, resource_name, doc_id, OWNER_RELATION)
-            .await?;
-        if !subjects.is_empty() {
-            return Ok(true);
-        }
-        // An object a log-backed policy's log creates is under access control
-        // even while no create of it counts: nobody owns it then.
-        Ok(self
-            .store
-            .object_revision(policy_id, resource_name, doc_id)
+        let object = Object::new(resource_name, doc_id);
+        Ok(document::home(self.view()?, policy_id, &object)
             .await?
             .is_some())
     }
 
     async fn logs_objects(&self, policy_id: &str) -> Result<bool> {
         if let Some(scope) = self.store.begin_scope(true).await? {
-            let result = scope.store().logs_objects(policy_id).await?;
+            let result = self.scoped(scope.store()).logs_objects(policy_id).await?;
             scope.commit().await?;
             return Ok(result);
         }
-        Ok(self.store.logs_objects(policy_id).await?)
+        document::logs_objects(self.view()?, policy_id).await
     }
 
     async fn get_doc_owner(
@@ -172,23 +191,14 @@ where
         doc_id: &str,
     ) -> Result<Option<Did>> {
         if let Some(scope) = self.store.begin_scope(true).await? {
-            let scoped = self.scoped(scope.store());
-            let result = scoped
+            let result = self
+                .scoped(scope.store())
                 .get_doc_owner(policy_id, resource_name, doc_id)
                 .await?;
-            drop(scoped);
             scope.commit().await?;
             return Ok(result);
         }
-
-        let owner = self
-            .store
-            .get_relation_subjects(policy_id, resource_name, doc_id, OWNER_RELATION)
-            .await?
-            .into_iter()
-            .next();
-
-        Ok(owner.and_then(|subject| subject.as_entity().cloned()))
+        document::owner(self.view()?, policy_id, &Object::new(resource_name, doc_id)).await
     }
 
     async fn check_doc_access(
@@ -200,65 +210,36 @@ where
         doc_id: &str,
     ) -> Result<bool> {
         if let Some(scope) = self.store.begin_scope(true).await? {
-            let scoped = self.scoped(scope.store());
-            let result = scoped
+            let result = self
+                .scoped(scope.store())
                 .check_doc_access(identity, permission, policy_id, resource_name, doc_id)
                 .await?;
-            drop(scoped);
             scope.commit().await?;
             return Ok(result);
         }
-
-        let subject = match identity {
-            Identity::Authenticated(did) => did.clone(),
-            Identity::Anonymous => Did::wildcard(),
-        };
-
-        let decided = self
-            .acp_holds(
-                &crate::acp_view::caller(identity)?,
+        let object = Object::new(resource_name, doc_id);
+        let granted = match self
+            .holds(
+                &acp_view::caller(identity)?,
                 permission.as_str(),
                 policy_id,
-                resource_name,
-                doc_id,
+                &object,
             )
-            .await?;
-        let granted = match decided {
+            .await?
+        {
             Some(granted) => granted,
-            None => {
-                if !self
-                    .is_doc_registered(policy_id, resource_name, doc_id)
-                    .await?
-                {
-                    return Ok(true);
-                }
-                self.zanzibar_doc_access(&subject, permission, policy_id, resource_name, doc_id)
-                    .await?
-            }
+            // An object the log does not know yet is nobody's, under a
+            // policy with a view; a policy with none restricts nothing yet.
+            None => !document::logs_objects(self.view()?, policy_id).await?,
         };
-
-        if granted {
-            tracing::debug!(
-                target: "acp::audit",
-                event = "permission_granted",
-                subject = %subject,
-                permission = ?permission,
-                collection = %resource_name,
-                doc_id = %doc_id,
-                "Permission granted via Zanzibar"
-            );
-        } else {
-            tracing::info!(
-                target: "acp::audit",
-                event = "permission_denied",
-                subject = %subject,
-                permission = ?permission,
-                collection = %resource_name,
-                doc_id = %doc_id,
-                "Permission denied: no matching relation"
-            );
-        }
-
+        tracing::debug!(
+            target: "acp::audit",
+            event = if granted { "permission_granted" } else { "permission_denied" },
+            permission = ?permission,
+            collection = %resource_name,
+            doc_id = %doc_id,
+            "document permission decided"
+        );
         Ok(granted)
     }
 
@@ -269,58 +250,48 @@ where
         resource_name: &str,
         doc_id: &str,
     ) -> Result<Vec<DocumentRelationship>> {
-        if let Some(scope) = self.store.begin_scope(true).await? {
-            let scoped = self.scoped(scope.store());
-            let result = scoped
-                .list_relationships(requestor, policy_id, resource_name, doc_id)
-                .await?;
-            drop(scoped);
-            scope.commit().await?;
-            return Ok(result);
-        }
         let refused = || Error::NotManager {
             operation: "list relationships".into(),
         };
         if requestor.is_wildcard() {
             return Err(refused());
         }
-        let policy = self
-            .policy_for(policy_id, resource_name, doc_id)
-            .await?
-            .unwrap_or_else(|| Self::create_default_policy(policy_id, resource_name));
-        let resource = policy
-            .get_resource(resource_name)
-            .ok_or_else(|| Error::ResourceNotFound(resource_name.to_owned()))?;
-        if !self
-            .is_owner(requestor, policy_id, resource_name, doc_id)
-            .await?
+        if let Some(scope) = self.store.begin_scope(true).await? {
+            let result = self
+                .scoped(scope.store())
+                .list_relationships(requestor, policy_id, resource_name, doc_id)
+                .await?;
+            scope.commit().await?;
+            return Ok(result);
+        }
+        let object = Object::new(resource_name, doc_id);
+        let Some((_, compiled)) = self.model(policy_id, &object).await? else {
+            return Err(refused());
+        };
+        let view = self.view()?;
+        let resource = resource(&compiled, resource_name)?;
+        let actor = acp_view::actor(requestor)?;
+        let mut may = false;
+        for relation in std::iter::once(OWNER_RELATION)
+            .chain(resource.relations.iter().map(|r| r.name.as_str()))
         {
-            let mut engine = self.engine.snapshot();
-            engine.add_policy(&policy);
-            let mut manages = false;
-            for relation in resource.relations.iter().filter(|r| !r.manages.is_empty()) {
-                if engine
-                    .check(policy_id, resource_name, doc_id, &relation.name, requestor)
-                    .await?
-                {
-                    manages = true;
-                    break;
-                }
-            }
-            if !manages {
-                return Err(refused());
+            if acp_view::manages(view, policy_id, &compiled, &object, relation, &actor).await? {
+                may = true;
+                break;
             }
         }
+        if !may {
+            return Err(refused());
+        }
+        let grants = document::grants(view, policy_id, &object).await?;
         let mut relationships = Vec::new();
-        for relation in &resource.relations {
-            for subject in self
-                .store
-                .get_relation_subjects(policy_id, resource_name, doc_id, &relation.name)
-                .await?
-            {
+        for relation in std::iter::once(OWNER_RELATION)
+            .chain(resource.relations.iter().map(|r| r.name.as_str()))
+        {
+            for (_, subject) in grants.iter().filter(|(name, _)| name == relation) {
                 relationships.push(DocumentRelationship {
-                    relation: relation.name.clone(),
-                    subject: subject.to_string(),
+                    relation: relation.to_owned(),
+                    subject: document::shown(subject),
                 });
             }
         }
@@ -337,72 +308,66 @@ where
             ));
         }
         if let Some(scope) = self.store.begin_scope(true).await? {
-            let scoped = self.scoped(scope.store());
-            let result = scoped.observe_actor_relationship(observation).await?;
-            drop(scoped);
+            let result = self
+                .scoped(scope.store())
+                .observe_actor_relationship(observation)
+                .await?;
             scope.commit().await?;
             return Ok(result);
         }
         // Authority comes first: a caller who may not manage the relation
         // learns nothing, not even whether the document is registered.
-        match self
-            .check_manage_relation(
-                observation.requester,
-                observation.policy,
-                observation.resource,
-                observation.document,
-                observation.relation,
-                "observe",
-            )
-            .await
-        {
-            Ok(()) => {}
-            Err(Error::NotOwner { .. } | Error::NotManager { .. }) => {
-                return Err(Error::NotManager {
-                    operation: "observe relationship".into(),
-                });
+        let refused = || Error::NotManager {
+            operation: "observe relationship".into(),
+        };
+        let object = Object::new(observation.resource, observation.document);
+        let Some((_, compiled)) = self.model(observation.policy, &object).await? else {
+            return Err(refused());
+        };
+        let view = self.view()?;
+        let actor = acp_view::actor(observation.requester)?;
+        let owner = acp_view::holds(
+            view,
+            observation.policy,
+            &compiled,
+            acp_view::LIMITS,
+            &object,
+            OWNER_RELATION,
+            &actor,
+        )
+        .await?;
+        let declared = resource(&compiled, observation.resource)?
+            .relations
+            .iter()
+            .any(|relation| relation.name.as_str() == observation.relation);
+        if !owner {
+            let manages = declared
+                && acp_view::manages(
+                    view,
+                    observation.policy,
+                    &compiled,
+                    &object,
+                    observation.relation,
+                    &actor,
+                )
+                .await?;
+            if !manages {
+                return Err(refused());
             }
-            Err(error) => return Err(error),
         }
-        if !self
-            .is_doc_registered(
-                observation.policy,
-                observation.resource,
-                observation.document,
-            )
-            .await?
-        {
-            return Err(Error::DocumentNotRegistered(
-                observation.document.to_owned(),
-            ));
-        }
-        let policy = self
-            .policy_for(
-                observation.policy,
-                observation.resource,
-                observation.document,
-            )
-            .await?
-            .ok_or_else(|| Error::PolicyNotFound(observation.policy.to_owned()))?;
-        if policy
-            .get_relation(observation.resource, observation.relation)
-            .is_none()
-        {
+        if !declared {
             return Err(Error::RelationNotFound {
                 resource: observation.resource.to_owned(),
                 relation: observation.relation.to_owned(),
             });
         }
-        Ok(self
-            .store
-            .has_relationship(
-                observation.policy,
-                observation.resource,
-                observation.document,
-                observation.relation,
-                &Subject::entity(observation.target.clone()),
-            )
-            .await?)
+        let target = acp_view::actor(observation.target)?;
+        document::has(
+            view,
+            observation.policy,
+            &Grant::new(object, observation.relation, Subject::Actor(target)),
+        )
+        .await
     }
 
     async fn check_named_permission(
@@ -419,310 +384,66 @@ where
             ));
         }
         if let Some(scope) = self.store.begin_scope(true).await? {
-            let scoped = self.scoped(scope.store());
-            let result = scoped
+            let result = self
+                .scoped(scope.store())
                 .check_named_permission(subject, permission, policy_id, resource_name, doc_id)
                 .await?;
-            drop(scoped);
             scope.commit().await?;
             return Ok(result);
         }
-        let decided = self
-            .acp_holds(
-                &crate::acp_view::actor(subject)?,
-                permission,
-                policy_id,
-                resource_name,
-                doc_id,
-            )
-            .await;
-        match decided {
-            Ok(Some(held)) => return Ok(held),
-            Ok(None) => {}
+        let object = Object::new(resource_name, doc_id);
+        match self
+            .holds(&acp_view::actor(subject)?, permission, policy_id, &object)
+            .await
+        {
+            Ok(held) => Ok(held.unwrap_or(false)),
             Err(Error::Evaluation(acp_rs::eval::EvalError::UnknownName { resource, name })) => {
-                return Err(Error::RelationNotFound {
+                Err(Error::RelationNotFound {
                     resource: resource.to_string(),
                     relation: name.to_string(),
                 })
             }
-            Err(error) => return Err(error),
+            Err(error) => Err(error),
         }
-        if !self
-            .is_doc_registered(policy_id, resource_name, doc_id)
-            .await?
-        {
-            return Ok(false);
-        }
-        let policy = self
-            .policy_for(policy_id, resource_name, doc_id)
-            .await?
-            .ok_or_else(|| Error::PolicyNotFound(policy_id.to_owned()))?;
-        let mut engine = zanzibar::PermissionEngine::new(self.store.clone());
-        engine.add_policy(&policy);
-        Ok(engine
-            .check(policy_id, resource_name, doc_id, permission, subject)
-            .await?)
-    }
-
-    async fn add_actor_relationship(
-        &self,
-        requestor: &Did,
-        target: &Did,
-        policy_id: &str,
-        collection_id: &str,
-        doc_id: &str,
-        relation: &str,
-        managing_relations: &[String],
-    ) -> Result<bool> {
-        // The actor path is a thin wrapper over the general subject path, so
-        // authority and floor validation run through a single implementation.
-        self.add_relationship(
-            requestor,
-            actor_subject(target),
-            policy_id,
-            collection_id,
-            doc_id,
-            relation,
-            managing_relations,
-        )
-        .await
-    }
-
-    async fn add_relationship(
-        &self,
-        requestor: &Did,
-        target: Subject,
-        policy_id: &str,
-        collection_id: &str,
-        doc_id: &str,
-        relation: &str,
-        _managing_relations: &[String],
-    ) -> Result<bool> {
-        if let Some(scope) = self.store.begin_scope(false).await? {
-            let scoped = self.scoped(scope.store());
-            let result = scoped
-                .add_relationship(
-                    requestor,
-                    target,
-                    policy_id,
-                    collection_id,
-                    doc_id,
-                    relation,
-                    _managing_relations,
-                )
-                .await?;
-            drop(scoped);
-            scope.commit().await?;
-            return Ok(result);
-        }
-
-        let Some(rel) = self
-            .decide_add(
-                requestor,
-                target,
-                policy_id,
-                collection_id,
-                doc_id,
-                relation,
-            )
-            .await?
-        else {
-            return Ok(false);
-        };
-
-        self.store.store_relationship(policy_id, &rel).await?;
-
-        tracing::info!(
-            target: "acp::audit",
-            event = "relationship_added",
-            requestor = %requestor,
-            subject = %rel.subject,
-            relation = %relation,
-            collection = %collection_id,
-            doc_id = %doc_id,
-            "Relationship added via Zanzibar"
-        );
-
-        Ok(true)
-    }
-
-    async fn delete_actor_relationship(
-        &self,
-        requestor: &Did,
-        target: &Did,
-        policy_id: &str,
-        collection_id: &str,
-        doc_id: &str,
-        relation: &str,
-        managing_relations: &[String],
-    ) -> Result<bool> {
-        // The actor path is a thin wrapper over the general subject path, so
-        // authority runs through a single implementation.
-        self.delete_relationship(
-            requestor,
-            actor_subject(target),
-            policy_id,
-            collection_id,
-            doc_id,
-            relation,
-            managing_relations,
-        )
-        .await
-    }
-
-    async fn delete_relationship(
-        &self,
-        requestor: &Did,
-        target: Subject,
-        policy_id: &str,
-        collection_id: &str,
-        doc_id: &str,
-        relation: &str,
-        _managing_relations: &[String],
-    ) -> Result<bool> {
-        if let Some(scope) = self.store.begin_scope(false).await? {
-            let scoped = self.scoped(scope.store());
-            let result = scoped
-                .delete_relationship(
-                    requestor,
-                    target,
-                    policy_id,
-                    collection_id,
-                    doc_id,
-                    relation,
-                    _managing_relations,
-                )
-                .await?;
-            drop(scoped);
-            scope.commit().await?;
-            return Ok(result);
-        }
-
-        let rel = self
-            .decide_delete(
-                requestor,
-                target,
-                policy_id,
-                collection_id,
-                doc_id,
-                relation,
-            )
-            .await?;
-        let deleted = self.store.delete_relationship(policy_id, &rel).await?;
-
-        if deleted {
-            tracing::info!(
-                target: "acp::audit",
-                event = "relationship_deleted",
-                requestor = %requestor,
-                subject = %rel.subject,
-                relation = %relation,
-                collection = %collection_id,
-                doc_id = %doc_id,
-                "Relationship deleted via Zanzibar"
-            );
-        } else {
-            tracing::debug!(
-                target: "acp::audit",
-                event = "relationship_not_found",
-                requestor = %requestor,
-                subject = %rel.subject,
-                relation = %relation,
-                collection = %collection_id,
-                doc_id = %doc_id,
-                "Relationship does not exist"
-            );
-        }
-
-        Ok(deleted)
     }
 
     async fn decide_relationship_change(
         &self,
         requestor: &Did,
-        target: Subject,
+        target: TupleSubject,
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
         relation: &str,
         delete: bool,
     ) -> Result<bool> {
-        if delete {
-            let rel = self
-                .decide_delete(
+        if let Some(scope) = self.store.begin_scope(true).await? {
+            let result = self
+                .scoped(scope.store())
+                .decide_relationship_change(
                     requestor,
                     target,
                     policy_id,
                     resource_name,
                     doc_id,
                     relation,
+                    delete,
                 )
                 .await?;
-            return Ok(self
-                .store
-                .has_relationship(policy_id, resource_name, doc_id, relation, &rel.subject)
-                .await?);
-        }
-        Ok(self
-            .decide_add(
-                requestor,
-                target,
-                policy_id,
-                resource_name,
-                doc_id,
-                relation,
-            )
-            .await?
-            .is_some())
-    }
-
-    async fn transfer_doc_object(
-        &self,
-        actor: &Did,
-        policy_id: &str,
-        resource_name: &str,
-        doc_id: &str,
-        new_owner: &Did,
-    ) -> Result<()> {
-        if let Some(scope) = self.store.begin_scope(false).await? {
-            self.scoped(scope.store())
-                .transfer_owner(actor, policy_id, resource_name, doc_id, new_owner)
-                .await?;
-            scope.commit().await?;
-            return Ok(());
-        }
-        self.transfer_owner(actor, policy_id, resource_name, doc_id, new_owner)
-            .await
-    }
-
-    async fn unregister_doc_object(
-        &self,
-        policy_id: &str,
-        resource_name: &str,
-        doc_id: &str,
-    ) -> Result<()> {
-        if let Some(scope) = self.store.begin_scope(false).await? {
-            let scoped = self.scoped(scope.store());
-            let result = scoped
-                .unregister_doc_object(policy_id, resource_name, doc_id)
-                .await?;
-            drop(scoped);
             scope.commit().await?;
             return Ok(result);
         }
-
-        self.store
-            .delete_object_relationships(policy_id, resource_name, doc_id)
+        let subject = document::change_subject(&target)
+            .ok_or_else(|| Error::UnsupportedSubject(target.to_string()))?;
+        let object = Object::new(resource_name, doc_id);
+        self.authorize_change(requestor, &subject, policy_id, &object, relation, delete)
             .await?;
-
-        tracing::info!(
-            target: "acp::audit",
-            event = "document_unregistered",
-            collection = %resource_name,
-            doc_id = %doc_id,
-            "Document unregistered from Zanzibar ACP"
-        );
-
-        Ok(())
+        let held = document::has(
+            self.view()?,
+            policy_id,
+            &Grant::new(object, relation, subject),
+        )
+        .await?;
+        Ok(held == delete)
     }
 }

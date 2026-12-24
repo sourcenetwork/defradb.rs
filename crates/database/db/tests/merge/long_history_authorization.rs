@@ -1,6 +1,6 @@
 //! Authorization must survive bounded composite-history traversal and retries.
 
-use acp::{DocumentACP, LocalDocumentACP, MemoryAcpStore};
+use acp::{LocalDocumentACP, MemoryAcpStore};
 use async_trait::async_trait;
 use blockstore::{Blockstore as _, DefraBlockstore};
 use cid::Cid;

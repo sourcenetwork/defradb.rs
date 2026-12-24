@@ -12,9 +12,6 @@ pub struct TransactionZanzibarStore {
     validated: bool,
 }
 const POLICY_PREFIX: &str = "/zanzibar/policy/";
-/// `<prefix><policy ID>/<revision CID>`: the engine body of one revision of a
-/// policy whose tuples are a view of its relationship log.
-const REVISION_PREFIX: &str = "/zanzibar/revision/";
 impl TransactionZanzibarStore {
     pub fn new(view: NamespaceView) -> Self {
         Self {
@@ -41,21 +38,6 @@ impl TransactionZanzibarStore {
     /// validation.
     pub(crate) fn validated(&self) -> bool {
         self.validated
-    }
-
-    /// The collection `object_id` of `resource` is in, for an object of a
-    /// log-backed policy's view.
-    pub(crate) async fn object_collection(
-        &self,
-        policy_id: &str,
-        resource: &str,
-        object_id: &str,
-    ) -> Result<Option<String>> {
-        let home = Self::home_key(policy_id, resource, object_id);
-        Ok(self
-            .get_value(home.as_bytes())
-            .await?
-            .map(|collection| String::from_utf8_lossy(collection.as_ref()).into_owned()))
     }
 
     /// Read a point value. Unlike `get_parts` with named parts, an unvalidated
@@ -98,26 +80,6 @@ impl TransactionZanzibarStore {
         ]
     }
 
-    pub(super) fn home_prefix(policy_id: &str) -> String {
-        format!("/zanzibar/{policy_id}/home/")
-    }
-
-    pub(super) fn home_key(policy_id: &str, resource: &str, object_id: &str) -> String {
-        format!("{}{resource}/{object_id}", Self::home_prefix(policy_id))
-    }
-
-    pub(super) fn in_force_prefix(policy_id: &str) -> String {
-        format!("/zanzibar/{policy_id}/inforce/")
-    }
-
-    pub(super) fn in_force_key(policy_id: &str, collection_id: &str) -> String {
-        format!("{}{collection_id}", Self::in_force_prefix(policy_id))
-    }
-
-    pub(super) fn revision_key(policy_id: &str, revision: &str) -> String {
-        format!("{REVISION_PREFIX}{policy_id}/{revision}")
-    }
-
     pub(super) fn relationship_key(policy_id: &str, rel: &Relationship) -> String {
         format!("/zanzibar/{}{}", policy_id, rel.storage_key())
     }
@@ -154,50 +116,6 @@ impl ZanzibarStore for TransactionZanzibarStore {
         Some(self)
     }
 
-    async fn object_revision(
-        &self,
-        policy_id: &str,
-        resource: &str,
-        object_id: &str,
-    ) -> Result<Option<String>> {
-        let home = Self::home_key(policy_id, resource, object_id);
-        let Some(collection) = self.get_value(home.as_bytes()).await? else {
-            return Ok(None);
-        };
-        let collection = String::from_utf8_lossy(collection.as_ref()).into_owned();
-        let in_force = Self::in_force_key(policy_id, &collection);
-        Ok(self
-            .get_value(in_force.as_bytes())
-            .await?
-            .map(|revision| String::from_utf8_lossy(revision.as_ref()).into_owned()))
-    }
-
-    /// A log's view names the revision in force for each collection of the
-    /// policy; no other store writes one.
-    async fn logs_objects(&self, policy_id: &str) -> Result<bool> {
-        let iter_opts = IterOptions::new()
-            .with_validation(self.validated)
-            .with_prefix(Self::in_force_prefix(policy_id).into_bytes());
-        let mut iter = self
-            .view
-            .iterator(iter_opts)
-            .await
-            .map_err(|e| Error::Serialization(e.to_string()))?;
-        Ok(iter
-            .next()
-            .await
-            .map_err(|e| Error::Serialization(e.to_string()))?
-            .is_some())
-    }
-
-    async fn revision_policy(&self, policy_id: &str, revision: &str) -> Result<Option<Policy>> {
-        let key = Self::revision_key(policy_id, revision);
-        match self.view.get_parts(key.as_bytes(), &[]).await {
-            Ok(Some(data)) => Ok(Some(serde_json::from_slice(data.as_ref())?)),
-            Ok(None) => Ok(None),
-            Err(error) => Err(Error::Serialization(error.to_string())),
-        }
-    }
     async fn store_policy(&self, policy: &Policy) -> Result<()> {
         let key = Self::policy_key(&policy.id);
         let value = serde_json::to_vec(policy)?;

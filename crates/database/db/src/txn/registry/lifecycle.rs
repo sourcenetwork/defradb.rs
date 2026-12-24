@@ -548,7 +548,7 @@ where
     async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> query::Result<Vec<acp::Policy>> {
+    ) -> query::Result<Vec<acp::DacPolicy>> {
         self.db
             .list_dac_policies_as(context)
             .await
@@ -618,7 +618,7 @@ where
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> query::Result<Option<acp::Policy>> {
+    ) -> query::Result<Option<acp::DacPolicy>> {
         self.db
             .get_dac_policy_as(context, policy_id)
             .await

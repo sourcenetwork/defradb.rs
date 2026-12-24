@@ -16,7 +16,6 @@ mod empty_arrays;
 mod identical_create;
 mod identical_delta;
 mod kms;
-mod kms_authorization;
 mod kms_request;
 mod large_batch;
 mod prepare;

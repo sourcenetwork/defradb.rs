@@ -12,7 +12,6 @@ use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::Block;
 use defra_core::merge::{BlockMetadata, MergeOutcome};
-use defra_core::RequestContext;
 use document::{DocID, NormalValue};
 use events::{Message, Update};
 use kovan_queue::seg_queue::SegQueue;
@@ -614,19 +613,10 @@ where
 
         let mut built_block = built.block_result;
         built_block.doc_id = active_doc_id;
-        let doc_id = register_created_doc(
-            None,
-            &RequestContext::default(),
-            systemstore,
-            datastore,
-            collection,
-            short_id,
-            &built_block,
-            Default::default(),
-            false,
-        )
-        .await
-        .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+        let doc_id =
+            register_created_doc(systemstore, datastore, collection, short_id, &built_block)
+                .await
+                .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
         doc.set_id(doc_id.clone());
 
         write_local_create(datastore, collection, &doc, short_id, &target.index_manager)

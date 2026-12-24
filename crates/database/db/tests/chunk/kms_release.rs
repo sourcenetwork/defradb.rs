@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use acp::{DocumentACP, LocalDocumentACP, MemoryAcpStore};
+use acp::{LocalDocumentACP, MemoryAcpStore};
 use db::{AutoCommitMutator, DbBlockDocIDResolver, DbDocCollectionLookup, DB};
 use defra_core::encryption::{set_encryption_config, EncryptionConfig};
 use defra_core::merge::ExplicitReplayAuthorization;

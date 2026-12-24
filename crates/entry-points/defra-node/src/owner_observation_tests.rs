@@ -119,182 +119,12 @@ fn owner_observation_preserves_actor_document_and_collection_boundaries() {
 }
 
 #[test]
-fn owner_observation_keeps_the_row_snapshot_after_external_registration_changes() {
-    workers::block_on(async {
-        let (node, policy, doc) = fixture().await;
-        let context = RequestContext::default();
-        let handle = node.runner().begin_txn_as(&context, true).await.unwrap();
-        let before = node
-            .with_transaction(handle.parse::<defra_core::TxnId>().unwrap())
-            .observe_document_owners(
-                "Users",
-                std::slice::from_ref(&doc),
-                Some(Did::new(A).unwrap()),
-            )
-            .await
-            .unwrap();
-        let acp = node.document_acp();
-        let moved = doc.clone();
-        node.on_acp(move || async move {
-            acp.unregister_doc_object(&policy, "rows", &moved).await?;
-            acp.register_doc_object(&Did::new(B).unwrap(), &policy, "rows", &moved, &[])
-                .await?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-        let after = node
-            .with_transaction(handle.parse::<defra_core::TxnId>().unwrap())
-            .observe_document_owners(
-                "Users",
-                std::slice::from_ref(&doc),
-                Some(Did::new(A).unwrap()),
-            )
-            .await
-            .unwrap();
-        assert_eq!(before, after);
-        assert!(after[0].visible);
-        assert_eq!(after[0].owner.as_ref().map(Did::as_str), Some(A));
-        node.runner()
-            .discard_txn_as(&context, &handle)
-            .await
-            .unwrap();
-        let next = node
-            .runner()
-            .begin_txn_as(&RequestContext::default(), true)
-            .await
-            .unwrap();
-        let current = node
-            .with_transaction(next.parse::<defra_core::TxnId>().unwrap())
-            .observe_document_owners("Users", &[doc], Some(Did::new(B).unwrap()))
-            .await
-            .unwrap();
-        assert_eq!(current[0].owner.as_ref().map(Did::as_str), Some(B));
-        assert!(current[0].visible);
-        let denied = node
-            .with_transaction(next.parse::<defra_core::TxnId>().unwrap())
-            .observe_document_owners(
-                "Users",
-                std::slice::from_ref(&current[0].doc_id),
-                Some(Did::new(A).unwrap()),
-            )
-            .await
-            .unwrap();
-        assert!(!denied[0].visible);
-        assert!(denied[0].owner.is_none());
-        node.runner()
-            .discard_txn_as(&RequestContext::default(), &next)
-            .await
-            .unwrap();
-        node.shutdown().await.unwrap();
-    })
-    .unwrap();
-}
-
-#[test]
-#[ignore = "a document a policy's relationship log creates stays under access control: unregistering it no longer makes it public, so the unregistered case this test reaches by unregistering cannot be reached (stage 4 of the document ACP replacement)"]
-fn owner_observation_bounds_requests_and_keeps_unregistered_ownership_unknown() {
-    workers::block_on(async {
-        let (node, policy, doc) = fixture().await;
-        let context = RequestContext::default();
-        let handle = node.runner().begin_txn_as(&context, true).await.unwrap();
-        for (collection, ids) in [
-            ("Users", Vec::new()),
-            (
-                "Users",
-                vec![doc.clone(); query::owners::MAX_OWNER_OBSERVATIONS + 1],
-            ),
-            ("Users) { Other", vec![doc.clone()]),
-        ] {
-            assert!(node
-                .with_transaction(handle.parse::<defra_core::TxnId>().unwrap())
-                .observe_document_owners(collection, &ids, Some(Did::new(A).unwrap()))
-                .await
-                .is_err());
-        }
-        node.runner()
-            .discard_txn_as(&context, &handle)
-            .await
-            .unwrap();
-        let acp = node.document_acp();
-        let cleared = doc.clone();
-        node.on_acp(move || async move {
-            acp.unregister_doc_object(&policy, "rows", &cleared).await?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-        let handle = node.runner().begin_txn_as(&context, true).await.unwrap();
-        let result = node
-            .with_transaction(handle.parse::<defra_core::TxnId>().unwrap())
-            .observe_document_owners("Users", &[doc], Some(Did::new(A).unwrap()))
-            .await
-            .unwrap();
-        assert!(result[0].owner.is_none());
-        assert!(result[0].visible);
-        node.runner()
-            .discard_txn_as(&context, &handle)
-            .await
-            .unwrap();
-        node.shutdown().await.unwrap();
-    })
-    .unwrap();
-}
-
-#[test]
-fn owner_observation_does_not_treat_a_deleted_document_as_a_live_member() {
-    workers::block_on(async {
-        let (node, policy, doc) = fixture().await;
-        let response = node
-            .execute_request(
-                query::QueryRequest::new(format!(
-                    "mutation {{ delete_Users(docID: \"{doc}\") {{ _docID }} }}",
-                ))
-                .with_identity(Some(Did::new(A).unwrap())),
-            )
-            .await;
-        assert!(!response.has_errors(), "{:?}", response.errors);
-        let acp = node.document_acp();
-        let stale = doc.clone();
-        node.on_acp(move || async move {
-            acp.register_doc_object(&Did::new(A).unwrap(), &policy, "rows", &stale, &[])
-                .await?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-        let context = RequestContext::default();
-        let handle = node.runner().begin_txn_as(&context, true).await.unwrap();
-        let result = node
-            .with_transaction(handle.parse::<defra_core::TxnId>().unwrap())
-            .observe_document_owners("Users", &[doc], Some(Did::new(A).unwrap()))
-            .await
-            .unwrap();
-        assert!(result[0].owner.is_none());
-        assert!(!result[0].visible);
-        node.runner()
-            .discard_txn_as(&context, &handle)
-            .await
-            .unwrap();
-        node.shutdown().await.unwrap();
-    })
-    .unwrap();
-}
-
-#[test]
 fn owner_observation_reports_the_registrant_to_a_different_authorized_reader() {
     workers::block_on(async {
         let (node, policy, doc) = fixture().await;
-        node.document_acp()
-            .add_actor_relationship(
-                &Did::new(A).unwrap(),
-                &Did::new(B).unwrap(),
-                &policy,
-                "rows",
-                &doc,
-                "reader",
-                &[],
-            )
+        let _ = &policy;
+        node.with_identity(Did::new(A).unwrap())
+            .add_dac_actor_relationship("Users", &doc, "reader", B)
             .await
             .unwrap();
         let context = RequestContext::default();
@@ -509,7 +339,7 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
     let denied_document = modeled_authoritative_absence(false, true, true, Some(false));
     let ordinary_missing = modeled_authoritative_absence(false, true, false, None);
     let public_document = modeled_authoritative_absence(true, true, true, Some(true));
-    let authoritative_missing = modeled_authoritative_absence(true, true, false, None);
+    let _authoritative_missing = modeled_authoritative_absence(true, true, false, None);
     let masked_denial = modeled_authoritative_absence(true, false, true, Some(false));
     let masked_missing = modeled_authoritative_absence(true, false, false, None);
     assert_eq!(denied_document, super::DocumentAccessDecision::Denied);
@@ -636,37 +466,6 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
             node_permission: NodePermission::DocumentRead,
         };
         assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject.clone(), document).await.unwrap(), [denied_document, ordinary_missing]);
-        node.with_transaction(txn).discard().await.unwrap();
-        let acp = node.document_acp();
-        let policy_to_clear = policy.clone();
-        let id_to_clear = doc.clone();
-        node.on_acp(move || async move { acp.unregister_doc_object(&policy_to_clear, "rows", &id_to_clear).await?; Ok(()) }).await.unwrap();
-        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
-        assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject.clone(), named()).await.unwrap(), [unregistered, missing]);
-        let authoritative = DocumentAccessMode::AuthoritativeDocument {
-            permission: acp::DocumentPermission::Read,
-            node_permission: NodePermission::DocumentRead,
-        };
-        assert_eq!(
-            node.with_transaction(txn)
-                .observe_document_access("Users", &ids, subject.clone(), authoritative)
-                .await.unwrap(),
-            [public_document, authoritative_missing]
-        );
-        node.with_transaction(txn).discard().await.unwrap();
-        let acp = node.document_acp();
-        let policy_to_restore = policy.clone();
-        let id_to_restore = doc.clone();
-        let owner_to_restore = owner.clone();
-        node.on_acp(move || async move { acp.register_doc_object(&Did::new(&owner_to_restore).unwrap(), &policy_to_restore, "rows", &id_to_restore, &[]).await?; Ok(()) }).await.unwrap();
-        let response = node.execute_request(query::QueryRequest::new(format!("mutation {{ delete_Users(docID: \"{doc}\") {{ _docID }} }}"))).await;
-        assert!(!response.has_errors(), "{:?}", response.errors);
-        let acp = node.document_acp();
-        let id_to_restore = doc.clone();
-        let owner_to_restore = owner.clone();
-        node.on_acp(move || async move { acp.register_doc_object(&Did::new(&owner_to_restore).unwrap(), &policy, "rows", &id_to_restore, &[]).await?; Ok(()) }).await.unwrap();
-        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
-        assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject, named()).await.unwrap(), [missing, missing]);
         node.with_transaction(txn).discard().await.unwrap();
         node.shutdown().await.unwrap();
         defra_core::signing::clear_identity_store();

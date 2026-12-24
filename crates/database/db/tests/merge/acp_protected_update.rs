@@ -1,7 +1,6 @@
 //! Updates to a registered protected document, merged through the full ACP
 //! merge handler. The in-memory ACP supplies the decisions.
 
-use acp::DocumentACP;
 use acp::LocalDocumentACP;
 use acp::MemoryAcpStore;
 use blockstore::Blockstore as _;

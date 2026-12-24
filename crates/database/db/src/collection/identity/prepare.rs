@@ -26,11 +26,6 @@ pub(crate) struct SignedVersion {
     pub(crate) record: CollectionVersionRecord,
     pub(crate) cid: Cid,
     pub(crate) bytes: Vec<u8>,
-    /// The policy's genesis, whose definition the engine holds until a
-    /// collection of the policy pins another.
-    pub(crate) genesis: Cid,
-    /// The definition of the revision the version is on.
-    pub(crate) definition: String,
 }
 
 impl<S> DB<S>
@@ -209,13 +204,7 @@ impl PolicyIdentity {
             let (cid, bytes) = record
                 .block()
                 .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
-            signed.push(SignedVersion {
-                definition: chain.revisions[&revision].body.definition.clone(),
-                genesis: chain.genesis,
-                record,
-                cid,
-                bytes,
-            });
+            signed.push(SignedVersion { record, cid, bytes });
         }
         // Every miss was noted as wanted, so one wave answers them all.
         Ok(match missing {

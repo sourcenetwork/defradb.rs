@@ -25,8 +25,7 @@ where
         schema: &CollectionVersion,
         fields: &RapidHashMap<String, NormalValue>,
     ) -> Vec<acp::DerivedRelationship> {
-        let (Some(described), Some(policies)) =
-            (schema.policy.as_ref(), self.db.dac_policies.get())
+        let (Some(described), Some(_)) = (schema.policy.as_ref(), self.db.dac_policies.get())
         else {
             return Vec::new();
         };
@@ -36,7 +35,7 @@ where
         {
             return Vec::new();
         }
-        let policy = match policies.get(&described.id).await {
+        let policy = match self.db.dac_policy(&described.id).await {
             Ok(policy) => policy,
             Err(error) => {
                 tracing::warn!(%error, collection = %schema.name, "Policy of a replicated document is unreadable; it is registered without its derived relationships");
@@ -47,7 +46,7 @@ where
             Some(NormalValue::String(value)) => Some(value.clone()),
             _ => None,
         };
-        match crate::collection::create_gate::create_gate_of(schema, value, policy.as_ref()) {
+        match crate::collection::create_gate::create_gate_of(schema, value, policy.as_deref()) {
             Ok(gate) => gate.derived,
             Err(error) => {
                 tracing::warn!(%error, collection = %schema.name, "Relationships of a replicated document cannot be derived; it is registered without them");

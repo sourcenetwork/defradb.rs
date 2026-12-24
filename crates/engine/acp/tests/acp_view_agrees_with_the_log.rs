@@ -375,8 +375,6 @@ fn cost_of_one_read_check() {
                 \x20 - name: delete\n";
     let policy = acp_rs::defra::parse(text).unwrap();
     let compiled = acp_rs::defra::model::model(&policy).unwrap();
-    let mut engine_policy = acp::policy_yaml::build_policy(&policy, 0).unwrap();
-    engine_policy.id = POLICY.to_owned();
     let did = |name: &str| Did::new(format!("did:key:{name}")).unwrap();
     let mut view = ViewEntries::default();
     for n in 0..DOCS {
@@ -397,8 +395,6 @@ fn cost_of_one_read_check() {
         write(&store, 1, &view).await;
         let txn = BasicTxn::new(store.as_ref(), 2, true).await.unwrap();
         let view = Arc::new(TransactionZanzibarStore::new_unvalidated(txn.acpstore()));
-        let mut zanzibar = acp::PermissionEngine::new(view.clone());
-        zanzibar.add_policy(&engine_policy);
         for who in ["owner", "reader", "stranger"] {
             let caller = acp_view::actor(&did(who)).unwrap();
             let docs: Vec<String> = (0..500).map(|n| format!("doc{:05}", n * 20)).collect();
@@ -415,21 +411,7 @@ fn cost_of_one_read_check() {
                 }
             }
             let acp = started.elapsed() / (4 * docs.len() as u32);
-            let started = std::time::Instant::now();
-            let mut old = 0;
-            for _ in 0..4 {
-                for id in &docs {
-                    old += usize::from(
-                        zanzibar
-                            .check(POLICY, "doc", id, "read", &did(who))
-                            .await
-                            .unwrap(),
-                    );
-                }
-            }
-            let zanzibar = started.elapsed() / (4 * docs.len() as u32);
-            assert_eq!(held, old, "{who}");
-            println!("{who}: acp.rs {acp:?}, zanzibar {zanzibar:?} per read check ({held} held)");
+            println!("{who}: acp.rs {acp:?} per read check ({held} held)");
         }
     })
     .unwrap();

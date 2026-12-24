@@ -1,9 +1,9 @@
-//! The view the permission engine reads, written from a judgement: the
-//! tuples of the valid set, an `owner` tuple for each collection and for each
-//! document whose create counts, the links a counting create carries, the
-//! collection of every object the log creates (so an object nobody owns is
-//! still under access control), the revision in force for each collection,
-//! and the policy text of each such revision.
+//! The view acp.rs's evaluator reads, written from a judgement: the grants of
+//! the valid set, an `owner` grant for each collection and for each document
+//! whose create counts, the links a counting create carries, the collection
+//! of every object the log creates (so an object nobody owns is still under
+//! access control), the model each collection's objects are checked under,
+//! and the policy text of each revision in force.
 //!
 //! The view is compared with what the store holds and only the difference is
 //! written, so a judge that changes nothing writes nothing to it.
@@ -351,18 +351,6 @@ pub(super) async fn materialize_withdrawal(
     Ok(true)
 }
 
-/// The policy the permission engine reads for `revision` of `policy_id`.
-pub(crate) fn engine_policy(
-    policy_id: &str,
-    definition: &str,
-) -> std::result::Result<acp::Policy, String> {
-    let parsed = crate::access::dac::parse(definition)?;
-    let mut policy =
-        acp::policy_yaml::build_policy(&parsed, 0).map_err(|e| format!("invalid policy: {e}"))?;
-    policy.id = policy_id.to_owned();
-    Ok(policy)
-}
-
 pub(super) async fn materialize(
     stores: &Stores,
     policy_id: &str,
@@ -461,36 +449,23 @@ pub(super) async fn materialize(
             .map_err(|e| failed(e.to_string()))?;
     }
     let view = TransactionZanzibarStore::new(stores.acpstore.clone());
-    for (collection, revision) in &in_force {
+    for revision in in_force.values() {
         let text = revision.to_string();
-        wanted.in_force(collection, &text);
-        let definition = || -> Result<&str> {
-            Ok(&lookup
-                .policy
-                .revisions
-                .get(revision)
-                .ok_or_else(|| failed(format!("revision {revision} is not held")))?
-                .body
-                .definition)
-        };
-        if !view
-            .has_revision_text(policy_id, &text)
-            .await
-            .map_err(|e| failed(e.to_string()))?
-        {
-            view.keep_revision_text(policy_id, &text, definition()?)
-                .await
-                .map_err(|e| failed(e.to_string()))?;
-        }
         if view
-            .has_revision_policy(policy_id, &text)
+            .has_revision_text(policy_id, &text)
             .await
             .map_err(|e| failed(e.to_string()))?
         {
             continue;
         }
-        let policy = engine_policy(policy_id, definition()?).map_err(failed)?;
-        view.keep_revision_policy(&policy, &text)
+        let definition = &lookup
+            .policy
+            .revisions
+            .get(revision)
+            .ok_or_else(|| failed(format!("revision {revision} is not held")))?
+            .body
+            .definition;
+        view.keep_revision_text(policy_id, &text, definition)
             .await
             .map_err(|e| failed(e.to_string()))?;
     }

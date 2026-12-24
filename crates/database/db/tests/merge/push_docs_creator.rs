@@ -93,17 +93,6 @@ struct FailingAcp;
 
 #[async_trait::async_trait]
 impl DocumentACP for FailingAcp {
-    async fn register_doc_object(
-        &self,
-        _identity: &Did,
-        _policy_id: &str,
-        _resource_name: &str,
-        _doc_id: &str,
-        _relationships: &[acp::DerivedRelationship],
-    ) -> acp::Result<()> {
-        Err(acp::Error::Storage("boom".to_string()))
-    }
-
     async fn is_doc_registered(
         &self,
         _policy_id: &str,
@@ -130,41 +119,6 @@ impl DocumentACP for FailingAcp {
         _resource_name: &str,
         _doc_id: &str,
     ) -> acp::Result<bool> {
-        Err(acp::Error::Storage("boom".to_string()))
-    }
-
-    async fn add_actor_relationship(
-        &self,
-        _requestor: &Did,
-        _target: &Did,
-        _policy_id: &str,
-        _collection_id: &str,
-        _doc_id: &str,
-        _relation: &str,
-        _managing_relations: &[String],
-    ) -> acp::Result<bool> {
-        Err(acp::Error::Storage("boom".to_string()))
-    }
-
-    async fn delete_actor_relationship(
-        &self,
-        _requestor: &Did,
-        _target: &Did,
-        _policy_id: &str,
-        _collection_id: &str,
-        _doc_id: &str,
-        _relation: &str,
-        _managing_relations: &[String],
-    ) -> acp::Result<bool> {
-        Err(acp::Error::Storage("boom".to_string()))
-    }
-
-    async fn unregister_doc_object(
-        &self,
-        _policy_id: &str,
-        _resource_name: &str,
-        _doc_id: &str,
-    ) -> acp::Result<()> {
         Err(acp::Error::Storage("boom".to_string()))
     }
 }

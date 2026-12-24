@@ -105,51 +105,6 @@ impl LocalDocumentACP {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocumentACP for LocalDocumentACP {
-    async fn register_doc_object(
-        &self,
-        identity: &Did,
-        policy_id: &str,
-        resource_name: &str,
-        doc_id: &str,
-        _relationships: &[crate::DerivedRelationship],
-    ) -> Result<()> {
-        let ns_collection = Self::namespaced_collection(policy_id, resource_name);
-        // Use atomic registration to prevent TOCTOU race conditions
-        // where concurrent registrations could overwrite each other
-        match self
-            .store
-            .register_doc_atomic(identity, &ns_collection, doc_id)
-            .await?
-        {
-            true => {
-                tracing::info!(
-                    target: "acp::audit",
-                    event = "document_registered",
-                    owner = %identity,
-                    collection = %resource_name,
-                    doc_id = %doc_id,
-                    "Document registered with ACP"
-                );
-                Ok(())
-            }
-            false => {
-                tracing::warn!(
-                    target: "acp::audit",
-                    event = "document_registration_failed",
-                    owner = %identity,
-                    collection = %resource_name,
-                    doc_id = %doc_id,
-                    reason = "already_registered",
-                    "Document registration failed: already registered"
-                );
-                Err(Error::DocumentAlreadyRegistered(format!(
-                    "{}:{}",
-                    resource_name, doc_id
-                )))
-            }
-        }
-    }
-
     async fn is_doc_registered(
         &self,
         policy_id: &str,
@@ -240,8 +195,57 @@ impl DocumentACP for LocalDocumentACP {
 
         Ok(granted)
     }
+}
 
-    async fn add_actor_relationship(
+/// The writes of the test double: a node's own document ACP takes none,
+/// its relationships being what the log says.
+impl LocalDocumentACP {
+    pub async fn register_doc_object(
+        &self,
+        identity: &Did,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+        _relationships: &[crate::DerivedRelationship],
+    ) -> Result<()> {
+        let ns_collection = Self::namespaced_collection(policy_id, resource_name);
+        // Use atomic registration to prevent TOCTOU race conditions
+        // where concurrent registrations could overwrite each other
+        match self
+            .store
+            .register_doc_atomic(identity, &ns_collection, doc_id)
+            .await?
+        {
+            true => {
+                tracing::info!(
+                    target: "acp::audit",
+                    event = "document_registered",
+                    owner = %identity,
+                    collection = %resource_name,
+                    doc_id = %doc_id,
+                    "Document registered with ACP"
+                );
+                Ok(())
+            }
+            false => {
+                tracing::warn!(
+                    target: "acp::audit",
+                    event = "document_registration_failed",
+                    owner = %identity,
+                    collection = %resource_name,
+                    doc_id = %doc_id,
+                    reason = "already_registered",
+                    "Document registration failed: already registered"
+                );
+                Err(Error::DocumentAlreadyRegistered(format!(
+                    "{}:{}",
+                    resource_name, doc_id
+                )))
+            }
+        }
+    }
+
+    pub async fn add_actor_relationship(
         &self,
         requestor: &Did,
         target: &Did,
@@ -314,7 +318,7 @@ impl DocumentACP for LocalDocumentACP {
         Ok(true)
     }
 
-    async fn delete_actor_relationship(
+    pub async fn delete_actor_relationship(
         &self,
         requestor: &Did,
         target: &Did,
@@ -387,7 +391,7 @@ impl DocumentACP for LocalDocumentACP {
         Ok(true)
     }
 
-    async fn unregister_doc_object(
+    pub async fn unregister_doc_object(
         &self,
         policy_id: &str,
         resource_name: &str,
@@ -404,6 +408,18 @@ impl DocumentACP for LocalDocumentACP {
             "Document unregistered from ACP"
         );
         Ok(())
+    }
+
+    /// Register an object with `identity` as its owner.
+    pub async fn register_object(
+        &self,
+        identity: &Did,
+        policy_id: &str,
+        resource_name: &str,
+        object_id: &str,
+    ) -> Result<()> {
+        self.register_doc_object(identity, policy_id, resource_name, object_id, &[])
+            .await
     }
 }
 

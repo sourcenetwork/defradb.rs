@@ -77,81 +77,12 @@ pub(super) struct RelationshipTarget {
     pub(super) policy_id: String,
     pub(super) resource_name: String,
     pub(super) collection_id: String,
-    pub(super) managing_relations: Vec<String>,
 }
 
 impl<S> DocumentRelationships<S>
 where
     S: Store + 'static,
 {
-    /// The requestor of a relationship change and what it targets, checked in
-    /// Go's order: the change's node access, that document ACP is available,
-    /// then `get-collection` (Go reads the collection as the caller), the
-    /// collection name, the collection and its policy; only then that the
-    /// identity and every one of `required` (document, relation, target) are
-    /// given, and that the relation is not the owner.
-    pub(super) async fn requestor(
-        &self,
-        change: ChangeKind,
-        identity: &str,
-        collection: &str,
-        required: [&str; 3],
-    ) -> Result<(Did, RelationshipTarget)> {
-        let database = self.registry.db();
-        let did = match identity.is_empty() {
-            true => None,
-            false => Some(Did::new(identity).map_err(DocAcpError::InvalidIdentityDid)?),
-        };
-        database
-            .check_node_access(did.as_ref(), change.permission())
-            .await?;
-        if database.dac_policies().is_none() {
-            return Err(crate::DacPolicyError::AcpNotAvailable.into());
-        }
-        let target_cid = (!collection.is_empty())
-            .then(|| database.get_collection(collection))
-            .transpose()?
-            .flatten()
-            .map(|col| col.collection_id().to_owned());
-        database
-            .check_collection_or_node_access_as(
-                &crate::access::nac::ambient_as(did.as_ref()),
-                target_cid.as_deref(),
-                NodePermission::CollectionGet,
-            )
-            .await?;
-        if collection.is_empty() {
-            return Err(DocAcpError::CollectionNameEmpty);
-        }
-        let [_, relation, target] = required;
-        let wrap = change.wrap();
-        let policy = self.collection_policy(collection).map_err(wrap)?;
-        let did = match did {
-            Some(did) if required.iter().all(|value| !value.is_empty()) => did,
-            _ => return Err(DocAcpError::RelationshipArgumentMissing(change.verb())),
-        };
-        if relation == acp::OWNER_RELATION {
-            return Err(wrap(change.owner_error()));
-        }
-        let target = acp::parse_target_subject(target)
-            .map_err(DocAcpError::InvalidTarget)
-            .map_err(wrap)?;
-        let loaded = self
-            .registry
-            .db()
-            .dac_policies()
-            .ok_or(crate::DacPolicyError::AcpNotAvailable)?
-            .get(&policy.1.id)
-            .await
-            .map_err(|error| wrap(error.into()))?
-            .ok_or_else(|| DocAcpError::PolicyNotFound(policy.1.id.clone()))
-            .map_err(wrap)?;
-        let resolved = self
-            .relationship_target(policy, relation, target, &loaded)
-            .map_err(wrap)?;
-        Ok((did, resolved))
-    }
-
     /// Go's relationship checks, decided in a transaction's turn.
     /// `change` is the node permission the relationship operation needs.
     pub(super) async fn requestor_in_txn(
@@ -211,9 +142,16 @@ where
             Some(systemstore) => acp::zanzibar::store::TransactionZanzibarStore::new(
                 systemstore.sibling(storage::namespace::Namespace::Acpstore),
             )
-            .collection_policy(&policy.id, &collection_id)
+            .collection_policy_text(&policy.id, &collection_id)
             .await
-            .map_err(|error| wrap(DocAcpError::Acp(acp::Error::Scope(error))))?,
+            .map_err(|error| wrap(DocAcpError::Acp(acp::Error::Scope(error))))?
+            .map(|text| acp::DacPolicy::from_text(&policy.id, &text))
+            .transpose()
+            .map_err(|error| {
+                wrap(DocAcpError::Acp(acp::Error::InvalidPolicy(
+                    error.to_string(),
+                )))
+            })?,
             None => None,
         };
         // The checks read the revision in force for the collection when its
@@ -280,29 +218,23 @@ where
         (collection_id, policy): (String, schema::PolicyDescription),
         relation: &str,
         target: acp::Subject,
-        loaded: &acp::Policy,
+        loaded: &acp::DacPolicy,
     ) -> Result<RelationshipTarget> {
-        let resource = loaded
-            .get_resource(&policy.resource_name)
-            .ok_or_else(|| DocAcpError::ResourceNotFound(policy.resource_name.clone()))?;
-        if resource.get_relation(relation).is_none() {
+        if loaded.resource(&policy.resource_name).is_none() {
+            return Err(DocAcpError::ResourceNotFound(policy.resource_name.clone()));
+        }
+        if loaded.relation(&policy.resource_name, relation).is_none() {
             return Err(DocAcpError::RelationNotFound {
                 relation: relation.to_owned(),
                 resource: policy.resource_name.clone(),
             });
         }
-        let managing_relations = loaded
-            .get_managers_for_relation(&policy.resource_name, relation)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
 
         Ok(RelationshipTarget {
             target,
             policy_id: policy.id,
             resource_name: policy.resource_name,
             collection_id,
-            managing_relations,
         })
     }
 }

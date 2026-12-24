@@ -310,7 +310,7 @@ impl DocFetcher for ScopedFetcher {
         self.inner.transaction_systemstore().await
     }
 
-    async fn transaction_dac_policy(&self, id: &str) -> Result<Option<acp::Policy>> {
+    async fn transaction_dac_policy(&self, id: &str) -> Result<Option<acp::DacPolicy>> {
         self.inner.transaction_dac_policy(id).await
     }
 

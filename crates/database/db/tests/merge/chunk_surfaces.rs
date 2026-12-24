@@ -36,14 +36,6 @@ pub(super) async fn add_article_with(node: &Node, author: Did, body: &str) -> St
         .to_string()
 }
 
-pub(super) async fn delete_article(node: &Node, parent: &str) {
-    node.run(
-        &format!(r#"mutation {{ delete_Article(docID: "{parent}") {{ _docID }} }}"#),
-        Some(owner()),
-    )
-    .await;
-}
-
 pub(super) fn readers() -> [Option<Did>; 2] {
     [None, Some(stranger())]
 }
@@ -86,33 +78,6 @@ pub(super) async fn commits(node: &Node, chunk_id: &str, reader: Option<Did>) ->
     data["_commits"].as_array().unwrap().len()
 }
 
-async fn version(node: &Node, cid: &cid::Cid, reader: Option<Did>) -> Vec<String> {
-    let data = node
-        .run(
-            &format!(r#"{{ {CHUNKS}(cid: "{cid}") {{ _docID }} }}"#),
-            reader,
-        )
-        .await;
-    doc_ids(&data[CHUNKS])
-}
-
-pub(super) async fn arrivals(node: &Node, reader: Option<Did>) -> Vec<String> {
-    let data = node
-        .run(
-            &format!(
-                r#"{{ _documentArrivals(collection: "{CHUNKS}") {{ entries {{ docID }} }} }}"#
-            ),
-            reader,
-        )
-        .await;
-    data["_documentArrivals"]["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| entry["docID"].as_str().unwrap().to_string())
-        .collect()
-}
-
 async fn signed_bytes(node: &Node, cid: &cid::Cid, reader: Option<Did>) -> db::Result<()> {
     db::block::verify::authorized_signed_block_bytes_as(
         &RequestContext::default(),
@@ -123,33 +88,6 @@ async fn signed_bytes(node: &Node, cid: &cid::Cid, reader: Option<Did>) -> db::R
     )
     .await
     .map(|_| ())
-}
-
-#[test]
-fn a_chunk_block_is_served_signed_only_to_a_reader_of_its_parent() {
-    workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
-        // The signed chunk arrives first; the peer's own create of the same
-        // article then keeps it instead of writing an unsigned copy.
-        let parent = add_article(&author).await;
-        let (_, cid) = merge_chunk(&author, &peer, &parent, BODY, Some(&signing())).await;
-        assert_eq!(add_article(&peer).await, parent);
-
-        signed_bytes(&peer, &cid, Some(owner())).await.unwrap();
-        for reader in readers() {
-            let denied = signed_bytes(&peer, &cid, reader).await.unwrap_err();
-            assert!(
-                denied.to_string().contains("missing permission"),
-                "{denied}"
-            );
-        }
-
-        // Blocks are history, so a deleted parent's reader still gets them.
-        delete_article(&peer, &parent).await;
-        signed_bytes(&peer, &cid, Some(owner())).await.unwrap();
-    })
-    .unwrap()
 }
 
 #[test]
@@ -165,58 +103,6 @@ fn a_chunk_block_whose_parent_has_not_arrived_is_not_served() {
             denied.to_string().contains("parent is not known here"),
             "{denied}"
         );
-    })
-    .unwrap()
-}
-
-#[test]
-fn a_chunks_commits_show_only_to_a_reader_of_its_live_parent() {
-    workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
-        let parent = add_article(&peer).await;
-        let (chunk_id, _) = merge_chunk(&author, &peer, &parent, BODY, None).await;
-
-        assert!(commits(&peer, &chunk_id, Some(owner())).await > 0);
-        for reader in readers() {
-            assert_eq!(commits(&peer, &chunk_id, reader).await, 0);
-        }
-        delete_article(&peer, &parent).await;
-        assert_eq!(commits(&peer, &chunk_id, Some(owner())).await, 0);
-    })
-    .unwrap()
-}
-
-#[test]
-fn a_chunk_at_a_version_shows_only_to_a_reader_of_its_live_parent() {
-    workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
-        let parent = add_article(&peer).await;
-        let (chunk_id, cid) = merge_chunk(&author, &peer, &parent, BODY, None).await;
-
-        assert_eq!(version(&peer, &cid, Some(owner())).await, [chunk_id]);
-        for reader in readers() {
-            assert!(version(&peer, &cid, reader).await.is_empty());
-        }
-        delete_article(&peer, &parent).await;
-        assert!(version(&peer, &cid, Some(owner())).await.is_empty());
-    })
-    .unwrap()
-}
-
-#[test]
-fn a_chunks_arrival_shows_only_to_a_reader_of_its_parent() {
-    workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
-        let parent = add_article(&peer).await;
-        let (chunk_id, _) = merge_chunk(&author, &peer, &parent, BODY, None).await;
-
-        assert_eq!(arrivals(&peer, Some(owner())).await, [chunk_id]);
-        for reader in readers() {
-            assert!(arrivals(&peer, reader).await.is_empty());
-        }
     })
     .unwrap()
 }

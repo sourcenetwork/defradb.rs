@@ -337,19 +337,15 @@ where
         ))
     })?;
     let block_result = &computed.block_result;
-    let gate = gate::create_gate(db, collection, doc, context).await?;
+    let gate = gate::create_gate(db, collection, doc).await?;
     let links = gate.derived.clone();
     let logged = db.relationships_logged();
     let doc_id = register_created_doc(
-        db.document_acp(),
-        context,
         stores.systemstore,
         stores.datastore,
         collection,
         computed.doc_short_id,
         block_result,
-        gate,
-        logged,
     )
     .await?;
     if let (true, Some(policy)) = (logged, collection.schema().policy.as_ref()) {

@@ -65,7 +65,7 @@ fn graphql_updates_page_each_committed_version_of_one_document() {
 #[test]
 fn hidden_updates_advance_page_without_disclosing_identity_or_cid() {
     workers::block_on(async {
-        use acp::DocumentACP;
+
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(
             &defra_core::RequestContext::ambient(),
@@ -142,7 +142,6 @@ fn graphql_creation_cursor_pages_and_docid_lookup() {
 #[test]
 fn hidden_arrivals_advance_page_without_disclosing_document_ids() {
     workers::block_on(async {
-        use acp::DocumentACP;
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(
             &defra_core::RequestContext::ambient(),

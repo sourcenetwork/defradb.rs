@@ -274,15 +274,11 @@ where
                 .to_string();
         }
         let doc_id = register_created_doc(
-            None,
-            self.context,
             &target.systemstore,
             &target.datastore,
             collection,
             identity.doc_short_id,
             &block,
-            Default::default(),
-            false,
         )
         .await?;
         doc.set_id(doc_id.clone());

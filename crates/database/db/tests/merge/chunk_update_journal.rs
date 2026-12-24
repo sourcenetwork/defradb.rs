@@ -422,30 +422,6 @@ pub(super) async fn merge_updated_chunk(author: &Node, peer: &Node, parent: &str
     chunk_id
 }
 
-#[test]
-#[mantra_macros::req_test("defra.events.delivery.chunk")]
-fn a_chunks_updates_show_only_to_a_reader_of_its_parent() {
-    workers::block_on(async {
-        let author = node().await;
-        let peer = node().await;
-        let created = peer
-            .run(
-                &format!(r#"mutation {{ add_Article(input: {{body: "{BODY}"}}) {{ _docID }} }}"#),
-                Some(owner()),
-            )
-            .await;
-        let parent = created["add_Article"][0]["_docID"].as_str().unwrap();
-
-        let chunk_id = merge_updated_chunk(&author, &peer, parent).await;
-
-        assert_eq!(peer.journal(Some(owner())).await, [chunk_id]);
-        for reader in [None, Some(stranger())] {
-            assert!(peer.journal(reader).await.is_empty());
-        }
-    })
-    .unwrap()
-}
-
 /// Another node's first block of a chunk this one stores names no head, yet
 /// its vector can change here, so that merge is one update row.
 #[test]

@@ -142,41 +142,7 @@ pub(crate) async fn check_doc_permission_as_acp(
     .await
 }
 
-/// Register a document with ACP after creation.
-///
-/// Only registers if:
-/// 1. Collection has a policy
-/// 2. Identity is provided
-///
-/// If collection has no policy or no identity is provided, the document
-/// remains unregistered (public).
-pub async fn register_doc_if_needed(
-    acp: &dyn DocumentACP,
-    identity: Option<&Did>,
-    collection: &CollectionVersion,
-    doc_id: &str,
-) -> crate::Result<()> {
-    register_doc_if_needed_acp(acp, identity, collection, doc_id)
-        .await
-        .map_err(crate::Error::DocumentAcp)
-}
-pub(crate) async fn register_doc_if_needed_acp(
-    acp: &dyn DocumentACP,
-    identity: Option<&Did>,
-    collection: &CollectionVersion,
-    doc_id: &str,
-) -> acp::Result<()> {
-    // Only register if collection has policy AND identity is provided
-    let (policy, did) = match (&collection.policy, identity) {
-        (Some(p), Some(id)) => (p, id),
-        _ => return Ok(()), // No policy or no identity = public document
-    };
-
-    acp.register_doc_object(did, &policy.id, &policy.resource_name, doc_id, &[])
-        .await
-}
-
-/// Register a branchable collection as an ACP object after creation.
+/// Check that a branchable collection's ACP object is not another's.
 ///
 /// Only registers if:
 /// 1. Collection is branchable
@@ -203,19 +169,12 @@ pub(crate) async fn register_collection_if_needed_acp(
     identity: Option<&Did>,
     collection: &CollectionVersion,
 ) -> acp::Result<()> {
-    let (Some(did), Some(policy)) = (
-        identity,
-        collection_to_register_acp(acp, identity, collection).await?,
-    ) else {
-        return Ok(());
-    };
-    acp.register_object(
-        did,
-        &policy.id,
-        &policy.resource_name,
-        &collection.collection_id,
-    )
-    .await
+    // The collection's object enters the view of its policy's log with the
+    // collection's version record (`collection::identity::view`), owned by
+    // the record's author: only an object another identity owns is refused.
+    collection_to_register_acp(acp, identity, collection)
+        .await
+        .map(|_| ())
 }
 
 /// The policy a branchable `collection` still needs its object registered
@@ -266,68 +225,6 @@ pub(crate) async fn collection_to_register_acp<'a>(
     }
 
     Ok(Some(policy))
-}
-
-/// Remove a document's ACP relations (owner, reader, updater, deleter) once
-/// its history is gone from the node. A delete keeps them: they still decide
-/// who reads the history the node retains.
-pub async fn unregister_doc_if_needed(
-    acp: &dyn DocumentACP,
-    collection: &CollectionVersion,
-    doc_id: &str,
-) -> crate::Result<()> {
-    unregister_doc_if_needed_acp(acp, collection, doc_id)
-        .await
-        .map_err(crate::Error::DocumentAcp)
-}
-pub(crate) async fn unregister_doc_if_needed_acp(
-    acp: &dyn DocumentACP,
-    collection: &CollectionVersion,
-    doc_id: &str,
-) -> acp::Result<()> {
-    // Only need to clean up if collection has policy
-    let policy = match &collection.policy {
-        Some(p) => p,
-        None => return Ok(()), // No policy = no ACP tuples to clean up
-    };
-
-    // Check if document is registered
-    if !acp
-        .is_doc_registered(&policy.id, &policy.resource_name, doc_id)
-        .await?
-    {
-        return Ok(()); // Not registered, nothing to clean up
-    }
-
-    // Delete all ACP tuples for this document
-    acp.unregister_doc_object(&policy.id, &policy.resource_name, doc_id)
-        .await
-}
-
-/// Remove the ACP objects of `doc_ids`, whose history the purge running in
-/// `acpstore`'s transaction removes from this node, so a document added again
-/// under the same DocID takes no earlier owner or grant. Only a provider that
-/// joins the transaction holds this node's objects; a remote provider's object
-/// is shared with the other nodes that still hold the document, and stays.
-pub(crate) async fn release_purged_doc_objects<'ids, I>(
-    acp: Option<&Arc<dyn DocumentACP>>,
-    acpstore: datastore::NamespaceView,
-    collection: &CollectionVersion,
-    doc_ids: I,
-) -> acp::Result<()>
-where
-    I: IntoIterator<Item = &'ids str>,
-{
-    if collection.policy.is_none() {
-        return Ok(());
-    }
-    let Some(scoped) = acp.and_then(|acp| acp.bind_transaction(acpstore)) else {
-        return Ok(());
-    };
-    for doc_id in doc_ids {
-        unregister_doc_if_needed_acp(&*scoped, collection, doc_id).await?;
-    }
-    Ok(())
 }
 
 /// ACP context for mutation operations.
@@ -381,17 +278,6 @@ impl AcpContext {
             .map_err(crate::Error::DocumentAcp)
     }
 
-    /// Register a document after creation.
-    pub async fn register_doc(
-        &self,
-        collection: &CollectionVersion,
-        doc_id: &str,
-    ) -> crate::Result<()> {
-        self.register_doc_acp(collection, doc_id)
-            .await
-            .map_err(crate::Error::DocumentAcp)
-    }
-
     /// Register a branchable collection after creation.
     pub async fn register_collection(&self, collection: &CollectionVersion) -> crate::Result<()> {
         self.register_collection_acp(collection)
@@ -414,14 +300,6 @@ impl AcpContext {
             self.node_identity.as_ref(),
         )
         .await
-    }
-
-    pub(crate) async fn register_doc_acp(
-        &self,
-        collection: &CollectionVersion,
-        doc_id: &str,
-    ) -> acp::Result<()> {
-        register_doc_if_needed_acp(self.acp.as_ref(), self.identity.did(), collection, doc_id).await
     }
 
     pub(crate) async fn register_collection_acp(

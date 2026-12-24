@@ -15,7 +15,7 @@ use std::sync::Arc;
 use acp::{
     DocumentACP, DocumentPermission, Identity, LocalDocumentACP, MemoryAcpStore,
     MemoryZanzibarStore, PermissionEngine, Policy, Relation, RelationExpression, Relationship,
-    Resource, Subject, ZanzibarDocumentACP, ZanzibarStore,
+    Resource, Subject, ZanzibarStore,
 };
 use zanzibar::Did;
 
@@ -340,136 +340,6 @@ fn test_wildcard_public_access() {
             .unwrap());
         assert!(engine
             .check("policy1", "document", "doc1", "viewer", &user2)
-            .await
-            .unwrap());
-    })
-    .unwrap()
-}
-
-// =============================================================================
-// ZanzibarDocumentACP Tests
-// =============================================================================
-
-#[test]
-fn test_zanzibar_document_acp_basic() {
-    workers::block_on(async {
-        let store = Arc::new(MemoryZanzibarStore::new());
-        let acp = ZanzibarDocumentACP::new(store);
-
-        let owner = test_did();
-        let owner_id = to_idid(&owner);
-
-        // Register document
-        acp.register_doc_object(&owner_id, "policy1", "documents", "doc1", &[])
-            .await
-            .unwrap();
-
-        // Check registration
-        assert!(acp
-            .is_doc_registered("policy1", "documents", "doc1")
-            .await
-            .unwrap());
-
-        // Owner has all permissions
-        let identity = Identity::Authenticated(owner_id);
-
-        assert!(acp
-            .check_doc_access(
-                &identity,
-                DocumentPermission::Read,
-                "policy1",
-                "documents",
-                "doc1",
-            )
-            .await
-            .unwrap());
-        assert!(acp
-            .check_doc_access(
-                &identity,
-                DocumentPermission::Update,
-                "policy1",
-                "documents",
-                "doc1",
-            )
-            .await
-            .unwrap());
-        assert!(acp
-            .check_doc_access(
-                &identity,
-                DocumentPermission::Delete,
-                "policy1",
-                "documents",
-                "doc1",
-            )
-            .await
-            .unwrap());
-    })
-    .unwrap()
-}
-
-#[test]
-fn test_zanzibar_document_acp_sharing() {
-    workers::block_on(async {
-        let store = Arc::new(MemoryZanzibarStore::new());
-        let acp = ZanzibarDocumentACP::new(store);
-
-        let owner = test_did();
-        let reader = test_did2();
-        let owner_id = to_idid(&owner);
-        let reader_id = to_idid(&reader);
-
-        // Register document (use collection1 as policy_id for simplicity)
-        acp.register_doc_object(&owner_id, "collection1", "collection1", "doc1", &[])
-            .await
-            .unwrap();
-
-        // Reader cannot access yet
-        let reader_identity = Identity::Authenticated(reader_id.clone());
-        assert!(!acp
-            .check_doc_access(
-                &reader_identity,
-                DocumentPermission::Read,
-                "collection1",
-                "collection1",
-                "doc1",
-            )
-            .await
-            .unwrap());
-
-        // Owner shares with reader
-        acp.add_actor_relationship(
-            &owner_id,
-            &reader_id,
-            "collection1",
-            "collection1",
-            "doc1",
-            "reader",
-            &[],
-        )
-        .await
-        .unwrap();
-
-        // Reader can now read
-        assert!(acp
-            .check_doc_access(
-                &reader_identity,
-                DocumentPermission::Read,
-                "collection1",
-                "collection1",
-                "doc1",
-            )
-            .await
-            .unwrap());
-
-        // Reader still cannot update
-        assert!(!acp
-            .check_doc_access(
-                &reader_identity,
-                DocumentPermission::Update,
-                "collection1",
-                "collection1",
-                "doc1",
-            )
             .await
             .unwrap());
     })

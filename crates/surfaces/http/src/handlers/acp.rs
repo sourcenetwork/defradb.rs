@@ -35,13 +35,13 @@ pub struct PolicyInfo {
     pub resources: Option<serde_json::Value>,
 }
 
-impl From<&acp::Policy> for PolicyInfo {
-    fn from(policy: &acp::Policy) -> Self {
+impl From<&acp::DacPolicy> for PolicyInfo {
+    fn from(policy: &acp::DacPolicy) -> Self {
         Self {
             id: policy.id.clone(),
             name: Some(policy.name.clone()),
-            description: policy.attributes.get("description").cloned(),
-            resources: serde_json::to_value(&policy.resources).ok(),
+            description: (!policy.description.is_empty()).then(|| policy.description.clone()),
+            resources: Some(policy.resources_json()),
         }
     }
 }

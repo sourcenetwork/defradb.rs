@@ -19,9 +19,6 @@ pub struct CreateGate {
     pub gated: bool,
     /// One per bound field with a non-null value, in field order.
     pub derived: Vec<DerivedRelationship>,
-    /// The resource's `create`, joined to its `weak_create` when it has one,
-    /// decided over `derived`, when `gated`.
-    pub create: Option<String>,
 }
 
 /// Why a create gate could not be derived: the policy does not match the
@@ -58,7 +55,7 @@ pub enum CreateGateError {
 pub fn create_gate(
     version: &CollectionVersion,
     doc: &Document,
-    policy: Option<&acp::Policy>,
+    policy: Option<&acp::DacPolicy>,
 ) -> crate::Result<CreateGate> {
     create_gate_of(
         version,
@@ -82,7 +79,7 @@ impl<F> CreateGateField for F where F: Fn(&str) -> Option<String> {}
 pub fn create_gate_of(
     version: &CollectionVersion,
     field: impl CreateGateField,
-    policy: Option<&acp::Policy>,
+    policy: Option<&acp::DacPolicy>,
 ) -> crate::Result<CreateGate> {
     let (Some(described), Some(policy)) = (version.policy.as_ref(), policy) else {
         return Ok(CreateGate::default());
@@ -95,46 +92,28 @@ pub fn create_gate_of(
         }
         .into());
     }
-    let resource = policy
-        .get_resource(&described.resource_name)
-        .ok_or_else(|| CreateGateError::MissingResource {
+    if policy.resource(&described.resource_name).is_none() {
+        return Err(CreateGateError::MissingResource {
             policy_id: policy.id.clone(),
             resource: described.resource_name.clone(),
-        })?;
+        }
+        .into());
+    }
     let derived = query::derived_relationships::derived_relationships(
         version,
         |binding: &schema::PolicyBinding<'_>| field(&binding.id_field.name),
         |binding: &schema::PolicyBinding<'_>| {
-            resource
-                .get_relation(binding.policy_relation)
-                .and_then(|relation| match &relation.subject_restriction {
-                    Some(acp::SubjectRestriction::EntitySet { resource, relation })
-                        if relation.is_empty() =>
-                    {
-                        Some(resource.clone())
-                    }
-                    _ => None,
-                })
+            policy
+                .link_target(&described.resource_name, binding.policy_relation)
+                .map(str::to_owned)
                 .ok_or_else(|| CreateGateError::UnboundRelation {
                     resource: described.resource_name.clone(),
                     relation: binding.policy_relation.to_owned(),
                 })
         },
     )?;
-    let gated = resource.is_create_gated();
     Ok(CreateGate {
-        gated,
+        gated: policy.create_gated(&described.resource_name),
         derived,
-        create: gated.then(|| admitting(resource)).flatten(),
-    })
-}
-
-/// What admits a create: `create`, or `weak_create` beside it. Whether the
-/// create is final is not decided here.
-fn admitting(resource: &acp::Resource) -> Option<String> {
-    let create = resource.collection_create.as_deref()?;
-    Some(match resource.collection_weak_create.as_deref() {
-        Some(weak) => format!("({create}) + ({weak})"),
-        None => create.to_owned(),
     })
 }

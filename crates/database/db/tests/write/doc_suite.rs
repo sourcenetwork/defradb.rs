@@ -1,7 +1,6 @@
 use crate::common::fixture::make_test_db_with_bus;
 use crate::common::owned::in_txn;
 use crate::common::schema::{parsed, test_collection, TEST_COLLECTION_SDL};
-use acp::DocumentACP;
 use db::database::DB;
 use db::index::IndexManager;
 use db::txn::registry::DbTransactionRegistry;
@@ -1081,59 +1080,6 @@ fn create_in_tx_publishes_event_on_commit() {
             !update.block.is_empty(),
             "block bytes should be populated (matches Go's sendUpdate)"
         );
-    })
-    .unwrap()
-}
-
-#[test]
-fn auto_commit_create_registers_acp_before_publishing_update() {
-    workers::block_on(async {
-        let (db, bus) = make_test_db_with_bus().await;
-        db.add_collection(
-            &defra_core::RequestContext::ambient(),
-            r#"type TestDoc @policy(id: "policy1", resource: "test-docs") { x: Int }"#,
-        )
-        .await
-        .expect("schema");
-
-        let acp: Arc<dyn DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
-            acp::PersistentZanzibarStore::from_store(db.store().clone()),
-        )));
-        db.set_document_acp(acp.clone());
-        let mutator = db::AutoCommitMutator::new(db);
-        let mut sub = bus.subscribe(&[EventName::Update]);
-        let owner = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
-        let create = workers::spawn(
-            Some(crate::common::worker_io::pool()),
-            "test",
-            move || async move {
-                defra_core::signing::scope_broadcast_creator_did(
-                    Some(owner.to_string()),
-                    mutator.create(
-                        "TestDoc",
-                        Document::from_json_str(r#"{"x": 1}"#, test_collection()).expect("doc"),
-                    ),
-                )
-                .await
-            },
-        )
-        .unwrap();
-
-        let message = workers::timeout(std::time::Duration::from_secs(1), sub.recv())
-            .await
-            .expect("event arrived within timeout")
-            .expect("subscription not closed");
-        let doc_id = message.as_update().expect("update").doc_id.clone();
-        assert!(acp
-            .is_doc_registered("policy1", "test-docs", &doc_id)
-            .await
-            .expect("registration check at event delivery"));
-        let created = create.await.expect("create task").expect("create");
-        assert_eq!(doc_id, created.doc_id.to_string());
-        assert!(acp
-            .is_doc_registered("policy1", "test-docs", &created.doc_id.to_string())
-            .await
-            .expect("registration check"));
     })
     .unwrap()
 }

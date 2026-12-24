@@ -252,10 +252,9 @@ where
             .map_err(|error| DocAcpError::Acp(error).into())
     }
 
-    /// An autocommit change: checked in Go's order, then made in a
-    /// transaction of its own by a provider that joins transactions, or
-    /// through a remote provider directly. Whether the relationship existed
-    /// (an add) or was found (a delete).
+    /// An autocommit change: checked in Go's order, then recorded in the
+    /// policy's relationship log in a transaction of its own. Whether the
+    /// relationship existed (an add) or was found (a delete).
     async fn apply(
         &self,
         context: &RequestContext,
@@ -264,57 +263,7 @@ where
         change: ChangeKind,
     ) -> Result<bool> {
         let delete = matches!(change, ChangeKind::Delete);
-        if self.provider.supports_transactions() {
-            return self
-                .autocommit(context, identity, relationship, delete)
-                .await;
-        }
-
-        let DocRelationship {
-            collection,
-            doc_id,
-            relation,
-            target,
-        } = relationship;
-        let (requestor, resolved) = self
-            .requestor(change, identity, collection, [doc_id, relation, target])
-            .await?;
-        let wrap = change.wrap();
-
-        // Local ACP relationships are node-local (matches Go): a change is
-        // not propagated to peers.
-        let provider = std::sync::Arc::clone(&self.provider);
-        if delete {
-            return provider
-                .delete_relationship(
-                    &requestor,
-                    resolved.target,
-                    &resolved.policy_id,
-                    &resolved.resource_name,
-                    doc_id,
-                    relation,
-                    &resolved.managing_relations,
-                )
-                .await
-                .map_err(|error| wrap(error.into()));
-        }
-        let added = provider
-            .add_relationship(
-                &requestor,
-                resolved.target,
-                &resolved.policy_id,
-                &resolved.resource_name,
-                doc_id,
-                relation,
-                &resolved.managing_relations,
-            )
+        self.autocommit(context, identity, relationship, delete)
             .await
-            .map_err(|error| wrap(error.into()))?;
-        if added {
-            settle::publish_document_update(self.registry.db(), &resolved.collection_id, doc_id)
-                .await;
-        }
-        // Go returns ExistedAlready; `added` is its inverse.
-        Ok(!added)
     }
 }

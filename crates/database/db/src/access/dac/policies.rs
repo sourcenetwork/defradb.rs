@@ -1,22 +1,39 @@
-//! Where a node's DAC policies live.
+//! Where a node's DAC policies live: each policy's record, its genesis text,
+//! kept beside the views of the policies' relationship logs.
 
 use std::sync::Arc;
 
-use acp::{Policy, StorePolicyOptions, ZanzibarStore};
-use async_trait::async_trait;
+use acp::zanzibar::store::TransactionZanzibarStore;
+use acp::{DacPolicy, ZanzibarStore};
+
+use rapidhash::fast::RandomState;
+use regolith::sync::HopscotchMap;
 
 use super::error::DacPolicyError;
 
-/// A node's DAC policies, kept in its local Zanzibar store.
+/// A node's DAC policies, kept in its own store.
 #[derive(Clone)]
 pub struct DacPolicies {
     store: Arc<dyn ZanzibarStore>,
+    /// Policies read so far. A policy ID names one genesis, so an entry
+    /// never changes.
+    read: Arc<HopscotchMap<String, Arc<DacPolicy>, RandomState>>,
+}
+
+fn unread(policy_id: &str, reason: impl std::fmt::Display) -> DacPolicyError {
+    DacPolicyError::Lookup {
+        source: acp::Error::Storage(reason.to_string()).into(),
+        policy_id: policy_id.to_owned(),
+    }
 }
 
 impl DacPolicies {
-    /// Policies kept in the local ACP's `store`.
+    /// Policies kept in the node's `store`.
     pub fn local(store: Arc<dyn ZanzibarStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            read: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
+        }
     }
 
     /// Go's name for the ACP, as its errors carry it.
@@ -33,59 +50,53 @@ impl DacPolicies {
         self.store.supports_transactions()
     }
 
-    /// Store `policy` outside any transaction, checked as a document policy
-    /// must be: for a store that cannot join one.
-    pub(crate) async fn keep(&self, policy: &Policy) -> Result<(), String> {
-        self.store
-            .store_policy_with_options(policy, &engine_options())
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    /// Replace the body of `policy` outside any transaction.
-    pub(crate) async fn replace(&self, policy: &Policy) -> Result<(), String> {
-        self.store
-            .replace_policy(policy)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-
-    /// The policy `policy_id`; `Ok(None)` when the node holds none.
-    pub async fn get(&self, policy_id: &str) -> crate::Result<Option<Policy>> {
-        self.store
-            .get_policy(policy_id)
-            .await
-            .map_err(|source| DacPolicyError::Lookup {
-                source: acp::Error::Scope(source).into(),
-                policy_id: policy_id.to_owned(),
-            })
-            .map_err(Into::into)
-    }
-
-    /// Every policy the node holds locally.
-    pub async fn list(&self) -> crate::Result<Vec<Policy>> {
+    /// The policy `policy_id` with genesis `text`, as read once.
+    pub(crate) fn record(
+        &self,
+        policy_id: &str,
+        text: &str,
+    ) -> Result<Arc<DacPolicy>, DacPolicyError> {
+        if let Some(read) = self.read.get(policy_id) {
+            return Ok(read);
+        }
+        let policy = DacPolicy::from_text(policy_id, text).map_err(|e| unread(policy_id, e))?;
         Ok(self
-            .store
-            .list_policies()
-            .await
-            .map_err(|e| DacPolicyError::List(e.to_string()))?)
+            .read
+            .get_or_insert(policy_id.to_owned(), Arc::new(policy)))
     }
-}
 
-/// The checks a document policy is stored with.
-pub(crate) fn engine_options() -> StorePolicyOptions {
-    StorePolicyOptions::new()
-        .with_validation()
-        .with_dpi_enforcement()
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl acp::PolicyLookup for DacPolicies {
-    async fn get_policy(&self, policy_id: &str) -> acp::Result<Option<Policy>> {
-        self.get(policy_id)
+    /// The policy `policy_id` as the transaction of `view` sees it;
+    /// `Ok(None)` when the node holds none.
+    pub(crate) async fn get_in(
+        &self,
+        view: &TransactionZanzibarStore,
+        policy_id: &str,
+    ) -> Result<Option<Arc<DacPolicy>>, DacPolicyError> {
+        if let Some(read) = self.read.get(policy_id) {
+            return Ok(Some(read));
+        }
+        let Some(text) = view
+            .dac_policy_text(policy_id)
             .await
-            .map_err(|error| acp::Error::PolicyLookup(error.to_string()))
+            .map_err(|e| unread(policy_id, e))?
+        else {
+            return Ok(None);
+        };
+        self.record(policy_id, &text).map(Some)
+    }
+
+    /// Every policy the transaction of `view` holds, by ID.
+    pub(crate) async fn list_in(
+        &self,
+        view: &TransactionZanzibarStore,
+    ) -> Result<Vec<Arc<DacPolicy>>, DacPolicyError> {
+        let texts = view
+            .dac_policy_texts()
+            .await
+            .map_err(|e| DacPolicyError::List(e.to_string()))?;
+        texts
+            .iter()
+            .map(|(id, text)| self.record(id, text))
+            .collect()
     }
 }

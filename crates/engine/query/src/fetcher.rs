@@ -368,7 +368,7 @@ pub trait DocFetcher: MaybeSendSync {
     }
 
     /// Read a DAC policy through the same transaction as its relationships.
-    async fn transaction_dac_policy(&self, _id: &str) -> Result<Option<acp::Policy>> {
+    async fn transaction_dac_policy(&self, _id: &str) -> Result<Option<acp::DacPolicy>> {
         Ok(None)
     }
 

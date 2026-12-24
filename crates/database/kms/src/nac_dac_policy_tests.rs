@@ -8,16 +8,6 @@ struct FakeDac {
 }
 #[async_trait::async_trait]
 impl acp::DocumentACP for FakeDac {
-    async fn register_doc_object(
-        &self,
-        _: &identity::Did,
-        _: &str,
-        _: &str,
-        _: &str,
-        _relationships: &[acp::DerivedRelationship],
-    ) -> acp::Result<()> {
-        Ok(())
-    }
     async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> acp::Result<bool> {
         Ok(true)
     }
@@ -31,33 +21,6 @@ impl acp::DocumentACP for FakeDac {
     ) -> acp::Result<bool> {
         Ok(self.allow)
     }
-    async fn add_actor_relationship(
-        &self,
-        _: &identity::Did,
-        _: &identity::Did,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &[String],
-    ) -> acp::Result<bool> {
-        Ok(true)
-    }
-    async fn delete_actor_relationship(
-        &self,
-        _: &identity::Did,
-        _: &identity::Did,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &[String],
-    ) -> acp::Result<bool> {
-        Ok(true)
-    }
-    async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> acp::Result<()> {
-        Ok(())
-    }
 }
 
 struct BranchableDac {
@@ -68,16 +31,6 @@ struct BranchableDac {
 }
 #[async_trait::async_trait]
 impl acp::DocumentACP for BranchableDac {
-    async fn register_doc_object(
-        &self,
-        _: &identity::Did,
-        _: &str,
-        _: &str,
-        _: &str,
-        _relationships: &[acp::DerivedRelationship],
-    ) -> acp::Result<()> {
-        Ok(())
-    }
     async fn is_doc_registered(&self, _: &str, _: &str, object_id: &str) -> acp::Result<bool> {
         Ok((object_id == "col-1" && self.collection_registered)
             || (object_id == "d1" && self.doc_registered))
@@ -92,33 +45,6 @@ impl acp::DocumentACP for BranchableDac {
     ) -> acp::Result<bool> {
         Ok((object_id == "col-1" && self.collection_granted)
             || (object_id == "d1" && self.doc_granted))
-    }
-    async fn add_actor_relationship(
-        &self,
-        _: &identity::Did,
-        _: &identity::Did,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &[String],
-    ) -> acp::Result<bool> {
-        Ok(true)
-    }
-    async fn delete_actor_relationship(
-        &self,
-        _: &identity::Did,
-        _: &identity::Did,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &[String],
-    ) -> acp::Result<bool> {
-        Ok(true)
-    }
-    async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> acp::Result<()> {
-        Ok(())
     }
 }
 

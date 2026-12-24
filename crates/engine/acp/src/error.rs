@@ -60,6 +60,15 @@ pub enum Error {
     #[error("transferring an object's ownership is unsupported by this backend")]
     UnsupportedTransfer,
 
+    /// A document's ownership cannot move: the log has no operation for it.
+    #[error("transferring the ownership of document {doc_id} is not supported: its owner is the author of its create in the relationship log of policy {policy_id}, which has no operation that moves ownership")]
+    OwnerTransferRefused { doc_id: String, policy_id: String },
+
+    /// The document ACP was asked outside a transaction of the node's own
+    /// store, where no view of a policy's relationship log can be read.
+    #[error("document access needs the node's own store, where the view of each policy's relationship log is kept")]
+    NoLogView,
+
     /// A document of a policy's relationship log is bound to its creator.
     #[error("document {0} is bound to its creator: its ownership cannot be given to another")]
     BoundToCreator(String),

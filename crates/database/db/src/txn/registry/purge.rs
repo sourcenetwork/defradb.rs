@@ -39,13 +39,7 @@ where
                 let collection =
                     collection.ok_or_else(|| Error::CollectionNotFound(name.clone()))?;
                 txn.validate_collection_for_write(&collection).await?;
-                db.purge_documents(
-                    txn,
-                    &collection,
-                    &doc_ids,
-                    crate::collection::ops::purge::AcpObjects::Release,
-                )
-                .await
+                db.purge_documents(txn, &collection, &doc_ids).await
             })
         })
         .await

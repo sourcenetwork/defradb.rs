@@ -661,7 +661,7 @@ where
     async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> crate::Result<Vec<acp::Policy>> {
+    ) -> crate::Result<Vec<acp::DacPolicy>> {
         self.registry.list_dac_policies_as(context).await
     }
 
@@ -669,7 +669,7 @@ where
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> crate::Result<Option<acp::Policy>> {
+    ) -> crate::Result<Option<acp::DacPolicy>> {
         self.registry.get_dac_policy_as(context, policy_id).await
     }
 

@@ -51,56 +51,6 @@ fn batch_create_publishes_event_on_commit() {
 }
 
 #[test]
-fn batch_create_registers_its_document_before_its_ordered_event() {
-    workers::block_on(async {
-        let (db, bus) = make_test_db_with_bus().await;
-        db.add_collection(
-            &defra_core::RequestContext::ambient(),
-            r#"type TestDoc @policy(id: "policy1", resource: "test-docs") { x: Int }"#,
-        )
-        .await
-        .expect("schema");
-
-        let acp: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
-            acp::PersistentZanzibarStore::from_store(db.store().clone()),
-        )));
-        db.set_document_acp(acp.clone());
-        let txn = db.new_txn(false).await.expect("new_txn");
-        let mutator = Arc::new(BatchMutator::new(Arc::clone(&db), Arc::new(txn)).await);
-        let mut sub = bus.subscribe(&[EventName::Update]);
-        let owner = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
-        let result = defra_core::signing::scope_broadcast_creator_did(
-            Some(owner.to_string()),
-            mutator.create(
-                "TestDoc",
-                Document::from_json_str(r#"{"x": 1}"#, test_collection()).expect("doc"),
-            ),
-        )
-        .await
-        .expect("create");
-
-        let commit = workers::spawn(
-            Some(crate::common::worker_io::pool()),
-            "test",
-            move || async move { mutator.commit().await },
-        )
-        .unwrap();
-        let message = workers::timeout(std::time::Duration::from_secs(1), sub.recv())
-            .await
-            .expect("event arrived within timeout")
-            .expect("subscription not closed");
-        let doc_id = message.as_update().expect("update").doc_id.clone();
-        assert_eq!(doc_id, result.doc_id.to_string());
-        assert!(acp
-            .is_doc_registered("policy1", "test-docs", &doc_id)
-            .await
-            .expect("registration check at event delivery"));
-        commit.await.expect("commit task").expect("commit");
-    })
-    .unwrap()
-}
-
-#[test]
 fn batch_delete_missing_doc_publishes_no_event_and_writes_no_block() {
     workers::block_on(async {
         // DeleteNode treats existed==false as a no-op; the mutator must not

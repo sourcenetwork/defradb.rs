@@ -6,6 +6,7 @@
 //! steps an [`Evaluation`] and answers each read it asks for from the view,
 //! in the transaction or snapshot whose rows the decision is about.
 
+pub mod document;
 mod keys;
 mod models;
 mod reads;
@@ -15,7 +16,11 @@ use acp_rs::domain::{Actor, Object, RelationName};
 use acp_rs::eval::{Evaluation, Limits, Step};
 use acp_rs::policy::Compiled;
 
-pub(crate) use keys::{grant_key, grants_prefix, model_key, models_prefix, text_key};
+pub use keys::POLICY_RECORDS;
+pub(crate) use keys::{
+    grant_key, grants_prefix, home_key, homes_prefix, inert_key, inert_prefix, model_key,
+    models_prefix, policy_record_key, text_key,
+};
 pub use models::ModelChoice;
 pub(crate) use models::Models;
 pub(crate) use subject::subject;
@@ -44,9 +49,44 @@ pub async fn holds(
     permission: &str,
     actor: &Actor,
 ) -> Result<bool> {
-    let reads = reads::ViewReads { store, policy_id };
     let permission = RelationName::new(permission);
-    let mut evaluation = Evaluation::check(compiled, limits, object, &permission, actor);
+    run(
+        store,
+        policy_id,
+        Evaluation::check(compiled, limits, object, &permission, actor),
+    )
+    .await
+}
+
+/// Whether `actor` may grant and revoke `relation` on `object` under
+/// `compiled`: owns it, or holds a relation that manages `relation`
+/// (acp.rs's `check_management`).
+///
+/// # Errors
+/// As [`holds`]; an evaluation error for a relation the resource lacks.
+pub async fn manages(
+    store: &TransactionZanzibarStore,
+    policy_id: &str,
+    compiled: &Compiled,
+    object: &Object,
+    relation: &str,
+    actor: &Actor,
+) -> Result<bool> {
+    let relation = RelationName::new(relation);
+    run(
+        store,
+        policy_id,
+        Evaluation::check_management(compiled, LIMITS, object, &relation, actor),
+    )
+    .await
+}
+
+async fn run(
+    store: &TransactionZanzibarStore,
+    policy_id: &str,
+    mut evaluation: Evaluation<'_, bool>,
+) -> Result<bool> {
+    let reads = reads::ViewReads { store, policy_id };
     loop {
         match evaluation.step() {
             Step::Done(result) => return Ok(result?),

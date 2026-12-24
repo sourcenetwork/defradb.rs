@@ -1,13 +1,12 @@
 //! Publishing a policy revision: the genesis when a policy is added, a later
 //! revision when its owner revises it. Everything outside the store (the
 //! checks, the signature) is done before the transaction, which only writes
-//! the revision's block and index entry, and the policy the permission engine
-//! reads for a genesis.
+//! the revision's block and index entry, and for a genesis the policy's
+//! record.
 
 use std::sync::Arc;
 
 use acp::policy_text::{self, Policy as DocumentPolicy};
-use acp::{Policy, ZanzibarStore as _};
 use cid::Cid;
 use defra_core::RequestContext;
 use storage::corekv::Store;
@@ -64,15 +63,14 @@ impl<S> DB<S>
 where
     S: Store + 'static,
 {
-    /// Sign the genesis of `built`, defined by the text `definition` with the
-    /// owner's `nonce`, and store it with the policy the engine reads. The
-    /// policy's ID becomes the one derived from the genesis.
+    /// Sign the genesis defined by the text `definition` with the owner's
+    /// `nonce`, and store it with the policy's record. The policy's ID is the
+    /// one derived from the genesis.
     pub(super) async fn publish_genesis(
         self: &Arc<Self>,
         context: &RequestContext,
         definition: &str,
         nonce: &str,
-        mut built: Policy,
     ) -> Result<String, DacPolicyError> {
         let publisher = self.record_publisher(context)?;
         let genesis = PolicyRevision::sign(
@@ -80,45 +78,29 @@ where
             &publisher.signer,
         )?;
         let (cid, bytes) = genesis.block()?;
-        built.id = policy_id(&cid, nonce);
-        let policies = self
-            .dac_policies()
-            .cloned()
-            .ok_or(DacPolicyError::AcpNotAvailable)?;
-        let joined = policies.joins_transactions();
-        let policy = built.clone();
+        let id = policy_id(&cid, nonce);
+        self.dac_policies().ok_or(DacPolicyError::AcpNotAvailable)?;
+        let definition = definition.to_owned();
+        let policy = id.clone();
         self.transact_db(move |txn| {
-            let (policy, bytes) = (policy.clone(), bytes.clone());
+            let (policy, bytes, definition) = (policy.clone(), bytes.clone(), definition.clone());
             Box::pin(async move {
                 put_revision(
                     &txn.systemstore()?,
                     &txn.blockstore()?,
-                    &policy.id,
+                    &policy,
                     &cid,
                     &bytes,
                 )
                 .await?;
-                if !joined {
-                    return Ok(());
-                }
                 acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?)
-                    .store_policy_with_options(&policy, &super::policies::engine_options())
+                    .keep_dac_policy(&policy, &definition)
                     .await
                     .map_err(|e| Error::Other(e.to_string()))
             })
         })
         .await?;
-        if !joined {
-            policies
-                .keep(&built)
-                .await
-                .map_err(|e| DacPolicyError::AddFailed {
-                    source: e.into(),
-                    acp: policies.kind(),
-                    creator: context.identity().unwrap_or_default().to_owned(),
-                })?;
-        }
-        Ok(built.id)
+        Ok(id)
     }
 
     /// The revisions of `policy_id` the node holds, settled by the fork rule.

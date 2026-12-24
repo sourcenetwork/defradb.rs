@@ -1,9 +1,8 @@
-//! The `collection` section of a policy resource: parsed, kept, never
-//! evaluated by the local engine, and invisible to policies without it.
+//! The `collection` section of a policy resource: parsed, kept in the
+//! policy's record, and invisible to policies without it.
 
 use acp::policy_text::checked;
-use acp::policy_yaml::{build_policy, generate_policy_id};
-use acp::{validate_relation_binding, Policy};
+use acp::{validate_relation_binding, DacPolicy};
 
 const WITHOUT: &str = r#"
 name: library
@@ -43,78 +42,49 @@ fn with_create(create: &str) -> String {
     format!("{WITHOUT}    collection:\n      create: {create}\n")
 }
 
-fn built(yaml: &str) -> Policy {
-    let parsed = checked(yaml).unwrap();
-    build_policy(&parsed, 1).unwrap()
+fn built(yaml: &str) -> DacPolicy {
+    checked(yaml).unwrap();
+    DacPolicy::from_text("library", yaml).unwrap()
 }
 
 #[test]
-fn a_policy_without_the_section_parses_and_builds_as_before() {
+fn a_policy_without_the_section_parses_as_before() {
     let parsed = checked(WITHOUT).unwrap();
     assert!(parsed
         .resources
         .iter()
         .all(|resource| resource.collection.is_empty()));
-    let policy = build_policy(&parsed, 1).unwrap();
-    for resource in &policy.resources {
-        assert_eq!(resource.collection_create, None);
-        assert!(!resource.is_create_gated());
-    }
-    let json = serde_json::to_string(&policy).unwrap();
+    let policy = built(WITHOUT);
+    assert!(!policy.create_gated("book"));
+    assert!(!policy.create_gated("author"));
+    let json = policy.resources_json().to_string();
     assert!(!json.contains("collection_create"), "{json}");
 }
 
 #[test]
-fn the_section_round_trips_through_the_stored_policy() {
+fn the_section_is_kept_in_the_record() {
     let policy = built(&with_create("author->publish"));
-    let json = serde_json::to_vec(&policy).unwrap();
-    let stored: Policy = serde_json::from_slice(&json).unwrap();
-    let book = stored.get_resource("book").unwrap();
-    assert_eq!(book.collection_create.as_deref(), Some("author->publish"));
-    assert!(book.is_create_gated());
-    let author = stored.get_resource("author").unwrap();
-    assert_eq!(author.collection_create, None);
-    assert!(!author.is_create_gated());
+    assert!(policy.create_gated("book"));
+    assert!(!policy.create_gated("author"));
+    let json = policy.resources_json().to_string();
+    assert!(
+        json.contains(r#""collection_create":"author->publish""#),
+        "{json}"
+    );
 }
 
 #[test]
 fn an_explicit_anyone_is_kept_and_not_gated() {
     let policy = built(&with_create(r#""*""#));
-    let book = policy.get_resource("book").unwrap();
-    assert_eq!(book.collection_create.as_deref(), Some("*"));
-    assert!(!book.is_create_gated());
+    assert!(!policy.create_gated("book"));
+    let json = policy.resources_json().to_string();
+    assert!(json.contains(r#""collection_create":"*""#), "{json}");
 }
 
 #[test]
 fn an_empty_section_is_no_create() {
     let yaml = format!("{WITHOUT}    collection: {{}}\n");
-    let policy = built(&yaml);
-    assert!(!policy.get_resource("book").unwrap().is_create_gated());
-}
-
-#[test]
-fn the_section_leaves_the_engine_model_unchanged() {
-    let without = built(WITHOUT);
-    let with = built(&with_create("author->publish"));
-    for (a, b) in without.resources.iter().zip(&with.resources) {
-        assert_eq!(
-            serde_json::to_value(&a.relations).unwrap(),
-            serde_json::to_value(&b.relations).unwrap()
-        );
-    }
-}
-
-#[test]
-fn a_policy_id_moves_only_with_a_present_create() {
-    let without = checked(WITHOUT).unwrap();
-    let empty = checked(&format!("{WITHOUT}    collection: {{}}\n")).unwrap();
-    let gated = checked(&with_create("author->publish")).unwrap();
-    let open = checked(&with_create(r#""*""#)).unwrap();
-    let id = |parsed| generate_policy_id(parsed, 1);
-    assert_eq!(id(&without), id(&empty));
-    assert_ne!(id(&without), id(&gated));
-    assert_ne!(id(&without), id(&open));
-    assert_ne!(id(&gated), id(&open));
+    assert!(!built(&yaml).create_gated("book"));
 }
 
 #[test]

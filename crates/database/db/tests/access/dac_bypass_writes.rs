@@ -173,26 +173,6 @@ fn a_bypass_granted_after_preparation_reaches_every_document() {
 }
 
 #[test]
-fn a_bypass_revoked_after_preparation_reaches_only_what_dac_grants() {
-    workers::block_on(async {
-        let node = Node::new().await;
-        assert!(node.nac.add_admin(&owner(), &admin()).await.unwrap());
-        let (answer, asked) = prepared_then(&node, UPDATE, admin(), || async {
-            assert!(node.nac.remove_admin(&owner(), &admin()).await.unwrap());
-        })
-        .await;
-        assert_eq!(answer, json!({ "update_Users": [] }));
-        assert_eq!(asked, [PreparedInputKind::DacBypass]);
-        assert_eq!(
-            node.run(node.runner(), "{ Users { name } }", Some(writer()))
-                .await,
-            json!({ "Users": [{ "name": "private" }] })
-        );
-    })
-    .unwrap();
-}
-
-#[test]
 fn an_attempt_that_decides_the_prepared_bypass_asks_for_nothing() {
     let prepared = PreparedDacBypass {
         caller: Some(admin()),

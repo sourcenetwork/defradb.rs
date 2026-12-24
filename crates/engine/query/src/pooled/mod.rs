@@ -334,7 +334,7 @@ impl QueryExecutor for PooledExecutor {
     async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> crate::Result<Vec<acp::Policy>> {
+    ) -> crate::Result<Vec<acp::DacPolicy>> {
         self.inner.list_dac_policies_as(context).await
     }
 
@@ -342,7 +342,7 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> crate::Result<Option<acp::Policy>> {
+    ) -> crate::Result<Option<acp::DacPolicy>> {
         self.inner.get_dac_policy_as(context, policy_id).await
     }
 

@@ -1073,43 +1073,6 @@ where
             );
         }
 
-        // A provider that cannot join the transaction registers a create's
-        // documents once the plan made them.
-        if !self.acp.supports_transactions()
-            && !mutator.manages_external_acp_hooks()
-            && matches!(mutation.mutation_type, MutationType::Add)
-        {
-            if let (Some(policy), Some(identity_did)) =
-                (collection.policy.as_ref(), caller_identity.as_ref())
-            {
-                for result in &results {
-                    if let Some(doc_id) = result.get("_docID").and_then(|value| value.as_str()) {
-                        if !self
-                            .acp
-                            .is_doc_registered(&policy.id, &policy.resource_name, doc_id)
-                            .await
-                            .map_err(|error| {
-                                QueryError::acp_registration_check_failed(doc_id, error)
-                            })?
-                        {
-                            self.acp
-                                .register_doc_object(
-                                    identity_did,
-                                    &policy.id,
-                                    &policy.resource_name,
-                                    doc_id,
-                                    &[],
-                                )
-                                .await
-                                .map_err(|error| {
-                                    QueryError::acp_registration_failed(doc_id, error)
-                                })?;
-                        }
-                    }
-                }
-            }
-        }
-
         // Enrich results with _version data if requested.
         // _version is a nested select (Requestable::Select) that returns commit history.
         // This must happen after ACP blocks which also need _docID.

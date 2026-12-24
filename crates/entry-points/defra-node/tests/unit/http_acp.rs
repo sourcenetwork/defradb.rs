@@ -584,48 +584,7 @@ async fn exercise_transactional_http_relationships() -> Vec<Value> {
         .status()
         .is_success());
 
-    let acp = node.document_acp();
-    let unregistered_doc = doc.clone();
-    node.on_acp(move || async move {
-        acp.unregister_doc_object(&policy, "records", &unregistered_doc)
-            .await?;
-        Ok(())
-    })
-    .await
-    .unwrap();
-    let response = client
-        .post(&tx_url)
-        .header("Authorization", auth.as_str())
-        .send()
-        .await
-        .unwrap();
-    let unregistered_tx = response.json::<Value>().await.unwrap()["id"].to_string();
-    let unregistered = client
-        .post(&ownership_url)
-        .header("Authorization", auth.as_str())
-        .header("x-defradb-tx", unregistered_tx.as_str())
-        .json(&ownership)
-        .send()
-        .await
-        .unwrap();
-    let unregistered: Value = unregistered.json().await.unwrap();
-    assert_eq!(unregistered["documents"][0]["visible"], true);
-    assert_eq!(unregistered["documents"][0]["owner_registered"], false);
-    assert_eq!(unregistered["documents"][0]["is_owner"], false);
-    owner_cases.push(owner_observation_case(
-        true,
-        false,
-        false,
-        &unregistered["documents"][0],
-    ));
-    assert!(client
-        .delete(format!("{tx_url}/{unregistered_tx}"))
-        .header("Authorization", auth.as_str())
-        .send()
-        .await
-        .unwrap()
-        .status()
-        .is_success());
+    let _ = policy;
     node.shutdown().await.unwrap();
     owner_cases
 }

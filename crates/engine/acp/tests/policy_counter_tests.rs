@@ -2,66 +2,17 @@
 //!
 //! Go's `acp_core` keeps the policy-ID counter in its KV store and advances it
 //! with a read-modify-write on every create, so re-registering identical policy
-//! YAML after a restart yields a fresh id. These tests pin that behavior.
+//! YAML after a restart yields a fresh id. DefraDB keeps the counter as the
+//! nonce of a policy's genesis; these tests pin that it never repeats.
 
 use std::sync::Arc;
 
-use acp::policy_text::parse;
-use acp::policy_yaml::generate_policy_id;
 use acp::PersistentZanzibarStore;
 use storage::RegolithStore;
 use zanzibar::store::{MemoryZanzibarStore, ZanzibarStore};
 use zanzibar::types::Policy;
 
 mod common;
-
-/// The policy used to capture the golden vectors below, byte-for-byte as it was
-/// fed to a Go node.
-const GO_ORACLE_POLICY: &str = r#"
-name: test policy
-description: A Valid DefraDB Policy Interface
-resources:
-  - name: users
-    permissions:
-      - name: read
-        expr: reader + writer
-      - name: update
-        expr: writer
-      - name: delete
-        expr: writer
-    relations:
-      - name: reader
-        types:
-          - actor
-      - name: writer
-        types:
-          - actor
-"#;
-
-/// Ids observed from Go DefraDB v1.0.0 (`3de01484`, acp_core v0.8.1) registering
-/// GO_ORACLE_POLICY as the first, second and third policy on a node.
-const GO_POLICY_IDS: [&str; 3] = [
-    "d2a431a4492a7a75794df940f3d4727ac13c0c80260392d894ea0fac203a2f20",
-    "4948314a3ace74f52296a1ee73640a26541ac2b6198cc04c8d78daf39eab3d16",
-    "6986a6565d38df9494f930bd7cacfa366ac319a064751fe6188a345dc6a73cb8",
-];
-
-/// Our id derivation must agree with Go's byte-for-byte, or persisting the
-/// counter fixes nothing.
-#[test]
-fn policy_id_matches_go_oracle() {
-    let parsed = parse(GO_ORACLE_POLICY).expect("parse oracle policy");
-
-    for (index, expected) in GO_POLICY_IDS.iter().enumerate() {
-        let counter = index as u64 + 1;
-        assert_eq!(
-            &generate_policy_id(&parsed, counter),
-            expected,
-            "policy id diverged from Go at counter={}",
-            counter
-        );
-    }
-}
 
 #[test]
 fn memory_store_counter_starts_at_one_and_increments() {

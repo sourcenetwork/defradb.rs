@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use acp::{DocumentACP, LocalDocumentACP, MemoryAcpStore};
+use acp::{LocalDocumentACP, MemoryAcpStore};
 use blockstore::{Blockstore as _, DefraBlockstore};
 use cid::Cid;
 use db::database::DB;

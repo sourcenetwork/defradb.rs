@@ -74,14 +74,7 @@ where
                     .iter()
                     .map(|doc_id| document::DocID::from_string(doc_id))
                     .collect::<std::result::Result<Vec<_>, _>>()?;
-                let purged = db
-                    .purge_documents(
-                        txn,
-                        &collection,
-                        &doc_ids,
-                        crate::collection::ops::purge::AcpObjects::Keep,
-                    )
-                    .await?;
+                let purged = db.purge_documents(txn, &collection, &doc_ids).await?;
                 Ok::<_, crate::Error>(purged)
             })
         })

@@ -78,8 +78,7 @@ where
                         acp::nac::NodePermission::CollectionTruncate,
                     )
                     .await?;
-                    db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release)
-                        .await
+                    db.purge_documents(txn, &collection, &doc_ids).await
                 })
             })
             .await?;
@@ -90,14 +89,13 @@ where
     /// Remove the documents `doc_ids` name from `collection` in `txn`, with
     /// their `@chunk` chunks, and return how many there were. Each document
     /// is counted once, however many of its aliases `doc_ids` names; a DocID
-    /// with no document is skipped. `acp` says whether their ACP objects go
-    /// too.
+    /// with no document is skipped. Their access state stays: it is what the
+    /// policy's relationship log says.
     pub(crate) async fn purge_documents(
         &self,
         txn: &DbTxn<S>,
         collection: &Collection,
         doc_ids: &[document::DocID],
-        acp: AcpObjects,
     ) -> Result<usize> {
         crate::chunk::ensure_admin_changeable(collection.schema())?;
         let chunk_collections = crate::chunk::purge::collections(txn, collection).await?;
@@ -118,10 +116,10 @@ where
             for chunks_col in &chunk_collections {
                 txn.validate_collection_for_write(chunks_col).await?;
                 let chunk_ids = crate::chunk::purge::doc_ids(txn, chunks_col, &parents).await?;
-                self.purge_rows(txn, chunks_col, &chunk_ids, acp).await?;
+                self.purge_rows(txn, chunks_col, &chunk_ids).await?;
             }
         }
-        self.purge_rows(txn, collection, doc_ids, acp).await
+        self.purge_rows(txn, collection, doc_ids).await
     }
 
     async fn purge_rows(
@@ -129,7 +127,6 @@ where
         txn: &DbTxn<S>,
         collection: &Collection,
         doc_ids: &[document::DocID],
-        acp: AcpObjects,
     ) -> Result<usize> {
         let datastore = txn.datastore()?;
         let headstore = txn.headstore()?;
@@ -268,26 +265,7 @@ where
             }
             crate::docid::map::delete_doc_id_mappings(&systemstore, doc_short_id).await?;
             crate::read::related_history::forget(&systemstore, doc_short_id).await?;
-            if acp == AcpObjects::Release {
-                crate::collection::acp::release_purged_doc_objects(
-                    self.document_acp(),
-                    txn.acpstore()?,
-                    collection.schema(),
-                    aliases.iter().map(String::as_str),
-                )
-                .await?;
-            }
         }
         Ok(targets.len())
     }
-}
-
-/// What a purge does with the ACP objects of the documents it removes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AcpObjects {
-    /// Remove them with the history, so a DocID added again takes no old
-    /// grant: a purge.
-    Release,
-    /// Keep them, as Go's truncate does (`go.collection.truncate.acp`).
-    Keep,
 }

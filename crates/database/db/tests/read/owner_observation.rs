@@ -1,7 +1,6 @@
 use acp::{DocumentACP, DocumentPermission, Identity};
 use async_trait::async_trait;
 use db::{DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB};
-use identity::Did;
 use query::{QueryExecutor, QueryRunner};
 use std::sync::Arc;
 
@@ -21,18 +20,6 @@ impl DocumentACP for ClaimedTransactions {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         None
     }
-    async fn register_doc_object(
-        &self,
-        actor: &Did,
-        policy: &str,
-        resource: &str,
-        doc: &str,
-        _relationships: &[acp::DerivedRelationship],
-    ) -> acp::Result<()> {
-        self.inner
-            .register_doc_object(actor, policy, resource, doc, &[])
-            .await
-    }
     async fn is_doc_registered(
         &self,
         policy: &str,
@@ -51,48 +38,6 @@ impl DocumentACP for ClaimedTransactions {
     ) -> acp::Result<bool> {
         self.inner
             .check_doc_access(actor, permission, policy, resource, doc)
-            .await
-    }
-    async fn add_actor_relationship(
-        &self,
-        requestor: &Did,
-        target: &Did,
-        policy: &str,
-        collection: &str,
-        doc: &str,
-        relation: &str,
-        managing: &[String],
-    ) -> acp::Result<bool> {
-        self.inner
-            .add_actor_relationship(
-                requestor, target, policy, collection, doc, relation, managing,
-            )
-            .await
-    }
-    async fn delete_actor_relationship(
-        &self,
-        requestor: &Did,
-        target: &Did,
-        policy: &str,
-        collection: &str,
-        doc: &str,
-        relation: &str,
-        managing: &[String],
-    ) -> acp::Result<bool> {
-        self.inner
-            .delete_actor_relationship(
-                requestor, target, policy, collection, doc, relation, managing,
-            )
-            .await
-    }
-    async fn unregister_doc_object(
-        &self,
-        policy: &str,
-        resource: &str,
-        doc: &str,
-    ) -> acp::Result<()> {
-        self.inner
-            .unregister_doc_object(policy, resource, doc)
             .await
     }
 }

@@ -907,7 +907,7 @@ pub trait QueryExecutor: MaybeSendSync {
     async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> crate::Result<Vec<acp::Policy>> {
+    ) -> crate::Result<Vec<acp::DacPolicy>> {
         let _ = context;
         Err(
             TransactionError::not_supported("DAC policies are not supported by this executor")
@@ -920,7 +920,7 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> crate::Result<Option<acp::Policy>> {
+    ) -> crate::Result<Option<acp::DacPolicy>> {
         let _ = (context, policy_id);
         Err(
             TransactionError::not_supported("DAC policies are not supported by this executor")

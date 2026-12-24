@@ -104,11 +104,11 @@ impl<'n> ActingFor<'n> {
             .await
     }
 
-    /// Give document `doc_id` to `new_owner`; the actor must own it, and
-    /// every other relationship on the document stays.
-    ///
-    /// The owner tuple is replaced in the transaction and commits or rolls
-    /// back with it. Giving the document to its owner changes nothing.
+    /// Give document `doc_id` to `new_owner`: refused, with
+    /// [`acp::Error::OwnerTransferRefused`], after the caller and the
+    /// transaction are checked. A document's owner is the author of its
+    /// counting create in the policy's relationship log, which has no
+    /// operation that moves ownership (`defra.acp.local_owner_transfer`).
     pub async fn transfer_dac_object_owner(
         &self,
         collection: &str,

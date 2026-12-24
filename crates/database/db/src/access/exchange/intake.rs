@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use acp::ZanzibarStore as _;
 use cid::Cid;
 use storage::corekv::Store;
 
@@ -216,7 +215,7 @@ where
                 Revision::Taken => {
                     put_revision(&systemstore, &blockstore, policy, &cid, &bytes).await?;
                     if revision.body.follows.is_none() {
-                        keep_engine_policy(db, txn, policy, &revision.body.definition).await?;
+                        keep_policy_record(db, txn, policy, &revision.body.definition).await?;
                     }
                     received.revisions_stored.push(cid);
                     progress = true;
@@ -317,9 +316,9 @@ fn judge_revision(
     }
 }
 
-/// Keep the body of a received genesis for the permission engine, as
-/// publishing one does.
-async fn keep_engine_policy<S>(
+/// Keep a received genesis as the record of its policy, as publishing one
+/// does.
+async fn keep_policy_record<S>(
     db: &DB<S>,
     txn: &crate::txn::DbTxn<S>,
     policy_id: &str,
@@ -328,16 +327,11 @@ async fn keep_engine_policy<S>(
 where
     S: Store + 'static,
 {
-    let Some(policies) = db.dac_policies() else {
-        return Ok(());
-    };
-    if !policies.joins_transactions() {
+    if db.dac_policies().is_none() {
         return Ok(());
     }
-    let policy =
-        crate::access::relationships::engine_policy(policy_id, definition).map_err(Error::Other)?;
     acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?)
-        .store_policy_with_options(&policy, &crate::access::dac::engine_options())
+        .keep_dac_policy(policy_id, definition)
         .await
         .map_err(|e| Error::Other(e.to_string()))
 }

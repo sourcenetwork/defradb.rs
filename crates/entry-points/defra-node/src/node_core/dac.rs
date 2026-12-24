@@ -173,7 +173,7 @@ impl NodeCore<'_> {
     pub(crate) async fn list_dac_policies(
         &self,
         context: &RequestContext,
-    ) -> Result<Vec<acp::Policy>> {
+    ) -> Result<Vec<acp::DacPolicy>> {
         let runner = Arc::clone(self.node.runner());
         let context = self.node.admitted_caller(context)?;
         self.node
@@ -191,7 +191,7 @@ impl NodeCore<'_> {
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> Result<Option<acp::Policy>> {
+    ) -> Result<Option<acp::DacPolicy>> {
         let runner = Arc::clone(self.node.runner());
         let (context, policy_id) = (self.node.admitted_caller(context)?, policy_id.to_owned());
         self.node

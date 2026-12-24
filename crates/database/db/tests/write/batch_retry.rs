@@ -72,17 +72,6 @@ impl DocumentACP for RevokeAfterAttemptRead {
         }))
     }
 
-    async fn register_doc_object(
-        &self,
-        _identity: &identity::Did,
-        _policy_id: &str,
-        _resource_name: &str,
-        _doc_id: &str,
-        _relationships: &[acp::DerivedRelationship],
-    ) -> acp::Result<()> {
-        Ok(())
-    }
-
     async fn is_doc_registered(
         &self,
         _policy_id: &str,
@@ -120,41 +109,6 @@ impl DocumentACP for RevokeAfterAttemptRead {
             self.revoke_outside_attempt().await?;
         }
         Ok(allowed)
-    }
-
-    async fn add_actor_relationship(
-        &self,
-        _requestor: &identity::Did,
-        _target: &identity::Did,
-        _policy_id: &str,
-        _collection_id: &str,
-        _doc_id: &str,
-        _relation: &str,
-        _managing_relations: &[String],
-    ) -> acp::Result<bool> {
-        Ok(false)
-    }
-
-    async fn delete_actor_relationship(
-        &self,
-        _requestor: &identity::Did,
-        _target: &identity::Did,
-        _policy_id: &str,
-        _collection_id: &str,
-        _doc_id: &str,
-        _relation: &str,
-        _managing_relations: &[String],
-    ) -> acp::Result<bool> {
-        Ok(false)
-    }
-
-    async fn unregister_doc_object(
-        &self,
-        _policy_id: &str,
-        _resource_name: &str,
-        _doc_id: &str,
-    ) -> acp::Result<()> {
-        Ok(())
     }
 }
 

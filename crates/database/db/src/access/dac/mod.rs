@@ -13,8 +13,7 @@ use std::sync::Arc;
 
 use acp::nac::NodePermission;
 use acp::policy_text::{self, PolicyRefusal};
-use acp::policy_yaml;
-use acp::Policy;
+use acp::DacPolicy;
 use defra_core::RequestContext;
 use storage::corekv::Store;
 
@@ -22,7 +21,6 @@ use crate::database::DB;
 
 pub use client::{DocAcpError, DocRelationship, DocumentRelationships, RelationshipChange};
 pub use error::{DacPolicyCause, DacPolicyError};
-pub(crate) use policies::engine_options;
 pub use policies::DacPolicies;
 
 /// What a caller's policy ID is made from, beyond the definition.
@@ -32,6 +30,33 @@ enum IdSeed {
     Next,
     /// A counter the caller names.
     Counter(u64),
+}
+
+impl<S> DB<S>
+where
+    S: Store,
+{
+    /// The policy `policy_id` as committed now; `None` when the node holds
+    /// none or runs without document ACP.
+    pub async fn dac_policy(&self, policy_id: &str) -> crate::Result<Option<Arc<DacPolicy>>> {
+        let Some(policies) = self.dac_policies.get() else {
+            return Ok(None);
+        };
+        let txn = self.new_txn(true).await?;
+        let view = acp::zanzibar::store::TransactionZanzibarStore::new_unvalidated(txn.acpstore()?);
+        Ok(policies.get_in(&view, policy_id).await?)
+    }
+
+    /// Every policy the node holds, as committed now.
+    pub async fn dac_policy_list(&self) -> crate::Result<Vec<Arc<DacPolicy>>> {
+        let policies = self
+            .dac_policies
+            .get()
+            .ok_or(DacPolicyError::AcpNotAvailable)?;
+        let txn = self.new_txn(true).await?;
+        let view = acp::zanzibar::store::TransactionZanzibarStore::new_unvalidated(txn.acpstore()?);
+        Ok(policies.list_in(&view).await?)
+    }
 }
 
 impl<S> DB<S>
@@ -97,7 +122,7 @@ where
             acp: policies.kind(),
             creator: creator.to_owned(),
         };
-        let parsed = policy_text::checked(policy).map_err(|e| failed(e.to_string()))?;
+        policy_text::checked(policy).map_err(|e| failed(e.to_string()))?;
 
         let counter = match seed {
             IdSeed::Counter(counter) => counter,
@@ -107,8 +132,7 @@ where
                 .await
                 .map_err(|e| failed(e.to_string()))?,
         };
-        let built = build(&parsed, counter).map_err(failed)?;
-        self.publish_genesis(context, policy, &counter.to_string(), built)
+        self.publish_genesis(context, policy, &counter.to_string())
             .await
     }
 
@@ -128,12 +152,10 @@ where
         if policy.is_empty() {
             return Err(DacPolicyError::DataEmpty.into());
         }
-        let parsed = parse(policy)
-            .and_then(|parsed| build(&parsed, 0).map(|_| parsed))
-            .map_err(|reason| DacPolicyError::RevisionRefused {
-                policy_id: policy_id.to_owned(),
-                reason,
-            })?;
+        let parsed = parse(policy).map_err(|reason| DacPolicyError::RevisionRefused {
+            policy_id: policy_id.to_owned(),
+            reason,
+        })?;
         let cid = self
             .publish_revision(context, policy_id, follows, policy, &parsed)
             .await?;
@@ -169,13 +191,13 @@ where
     pub async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> crate::Result<Vec<Policy>> {
+    ) -> crate::Result<Vec<DacPolicy>> {
         self.check_node_access_as(context, NodePermission::DacStatus)
             .await?;
-        self.dac_policies()
-            .ok_or(DacPolicyError::AcpNotAvailable)?
-            .list()
+        self.dac_policies().ok_or(DacPolicyError::AcpNotAvailable)?;
+        self.dac_policy_list()
             .await
+            .map(|policies| policies.iter().map(|policy| (**policy).clone()).collect())
     }
 
     /// The policy `policy_id`, for a caller with `DacStatus`; `None` when no
@@ -184,13 +206,13 @@ where
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> crate::Result<Option<Policy>> {
+    ) -> crate::Result<Option<DacPolicy>> {
         self.check_node_access_as(context, NodePermission::DacStatus)
             .await?;
-        self.dac_policies()
-            .ok_or(DacPolicyError::AcpNotAvailable)?
-            .get(policy_id)
+        self.dac_policies().ok_or(DacPolicyError::AcpNotAvailable)?;
+        self.dac_policy(policy_id)
             .await
+            .map(|policy| policy.map(|policy| (*policy).clone()))
     }
 
     /// Whether resource `resource_name` of policy `policy_id` can guard a
@@ -201,13 +223,10 @@ where
         policy_id: &str,
         resource_name: &str,
     ) -> crate::Result<()> {
-        let stored = self
-            .dac_policies()
-            .ok_or(DacPolicyError::AcpNotAvailable)?
-            .get(policy_id)
-            .await?;
+        self.dac_policies().ok_or(DacPolicyError::AcpNotAvailable)?;
+        let stored = self.dac_policy(policy_id).await?;
         Ok(
-            acp::validate_resource_interface(policy_id, resource_name, stored.as_ref())
+            acp::validate_resource_interface(policy_id, resource_name, stored.as_deref())
                 .map_err(DacPolicyError::ResourceInterface)?,
         )
     }
@@ -217,8 +236,4 @@ where
 /// refusal in the words DefraDB shows.
 pub(crate) fn parse(policy: &str) -> Result<policy_text::Policy, String> {
     policy_text::parse(policy).map_err(|refusal: PolicyRefusal| refusal.to_string())
-}
-
-fn build(parsed: &policy_text::Policy, counter: u64) -> Result<Policy, String> {
-    policy_yaml::build_policy(parsed, counter).map_err(|e| format!("invalid policy: {e}"))
 }

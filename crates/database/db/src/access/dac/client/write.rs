@@ -86,7 +86,7 @@ where
                     "transaction-bound document authorization is unavailable",
                 )
             })?;
-        if relationships.logged() {
+        {
             let changed = acp
                 .decide_relationship_change(
                     &actor,
@@ -138,41 +138,5 @@ where
                 existed: if *delete { changed } else { !changed },
             });
         }
-        let ordinary = if *delete {
-            acp.delete_relationship(
-                &actor,
-                resolved.target.clone(),
-                &resolved.policy_id,
-                &resolved.resource_name,
-                doc_id,
-                relation,
-                &resolved.managing_relations,
-            )
-            .await
-        } else {
-            acp.add_relationship(
-                &actor,
-                resolved.target.clone(),
-                &resolved.policy_id,
-                &resolved.resource_name,
-                doc_id,
-                relation,
-                &resolved.managing_relations,
-            )
-            .await
-        };
-        let changed = ordinary.map_err(|error| wrap(error.into()))?;
-        if changed && !*delete {
-            let collection_id = resolved.collection_id;
-            let doc = doc_id.clone();
-            ctx.on_commit(OnCommit::Async(Box::new(move || {
-                Box::pin(
-                    async move { publish_document_update(&database, &collection_id, &doc).await },
-                )
-            })))?;
-        }
-        Ok(RelationshipChange {
-            existed: if *delete { changed } else { !changed },
-        })
     }
 }

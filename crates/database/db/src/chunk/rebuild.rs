@@ -2,7 +2,6 @@
 
 use cid::Cid;
 use datastore::NamespaceView;
-use defra_core::RequestContext;
 use document::{Document, NormalValue};
 use events::Update;
 use rapidhash::{RapidHashMap, RapidHashSet};
@@ -333,15 +332,11 @@ impl Edits<'_> {
         .map_err(failed)?;
         block.doc_id = doc_id;
         let doc_id = register_created_doc(
-            None,
-            &RequestContext::default(),
             &target.systemstore,
             &target.datastore,
             collection,
             identity.doc_short_id,
             &block,
-            Default::default(),
-            false,
         )
         .await
         .map_err(failed)?;

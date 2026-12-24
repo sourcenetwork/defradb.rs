@@ -39,15 +39,14 @@ where
         for collection in collections {
             let bound = schema::check_policy_bindings(collection, &known)
                 .map_err(AddCollectionError::PolicyBinding)?;
-            let (Some(policies), Some(policy)) = (self.dac_policies(), collection.policy.as_ref())
-            else {
+            let (Some(_), Some(policy)) = (self.dac_policies(), collection.policy.as_ref()) else {
                 continue;
             };
             if bound.is_empty() {
                 continue;
             }
-            let stored = policies
-                .get(&policy.id)
+            let stored = self
+                .dac_policy(&policy.id)
                 .await
                 .map_err(|e| AddCollectionError::Policy(e.to_string()))?
                 .ok_or_else(|| {

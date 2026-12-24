@@ -2,21 +2,20 @@
 //! `@policy(relation:)` fields, and whether its collection gates creates.
 
 use acp::policy_text::checked;
-use acp::policy_yaml::build_policy;
 use db::{create_gate, CreateGate, CreateGateError, DerivedRelationship};
 use document::Document;
 use schema::CollectionVersion;
 
 const AUTHOR_ID: &str = "bae-0a24b4e4-c1f7-5d2b-9c0e-6c1e1b3c9f01";
 
-fn policy(create: Option<&str>) -> acp::Policy {
+fn policy(create: Option<&str>) -> acp::DacPolicy {
     let collection = create
         .map(|create| format!("    collection:\n      create: {create}\n"))
         .unwrap_or_default();
     policy_with(&collection)
 }
 
-fn policy_with(collection: &str) -> acp::Policy {
+fn policy_with(collection: &str) -> acp::DacPolicy {
     let yaml = format!(
         r#"
 name: library
@@ -42,7 +41,8 @@ resources:
       - name: decrypt
 {collection}"#
     );
-    build_policy(&checked(&yaml).unwrap(), 1).unwrap()
+    checked(&yaml).unwrap();
+    acp::DacPolicy::from_text("library", &yaml).unwrap()
 }
 
 fn book(policy_id: &str, governed: bool) -> CollectionVersion {
@@ -86,7 +86,6 @@ fn a_bound_field_derives_its_relationship_and_a_gated_resource_gates() {
                 target_resource: "author".into(),
                 target_doc_id: AUTHOR_ID.into(),
             }],
-            create: Some("author->publish".into()),
         }
     );
 }
@@ -164,10 +163,6 @@ fn a_weak_create_admits_beside_create() {
     );
     let gate = create_gate(&book, &doc, Some(&policy)).unwrap();
     assert!(gate.gated);
-    assert_eq!(
-        gate.create.as_deref(),
-        Some("(author->publish) + (author->contribute)")
-    );
 }
 
 #[test]
