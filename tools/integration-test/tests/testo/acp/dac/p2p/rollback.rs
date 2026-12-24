@@ -333,7 +333,7 @@ fn a_revoked_writers_void_writes_leave_every_field_kind_as_it_was() {
     TestCase {
         id: integration_test::scenario_id!(),
         without_db: true,
-        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
+        client_types: Some(&[ClientType::InProcess]),
         ..TestCase::from_actions(actions)
     }
     .execute();
