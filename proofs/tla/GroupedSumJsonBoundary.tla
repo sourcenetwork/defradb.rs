@@ -2,6 +2,9 @@
 \* Model rendering after accumulation, not the sum or arbitrary integer
 \* accuracy. Float totals are finite binary64 whole values; zero means +0.0.
 \* Fractions and negative zero totals are out of scope.
+\* The declared-Float and rounded-Int cases also bind top-level SUM rendering:
+\* crates/engine/query/src/sagax_bridge/exec.rs (format_top_level_aggregate)
+\* uses this half-open narrowing rule, with an empty total rendered as signed zero.
 \* Volcano's stored field kind flows from crates/engine/query/src/planner/aggregates.rs
 \* (Planner::add_aggregate_nodes) to crates/engine/query/src/plan/aggregate/node.rs
 \* (AggregateOp::init_accumulator_as). In crates/engine/query/src/plan/aggregate/sum.rs,
