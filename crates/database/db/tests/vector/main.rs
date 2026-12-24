@@ -12,6 +12,7 @@ mod diskann_reclamation;
 mod diskann_resident;
 mod diskann_resident_back_edges;
 mod diskann_shared_quantizer;
+mod diskann_stored_l_build;
 mod diskann_streaming;
 mod diskann_write_cost;
 mod edge_selection;

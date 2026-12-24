@@ -562,6 +562,17 @@ impl IndexManager {
             }
         }
 
+        // Stored with every DiskANN parameter, as the SDL stores them, so a
+        // later change of a default does not change this index. A backup
+        // restores an index exactly as it was exported: a legacy index keeps
+        // having stored nothing and still runs at 100 (`diskann_params`).
+        let kind = match kind {
+            IndexKind::Vector(vector) if !restore => {
+                IndexKind::Vector(vector.with_diskann_stored())
+            }
+            other => other,
+        };
+
         let index_id = self.next_index_id(datastore).await?;
 
         let desc = IndexDescription {

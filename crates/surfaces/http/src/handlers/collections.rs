@@ -93,7 +93,14 @@ pub async fn list_collections(
         .executor
         .get_collections_as(&context, &query.into_selector())
         .await?;
-    Ok(Json(collections))
+    // A legacy DiskANN index stored without a block runs at 100: list the
+    // block it runs with, as the index listing does.
+    Ok(Json(
+        collections
+            .into_iter()
+            .map(schema::CollectionVersion::with_diskann_resolved)
+            .collect(),
+    ))
 }
 
 /// Get document IDs in a collection.

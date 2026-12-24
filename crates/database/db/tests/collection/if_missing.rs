@@ -135,6 +135,39 @@ fn the_default_still_refuses_an_existing_collection() {
     .unwrap()
 }
 
+/// A collection created while `lBuild` defaulted to 100 stored 100 in its
+/// SDL-defined index; its SDL, which omits `lBuild`, still names it.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_diskann_collection_is_the_same_as_its_sdl_that_omits_l_build() {
+    workers::block_on(async {
+        let db = new_db();
+        let ctx = RequestContext::default();
+        let with = |diskann: &str| {
+            format!(
+                "type Item {{ embedding: [Float32!] @index(vector: {{dimensions: 4, diskann: {{metric: COSINE{diskann}}}}}) }}"
+            )
+        };
+        let created = db
+            .add_collection(&ctx, &with(", lBuild: 100"))
+            .await
+            .unwrap();
+        let kept = db
+            .add_collection_with(&ctx, &with(""), IfExists::KeepSame)
+            .await
+            .unwrap();
+        assert_eq!(kept[0].version_id, created[0].version_id);
+
+        // Only `lBuild`'s two defaults compare as one: another parameter is a
+        // different definition.
+        assert!(db
+            .add_collection_with(&ctx, &with(", R: 32"), IfExists::KeepSame)
+            .await
+            .is_err());
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_patched_collection_is_the_same_as_its_current_sdl() {
     workers::block_on(async {
@@ -391,6 +424,50 @@ fn a_kept_diskann_index_is_not_judged_by_the_creation_bound() {
             .unwrap_or_else(|error| panic!("the stored index was judged again: {error}"));
         assert_eq!(kept.len(), 1);
         assert_eq!(db.list_collections().unwrap().len(), 1);
+    })
+    .unwrap()
+}
+
+/// A legacy index stored at 100 that exceeds today's insert bound is kept by
+/// an SDL that omits `lBuild`: the collection matches by value, and the kept
+/// index is recognised so it is not judged again by today's creation bound.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_kept_legacy_diskann_index_is_not_judged_by_the_creation_bound() {
+    use storage::corekv::Key;
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = node_with_an_index_older_than_the_creation_bound(dir.path()).await;
+        // The stored index was created while `lBuild` defaulted to 100.
+        let stored = db
+            .get_collection("Items")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .clone();
+        let mut definition = serde_json::to_value(&stored).unwrap();
+        definition["Indexes"][0]["KindDescription"]["DISKANN"]["LBuild"] = 100.into();
+        let txn = db.new_txn(false).await.unwrap();
+        txn.systemstore()
+            .unwrap()
+            .set(
+                &storage::keys::systemstore::CollectionKey::new(&stored.version_id).bytes(),
+                &serde_json::to_vec(&definition).unwrap(),
+            )
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        db.close().await.unwrap();
+        drop(db);
+        let db = Arc::new(DB::new(RegolithStore::open(dir.path()).unwrap()).unwrap());
+        db.load_collections().await.unwrap();
+
+        let ctx = RequestContext::default();
+        let kept = db
+            .add_collection_with(&ctx, OVER_BOUND, IfExists::KeepSame)
+            .await
+            .unwrap_or_else(|error| panic!("the kept legacy index was judged again: {error}"));
+        assert_eq!(kept.len(), 1);
     })
     .unwrap()
 }

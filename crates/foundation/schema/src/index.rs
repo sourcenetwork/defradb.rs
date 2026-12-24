@@ -154,7 +154,16 @@ impl IndexDescription {
         self
     }
 
-    /// Set the index as unique.
+    /// This index with a DiskANN block set to what it runs with: the block it
+    /// stored, or [`DiskAnnParams::unstored`] for an index created without
+    /// one, so a listing shows the effective `lBuild` rather than none.
+    pub fn with_diskann_resolved(mut self) -> Self {
+        if let Some(IndexKind::Vector(vector)) = &mut self.kind {
+            *vector = vector.with_diskann_resolved();
+        }
+        self
+    }
+
     /// The vector configuration, when this is a vector index.
     pub fn vector(&self) -> Option<&VectorIndexDescription> {
         match self.kind.as_ref()? {
@@ -699,7 +708,16 @@ pub struct DiskAnnParams {
     /// Maximum out-degree of a node.
     #[serde(rename = "R", default = "default_diskann_r")]
     pub r: u32,
-    /// Candidate-list size while inserting.
+    /// Candidate-list size while inserting. New indexes default to 64; an
+    /// index that stored no DiskANN block runs with
+    /// [`DiskAnnParams::LEGACY_L_BUILD`].
+    ///
+    /// 64 was measured on a 1,000,000-record load (193,778 distinct vectors,
+    /// each repeated five or six times) on the #4371 build with the RobustPrune
+    /// duplicate-cover fix (`<=` to `<`, not on main): the merge's backlog
+    /// drained 32-36 % sooner with the same recall as 100. Unfiltered p50
+    /// search latency was 6-13 % higher (one run at 100, two at 64; the noise
+    /// was not separated).
     #[serde(rename = "LBuild", default = "default_diskann_l_build")]
     pub l_build: u32,
     /// Candidate-list size while searching.
@@ -743,7 +761,7 @@ fn default_diskann_r() -> u32 {
 }
 
 fn default_diskann_l_build() -> u32 {
-    100
+    64
 }
 
 fn default_diskann_l_search() -> u32 {
@@ -756,6 +774,21 @@ fn default_diskann_alpha_percent() -> u32 {
 
 fn default_diskann_sample_bytes() -> u64 {
     128 << 20
+}
+
+impl DiskAnnParams {
+    /// The `lBuild` an index runs with when it stored no DiskANN block, as it
+    /// did while that was the default. Such an index keeps it.
+    pub const LEGACY_L_BUILD: u32 = 100;
+
+    /// What an index that stored no DiskANN block runs with: today's defaults
+    /// but the `lBuild` it was built with.
+    pub fn unstored() -> Self {
+        Self {
+            l_build: Self::LEGACY_L_BUILD,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for DiskAnnParams {
@@ -1026,6 +1059,58 @@ impl Default for IvfFlatParams {
 }
 
 impl VectorIndexDescription {
+    /// The DiskANN parameters the index runs with: those it stored, or, for an
+    /// index created without a DiskANN block, [`DiskAnnParams::unstored`].
+    pub fn diskann_params(&self) -> DiskAnnParams {
+        self.diskann.unwrap_or_else(DiskAnnParams::unstored)
+    }
+
+    /// This description with the DiskANN block a new index stores: the
+    /// parameters it asked for, or the defaults when it asked for none, so a
+    /// later change of a default never changes an index that exists. An index
+    /// that exists is read with [`Self::with_diskann_resolved`] instead.
+    pub fn with_diskann_stored(mut self) -> Self {
+        if self.algorithm == VectorAlgorithm::DiskAnn {
+            self.diskann = Some(self.diskann.unwrap_or_default());
+        }
+        self
+    }
+
+    /// This description with the DiskANN block it runs with: the one it
+    /// stored, or, for an index created without a block,
+    /// [`DiskAnnParams::unstored`]. Used wherever an index that exists is
+    /// built, listed or compared with a new request, so it keeps what it was
+    /// built with; a restore compares and stores the raw block instead.
+    pub fn with_diskann_resolved(mut self) -> Self {
+        if self.algorithm == VectorAlgorithm::DiskAnn {
+            self.diskann = Some(self.diskann_params());
+        }
+        self
+    }
+
+    /// Whether `self`, an index that exists, is the same index as `new`, one
+    /// a schema or request defines. Both are read in their stored and running
+    /// form, and a legacy stored 100 matches a new 64 because a schema that
+    /// omits `lBuild` parses to the current default while an index that stored
+    /// 100 omits it too (`DiskAnnLBuild.kept`). Per index, so a collection
+    /// holding both spellings in different indexes matches each on its own.
+    pub fn same_l_build_as_new(&self, new: &Self) -> bool {
+        let mut existing = self.with_diskann_resolved();
+        let new = new.with_diskann_stored();
+        if existing == new {
+            return true;
+        }
+        if let (Some(held), Some(asked)) = (&mut existing.diskann, new.diskann) {
+            if held.l_build == DiskAnnParams::LEGACY_L_BUILD
+                && asked.l_build == DiskAnnParams::default().l_build
+            {
+                held.l_build = asked.l_build;
+                return existing == new;
+            }
+        }
+        false
+    }
+
     /// A description carrying the chosen algorithm's default parameters.
     ///
     /// The per-algorithm block belongs to exactly one algorithm, so filling it

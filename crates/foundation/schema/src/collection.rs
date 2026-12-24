@@ -3,7 +3,7 @@
 use crate::{
     ChunkSource, ChunkedField, CollectionSetDescription, CollectionSource,
     EncryptedIndexDescription, FieldDescription, FieldKind, FullTextIndexDescription,
-    IndexDescription, PolicyDescription, QuerySource, Result, SchemaError,
+    IndexDescription, IndexKind, PolicyDescription, QuerySource, Result, SchemaError,
     VectorEmbeddingDescription,
 };
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
@@ -241,6 +241,18 @@ fn default_active() -> bool {
 }
 
 impl CollectionVersion {
+    /// This version with each DiskANN index's block set to what it runs with:
+    /// an index stored without a block runs at 100, not today's default, so a
+    /// listing shows the parameters a reader would otherwise assume are 64.
+    pub fn with_diskann_resolved(mut self) -> Self {
+        for index in &mut self.indexes {
+            if let Some(IndexKind::Vector(vector)) = &mut index.kind {
+                *vector = vector.with_diskann_resolved();
+            }
+        }
+        self
+    }
+
     /// Whether an index of this version keeps no copy of a vector in its
     /// nodes ([`IndexDescription::is_codes_only`]): the only indexes whose
     /// writers need to know whether a lens sits in the collection's history.

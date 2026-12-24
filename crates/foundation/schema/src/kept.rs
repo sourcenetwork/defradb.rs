@@ -108,8 +108,10 @@ impl KeptCollections {
     }
 
     /// Whether the stored collection `collection` has a vector index called
-    /// `name` with exactly these settings: an index the SDL keeps rather than
-    /// creates.
+    /// `name` that `settings` names: an index the SDL keeps rather than
+    /// creates. The legacy DiskANN `lBuild` allowance is applied per index,
+    /// as in `same_definition` (`DiskAnnLBuild.kept`): a stored 100 is kept by
+    /// an SDL that says 64, and not the other way round.
     pub fn keeps_vector_index(
         &self,
         collection: &str,
@@ -119,7 +121,7 @@ impl KeptCollections {
         self.vector_indexes.get(collection).is_some_and(|indexes| {
             indexes
                 .iter()
-                .any(|(kept, held)| kept == name && held == settings)
+                .any(|(kept, held)| kept == name && held.same_l_build_as_new(settings))
         })
     }
 
