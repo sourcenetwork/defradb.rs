@@ -11,6 +11,14 @@ on:
         required: false
         type: string
         default: sccache
+      archive:
+        description: >-
+          Linux only. Compile the workspace's tests once into a nextest archive
+          and run each group from it, instead of every group compiling its own
+          packages (the ci:nextest-archive label, a prototype).
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,12 +40,30 @@ env:
   # A clean checkout: without this, defra-node's build script runs `git status`,
   # which rewrites .git/index, and each later cargo step rebuilds defra-node.
   DEFRA_NODE_GIT_DIRTY_OVERRIDE: ''
+  # The package groups, shared by the per-group jobs and the archive build. The
+  # archive build takes all of them, so each group is one filter over it.
+  CORE: >-
+    -p defra-core -p crdt -p storage -p blockstore -p schema
+    -p document -p crypto -p cursor -p datastore -p keyring@0.5.0 -p kms
+    -p path+file://${{ github.workspace }}/crates/building-blocks/identity -p path+file://${{ github.workspace }}/crates/building-blocks/zanzibar
+    -p path+file://${{ github.workspace }}/crates/engine/acp -p defra-version -p events -p lens
+    -p replication-filter -p telemetry -p car
+  DATA: -p query -p db -p vera -p vera-embedded -p pg-compat
+  NETWORK: >-
+    -p p2p -p defra-pinc -p defra-p2p-adapter -p orbis -p net -p edge -p inputs
+    -p workers
+  SURFACES: >-
+    -p defra-http -p cli -p ffi -p defra-node
+    -p lens-host -p defra-wasm -p benches -p ffi-test
+  NODE_P2P: -p defra-node --features p2p,pinc-hub,http
 
 jobs:
   # Linux splits the workspace five ways across RunsOn runners. macOS runs it
   # as one job: the org has five macOS runners, so four jobs a run queued
   # behind each other, and each one compiled the shared dependencies again.
   unit-tests:
+    # The archive jobs below replace these groups when the archive is on.
+    if: ${{ !inputs.archive }}
     name: ${{ inputs.os }}, ${{ matrix.group }}
     # `linux` runs on RunsOn, like the rest of CI; any other value is a hosted label.
     runs-on: ${{ inputs.os == 'linux' && format('runs-on={0}-{1}-{2}/spot={3}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache', github.run_id, github.run_attempt, strategy.job-index, github.event_name == 'merge_group' && 'false' || 'pco') || inputs.os }}
@@ -45,21 +71,6 @@ jobs:
       fail-fast: false
       matrix:
         group: ${{ fromJSON(startsWith(inputs.os, 'macos') && '["all"]' || '["core","data","network","surfaces","node-p2p"]') }}
-    env:
-      CORE: >-
-        -p defra-core -p crdt -p storage -p blockstore -p schema
-        -p document -p crypto -p cursor -p datastore -p keyring@0.5.0 -p kms
-        -p path+file://${{ github.workspace }}/crates/building-blocks/identity -p path+file://${{ github.workspace }}/crates/building-blocks/zanzibar
-        -p path+file://${{ github.workspace }}/crates/engine/acp -p defra-version -p events -p lens
-        -p replication-filter -p telemetry -p car
-      DATA: -p query -p db -p vera -p vera-embedded -p pg-compat
-      NETWORK: >-
-        -p p2p -p defra-pinc -p defra-p2p-adapter -p orbis -p net -p edge -p inputs
-        -p workers
-      SURFACES: >-
-        -p defra-http -p cli -p ffi -p defra-node
-        -p lens-host -p defra-wasm -p benches -p ffi-test
-      NODE_P2P: -p defra-node --features p2p,pinc-hub,http
     steps:
       # macOS builds one feature set for every step: each cargo command with other
       # features or packages rebuilt a large part of the tree. So `all` turns on the
@@ -179,3 +190,149 @@ jobs:
       - name: Report Tart compiler cache statistics
         if: ${{ always() && inputs.os == 'macos-fred' && env.RUSTC_WRAPPER == 'sccache' }}
         run: sccache --show-stats
+
+  # The archive prototype (ci:nextest-archive, Linux only): one job compiles
+  # every group's tests into a single nextest archive, and each group then runs
+  # from it without a compiler. The archive is built with the features the macOS
+  # `all` group uses, plus db/p2p, so one feature set covers every group; the
+  # steps whose tests need a feature set of their own run here after the upload.
+  archive:
+    name: Unit test archive
+    if: ${{ inputs.archive && inputs.os == 'linux' }}
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
+    timeout-minutes: 60
+    outputs:
+      archived: ${{ steps.upload.outputs.archived }}
+    env:
+      ARCHIVE_FEATURES: db/p2p,defra-node/p2p,defra-node/pinc-hub,defra-node/http
+    steps:
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: .github/scripts/install-linux-ci-deps.sh
+      - run: |
+          {
+            echo "SCCACHE_BUCKET=defradb.rs.sscache-575155546886-us-east-2-an"
+            echo "SCCACHE_REGION=us-east-2"
+            echo "SCCACHE_S3_KEY_PREFIX=ci/"
+          } >> "$GITHUB_ENV"
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ inputs.compiler-cache }}
+          key: unit-archive
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unit
+          save-if: false
+      - uses: ./.github/actions/cargo-deps
+      # cli stays out of the archive: its tests run the `defradb` binary through
+      # the compile-time CARGO_BIN_EXE path, which is the build runner's target
+      # directory and does not exist where an archive is extracted. They run in
+      # this job below.
+      - name: Archive the workspace tests
+        run: |
+          read -r -a package_args <<< "$CORE $DATA $NETWORK ${SURFACES/-p cli /} -p conformance"
+          cargo nextest archive --cargo-profile super-dev "${package_args[@]}" \
+            --features "$ARCHIVE_FEATURES" --archive-file unit-tests.tar.zst
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unit-tests-archive
+          path: unit-tests.tar.zst
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      # The groups wait for this whole job, but run whether or not it succeeds as
+      # long as the archive was uploaded, so a failure in the steps below fails
+      # this job without hiding what the groups report.
+      - id: upload
+        run: echo "archived=true" >> "$GITHUB_OUTPUT"
+      - name: Report the archive size
+        run: |
+          size="$(du -h unit-tests.tar.zst | cut -f1)"
+          echo "::notice title=Unit test archive::$size"
+          echo "Unit test archive: $size ($(stat -c %s unit-tests.tar.zst) bytes)" >> "$GITHUB_STEP_SUMMARY"
+      # What the archive cannot hold, run here on the target directory the archive
+      # build filled: cli, and defra-node as the surfaces group builds it (the
+      # features its sibling packages switch on, without pinc-hub), both through
+      # the surfaces group's own package set so they build as they do today; and
+      # tests that need a feature set that differs from the archive's.
+      - name: CLI and defra-node tests
+        run: |
+          read -r -a package_args <<< "$SURFACES"
+          cargo nextest run --cargo-profile super-dev "${package_args[@]}" -E 'package(=cli) | package(=defra-node)'
+      - run: cargo nextest run --cargo-profile super-dev -p integration-test --features generator --bin gen_scenarios
+      - run: cargo nextest run --cargo-profile super-dev -p edge --features compat --test compat_cores
+      - name: Test inputs without the embedding HTTP client
+        run: cargo nextest run --cargo-profile super-dev -p inputs --lib --no-default-features
+      # nextest does not run doctests, and they need the libraries built, not
+      # the test binaries the archive holds.
+      - name: Doctests
+        run: |
+          read -r -a package_args <<< "$CORE $DATA $NETWORK $SURFACES"
+          cargo test --doc --profile super-dev "${package_args[@]}" --features "$ARCHIVE_FEATURES"
+
+  # The same five groups as `unit-tests`, each running its packages from the archive.
+  unit-tests-archived:
+    name: ${{ inputs.os }}, ${{ matrix.group }}
+    needs: archive
+    if: ${{ !cancelled() && needs.archive.outputs.archived == 'true' }}
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [core, data, network, surfaces, node-p2p]
+    steps:
+      # Each group keeps the packages (and filters) of its unit-tests job: a
+      # package name filter built from the same lists, so a package added there is
+      # added here. network also takes conformance's library tests, which its
+      # job runs in a separate step. surfaces leaves out cli and defra-node: the
+      # archive job runs them (cli needs its binary's build path; defra-node as
+      # the surfaces group builds it, which node-p2p's features do not repeat).
+      - name: Pick the tests
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          packages() {
+            local prev="" arg name
+            for arg in "$@"; do
+              if [ "$prev" = -p ]; then
+                name="${arg##*/}"
+                printf ' | package(=%s)' "${name%@*}"
+              fi
+              prev="$arg"
+            done
+          }
+          case "$GROUP" in
+            core) list="$CORE" ;;
+            data) list="$DATA" ;;
+            network) list="$NETWORK" ;;
+            surfaces) list="${SURFACES/-p cli /}"; list="${list/-p defra-node /}" ;;
+            node-p2p) list="$NODE_P2P" ;;
+          esac
+          read -r -a list_args <<< "$list"
+          filter="$(packages "${list_args[@]}")"
+          filter="${filter# | }"
+          if [ "$GROUP" = network ]; then
+            filter="$filter | (package(=conformance) & kind(lib))"
+          fi
+          echo "FILTER=$filter" >> "$GITHUB_ENV"
+          echo "Filter: $filter"
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: .github/scripts/install-linux-ci-deps.sh
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: ./.github/actions/cargo-deps
+      - uses: actions/download-artifact@v8
+        with:
+          name: unit-tests-archive
+      - run: mkdir -p "$RUNNER_TEMP/nextest"
+      - run: >-
+          cargo nextest run --archive-file unit-tests.tar.zst --workspace-remap .
+          --extract-to "$RUNNER_TEMP/nextest" --extract-overwrite -E "$FILTER"
