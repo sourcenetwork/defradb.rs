@@ -3,7 +3,7 @@ description: >-
   Prints the job's peak memory (cgroup v2 memory.peak) to the log and the step
   summary. A RunsOn runner is ephemeral per job, so the peak of the runner
   service's cgroup covers the whole job. Call it last, with `if: always()`, from
-  a job that compiles with the ci:rustc-threads label.
+  a job of a pull request labelled ci:rustc-threads or ci:peak-mem.
 
 inputs:
   name:

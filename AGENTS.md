@@ -789,8 +789,9 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   (a prototype) builds the PR's Linux Rust jobs with rustc's parallel frontend
   (`-Z threads=8`, on the pinned stable toolchain through `RUSTC_BOOTSTRAP=1`,
   set on the host target's rustflags only) and ends each of those jobs with a
-  `PEAK_MEM job=<name> bytes=<n>` line in its log and step summary; it too adds
-  no jobs, and the merge queue never builds this way.
+  `PEAK_MEM job=<name> bytes=<n>` line in its log and step summary. `ci:peak-mem`
+  prints that line alone, with the default flags, as the baseline for it. Neither
+  adds jobs, and the merge queue never builds this way.
 - **Only the top of a stack and its bottom (based on main) run CI.** A middle PR
   of a stack, one based on the branch below it, runs as a single PR whatever its
   labels, on every push and label event: the single PR's own checks, no suite,

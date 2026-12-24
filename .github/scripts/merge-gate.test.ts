@@ -362,9 +362,22 @@ test("ci:rustc-threads is read from the pull request's labels only, and starts n
   expect(labelled.rustc_threads).toBe("true");
   expect(labelled.single).toBe("true");
   for (const name of ["full", "testo", "go", "binaries"]) expect(labelled[name]).toBe("false");
-  expect((await scope("pull_request", [], { labels: ["ci:full"] })).rustc_threads).toBe("false");
+  expect(labelled.peak_mem).toBe("true");
+  const plain = await scope("pull_request", [], { labels: ["ci:full"] });
+  expect(plain.rustc_threads).toBe("false");
+  expect(plain.peak_mem).toBe("false");
   // The queue and the nightly read no labels.
-  expect((await scope("merge_group")).rustc_threads).toBe("false");
+  const queue = await scope("merge_group");
+  expect(queue.rustc_threads).toBe("false");
+  expect(queue.peak_mem).toBe("false");
+});
+
+test("ci:peak-mem prints peak memory without the rustc flags, and starts nothing", async () => {
+  const baseline = await scope("pull_request", [], { labels: ["ci:peak-mem"] });
+  expect(baseline.peak_mem).toBe("true");
+  expect(baseline.rustc_threads).toBe("false");
+  expect(baseline.single).toBe("true");
+  for (const name of ["full", "testo", "go", "binaries"]) expect(baseline[name]).toBe("false");
 });
 
 test("the nightly and a manual run still run the whole suite", async () => {
