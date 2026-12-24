@@ -17,7 +17,9 @@
 \* MaxActs times between them. After the purge, a sync of a purged document
 \* whose peer still holds its unchanged history restores the blocks and
 \* re-merges the document only when the purge advanced the document
-\* generation that merged-composite cache entries record.
+\* generation that merged-composite cache entries record. A purge that keeps
+\* the history of a @branchable collection keeps its blocks marked as merged
+\* too, so there a later sync skips them and the document stays absent.
 \*
 \* What must never happen:
 \*   - a block another document needs is deleted, including one a merge
@@ -35,9 +37,10 @@
 \*     is counted, or an attempt that did not commit is counted;
 \*   - a block stored again by a sync makes the purge fail instead of
 \*     running again;
-\*   - a purged document synced again from a peer that still holds its
-\*     history stays absent because an in-memory merged-composite cache entry
-\*     from before the purge is still treated as current.
+\*   - outside a @branchable collection, a purged document synced again from
+\*     a peer that still holds its history stays absent because an in-memory
+\*     merged-composite cache entry from before the purge is still treated as
+\*     current.
 \*
 \* Code it models (crates/database/db/src/collection/ops/purge.rs):
 \*   crates/database/db/src/collection/ops/purge.rs DB::purge_by_doc_ids_as
@@ -239,17 +242,21 @@ Commit ==
   /\ touched' = {}
   /\ UNCHANGED <<snap, adopted, acts, resynced>>
 
+\* Whether a purged document's blocks still count as merged when they come
+\* back: the cache entry left by their first merge is current, or the purge
+\* kept the blocks and with them the state that says they merged.
+StillMerged == cachedMerged \/ ~Prune
+
 \* A sync offers a purged document's unchanged history again. The blocks come
-\* back; the merge restores the document only if the cache entry left by its
-\* first merge is no longer current at this generation.
+\* back; the merge restores the document only if they no longer count as merged.
 Resync(d) ==
   /\ phase = "done"
   /\ d \in Named \cap Docs
   /\ d \notin resynced
   /\ present' = present \cup DocReach({d})
-  /\ live' = IF cachedMerged THEN live ELSE live \cup {d}
-  /\ indexed' = IF cachedMerged \/ IndexMode # "Delete" THEN indexed ELSE indexed \cup {d}
-  /\ owners' = IF cachedMerged
+  /\ live' = IF StillMerged THEN live ELSE live \cup {d}
+  /\ indexed' = IF StillMerged \/ IndexMode # "Delete" THEN indexed ELSE indexed \cup {d}
+  /\ owners' = IF StillMerged
        THEN owners
        ELSE [blk \in Blocks |-> owners[blk] \cup (IF blk \in DocReach({d}) THEN {d} ELSE {})]
   /\ resynced' = resynced \cup {d}
@@ -290,10 +297,10 @@ INV_Pruned ==
   (phase = "done" /\ ~Branchable /\ resynced = {}) =>
     (DocReach(Named \cap Docs) \ (DocReach(Docs \ Named) \cup adopted)) \cap present = {}
 
-\* Invariant: every purged document whose unchanged peer history was synced
-\* again is visible once more; a stale merged-composite cache entry must not
-\* keep it absent.
-INV_Resyncable == resynced \subseteq live
+\* Invariant: outside a @branchable collection, every purged document whose
+\* unchanged peer history was synced again is visible once more; a stale
+\* merged-composite cache entry must not keep it absent.
+INV_Resyncable == ~Branchable => resynced \subseteq live
 
 \* Invariant: the count is the number of distinct stored documents named,
 \* and nothing is counted before the purge commits.

@@ -584,7 +584,7 @@ A sync that asks one peer over pinc for six documents, one of which the node alr
 - **Parents:** ["defra.net.sync.documents_complete"]
 - **Scenarios:** ["net::sync::documents_complete::a_purged_document_can_be_synced_again", "net::sync::documents_complete::a_truncated_document_can_be_synced_again"]
 
-A node that synced a document from a peer, then purged or truncated it locally, can sync the same document from that peer again when the peer still holds its unchanged history: the node fetches and merges the document, and a query returns it again.
+A node that synced a document of a collection that is not `@branchable` from a peer, then purged or truncated it locally, can sync the same document from that peer again when the peer still holds its unchanged history: the node fetches and merges the document, and a query returns it again.
 
 # `defra.net.sync.branchable_answered`: A branchable collection sync succeeds only when a peer answered
 
