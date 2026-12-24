@@ -5,7 +5,7 @@ pub(super) const CRATES: &str = "db, p2p";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Certified compaction",
-        name: "AtomicInstall",
+        name: "AtomicInstall / ConflictDelivered",
         axis: Tla,
         anchor: "crates/database/db/src/block/compaction/snapshot.rs recover_staged_lww",
         model_ref: "MC_CheckpointFetch_{Green,Red_*}.cfg",
@@ -14,7 +14,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Certified compaction",
-        name: "denied / aborted / installed",
+        name: "denied / aborted / installed / noAdvance / tombstone / liveAdvance",
         axis: Lean,
         anchor: "crates/database/db/src/block/compaction/snapshot.rs recover_staged_lww",
         model_ref: "CheckpointFetch (lake build)",

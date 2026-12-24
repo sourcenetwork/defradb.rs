@@ -12,4 +12,15 @@ theorem aborted (prior allowed : Bool) : present prior allowed false = prior := 
 -- A successful restore retains the verified head.
 theorem installed (prior : Bool) : present prior true true = true := by
   simp [present] -- The committed head is present regardless of its prior state.
+-- snapshot.rs install journals only a committed advance of a live document.
+def update (advance deleted committed : Bool) : Bool := advance && !deleted && committed
+-- Creates and replays do not report an update.
+theorem noAdvance (deleted committed : Bool) : update false deleted committed = false := by
+  simp [update] -- No advance means no update.
+-- A deleted document never creates an update row.
+theorem tombstone (advance committed : Bool) : update advance true committed = false := by
+  simp [update] -- A deletion is not a live update.
+-- A live advance has exactly the outcome of its transaction.
+theorem liveAdvance (committed : Bool) : update true false committed = committed := by
+  simp [update] -- The commit decides publication.
 end CheckpointFetch

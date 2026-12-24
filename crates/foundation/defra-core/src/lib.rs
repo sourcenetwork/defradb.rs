@@ -11,6 +11,7 @@ pub mod block;
 pub mod block_delta;
 mod block_encode;
 pub mod block_signature;
+pub mod car;
 pub mod cbor;
 pub mod cid_encoding;
 pub mod collection;

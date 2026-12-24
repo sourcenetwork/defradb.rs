@@ -574,10 +574,10 @@ where
     pub async fn stage_car_checkpoint(
         &self,
         requested: &Cid,
-        notice: &p2p::sync::car::CarCheckpoint,
+        notice: &defra_core::car::CarCheckpoint,
     ) -> Result<()> {
         if *requested != notice.missing
-            || notice.evidence.len() > p2p::sync::car::CAR_MAX_CHECKPOINT_BYTES
+            || notice.evidence.len() > defra_core::car::CAR_MAX_CHECKPOINT_BYTES
         {
             return Err(Error::Other(
                 "checkpoint notice differs from the sync request".into(),
@@ -1162,7 +1162,7 @@ fn ensure_notice_fits(checkpoint: &Checkpoint, candidate_count: usize) -> Result
     let mut bytes = Vec::new();
     ciborium::into_writer(&evidence, &mut bytes)
         .map_err(|error| Error::Serialization(error.to_string()))?;
-    if bytes.len() > p2p::sync::car::CAR_MAX_CHECKPOINT_BYTES {
+    if bytes.len() > defra_core::car::CAR_MAX_CHECKPOINT_BYTES {
         return Err(Error::Other(
             "checkpoint exceeds the sync notice byte limit".into(),
         ));

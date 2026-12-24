@@ -158,7 +158,7 @@ fn checkpoint_registry_requires_evidence_and_preserves_the_first_record() {
             .contains("missing prior compaction checkpoint"));
         assert_eq!(registry.get(&cut).await.unwrap(), None);
 
-        let summary = vec![1; p2p::sync::car::CAR_MAX_CHECKPOINT_BYTES / 2];
+        let summary = vec![1; defra_core::car::CAR_MAX_CHECKPOINT_BYTES / 2];
         let oversized = Checkpoint {
             cut,
             previous: Vec::new(),
@@ -514,7 +514,7 @@ fn checkpoint_registry_requires_evidence_and_preserves_the_first_record() {
         assert!(served.verify(&Verify, &next, &ancestor).is_err());
         let receiver = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
         let receiving = CheckpointStore::new(&receiver, Verify);
-        let notice = p2p::sync::car::CarCheckpoint {
+        let notice = defra_core::car::CarCheckpoint {
             missing: ancestor,
             cut,
             evidence: bytes,
@@ -631,7 +631,7 @@ fn checkpoint_registry_requires_evidence_and_preserves_the_first_record() {
             receiving
                 .stage_car_checkpoint(
                     &ancestor,
-                    &p2p::sync::car::CarCheckpoint {
+                    &defra_core::car::CarCheckpoint {
                         missing: ancestor,
                         cut: pending_cut,
                         evidence,
@@ -943,7 +943,7 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             .await
             .unwrap()
             .unwrap();
-        let notice = p2p::sync::car::CarCheckpoint {
+        let notice = defra_core::car::CarCheckpoint {
             missing: initial,
             cut,
             evidence,
@@ -1091,7 +1091,7 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
         target
             .stage_car_checkpoint(
                 &intermediate,
-                &p2p::sync::car::CarCheckpoint {
+                &defra_core::car::CarCheckpoint {
                     missing: intermediate,
                     cut,
                     evidence: evidence.clone(),
@@ -1103,6 +1103,18 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             .restore_lww_checkpoint("Entry", &doc_id.to_string(), &intermediate, &cut)
             .await
             .unwrap();
+        {
+            use query::{QueryExecutor, QueryRequest};
+            let runner = query::QueryRunner::with_provider(
+                db::LensedAutoCommitFetcher::new(receiver.clone()),
+                db::DbCollectionProvider::new_arc(receiver.clone()),
+            );
+            let response = runner.execute(QueryRequest::new(
+                r#"{ _documentUpdates(collection: "Entry", after: "0") { entries { docID } } }"#,
+            )).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert!(response.data.unwrap()["_documentUpdates"]["entries"].as_array().unwrap().iter().all(|row| row["docID"] != doc_id.to_string()));
+        }
         assert_eq!(
             receiver
                 .compaction_checkpoint_for_block(&intermediate)
@@ -2161,7 +2173,7 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
         checkpoints
             .stage_car_checkpoint(
                 &missing,
-                &p2p::sync::car::CarCheckpoint {
+                &defra_core::car::CarCheckpoint {
                     missing,
                     cut,
                     evidence,
@@ -2288,7 +2300,7 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
         checkpoints
             .stage_car_checkpoint(
                 &missing2,
-                &p2p::sync::car::CarCheckpoint {
+                &defra_core::car::CarCheckpoint {
                     missing: missing2,
                     cut,
                     evidence: evidence2,

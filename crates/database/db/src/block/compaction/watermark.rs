@@ -64,7 +64,7 @@ impl CollectionTombstoneWatermark {
             ));
         }
         let mut bytes = checkpoint.state_summary.as_slice();
-        if bytes.len() > p2p::sync::car::CAR_MAX_CHECKPOINT_BYTES {
+        if bytes.len() > defra_core::car::CAR_MAX_CHECKPOINT_BYTES {
             return Err(Error::Other(
                 "tombstone watermark exceeds the checkpoint byte limit".into(),
             ));
@@ -344,7 +344,7 @@ where
         collection_id: &str,
         mut bytes: &[u8],
     ) -> Result<(Checkpoint, CollectionTombstoneWatermark)> {
-        if bytes.len() > p2p::sync::car::CAR_MAX_CHECKPOINT_BYTES {
+        if bytes.len() > defra_core::car::CAR_MAX_CHECKPOINT_BYTES {
             return Err(Error::Other(
                 "tombstone evidence exceeds the checkpoint byte limit".into(),
             ));
@@ -398,7 +398,7 @@ where
         let mut bytes = Vec::new();
         ciborium::into_writer(checkpoint, &mut bytes)
             .map_err(|error| Error::Serialization(error.to_string()))?;
-        if bytes.len() > p2p::sync::car::CAR_MAX_CHECKPOINT_BYTES {
+        if bytes.len() > defra_core::car::CAR_MAX_CHECKPOINT_BYTES {
             return Err(Error::Other(
                 "tombstone evidence exceeds the checkpoint byte limit".into(),
             ));
@@ -546,7 +546,7 @@ where
         let datastore = txn.datastore()?;
         let heads = txn.headstore()?;
         let mut selected = Vec::new();
-        let mut budget = p2p::sync::car::CAR_MAX_REPLY_BYTES;
+        let mut budget = defra_core::car::CAR_MAX_REPLY_BYTES;
         for entry in watermark.tombstones {
             if requested.is_some_and(|ids| !ids.contains(entry.document_id.as_str())) {
                 continue;

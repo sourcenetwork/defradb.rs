@@ -192,7 +192,7 @@ impl LwwCheckpointSnapshot {
         let mut bytes = Vec::new();
         ciborium::into_writer(self, &mut bytes)
             .map_err(|error| Error::Serialization(error.to_string()))?;
-        if bytes.len() > p2p::sync::car::CAR_MAX_CHECKPOINT_BYTES {
+        if bytes.len() > defra_core::car::CAR_MAX_CHECKPOINT_BYTES {
             return Err(Error::Other(
                 "compaction snapshot exceeds the checkpoint byte limit".into(),
             ));
@@ -265,7 +265,7 @@ impl DB {
             .get_size(&document_key)
             .await?
             .ok_or_else(|| Error::Other("checkpoint document state is missing".into()))?;
-        if size > p2p::sync::car::CAR_MAX_CHECKPOINT_BYTES {
+        if size > defra_core::car::CAR_MAX_CHECKPOINT_BYTES {
             return Err(Error::Other(
                 "compaction snapshot exceeds the checkpoint byte limit".into(),
             ));
@@ -588,6 +588,7 @@ where
         let version = access.version.clone();
         let policy = access.policy.clone();
         let reader = access.reader.clone();
+        let bus = self.db.event_bus().cloned();
         self.restore_staged_checkpoint_with_profile(
             super::checkpoint::StagedRestoreRequest {
                 missing: &missing,
@@ -611,7 +612,13 @@ where
                         })
                         .transpose()?;
                     snapshot
-                        .install(txn, &collection_name, doc_short_id, previous.as_ref())
+                        .install(
+                            txn,
+                            &collection_name,
+                            doc_short_id,
+                            previous.as_ref(),
+                            bus.as_ref(),
+                        )
                         .await
                 })
             },
@@ -676,6 +683,7 @@ impl LwwCheckpointSnapshot {
         collection_name: &str,
         short_id: u64,
         previous: Option<&Self>,
+        bus: Option<&Arc<dyn events::Bus>>,
     ) -> Result<()> {
         use crate::collection::loader::get_collection_with_index_manager_query;
 
@@ -885,14 +893,23 @@ impl LwwCheckpointSnapshot {
             .ok_or_else(|| Error::Serialization("invalid LWW checkpoint state".into()))?;
         datastore.set(&doc_key, &encoded).await?;
         collection.store_version(&datastore, short_id).await?;
-        if let Some(old_doc) = &previous_doc {
+        let conflicts = if let Some(old_doc) = &previous_doc {
             collection.release_series(&datastore, old_doc).await?;
             if self.deleted {
                 indexes
                     .on_document_delete(&datastore, old_doc, short_id, collection.schema())
                     .await?;
+                Vec::new()
             } else {
-                let _conflicts = indexes
+                crate::event::updates::record(
+                    &system,
+                    root_id,
+                    &self.document_id,
+                    short_id,
+                    &self.cut.to_string(),
+                )
+                .await?;
+                indexes
                     .on_document_update_merge(
                         &datastore,
                         &system,
@@ -901,10 +918,10 @@ impl LwwCheckpointSnapshot {
                         short_id,
                         collection.schema(),
                     )
-                    .await?;
+                    .await?
             }
         } else if !self.deleted {
-            let _conflicts = indexes
+            let conflicts = indexes
                 .on_document_create_merge(
                     &datastore,
                     &system,
@@ -914,7 +931,18 @@ impl LwwCheckpointSnapshot {
                 )
                 .await?;
             crate::event::arrivals::record(&system, root_id, &self.document_id).await?;
-        }
+            conflicts
+        } else {
+            Vec::new()
+        };
+        crate::event::emission::register_ordered_events(
+            txn,
+            bus,
+            conflicts
+                .into_iter()
+                .map(events::Message::unique_index_conflict)
+                .collect(),
+        )?;
         if self.deleted {
             collection.set_deletion_marker(&datastore, short_id).await?;
         } else {
