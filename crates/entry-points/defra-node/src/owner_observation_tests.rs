@@ -4,7 +4,7 @@ use identity::Did;
 
 const A: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 const B: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
-const POLICY: &str = "name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: update\n      - name: delete\n";
+const POLICY: &str = "name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: finalize\n      - name: update\n      - name: delete\n";
 
 async fn fixture() -> (Node, String, String) {
     let node = Node::builder()
@@ -501,6 +501,7 @@ resources:
     expr: reader
   - name: decrypt
     expr: reader
+  - name: finalize
   - name: update
   - name: delete
 - name: file
@@ -514,18 +515,22 @@ resources:
     expr: parent->read
   - name: decrypt
     expr: parent->read
+  - name: finalize
   - name: update
   - name: delete
 "#).await.unwrap();
-        node.with_identity(identity::Did::new(A).unwrap()).add_collection(&format!("type Directory @policy(id: \"{policy}\", resource: \"directory\") {{ name: String }}\ntype File @policy(id: \"{policy}\", resource: \"file\") {{ name: String }}\ntype Other {{ name: String }}")).await.unwrap();
+        node.with_identity(identity::Did::new(A).unwrap()).add_collection(&format!("type Directory @policy(id: \"{policy}\", resource: \"directory\") {{ name: String }}\ntype File @policy(id: \"{policy}\", resource: \"file\") {{ name: String parent: Directory @immutable @policy(relation: \"parent\") }}\ntype Other {{ name: String }}")).await.unwrap();
+        // The file's parent edge is the link its create carries: a grant of
+        // `parent` through the relationship API passes no permission on
+        // (acp1.5 ruling E2).
         let mut ids = Vec::new();
-        for collection in ["Directory", "File"] {
-            let response = node.execute_request(query::QueryRequest::new(format!("mutation {{ add_{collection}(input: {{name: \"x\"}}) {{ _docID }} }}")).with_identity(Some(Did::new(A).unwrap()))).await;
+        for (collection, input) in [("Directory", String::new()), ("File", String::from(", parent: \"{directory}\""))] {
+            let input = input.replace("{directory}", ids.first().map_or("", String::as_str));
+            let response = node.execute_request(query::QueryRequest::new(format!("mutation {{ add_{collection}(input: {{name: \"x\"{input}}}) {{ _docID }} }}")).with_identity(Some(Did::new(A).unwrap()))).await;
             assert!(!response.has_errors(), "{:?}", response.errors);
             ids.push(response.data.unwrap()[format!("add_{collection}")][0]["_docID"].as_str().unwrap().to_owned());
         }
         node.with_identity(identity::Did::new(A).unwrap()).add_dac_actor_relationship("Directory", &ids[0], "reader", B).await.unwrap();
-        node.with_identity(identity::Did::new(A).unwrap()).add_dac_actor_relationship("File", &ids[1], "parent", &format!("directory:{}", ids[0])).await.unwrap();
         let nac = node.nac_manager().clone();
         node.on_acp(move || async move {
             let owner = Did::new(A).unwrap();
