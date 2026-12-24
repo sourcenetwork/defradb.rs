@@ -11,14 +11,10 @@
 \*   3. one        the source query parses and selects exactly one source;
 \*   4. cid        a lens CID, when one is given, is not blank;
 \*   5. chunk      no view field is a chunk;
-\*   6. stored     no view that stores its rows (materialized, or downsampled)
-\*                 reads a collection under a document policy, directly,
-\*                 through a relation or through another view: such rows
-\*                 would be computed once for every caller;
-\*   7. downsample every downsample view's definition is valid;
-\*   8. policy     every @policy names a policy and resource the node holds,
+\*   6. downsample every downsample view's definition is valid;
+\*   7. policy     every @policy names a policy and resource the node holds,
 \*                 on a node with document ACP;
-\*   9. identity   the acting identity, when there is one, is a DID.
+\*   8. identity   the acting identity, when there is one, is a DID.
 \* Only when all pass does it create the view collections, in one
 \* transaction, so every view of the SDL exists afterwards or none does.
 \* CreateMode can instead model the bug where each view is created on its own.
@@ -35,9 +31,7 @@
 \*
 \* Code it models:
 \*   crates/database/db/src/view/client/mod.rs DbTransactionRegistry::add_view
-\*     the whole sequence, and view_source (checks one, cid and trim);
-\*   crates/foundation/schema/src/definition_validation/stored_views.rs
-\*     protected_source_of_stored_view (check stored)
+\*     the whole sequence, and view_source (checks one, cid and trim)
 \*   crates/database/db/src/collection/ops/create.rs DB::create_view_collections_as
 \*     the all-or-nothing create; crates/database/db/src/txn/registry/views.rs
 \*     DbTransactionRegistry::add_view_in_txn the same inside a transaction
@@ -48,14 +42,14 @@ EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS
   Views,        \* the view types the SDL describes
-  CoreChecks,   \* which checks the core really runs (a subset of the nine)
+  CoreChecks,   \* which checks the core really runs (a subset of the eight)
   ServerChecks, \* which checks the `defradb start` server runs: the core's when it forwards
   DocumentAcp,  \* the ways in whose node has document ACP, so the policy check applies
   CreateMode,   \* "Atomic" for one transaction, or "OneByOne" for the bug the RED checks
   BuildFirst    \* TRUE when materialized views are built before the create is known to have landed
 
-\* The nine checks, in the order they run.
-Checks == <<"nac", "sdl", "one", "cid", "chunk", "stored", "downsample", "policy", "identity">>
+\* The eight checks, in the order they run.
+Checks == <<"nac", "sdl", "one", "cid", "chunk", "downsample", "policy", "identity">>
 
 \* The same checks as a set.
 AllChecks == {Checks[i] : i \in 1..Len(Checks)}
@@ -80,7 +74,7 @@ Enforced(e) ==
 \* required only where document ACP is configured.
 Required(e) == IF e \in DocumentAcp THEN AllChecks ELSE AllChecks \ {"policy"}
 
-\* Where a request is: 1..9 is the next check, 10 the create, 11 the build, 12 finished.
+\* Where a request is: 1..8 is the next check, 9 the create, 10 the build, 11 finished.
 CreateStep == Len(Checks) + 1
 BuildStep == Len(Checks) + 2
 DoneStep == Len(Checks) + 3

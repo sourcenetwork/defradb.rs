@@ -38,15 +38,13 @@ where
         let txn = context.txn().map(|txn| txn.to_string());
 
         let mut known_collections = db.known_collections();
-        let mut existing = db.get_all_active_collections_internal()?;
         if let Some(txn) = &txn {
             let in_txn = self.get_collections_in_txn_as(context, txn).await?;
             known_collections.extend(
                 in_txn
-                    .iter()
-                    .map(|version| (version.name.clone(), version.collection_id.clone())),
+                    .into_iter()
+                    .map(|version| (version.name, version.collection_id)),
             );
-            existing.extend(in_txn);
         }
         let mut collections =
             query::parse_sdl_with_known_collections(target_sdl, known_collections)
@@ -62,23 +60,6 @@ where
         }
         schema::definition_validation::validate_no_chunk_in_view(&collections)
             .map_err(|error| ViewError::Create(crate::Error::SchemaValidation(error)))?;
-        let state = schema::definition_validation::DefinitionState::new(
-            &collections
-                .iter()
-                .chain(&existing)
-                .cloned()
-                .collect::<Vec<_>>(),
-        );
-        for view in &collections {
-            if let Some(source) =
-                schema::definition_validation::protected_source_of_stored_view(&state, view)
-            {
-                return Err(ViewError::StoredOverPolicy(
-                    schema::definition_validation::stored_view_over_policy(&view.name, &source),
-                )
-                .into());
-            }
-        }
         for collection in collections
             .iter()
             .filter(|c| c.downsample_interval.is_some())

@@ -32,10 +32,6 @@ pub enum ViewError {
     /// A `@policy` could not be checked.
     #[error(transparent)]
     DacPolicy(crate::DacPolicyError),
-    /// A view that stores its rows reads a collection under a document
-    /// policy, whose documents each caller reads differently.
-    #[error("{0}")]
-    StoredOverPolicy(String),
     /// A downsample definition is invalid.
     #[error("invalid downsample definition: {0}")]
     InvalidDownsample(#[source] crate::Error),
