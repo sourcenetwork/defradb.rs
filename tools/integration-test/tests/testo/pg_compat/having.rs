@@ -267,6 +267,8 @@ impl Session for Having {
                     ("COUNT(*) OVER ()>1","42601","unsupported SQL: aggregate window functions are not supported in HAVING queries"),
                     ("COUNT(age,age)>1","42601","unsupported SQL: aggregate functions require exactly one argument"),
                     ("COUNT(*)+0","42804","argument of HAVING must be type boolean"),
+                    ("missing>1","42703","column \"missing\" does not exist"),
+                    ("age>1","42803","column \"age\" must appear in the GROUP BY clause or be used in an aggregate function"),
                     ("COUNT(*)>1e999","22003","numeric value out of range: 1e999"),
                     ("COUNT(*)='many'","42804","values cannot be compared"),
                     ("COUNT(*) FILTER (WHERE age='many')>0","42601","unsupported SQL: invalid integer: many"),

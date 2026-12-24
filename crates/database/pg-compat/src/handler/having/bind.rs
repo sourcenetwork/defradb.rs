@@ -190,6 +190,8 @@ impl<'query> Binder<'query> {
     }
 
     fn input(&self, parts: &[Ident], grouped: bool) -> PgWireResult<Expression> {
+        // An unknown name is reported before a missing GROUP BY entry.
+        let index = self.column(parts)?;
         if grouped {
             return Err(pg_error(
                 "42803",
@@ -199,7 +201,6 @@ impl<'query> Binder<'query> {
                 ),
             ));
         }
-        let index = self.column(parts)?;
         Ok(Expression::Column(
             index,
             self.inputs[index].datatype.clone(),
