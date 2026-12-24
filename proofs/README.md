@@ -27,6 +27,7 @@ section is the **diff**: what is proven vs. the accepted gap.
 Each modeled family has one file in [`src/registry/`](src/registry/) naming the crates its
 models cover; read that directory for the current inventory, or print the table on
 demand with `cargo run --profile super-dev -p conformance --example families`.
+Dagless collections (`DaglessDocument.tla`, crates `db`) are one of those families.
 
 ### Backlog — current retry-era gaps
 This inventory includes legacy models and does not mean every current mechanism is

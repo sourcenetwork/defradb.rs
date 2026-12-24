@@ -184,13 +184,17 @@ impl crate::database::DB {
             .await?;
             crate::read::related_history::forget(&systemstore, doc_short_id).await?;
 
-            let doc_id = crate::docid::map::get_doc_id(&systemstore, doc_short_id)
-                .await?
-                .ok_or_else(|| {
-                    Error::InvalidDocument(format!(
+            let doc_id = match crate::docid::map::get_doc_id(&systemstore, doc_short_id).await? {
+                Some(doc_id) => doc_id,
+                // A dagless delete that committed after the documents were
+                // listed took the identity with it, and there are no blocks.
+                None if collection.schema().is_dagless => continue,
+                None => {
+                    return Err(Error::InvalidDocument(format!(
                         "document short ID {doc_short_id} has no canonical DocID"
-                    ))
-                })?;
+                    )))
+                }
+            };
             crate::document_projection::project_document(&(datastore), collection.name(), &doc_id)
                 .await?;
             crate::block::cleanup::delete_owned_dag(

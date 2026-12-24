@@ -441,6 +441,11 @@ pub struct CollectionDefinitionDeltaPayload {
     #[serde(rename = "branchable", default, skip_serializing_if = "is_false")]
     pub is_branchable: bool,
 
+    /// Whether the collection keeps its documents' current state only, with
+    /// no commits to replicate. Skipped when false.
+    #[serde(rename = "dagless", default, skip_serializing_if = "is_false")]
+    pub is_dagless: bool,
+
     /// The collection's policy, as a CID over its reference.
     ///
     /// Present in the delta the version ID is taken over and absent from the
@@ -595,6 +600,7 @@ impl CollectionDefinitionDeltaPayload {
             query_transform: None,
             governance_root: None,
             is_branchable: false,
+            is_dagless: false,
             policy_cid: None,
             chunked_fields: Vec::new(),
             chunk_of: None,
@@ -631,6 +637,12 @@ impl CollectionDefinitionDeltaPayload {
     /// Mark the collection's history as one verifiable entity.
     pub fn with_branchable(mut self, is_branchable: bool) -> Self {
         self.is_branchable = is_branchable;
+        self
+    }
+
+    /// Mark the collection as keeping no commit history.
+    pub fn with_dagless(mut self, is_dagless: bool) -> Self {
+        self.is_dagless = is_dagless;
         self
     }
 

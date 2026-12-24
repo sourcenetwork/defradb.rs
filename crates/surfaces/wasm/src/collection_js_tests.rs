@@ -236,6 +236,17 @@ fn index_kinds_are_gos_kind_descriptions() {
 
 #[test]
 #[mantra_macros::req_test("defra.wasm.collection_objects")]
+fn only_a_dagless_collection_says_it_is_dagless() {
+    assert!(!js_json(&user()).contains("IsDagless"));
+
+    let mut dagless = user();
+    dagless.is_dagless = true;
+    assert!(js_json(&dagless)
+        .contains(r#""IsBranchable":false,"IsDagless":true,"IsEmbeddedOnly":false"#));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.collection_objects")]
 fn every_vector_algorithm_keeps_its_parameters() {
     for algorithm in VectorAlgorithm::ALL {
         let mut user = user();
