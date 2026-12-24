@@ -91,7 +91,7 @@ mod tests {
         DacPolicy::from_text("pol-1", text).unwrap()
     }
 
-    const USERS: &str = "name: p\nresources:\n  - name: users\n    permissions:\n      - name: read\n      - name: update\n      - name: delete\n      - name: share\n      - name: decrypt\n";
+    const USERS: &str = "name: p\nresources:\n  - name: users\n    permissions:\n      - name: read\n      - name: update\n      - name: delete\n      - name: share\n      - name: decrypt\n      - name: finalize\n";
 
     #[test]
     fn empty_policy_id_errors() {
@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn missing_share_or_decrypt_names_the_fix() {
-        let text = "name: p\nresources:\n  - name: users\n    permissions:\n      - name: read\n      - name: update\n      - name: delete\n      - name: decrypt\n";
+        let text = "name: p\nresources:\n  - name: users\n    permissions:\n      - name: read\n      - name: update\n      - name: delete\n      - name: decrypt\n      - name: finalize\n";
         let err = validate_resource_interface("pol-1", "users", Some(&policy(text))).unwrap_err();
         let text = err.to_string();
         assert!(

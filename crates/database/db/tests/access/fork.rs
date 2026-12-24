@@ -38,6 +38,7 @@ resources:
         expr: reader + admin + viewer
       - name: decrypt
         expr: reader + admin + viewer
+      - name: finalize
       - name: update
         expr: admin
       - name: delete
@@ -62,6 +63,7 @@ resources:
         expr: reader + admin + editor
       - name: decrypt
         expr: reader + admin + editor
+      - name: finalize
       - name: update
         expr: admin + editor
       - name: delete

@@ -27,6 +27,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: create
         expr: reader
       - name: update

@@ -20,6 +20,7 @@ resources:
         expr: administrator
       - name: decrypt
         expr: administrator
+      - name: finalize
       - name: update
       - name: delete
   - name: configuration
@@ -38,6 +39,7 @@ resources:
         expr: selected_by + reader
       - name: decrypt
         expr: selected_by + reader
+      - name: finalize
       - name: update
       - name: delete
 "#;

@@ -33,6 +33,7 @@ resources:
   - name: read
   - name: share
   - name: decrypt
+  - name: finalize
   - name: update
   - name: delete
 "#;

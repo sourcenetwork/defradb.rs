@@ -348,6 +348,7 @@ resources:
         expr: member
       - name: decrypt
         expr: member
+      - name: finalize
       - name: update
       - name: delete
   - name: doc
@@ -361,6 +362,7 @@ resources:
         expr: writer
       - name: decrypt
         expr: writer
+      - name: finalize
       - name: update
         expr: writer
       - name: delete

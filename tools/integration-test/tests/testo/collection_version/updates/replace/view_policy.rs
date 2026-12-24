@@ -26,6 +26,7 @@ fn col_version_update_replace_is_materialized_given_policy_on_non_m_aterialized_
                         expr: reader
                       - name: decrypt
                         expr: reader
+                      - name: finalize
                       - name: update
                       - name: delete
                       relations:
@@ -91,7 +92,7 @@ fn col_version_update_replace_is_materialized_given_policy_on_non_m_aterialized_
             }
             .into(),
         ],
-        // Deviates from Go: DefraDB requires `share` and `decrypt` of a document resource, which Go does not have; each resource that names `read` names both with `read`'s expression, which keeps what the policy meant.
+        // Deviates from Go: DefraDB requires `share`, `decrypt` and `finalize` of a document resource, which Go does not have; each resource that names `read` names `share` and `decrypt` with `read`'s expression and `finalize` with none, which keeps what the policy meant.
         ..Default::default()
     }
     .execute();

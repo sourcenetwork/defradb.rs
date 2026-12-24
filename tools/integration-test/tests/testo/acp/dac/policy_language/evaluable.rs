@@ -34,6 +34,7 @@ resources:
   - name: read
     expr: share
   - name: decrypt
+  - name: finalize
   - name: update
   - name: delete
 "#,
@@ -59,6 +60,7 @@ resources:
   - name: read
     expr: reader - parent->share
   - name: decrypt
+  - name: finalize
   - name: update
   - name: delete
   - name: share
@@ -90,6 +92,7 @@ resources:
   - name: read
   - name: share
   - name: decrypt
+  - name: finalize
   - name: update
   - name: delete
 - name: note
@@ -104,6 +107,7 @@ resources:
     expr: team->member
   - name: decrypt
     expr: team->member
+  - name: finalize
   - name: update
   - name: delete
 "#;

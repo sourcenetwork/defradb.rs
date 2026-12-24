@@ -31,6 +31,7 @@ resources:
         expr: viewer
       - name: decrypt
         expr: viewer
+      - name: finalize
       - name: update
         expr: editor
       - name: delete

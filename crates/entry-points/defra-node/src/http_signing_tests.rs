@@ -165,6 +165,7 @@ resources:
         expr: administrator + runtime_reader
       - name: decrypt
         expr: administrator + runtime_reader
+      - name: finalize
       - name: update
         expr: administrator
       - name: delete
@@ -190,6 +191,7 @@ resources:
         expr: reader + session_writer + administrator + executor + config_writer + parent->read
       - name: decrypt
         expr: reader + session_writer + administrator + executor + config_writer + parent->read
+      - name: finalize
       - name: update
         expr: administrator + config_writer + parent->update
       - name: delete
@@ -596,6 +598,7 @@ resources:
         expr: reader + editor
       - name: decrypt
         expr: reader + editor
+      - name: finalize
       - name: update
         expr: editor
       - name: delete
@@ -741,6 +744,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
       - name: delete
 "#;

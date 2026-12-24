@@ -38,6 +38,7 @@ resources:
     expr: reader + writer
   - name: decrypt
     expr: reader + writer
+  - name: finalize
   - name: update
     expr: writer
   - name: delete

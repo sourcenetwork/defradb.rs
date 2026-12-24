@@ -487,6 +487,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
       - name: share
         expr: relay

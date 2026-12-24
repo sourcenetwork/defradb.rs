@@ -27,6 +27,7 @@ resources:
     name: share
   - expr: reader
     name: decrypt
+  - name: finalize
   - name: update
   - name: delete
   relations:

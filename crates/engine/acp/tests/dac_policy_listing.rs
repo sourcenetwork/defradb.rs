@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-const POLICY: &str = "name: Viewer Policy\ndescription: rows\nresources:\n  - name: users\n    relations:\n      - name: viewer\n        types: [actor]\n      - name: admin\n        types: [actor]\n        manages: [viewer]\n    permissions:\n      - name: read\n        expr: viewer\n      - name: share\n        expr: viewer\n      - name: decrypt\n        expr: viewer\n      - name: update\n        expr: admin\n      - name: delete\n";
+const POLICY: &str = "name: Viewer Policy\ndescription: rows\nresources:\n  - name: users\n    relations:\n      - name: viewer\n        types: [actor]\n      - name: admin\n        types: [actor]\n        manages: [viewer]\n    permissions:\n      - name: read\n        expr: viewer\n      - name: share\n        expr: viewer\n      - name: decrypt\n        expr: viewer\n      - name: finalize\n      - name: update\n        expr: admin\n      - name: delete\n";
 
 #[test]
 #[mantra_macros::req_test("defra.acp.policy_listing")]
@@ -23,6 +23,7 @@ fn a_policy_is_listed_as_its_author_wrote_it() {
                 permission("read", Some("viewer")),
                 permission("share", Some("viewer")),
                 permission("decrypt", Some("viewer")),
+                permission("finalize", None),
                 permission("update", Some("admin")),
                 permission("delete", None),
             ],

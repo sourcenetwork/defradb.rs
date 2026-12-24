@@ -1,9 +1,13 @@
-//! `share` and `decrypt`, which DefraDB requires of a document resource and
-//! Go does not have (`defra.acp.policy_language.share_decrypt`): a Go
-//! policy text gets both on every resource that names `read`, each with
-//! `read`'s expression, which keeps what the policy meant.
+//! `share`, `decrypt` and `finalize`, which DefraDB requires of a document
+//! resource and Go does not have (`defra.acp.policy_language.share_decrypt`,
+//! `defra.acp.policy_language.finalize`): a Go policy text gets `share` and
+//! `decrypt` on every resource that names `read`, each with `read`'s
+//! expression, and `finalize` with no expression after `decrypt`, which
+//! keeps what the policy meant.
 
 const ADDED: [&str; 2] = ["share", "decrypt"];
+
+const FINALIZE: &str = "finalize";
 
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
@@ -56,8 +60,9 @@ fn items(lines: &[&str], first: usize, at: usize) -> Vec<(usize, usize)> {
     found
 }
 
-/// `text` with `share` and `decrypt` added after `read` in every
-/// `permissions` list that names `read` and lacks one of them.
+/// `text` with `share` and `decrypt` added after `read`, and `finalize`
+/// after `decrypt`, in every `permissions` list that names `read` and lacks
+/// one of them.
 pub fn add(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
@@ -86,16 +91,23 @@ pub fn add(text: &str) -> String {
             .collect();
         let has = |name: &str| names.iter().any(|n| n.as_deref() == Some(name));
         let missing: Vec<&str> = ADDED.into_iter().filter(|p| !has(p)).collect();
-        if !has("read") || missing.is_empty() {
+        let finalize = !has(FINALIZE);
+        if !has("read") || (missing.is_empty() && !finalize) {
             continue;
         }
+        let bare_finalize = format!("{}- name: {FINALIZE}", " ".repeat(at));
         out.extend(lines[i..first].iter().map(|l| (*l).to_owned()));
         for (&(start, stop), name) in found.iter().zip(&names) {
             out.extend(lines[start..stop].iter().map(|l| (*l).to_owned()));
+            let mut decrypt_here = name.as_deref() == Some("decrypt");
             if name.as_deref() == Some("read") {
                 for permission in &missing {
                     out.extend(lines[start..stop].iter().map(|l| renamed(l, permission)));
                 }
+                decrypt_here |= missing.contains(&"decrypt");
+            }
+            if decrypt_here && finalize {
+                out.push(bare_finalize.clone());
             }
         }
         i = end;
@@ -133,7 +145,7 @@ mod tests {
         let text = "resources:\n- name: users\n  permissions:\n  - name: delete\n  - expr: reader\n    name: read\n  - name: update\n  relations:\n  - name: reader\n";
         assert_eq!(
             add(text),
-            "resources:\n- name: users\n  permissions:\n  - name: delete\n  - expr: reader\n    name: read\n  - expr: reader\n    name: share\n  - expr: reader\n    name: decrypt\n  - name: update\n  relations:\n  - name: reader\n"
+            "resources:\n- name: users\n  permissions:\n  - name: delete\n  - expr: reader\n    name: read\n  - expr: reader\n    name: share\n  - expr: reader\n    name: decrypt\n  - name: finalize\n  - name: update\n  relations:\n  - name: reader\n"
         );
     }
 
@@ -142,9 +154,14 @@ mod tests {
         let text = "  permissions:\n    - name: read\n    - name: share\n      expr: relay\n  other: x\n- name: group\n  permissions:\n  - name: update\n";
         assert_eq!(
             add(text),
-            "  permissions:\n    - name: read\n    - name: decrypt\n    - name: share\n      expr: relay\n  other: x\n- name: group\n  permissions:\n  - name: update\n"
+            "  permissions:\n    - name: read\n    - name: decrypt\n    - name: finalize\n    - name: share\n      expr: relay\n  other: x\n- name: group\n  permissions:\n  - name: update\n"
         );
-        let full = "  permissions:\n  - name: read\n  - name: share\n  - name: decrypt\n";
+        let full = "  permissions:\n  - name: read\n  - name: share\n  - name: decrypt\n  - name: finalize\n";
         assert_eq!(add(full), full);
+        let no_finalize = "  permissions:\n  - name: read\n  - name: share\n  - name: decrypt\n    expr: relay\n  - name: update\n";
+        assert_eq!(
+            add(no_finalize),
+            "  permissions:\n  - name: read\n  - name: share\n  - name: decrypt\n    expr: relay\n  - name: finalize\n  - name: update\n"
+        );
     }
 }

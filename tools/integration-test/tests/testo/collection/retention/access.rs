@@ -126,6 +126,7 @@ resources:
     expr: reader
   - name: decrypt
     expr: reader
+  - name: finalize
   - name: update
   relations:
   - name: reader

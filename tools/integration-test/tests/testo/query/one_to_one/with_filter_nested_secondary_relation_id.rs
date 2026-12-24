@@ -553,6 +553,7 @@ resources:
     name: share
   - expr: reader
     name: decrypt
+  - name: finalize
   - expr: admin
     name: update
   - name: delete

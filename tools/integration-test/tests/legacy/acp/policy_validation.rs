@@ -42,6 +42,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
         expr: updater
       - name: delete
@@ -162,6 +163,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
         expr: updater
       - name: delete
@@ -200,6 +202,7 @@ resources:
         expr: reader ^ updater
       - name: decrypt
         expr: reader ^ updater
+      - name: finalize
       - name: update
         expr: updater
       - name: delete
@@ -246,6 +249,7 @@ resources:
         expr: reader + owner
       - name: decrypt
         expr: reader + owner
+      - name: finalize
       - name: update
         expr: updater
       - name: delete
@@ -288,6 +292,7 @@ resources:
         expr: reader + manager
       - name: decrypt
         expr: reader + manager
+      - name: finalize
       - name: update
         expr: updater
       - name: delete
@@ -336,6 +341,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
         expr: updater
       - name: delete
@@ -357,6 +363,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
         expr: updater
       - name: delete
@@ -401,6 +408,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
         expr: updater
       - name: delete
@@ -427,6 +435,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
         expr: updater
       - name: delete
@@ -478,6 +487,7 @@ resources:
         expr: reader + manager
       - name: decrypt
         expr: reader + manager
+      - name: finalize
       - name: update
         expr: updater + manager
       - name: delete
@@ -536,6 +546,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
         expr: updater
       - name: delete

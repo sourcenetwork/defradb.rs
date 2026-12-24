@@ -26,6 +26,7 @@ resources:
   - name: read
   - name: share
   - name: decrypt
+  - name: finalize
   - name: update
   - name: delete
   relations:
@@ -40,6 +41,7 @@ resources:
     expr: author->publish
   - name: decrypt
     expr: author->publish
+  - name: finalize
   - name: update
   - name: delete
   relations:

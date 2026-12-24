@@ -56,6 +56,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
         expr: updater
       - name: delete
@@ -87,6 +88,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
         expr: updater
       - name: delete
@@ -120,6 +122,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
     relations:
       - name: admin
@@ -145,6 +148,7 @@ resources:
       - name: read
       - name: share
       - name: decrypt
+      - name: finalize
       - name: update
   - name: users
     permissions:
@@ -155,6 +159,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
     relations:
       - name: reader
@@ -187,6 +192,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
     relations:
       - name: reader
@@ -207,6 +213,7 @@ resources:
       - name: read
       - name: share
       - name: decrypt
+      - name: finalize
       - name: update
         expr: ownerBad
     relations:
@@ -230,6 +237,7 @@ resources:
         expr: ownerBad
       - name: decrypt
         expr: ownerBad
+      - name: finalize
       - name: update
     relations:
       - name: ownerBad
@@ -250,6 +258,7 @@ resources:
       - name: read
       - name: share
       - name: decrypt
+      - name: finalize
       - name: update
     relations:
       - name: ownerBad
@@ -293,6 +302,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: delete
     relations:
       - name: reader
@@ -318,6 +328,7 @@ resources:
         expr: reader
       - name: decrypt
         expr: reader
+      - name: finalize
       - name: update
         expr: updater
     relations:

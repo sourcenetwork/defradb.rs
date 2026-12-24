@@ -14,6 +14,7 @@ resources:
         expr: writer + reader
       - name: decrypt
         expr: writer + reader
+      - name: finalize
       - name: update
         expr: writer
       - name: delete
@@ -46,6 +47,7 @@ resources:
         expr: admin + writer + reader
       - name: decrypt
         expr: admin + writer + reader
+      - name: finalize
       - name: update
         expr: admin + writer
       - name: delete
@@ -100,6 +102,7 @@ pub fn multi_resource_policy(name: &str, description: &str, resources: &[&str]) 
         expr: admin + writer + reader
       - name: decrypt
         expr: admin + writer + reader
+      - name: finalize
       - name: update
         expr: admin + writer
       - name: delete
@@ -149,6 +152,7 @@ resources:
         expr: admin + writer + reader
       - name: decrypt
         expr: admin + writer + reader
+      - name: finalize
       - name: update
         expr: admin + writer
       - name: delete
@@ -170,6 +174,7 @@ resources:
         expr: admin + writer + reader
       - name: decrypt
         expr: admin + writer + reader
+      - name: finalize
       - name: update
         expr: admin + writer
       - name: delete
@@ -198,6 +203,7 @@ resources:
         expr: admin + writer + reader
       - name: decrypt
         expr: admin + writer + reader
+      - name: finalize
       - name: update
         expr: admin + writer
       - name: delete
@@ -219,6 +225,7 @@ resources:
         expr: admin + writer + reader
       - name: decrypt
         expr: admin + writer + reader
+      - name: finalize
       - name: update
         expr: admin + writer
       - name: delete
@@ -248,6 +255,7 @@ resources:
         expr: admin
       - name: decrypt
         expr: admin
+      - name: finalize
       - name: update
         expr: admin
       - name: delete

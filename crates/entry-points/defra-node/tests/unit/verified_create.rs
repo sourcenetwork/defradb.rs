@@ -61,6 +61,7 @@ resources:
       - name: read
       - name: share
       - name: decrypt
+      - name: finalize
       - name: update
       - name: delete
 "#;
@@ -173,7 +174,7 @@ fn verified_update_and_delete_use_exact_actor_and_transaction_state() {
         ClientCreateSignatures, ClientDeleteSignatures, ClientUpdateSignatures,
         ClientUpdateSnapshot, VerifiedClientMutation,
     };
-    const POLICY: &str = "name: Mutations\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n      - name: editor\n        types: [actor]\n      - name: deleter\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader + editor + deleter\n      - name: share\n        expr: reader + editor + deleter\n      - name: decrypt\n        expr: reader + editor + deleter\n      - name: update\n        expr: editor\n      - name: delete\n";
+    const POLICY: &str = "name: Mutations\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n      - name: editor\n        types: [actor]\n      - name: deleter\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader + editor + deleter\n      - name: share\n        expr: reader + editor + deleter\n      - name: decrypt\n        expr: reader + editor + deleter\n      - name: finalize\n      - name: update\n        expr: editor\n      - name: delete\n";
     edge::testing::edge().block_on(async {
         let (admin, _) = actor();
         let (user, signing) = actor();

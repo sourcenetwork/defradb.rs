@@ -31,6 +31,7 @@ resources:
     expr: reader
   - name: decrypt
     expr: reader
+  - name: finalize
   - name: update
   - name: delete
 "#;
@@ -123,6 +124,62 @@ fn a_collection_on_a_resource_without_share_or_decrypt_is_refused() {
         add_collection(
             r#"type Files @policy(id: "{both}", resource: "file") { name: String }"#,
             &["both"],
+            None,
+        ),
+    ]);
+}
+
+const FINALIZE_FIX: &str =
+    "declare it on the resource, with no expression to keep what omitting it meant: only the owner finalizes";
+
+/// Under `spec: defra` every resource names `finalize`, a group no
+/// collection is linked to included, and a refusal names the fix.
+#[test]
+#[mantra_macros::req_test("defra.acp.policy_language.spec_defra")]
+#[mantra_macros::req_test("defra.acp.policy_language.finalize")]
+fn a_resource_without_finalize_is_refused() {
+    let group = "- name: group\n  relations:\n  - name: member\n    types:\n    - actor\n  permissions:\n  - name: read\n  - name: share\n  - name: decrypt\n  - name: update\n  - name: delete\n";
+    run(vec![
+        refused(
+            &FILES.replace("  - name: finalize\n", ""),
+            &format!(
+                "resource `file`: specification Defra requires the permission `finalize`: {FINALIZE_FIX}"
+            ),
+        ),
+        refused(
+            &format!("{FILES}{group}"),
+            &format!(
+                "resource `group`: specification Defra requires the permission `finalize`: {FINALIZE_FIX}"
+            ),
+        ),
+        add_policy(
+            &format!("{FILES}{group}").replace("spec: defra\n", ""),
+            "open",
+        ),
+    ]);
+}
+
+/// Without the specification a policy may leave `finalize` out of a
+/// resource, and a collection linked to it is refused; declared with no
+/// expression it is accepted.
+#[test]
+#[mantra_macros::req_test("defra.acp.policy_language.finalize")]
+#[mantra_macros::req_test("go.acp.dac.link.bad-policy")]
+fn a_collection_on_a_resource_without_finalize_is_refused() {
+    let plain = FILES.replace("spec: defra\n", "");
+    run(vec![
+        add_policy(&plain.replace("  - name: finalize\n", ""), "nofinalize"),
+        add_collection(
+            r#"type Files @policy(id: "{nofinalize}", resource: "file") { name: String }"#,
+            &["nofinalize"],
+            Some(&format!(
+                "ResourceName: file, Permission: finalize: {FINALIZE_FIX}"
+            )),
+        ),
+        add_policy(&plain, "declared"),
+        add_collection(
+            r#"type Files @policy(id: "{declared}", resource: "file") { name: String }"#,
+            &["declared"],
             None,
         ),
     ]);

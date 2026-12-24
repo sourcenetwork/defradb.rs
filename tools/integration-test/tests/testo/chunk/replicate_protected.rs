@@ -42,6 +42,7 @@ resources:
     name: share
   - expr: reader + updater
     name: decrypt
+  - name: finalize
   - expr: updater
     name: update
   - name: delete

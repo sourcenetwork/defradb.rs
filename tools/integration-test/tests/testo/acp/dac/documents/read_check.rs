@@ -29,6 +29,7 @@ resources:
     expr: reader + parent->read
   - name: decrypt
     expr: reader + parent->read
+  - name: finalize
   - name: update
   - name: delete
 "#;

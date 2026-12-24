@@ -23,6 +23,7 @@ resources:
     name: share
   - expr: reader
     name: decrypt
+  - name: finalize
   - name: update
   relations:
   - manages:

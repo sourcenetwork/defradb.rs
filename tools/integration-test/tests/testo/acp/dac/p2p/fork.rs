@@ -40,6 +40,7 @@ resources:
     expr: reader + writer
   - name: decrypt
     expr: reader + writer
+  - name: finalize
   - name: update
     expr: writer
   - name: delete
@@ -67,6 +68,7 @@ resources:
     expr: reader + writer + viewer
   - name: decrypt
     expr: reader + writer + viewer
+  - name: finalize
   - name: update
     expr: writer
   - name: delete
@@ -94,6 +96,7 @@ resources:
     expr: reader + writer + editor
   - name: decrypt
     expr: reader + writer + editor
+  - name: finalize
   - name: update
     expr: writer + editor
   - name: delete
