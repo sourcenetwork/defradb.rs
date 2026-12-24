@@ -66,6 +66,8 @@ impl HttpRun for ListIndexes {
                     client.index_listing(txn.as_deref(), &collection).await
                 })?
                 .map_err(|e| Failure::operation(e.to_string()))?;
+            let indexes =
+                serde_json::to_value(indexes).map_err(|e| Failure::operation(e.to_string()))?;
             Ok(json!({ "indexes": indexes }))
         });
     }
