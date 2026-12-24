@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use defra_core::view_block::GroupingId;
 use defra_pinc::{
     verify_signed, InboundStream, MessageSigner, PincTransport, Priority, StreamHandler,
     StreamProtocol, StreamRegistration,
@@ -97,7 +98,7 @@ impl ViewGroupHandler {
     }
 
     async fn page(&self, request: ViewGroupRequest) -> P2PResult<Option<ViewGroupPage>> {
-        let Ok(grouping_id) = <[u8; 32]>::try_from(request.group.as_slice()) else {
+        let Ok(grouping_id) = <[u8; 32]>::try_from(request.group.as_slice()).map(GroupingId) else {
             return Ok(None);
         };
         let from = u32::try_from(request.from).unwrap_or(u32::MAX);
