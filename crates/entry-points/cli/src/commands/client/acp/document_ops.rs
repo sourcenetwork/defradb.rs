@@ -10,7 +10,7 @@ use crate::commands::client::http_client::HttpClient;
 use crate::commands::client::{get_data_from_args, ClientContext};
 use crate::error::{Error, Result};
 
-fn client(ctx: &ClientContext) -> Result<HttpClient> {
+pub(super) fn client(ctx: &ClientContext) -> Result<HttpClient> {
     Ok(HttpClient::new(&ctx.url, &ctx.edge)?
         .with_auth_token(ctx.auth_token.clone())
         .with_verbose(ctx.verbose))
@@ -40,12 +40,41 @@ pub struct AcpPolicyPublishArgs {
     /// Read the policy text from a file
     #[arg(long, short = 'f', value_name = "FILE")]
     pub file: Option<PathBuf>,
+
+    /// Sign the revision here with the owner's key (--identity or
+    /// --identity-name) instead of the node, so peers take it
+    #[arg(long)]
+    pub sign: bool,
 }
 
 impl AcpPolicyPublishArgs {
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         let policy_id = required(&self.policy_id, "--policyID")?;
         let policy = get_data_from_args(&self.policy, &self.file)?;
+        if self.sign {
+            let follows = match &self.follows {
+                Some(follows) => follows.clone(),
+                None => client(ctx)?
+                    .acp_policy_revisions(policy_id)
+                    .await?
+                    .into_iter()
+                    .find(|revision| revision.state == acp::RevisionState::Current)
+                    .map(|revision| revision.cid)
+                    .ok_or_else(|| {
+                        Error::MissingInput(format!(
+                            "policy {policy_id} has no current revision on the node: pass --follows"
+                        ))
+                    })?,
+            };
+            let signed = super::policy_signed::signed_revision(
+                ctx,
+                "policy publish --sign",
+                policy_id,
+                &follows,
+                &policy,
+            )?;
+            return super::policy_signed::submit(ctx, &signed.record).await;
+        }
         let published = client(ctx)?
             .acp_publish_policy_revision(policy_id, self.follows.as_deref(), &policy)
             .await?;

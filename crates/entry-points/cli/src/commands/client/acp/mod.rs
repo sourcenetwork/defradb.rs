@@ -4,6 +4,7 @@ mod collection;
 mod document;
 mod document_ops;
 mod node;
+mod policy_signed;
 
 use clap::{Args, Subcommand};
 

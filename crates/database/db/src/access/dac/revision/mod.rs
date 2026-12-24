@@ -6,9 +6,12 @@
 
 mod body;
 mod chain;
+pub mod judge;
 mod keys;
+mod signing;
 mod store;
 
 pub use body::{policy_id, PolicyRevision, RevisionBody};
 pub use chain::PolicyChain;
+pub use signing::{sign_genesis, sign_revision, SignedRevision, DEFAULT_NONCE};
 pub(crate) use store::{held_chain, held_policies, holds_policy, put_revision};

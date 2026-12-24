@@ -79,9 +79,22 @@ where
         )?;
         let (cid, bytes) = genesis.block()?;
         let id = policy_id(&cid, nonce);
+        self.store_genesis(&id, cid, bytes, definition).await?;
+        Ok(id)
+    }
+
+    /// Store the genesis `cid`, encoded as `bytes`, of policy `id` defined
+    /// by `definition`, with the policy's record.
+    pub(super) async fn store_genesis(
+        self: &Arc<Self>,
+        id: &str,
+        cid: Cid,
+        bytes: Vec<u8>,
+        definition: &str,
+    ) -> Result<(), DacPolicyError> {
         self.dac_policies().ok_or(DacPolicyError::AcpNotAvailable)?;
         let definition = definition.to_owned();
-        let policy = id.clone();
+        let policy = id.to_owned();
         self.transact_db(move |txn| {
             let (policy, bytes, definition) = (policy.clone(), bytes.clone(), definition.clone());
             Box::pin(async move {
@@ -100,7 +113,7 @@ where
             })
         })
         .await?;
-        Ok(id)
+        Ok(())
     }
 
     /// The revisions of `policy_id` the node holds, settled by the fork rule.
@@ -158,6 +171,19 @@ where
             &publisher.signer,
         )?;
         let (cid, bytes) = revision.block()?;
+        self.store_revision(policy_id, cid, bytes).await?;
+        Ok(cid)
+    }
+
+    /// Store the revision `cid`, encoded as `bytes`, of `policy_id`; a
+    /// revision that wins a fork against one already followed undoes the
+    /// bumps to the losing side, here as on a peer.
+    pub(super) async fn store_revision(
+        self: &Arc<Self>,
+        policy_id: &str,
+        cid: Cid,
+        bytes: Vec<u8>,
+    ) -> Result<(), DacPolicyError> {
         let policy_id = policy_id.to_owned();
         let requests = self.owed.requests.clone();
         self.transact_db(move |txn| {
@@ -169,8 +195,6 @@ where
                     .await
                     .map_err(|e| crate::Error::Other(e.to_string()))?;
                 put_revision(&systemstore, &txn.blockstore()?, &policy_id, &cid, &bytes).await?;
-                // A revision that wins a fork against one already followed
-                // undoes the bumps to the losing side, here as on a peer.
                 crate::access::relationships::records_stored(
                     &stores,
                     &policy_id,
@@ -183,7 +207,7 @@ where
             })
         })
         .await?;
-        Ok(cid)
+        Ok(())
     }
 }
 

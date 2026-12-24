@@ -1038,6 +1038,30 @@
         ]
       }
     },
+    "/acp/document/policy/signed": {
+      "post": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "post_acp_document_policy_signed",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "acp"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/acp/document/policy/{id}/operations": {
       "get": {
         "description": "Served by this node. No description or request body is derived yet (#3263).",

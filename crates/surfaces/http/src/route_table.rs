@@ -150,6 +150,7 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/p2p/manage/query", POST, Dynamic),
     // ACP (Document Access Control)
     row("/api/v0/acp/document/policy", POST, Dynamic),
+    row("/api/v0/acp/document/policy/signed", POST, Dynamic),
     row("/api/v0/acp/document/policy/{id}/revision", POST, Dynamic),
     row("/api/v0/acp/document/policy/{id}/revisions", GET, Dynamic),
     row("/api/v0/acp/document/policy/{id}/operations", GET, Dynamic),

@@ -557,6 +557,15 @@ where
             })
     }
 
+    async fn add_signed_dac_policy_as(
+        &self,
+        context: &RequestContext,
+        record: &[u8],
+    ) -> query::Result<acp::PolicyRevisionInfo> {
+        let added = self.db.add_signed_dac_policy_as(context, record).await;
+        added.map_err(|error| TransactionError::operation(error.to_string()).into())
+    }
+
     async fn publish_dac_policy_revision_as(
         &self,
         context: &RequestContext,

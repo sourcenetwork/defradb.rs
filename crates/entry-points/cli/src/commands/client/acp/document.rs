@@ -9,6 +9,7 @@ use crate::commands::client::{get_data_from_args, ClientContext};
 use crate::error::Result;
 
 use super::document_ops::{AcpBumpArgs, AcpFinalizeArgs, AcpPolicyIdArgs, AcpPolicyPublishArgs};
+use super::policy_signed::{AcpPolicySignArgs, AcpPolicySubmitArgs};
 
 /// ACP document subcommands
 #[derive(Args, Debug)]
@@ -44,12 +45,22 @@ pub struct AcpPolicyArgs {
 #[derive(Subcommand, Debug)]
 #[non_exhaustive]
 pub enum AcpPolicyCommand {
-    /// Add a new ACP policy
+    /// Add a new ACP policy. With --sign the owner signs its genesis here and
+    /// the policy has the same ID on every node it is added to; otherwise the
+    /// node signs it for its caller, and a caller whose key the node does not
+    /// hold gets a policy only this node takes
     Add(AcpPolicyAddArgs),
     /// Publish a later revision of a policy
     Publish(AcpPolicyPublishArgs),
     /// List the revisions of a policy
     Revisions(AcpPolicyIdArgs),
+    /// Sign a policy's genesis, or a later revision, with the owner's key and
+    /// print the record, contacting no node. Submit it to every node that
+    /// should hold the policy with `policy submit`
+    Sign(AcpPolicySignArgs),
+    /// Submit a policy revision its owner signed (what `policy sign` prints);
+    /// the node checks it as a peer would and stores it
+    Submit(AcpPolicySubmitArgs),
 }
 
 /// Arguments for acp policy add command
@@ -62,6 +73,16 @@ pub struct AcpPolicyAddArgs {
     /// Read policy from file
     #[arg(long, short = 'f', value_name = "FILE")]
     pub file: Option<PathBuf>,
+
+    /// Sign the genesis here with the owner's key (--identity or
+    /// --identity-name) and submit the signed record
+    #[arg(long)]
+    pub sign: bool,
+
+    /// The genesis's nonce, with --sign. Defaults to empty, so the same key
+    /// and text give the same policy ID on every node
+    #[arg(long, requires = "sign")]
+    pub nonce: Option<String>,
 }
 
 /// ACP document relationship subcommands
@@ -139,6 +160,8 @@ impl AcpPolicyArgs {
             AcpPolicyCommand::Add(args) => args.execute(ctx).await,
             AcpPolicyCommand::Publish(args) => args.execute(ctx).await,
             AcpPolicyCommand::Revisions(args) => args.revisions(ctx).await,
+            AcpPolicyCommand::Sign(args) => args.execute(ctx).await,
+            AcpPolicyCommand::Submit(args) => args.execute(ctx).await,
         }
     }
 }
@@ -147,6 +170,15 @@ impl AcpPolicyAddArgs {
     /// Execute the acp policy add command
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         let policy = get_data_from_args(&self.policy, &self.file)?;
+        if self.sign {
+            let signed = super::policy_signed::signed_genesis(
+                ctx,
+                "policy add --sign",
+                self.nonce.as_deref(),
+                &policy,
+            )?;
+            return super::policy_signed::submit(ctx, &signed.record).await;
+        }
 
         let client = HttpClient::new(&ctx.url, &ctx.edge)?
             .with_auth_token(ctx.auth_token.clone())

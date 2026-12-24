@@ -673,6 +673,16 @@ where
         self.registry.get_dac_policy_as(context, policy_id).await
     }
 
+    async fn add_signed_dac_policy_as(
+        &self,
+        context: &RequestContext,
+        record: &[u8],
+    ) -> crate::Result<acp::PolicyRevisionInfo> {
+        self.registry
+            .add_signed_dac_policy_as(context, record)
+            .await
+    }
+
     async fn publish_dac_policy_revision_as(
         &self,
         context: &RequestContext,

@@ -58,6 +58,15 @@ impl Signer {
         })
     }
 
+    /// The key `private_key` of type `key_type`, as an embedding application
+    /// holds it; `None` when the bytes are not such a key.
+    pub fn from_key_bytes(key_type: crypto::KeyType, private_key: &[u8]) -> Option<Self> {
+        identity::RawIdentity::from_bytes(key_type, private_key)
+            .ok()
+            .as_ref()
+            .and_then(Self::from_identity)
+    }
+
     pub fn from_config(config: SigningConfig) -> Option<Self> {
         let did =
             crypto::public_key_from_string(key_type(config.key_type)?, &config.public_key_hex)

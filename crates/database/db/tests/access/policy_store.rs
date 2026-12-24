@@ -374,3 +374,67 @@ fn the_node_attests_a_policy_for_a_caller_whose_key_it_does_not_hold() {
     })
     .unwrap()
 }
+
+/// A genesis its owner signed away from any node is the same policy on every
+/// node it is submitted to, again and again, and a peer takes it from a node
+/// that holds it; one its owner did not sign is refused.
+#[test]
+fn a_signed_genesis_is_one_policy_wherever_it_is_submitted() {
+    use db::access::dac::revision::{sign_genesis, DEFAULT_NONCE};
+    workers::block_on(async {
+        let owner = Signer::from_key_bytes(crypto::KeyType::Secp256k1, &[1; 32]).unwrap();
+        assert_eq!(owner.did(), key(1).1);
+        let signed = sign_genesis(&owner, DEFAULT_NONCE, FIRST).unwrap();
+        let anyone = RequestContext::default();
+        let (left, right) = (local_db(), local_db());
+        let stored = left
+            .add_signed_dac_policy_as(&anyone, &signed.record)
+            .await
+            .unwrap();
+        assert_eq!(stored.policy_id, signed.policy_id);
+        assert_eq!(stored.cid, signed.cid.to_string());
+        assert_eq!(stored.owner, key(1).1);
+        for _ in 0..2 {
+            let again = right
+                .add_signed_dac_policy_as(&signed_by(2), &signed.record)
+                .await
+                .unwrap();
+            assert_eq!(again, stored);
+        }
+        let resigned = sign_genesis(&owner, DEFAULT_NONCE, FIRST).unwrap();
+        assert_eq!(resigned.record, signed.record, "signing is deterministic");
+
+        let peer = local_db();
+        let bundle = left
+            .policy_bundle(&signed.policy_id, &[])
+            .await
+            .unwrap()
+            .unwrap();
+        let received = peer.receive_policy_bundle(bundle).await.unwrap();
+        assert_eq!(received.revisions_stored, vec![signed.cid]);
+        assert!(received.rejected.is_empty(), "{:?}", received.rejected);
+
+        let other = Signer::from_key_bytes(crypto::KeyType::Secp256k1, &[2; 32]).unwrap();
+        let attested =
+            PolicyRevision::sign(RevisionBody::genesis(&key(1).1, "", FIRST), &other).unwrap();
+        let (cid, bytes) = attested.block().unwrap();
+        let refused = left
+            .add_signed_dac_policy_as(&anyone, &bytes)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains(&format!(
+                "policy revision {cid} is refused: it names {} as its owner but is signed by {}",
+                key(1).1,
+                key(2).1
+            )),
+            "{refused}"
+        );
+        assert!(left
+            .policy_chain(&policy_id(&cid, ""))
+            .await
+            .unwrap()
+            .is_none());
+    })
+    .unwrap()
+}

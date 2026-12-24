@@ -304,6 +304,11 @@ macro_rules! standalone_ops {
             /// reproduce the creator's ID. Local ACP only.
             fn add_dac_policy_with_counter(policy: &str, counter: u64) -> crate::Result<String>;
 
+            /// Take `record`, a policy revision its owner signed elsewhere
+            /// (`db::access::dac::revision::sign_genesis`, `sign_revision`),
+            /// checked as a peer checks one; the revision as stored.
+            fn add_signed_dac_policy(record: &[u8]) -> crate::Result<acp::PolicyRevisionInfo>;
+
             /// Publish the YAML `policy` as a revision of `policy_id`
             /// following `follows`, or the current revision, signed by the
             /// policy's owner.

@@ -57,6 +57,24 @@ impl NodeCore<'_> {
             .await
     }
 
+    /// Take `record`, a policy revision its owner signed, and store it.
+    pub(crate) async fn add_signed_dac_policy(
+        &self,
+        context: &RequestContext,
+        record: &[u8],
+    ) -> Result<acp::PolicyRevisionInfo> {
+        let runner = Arc::clone(self.node.runner());
+        let (context, record) = (context.clone(), record.to_vec());
+        self.node
+            .on_acp(move || async move {
+                runner
+                    .add_signed_dac_policy_as(&context, &record)
+                    .await
+                    .map_err(transaction_error)
+            })
+            .await
+    }
+
     /// Publish the YAML `policy` as a revision of `policy_id` following
     /// `follows`, or the current revision, signed by the policy's owner.
     pub(crate) async fn publish_dac_policy_revision(

@@ -255,6 +255,10 @@ pub enum Error {
     #[error("missing required input: {0}")]
     MissingInput(String),
 
+    /// The policy revision could not be built or signed with the owner's key.
+    #[error("failed to sign the policy revision: {0}")]
+    SignPolicy(#[from] db::access::signed::SignedError),
+
     /// A flag's value did not parse. Go's `NewErrParsingArgument`.
     #[error("failed to parse {name}: {reason}")]
     ParsingArgument { name: &'static str, reason: String },

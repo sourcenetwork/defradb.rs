@@ -107,6 +107,14 @@ impl HttpClient {
         Ok(result)
     }
 
+    /// Submit `record`, a policy revision its owner signed (a genesis or a
+    /// later revision), as hex; the revision as the node stores it.
+    pub async fn acp_add_signed_policy(&self, record: &str) -> Result<acp::PolicyRevisionInfo> {
+        let url = format!("{}/api/v0/acp/document/policy/signed", self.base_url);
+        self.post_json(&url, &serde_json::json!({ "Record": record }))
+            .await
+    }
+
     /// Publish `policy` as a revision of `policy_id` following `follows`, or
     /// the current revision.
     pub async fn acp_publish_policy_revision(

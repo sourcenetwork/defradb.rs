@@ -109,6 +109,7 @@ mod dac {
         mod fork;
         mod genesis;
         mod publish;
+        mod signed;
     }
     mod query {
         mod with_cid_shared_field;

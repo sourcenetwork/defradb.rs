@@ -2,13 +2,13 @@
 
 - **Parents:** ["defra.acp"]
 
-A DAC policy has one owner and a history of revisions. Each revision is a signed, content-addressed block holding the policy text and its owner's DID; the genesis also holds a nonce, and every later revision names the policy and the one revision it follows. A revision is identified by the CID of its block, which covers the text, the revision it follows and the signature. Revisions are never changed or removed. Policies are kept on one node for now: none is exchanged with peers.
+A DAC policy has one owner and a history of revisions. Each revision is a signed, content-addressed block holding the policy text and its owner's DID; the genesis also holds a nonce, and every later revision names the policy and the one revision it follows. A revision is identified by the CID of its block, which covers the text, the revision it follows and the signature. Revisions are never changed or removed. A policy is not bound to a node: a revision its owner signed is the same revision, of a policy with the same ID, on every node that holds it, and nodes exchange the revisions of the policies their collections use (`defra.acp.exchange`).
 
 # `defra.acp.policy_store.genesis`: Adding a policy publishes its genesis
 
 - **Parents:** ["defra.acp.policy_store"]
 
-Adding a DAC policy publishes its genesis, after the checks a policy is added with. Its owner is the authenticated caller (`defra.acp.policy_store.owner`). With neither the caller's key nor one of its own the add is refused with `a policy revision must be signed by its owner, but the node holds no key for <identity> and has no identity of its own`. The nonce is the node's next policy counter, or the counter the caller names. The policy ID is the lowercase hex SHA-256 of `defra.acp.policy`, a zero byte, the genesis's CID, a zero byte and the nonce: the same text added by the same owner with the same nonce gets the same ID, and the same text added by another owner another ID.
+Adding a DAC policy publishes its genesis, after the checks a policy is added with. Its owner is the authenticated caller (`defra.acp.policy_store.owner`). With neither the caller's key nor one of its own the add is refused with `a policy revision must be signed by its owner, but the node holds no key for <identity> and has no identity of its own`. The nonce is the node's next policy counter, or the counter the caller names. On this path the node builds and signs the genesis: for a caller whose key the node does not hold it attests the caller (`defra.acp.policy_store.owner`), and since the nonce comes from the node's counter, the same text added by the same caller on two nodes may get two IDs; such a policy stays on the node. A policy meant for several nodes is signed by its owner (`defra.acp.policy_store.signed`). The policy ID is the lowercase hex SHA-256 of `defra.acp.policy`, a zero byte, the genesis's CID, a zero byte and the nonce: the same text added by the same owner with the same nonce gets the same ID, and the same text added by another owner another ID.
 
 # `defra.acp.policy_store.owner`: The caller owns what it publishes, signed by it or attested by the node
 
@@ -28,6 +28,25 @@ A policy's owner publishes a new revision of it, naming the revision it follows 
 - the text breaks a rule alone or with the revisions it follows: `failed to publish a revision of policy <id>: <reason>`, where the reason is the one the policy language gives (`invalid policy: ...`).
 
 A revision that follows a revision another already follows is stored: the owner forks the policy, and both sides are kept.
+
+# `defra.acp.policy_store.signed`: The owner signs a revision anywhere, and a node takes it as a peer would
+
+- **Parents:** ["defra.acp.policy_store"]
+
+A policy's owner builds and signs a revision away from any node and submits the signed record; the node stores it after the checks a peer makes of a revision it receives (`defra.acp.exchange.records`, `defra.acp.exchange.attested`), so a node takes from a client exactly the signed revisions its peers take from it. A genesis carries the policy text, the owner's DID and a nonce the owner chooses; a later revision carries the text, the owner's DID, the policy's ID and the revision it follows. The record is the revision's DAG-CBOR block, the bytes its CID is computed from. Signatures are deterministic, so the same key, text and nonce make the same record, and so the same policy ID, wherever they are signed. When the owner names no nonce the nonce is empty: adding the same text with the same key on two nodes gives one policy, and an owner who wants a second policy from the same text names another nonce.
+
+Over HTTP the record is `POST /api/v0/acp/document/policy/signed` with `{"Record": "<hex of the record>"}`, answered with the stored revision as `defra.acp.policy_store.publish_revision` answers one. In process it is `add_signed_dac_policy(record)`, with the record from `db::access::dac::revision::sign_genesis` or `sign_revision`. With the CLI, signing with the key `--identity` or `--identity-name` gives:
+
+- `defradb client acp document policy sign [--nonce <nonce>] <policy>` signs a genesis, and `defradb client acp document policy sign --policyID <id> --follows <cid> <policy>` a later revision, without contacting a node, and print `{"Record": <hex>, "PolicyID": <id>, "CID": <cid>, "Owner": <did>}` with `"Nonce"` for a genesis and `"Follows"` for a revision;
+- `defradb client acp document policy submit <record>` submits what `sign` printed, or its `Record` hex, and prints the stored revision;
+- `defradb client acp document policy add --sign [--nonce <nonce>] <policy>` signs a genesis and submits it; `defradb client acp document policy publish --sign --policyID <id> [--follows <cid>] <policy>` signs a revision following the named one, or the node's current one, and submits it.
+
+Without a key the CLI refuses with `missing required input: <command> signs with the policy owner's key: pass --identity or --identity-name`. Submitting needs the node permission `dac-policy-add`; the caller need not be the owner, since the signature shows who is. A record the node holds already is answered as it is held and nothing is written, so submitting twice is the same as once. Nothing is stored when it is refused:
+
+- the body is not hex: `the signed policy record is not hex: <reason>`; the record does not decode: `policy revision <cid> is refused: failed to decode a signed record: <reason>`;
+- the signature does not verify: `policy revision <cid> is refused: the record's signature does not verify: <reason>`; the record is not signed by the owner it names: `policy revision <cid> is refused: it names <owner> as its owner but is signed by <signer>, and a peer takes only records their owner signed`;
+- a later revision of a policy the node holds no genesis of: `policy <id> is not held`; following a revision it does not hold: `revision <cid> of policy <id> is not held`; following one that lost a fork: `revision <cid> of policy <id> lost a fork, and no revision may follow it`; signed by another than the genesis's owner: `policy revision <cid> is refused: it is signed by <owner>, but the owner of policy <id> is <genesis owner>`;
+- the text breaks a rule alone or with the revisions it follows: `policy revision <cid> is refused: <reason>`, the reason the policy language gives.
 
 # `defra.acp.policy_store.fork_rule`: Which revisions are in force
 

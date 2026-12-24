@@ -84,6 +84,9 @@ pub enum DacPolicyError {
     /// The revision breaks a rule on its own or with the revisions it follows.
     #[error("failed to publish a revision of policy {policy_id}: {reason}")]
     RevisionRefused { policy_id: String, reason: String },
+    /// A submitted signed revision is refused, as a peer would refuse it.
+    #[error("{0}")]
+    SignedRefused(String),
     /// A signed record could not be made or read.
     #[error(transparent)]
     Signed(#[from] crate::access::signed::SignedError),

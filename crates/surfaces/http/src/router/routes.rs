@@ -191,6 +191,10 @@ pub(crate) fn create_router_with_state_and_body_limits(
     let acp_routes = Router::new()
         .route("/document/policy", post(handlers::acp::add_policy))
         .route(
+            "/document/policy/signed",
+            post(handlers::acp::add_signed_policy),
+        )
+        .route(
             "/document/policy/{id}/revision",
             post(handlers::acp::publish_policy_revision),
         )

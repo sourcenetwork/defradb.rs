@@ -9,9 +9,10 @@ use cid::Cid;
 use storage::corekv::Store;
 
 use super::bundle::{PolicyBundle, ReceivedBundle};
-use crate::access::dac::revision::{
-    held_chain, holds_policy, policy_id, put_revision, PolicyRevision,
+use crate::access::dac::revision::judge::{
+    attested, decode_revision, judge_revision, signed_by_owner, Judged as Revision,
 };
+use crate::access::dac::revision::{held_chain, holds_policy, put_revision, PolicyRevision};
 use crate::access::relationships::{
     bind_first_block, created_of, keep_first_block, read_first_block, record, records_of,
     records_stored, ActionBody, Created, OperationBlocks, Stores,
@@ -19,9 +20,6 @@ use crate::access::relationships::{
 use crate::collection::identity::{held_versions, put_version, CollectionVersionRecord};
 use crate::database::DB;
 use crate::{Error, Result};
-
-/// A record's CID and why it is refused.
-type Rejection = (String, String);
 
 impl<S> DB<S>
 where
@@ -154,17 +152,6 @@ async fn created_by(stores: &Stores, policy_id: &str, cid: &Cid) -> Result<Optio
     })
 }
 
-/// Why a record signed by `signer` that names `owner` is refused, if it is:
-/// only the owner signs its records; a node signing for a caller attests,
-/// and peers do not take attestations.
-fn attested(kind: &str, cid: &Cid, owner: &str, signer: &str) -> Option<String> {
-    (owner != signer).then(|| {
-        format!(
-            "{kind} {cid} is refused: it names {owner} as its owner but is signed by {signer}, and a peer takes only records their owner signed"
-        )
-    })
-}
-
 async fn take_revisions<S>(
     db: &DB<S>,
     txn: &crate::txn::DbTxn<S>,
@@ -186,15 +173,9 @@ where
                 continue;
             }
         };
-        match revision.signer() {
-            Err(e) => received.rejected.push((
-                cid.to_string(),
-                format!("policy revision {cid} is refused: {e}"),
-            )),
-            Ok(signer) => match attested("policy revision", &cid, &revision.body.owner, &signer) {
-                Some(reason) => received.rejected.push((cid.to_string(), reason)),
-                None => pending.push((cid, bytes.to_vec(), revision)),
-            },
+        match signed_by_owner(&cid, &revision) {
+            Err(reason) => received.rejected.push((cid.to_string(), reason)),
+            Ok(()) => pending.push((cid, bytes.to_vec(), revision)),
         }
     }
     loop {
@@ -231,89 +212,6 @@ where
         .waiting
         .extend(pending.into_iter().map(|(cid, _, _)| cid));
     Ok(())
-}
-
-fn decode_revision(bytes: &[u8]) -> std::result::Result<(PolicyRevision, Cid), Rejection> {
-    let cid = defra_core::block::generate_cid_from_bytes(bytes).map_err(|e| {
-        (
-            "<undecodable>".to_owned(),
-            format!("a policy revision is refused: {e}"),
-        )
-    })?;
-    let revision = PolicyRevision::decode(bytes).map_err(|e| {
-        (
-            cid.to_string(),
-            format!("policy revision {cid} is refused: {e}"),
-        )
-    })?;
-    Ok((revision, cid))
-}
-
-enum Revision {
-    Taken,
-    Waits,
-    Refused(String),
-}
-
-/// Whether the revision `cid` of `policy` can be stored on top of `chain`.
-fn judge_revision(
-    policy: &str,
-    cid: &Cid,
-    revision: &PolicyRevision,
-    chain: Option<&crate::access::dac::revision::PolicyChain>,
-) -> Revision {
-    let refused =
-        |reason: String| Revision::Refused(format!("policy revision {cid} is refused: {reason}"));
-    if !revision.body.is_well_formed() {
-        return refused("it is neither a genesis nor a revision following one".to_owned());
-    }
-    let parsed = match crate::access::dac::parse(&revision.body.definition) {
-        Ok(parsed) => parsed,
-        Err(e) => return refused(e),
-    };
-    match (revision.body.follows, &revision.body.nonce) {
-        (None, Some(nonce)) => {
-            if policy_id(cid, nonce) != policy {
-                return refused(format!("it is the genesis of another policy than {policy}"));
-            }
-            match acp::policy_text::check_revision(&[], &parsed) {
-                Ok(()) => Revision::Taken,
-                Err(e) => refused(e.to_string()),
-            }
-        }
-        (Some(follows), _) => {
-            if revision.body.policy.as_deref() != Some(policy) {
-                return refused(format!("it does not name policy {policy}"));
-            }
-            let Some(chain) = chain else {
-                return Revision::Waits;
-            };
-            if revision.body.owner != chain.owner() {
-                return refused(format!(
-                    "it is signed by {}, but the owner of policy {policy} is {}",
-                    revision.body.owner,
-                    chain.owner()
-                ));
-            }
-            let Some(history) = chain.history(&follows) else {
-                return Revision::Waits;
-            };
-            let earlier: std::result::Result<Vec<_>, String> = history
-                .iter()
-                .map(|held| crate::access::dac::parse(&held.body.definition))
-                .collect();
-            let earlier = match earlier {
-                Ok(earlier) => earlier,
-                Err(e) => return refused(format!("an earlier revision does not parse: {e}")),
-            };
-            let earlier: Vec<_> = earlier.iter().collect();
-            match acp::policy_text::check_revision(&earlier, &parsed) {
-                Ok(()) => Revision::Taken,
-                Err(e) => refused(e.to_string()),
-            }
-        }
-        (None, None) => refused("it is neither a genesis nor a revision following one".to_owned()),
-    }
 }
 
 /// Keep a received genesis as the record of its policy, as publishing one

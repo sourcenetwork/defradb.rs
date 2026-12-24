@@ -6,6 +6,7 @@ mod observe_access;
 mod policy_revision;
 mod relationship;
 mod relationship_log;
+mod signed_policy;
 
 pub use add_actor_relationship::AddDACActorRelationship;
 pub use add_policy::AddDACPolicy;
@@ -18,3 +19,4 @@ pub use relationship_log::{
     AwaitJudgements, BumpCollection, FinalizeDocument, GetRelationshipOperations,
     ObserveAccessWaits, ObserveDocumentBlocks,
 };
+pub use signed_policy::SignedDACPolicy;

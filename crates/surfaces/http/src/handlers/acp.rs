@@ -61,6 +61,32 @@ pub async fn add_policy(
     Ok(Json(AddPolicyResponse { policy_id }))
 }
 
+/// A policy revision its owner signed elsewhere: the record's DAG-CBOR
+/// bytes, as lowercase or uppercase hex.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SignedPolicyRequest {
+    #[serde(rename = "Record")]
+    pub record: String,
+}
+
+/// Take a policy revision its owner signed (a genesis or a later
+/// revision), checked as a peer checks one; the revision as stored.
+///
+/// POST /api/v0/acp/document/policy/signed
+pub async fn add_signed_policy(
+    State(state): State<AppState>,
+    identity: ExtractIdentity,
+    Json(request): Json<SignedPolicyRequest>,
+) -> crate::Result<Json<acp::PolicyRevisionInfo>> {
+    let record = hex::decode(request.record.trim())
+        .map_err(|e| HttpError::BadRequest(format!("the signed policy record is not hex: {e}")))?;
+    let revision = state
+        .executor
+        .add_signed_dac_policy_as(&identity.context(), &record)
+        .await?;
+    Ok(Json(revision))
+}
+
 /// Where a new revision attaches: the revision it follows, or the current one.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RevisionQuery {

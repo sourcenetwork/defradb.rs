@@ -407,6 +407,20 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         )
     }
 
+    /// Take `record`, a policy revision its owner signed elsewhere, and store
+    /// it as a peer would; the revision as stored.
+    async fn add_signed_dac_policy_as(
+        &self,
+        context: &RequestContext,
+        record: &[u8],
+    ) -> crate::Result<acp::PolicyRevisionInfo> {
+        let _ = (context, record);
+        Err(
+            TransactionError::not_supported("DAC policies are not supported in this configuration")
+                .into(),
+        )
+    }
+
     /// Publish the YAML `policy` as a revision of `policy_id` following the
     /// revision `follows`, or the current one; the revision as stored.
     async fn publish_dac_policy_revision_as(

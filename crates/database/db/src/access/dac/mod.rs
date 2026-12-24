@@ -8,6 +8,7 @@ mod error;
 mod policies;
 mod publish;
 pub mod revision;
+mod signed;
 
 use std::sync::Arc;
 

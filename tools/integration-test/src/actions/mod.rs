@@ -199,6 +199,7 @@ client_actions! {
         RefreshViews,
         Request,
         SetActiveCollectionVersion,
+        SignedDACPolicy,
         SyncBranchableCollection,
         SyncCollectionVersions,
         SyncDocs,
