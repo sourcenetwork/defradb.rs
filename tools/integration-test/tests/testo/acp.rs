@@ -121,7 +121,7 @@ mod dac {
     mod relation_objects;
     mod documents {
         mod anonymous;
-        mod common;
+        pub(super) mod common;
         mod demo;
         mod encrypted;
         mod events;
@@ -176,6 +176,7 @@ mod dac {
     }
     mod subscription;
     mod truncate;
+    mod views;
 }
 mod nac {
     mod add_dac_policy;

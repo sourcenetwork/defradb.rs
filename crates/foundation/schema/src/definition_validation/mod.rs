@@ -12,6 +12,7 @@ pub use chunk_validators::{
 mod global_validators;
 mod helpers;
 mod new_field_validators;
+mod stored_views;
 mod update_validators;
 
 use chunk_validators::*;
@@ -21,6 +22,8 @@ pub use field_mutation::{
 };
 use global_validators::*;
 use new_field_validators::*;
+use stored_views::validate_stored_view_reads_no_policy;
+pub use stored_views::{protected_source_of_stored_view, stored_view_over_policy};
 use update_validators::*;
 
 use crate::{CollectionVersion, FieldKind};
@@ -133,6 +136,7 @@ const GLOBAL_VALIDATORS: &[Validator] = &[
     validate_relation_name_unique,
     validate_collection_materialized,
     validate_materialized_has_no_policy,
+    validate_stored_view_reads_no_policy,
     validate_embedding_and_kind_compatible,
     validate_embedding_fields_for_generation,
     validate_vector_index_metrics,
