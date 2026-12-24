@@ -231,6 +231,13 @@ impl Session for Having {
                     ("CAST(40000 AS INTEGER) > 0", true),
                     ("CAST(2.5 AS INTEGER) = 3", true),
                     ("CAST('12' AS SMALLINT) = 12", true),
+                    // A literal takes the type it is compared with.
+                    ("COUNT(*) = '3'", true),
+                    ("'+3' < COUNT(*)", false),
+                    ("AVG(age) = '10.0'", true),
+                    ("(COUNT(*) = 3) = 'TRUE'", true),
+                    ("COUNT(*) FILTER (WHERE name = 5) = 0", true),
+                    ("SUM(CASE age WHEN '10' THEN 1 END) = 2", true),
                 ] {
                     let one: &[&[Option<&str>]] = &[&[Some("3")]];
                     let text = format!("SELECT COUNT(*) FROM Samples HAVING {predicate}");
@@ -261,6 +268,9 @@ impl Session for Having {
                     ("COUNT(age,age)>1","42601","unsupported SQL: aggregate functions require exactly one argument"),
                     ("COUNT(*)+0","42804","argument of HAVING must be type boolean"),
                     ("COUNT(*)>1e999","22003","numeric value out of range: 1e999"),
+                    ("COUNT(*)='many'","42804","values cannot be compared"),
+                    ("COUNT(*) FILTER (WHERE age='many')>0","42601","unsupported SQL: invalid integer: many"),
+                    ("(COUNT(*)>1)='maybe'","42804","values cannot be compared"),
                     ("CAST(40000 AS SMALLINT)>0","22003","smallint out of range"),
                     ("CAST(3000000000 AS INTEGER)>0","22003","integer out of range"),
                     ("CAST(1e30 AS BIGINT)>0","22003","bigint out of range"),

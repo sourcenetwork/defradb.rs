@@ -1,15 +1,17 @@
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
+use schema::ScalarKind;
 use sqlparser::ast::{
     BinaryOperator, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
     FunctionArguments, Ident, UnaryOperator, Value,
 };
 
-use super::super::pg_error;
+use super::super::{pg_error, translation_error};
 use super::aggregate::Aggregate;
 use super::decimal::Decimal;
 use super::expression::Expression;
 use super::Input;
+use crate::bridge::expr::typed_graphql_value;
 use crate::bridge::join::alias_name;
 use crate::bridge::AggFunc;
 
@@ -103,11 +105,18 @@ impl<'query> Binder<'query> {
                 ) {
                     return Err(unsupported(format!("unsupported HAVING operator: {op}")));
                 }
-                Expression::Binary(
-                    Box::new(self.expression(left, grouped)?),
-                    op.clone(),
-                    Box::new(self.expression(right, grouped)?),
-                )
+                let mut sides = (
+                    self.expression(left, grouped)?,
+                    self.expression(right, grouped)?,
+                );
+                if matches!(op, Eq | NotEq | Gt | GtEq | Lt | LtEq) {
+                    let typed = (
+                        typed_literal(left, right, &sides.1, grouped)?,
+                        typed_literal(right, left, &sides.0, grouped)?,
+                    );
+                    sides = (typed.0.unwrap_or(sides.0), typed.1.unwrap_or(sides.1));
+                }
+                Expression::Binary(Box::new(sides.0), op.clone(), Box::new(sides.1))
             }
             Expr::UnaryOp { op, expr } => {
                 // The sign belongs to the literal: -9223372036854775808 fits.
@@ -129,25 +138,35 @@ impl<'query> Binder<'query> {
                 operand,
                 conditions,
                 else_result,
-            } => Expression::Case(
-                operand
-                    .as_ref()
-                    .map(|expression| self.expression(expression, grouped).map(Box::new))
-                    .transpose()?,
-                conditions
+            } => {
+                let compared = operand
+                    .as_deref()
+                    .map(|expression| {
+                        PgWireResult::Ok((expression, self.expression(expression, grouped)?))
+                    })
+                    .transpose()?;
+                let cases = conditions
                     .iter()
                     .map(|case| {
-                        Ok((
-                            self.expression(&case.condition, grouped)?,
-                            self.expression(&case.result, grouped)?,
-                        ))
+                        let mut condition = self.expression(&case.condition, grouped)?;
+                        if let Some((expression, operand)) = &compared {
+                            condition =
+                                typed_literal(&case.condition, expression, operand, grouped)?
+                                    .unwrap_or(condition);
+                        }
+                        Ok((condition, self.expression(&case.result, grouped)?))
                     })
-                    .collect::<PgWireResult<_>>()?,
-                else_result
+                    .collect::<PgWireResult<_>>()?;
+                let otherwise = else_result
                     .as_ref()
                     .map(|expression| self.expression(expression, grouped).map(Box::new))
-                    .transpose()?,
-            ),
+                    .transpose()?;
+                Expression::Case(
+                    compared.map(|(_, operand)| Box::new(operand)),
+                    cases,
+                    otherwise,
+                )
+            }
             Expr::Cast {
                 expr, data_type, ..
             } => {
@@ -305,6 +324,50 @@ pub(super) fn peel(mut expr: &Expr) -> &Expr {
         expr = inner;
     }
     expr
+}
+
+/// The literal under parentheses and signs.
+fn literal(mut expr: &Expr) -> Option<&Value> {
+    loop {
+        match expr {
+            Expr::Nested(inner)
+            | Expr::UnaryOp {
+                op: UnaryOperator::Plus | UnaryOperator::Minus,
+                expr: inner,
+            } => expr = inner,
+            Expr::Value(value) => return Some(&value.value),
+            _ => return None,
+        }
+    }
+}
+
+/// A literal compared with a typed value, read as that type by the rules a
+/// plain WHERE uses. Parameters arrive as such literals. HAVING leaves text
+/// that does not parse to the comparison, which refuses it.
+fn typed_literal(
+    expr: &Expr,
+    other: &Expr,
+    other_side: &Expression,
+    grouped: bool,
+) -> PgWireResult<Option<Expression>> {
+    let kind = match (literal(expr), literal(other), other_side.datatype()) {
+        (Some(Value::SingleQuotedString(_)), Some(Value::SingleQuotedString(_)), _) => {
+            return Ok(None)
+        }
+        (Some(Value::SingleQuotedString(_)), _, Type::BOOL) => ScalarKind::NillableBool,
+        (Some(Value::SingleQuotedString(_)), _, Type::INT8) => ScalarKind::NillableInt,
+        (Some(Value::SingleQuotedString(_)), _, Type::FLOAT8) => ScalarKind::NillableFloat64,
+        (Some(Value::Number(..)), None, Type::TEXT) => ScalarKind::NillableString,
+        _ => return Ok(None),
+    };
+    let text = match typed_graphql_value(expr, Some(&kind)) {
+        Ok(text) => text,
+        Err(_) if grouped => return Ok(None),
+        Err(error) => return Err(translation_error(error)),
+    };
+    let value =
+        serde_json::from_str(&text).map_err(|_| unsupported(format!("invalid literal: {text}")))?;
+    Ok(Some(Expression::Literal(value)))
 }
 
 fn number_text(expr: &Expr) -> Option<&str> {
