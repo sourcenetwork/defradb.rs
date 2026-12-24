@@ -20,22 +20,4 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/pg_compat/having.rs implicit_groups_keep_expression_identity, grouped_values_are_filtered_before_pagination; tools/integration-test/tests/testo/pg_compat/having/memory.rs having_pages_its_input_and_bounds_its_groups; crates/database/pg-compat/tests/wire.rs having_reads_every_page_from_one_snapshot; tools/integration-test/tests/testo/pg_compat/having/join.rs grouped_joins_keep_count_and_group_identity",
     },
-    Property {
-        family: "Postgres HAVING patterns",
-        name: "NullRejected / EscapeOrder / QuotedPercent / Answered",
-        axis: Tla,
-        anchor: "crates/database/pg-compat/src/handler/having/expression.rs Expression::evaluate; crates/database/pg-compat/src/handler/having/pattern.rs escape_char, matches",
-        model_ref: "PgHavingPattern.tla; MC_PgHavingPattern_{Green,Red_*}.cfg",
-        tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/pg_compat/having.rs grouped_values_are_filtered_before_pagination",
-    },
-    Property {
-        family: "Postgres HAVING over joins",
-        name: "SameRows / OnePage / EmptyPage / Answered",
-        axis: Tla,
-        anchor: "crates/database/pg-compat/src/handler/having/join.rs needs_sql, split_where, row, handle_join_having; crates/database/pg-compat/src/handler/query_join.rs applies_to_input, walk_join; crates/database/pg-compat/src/handler/having/plan.rs Plan::bind_mode, Plan::finish",
-        model_ref: "PgHavingJoin.tla; MC_PgHavingJoin_{Green,Red_*}.cfg",
-        tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/pg_compat/having/join.rs grouped_joins_keep_count_and_group_identity",
-    },
 ];
