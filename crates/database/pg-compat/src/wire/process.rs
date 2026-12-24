@@ -299,7 +299,7 @@ async fn negotiate_tls<S>(
             Err(error) => return Err(io::Error::other(error)),
         }
     }
-    if require_tls && !connection.is_secure() {
+    if require_tls {
         let info = ErrorInfo::new(
             "FATAL".to_owned(),
             "28000".to_owned(),

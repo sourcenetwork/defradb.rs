@@ -530,6 +530,7 @@ fn a_direct_tls_session_serves_queries() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
 fn the_real_pg_server_with_tls_serves_an_upgraded_and_a_direct_session() {
     let edge = edge::testing::edge();
     edge.block_on(async {
@@ -610,6 +611,7 @@ fn the_real_pg_server_with_tls_serves_an_upgraded_and_a_direct_session() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
 fn bytes_pipelined_after_an_ssl_request_fail_the_upgrade_at_once() {
     let edge = edge::testing::edge();
     edge.block_on(async {
@@ -634,6 +636,7 @@ fn bytes_pipelined_after_an_ssl_request_fail_the_upgrade_at_once() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
 fn require_tls_refuses_a_plaintext_startup() {
     let edge = edge::testing::edge();
     edge.block_on(async {
@@ -663,6 +666,7 @@ fn require_tls_refuses_a_plaintext_startup() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
 fn require_tls_refuses_a_plaintext_cancel_request() {
     let edge = edge::testing::edge();
     edge.block_on(async {
