@@ -5,7 +5,9 @@
 \* validate_endpoint (the scheme, host and suffix checks);
 \* crates/entry-points/cli/src/commands/client/mod.rs ClientArgs::execute
 \* (validation before identity setup), get_url and has_url_scheme (a supplied
-\* scheme is kept, never rewritten).
+\* scheme is kept, never rewritten);
+\* crates/entry-points/cli/src/commands/client/p2p/manage.rs
+\* ManageTarget::resolve (the same check for its own identity).
 EXTENDS TLC
 \* Negative controls omit either the scheme or host check.
 CONSTANTS CheckScheme, CheckHost, CheckSuffix, PreserveScheme, CheckTransport, CheckCredentials

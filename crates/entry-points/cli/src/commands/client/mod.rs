@@ -301,10 +301,12 @@ pub(crate) fn mint_auth_token(
 pub fn get_url(config: &Config, url_override: Option<String>) -> String {
     let endpoint = url_override.unwrap_or_else(|| config.api.address.clone());
     if endpoint.contains("://") || has_url_scheme(&endpoint) {
-        return if endpoint.ends_with("://") {
+        // `http://` and `http:///` name no host: refuse them as they were typed.
+        let trimmed = endpoint.trim_end_matches('/');
+        return if trimmed.ends_with(':') {
             endpoint
         } else {
-            endpoint.trim_end_matches('/').to_string()
+            trimmed.to_string()
         };
     }
     let endpoint = endpoint.trim_end_matches('/');

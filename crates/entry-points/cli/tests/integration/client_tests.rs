@@ -30,7 +30,7 @@ fn client_endpoint_validation_refuses_unsupported_schemes_and_missing_hosts() {
         let error = validate_endpoint(endpoint).unwrap_err().to_string();
         assert!(error.contains("unsupported URL scheme"), "{error}");
     }
-    for endpoint in ["http://", "https://"] {
+    for endpoint in ["http://", "https://", "http:///"] {
         let url = get_url(&Config::default(), Some(endpoint.into()));
         assert_eq!(url, endpoint);
         assert!(validate_endpoint(&url).is_err());
@@ -119,6 +119,32 @@ fn client_bare_address_loads_and_gets_http_scheme() {
     let root = tempfile::tempdir().unwrap();
     let (config, url) = load_client_config(root.path(), "127.0.0.1:9185");
     assert_eq!(get_url(&config, url), "http://127.0.0.1:9185");
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.client.url")]
+fn a_client_url_replaces_the_configured_address() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.yaml"),
+        "api:\n  address: http://127.0.0.1:9\n",
+    )
+    .unwrap();
+    let (config, url) = load_client_config(root.path(), "127.0.0.1:9185");
+    assert_eq!(get_url(&config, url), "http://127.0.0.1:9185");
+
+    let cli = Cli::try_parse_from([
+        "defradb",
+        "--rootdir",
+        root.path().to_str().unwrap(),
+        "client",
+        "node-identity",
+    ])
+    .expect("parse client command without --url");
+    assert!(matches!(
+        Config::load(&cli),
+        Err(Error::InvalidApiAddress(address, _)) if address == "http://127.0.0.1:9"
+    ));
 }
 
 #[test]

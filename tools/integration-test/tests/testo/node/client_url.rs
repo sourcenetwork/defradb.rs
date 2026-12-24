@@ -1,7 +1,20 @@
 use integration_test::actions::{AddCollection, Request};
-use integration_test::test_case::TestCase;
+use integration_test::scenario::identity::private_key_hex;
+use integration_test::test_case::{State, TestCase};
 use integration_test::ClientType;
 use serde_json::json;
+use testo::prelude::Multiplier;
+
+fn client(url: &str, args: &[&str]) -> std::process::Output {
+    let root = tempfile::tempdir().unwrap();
+    std::process::Command::new(integration_test::rust_binary())
+        .arg("--rootdir")
+        .arg(root.path())
+        .args(["--url", url, "client"])
+        .args(args)
+        .output()
+        .unwrap()
+}
 
 #[test]
 #[mantra_macros::req_test("defra.cli.client.url")]
@@ -29,6 +42,71 @@ fn client_commands_accept_http_urls() {
 
 #[test]
 #[mantra_macros::req_test("defra.cli.client.url")]
+fn every_spelling_of_a_node_url_reaches_the_node_with_a_valid_token() {
+    let state = testo::action::execute(
+        State::default(),
+        &ClientType::RustHttp.apply(&[AddCollection {
+            sdl: "type User { name: String }".into(),
+            ..Default::default()
+        }
+        .into()]),
+    );
+    let url = state.url_on("db").unwrap();
+    let address = url.strip_prefix("http://").unwrap();
+    for endpoint in [
+        url.clone(),
+        format!("{url}/"),
+        format!("http:{address}"),
+        format!("http:/{address}"),
+        address.to_owned(),
+    ] {
+        let output = client(
+            &endpoint,
+            &[
+                "--identity",
+                &private_key_hex(1),
+                "query",
+                "{ User { name } }",
+            ],
+        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{endpoint}: {error}");
+        let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            answer.get("data").unwrap_or(&answer),
+            &json!({"User": []}),
+            "{endpoint}"
+        );
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.client.url")]
+fn a_managed_peer_identity_is_refused_over_remote_http() {
+    // An invalid identity would fail first if the endpoint were checked too late.
+    let output = client(
+        "http://192.0.2.1:9185",
+        &[
+            "p2p",
+            "manage",
+            "collection",
+            "list",
+            "--target",
+            "not-a-peer",
+            "--identity",
+            "not-a-key",
+        ],
+    );
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("identity requires HTTPS outside loopback"),
+        "{error}"
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.client.url")]
 fn unsupported_schemes_are_refused_before_authentication() {
     for endpoint in [
         "htps://127.0.0.1:9",
@@ -45,22 +123,11 @@ fn unsupported_schemes_are_refused_before_authentication() {
         "http://localhost.example:9185",
         "https://user:private-value@localhost:9185",
     ] {
-        let root = tempfile::tempdir().unwrap();
         // An invalid identity would fail first if endpoint validation ran too late.
-        let output = std::process::Command::new(integration_test::rust_binary())
-            .arg("--rootdir")
-            .arg(root.path())
-            .args([
-                "--url",
-                endpoint,
-                "client",
-                "--identity",
-                "not-a-key",
-                "collection",
-                "describe",
-            ])
-            .output()
-            .unwrap();
+        let output = client(
+            endpoint,
+            &["--identity", "not-a-key", "collection", "describe"],
+        );
         assert!(!output.status.success());
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains("invalid URL"), "{endpoint}: {error}");

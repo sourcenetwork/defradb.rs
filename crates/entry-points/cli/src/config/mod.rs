@@ -286,11 +286,12 @@ impl Config {
             self.log.color_disabled = no_color;
         }
 
-        // API. Client commands use --url as their endpoint rather than a bind address.
+        // API. Client commands connect to --url, so the configured address goes unused.
         if let Some(ref url) = cli.url {
-            if !matches!(&cli.command, Command::Client(_)) {
-                self.api.address = url.clone();
-            }
+            self.api.address = match &cli.command {
+                Command::Client(_) => ApiConfig::default().address,
+                _ => url.clone(),
+            };
         }
 
         // Keyring
