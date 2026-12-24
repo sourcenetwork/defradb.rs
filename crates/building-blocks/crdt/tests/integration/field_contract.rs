@@ -1760,9 +1760,57 @@ fn a_set_with_no_state_carries_no_tag() {
     );
 }
 
+/// An operation whose bytes do not decode as a set operation is an intrinsic
+/// block error, not a state conflict.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_operation_refuses_malformed_bytes() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let tagged = crdt(CType::Set).tagged().unwrap();
+    let error = tagged
+        .effect(&field, None, &[0xff], b"id", 1, &|_| true)
+        .unwrap_err();
+    assert!(
+        matches!(error, FieldCrdtError::InvalidSetBlock { .. }),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("cannot decode the data of field value:"),
+        "{error}"
+    );
+}
+
+/// An operation header can name another kind than the field declares; that is
+/// a declaration conflict that stays retryable while the schema version is
+/// unknown.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_operation_refuses_a_declaration_of_another_kind() {
+    let field = field(FieldKind::float64_array(), CType::Set);
+    let tagged = crdt(CType::Set).tagged().unwrap();
+    let data = set_op(
+        "Int",
+        vec![ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Int".into()),
+            ciborium::Value::Integer(1.into()),
+        )])],
+    );
+    let error = tagged
+        .effect(&field, None, &data, b"id", 1, &|_| true)
+        .unwrap_err();
+    assert!(
+        matches!(error, FieldCrdtError::InvalidSetDeclaration(_)),
+        "{error}"
+    );
+    assert_eq!(error.to_string(), "value set elements have the wrong type");
+}
+
 /// An operation header can name the field's kind while its elements have
 /// another; such an operation is refused before it lands.
 #[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
 fn a_set_operation_refuses_elements_of_another_kind() {
     let field = field(FieldKind::string_array(), CType::Set);
     let tagged = crdt(CType::Set).tagged().unwrap();

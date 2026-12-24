@@ -22,6 +22,13 @@ pub enum Error {
     /// operation, which a later operation can make consistent.
     #[error("{0}")]
     InvalidSetState(String),
+    /// A set operation whose element kind differs from the field declaration,
+    /// which may be another schema version's declaration.
+    #[error("{0}")]
+    InvalidSetDeclaration(String),
+    /// A set block whose operation bytes do not decode.
+    #[error("cannot decode the data of field {field}: {message}")]
+    InvalidSetBlock { field: String, message: String },
     #[error("unsupported counter field {0}")]
     UnsupportedKind(String),
     #[error("cannot decode the data of field {field}: {message}")]

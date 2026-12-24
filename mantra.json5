@@ -110,6 +110,9 @@
             // testo client can submit a peer operation's raw CBOR, so the
             // crate contract tests drive `TaggedCrdt::effect` directly.
             { path: "crates/building-blocks/crdt/", source: "content", pattern: "*/integration/field_contract.rs" },
+            // Set CRDT merge dispositions: no testo client sends raw peer CBOR
+            // or installs a mismatched stored set state.
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/merge_handler_tests.rs" },
         ],
     }],
 }

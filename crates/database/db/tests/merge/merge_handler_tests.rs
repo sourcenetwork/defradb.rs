@@ -5171,29 +5171,74 @@ fn set_peer_operation(kind: &str, add: Vec<ciborium::Value>) -> Vec<u8> {
     bytes
 }
 
-/// A peer's set field operation whose own element is invalid fails the same way
-/// on every replay, so its merge error is terminal.
+async fn prepare_set_items(handler: &DbMergeHandler) -> (Collection, String, u64, Cid) {
+    handler
+        .db()
+        .add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Items { floats: [Float64!] @crdt(type: set) }",
+        )
+        .await
+        .unwrap();
+    let collection = handler.db().get_collection("Items").unwrap().unwrap();
+    let version = collection.version_id().to_string();
+    let mut doc = Document::new(collection.schema_arc());
+    doc.set("floats", NormalValue::Float64Array(vec![1.0]))
+        .unwrap();
+    doc.set_collection_version_id(version);
+    let (doc_id, short_id, created) = create_doc_locally(handler, &collection, &mut doc).await;
+    (collection, doc_id.to_string(), short_id, created.cid)
+}
+
+async fn add_set_peer(
+    blockstore: &Arc<DefraBlockstore>,
+    collection_version_id: String,
+    parent: Cid,
+    priority: u64,
+    data: Vec<u8>,
+) -> (Cid, Block, CompositeDeltaPayload) {
+    let field = Block::new(
+        CrdtDelta::Set(SetDeltaPayload {
+            field_name: "floats".into(),
+            priority,
+            collection_version_id: collection_version_id.clone(),
+            data,
+        }),
+        vec![parent],
+        vec![],
+    );
+    let field_cid = field.generate_cid().unwrap();
+    blockstore
+        .put(&field_cid, &field.to_dag_cbor().unwrap())
+        .await
+        .unwrap();
+    let payload = CompositeDeltaPayload {
+        collection_version_id,
+        priority,
+        status: 1,
+    };
+    let composite = Block::new(
+        CrdtDelta::Composite(payload.clone()),
+        vec![parent],
+        vec![DAGLink::new("floats", field_cid)],
+    );
+    let cid = composite.generate_cid().unwrap();
+    let bytes = composite.to_dag_cbor().unwrap();
+    blockstore.put(&cid, &bytes).await.unwrap();
+    (cid, composite, payload)
+}
+
+/// A peer's set block with malformed bytes, an invalid element, or a kind
+/// mismatch against the held schema version fails the same way on every
+/// replay, so its merge error is terminal.
 #[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
 fn invalid_peer_set_operation_is_terminal_while_state_mismatch_is_retryable() {
     workers::block_on(async {
         let (handler, blockstore) = make_handler();
-        handler
-            .db()
-            .add_collection(
-                &defra_core::RequestContext::ambient(),
-                "type Items { floats: [Float64!] @crdt(type: set) }",
-            )
-            .await
-            .unwrap();
-        let collection = handler.db().get_collection("Items").unwrap().unwrap();
+        let (collection, doc_id_string, short_id, created_cid) =
+            prepare_set_items(&handler).await;
         let version = collection.version_id().to_string();
-        let mut doc = Document::new(collection.schema_arc());
-        doc.set("floats", NormalValue::Float64Array(vec![1.0]))
-            .unwrap();
-        doc.set_collection_version_id(version.clone());
-        let (doc_id, short_id, created) =
-            create_doc_locally(&handler, &collection, &mut doc).await;
-        let doc_id_string = doc_id.to_string();
         let metadata = BlockMetadata::normal(
             &doc_id_string,
             collection.collection_id(),
@@ -5201,60 +5246,38 @@ fn invalid_peer_set_operation_is_terminal_while_state_mismatch_is_retryable() {
             Some("peer"),
             false,
         );
-        let add_peer = |priority: u64, data: Vec<u8>| {
-            let blockstore = blockstore.clone();
-            let version = version.clone();
-            let created_cid = created.cid;
-            async move {
-                let field = Block::new(
-                    CrdtDelta::Set(SetDeltaPayload {
-                        field_name: "floats".into(),
-                        priority,
-                        collection_version_id: version.clone(),
-                        data,
-                    }),
-                    vec![created_cid],
-                    vec![],
-                );
-                let field_cid = field.generate_cid().unwrap();
-                blockstore
-                    .put(&field_cid, &field.to_dag_cbor().unwrap())
-                    .await
-                    .unwrap();
-                let payload = CompositeDeltaPayload {
-                    collection_version_id: version,
-                    priority,
-                    status: 1,
-                };
-                let composite = Block::new(
-                    CrdtDelta::Composite(payload.clone()),
-                    vec![created_cid],
-                    vec![DAGLink::new("floats", field_cid)],
-                );
-                let cid = composite.generate_cid().unwrap();
-                let bytes = composite.to_dag_cbor().unwrap();
-                blockstore.put(&cid, &bytes).await.unwrap();
-                (cid, composite, payload)
-            }
-        };
 
-        let non_finite = ciborium::Value::Map(vec![(
-            ciborium::Value::Text("Float64".into()),
-            ciborium::Value::Float(f64::NAN),
-        )]);
-        let (cid, block, payload) =
-            add_peer(2, set_peer_operation("Float64", vec![non_finite])).await;
-        let error = MergeError::from(
-            handler
-                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
-                .await
-                .unwrap_err(),
-        );
-        assert!(matches!(error, MergeError::BlockDecode(_)), "{error}");
-        assert_eq!(
-            handler.error_disposition(&error),
-            MergeErrorDisposition::Terminal
-        );
+        for data in [
+            vec![0xff],
+            set_peer_operation(
+                "Float64",
+                vec![ciborium::Value::Map(vec![(
+                    ciborium::Value::Text("Float64".into()),
+                    ciborium::Value::Float(f64::NAN),
+                )])],
+            ),
+            set_peer_operation(
+                "Int",
+                vec![ciborium::Value::Map(vec![(
+                    ciborium::Value::Text("Int".into()),
+                    ciborium::Value::Integer(1.into()),
+                )])],
+            ),
+        ] {
+            let (cid, block, payload) =
+                add_set_peer(&blockstore, version.clone(), created_cid, 2, data).await;
+            let error = MergeError::from(
+                handler
+                    .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                    .await
+                    .unwrap_err(),
+            );
+            assert!(matches!(error, MergeError::BlockDecode(_)), "{error}");
+            assert_eq!(
+                handler.error_disposition(&error),
+                MergeErrorDisposition::Terminal
+            );
+        }
 
         let mut stored_state = Vec::new();
         ciborium::into_writer(
@@ -5294,7 +5317,14 @@ fn invalid_peer_set_operation_is_terminal_while_state_mismatch_is_retryable() {
             ciborium::Value::Text("Float64".into()),
             ciborium::Value::Float(1.0),
         )]);
-        let (cid, block, payload) = add_peer(3, set_peer_operation("Float64", vec![finite])).await;
+        let (cid, block, payload) = add_set_peer(
+            &blockstore,
+            version,
+            created_cid,
+            3,
+            set_peer_operation("Float64", vec![finite]),
+        )
+        .await;
         let error = MergeError::from(
             handler
                 .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
@@ -5303,6 +5333,52 @@ fn invalid_peer_set_operation_is_terminal_while_state_mismatch_is_retryable() {
         );
         assert!(
             matches!(&error, MergeError::MergeFailed(message) if message.contains("floats set element type changed")),
+            "{error}"
+        );
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Retryable
+        );
+    })
+    .unwrap();
+}
+
+/// A set operation from a schema version this node does not hold yet is a
+/// declaration conflict, not an invalid block, so its merge stays retryable.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_operation_from_an_unloaded_schema_version_stays_retryable() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        let (collection, doc_id_string, _short_id, created_cid) =
+            prepare_set_items(&handler).await;
+        let metadata = BlockMetadata::normal(
+            &doc_id_string,
+            collection.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+        let element = ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Int".into()),
+            ciborium::Value::Integer(1.into()),
+        )]);
+        let (cid, block, payload) = add_set_peer(
+            &blockstore,
+            "unknown-schema-version".into(),
+            created_cid,
+            2,
+            set_peer_operation("Int", vec![element]),
+        )
+        .await;
+        let error = MergeError::from(
+            handler
+                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                .await
+                .unwrap_err(),
+        );
+        assert!(
+            matches!(&error, MergeError::MergeFailed(message) if message.contains("floats set elements have the wrong type")),
             "{error}"
         );
         assert_eq!(

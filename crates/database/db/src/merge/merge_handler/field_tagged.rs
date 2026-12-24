@@ -92,10 +92,22 @@ impl DbMergeHandler {
             });
         }
         // A block whose own operations are invalid is never retried: the same
-        // bytes fail identically on every replay.
+        // bytes fail identically on every replay. A declaration conflict is
+        // only intrinsic when the field's exact schema version is held; a
+        // fallback declaration may differ until the block's version arrives.
+        let exact_version = collection.version_id() == delta.collection_version_id;
         let effect_failed = |error: crdt::FieldCrdtError| match error {
             crdt::FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. })
             | crdt::FieldCrdtError::InvalidSetInput(_) => {
+                MergeError::BlockDecode(format!("field '{}': {error}", field.name))
+            }
+            crdt::FieldCrdtError::InvalidSetBlock { .. } => {
+                MergeError::BlockDecode(error.to_string())
+            }
+            crdt::FieldCrdtError::InvalidSetDeclaration(_) if !exact_version => {
+                MergeError::MergeFailed(error.to_string())
+            }
+            crdt::FieldCrdtError::InvalidSetDeclaration(_) => {
                 MergeError::BlockDecode(format!("field '{}': {error}", field.name))
             }
             error => MergeError::MergeFailed(error.to_string()),

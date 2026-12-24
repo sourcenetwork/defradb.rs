@@ -341,7 +341,7 @@ fn encode_op(op: &SetOp) -> Result<Vec<u8>, FieldCrdtError> {
 }
 
 fn decode_op(field: &FieldDescription, bytes: &[u8]) -> Result<SetOp, FieldCrdtError> {
-    ciborium::from_reader(bytes).map_err(|error| FieldCrdtError::Decode {
+    ciborium::from_reader(bytes).map_err(|error| FieldCrdtError::InvalidSetBlock {
         field: field.name.clone(),
         message: error.to_string(),
     })
@@ -565,7 +565,7 @@ fn operand_from_op(
     priority: u64,
 ) -> Result<StoredField, FieldCrdtError> {
     if op.kind != set_kind(field)? {
-        return Err(FieldCrdtError::InvalidSetInput(format!(
+        return Err(FieldCrdtError::InvalidSetDeclaration(format!(
             "{} set elements have the wrong type",
             field.name
         )));
@@ -791,7 +791,7 @@ impl FieldCrdt for SetField {
     fn decode(&self, field: &FieldDescription, data: &[u8]) -> Result<NormalValue, FieldCrdtError> {
         if let Ok(op) = decode_op(field, data) {
             if op.kind != set_kind(field)? {
-                return Err(FieldCrdtError::InvalidSetInput(format!(
+                return Err(FieldCrdtError::InvalidSetDeclaration(format!(
                     "{} set elements have the wrong type",
                     field.name
                 )));

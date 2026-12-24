@@ -588,61 +588,6 @@ fn a_graphql_set_refuses_a_leap_second() {
     );
 }
 
-/// A peer operation carrying an unrepresentable instant is refused with the
-/// field's name; no client can send one through GraphQL.
-#[test]
-#[mantra_macros::req_test("defra.set_crdt.errors")]
-fn a_peer_set_operation_refuses_an_unrepresentable_time() {
-    use schema::{CType, FieldDescription, FieldKind};
-
-    let mut data = Vec::new();
-    ciborium::into_writer(
-        &ciborium::Value::Map(vec![
-            (
-                ciborium::Value::Text("kind".into()),
-                ciborium::Value::Text("Time".into()),
-            ),
-            (
-                ciborium::Value::Text("add".into()),
-                ciborium::Value::Array(vec![ciborium::Value::Map(vec![(
-                    ciborium::Value::Text("Time".into()),
-                    ciborium::Value::Map(vec![
-                        (
-                            ciborium::Value::Text("seconds".into()),
-                            ciborium::Value::Integer(i64::MAX.into()),
-                        ),
-                        (
-                            ciborium::Value::Text("nanoseconds".into()),
-                            ciborium::Value::Integer(0.into()),
-                        ),
-                    ]),
-                )])]),
-            ),
-            (
-                ciborium::Value::Text("remove".into()),
-                ciborium::Value::Array(vec![]),
-            ),
-            (
-                ciborium::Value::Text("nonce".into()),
-                ciborium::Value::Integer(0.into()),
-            ),
-        ]),
-        &mut data,
-    )
-    .unwrap();
-    let field = FieldDescription::new("1", "times", FieldKind::datetime_array(), CType::Set);
-    let set = crdt::field::native(CType::Set).unwrap();
-    let error = set
-        .tagged()
-        .unwrap()
-        .effect(&field, None, &data, b"peer", 1, &|_| true)
-        .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "times cannot hold an unrepresentable time"
-    );
-}
-
 /// Direct create and update through the set CRDT refuse non-finite floats and
 /// leap seconds, and fold the two zero spellings into one positive zero.
 #[test]
