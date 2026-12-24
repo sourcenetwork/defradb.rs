@@ -856,7 +856,8 @@ impl Node {
     /// scheduling margin: when it passes, the stream is reset with
     /// `defra_pinc::RESET_CANCELLED`, and once what already arrived is read,
     /// reads and writes fail with the peer's reset if one arrived first, and
-    /// with `defra_pinc::Error::StreamDeadline` otherwise.
+    /// with `defra_pinc::Error::StreamDeadline` otherwise. A reply that ended
+    /// before the deadline still reads whole after it.
     #[cfg(feature = "p2p")]
     pub async fn open_p2p_stream(
         &self,

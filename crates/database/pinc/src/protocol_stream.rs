@@ -292,7 +292,7 @@ impl ProtocolRecvStream {
     /// What a closed chunk queue means once everything queued was read: a
     /// clean end, or how an opener's deadline ended the stream.
     fn ended(&self) -> Result<()> {
-        match self.end.as_deref().and_then(OpenerEnd::error) {
+        match self.end.as_deref().and_then(OpenerEnd::read_error) {
             Some(error) => Err(error),
             None => Ok(()),
         }
@@ -356,12 +356,16 @@ where
 /// How an opener's stream ended at its protocol deadline. The halves report
 /// it only after everything already queued was read, so a reader sees what
 /// was in flight first. A peer reset that had already arrived when the
-/// deadline fired wins over the deadline: the peer ended the stream first.
+/// deadline fired wins over the deadline: the peer ended the stream first. So
+/// does its clean end, for reads alone: the reply arrived whole, but the
+/// deadline still cut whatever the opener had left to write.
 #[derive(Default)]
 pub(super) struct OpenerEnd {
     timed_out: AtomicBool,
     /// The peer's reset code plus one; zero while none was seen.
     peer_reset: AtomicU64,
+    /// Whether the peer's half ended cleanly with all of it handed on.
+    reply_ended: AtomicBool,
 }
 
 impl OpenerEnd {
@@ -373,6 +377,18 @@ impl OpenerEnd {
     fn peer_reset(&self, code: u64) {
         self.peer_reset
             .store(code.saturating_add(1), Ordering::Release);
+    }
+
+    fn reply_ended(&self) {
+        self.reply_ended.store(true, Ordering::Release);
+    }
+
+    /// What a read past everything queued fails with.
+    fn read_error(&self) -> Option<Error> {
+        if self.reply_ended.load(Ordering::Acquire) {
+            return None;
+        }
+        self.error()
     }
 
     fn error(&self) -> Option<Error> {
@@ -584,7 +600,12 @@ async fn pump_recv<H>(
                     break code;
                 }
             }
-            Ok(Ok(None)) => return,
+            Ok(Ok(None)) => {
+                if let Some(end) = &end {
+                    end.reply_ended();
+                }
+                return;
+            }
             Ok(Err(error)) => {
                 let code = reset_code(&error);
                 futures::select_biased! {

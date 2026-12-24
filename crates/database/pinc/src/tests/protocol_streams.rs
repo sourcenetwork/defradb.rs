@@ -598,6 +598,72 @@ impl StreamHandler for ObserveStop {
     }
 }
 
+/// Replies in full and finishes, then waits for the opener's upload to end
+/// and reports how it did.
+struct ReplyThenObserveStop {
+    stopped: mpsc::Sender<crate::Error>,
+}
+
+#[async_trait]
+impl StreamHandler for ReplyThenObserveStop {
+    async fn handle(&self, stream: &mut InboundStream) {
+        if stream.send.write_all(b"whole").await.is_err() || stream.send.finish().await.is_err() {
+            return;
+        }
+        let error = stream
+            .recv
+            .read(&mut [0; 1])
+            .await
+            .expect_err("the handler's receive half ended cleanly");
+        let _ = self.stopped.send(error).await;
+    }
+}
+
+/// An opener that never finished its own half reads a whole reply after the
+/// deadline: the peer ended it first. Only its writes fail.
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.opener")]
+fn a_reply_that_ended_before_the_deadline_reads_whole_after_it() {
+    run(async {
+        let tag: &'static [u8] = b"/test/replied/1";
+        let (stopped, mut observed) = mpsc::channel(1);
+        let server = serving(
+            protocol(tag, Duration::from_secs(5)),
+            Arc::new(ReplyThenObserveStop { stopped }) as Arc<dyn StreamHandler>,
+        )
+        .await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let (mut send, mut recv) = opener
+            .transport
+            .open_stream(
+                &server.id,
+                addrs,
+                &protocol(tag, Duration::from_millis(500)),
+                b"go".to_vec(),
+            )
+            .await
+            .unwrap();
+        p2p::rt::time::timeout(IO_TIMEOUT, observed.recv())
+            .await
+            .expect("the opener's deadline never cut its upload")
+            .expect("the handler stopped before reporting");
+        assert_eq!(
+            recv.read_to_end(64)
+                .await
+                .expect("a whole reply failed after the deadline"),
+            b"whole"
+        );
+        let write = send
+            .write_all(b"more")
+            .await
+            .expect_err("a write after the deadline succeeded");
+        assert!(matches!(write, crate::Error::StreamDeadline), "{write:?}");
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
 /// The opener's own protocol deadline bounds a read from a peer that never
 /// answers and a write to it, and the serving handler sees the reset.
 #[test]
