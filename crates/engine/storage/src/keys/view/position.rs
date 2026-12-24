@@ -1,5 +1,6 @@
+use defra_core::view_block::GroupingId;
+
 use super::read::{generation_prefix, grouping_id, separator, uvarint_u32, view_and_generation};
-use super::GroupingIdBytes;
 use crate::corekv::Key;
 use crate::keys::utils::{encode_uvarint_ascending, SEPARATOR};
 
@@ -16,7 +17,7 @@ pub struct ViewPositionKey {
     /// The generation's short ID.
     pub generation: u64,
     /// The group's grouping ID.
-    pub grouping_id: GroupingIdBytes,
+    pub grouping_id: GroupingId,
     /// The item's place among its group's outputs.
     pub output_index: u32,
 }
@@ -33,7 +34,7 @@ impl ViewPositionKey {
     pub fn new(
         view_collection: u32,
         generation: u64,
-        grouping_id: GroupingIdBytes,
+        grouping_id: GroupingId,
         output_index: u32,
     ) -> Self {
         Self {
@@ -53,10 +54,10 @@ impl ViewPositionKey {
     pub fn group_prefix(
         view_collection: u32,
         generation: u64,
-        grouping_id: &GroupingIdBytes,
+        grouping_id: &GroupingId,
     ) -> Vec<u8> {
         let mut buf = Self::generation_prefix(view_collection, generation);
-        buf.extend_from_slice(grouping_id);
+        buf.extend_from_slice(&grouping_id.0);
         buf.push(SEPARATOR);
         buf
     }
@@ -96,7 +97,7 @@ impl Key for ViewPositionKey {
             "/vi/{}/{}/{}/{}",
             self.view_collection,
             self.generation,
-            hex::encode(self.grouping_id),
+            hex::encode(self.grouping_id.0),
             self.output_index
         )
     }
