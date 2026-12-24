@@ -357,6 +357,28 @@ test("a ci:<job> label runs that job alone, with only the builds it needs", asyn
   }
 });
 
+test("ci:code-shape runs Code shape alone on a single pull request, and Merge gate accepts it", async () => {
+  const outputs = await scope("pull_request", [], { labels: ["ci:code-shape"] });
+  expect(outputs.single).toBe("true");
+  expect(outputs.code_shape).toBe("true");
+  // None of the suite starts: the label adds Code shape and nothing else.
+  for (const name of ["fast", "full", "heavy", "testo", "go", "binaries"]) expect(outputs[name]).toBe("false");
+  expect(Object.entries(JSON.parse(outputs.run)).every(([name, wanted]) => wanted === (name === "car_format"))).toBe(true);
+  expect(gateRun(outputs).exitCode).toBe(0);
+  // Code shape is run, so Merge gate refuses it skipped or failed.
+  expect(gateRun(outputs, { CODE_SHAPE: "skipped" }).exitCode).toBe(1);
+  expect(gateRun(outputs, { CODE_SHAPE: "failure" }).exitCode).toBe(1);
+  // Without the label a single pull request still skips it.
+  expect((await scope("pull_request")).code_shape).toBe("false");
+  // The label changes nothing for the queue, and a middle stack member reads no labels.
+  expect((await scope("merge_group")).code_shape).toBe("true");
+  const middle = await scope("pull_request", [], { labels: ["ci:code-shape"], prStack: { number: 9, position: 1, size: 3 }, base: "release/1.0" });
+  expect(middle.code_shape).toBe("false");
+  // An entry that reuses its tree's code shape result still skips it.
+  const reused = await scope("merge_group", [heavyStamp, codeShapeStamp]);
+  expect(reused.code_shape).toBe("false");
+});
+
 test("the nightly and a manual run still run the whole suite", async () => {
   for (const eventName of ["schedule", "workflow_dispatch"]) {
     const outputs = await scope(eventName as "pull_request");

@@ -785,7 +785,9 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   format check`. `ci:unit-test` runs the Linux unit tests alone; `ci:macos` runs
   the macOS unit tests. `cache:kache` compiles the PR's Linux jobs through kache
   instead of sccache (the `COMPILER_CACHE` repository variable switches every
-  run); it adds no jobs, so it leaves a single PR single.
+  run); it adds no jobs, so it leaves a single PR single. `ci:code-shape` runs
+  `Code shape` alone on a single PR, with none of the suite; the queue and a PR
+  with `ci:full` run it regardless.
 - **Only the top of a stack and its bottom (based on main) run CI.** A middle PR
   of a stack, one based on the branch below it, runs as a single PR whatever its
   labels, on every push and label event: the single PR's own checks, no suite,
