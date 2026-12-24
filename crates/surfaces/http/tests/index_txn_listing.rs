@@ -44,11 +44,14 @@ async fn router() -> (axum::Router, Arc<DB>, workers::Pool) {
         Arc::clone(&registry),
     )
     .with_mutator(Arc::new(db::AutoCommitMutator::new(Arc::clone(&database))));
-    let router = Server::with_config(runner, ServerConfig::default(), edge::testing::edge())
-        .with_index_arc(IndexAdapter::new_arc(Arc::clone(&database)))
-        .router()
-        .unwrap();
-    (router, database)
+    let runner = PooledExecutor::wrap(Arc::new(runner), Some(&pool));
+    let router =
+        Server::from_arc_with_config(runner, ServerConfig::default(), edge::testing::edge())
+            .with_index_arc(IndexAdapter::new_arc(Arc::clone(&database)))
+            .with_pool(Some(pool.clone()))
+            .router()
+            .unwrap();
+    (router, database, pool)
 }
 
 async fn body(response: axum::response::Response) -> Value {
