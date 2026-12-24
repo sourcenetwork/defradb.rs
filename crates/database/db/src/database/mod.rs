@@ -1427,9 +1427,13 @@ impl DB {
     /// once a close has succeeded, a later caller returns `Ok` without
     /// closing the store again. A close whose future is dropped mid-run, or
     /// that fails, releases ownership, so a later caller finishes where it
-    /// left off and reaches the store. A caller on a worker does not wait:
-    /// the close waits for the pool's workers to stop, and one of them waiting
-    /// for the close would hold it up for the pool's whole shutdown deadline.
+    /// left off and reaches the store. A caller that waited on a close that
+    /// failed becomes the owner and runs the close again, so concurrent
+    /// callers on a stuck store can each wait up to the store's close timeout
+    /// in turn before returning their error. A caller on a worker does not
+    /// wait: the close waits for the pool's workers to stop, and one of them
+    /// waiting for the close would hold it up for the pool's whole shutdown
+    /// deadline.
     async fn close_with(&self, compact: bool) -> Result<()> {
         self.closed.store(true, Ordering::SeqCst);
         self.closing.set();

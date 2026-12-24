@@ -76,8 +76,8 @@ pub struct NodeSpec {
     /// How long the node commits no write before it compacts its store;
     /// `None` keeps the builder default, zero turns it off.
     pub compact_idle_after: Option<Duration>,
-    /// How long a clean close may spend compacting the store; `None` keeps
-    /// the builder default, zero turns it off.
+    /// The soft deadline a clean close checks before each compaction slice;
+    /// `None` keeps the builder default, zero turns it off.
     pub compact_on_close_budget: Option<Duration>,
     /// The node starts on a directory holding Go DefraDB's Badger store,
     /// which only a Rust node's refusal is checked against.

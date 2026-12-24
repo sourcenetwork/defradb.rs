@@ -186,6 +186,10 @@ impl DB {
                     }
                 }
                 Ok(_) => return,
+                // A retry after a failed close finds the store latching its
+                // close already: there is nothing left to compact, and the
+                // close that follows finishes it.
+                Err(storage::Error::DBClosed) => return,
                 Err(error) => {
                     tracing::warn!(%error, "Compacting the store as it closed failed");
                     return;

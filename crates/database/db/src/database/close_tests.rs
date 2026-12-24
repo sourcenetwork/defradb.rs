@@ -302,7 +302,7 @@ fn a_failed_close_retried_reaches_the_store_close() {
     let db = Arc::new(
         DB::with_options(
             store,
-            DbOptions::default().with_compact_on_close_budget(Duration::ZERO),
+            DbOptions::default().with_compact_on_close_budget(Duration::from_nanos(1)),
         )
         .unwrap(),
     );
