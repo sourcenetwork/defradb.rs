@@ -19,7 +19,7 @@ pub fn predict_policy_id(
 ) -> crate::Result<String> {
     vera_client::predict_policy_id(
         policy,
-        &PolicyMarshalingType::ShortYaml,
+        PolicyMarshalingType::ShortYaml,
         &vera_client::PolicyNonce(nonce.0),
         &did_spelling::wire(creator),
     )

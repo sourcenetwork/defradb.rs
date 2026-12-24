@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use super::{connect, loopback, run, seed, TestNode, IO_TIMEOUT};
 use crate::protocol_stream::RECV_GATHER;
 use crate::{
-    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol, RESET_CANCELLED,
+    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol,
+    MAX_STREAMS_PER_CONNECTION, RESET_CANCELLED,
 };
 use p2p::rt::mpsc;
 use p2p::transport::P2PTransport;
@@ -26,12 +27,17 @@ const FLOOD: usize = 40 * 1024 * 1024;
 const IN_FLIGHT: usize = 4 * 1024 * 1024;
 
 fn protocol(tag: &'static [u8], deadline: Duration) -> StreamProtocol {
-    StreamProtocol {
-        tag,
-        priority: Priority::Sync,
-        max_message: 1024,
-        deadline,
-    }
+    StreamProtocol::new(tag, Priority::Sync, 1024, deadline)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.registration")]
+fn the_named_connection_stream_limit_is_the_one_applied() {
+    assert_eq!(MAX_STREAMS_PER_CONNECTION, 100);
+    assert_eq!(
+        crate::endpoint::limits(1, crate::PincEndpointConfig::MAX_TOPICS).streams,
+        MAX_STREAMS_PER_CONNECTION
+    );
 }
 
 async fn serving(protocol: StreamProtocol, handler: Arc<dyn StreamHandler>) -> TestNode {
@@ -277,6 +283,72 @@ impl StreamHandler for Echo {
     }
 }
 
+struct Hang {
+    served: mpsc::Sender<()>,
+}
+
+#[async_trait]
+impl StreamHandler for Hang {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        let _ = self.served.send(()).await;
+        std::future::pending::<()>().await;
+    }
+}
+
+#[test]
+fn a_protocol_limit_resets_excess_streams_busy_before_the_handler() {
+    run(async {
+        let tag: &'static [u8] = b"/test/limited/1";
+        let deadline = Duration::from_secs(5);
+        let limited = protocol(tag, deadline).with_max_streams_per_peer(2);
+        let (served, mut starts) = mpsc::channel(4);
+        let server = serving(limited, Arc::new(Hang { served }) as Arc<dyn StreamHandler>).await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let (send, recv) = opener
+                .transport
+                .open_stream(&server.id, addrs.clone(), &limited, b"go".to_vec())
+                .await
+                .unwrap();
+            held.push((send, recv));
+            p2p::rt::time::timeout(IO_TIMEOUT, starts.recv())
+                .await
+                .expect("an admitted stream did not reach its handler")
+                .expect("the handler did not report its start");
+        }
+        let excess = opener
+            .transport
+            .open_stream(&server.id, addrs, &limited, b"go".to_vec())
+            .await;
+        let error = match excess {
+            Err(error) => error,
+            Ok((mut send, mut recv)) => match send.write_all(b"more").await {
+                Err(error) => error,
+                Ok(()) => recv
+                    .read(&mut [0; 1])
+                    .await
+                    .expect_err("the excess stream stayed open"),
+            },
+        };
+        assert!(
+            matches!(error, crate::Error::StreamReset { code, .. } if code == crate::RESET_BUSY),
+            "{error:?}"
+        );
+        assert!(
+            p2p::rt::time::timeout(Duration::from_millis(100), starts.recv())
+                .await
+                .is_err(),
+            "the excess stream reached the handler"
+        );
+        drop(held);
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
 /// The receive bridge is bounded: an upload whose handler is not reading
 /// fills it and waits on the stream window, while the endpoint still serves a
 /// different protocol on the same connection.
@@ -447,7 +519,7 @@ fn a_finish_after_the_handler_was_cut_at_its_deadline_fails() {
         p2p::rt::time::timeout(IO_TIMEOUT, was_cut.recv())
             .await
             .expect("the handler outlived its deadline");
-        // The cut resets the reply half and stops the upload half together.
+        // The cut stops the upload half before it resets the reply half.
         let ended = drain(&mut recv).await;
         assert!(
             matches!(

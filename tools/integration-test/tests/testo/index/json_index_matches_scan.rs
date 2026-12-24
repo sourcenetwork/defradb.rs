@@ -2,7 +2,10 @@
 //! each filter runs on an indexed and an unindexed collection with the same
 //! documents and must return the same names.
 
-use integration_test::actions::{Actions, AddCollection, AddDoc, DeleteDoc, Request, UpdateDoc};
+use integration_test::actions::shared::{IndexField, IndexSpec};
+use integration_test::actions::{
+    Actions, AddCollection, AddDoc, DeleteDoc, NewIndex, Request, UpdateDoc,
+};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -119,6 +122,42 @@ fn paired(filters: &[(&str, &[&str])]) {
         filters,
         vec![],
     );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.json.matches-scan")]
+fn backfilled_json_scalars_and_arrays_match_a_full_scan() {
+    let mut actions = collections(
+        "type Idx { name: String custom: JSON }",
+        "type Raw { name: String custom: JSON }",
+    );
+    for collection in ["Idx", "Raw"] {
+        actions.push(add(collection, "Scalar", json!(1.5)));
+        actions.push(add(collection, "Array", json!([1.5, 2.5])));
+    }
+    actions.push(
+        NewIndex {
+            collection: "Idx".into(),
+            index: IndexSpec {
+                fields: vec![IndexField {
+                    name: "custom".into(),
+                    descending: false,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
+    for (filter, name) in [
+        ("{custom: {_eq: 1.5}}", "Scalar"),
+        ("{custom: {_any: {_eq: 2.5}}}", "Array"),
+    ] {
+        actions.push(query("Idx", filter, &[name]));
+        actions.push(query("Raw", filter, &[name]));
+        actions.push(explain(filter, 1));
+    }
+    TestCase::from_actions(actions).execute();
 }
 
 #[test]

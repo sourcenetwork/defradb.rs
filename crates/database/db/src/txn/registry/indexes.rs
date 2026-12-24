@@ -5,10 +5,7 @@
 use super::*;
 use acp::nac::NodePermission;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// Go's `Collection.CreateIndex` in transaction `txn_id`: the definition
     /// is visible in the transaction at once and to others once it commits,
     /// and the backfill starts only then.
@@ -97,6 +94,33 @@ where
                 crate::index::report_pending(&txn.datastore()?, found.schema(), &mut actions)
                     .await?;
                 Ok((found.schema().clone(), actions))
+            })
+        })
+        .await
+    }
+
+    /// Every collection's indexes and build states by index ID, as
+    /// transaction `txn_id` sees them, its own uncommitted changes included.
+    /// Node access is checked there, for `list-index` alone, as Go's
+    /// unscoped `ListIndexes` checks it.
+    pub async fn all_indexes_in_txn(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+    ) -> Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let db = self.db.clone();
+        let acting = context.clone();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let txn = owned.alone()?;
+                db.check_node_access_in_txn(&acting, txn.acpstore()?, NodePermission::IndexList)
+                    .await?;
+                db.all_indexes_in(txn).await
             })
         })
         .await
@@ -276,16 +300,13 @@ where
 /// `get-collection`, as Go's collection lookup checks first, then
 /// `permission`, decided in one call. A revocation that commits first aborts
 /// the decision.
-pub(super) async fn check_access_in<S>(
-    db: &DB<S>,
+pub(super) async fn check_access_in(
+    db: &DB,
     context: &RequestContext,
-    txn: &crate::txn::DbTxn<S>,
+    txn: &crate::txn::DbTxn,
     collection: &str,
     permission: NodePermission,
-) -> Result<()>
-where
-    S: Store,
-{
+) -> Result<()> {
     let target = txn.get_collection(collection).await?;
     db.check_collection_or_node_permissions_in_txn(
         context,

@@ -53,10 +53,7 @@ pub struct StorageStats {
     pub unattributed_blocks: ByteCounts,
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Inspect one consistent read snapshot. Returns aggregates, never values.
     pub async fn storage_stats(&self, count_versions: bool) -> Result<StorageStats> {
         let txn = self.store().new_txn(true).await?;
@@ -277,6 +274,15 @@ fn datastore_kind(
             "deletion_markers"
         };
     }
+    if key.starts_with(b"/vplog/") {
+        // The log's entries are the backlog a merge has yet to link; its
+        // head counter is index bookkeeping.
+        return if key.windows(5).any(|window| window == b"/row/") {
+            "vector_pending"
+        } else {
+            "indexes"
+        };
+    }
     if key.starts_with(b"/collection/vi/") {
         return "indexes";
     }
@@ -329,6 +335,9 @@ fn datastore_collection(
         rest.starts_with(b"/").then_some(())?;
         return u32::try_from(id).ok();
     }
+    if key.starts_with(b"/vplog/") {
+        return pending_log_collection(key);
+    }
     let key = key.strip_prefix(b"/")?;
     let vector = vector_collection(key, layouts);
     let ordinary = decode_uvarint_ascending(key)
@@ -346,6 +355,14 @@ fn datastore_collection(
         return Some(vector);
     }
     ordinary.map(|(id, _)| id)
+}
+
+/// The collection a vector index's pending-log key names:
+/// `/vplog/<collection>/<index>/<epoch>/...`.
+fn pending_log_collection(key: &[u8]) -> Option<u32> {
+    let rest = key.strip_prefix(b"/vplog/")?;
+    let end = rest.iter().position(|byte| *byte == b'/')?;
+    std::str::from_utf8(&rest[..end]).ok()?.parse().ok()
 }
 
 fn vector_integer(key: &[u8]) -> Option<(&[u8], u64)> {

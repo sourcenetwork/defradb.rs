@@ -40,7 +40,7 @@ fn admin() -> Did {
 }
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     nac: Arc<dyn NacManagerApi>,
     acp: Arc<dyn DocumentACP>,
 }
@@ -91,7 +91,7 @@ impl Node {
         node
     }
 
-    fn runner(&self) -> QueryRunner<LensedAutoCommitFetcher<RegolithStore>> {
+    fn runner(&self) -> QueryRunner {
         QueryRunner::with_provider(
             LensedAutoCommitFetcher::new(self.db.clone()),
             DbCollectionProvider::new_arc(self.db.clone()),

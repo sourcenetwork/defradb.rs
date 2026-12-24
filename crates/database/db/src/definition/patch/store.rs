@@ -2,10 +2,7 @@ use super::*;
 use std::sync::Arc;
 use storage::corekv::{OnAbort, OnCommit};
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Create and store a new schema version from a validated patched schema.
     ///
     /// Handles unique index creation, CID generation, placeholder/pending
@@ -14,7 +11,7 @@ where
     /// passes the result to [`Self::after_version_stored`].
     pub(crate) async fn store_new_version(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         mut new_schema: CollectionVersion,
         old_schema: &CollectionVersion,
         context: &defra_core::RequestContext,
@@ -22,7 +19,6 @@ where
         migration: Option<lens::LensConfig>,
     ) -> Result<StoredVersion> {
         let VersionWriteOptions {
-            is_active_explicitly_set,
             policy_bound,
             lens_store,
         } = options;
@@ -350,13 +346,6 @@ where
             }
         }
 
-        // Go compatibility: respect explicit IsActive=false in the patch, otherwise default to true.
-        // When IsActive was explicitly set to false in the patch, preserve it.
-        // When the new version is inactive, keep the old version active.
-        if !is_active_explicitly_set {
-            new_schema.is_active = true;
-        }
-
         let pending_binding = if policy_bound && new_schema.is_active {
             let policy = new_schema.policy.clone().ok_or_else(|| {
                 Error::InvalidPatch("policy binding has no policy to apply".to_string())
@@ -460,6 +449,9 @@ where
             // 3. Update /collection/name/{name} - only point to new version if it's active.
             // If new version is inactive, keep name pointing to old version (which stays active).
             if new_schema.is_active {
+                // The source of the patch can be an inactive sibling. The
+                // name handoff retires the collection's current claim.
+                crate::database::action::retire_active_refresh(&systemstore, collection_id).await?;
                 systemstore
                     .set(&name_key.bytes(), new_version_id.as_bytes())
                     .await
@@ -576,6 +568,11 @@ where
         let collections = std::sync::Arc::clone(&self.collections);
         let registered_name = actual_name.to_string();
         let active = new_schema.is_active;
+        let lens_in_new_version = new_schema
+            .previous_version
+            .as_ref()
+            .is_some_and(|source| source.transform.is_some());
+        let lensed_collection_id = new_schema.collection_id.clone();
         let cached_collection = if active {
             Some(Collection::load_index_actions(new_schema.clone(), &txn.systemstore()?).await?)
         } else {
@@ -591,6 +588,16 @@ where
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
             if let Some(collection) = cached_collection {
                 collections.publish_named(&registered_name, collection, &[]);
+            }
+            if lens_in_new_version {
+                // Whichever version is cached, a transform on this one is a
+                // lens in its collection's history, and a collection that
+                // reads none from its stored versions is told here.
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    cache.note_lens(&lensed_collection_id);
+                    cache
+                });
             }
             if let Some((policies, collection_id)) = published_binding {
                 policies.remove(&collection_id);
@@ -627,7 +634,7 @@ where
     /// policy before its retained documents are registered.
     async fn register_retained_documents_for_binding(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         old_schema: &CollectionVersion,
         new_schema: &CollectionVersion,
         context: &defra_core::RequestContext,
@@ -728,7 +735,7 @@ where
     async fn create_cross_collection_one_to_one_indexes(
         &self,
         context: &defra_core::RequestContext,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         just_patched: &CollectionVersion,
     ) -> Result<()> {
         // Candidates are the other active versions as this transaction sees
@@ -854,7 +861,6 @@ pub(crate) struct StoredVersion {
 
 /// The patch-controlled choices a new collection version is stored with.
 pub(crate) struct VersionWriteOptions {
-    pub(crate) is_active_explicitly_set: bool,
     pub(crate) policy_bound: bool,
     /// Where a lens registered beforehand is read from: the database's
     /// store, or inside a transaction the transaction's own, which also

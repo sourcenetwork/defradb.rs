@@ -40,6 +40,10 @@ pub(in crate::sync::coordinator) struct TestTransport {
     send_delay: Duration,
     signs: Arc<AtomicUsize>,
     sign_failures_remaining: Arc<AtomicUsize>,
+    publishes: Arc<AtomicUsize>,
+    fail_connected_peers: Arc<std::sync::atomic::AtomicBool>,
+    stall_connected_peers: Arc<std::sync::atomic::AtomicBool>,
+    publish_topics_full: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl TestTransport {
@@ -59,7 +63,30 @@ impl TestTransport {
             send_delay: Duration::ZERO,
             signs: Arc::new(AtomicUsize::new(0)),
             sign_failures_remaining: Arc::new(AtomicUsize::new(0)),
+            publishes: Arc::new(AtomicUsize::new(0)),
+            fail_connected_peers: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            stall_connected_peers: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            publish_topics_full: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn with_fail_connected_peers(self) -> Self {
+        self.fail_connected_peers.store(true, Ordering::Relaxed);
+        self
+    }
+
+    fn with_stall_connected_peers(self) -> Self {
+        self.stall_connected_peers.store(true, Ordering::Relaxed);
+        self
+    }
+
+    fn with_publish_topics_full(self) -> Self {
+        self.publish_topics_full.store(true, Ordering::Relaxed);
+        self
+    }
+
+    fn publish_count(&self) -> usize {
+        self.publishes.load(Ordering::Relaxed)
     }
 
     pub(in crate::sync::coordinator) fn with_send_delay(mut self, send_delay: Duration) -> Self {
@@ -134,6 +161,14 @@ impl P2PTransport for TestTransport {
     }
 
     async fn connected_peers(&self) -> P2PResult<Vec<PeerId>> {
+        if self.stall_connected_peers.load(Ordering::Relaxed) {
+            std::future::pending::<()>().await;
+        }
+        if self.fail_connected_peers.load(Ordering::Relaxed) {
+            return Err(crate::Error::Transport(
+                "pinc endpoint stopped: channel send error".to_string(),
+            ));
+        }
         Ok(Vec::new())
     }
 
@@ -158,6 +193,12 @@ impl P2PTransport for TestTransport {
     }
 
     async fn publish(&self, _topic: DefraTopic, _msg: PushLogBroadcast) -> P2PResult<MessageId> {
+        self.publishes.fetch_add(1, Ordering::Relaxed);
+        if self.publish_topics_full.load(Ordering::Relaxed) {
+            return Err(crate::Error::TopicsFull(
+                "topic publish: the endpoint tracks as many topics as it can".to_string(),
+            ));
+        }
         Ok(MessageId::new("noop".to_string()))
     }
 
@@ -312,7 +353,7 @@ async fn rate_limited_head_hint_is_nacked_once_for_durable_redrive() {
     );
 
     let outcome = send_head_hint_via_transport(
-        &transport,
+        &crate::transport::DynTransport::from_transport(transport.clone()),
         &peer_id,
         (cid1, request),
         Duration::from_secs(1),
@@ -351,7 +392,7 @@ async fn head_hint_stops_immediately_on_capacity_nack_and_parks_the_peer() {
     );
 
     let outcome = send_head_hint_via_transport(
-        &transport,
+        &crate::transport::DynTransport::from_transport(transport.clone()),
         &peer_id,
         (cid1, request),
         Duration::from_secs(1),
@@ -386,7 +427,7 @@ async fn head_hint_timeout_is_terminal_for_the_live_attempt() {
     );
 
     let any_failed = send_head_hint_via_transport(
-        &transport,
+        &crate::transport::DynTransport::from_transport(transport.clone()),
         &peer_id,
         (cid1, request),
         Duration::from_millis(1),
@@ -775,6 +816,273 @@ fn a_filtered_replicator_reads_a_merged_head_its_node_received() {
             .unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].peer_id, peer);
+
+        coordinator.shutdown().await;
+    })
+    .unwrap();
+}
+
+#[test]
+fn peerless_broadcast_skips_signing_and_publishing() {
+    workers::block_on(async {
+        let transport = TestTransport::new(Vec::new());
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(blockstore::DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            transport.clone(),
+            blockstore,
+            crate::network::test_network(),
+            crate::sync::SyncConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        let cid = Cid::new_v1(0x71, Code::Sha2_256.digest(b"peerless-head"));
+        let result = coordinator
+            .broadcast_local_update(&cid, b"block", "doc1", "collection1")
+            .await
+            .unwrap();
+
+        assert_eq!(result, BroadcastResult::NoSubscribers);
+        assert_eq!(
+            transport.sign_count(),
+            0,
+            "peerless write must skip signing"
+        );
+        assert_eq!(
+            transport.publish_count(),
+            0,
+            "peerless write must skip topic publish"
+        );
+
+        coordinator.shutdown().await;
+    })
+    .unwrap();
+}
+
+#[test]
+fn connected_peers_lookup_error_propagates_as_broadcast_failure() {
+    workers::block_on(async {
+        let transport = TestTransport::new(Vec::new()).with_fail_connected_peers();
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(blockstore::DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            transport.clone(),
+            blockstore,
+            crate::network::test_network(),
+            crate::sync::SyncConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        let cid = Cid::new_v1(0x71, Code::Sha2_256.digest(b"stopped-transport-head"));
+        let err = coordinator
+            .broadcast_local_update(&cid, b"block", "doc1", "collection1")
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, crate::Error::Transport(_)),
+            "expected Transport error, got {err:?}"
+        );
+        assert_eq!(transport.sign_count(), 0);
+        assert_eq!(transport.publish_count(), 0);
+
+        coordinator.shutdown().await;
+    })
+    .unwrap();
+}
+
+#[test]
+fn coalesced_broadcast_preserves_topics_full_error() {
+    workers::block_on(async {
+        let transport = TestTransport::new(Vec::new()).with_publish_topics_full();
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(blockstore::DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            transport.clone(),
+            blockstore,
+            crate::network::test_network(),
+            crate::sync::SyncConfig {
+                publish_document_topics: false,
+                ..crate::sync::SyncConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        coordinator.access.peer_state.peer_connected("peer-1");
+        coordinator
+            .access
+            .peer_state
+            .peer_subscribed("peer-1", "collection1".to_string());
+
+        let block = defra_core::Block::new_with_options(
+            defra_core::CrdtDelta::Composite(defra_core::CompositeDeltaPayload {
+                collection_version_id: "schema".to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+            None,
+            None,
+        );
+        let bytes = block.to_dag_cbor().unwrap();
+        let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
+        let err = coordinator
+            .broadcast_local_update(&cid, &bytes, "doc1", "collection1")
+            .await
+            .unwrap_err();
+
+        assert!(
+            err.is_topics_full(),
+            "expected coalesced TopicsFull error, got {err:?}"
+        );
+        assert_eq!(transport.publish_count(), 1);
+
+        coordinator.shutdown().await;
+    })
+    .unwrap();
+}
+
+#[test]
+fn stalled_connected_peers_lookup_times_out_at_broadcast_wait_deadline() {
+    workers::block_on(async {
+        let transport = TestTransport::new(Vec::new()).with_stall_connected_peers();
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(blockstore::DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            transport.clone(),
+            blockstore,
+            crate::network::test_network(),
+            crate::sync::SyncConfig {
+                broadcast_wait_deadline: Duration::from_millis(25),
+                ..crate::sync::SyncConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let cid = Cid::new_v1(0x71, Code::Sha2_256.digest(b"stalled-lookup-head"));
+        let err = coordinator
+            .broadcast_local_update(&cid, b"block", "doc1", "collection1")
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, crate::Error::Elapsed(_)),
+            "expected Elapsed timeout error, got {err:?}"
+        );
+        assert_eq!(transport.sign_count(), 0);
+        assert_eq!(transport.publish_count(), 0);
+
+        coordinator.shutdown().await;
+    })
+    .unwrap();
+}
+
+#[test]
+fn connected_peers_error_during_coalescing_window_keeps_its_type() {
+    workers::block_on(async {
+        let transport = TestTransport::new(Vec::new()).with_fail_connected_peers();
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(blockstore::DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            transport.clone(),
+            blockstore,
+            crate::network::test_network(),
+            crate::sync::SyncConfig::default(),
+        )
+        .await
+        .unwrap();
+        coordinator.access.peer_state.peer_connected("peer-1");
+        coordinator
+            .access
+            .peer_state
+            .peer_subscribed("peer-1", "collection1".to_string());
+
+        let block = defra_core::Block::new_with_options(
+            defra_core::CrdtDelta::Composite(defra_core::CompositeDeltaPayload {
+                collection_version_id: "schema".to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+            None,
+            None,
+        );
+        let bytes = block.to_dag_cbor().unwrap();
+        let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
+
+        let broadcast_fut = coordinator.broadcast_local_update(&cid, &bytes, "doc1", "collection1");
+        let disconnect_fut = async {
+            while coordinator.runtime.broadcast_coalescer.pending_count() == 0 {
+                crate::rt::yield_now().await;
+            }
+            coordinator.access.peer_state.peer_disconnected("peer-1");
+        };
+        let (result, ()) = futures::join!(broadcast_fut, disconnect_fut);
+
+        assert!(
+            matches!(result, Err(crate::Error::Transport(_))),
+            "expected Transport error, got {result:?}"
+        );
+        assert_eq!(transport.publish_count(), 0);
+
+        coordinator.shutdown().await;
+    })
+    .unwrap();
+}
+
+#[test]
+fn peer_disconnect_during_coalescing_window_skips_publish() {
+    workers::block_on(async {
+        let transport = TestTransport::new(Vec::new());
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(blockstore::DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            transport.clone(),
+            blockstore,
+            crate::network::test_network(),
+            crate::sync::SyncConfig::default(),
+        )
+        .await
+        .unwrap();
+        coordinator.access.peer_state.peer_connected("peer-1");
+        coordinator
+            .access
+            .peer_state
+            .peer_subscribed("peer-1", "collection1".to_string());
+
+        let block = defra_core::Block::new_with_options(
+            defra_core::CrdtDelta::Composite(defra_core::CompositeDeltaPayload {
+                collection_version_id: "schema".to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+            None,
+            None,
+        );
+        let bytes = block.to_dag_cbor().unwrap();
+        let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
+
+        let broadcast_fut = coordinator.broadcast_local_update(&cid, &bytes, "doc1", "collection1");
+        let disconnect_fut = async {
+            while coordinator.runtime.broadcast_coalescer.pending_count() == 0 {
+                crate::rt::yield_now().await;
+            }
+            coordinator.access.peer_state.peer_disconnected("peer-1");
+        };
+        let (result, ()) = futures::join!(broadcast_fut, disconnect_fut);
+
+        assert!(
+            matches!(result, Ok(BroadcastResult::NoSubscribers)),
+            "expected NoSubscribers after peer disconnect during coalescing window, got {result:?}"
+        );
+        assert_eq!(transport.publish_count(), 0);
 
         coordinator.shutdown().await;
     })

@@ -348,19 +348,55 @@ impl TypeJoinMany {
     }
 
     pub(super) async fn collect_parent_doc_ids(&mut self) -> Result<RapidHashSet<String>> {
+        // The root read check is applied above this join and has not run, so a
+        // routed scan below must not wait on rows it will never report: drain
+        // reads the collection directly. The guard takes the marker down on
+        // every way out, a dropped (cancelled) future included.
+        let drain = ParentDrain::begin(&mut *self.parent_plan);
+        let drained = Self::drain_parent_doc_ids(&mut *drain.plan).await;
+
+        // Whatever the drain did, the parent is closed: a failed drain must not
+        // leave an unclosed stream open. The drain's own error wins over a
+        // close's.
+        let closed = drain.plan.close().await;
+
+        let parent_doc_ids = drained?;
+        closed?;
+        Ok(parent_doc_ids)
+    }
+
+    async fn drain_parent_doc_ids(plan: &mut dyn PlanNode) -> Result<RapidHashSet<String>> {
         let mut parent_doc_ids = RapidHashSet::new();
 
-        self.parent_plan.init().await?;
-        self.parent_plan.start().await?;
+        plan.init().await?;
+        plan.start().await?;
 
-        while self.parent_plan.next().await? {
-            if let Some(doc_id) = self.parent_plan.value().doc_id() {
-                parent_doc_ids.insert(doc_id.to_string());
+        while plan.next().await? {
+            if let Some(doc_id) = plan.take_value().doc_id().map(str::to_owned) {
+                parent_doc_ids.insert(doc_id);
             }
         }
 
-        self.parent_plan.close().await?;
-
         Ok(parent_doc_ids)
+    }
+}
+
+/// The parent plan marked as drained for parent IDs. Dropping it takes the
+/// marker down, so a drain that errors or whose future is dropped mid-await
+/// leaves no scan below in drain mode.
+struct ParentDrain<'a> {
+    plan: &'a mut dyn PlanNode,
+}
+
+impl<'a> ParentDrain<'a> {
+    fn begin(plan: &'a mut dyn PlanNode) -> Self {
+        plan.set_parent_drain(true);
+        Self { plan }
+    }
+}
+
+impl Drop for ParentDrain<'_> {
+    fn drop(&mut self) {
+        self.plan.set_parent_drain(false);
     }
 }

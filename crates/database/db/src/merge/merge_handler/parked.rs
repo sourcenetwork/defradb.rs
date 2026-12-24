@@ -72,11 +72,7 @@ fn index_error(error: crate::index::error::Error) -> MergeError {
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Record the field block `cid`, of the type `crdt` this node lacks, for
     /// a later build that has the type, under a key of its own.
     pub(super) async fn park(
@@ -134,11 +130,7 @@ where
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store + 'static,
-    B: blockstore::Blockstore + 'static,
-{
+impl DbMergeHandler {
     /// Merge the parked blocks of the node's custom types in the background,
     /// on the database's pool.
     #[cfg(not(target_arch = "wasm32"))]
@@ -494,7 +486,13 @@ where
             let error = crate::error::storage_detail(&error);
             MergeError::Storage(error.to_string())
         })?;
-        crate::block::heads::document::commit(&headstore, record.doc_short_id, &write)
+        let note = collection
+            .as_ref()
+            .map(|collection| crate::sync_query::NoteTo {
+                collection_root_id: collection.resolved_root_id(),
+                requests: Some(&self.db.owed.requests),
+            });
+        crate::block::heads::document::commit(&headstore, record.doc_short_id, &write, note)
             .await
             .map_err(|error| {
                 let error = crate::error::storage_detail(&error);
@@ -564,6 +562,7 @@ where
                     collection.crdts(),
                 )
                 .map_err(index_error)?
+                .over_collection(&collection)
                 .with_drains(Some(&self.db.owed.requests))
                 .for_replicated_writes()
                 .on_document_update_merge(
@@ -597,10 +596,7 @@ where
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl<S> crate::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::DB {
     /// Merge, in the background, the blocks of the node's custom types that
     /// a build without them parked in this store; `None` with no custom
     /// type. Every build replays them, P2P or not.

@@ -11,8 +11,8 @@ use query::error::{QueryError, Result};
 use query::fetcher::{RawDocEntry, RawDocStream};
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
 use rapidhash::{HashSetExt, RapidHashSet};
-use storage::corekv::{IterOptions, Iterator as KvIterator, KvPair, Store};
-use storage::index::{ExactMatchIterator, IndexEntry, IndexIterator, RangeIterator};
+use storage::corekv::{IterOptions, Iterator as KvIterator, KvPair};
+use storage::index::{IndexEntry, IndexIterator};
 use storage::keys::doc_id_index::decode_doc_short_id;
 use tracing::warn;
 
@@ -290,36 +290,29 @@ impl RawDocStream for RawCollectionStream {
     }
 }
 
-enum ActiveIndexIter {
-    Exact(ExactMatchIterator),
-    Range(RangeIterator),
-}
+struct ActiveIndexIter(Box<dyn IndexIterator>);
 
 impl ActiveIndexIter {
+    fn from_boxed(iter: Box<dyn IndexIterator>) -> Self {
+        Self(iter)
+    }
+
+    fn new(iter: impl IndexIterator + 'static) -> Self {
+        Self(Box::new(iter))
+    }
+
     async fn next(&mut self) -> Result<Option<IndexEntry>> {
-        match self {
-            Self::Exact(it) => it
-                .next()
-                .await
-                .map_err(|e| QueryError::execution(format!("index iteration error: {e}"))),
-            Self::Range(it) => it
-                .next()
-                .await
-                .map_err(|e| QueryError::execution(format!("index iteration error: {e}"))),
-        }
+        self.0
+            .next()
+            .await
+            .map_err(|e| QueryError::execution(format!("index iteration error: {e}")))
     }
 
     async fn close(&mut self) -> Result<()> {
-        match self {
-            Self::Exact(it) => it
-                .close()
-                .await
-                .map_err(|e| QueryError::execution(format!("index iteration error: {e}"))),
-            Self::Range(it) => it
-                .close()
-                .await
-                .map_err(|e| QueryError::execution(format!("index iteration error: {e}"))),
-        }
+        self.0
+            .close()
+            .await
+            .map_err(|e| QueryError::execution(format!("index iteration error: {e}")))
     }
 }
 
@@ -437,10 +430,10 @@ impl RawIndexStream {
         match &params.scan_type {
             IndexScanType::ExactMatch { values } => {
                 let iter = index
-                    .get(&datastore, values)
+                    .get_matching(&datastore, values)
                     .await
                     .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                active_iter = Some(ActiveIndexIter::Exact(iter));
+                active_iter = Some(ActiveIndexIter::from_boxed(iter));
             }
             IndexScanType::PrefixScan {
                 prefix_values,
@@ -450,7 +443,7 @@ impl RawIndexStream {
                     .scan_prefix(&datastore, prefix_values, *reverse)
                     .await
                     .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                active_iter = Some(ActiveIndexIter::Range(iter));
+                active_iter = Some(ActiveIndexIter::new(iter));
             }
             IndexScanType::RangeScan {
                 prefix_values,
@@ -468,7 +461,7 @@ impl RawIndexStream {
                     )
                     .await
                     .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                active_iter = Some(ActiveIndexIter::Range(iter));
+                active_iter = Some(ActiveIndexIter::new(iter));
             }
             IndexScanType::InScan {
                 values,
@@ -586,19 +579,19 @@ impl RawIndexStream {
                         .get(&self.datastore, &key_values)
                         .await
                         .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                    self.active_iter = Some(ActiveIndexIter::Exact(iter));
+                    self.active_iter = Some(ActiveIndexIter::new(iter));
                 } else if in_state.is_composite {
                     let iter = index
                         .scan_prefix(&self.datastore, &[value], false)
                         .await
                         .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                    self.active_iter = Some(ActiveIndexIter::Range(iter));
+                    self.active_iter = Some(ActiveIndexIter::new(iter));
                 } else {
                     let iter = index
                         .get(&self.datastore, &[value])
                         .await
                         .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
-                    self.active_iter = Some(ActiveIndexIter::Exact(iter));
+                    self.active_iter = Some(ActiveIndexIter::new(iter));
                 }
             } else {
                 self.exhausted = true;
@@ -708,19 +701,13 @@ impl RawDocStream for RawIndexStream {
 
 /// Wrapper keeping one read-only [`DbTxn`] alive across streamed pages and late
 /// `_docID` resolution for auto-commit fetchers, releasing `inner` before `txn.discard()`.
-pub(crate) struct AutoCommitRawStream<S>
-where
-    S: Store + 'static,
-{
+pub(crate) struct AutoCommitRawStream {
     inner: Option<Box<dyn RawDocStream>>,
-    txn: Option<DbTxn<S>>,
+    txn: Option<DbTxn>,
 }
 
-impl<S> AutoCommitRawStream<S>
-where
-    S: Store + 'static,
-{
-    fn new(inner: Box<dyn RawDocStream>, txn: DbTxn<S>) -> Self {
+impl AutoCommitRawStream {
+    fn new(inner: Box<dyn RawDocStream>, txn: DbTxn) -> Self {
         Self {
             inner: Some(inner),
             txn: Some(txn),
@@ -737,10 +724,7 @@ where
     }
 }
 
-impl<S> Drop for AutoCommitRawStream<S>
-where
-    S: Store + 'static,
-{
+impl Drop for AutoCommitRawStream {
     fn drop(&mut self) {
         self.release_read_txn();
     }
@@ -748,10 +732,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> RawDocStream for AutoCommitRawStream<S>
-where
-    S: Store + 'static,
-{
+impl RawDocStream for AutoCommitRawStream {
     async fn next_page(&mut self, max_docs: usize, max_bytes: usize) -> Result<Vec<RawDocEntry>> {
         match self.inner.as_mut() {
             Some(inner) => inner.next_page(max_docs, max_bytes).await,
@@ -787,22 +768,16 @@ pub(crate) fn raw_stream_matches(collection: &Collection, expected_version_id: &
 
 /// A read-only transaction with a collection loaded in it: the collection a caller checks is the
 /// one its stream reads, at the stream's own snapshot.
-pub(crate) struct AutocommitScope<S>
-where
-    S: Store + 'static,
-{
-    txn: DbTxn<S>,
+pub(crate) struct AutocommitScope {
+    txn: DbTxn,
     collection: Collection,
     datastore: NamespaceView,
     systemstore: NamespaceView,
 }
 
-impl<S> AutocommitScope<S>
-where
-    S: Store + 'static,
-{
+impl AutocommitScope {
     pub(crate) async fn begin(
-        db: &Arc<DB<S>>,
+        db: &Arc<DB>,
         collection_name: &str,
         expected_version_id: &str,
     ) -> Result<Option<Self>> {
@@ -933,17 +908,14 @@ where
     }
 }
 
-pub(crate) async fn open_autocommit_raw_collection_stream<S>(
-    db: &Arc<DB<S>>,
+pub(crate) async fn open_autocommit_raw_collection_stream(
+    db: &Arc<DB>,
     collection_name: &str,
     expected_version_id: &str,
     show_deleted: bool,
     need_doc_id: bool,
     limit_hint: Option<usize>,
-) -> Result<Option<Box<dyn RawDocStream>>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<Box<dyn RawDocStream>>> {
     let Some(scope) = AutocommitScope::begin(db, collection_name, expected_version_id).await?
     else {
         return Ok(None);
@@ -953,16 +925,13 @@ where
         .await
 }
 
-pub(crate) async fn open_autocommit_raw_index_stream<S>(
-    db: &Arc<DB<S>>,
+pub(crate) async fn open_autocommit_raw_index_stream(
+    db: &Arc<DB>,
     collection_name: &str,
     expected_version_id: &str,
     params: &IndexScanParams,
     opts: RawIndexStreamOpts<'_>,
-) -> Result<Option<Box<dyn RawDocStream>>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<Box<dyn RawDocStream>>> {
     let Some(scope) = AutocommitScope::begin(db, collection_name, expected_version_id).await?
     else {
         return Ok(None);
@@ -970,19 +939,16 @@ where
     scope.index_stream(params, opts).await
 }
 
-pub(crate) async fn open_txn_raw_collection_stream<S>(
-    txn: &LentTxn<S>,
+pub(crate) async fn open_txn_raw_collection_stream(
+    txn: &LentTxn,
     collection_name: &str,
     expected_version_id: &str,
     show_deleted: bool,
     need_doc_id: bool,
     limit_hint: Option<usize>,
-) -> Result<Option<Box<dyn RawDocStream>>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<Box<dyn RawDocStream>>> {
     let (collection, datastore, systemstore) =
-        get_collection_with_lazy_load_query(&**txn, collection_name).await?;
+        get_collection_with_lazy_load_query(txn, collection_name).await?;
     if !raw_stream_matches(&collection, expected_version_id) {
         return Ok(None);
     }
@@ -1000,18 +966,15 @@ where
     Ok(Some(Box::new(stream)))
 }
 
-pub(crate) async fn open_txn_raw_index_stream<S>(
-    txn: &LentTxn<S>,
+pub(crate) async fn open_txn_raw_index_stream(
+    txn: &LentTxn,
     collection_name: &str,
     expected_version_id: &str,
     params: &IndexScanParams,
     opts: RawIndexStreamOpts<'_>,
-) -> Result<Option<Box<dyn RawDocStream>>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<Box<dyn RawDocStream>>> {
     let (collection, datastore, systemstore) =
-        get_collection_with_lazy_load_query(&**txn, collection_name).await?;
+        get_collection_with_lazy_load_query(txn, collection_name).await?;
     if !raw_stream_matches(&collection, expected_version_id) {
         return Ok(None);
     }

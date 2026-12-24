@@ -5,11 +5,8 @@ use storage::corekv::OnCommit;
 
 type DeleteAttemptResult = (DocID, bool, Option<CommitArtifacts>);
 
-struct DeleteRetryAttempt<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+struct DeleteRetryAttempt {
+    db: Arc<DB>,
     collection_name: String,
     collection: Collection,
     doc_id: DocID,
@@ -18,11 +15,8 @@ where
     heads: super::base_heads::BaseHeads,
 }
 
-struct DeleteManyRetryAttempt<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+struct DeleteManyRetryAttempt {
+    db: Arc<DB>,
     collection_name: String,
     collection: Collection,
     doc_ids: Vec<DocID>,
@@ -31,10 +25,7 @@ where
     heads: super::base_heads::BaseHeads,
 }
 
-impl<S> storage::corekv::RetryAttemptFn for DeleteManyRetryAttempt<S>
-where
-    S: Store + 'static,
-{
+impl storage::corekv::RetryAttemptFn for DeleteManyRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -53,10 +44,7 @@ where
     }
 }
 
-impl<S> storage::corekv::RetryAttemptFn for DeleteRetryAttempt<S>
-where
-    S: Store + 'static,
-{
+impl storage::corekv::RetryAttemptFn for DeleteRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -75,10 +63,7 @@ where
     }
 }
 
-impl<S> AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitMutator {
     pub(super) async fn delete_with_resolved_inputs(
         &self,
         context: &RequestContext,
@@ -261,7 +246,7 @@ where
     async fn run_delete_attempt(
         &self,
         retry: &mut dyn storage::corekv::RetryTxn,
-        attempt: &DeleteRetryAttempt<S>,
+        attempt: &DeleteRetryAttempt,
     ) -> query::error::Result<(DocID, Option<CommitArtifacts>)> {
         let io = retry
             .begin_attempt_io()
@@ -319,6 +304,7 @@ where
                 ))
             })?;
             let index_manager = index_manager
+                .over_collection(&collection)
                 .with_vector_caches(self.db.vector_codes())
                 .with_drains(Some(&self.db.owed.requests));
             let existed = collection
@@ -343,12 +329,13 @@ where
                 &blockstore,
                 &headstore,
                 &doc_id_string,
-                doc_short_id,
+                crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
                 collection.version_id(),
                 attempt.context.signing(),
                 attempt.context.batch_session(),
                 attempt.prepared_inputs.as_ref(),
                 Some(heads.into_owned()),
+                Some(&self.db.owed.requests),
             )
             .await
             .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
@@ -507,7 +494,7 @@ where
     async fn run_delete_many_attempt(
         &self,
         retry: &mut dyn storage::corekv::RetryTxn,
-        attempt: &DeleteManyRetryAttempt<S>,
+        attempt: &DeleteManyRetryAttempt,
     ) -> query::error::Result<Vec<DeleteAttemptResult>> {
         let io = retry
             .begin_attempt_io()
@@ -556,6 +543,7 @@ where
                 query::error::QueryError::execution(format!("failed to create index manager: {e}"))
             })?;
             let index_manager = index_manager
+                .over_collection(&collection)
                 .with_vector_caches(self.db.vector_codes())
                 .with_drains(Some(&self.db.owed.requests));
             let mut results = Vec::with_capacity(attempt.doc_ids.len());
@@ -594,12 +582,13 @@ where
                     &blockstore,
                     &headstore,
                     &canonical_id.to_string(),
-                    doc_short_id,
+                    crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
                     collection.version_id(),
                     attempt.context.signing(),
                     attempt.context.batch_session(),
                     attempt.prepared_inputs.as_ref(),
                     Some(heads.into_owned()),
+                    Some(&self.db.owed.requests),
                 )
                 .await
                 .map_err(|error| error.into_query_error_in("failed to write delete block"))?;

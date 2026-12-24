@@ -18,7 +18,7 @@ Compatible with Go DefraDB v1.0.0-rc1. Full feature parity across CLI, HTTP API 
 ## Features
 
 - **GraphQL query engine** — queries, mutations, subscriptions, aggregates, explain - full coverage of the defradb test suite
-- **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc) (encrypted, over UDP): blocks move on direct peer sessions; update announcements and KMS key exchange go through hubs (`defradb hub`). A hub admits only the nodes it lists with `--member <peer-id>`; `--open` admits every node, as hubs did before members existed. `--diagnostics` serves a hub's counters, such as the peers it refused, at `GET /api/v1/hub/stats` (loopback by default)
+- **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc) (encrypted, over UDP): blocks move on direct peer sessions; update announcements and KMS key exchange go through hubs (`defradb hub`) or directly between connected peers when no hubs are configured. A hub admits only the nodes it lists with `--member <peer-id>`; `--open` admits every node, as hubs did before members existed. `--diagnostics` serves a hub's counters, such as the peers it refused, at `GET /api/v1/hub/stats` (loopback by default)
 - **Access control** — local Zanzibar engine, and remote via [`vera.rs`](https://github.com/sourcenetwork/vera.rs) (Commonware)
 - **Full-text search** — (rust only) BM25 ranking with language-aware tokenization
 - **Schema migration** — non-destructive evolution via WASM transforms (Lens)
@@ -107,8 +107,9 @@ just ci                # Reproduce the CI pipeline locally
 ### FFI release variants
 
 Every release ships FFI families that differ in what they carry: **full**
-(`defra-ffi_*`), with P2P over pinc and Lens migrations; and **lean**
-(`defra-ffi-lean_*`), with P2P over pinc and no Lens migrations. All of them
+(`defra-ffi_*`), with P2P over pinc, Lens migrations and Vera document ACP;
+and **lean** (`defra-ffi-lean_*`), with P2P over pinc and neither Lens
+migrations nor Vera. All of them
 expose the same `defra.h`
 and the same mobile JSON schema, so the choice is a size tradeoff and not an API
 one: configuring a capability the build does not carry fails with an explicit
@@ -127,6 +128,61 @@ The CLI exposes GraphQL query guardrails on `defradb start`:
 | `--query-max-filter-depth` | `50` | Max recursive filter nesting depth (`0` = unlimited). |
 | `--query-max-fragment-nesting` | `32` | Max fragments one spread chain nests, from 1 to what a query thread's stack holds (checked at startup; 85 on a debug build, 341 on release, with the default 2 MiB stack). Env `DEFRA_QUERY_MAX_FRAGMENT_NESTING`. |
 | `--query-max-join-rows` | `1000000` | Max target documents one general join (`_join`) indexes before its query is refused (`0` = unlimited). Env `DEFRA_QUERY_MAX_JOIN_ROWS`. |
+
+### YubiKey service identities
+
+Build with `cargo build -p cli --features yubikey`. The backend uses PC/SC on
+macOS, Linux, and Windows. On Linux, install the PC/SC development libraries
+and run the PC/SC service. Use a YubiKey with PIV enabled and firmware 5.3 or
+newer. Set `DEFRA_YUBIKEY_SERIAL` to the decimal serial number of the device.
+The feature disables trace records from the `log` facade to keep PIV PIN
+bytes out of diagnostics.
+
+Set `DEFRA_YUBIKEY_MANAGEMENT_KEY` to the configured PIV management key in hex
+for provisioning. Provision one slot at a time with exclusive administrative
+use of the card. Slot names are `9a` and `9c`. The CLI creates P-256 keys with
+PIN verification for every signature and no touch requirement, suitable for
+unattended clients. Importing, exporting, and deleting private keys through
+DefraDB are unavailable. Manage slot deletion with YubiKey tooling.
+
+```sh
+defradb identity new --keyring-backend yubikey --name 9c
+defradb identity export --keyring-backend yubikey --name 9c --output json
+```
+
+Grant access to the exported P-256 DID and set `DEFRA_YUBIKEY_PIN` before
+running the query. The client sends an ES256 bearer token signed by the card.
+
+```sh
+defradb client query --keyring-backend yubikey --identity-name 9c 'query { Users { name } }'
+```
+
+For an external client, `defradb identity token --keyring-backend yubikey
+--name 9c --audience localhost:5432` prints a token for that address.
+Treat the token as a secret. Only use these tokens with Rust nodes. The Go
+node rejects ES256 bearers. Vera delegations require a secp256k1 identity.
+
+If only one PIN retry remains, signing stops. Verify the correct PIN with
+your PIV management tool to restore the retry counter. At zero retries, use
+the PUK to unblock the PIN. Never guess the remaining PIN or PUK.
+
+Run clients for a card under one service account. On Unix the first client
+creates `/tmp/defradb-yubikey-<serial>.lock` with mode `0600`. For several
+accounts, an administrator can provision an empty root-owned regular file at
+that path with read access for the participating group. Never replace or
+remove the file while a client is running. Because the Unix claim lives in the
+shared temporary directory, any local account can pre-create that path and
+deny a claim; it can deny the card's use but cannot acquire the card. Windows
+clients use the machine ProgramData known folder and require a single service
+account with access to the claim file. Other PC/SC tools do not observe these
+locks.
+
+For node access control, run
+`defradb start --keyring-backend yubikey --identity 9c --node-acp-enable`
+to use the slot's public DID as the initial NAC owner. It uses the
+file keyring configuration and `DEFRA_KEYRING_SECRET` for the node's
+operational keys, including its peer key and block signer. The card signs the
+owner's client tokens.
 
 ## Telemetry (OpenTelemetry)
 
@@ -337,6 +393,44 @@ collection ID, field, and block kind. Counts describe logical key/value bytes,
 not compressed disk usage; document values are never printed. Unknown or
 ambiguous keys are reported separately. `--versions` counts document ownership of field blocks,
 using memory proportional to the number of document/field pairs.
+
+## Store Backups
+
+A store backup copies a running node's whole store into its backup directory,
+`datastore.backup_path` in the config (`backups` under the root directory by
+default; an empty `backup_path` turns store backups off, and a directory
+inside the store directory is refused at start). Backups in one directory
+share the files they have in common, and a store encrypted at rest stays
+encrypted in its backups. A backup copies the store alone: the keyring (the
+at-rest encryption key, the node identity, the searchable-encryption key) and
+an embedded Vera node's `vera` and `vera-worker` directories are not in it, so
+back those up separately. While a backup copies, the store's compactions wait
+for it, so heavy writing during a long backup slows, and stopping the node
+then waits for the copy to end. With Node Access
+Control enabled, the requests need the `backup-store` permission; without it,
+only a node started with `--development` serves them.
+
+```bash
+defradb --url localhost:9181 client storage backup create
+defradb --url localhost:9181 client storage backup list
+defradb --url localhost:9181 client storage backup purge --keep 3
+```
+
+Over HTTP they are `POST /api/v1/storage/backups`, `GET /api/v1/storage/backups`
+and `POST /api/v1/storage/backups/purge` with `{"keep": 3}`.
+
+To restore one, stop the node and restore into a store directory that does
+not exist or is empty. The newest backup is restored unless `--id` names
+another; a restore refuses a directory that holds anything or that a running
+node holds. It writes the store in place, so a mounted volume or a link to a
+directory works as the store directory, and marks the directory until the
+store is whole: a node refuses to start on a store directory a restore was
+cut short in, and running the restore again clears it and restores whole.
+
+```bash
+defradb --rootdir /path/to/node storage restore --into /path/to/new-data
+defradb --rootdir /path/to/node storage restore --id 2 --into /path/to/new-data
+```
 
 Embedded callers can use `DB::storage_stats` on a live read snapshot. Use this
 API rather than the offline command for an at-rest-encrypted store.

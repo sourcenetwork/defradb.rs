@@ -7,6 +7,7 @@
 //! database is.
 pub mod budget;
 pub mod codec;
+pub mod documents;
 pub mod engine;
 pub mod index;
 pub mod params;

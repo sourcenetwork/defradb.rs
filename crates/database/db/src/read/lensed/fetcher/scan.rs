@@ -4,7 +4,6 @@ use rapidhash::{HashSetExt, RapidHashSet};
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
-use storage::corekv::Store;
 use storage::index::IndexIterator;
 
 use crate::collection::loader::get_collection_with_lazy_load_query;
@@ -14,10 +13,7 @@ use crate::read::seek::apply_cursor_seek_to_iterator;
 
 use super::LensedDocFetcher;
 
-impl<S> LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedDocFetcher {
     /// Count the index entries `params` would visit, stopping at `cap`.
     pub(super) async fn estimate_index_scan_inner(
         &self,
@@ -81,6 +77,32 @@ where
             &collection,
             index_name,
             prefixes,
+        )
+        .await
+    }
+
+    pub(super) async fn index_candidate_short_ids_impl(
+        &self,
+        collection_name: &str,
+        params: &query::planner::index_selection::IndexScanParams,
+    ) -> query::error::Result<Option<Vec<u64>>> {
+        let (collection, datastore, systemstore) =
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
+        let index_manager = IndexManager::from_indexes(
+            collection.resolved_root_id(),
+            collection.schema(),
+            collection.write_indexes(),
+            collection.crdts(),
+        )
+        .map_err(|e| query::error::QueryError::execution(format!("index manager error: {e}")))?;
+        crate::read::index_entries::scan_candidate_short_ids(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            Some(&self.lens_store),
+            &collection,
+            &params.index_name,
+            &params.scan_type,
         )
         .await
     }
@@ -225,7 +247,7 @@ where
                 // Cursor seek is intentionally not applied: ExactMatch fetches a single
                 // value; pagination over a single value is meaningless.
                 let mut iter = index
-                    .get(&datastore, values)
+                    .get_matching(&datastore, values)
                     .await
                     .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 // The full equal-key set, so indexFetches counts every entry; its page is cut below.

@@ -34,7 +34,7 @@ kovan-map.workspace = true
 kovan-queue.workspace = true
 regolith.workspace = true
 # Input-wait metrics share the remote-input histogram and stopwatch.
-inputs = { path = "../../building-blocks/inputs" }
+inputs = { path = "../../building-blocks/inputs", default-features = false }
 
 # Internal crates
 chunk-split = { path = "../../building-blocks/chunk-split" }
@@ -79,20 +79,8 @@ bm25.workspace = true
 # GraphQL parsing
 graphql-parser.workspace = true
 
-# Regex (SDL preprocessing)
-regex = "1"
-
-# GraphQL introspection execution
-async-graphql = "7"
-
 # Time handling (for DateTime parsing in mutations)
 chrono = { version = "0.4", features = ["serde"] }
-
-[target.'cfg(not(target_env = "msvc"))'.dependencies]
-sha2 = { workspace = true, features = ["asm"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-bm25 = { workspace = true, features = ["default_tokenizer"] }
 
 [target.'cfg(all(not(target_arch = "wasm32"), any(target_arch = "x86_64", target_arch = "aarch64"), any(target_os = "linux", target_os = "macos", target_os = "windows")))'.dependencies]
 sagax-jit = { workspace = true, features = ["jit"], optional = true }

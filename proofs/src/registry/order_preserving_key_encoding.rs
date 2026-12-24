@@ -51,7 +51,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         // `order_in_values` is private to the planner, so no contract test
-        // reaches it; crates/entry-points/defra-node/tests/in_filter_order.rs runs the
+        // reaches it; crates/entry-points/defra-node/tests/integration/in_filter_order.rs runs the
         // queries it orders over an ASC, a DESC and no index, and the testo
         // scenarios in index/composite_in_order.rs the unordered ones. Boundary.
         family: "Order-preserving key encoding",

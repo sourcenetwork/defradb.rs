@@ -7,7 +7,6 @@ use query::mutator::DerivedWrite;
 use query::prepared::{PreparedInputKind, PreparedInputRequest};
 use rapidhash::RapidHashSet;
 use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
-use storage::corekv::Store;
 
 use storage::keys::doc_id_index::DocRef;
 
@@ -40,10 +39,7 @@ pub(crate) fn chunk_document(
     Ok(doc)
 }
 
-impl<S> ChunkWrites<'_, S>
-where
-    S: Store + 'static,
-{
+impl ChunkWrites<'_> {
     // Take the short ID from the memo when there is one, so a retried attempt
     // gives the chunk the same ID, keys and blocks as the first try.
     // The key names the collection and the commit: two fields can share a text,
@@ -90,32 +86,6 @@ where
         <[u8; 8]>::try_from(drawn.as_ref())
             .map(u64::from_be_bytes)
             .map_err(|_| QueryError::execution("invalid prepared chunk short ID"))
-    }
-
-    /// The commit a backup being imported names for this chunk, so it keeps its ID.
-    pub(super) fn imported_source(
-        &self,
-        target: &ChunkCollection,
-        parent: &str,
-        hash: &str,
-    ) -> Result<Option<cid::Cid>> {
-        let Some(inputs) = self.prepared_inputs else {
-            return Ok(None);
-        };
-        let request = crate::chunk::source::imported_source_request(
-            target.collection.resolved_root_id(),
-            parent,
-            hash,
-        );
-        inputs
-            .get(&request)
-            .map(|cid| {
-                std::str::from_utf8(&cid)
-                    .ok()
-                    .and_then(|cid| cid.parse().ok())
-                    .ok_or_else(|| QueryError::execution("invalid imported chunk sourceCID"))
-            })
-            .transpose()
     }
 
     /// The chunk of `parent` holding `text`, before its vectors.
@@ -252,17 +222,23 @@ where
         )
         .await
         .map_err(failed)?;
-        insert_computed_blocks(&blockstore, &headstore, &built, None)
-            .await
-            .map_err(|error| {
-                crate::error::storage_query_error(
-                    error,
-                    &format!(
-                        "failed to write chunk blocks on collection {}",
-                        collection.name()
-                    ),
-                )
-            })?;
+        insert_computed_blocks(
+            &blockstore,
+            &headstore,
+            &built,
+            None,
+            Some(&self.db.owed.requests),
+        )
+        .await
+        .map_err(|error| {
+            crate::error::storage_query_error(
+                error,
+                &format!(
+                    "failed to write chunk blocks on collection {}",
+                    collection.name()
+                ),
+            )
+        })?;
         let mut block = built.block_result;
         // A peer can't read an encrypted chunk's fields and a signed chunk's
         // first block names its writer, so their IDs stay their first block's,

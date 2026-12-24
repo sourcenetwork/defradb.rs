@@ -18,7 +18,6 @@
 use defra_core::RequestContext;
 use document::Document;
 use query::prepared::PreparedInputMemo;
-use storage::corekv::Store;
 
 use crate::collection::create_gate::CreateGate;
 use crate::collection::Collection;
@@ -27,17 +26,14 @@ use crate::database::DB;
 /// The create gate of `doc`, whose ID is `doc_id`: the relationships it is
 /// registered with and whether its collection gates creates, or the refusal
 /// of its create.
-pub(super) async fn create_gate<S>(
-    db: &DB<S>,
+pub(super) async fn create_gate(
+    db: &DB,
     collection: &Collection,
     doc: &Document,
     doc_id: &str,
     context: &RequestContext,
     inputs: Option<&PreparedInputMemo>,
-) -> query::error::Result<CreateGate>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<CreateGate> {
     let schema = collection.schema();
     let (Some(described), Some(provider)) = (schema.policy.as_ref(), db.document_acp()) else {
         return Ok(CreateGate::default());

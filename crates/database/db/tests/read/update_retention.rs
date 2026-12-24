@@ -5,7 +5,7 @@ use crate::event::updates::{record, rows};
 use crate::DB;
 use storage::RegolithStore;
 
-async fn journal(rows: u64) -> Arc<DB<RegolithStore>> {
+async fn journal(rows: u64) -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     let txn = db.new_txn(false).await.unwrap();
     for n in 1..=rows {
@@ -73,7 +73,7 @@ fn slices_of_a_long_journal_drop_every_row() {
         drop_rows(&db, 1).await.unwrap();
         let reader = db.new_txn(true).await.unwrap();
         let store = reader.systemstore().unwrap();
-        assert_eq!(oldest_row(&store, 1).await.unwrap(), None);
+        assert_eq!(oldest_row(&store, row_prefix(1)).await.unwrap(), None);
         assert_eq!(stored_head(&store, 1).await.unwrap(), 2 * SLICE + 7);
         says_read_after(
             &rows(&store, 1, SLICE, SLICE + 1).await.unwrap_err(),
@@ -96,7 +96,7 @@ fn a_drop_keeps_the_rows_after_the_head_it_read() {
         txn.commit().await.unwrap();
         let reader = db.new_txn(true).await.unwrap();
         let store = reader.systemstore().unwrap();
-        assert_eq!(oldest_row(&store, 1).await.unwrap(), Some(3));
+        assert_eq!(oldest_row(&store, row_prefix(1)).await.unwrap(), Some(3));
         says_read_after(&rows(&store, 1, 0, 3).await.unwrap_err(), 2);
         let page = rows(&store, 1, 2, 3).await.unwrap();
         assert_eq!(page.len(), 1);

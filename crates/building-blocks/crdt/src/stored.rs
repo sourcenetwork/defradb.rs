@@ -114,11 +114,18 @@ pub struct Part<'a> {
     pub value: &'a [u8],
 }
 
+/// A merge already knows the field. Whole-document reads only need to
+/// look it up if a leading null leaves an array's kind ambiguous.
+pub enum PartSchema<'a> {
+    Field(&'a schema::FieldDescription),
+    Collection(&'a CollectionVersion),
+}
+
 impl Part<'_> {
     /// Whether the part's bytes are a state of its kind. A custom kind's
     /// bytes are the type's own, checked when the node's type reads them.
     fn is_valid(self) -> bool {
-        crate::field::native_part(self.kind).is_none_or(|native| native.materialize(self).is_some())
+        crate::field::native_part(self.kind).is_none_or(|native| native.state_is_valid(self))
     }
 
     /// The value the part reads as, or `None` when its bytes are not a state
@@ -128,6 +135,56 @@ impl Part<'_> {
         R: PartCrdts + ?Sized,
     {
         crdts.part_crdt(self.kind).materialize(self)
+    }
+
+    /// Preserve the untyped reader's representation except where a leading
+    /// null hides the element kind. Older parts may not satisfy today's schema;
+    /// in that case retain the readable value rather than losing the document.
+    pub fn materialize_for(
+        self,
+        crdt: &dyn crate::FieldCrdt,
+        schema: PartSchema<'_>,
+    ) -> Option<NormalValue> {
+        let value = crdt.materialize(self)?;
+        if self.kind == ValueKind::Lww
+            && matches!(&value, NormalValue::JsonArray(items) if items.first().is_some_and(serde_json::Value::is_null))
+        {
+            let field = match schema {
+                PartSchema::Field(field) => Some(field),
+                PartSchema::Collection(collection) => collection.field_by_name(self.name),
+            };
+            if let Some(field) =
+                field.filter(|field| matches!(field.kind, schema::FieldKind::ScalarArray(_)))
+            {
+                return Some(crdt.decode(field, self.value).unwrap_or(value));
+            }
+        }
+        Some(value)
+    }
+
+    /// Whether the part reads as a value in a document: its kind is one the
+    /// node has, and its state is not a nil. An empty state, and a legacy CBOR
+    /// null in a kind that reads CBOR, are nils without decoding the state. A
+    /// JSON state is a frontier, and one whose edits delete the root is a nil
+    /// too, which only reading it shows. A custom kind's state is read by its
+    /// CRDT, since its nonempty state can materialize to a nil as well.
+    pub fn reads_as_value<R>(self, crdts: &R) -> bool
+    where
+        R: PartCrdts + ?Sized,
+    {
+        let Some(crdt) = crdts.part_crdt(self.kind).registered() else {
+            return false;
+        };
+        if self.value.is_empty() {
+            return false;
+        }
+        match self.kind {
+            ValueKind::Lww | ValueKind::Text => self.value != [0xf6],
+            ValueKind::Json | ValueKind::Custom(_) => {
+                !matches!(crdt.materialize(self), Some(value) if value.is_nil())
+            }
+            _ => true,
+        }
     }
 
     /// The part as an owned field, its bytes copied.
@@ -225,6 +282,31 @@ impl<'a> StoredParts<'a> {
         materialize(self.fields.values().copied(), collection, crdts)
     }
 
+    /// [`materialize`](Self::materialize), decoding only the fields `keep`
+    /// accepts. The fields it leaves are counted on the document
+    /// ([`Document::unread_fields`]) when they would have read as a value.
+    pub fn materialize_where<C, R, K>(&self, collection: C, crdts: &R, keep: K) -> Option<Document>
+    where
+        C: Into<Arc<CollectionVersion>>,
+        R: PartCrdts + ?Sized,
+        K: KeepField,
+    {
+        let mut unread = 0;
+        let mut doc = materialize(
+            self.fields.values().copied().filter(|part| {
+                let kept = keep(part.name);
+                if !kept && part.reads_as_value(crdts) {
+                    unread += 1;
+                }
+                kept
+            }),
+            collection,
+            crdts,
+        )?;
+        doc.set_unread_fields(unread);
+        Some(doc)
+    }
+
     /// The value as an owned document, every part's bytes copied.
     pub fn to_document(&self) -> StoredDocument {
         StoredDocument {
@@ -250,11 +332,10 @@ where
 {
     let mut doc = Document::new(collection);
     for part in parts {
-        let crdt = crdts.part_crdt(part.kind);
-        if crdt.registered().is_none() {
+        let Some(crdt) = crdts.part_crdt(part.kind).registered() else {
             continue;
-        }
-        let value = crdt.materialize(part)?;
+        };
+        let value = part.materialize_for(crdt, PartSchema::Collection(doc.collection()))?;
         if !value.is_nil() {
             doc.load(part.name.to_owned(), value);
         }
@@ -415,6 +496,50 @@ fn take_sized<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     take(input, length)
 }
 
+/// One field's value from a local stored value, in this format or as the whole
+/// CBOR value written before it existed.
+///
+/// Only the named part is materialized: reading a document for one field must
+/// not decode every other, and a caller that wants a single value -- a vector
+/// index re-ranking a candidate -- pays for one field rather than a document.
+/// `None` when the value holds no such field, or holds it as nothing.
+pub fn field_from_storage<R>(
+    bytes: &[u8],
+    field: &str,
+    crdts: &R,
+) -> crate::Result<Option<NormalValue>>
+where
+    R: PartCrdts + ?Sized,
+{
+    if StoredDocument::is_field_format(bytes) {
+        let parts = StoredParts::decode_inner(bytes, false)
+            .ok_or_else(|| Error::CborDecode("invalid local document value".into()))?;
+        let Some(part) = parts.fields.into_values().find(|part| part.name == field) else {
+            return Ok(None);
+        };
+        // A part of a type the node lacks stays unread, as in a whole document.
+        if crdts.part_crdt(part.kind).registered().is_none() {
+            return Ok(None);
+        }
+        let value = part
+            .materialize(crdts)
+            .ok_or_else(|| Error::CborDecode("invalid local document value".into()))?;
+        return Ok((!value.is_nil()).then_some(value));
+    }
+    let ciborium::Value::Map(entries) =
+        ciborium::from_reader(bytes).map_err(|error| Error::CborDecode(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    for (key, value) in entries {
+        if key.as_text() == Some(field) {
+            let value = document::encoding::cbor_to_normal_value(value)?;
+            return Ok((!value.is_nil()).then_some(value));
+        }
+    }
+    Ok(None)
+}
+
 /// A document from its local stored value, in this format or as the whole
 /// CBOR value written before it existed. The wire CBOR decoder is unchanged.
 pub fn document_from_storage<C, R>(
@@ -429,6 +554,37 @@ where
     (if StoredDocument::is_field_format(bytes) {
         StoredParts::decode_inner(bytes, false)
             .and_then(|parts| parts.materialize(collection, crdts))
+            .ok_or_else(|| Error::CborDecode("invalid local document value".into()))
+    } else {
+        Document::from_cbor(bytes, collection)
+    })
+    .map_err(Into::into)
+}
+
+/// Decides, from a field's name, whether a projected read decodes it.
+pub trait KeepField: Fn(&str) -> bool {}
+
+impl<F> KeepField for F where F: Fn(&str) -> bool {}
+
+/// [`document_from_storage`] decoding only the fields `keep` accepts, when
+/// given. A legacy whole-CBOR value is always read whole.
+pub fn document_from_storage_projected<C, R, K>(
+    bytes: &[u8],
+    collection: C,
+    crdts: &R,
+    keep: Option<K>,
+) -> crate::Result<Document>
+where
+    C: Into<Arc<CollectionVersion>>,
+    R: PartCrdts + ?Sized,
+    K: KeepField,
+{
+    let Some(keep) = keep else {
+        return document_from_storage(bytes, collection, crdts);
+    };
+    (if StoredDocument::is_field_format(bytes) {
+        StoredParts::decode_inner(bytes, false)
+            .and_then(|parts| parts.materialize_where(collection, crdts, keep))
             .ok_or_else(|| Error::CborDecode("invalid local document value".into()))
     } else {
         Document::from_cbor(bytes, collection)

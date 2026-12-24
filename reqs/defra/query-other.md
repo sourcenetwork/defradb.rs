@@ -45,6 +45,13 @@ For a `type Users @branchable` (or `@branchable(if: true)`) collection, every cr
 
 Unfiltered `_commits` on a non-branchable collection returns one commit per field plus one composite (`fieldName: "_C"`) per create (3 for one doc, 6 for two) and one more field and composite commit per update. Each commit exposes `cid`, `collectionVersionId`, `delta`, `docID`, `fieldName`, `height`, `links`, `heads`, `signature` (null when unsigned) and `__typename: "Commit"`; the query can be aliased (`history: _commits`). After the document is deleted, its commits, including the delete composite at height 2 heading to the create composite, are still returned.
 
+# `defra.query.commits.status`: A composite commit says whether it deleted the document
+
+- **Parents:** ["go.query.commits"]
+- **Scenarios:** ["query::commits::with_status::status_marks_the_delete_composite_and_leaves_field_commits_null", "query::commits::with_status::version_shows_each_composite_status", "query::commits::with_status::branchable_collection_commits_have_no_status", "query::commits::with_status::commit_status_introspects_as_an_enum"]
+
+Every `Commit`, at the top of `_commits`, in `_version`, and nested in `links` and `heads`, has a `status` field of the enum `CommitStatus`, whose values are `ACTIVE` and `DELETED`. A document's composite commit (`fieldName: "_C"`) is `ACTIVE` when a create or an update wrote it and `DELETED` when a delete wrote it. A field commit and a branchable collection's collection-level commit are `null`, because those blocks carry no document status. So after a create, an update and a delete, `_commits(filter: {fieldName: {_eq: "_C"}})` returns three composites with `status` `ACTIVE`, `ACTIVE` and `DELETED` from height 1 to 3, and the `DELETED` one's `heads` are the height-2 composite, which is `ACTIVE`; a collection-level commit's `links` show the status of each composite it points to. Go has no `status` field.
+
 # `go.query.commits.links.structure`: Link and head structure
 
 - **Parents:** ["go.query.commits.links"]
@@ -198,6 +205,19 @@ Null sorts below every value: `_gt: null` matches only docs with a non-null valu
 - **Scenarios:** ["query.inline_array.with-floats-empty-list", "query.inline_array.with-floats-not-empty", "query.inline_array.with-floats-null", "query.inline_array.with-nillable-floats", "query.inline_array.with-nillable-string", "query.inline_array.with-strings-empty-list", "query.inline_array.with-strings-not-empty", "query.inline_array.with-strings-null"]
 
 `[Float!]`, `[Float]`, `[String!]` and `[String]` fields return null, `[]`, or the stored elements in order, preserving precision (`0.00000000001`, `-0.00000000001`), empty strings and null elements in nillable arrays.
+
+# `defra.query.float_json_boundary`: Exact JSON numbers at the signed integer boundary
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["query.float-json-boundary", "query.float-json-boundary-volcano"]
+
+When a client stores `9223372036854775808.0` in a `Float` field and selects that field, the result has the exact JSON integer value `9223372036854775808`, not `9223372036854775807`. For a stored `Float` value of `-0.0`, the result remains negative zero rather than becoming an unsigned or positive zero.
+
+For `SUM` over a grouped `Float` field, a group containing one `9223372036854775808.0` value and a group containing two `4611686018427387904.0` values both return the same finite floating-point number, `9223372036854775808.0`, rather than saturating at `9223372036854775807`.
+
+A group containing `9223372036854775808.0` and `-4611686018427387904.0` returns the signed integer `4611686018427387904`: the unsigned projection did not make the operand fractional. A group containing `1.25` twice still returns `2.5`. Both cases apply with compiled queries enabled or disabled.
+
+A grouped `SUM` of a single `Int` at `9223372036854775807` still returns that signed integer. A whole `Float` looking like an integer in JSON does not change its declared field kind.
 
 # `go.query.inline_array.non-nillable.scalar-required`: Non-nillable DateTime, Blob and JSON fields
 
@@ -602,6 +622,59 @@ Separate `COUNT(books: {})` and `COUNT(articles: {})` count each relation; a sin
 
 An SDL with mutually referential named relations (`Player`/`Deck`/`Game` with `deck_player`, `game_players`, `game_decks` and an unnamed `winner: Player`) is added without error.
 
+# `defra.query.pg_grouped_join`: Postgres aggregates over joined rows
+
+- **Parents:** []
+- **Scenarios:** ["pg_compat::grouped_join::aggregates_use_joined_values", "pg_compat::grouped_join::groups_and_distinct_use_typed_values", "pg_compat::grouped_join::equality::joins_compare_typed_on_keys", "pg_compat::grouped_join::joins_bind_input_columns_before_aliases", "pg_compat::grouped_join::joins_accept_null_pages_public_names_and_folded_aliases", "pg_compat::grouped_join::joins_report_sqlstates_and_messages", "pg_compat::grouped_join::snapshot::a_join_binds_the_schema_visible_at_begin", "pg_compat::grouped_join::numbers::joined_aggregates_preserve_real_and_nested_json_numbers", "pg_compat::grouped_join::numbers::joins_match_json_numbers_but_not_numeric_strings", "pg_compat::grouped_join::nulls::join_where_preserves_unknown_under_not", "pg_compat::grouped_join::memory::joins_bound_each_statements_working_memory", "pg_compat::catalog::joins::join_binding_agrees_on_describe_and_execute"]
+
+A Postgres `JOIN ... GROUP BY` groups the joined rows by the named columns before `OFFSET` and `LIMIT`. Table aliases distinguish columns with the same name. The result contains only the selected columns, in select order and with their aliases. `COUNT(*)` counts rows, including unmatched rows of a left join; `COUNT(column)` counts non-null values. `SUM`, `AVG`, `MIN` and `MAX` use the named column's non-null values in each group and return SQL null if there are none. Counts and integer sums are `bigint`, floating sums and averages are `double precision`, and grouping columns and extrema keep their source type. For two scores of 10 and 20 in one group, the count, sum, average, minimum and maximum are 2, 30, 15, 10 and 20.
+
+Parentheses around an aggregate's column do not change name resolution: `SUM((s.points))` uses `s.points`, and `SUM((points))` fails with `42702` if both inputs have `points`. Apart from `COUNT(*)`, aggregates require a column; literals and arithmetic expressions fail with `42601`.
+
+Groups page in first-seen order. `GROUP BY` resolves a bare name against input columns before considering output names. Different expressions sharing an output name make that reference ambiguous (`42702`). Generated labels such as `sum_points` are not aliases unless explicitly selected with that name. A selected column outside the grouping keys fails with `42803`, `column "<name>" must appear in the GROUP BY clause or be used in an aggregate function`. Without `GROUP BY`, an aggregate over a join produces one group even with no matches. `ON` equality, grouping and aggregate `DISTINCT` count signed floating zeros as equal and compare timestamps by instant, as do timestamp extrema. `AVG` of two `1e308` values is `1e308`. `MIN` and `MAX` require numeric, text or timestamp columns (`42883`, `<alias> requires an orderable column`). In particular, this listener does not order `BYTEA` values for these aggregates, even though PostgreSQL does.
+
+`Describe` uses the same column types and binding checks as execution, including for ungrouped joins. Inside an explicit transaction both use the transaction's schema snapshot. A join used as a set-operation operand fails both during `Describe` and execution with `0A000`, `set operation requires SELECT`. An unknown column qualifier fails with `42P01`, `missing FROM-clause entry for table "<name>"`; an unknown wildcard qualifier reports `42P01`, `relation "<name>" does not exist`. Unknown and ambiguous `ON` columns fail before reading any rows (`42703`, `column "<name>" does not exist`; `42702`, `column reference "<name>" is ambiguous`). Unknown grouping keys also fail with `42703`.
+
+A null join page bound remains omitted through parentheses and casts to `smallint`, `integer` or `bigint` (including `int2`, `int`, `int4` and `int8`). A cast to another type is not an omitted bound. `Describe` accepts these integer casts around `LIMIT` and `OFFSET` parameters before their values are known. At execution a bound NULL omits that clause, while a nonnegative integer within each cast's range applies the requested page. For example, `LIMIT $1::bigint OFFSET CAST($2 AS integer)` bound to `1, 1` returns at most one row after skipping the first.
+
+Parentheses, repeated unary plus and supported integer casts may surround a literal or parameter in any order. `LIMIT +3`, `LIMIT ++3` and `LIMIT (+3::smallint)` each take at most three rows. `LIMIT +(NULL)`, `LIMIT + +NULL` and `LIMIT +NULL::bigint` omit the limit. For example, `LIMIT +$1::bigint OFFSET +($2)` with two NULL bindings describes and returns the unpaged JOIN. Rebinding both parameters to `1` returns at most one row after the first.
+
+Unary minus also preserves NULL, including `LIMIT -NULL` and `OFFSET -$1` bound to NULL. Statement `Describe` accepts these parameters before binding. Portal `Describe` and `Execute` reject a unary minus on any non-null operand, even under other signs (`LIMIT -1`, `LIMIT +-1`, `LIMIT + +-1` or `LIMIT +$1` bound to `-1`), with `42601` and `unsupported SQL: unsupported LIMIT/OFFSET expression: <expression>`.
+
+A bound above the maximum of any integer cast, including an inner cast, fails with SQLSTATE `42601` and `unsupported SQL: invalid LIMIT/OFFSET: <expression>`. For example, binding `40000` to `LIMIT $1::smallint` reports `unsupported SQL: invalid LIMIT/OFFSET: 40000::SMALLINT`.
+
+Each maximum is inclusive: `32767::smallint`, `2147483647::integer` and `9223372036854775807::bigint` are valid. Casting a negative bound or a column reference does not make it a supported page expression. Both fail with `42601` and `unsupported SQL: unsupported LIMIT/OFFSET expression: <expression>`.
+
+Missing columns in the projection, `GROUP BY` and `WHERE` include the qualifier, if supplied, in the `42703` message. `SUM` and `AVG` widen a `REAL` input from its single-precision value. `GROUP BY` and `COUNT(DISTINCT ...)` compare stored JSONB numbers by value, including within arrays and objects: `1` and `1.0` are equal, while the integers `9007199254740991`, `9007199254740992` and `9007199254740993` remain distinct.
+
+In either join order a JSON number matches a floating column only at its exact value, using the stored single-precision value for `REAL`. A `double precision` value of `9007199254740992` matches the JSON integer `9007199254740992` but not `9007199254740993`. Two JSONB columns compare by JSON type and value: a string `"1"` does not equal the number `1`. A selected JSONB grouping column returns JSON: the string `"1.5"` keeps its quotes and the number `1.5` has none. A `text` column still returns its contents without JSON quoting.
+
+Floating `AVG` divides the sum by the count when the sum is finite, so `1, 1, -2` averages to zero. A `WHERE` comparison against a null value is unknown, even under `NOT`; it cannot admit a row. An aggregate alias that names the same bound expression twice is not ambiguous, but grouping by it still fails with `42803`.
+
+`ON` requires equality between columns, optionally parenthesized. Columns of the same type can be compared, as can any two numeric types and JSONB with a numeric type. Other pairs fail before reading any rows with `42883`, `operator does not exist: <left type> = <right type>`, in SQL operand order. For example, `bigint = text` and `text = timestamp with time zone` are not comparisons by spelling. A malformed `WITH … JOIN … ON` ending at `ON` fails in both `Describe` and execution with `42601`, `SQL parse error: sql parser error: Expected: an expression, found: EOF`.
+
+An explicit table alias must be unique (`42712`, `table name "<name>" specified more than once`). Unlike PostgreSQL, the listener accepts repeated unaliased joins and `*` includes every occurrence. An outer `OFFSET` and `LIMIT` page the result of a parenthesized join after any inner page. Both grouped and ungrouped joins report `54000`, `JOIN working memory limit exceeded` when the working set exceeds the per-statement budget (`api.pg_join_memory_bytes`, default 64 MiB). Zero allows no working memory.
+
+With PostgreSQL enabled, `defradb start --pg-join-memory-bytes <bytes>` overrides `DEFRA_PG_JOIN_MEMORY_BYTES`, which overrides `api.pg_join_memory_bytes` in the configuration file. Unlike `--query-max-join-rows`, zero is a hard limit, not an unlimited budget.
+
+An unused `WITH` definition made up of read-only `SELECT` and `VALUES` queries does not change the join result. Parenthesized queries and set operations over those read-only bodies are also allowed. Other parsed bodies, including `INSERT`, `UPDATE`, `SELECT INTO` and `TABLE public.Teams`, fail during statement and portal `Describe` and `Execute` with `42601`, `unsupported SQL: WITH with JOIN`. This rule applies inside parentheses, nested `WITH` definitions, subqueries and both sides of a set operation. Referencing a CTE on either side of a join produces the same error, even if a collection has the same name.
+
+`WHERE` conditions on separate tables may be combined with `AND`. Each filter uses its own input's column types. Comparing an integer column with `'bad'` fails during both `Describe` and execution (`42601`, `unsupported SQL: invalid integer: bad`), even with `LIMIT 0`. A filter on the nullable side of a `LEFT JOIN` must exclude unmatched rows. See `defra.pg_compat.joins` for the errors on extra `FROM` inputs, invalid `ON` conditions, unsupported predicates, `SELECT DISTINCT` and ordering or fetching from a parenthesized join.
+
+Other unsupported forms fail with `42601`, `unsupported SQL: ` followed by `only simple table references in JOIN` (including a table call such as `Teams(1)`), `<clause> with JOIN` (`ORDER BY`, `HAVING`, `GROUP BY ALL`, `FETCH`, `SELECT INTO`, `QUALIFY`, `TABLESAMPLE`, `alias column list`) or `unsupported JOIN aggregate: <expression>` (including `COUNT(ALL *)`, `FILTER` or `OVER`).
+
+A join result with more than 32,767 columns after wildcard expansion fails at binding with `54011`, `too many columns in JOIN result`. The working memory limit includes generated fetch requests, input rows, the current grouping key alongside retained groups, and encoded rows. Fetching a join input stops at the first row that would exceed the remaining budget, even when the output has a `LIMIT`.
+
+Each input's `WHERE` filter, including escaped values, must fit with its request, the rows collected for it and any rows already held. Filters for separate inputs need not fit simultaneously. This is a limit on charged bytes, not a guarantee about allocator usage.
+
+The generated request and the rows collected for it must fit together. Bounded join inputs stream a collection scan rather than materializing secondary-index results, even for an indexed filter. Document ID point reads remain available. Without `ORDER BY`, results need not follow index order.
+
+Repeating a `GROUP BY` column counts each occurrence in the key even though the column is fetched once. Repeated output columns keep their select order, including nulls for unmatched `LEFT JOIN` rows. A null `LIMIT` or `OFFSET` is equivalent to omitting that bound. Unquoted aliases compare case-insensitively; quoted aliases preserve case.
+
+JOIN output labels fold unquoted aliases to lowercase: `COUNT(*) AS N` returns `n`, while `COUNT(*) AS "N"` returns `N`. Single-table aggregates preserve the spelling `N` in both cases. Quote the alias for a consistent mixed-case label across these query shapes.
+
+A join can name a collection directly or qualify it with `public` (case-insensitive when unquoted) or `"public"`. Other schemas, including `"Public"`, and three-part relation names fail with `42P01` rather than falling back to the unqualified collection.
+
 # `defra.query.general-join`: Joining collections by arbitrary fields
 
 - **Parents:** []
@@ -637,3 +710,10 @@ A secondary relation ID condition (`_publisherID` on `Book` where `Publisher { b
 - **Scenarios:** ["query::relation_order_with_filter::ascending::unindexed", "query::relation_order_with_filter::ascending::indexed", "query::relation_order_with_filter::descending::unindexed", "query::relation_order_with_filter::descending::indexed", "query::relation_order_with_filter::ascending_with_limit::unindexed", "query::relation_order_with_filter::ascending_with_limit::indexed", "query::relation_order_with_filter::descending_with_narrowing_filter::unindexed", "query::relation_order_with_filter::descending_with_narrowing_filter::indexed", "query::relation_order_with_filter::selected_relation::unindexed", "query::relation_order_with_filter::selected_relation::indexed", "query::relation_order_with_filter::same_field_filter::unindexed", "query::relation_order_with_filter::same_field_filter::indexed"]
 
 `Book(filter: {publisher: {rank: {_gt: 0}}}, order: {publisher: {score: ASC|DESC}})` returns the books whose related object passes the filter, ordered by the related `score`, whether or not the relation is selected, for a one-to-one relation and for the single side of a one-to-many one, with or without indexes on those fields. A `limit` takes the first rows of that order, and a selected relation renders only its selected fields.
+
+# `defra.query.unselected_fields`: A scan decodes only the fields its query uses
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["query::unselected_fields::a_filtered_search_scores_the_same_with_the_vector_selected", "query::unselected_fields::a_selected_vector_renders_its_decimal_values"]
+
+A query returns the same rows, in the same order and with the same scores, whether or not the documents it reads hold fields it never selects, filters, orders or aggregates. A `BM25` query over `Memory { memory user_id embedding }` filtered on `user_id` scores each row the same with `embedding` selected as without, and a selected `[Float32!]` field renders each element as its shortest decimal (`[0.1, 0.2, 0.3]`).

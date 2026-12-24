@@ -36,7 +36,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/surfaces/p2p-adapter/src/pinc_peer/shutdown.rs PincPeerShutdown::shutdown, PincPeerShutdown::hold_sweep; crates/surfaces/p2p-adapter/src/pinc_peer/peer.rs PincPeer::start; crates/entry-points/defra-node/src/pinc_runtime.rs setup_pinc; crates/foundation/workers/src/pool/background.rs Background; crates/engine/storage/src/backends/regolith/store.rs RegolithStore::close",
         model_ref: "MC_NodeShutdown_{Green,Red_SweepDetached,Red_CloseUnderACall}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/tests/pinc_sweep_shutdown.rs shutdown_ends_a_sweep_held_in_a_merge_before_the_store_closes",
+        bound_by: "crates/entry-points/defra-node/tests/integration/pinc_sweep_shutdown.rs shutdown_ends_a_sweep_held_in_a_merge_before_the_store_closes",
     },
     Property {
         // P2P's abort of a sweep lands only before a merge's commit: the
@@ -68,7 +68,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/foundation/workers/src/pool/mod.rs PoolShared::all_stopped, Pool::stop, Pool::stopped; crates/foundation/workers/src/pool/blocking.rs Blocking::stopped; crates/database/db/src/compiled_queries/mod.rs run_round",
         model_ref: "MC_NodeShutdown_{Green,Red_BlockingJobOutlivesStop}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/foundation/workers/src/pool/tests.rs stop_waits_for_a_running_blocking_job_to_drop_what_it_holds, a_blocking_jobs_panicking_destructor_does_not_hold_the_stop; crates/entry-points/defra-node/tests/compiled_queries.rs a_node_closed_and_reopened_two_hundred_times_never_finds_its_cache_locked",
+        bound_by: "crates/foundation/workers/src/pool/tests.rs stop_waits_for_a_running_blocking_job_to_drop_what_it_holds, a_blocking_jobs_panicking_destructor_does_not_hold_the_stop; crates/entry-points/defra-node/tests/integration/compiled_queries.rs a_node_closed_and_reopened_two_hundred_times_never_finds_its_cache_locked",
     },
     Property {
         // A node dropped without shutdown aborts every task its shutdown set
@@ -126,7 +126,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/vera-embedded/src/host/held.rs Held::replace, Held::watch, Asking; crates/engine/vera-embedded/src/host/switch.rs HostedNode::switch, Settling::settle, Settling::drop, settle, committed; crates/engine/vera-embedded/src/host/restart.rs HostedNode::start_again, HostedNode::stop_foreign; crates/engine/vera-embedded/src/host.rs HostedNode::stop, Reaper::drop, HostedNode::unless_stopped; crates/engine/vera-embedded/src/host/release.rs released; crates/engine/vera-embedded/src/link.rs Link::open; crates/entry-points/defra-node/src/lib.rs Node::shutdown",
         model_ref: "MC_EmbeddedVeraSwitch_{Green,Green_ReportFails,Red_WatchHolds,Red_AskStays,Red_NoReaper,Red_NoAbort,Red_NoSwitchDeadline,Red_KeepsHalted,Red_NoRestart,Red_LinkReopens,Red_NoReleaseWait,Red_KeepsDevice,Red_ReportForgetsCommit,Red_DropKeepsHalted,Red_ReportKeepsLink,Red_EmptyRewritesDevice,Red_RecognizesByTerm}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/switching.rs two_devices_switch_the_active_role_and_settle_what_the_backup_owed; crates/entry-points/defra-node/tests/embedded_vera/switch_recovery.rs a_stop_during_a_switch_starts_no_node, a_stop_during_a_switch_waits_for_the_node, a_failed_take_over_is_completed_in_place, a_failed_follow_report_leaves_the_started_backup_running, a_dropped_switch_leaves_a_recoverable_slot; crates/engine/vera-embedded/src/host/tests.rs a_stop_dropped_while_a_call_reads_the_node_still_stops_it; crates/engine/vera-embedded/src/host/switch/tests.rs a_refused_certificate_of_an_earlier_term_is_no_commit",
+        bound_by: "crates/engine/vera-embedded/src/host/restart_tests.rs a_restart_restores_the_shared_endpoint_on_the_new_node, a_failed_route_restore_stops_the_restarted_node; crates/engine/vera-embedded/src/host/tests.rs a_hybrid_follow_goes_through_the_shared_endpoint_only_once_one_is_set; crates/entry-points/defra-node/tests/embedded_vera/switching.rs two_devices_switch_the_active_role_and_settle_what_the_backup_owed; crates/entry-points/defra-node/tests/embedded_vera/switch_recovery.rs a_stopped_takeover_restarts_with_the_devices_own_voter, a_stop_during_a_switch_starts_no_node, a_stop_during_a_switch_waits_for_the_node, a_failed_follow_report_leaves_the_started_backup_running, a_dropped_switch_leaves_a_recoverable_slot; crates/engine/vera-embedded/src/host/tests.rs a_stop_dropped_while_a_call_reads_the_node_still_stops_it; crates/engine/vera-embedded/src/host/switch/tests.rs a_refused_certificate_of_an_earlier_term_is_no_commit",
     },
     Property {
         // The host changes the hosted Vera node's devices beside switches,
@@ -140,7 +140,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/vera-embedded/src/host/devices.rs HostedNode::set_devices, with_devices; crates/engine/vera-embedded/src/host/switch.rs HostedNode::switch, activated, following; crates/engine/vera-embedded/src/host/restart.rs HostedNode::start_again; crates/engine/vera-embedded/src/host.rs HostedNode::unless_stopped, HostedNode::consensus_addr; crates/entry-points/defra-node/src/embedded_vera_devices.rs Node::set_embedded_vera_devices",
         model_ref: "MC_EmbeddedVeraDevices_{Green,Red_RecordsEarly,Red_HeadsFromConfig,Red_Unbounded,Red_PicksAgain}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/devices.rs a_device_list_set_at_runtime_outlives_a_handover_and_its_return; crates/entry-points/defra-node/tests/embedded_vera/device_rebind.rs a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound; crates/engine/vera-embedded/src/host/tests.rs a_stop_begun_under_a_device_change_drops_the_change",
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/devices.rs a_device_list_set_at_runtime_outlives_a_handover_and_its_return; crates/entry-points/defra-node/tests/embedded_vera/device_rebind.rs a_switch_binds_the_port_the_first_node_bound; crates/engine/vera-embedded/src/host/restart_tests.rs a_restart_binds_the_first_nodes_address_when_configured_for_port_zero; crates/engine/vera-embedded/src/host/tests.rs a_stop_begun_under_a_device_change_drops_the_change",
     },
     Property {
         // A backup's host records the address its active device moved to
@@ -177,7 +177,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/entry-points/defra-node/src/signed_query/mod.rs execute_with_signing_context; crates/surfaces/http/src/server.rs Server::router; crates/engine/query/src/pooled/mod.rs PooledExecutor::execute_prepared; crates/foundation/workers/src/pool/detached.rs run_on; crates/entry-points/defra-node/src/network.rs NodeEdge::drain_requests",
         model_ref: "MC_SignedRequestDrain_{Green,Red_TaskDeadline,Red_Transform}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/src/signed_query/tests.rs a_signed_query_remains_admitted_past_the_edge_deadline; crates/entry-points/defra-node/tests/unit/verified_create.rs signed_writes_are_refused_once_requests_have_drained; crates/surfaces/http/tests/request_admission.rs a_route_added_by_router_transform_stays_admitted_until_it_ends",
+        bound_by: "crates/entry-points/defra-node/src/signed_query/tests.rs a_signed_query_remains_admitted_past_the_edge_deadline; crates/entry-points/defra-node/tests/unit/verified_create.rs signed_writes_are_refused_once_requests_have_drained; crates/surfaces/http/tests/integration/request_admission.rs a_route_added_by_router_transform_stays_admitted_until_it_ends",
     },
     Property {
         // A transaction guard follows its admitted commit task rather than a
@@ -199,7 +199,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/entry-points/defra-node/src/signed_query/mod.rs execute_with_signing_context; crates/entry-points/defra-node/src/node_core/transaction.rs NodeCore::commit_begun; crates/foundation/workers/src/pool/detached.rs run_on",
         model_ref: "RequestDrain (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/src/signed_query/tests.rs a_signed_query_remains_admitted_past_the_edge_deadline; crates/surfaces/http/tests/request_admission.rs a_route_added_by_router_transform_stays_admitted_until_it_ends; crates/entry-points/defra-node/src/transaction/cancellation_tests.rs cancelling_a_commit_waiter_does_not_abandon_the_running_commit, cancelling_a_begin_waiter_abandons_the_unreturned_transaction",
+        bound_by: "crates/entry-points/defra-node/src/signed_query/tests.rs a_signed_query_remains_admitted_past_the_edge_deadline; crates/surfaces/http/tests/integration/request_admission.rs a_route_added_by_router_transform_stays_admitted_until_it_ends; crates/entry-points/defra-node/src/transaction/cancellation_tests.rs cancelling_a_commit_waiter_does_not_abandon_the_running_commit, cancelling_a_begin_waiter_abandons_the_unreturned_transaction",
     },
     Property {
         // The result of a detached begin abandons its transaction if its

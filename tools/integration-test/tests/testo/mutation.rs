@@ -44,7 +44,9 @@ mod add {
 }
 mod branchable_batch;
 mod delete_relation_filter;
+mod doc_id_with_filter;
 mod error_code;
+mod json_depth;
 mod delete {
     mod with_filter_unknown;
     mod field_kinds {
@@ -122,6 +124,8 @@ mod update {
             mod with_self_ref;
             mod with_simple;
         }
+        mod register_native;
+        mod register_values;
         mod string;
     }
     mod txn;

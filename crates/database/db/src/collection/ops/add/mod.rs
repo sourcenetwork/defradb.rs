@@ -14,10 +14,7 @@ use rapidhash::RapidHashMap;
 use schema::KeptCollections;
 use std::sync::Arc;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// The collections a new one may relate to: every cached collection's
     /// name with its collection ID.
     ///
@@ -66,7 +63,8 @@ where
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
         let collections = query::sdl_parse::SdlParser::new(sdl)
             .with_known_collections(known_collections)
-            .with_kept_collections(kept)
+            .with_kept_collections(kept.clone())
+            .with_cutters(self.options().cutters().clone())
             .parse()
             .map_err(|e| match e {
                 query::QueryError::Parse(message) => AddCollectionError::Parse(message),
@@ -75,7 +73,7 @@ where
                 }
                 other => AddCollectionError::Parse(other.to_string()),
             })?;
-        schema::definition_validation::validate_new_collections(&collections)
+        schema::definition_validation::validate_new_collections_beside(&collections, &kept)
             .map_err(AddCollectionError::Validation)?;
         self.check_policies(&collections).await?;
         self.check_policy_bindings(&collections).await?;
@@ -138,7 +136,7 @@ where
     pub(crate) async fn require_add_permission_in_txn(
         &self,
         context: &RequestContext,
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
     ) -> std::result::Result<(), AddCollectionError> {
         let view = txn
             .acpstore()
@@ -172,10 +170,7 @@ fn refused_add() -> AddCollectionError {
     )
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// Parse `sdl`, check it and create every collection it defines, or none.
     /// The one core function every edge calls.
     ///

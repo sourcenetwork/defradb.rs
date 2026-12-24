@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use defra_core::{RequestContext, TxnId};
@@ -27,6 +28,8 @@ pub struct State {
     pub bindings: Bindings,
     /// The transactions the test began, in order; actions name one by index.
     pub txns: Txns,
+    /// The patch an `async` action started and the test has not awaited yet.
+    pub pending_patch: PendingPatch,
     /// The subscriptions the test opened, by name, until it reads them.
     pub subscriptions: crate::actions::Subscriptions,
     /// Stream-protocol streams the test keeps open across actions.
@@ -38,6 +41,8 @@ pub struct State {
     pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
     /// Root-only pushers kept connected for the rest of the test.
     pub pushers: crate::actions::KeptPushers,
+    /// The block backup files the test wrote, by name.
+    pub backups: crate::actions::BackupFiles,
     /// How many nodes the test has started, Go's next node index.
     pub go_nodes_started: u64,
     /// The Vera node the test's nodes share for document ACP, once a
@@ -74,6 +79,88 @@ impl Txns {
     }
 }
 
+/// One async patch's result, written once by the thread that ran it. The error
+/// is a message, because the failure itself is not cloneable.
+pub type PatchOutcome = Arc<regolith::sync::OnceCell<Result<Value, String>>>;
+
+/// The async patch a test started: its result cell, and whether an `Await` has
+/// read it. Kept after its `Await` so a retried or polled `Await` reads the same
+/// result.
+#[derive(Clone)]
+struct StartedPatch {
+    outcome: PatchOutcome,
+    awaited: Arc<AtomicBool>,
+}
+
+/// The latest async patch a test started. Shared by every clone of the state; a
+/// one-slot handoff, because a thread's handle cannot be joined through a clone
+/// of the state.
+#[derive(Clone, Default)]
+pub struct PendingPatch(Arc<Atom<Option<StartedPatch>>>);
+
+impl PendingPatch {
+    /// How long to wait for a patch to finish before giving up.
+    pub const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+    /// How long to sleep between looks at the patch's result.
+    const POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+    /// Makes a fresh cell for the patch about to start, and returns it; fails,
+    /// leaving the pending patch as it is, while an earlier patch has not been
+    /// awaited, so its result is not lost.
+    pub fn start(&self) -> crate::Result<PatchOutcome> {
+        let started = StartedPatch {
+            outcome: Arc::new(regolith::sync::OnceCell::new()),
+            awaited: Arc::new(AtomicBool::new(false)),
+        };
+        let mut busy = false;
+        self.0.rcu(|current| {
+            busy = current
+                .as_ref()
+                .is_some_and(|patch| !patch.awaited.load(Ordering::Acquire));
+            match busy {
+                true => current.clone(),
+                false => Some(started.clone()),
+            }
+        });
+        match busy {
+            true => Err(Failure::operation(
+                "an async patch is still pending: Await it before starting another".to_owned(),
+            )),
+            false => Ok(started.outcome),
+        }
+    }
+
+    /// Records that an `Await` has read the latest patch's result.
+    pub fn mark_awaited(&self) {
+        if let Some(patch) = self.0.load_clone() {
+            patch.awaited.store(true, Ordering::Release);
+        }
+    }
+
+    /// The outcome of the latest async patch, if the test started one.
+    pub fn current(&self) -> Option<PatchOutcome> {
+        self.0.load_clone().map(|patch| patch.outcome)
+    }
+
+    /// Waits until the latest async patch has finished, returning whether it
+    /// did within [`PendingPatch::TIMEOUT`]; at once when none was started.
+    /// The patch's thread drops its clone of the state before it publishes the
+    /// outcome, so a finished patch no longer holds a node.
+    pub fn wait(&self) -> bool {
+        let Some(outcome) = self.current() else {
+            return true;
+        };
+        let deadline = std::time::Instant::now() + Self::TIMEOUT;
+        while outcome.get().is_none() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Self::POLL);
+        }
+        true
+    }
+}
+
 /// A node name's start options and, while it runs, the node.
 #[derive(Clone)]
 struct Slot {
@@ -89,6 +176,22 @@ pub struct Nodes(RapidHashMap<String, Slot>);
 impl State {
     fn slot(&self, name: &str) -> Option<&Slot> {
         self.nodes.0.get(name)
+    }
+
+    /// How node `name` starts, running or stopped.
+    pub fn spec_of(&self, name: &str) -> crate::Result<&NodeSpec> {
+        self.slot(name)
+            .map(|slot| &slot.spec)
+            .ok_or_else(|| Failure::operation(format!("no node {name}")))
+    }
+
+    /// [`State::spec_of`], to change how a stopped node next starts.
+    pub fn spec_of_mut(&mut self, name: &str) -> crate::Result<&mut NodeSpec> {
+        self.nodes
+            .0
+            .get_mut(name)
+            .map(|slot| &mut slot.spec)
+            .ok_or_else(|| Failure::operation(format!("no node {name}")))
     }
 
     pub fn client_type(&self) -> ClientType {
@@ -287,6 +390,13 @@ impl State {
 
     /// Stop node `name`; with `keep` its data and addresses stay for a restart.
     pub fn stop_node(&mut self, name: &str, keep: bool) {
+        // An unawaited async patch's state clone holds the node, and with it
+        // the store's directory lock, until the patch finishes.
+        assert!(
+            self.pending_patch.wait(),
+            "async patch still running after {:?}: node {name} cannot stop",
+            PendingPatch::TIMEOUT
+        );
         let Some(slot) = self.nodes.0.remove(name) else {
             return;
         };
@@ -339,6 +449,15 @@ impl State {
     pub fn merge_hold(&self, name: &str) -> Option<Arc<crate::merge_hold::MergeHold>> {
         self.slot(name)
             .and_then(|slot| slot.spec.merge_hold.clone())
+    }
+
+    /// The compiled-query gate node `name` was started with, running or stopped.
+    pub fn query_gate(
+        &self,
+        name: &str,
+    ) -> Option<Arc<crate::compiled_query_gate::TestCompiledQueryGate>> {
+        self.slot(name)
+            .and_then(|slot| slot.spec.compiled_query_gate.clone())
     }
 
     /// Restart node `name`: start it again when it is stopped; stop and start

@@ -31,7 +31,7 @@ use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::{CollectionSource, CollectionVersion};
 use serde_json::Value;
 use std::sync::Arc;
-use storage::corekv::{Key, OnCommit, Store};
+use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
 use tracing::instrument;
 pub(crate) use validate::operations as validate_operations;
@@ -46,10 +46,27 @@ pub(crate) struct PendingPatch {
     policy_bound: bool,
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
+    /// Only IDs whose last old version was deleted start a new lifetime.
+    /// Their old relations have already been cleared in this transaction.
+    pub(crate) async fn record_replacement_owners(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        replacement_ids: &[String],
+    ) -> Result<()> {
+        let Some(creator) = crate::access::nac::acting_did(context) else {
+            return Ok(());
+        };
+        if creator.is_wildcard() || self.node_did().as_ref() == Some(&creator) {
+            return Ok(());
+        }
+        self.record_collection_owners_in_txn(txn.acpstore()?, replacement_ids, &creator)
+            .await
+    }
+}
+
+impl crate::database::DB {
     /// Apply a JSON Patch to one or more collection schemas.
     ///
     /// The patch works on a map of every collection version keyed by version
@@ -62,7 +79,7 @@ where
     /// * `context` - The core params shared by most Defra functions
     /// * `patch` - JSON array of patch operations
     /// * `migration` - Optional Lens migration to apply to documents transiting between the
-    ///    old and new versions; the patch must then change exactly one collection
+    ///    old and new versions of each collection the patch versions
     ///
     /// # Errors
     ///
@@ -85,12 +102,14 @@ where
             }
         };
         let inputs = PreparedInputMemo::default();
+        let mut roots = 0..0;
         loop {
             let db = Arc::clone(self);
             let context_for_attempt = context.clone();
             let raw_for_attempt = raw.clone();
             let migration_for_attempt = migration.clone();
             let inputs_for_attempt = inputs.clone();
+            let roots_for_attempt = roots.clone();
             match self
                 .transact_db_mut(move |txn| {
                     let (db, context, raw, migration, inputs) = (
@@ -100,6 +119,7 @@ where
                         migration_for_attempt.clone(),
                         inputs_for_attempt.clone(),
                     );
+                    let roots = roots_for_attempt.clone();
                     Box::pin(async move {
                         // Each attempt registers its lenses afresh, so a
                         // retried attempt leaves no lens of the one before.
@@ -112,7 +132,7 @@ where
                             &raw,
                             migration,
                             lens_store,
-                            Some(&inputs),
+                            Some((&inputs, roots)),
                         )
                         .await
                     })
@@ -127,6 +147,9 @@ where
                             crate::write::prepare::resolve_inputs(self, context, wave)
                         })
                         .await?;
+                }
+                Err(Error::NeedsCollectionRoots(count)) => {
+                    roots = self.reserve_collection_roots(count).await?;
                 }
                 Err(error) => return Err(error),
                 Ok(patched) => {
@@ -145,12 +168,12 @@ where
     /// registered in `lens_store`, so `txn` sees it.
     pub(crate) async fn patch_collection_with_txn(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         context: &defra_core::RequestContext,
         raw: &[Value],
         migration: Option<lens::LensConfig>,
         lens_store: std::sync::Arc<dyn lens::TransformStore>,
-        inputs: Option<&PreparedInputMemo>,
+        inputs: Option<(&PreparedInputMemo, std::ops::Range<u64>)>,
     ) -> Result<Patched> {
         let old_versions = self.get_all_collection_versions_with_txn(txn).await?;
         let versions: RapidHashMap<String, CollectionVersion> = old_versions
@@ -228,11 +251,19 @@ where
             match old_schema {
                 Some(old_schema) if new_schema != *old_schema => {
                     let old_schema = old_schema.clone();
+                    let is_active_explicitly_set =
+                        explicitly_active.contains(old_schema.version_id.as_str());
+                    // Validation must see the activity that is stored: when the
+                    // patch does not write IsActive, a new version keeps its
+                    // parent's, so deriving from an inactive branch cannot leave
+                    // two versions active at once.
+                    if !is_active_explicitly_set {
+                        new_schema.is_active = old_schema.is_active;
+                    }
                     prepare_changed(&mut new_schema, &old_schema)?;
                     new_versions.push(new_schema.clone());
                     changed.push(PendingPatch {
-                        is_active_explicitly_set: explicitly_active
-                            .contains(old_schema.version_id.as_str()),
+                        is_active_explicitly_set,
                         policy_bound: explicitly_bound.contains(old_schema.version_id.as_str()),
                         old_schema,
                         new_schema,
@@ -320,11 +351,6 @@ where
                 "a lens cannot be supplied with a chunk embedding switch".into(),
             ));
         }
-        if migration.is_some() && changed.len() > 1 {
-            return Err(Error::InvalidPatch(
-                "a migration applies to one collection, but this patch changes several".to_string(),
-            ));
-        }
 
         // Removed versions go first and together: the batch may remove a
         // version and the newer versions built on it, is checked as a whole
@@ -334,8 +360,7 @@ where
             .iter()
             .map(|version| version.version_id.clone())
             .collect();
-        let deleted = self
-            .delete_collection_versions_batch_with_txn(txn, context, version_ids)
+        self.delete_selected_versions(txn, context, version_ids, &old_versions, &added)
             .await?;
         // Collections are stored in the order the patch first names them, so
         // generated IDs are deterministic; a deactivated version releases its
@@ -346,14 +371,20 @@ where
             let position = order.iter().position(|named| *named == version_id);
             (!is_deactivated(patched), position)
         });
-        let mut migration = migration;
         let mut stored = Vec::new();
         for patched in changed {
+            if patched.new_schema.is_active {
+                crate::sync_query::refuse_filtered_field_change(
+                    &txn.systemstore()?,
+                    &patched.new_schema,
+                )
+                .await?;
+            }
             if schema::definition_validation::chunk_embedding_switch(
                 &patched.old_schema,
                 &patched.new_schema,
             ) {
-                let Some(inputs) = inputs else {
+                let Some((inputs, _)) = &inputs else {
                     return Err(Error::InvalidPatch(
                         "a chunk embedding switch cannot run in an explicit transaction".into(),
                     ));
@@ -367,6 +398,18 @@ where
             if self.update_version_in_place(txn, &patched).await? {
                 continue;
             }
+            // Every new version gets the lens, as Go gives it to each one.
+            let migration = migration.clone();
+            // A new version is active unless the patch says otherwise.
+            let activates = patched.new_schema.is_active || !patched.is_active_explicitly_set;
+            if activates && !patched.new_schema.is_active {
+                crate::sync_query::refuse_filtered_field_change(
+                    &txn.systemstore()?,
+                    &patched.new_schema,
+                )
+                .await?;
+            }
+            let restart = activates.then(|| patched.old_schema.resolved_root_id());
             stored.push(
                 self.store_new_version(
                     txn,
@@ -374,25 +417,53 @@ where
                     &patched.old_schema,
                     context,
                     VersionWriteOptions {
-                        is_active_explicitly_set: patched.is_active_explicitly_set,
                         policy_bound: patched.policy_bound,
                         lens_store: lens_store.clone(),
                     },
-                    migration.take(),
+                    migration,
                 )
                 .await?,
             );
+            if let Some(root_id) = restart {
+                crate::sync_query::restart_backfills(
+                    &txn.systemstore()?,
+                    &txn.datastore()?,
+                    root_id,
+                    Some(&self.owed.requests),
+                )
+                .await?;
+            }
         }
         // A new version of an existing collection whose IDs name stored
         // blocks is stored as given, as Go does.
-        for version in &added {
+        let mut roots = inputs.map(|(_, ids)| crate::collection::CollectionRoots {
+            ids,
+            count: added.len(),
+        });
+        for mut version in added {
+            // Root IDs are not part of the patch JSON. A collection whose last
+            // version was removed needs a fresh root; other versions reuse
+            // their collection's persisted mapping.
+            version.root_id = self
+                .assign_collection_root(&txn.systemstore()?, &version.collection_id, roots.as_mut())
+                .await?;
+            if removed
+                .iter()
+                .any(|old| old.collection_id == version.collection_id)
+            {
+                let forbidden = self.forbidden_collection_ids.clone();
+                let id = version.collection_id.clone();
+                txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                    forbidden.remove(&id);
+                })))?;
+            }
             self.store_added_version(txn, version).await?;
         }
-        Ok(Patched { deleted, stored })
+        Ok(Patched { stored })
     }
 
     /// The checks on a changed version that need the database, read in `txn`.
-    async fn validate_changed(&self, txn: &DbTxn<S>, patched: &PendingPatch) -> Result<()> {
+    async fn validate_changed(&self, txn: &DbTxn, patched: &PendingPatch) -> Result<()> {
         let PendingPatch {
             old_schema,
             new_schema,
@@ -550,18 +621,25 @@ fn assign_field_ids(version: &mut CollectionVersion) {
     }
 }
 
-/// The version IDs whose `IsActive` the substituted operations write.
+/// The version IDs whose `IsActive` the substituted operations write, by any
+/// operation: `add`, `replace`, `copy` or `move` into it, a `move` or
+/// `remove` of it, or a write of the whole version.
 fn explicitly_activated(ops: &[Value]) -> RapidHashSet<&str> {
-    ops.iter()
-        .filter(|op| {
-            matches!(
-                op.get("op").and_then(Value::as_str),
-                Some("add" | "replace")
-            )
+    let targets = ops.iter().filter_map(|op| {
+        let kind = op.get("op").and_then(Value::as_str)?;
+        let path = op.get("path").and_then(Value::as_str)?;
+        let from = (kind == "move")
+            .then(|| op.get("from").and_then(Value::as_str))
+            .flatten();
+        (kind != "test").then_some(std::iter::once(path).chain(from))
+    });
+    targets
+        .flatten()
+        .filter_map(|path| {
+            let rest = path.strip_prefix('/')?;
+            let version_id = rest.strip_suffix("/IsActive").unwrap_or(rest);
+            (!version_id.is_empty() && !version_id.contains('/')).then_some(version_id)
         })
-        .filter_map(|op| op.get("path").and_then(Value::as_str))
-        .filter_map(|path| path.strip_prefix('/')?.strip_suffix("/IsActive"))
-        .filter(|version_id| !version_id.contains('/'))
         .collect()
 }
 

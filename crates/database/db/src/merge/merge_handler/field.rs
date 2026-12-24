@@ -26,8 +26,8 @@ pub struct FieldMergeResult {
     /// The custom CRDT type of a block this node lacks: the block changed
     /// nothing, and its composite parks it.
     pub(crate) parked: Option<schema::CrdtName>,
-    /// A state that lost to a different state already stored: the field keeps
-    /// the value it had. A repeat of the stored state is not superseded.
+    /// A state that lost to a different register value. Materializing that
+    /// winner may still repair the document. A repeat is not superseded.
     pub(crate) superseded: bool,
     /// The value is already in the active collection's representation, even
     /// though the block named another version. Its composite must store it
@@ -59,11 +59,7 @@ fn undeclared(name: &str, ctype: CType) -> FieldDescription {
     FieldDescription::new("", name, FieldKind::Scalar(ScalarKind::None), ctype)
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Merge one standalone field block within the caller's transaction,
     /// through the CRDT that wrote it. An operation on a document with no
     /// value on the block's schema version is deferred to its composite.
@@ -102,20 +98,49 @@ where
         doc_id_str: &str,
         doc_short_id: u64,
     ) -> std::result::Result<FieldMergeResult, MergeError> {
-        self.merge_field_delta_in_txn(
-            datastore,
-            headstore,
-            cid,
-            delta,
-            fallback_collection_id,
-            doc_id_str,
-            doc_short_id,
-            None,
-            None,
-            &mut super::block_reads::BlockReads::default(),
-            true,
-        )
-        .await
+        let result = self
+            .merge_field_delta_in_txn(
+                datastore,
+                headstore,
+                cid,
+                delta,
+                fallback_collection_id,
+                doc_id_str,
+                doc_short_id,
+                None,
+                None,
+                &mut super::block_reads::BlockReads::default(),
+                true,
+            )
+            .await?;
+        // A standalone field block changes the document's value without
+        // moving its composite heads, so the head commit's note misses it.
+        if result.applied && !result.deferred {
+            self.note_field_merge(headstore, doc_id_str, doc_short_id)
+                .await
+                .map_err(MergeError::from_storage_boundary)?;
+        }
+        Ok(result)
+    }
+
+    /// Notes a document a standalone field block changed for its
+    /// collection's sync queries. The document's collection never changes,
+    /// so its reference is read unvalidated.
+    async fn note_field_merge(
+        &self,
+        headstore: &NamespaceView,
+        doc_id_str: &str,
+        doc_short_id: u64,
+    ) -> crate::Result<()> {
+        let systemstore = headstore.sibling(storage::namespace::Namespace::Systemstore);
+        let Some(doc_ref) = crate::docid::map::peek_doc_ref(&systemstore, doc_id_str).await? else {
+            return Ok(());
+        };
+        let note = crate::sync_query::NoteTo {
+            collection_root_id: doc_ref.collection_short_id,
+            requests: Some(&self.db.owed.requests),
+        };
+        crate::sync_query::note(headstore, note, doc_short_id).await
     }
 
     /// [`merge_field_in_txn`](Self::merge_field_in_txn), or with `standalone`
@@ -142,6 +167,9 @@ where
                 std::mem::discriminant(delta)
             )));
         };
+        if field_delta.priority == u64::MAX {
+            return Err(MergeError::UnadvanceablePriority);
+        }
         tracing::debug!(
             cid = %cid,
             field_name = %field_delta.field_name,

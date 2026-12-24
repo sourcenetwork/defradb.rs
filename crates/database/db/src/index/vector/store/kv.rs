@@ -4,13 +4,12 @@
 //! caller's transaction. Traversal is advisory, additions are operands, and
 //! structural replacements retain validated reads.
 
+use std::fmt;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
-use defra_core::thread_bounds::MaybeSend;
-use storage::corekv::AppendLog;
-use storage::corekv::{IterOptions, Key, Reader, Writer};
+use storage::corekv::{AppendLog, IterOptions, Key, ReaderWriter};
 use storage::keys::datastore::{
     vector_epoch_prefix, vector_pending_log, VectorAuxKey, VectorIndexKey,
 };
@@ -21,26 +20,76 @@ use super::{
 };
 use crate::index::error::Result;
 use crate::index::vector::codec::{decode_meta, decode_node, encode_meta, encode_node};
+use crate::index::vector::documents::VectorField;
+use crate::index::vector::engine::ann::Admit;
 
 /// One epoch of one vector index, over a transaction.
-#[derive(Debug)]
-pub struct KvNodeStore<'txn, T> {
-    txn: &'txn mut T,
+pub struct KvNodeStore<'txn> {
+    txn: &'txn mut dyn ReaderWriter,
     collection_short_id: u32,
     index_id: u32,
     epoch: u32,
     reads: Option<&'txn AtomicU64>,
+    /// Where a node's full vector is read from, for a kind that keeps its
+    /// nodes without one. `None` for a store whose nodes hold their vectors.
+    vector_field: Option<VectorField>,
 }
 
-impl<'txn, T> KvNodeStore<'txn, T> {
-    pub fn new(txn: &'txn mut T, collection_short_id: u32, index_id: u32, epoch: u32) -> Self {
+impl fmt::Debug for KvNodeStore<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KvNodeStore")
+            .field("collection_short_id", &self.collection_short_id)
+            .field("index_id", &self.index_id)
+            .field("epoch", &self.epoch)
+            .field("reads", &self.reads)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'txn> KvNodeStore<'txn> {
+    pub fn new(
+        txn: &'txn mut dyn ReaderWriter,
+        collection_short_id: u32,
+        index_id: u32,
+        epoch: u32,
+    ) -> Self {
         Self {
             txn,
             collection_short_id,
             index_id,
             epoch,
             reads: None,
+            vector_field: None,
         }
+    }
+
+    /// Reads a node's full vector from the document it indexes, on this
+    /// transaction's snapshot, rather than from the node's own value.
+    pub fn reading_documents(mut self, field: Option<VectorField>) -> Self {
+        self.vector_field = field;
+        self
+    }
+
+    /// The vector of the document node `id` indexes, on this transaction's
+    /// snapshot, or empty when there is none to rank: no document, or one
+    /// whose field no longer holds a vector.
+    ///
+    /// No deletion marker is consulted. A deleted document's node is
+    /// tombstoned by the delete itself, in the same transaction, so the
+    /// tombstone is what a search sees; and a deferred index's pending delete
+    /// is dropped by `pending::merge_pending` before this is reached.
+    async fn document_vector(&self, id: NodeId) -> Result<Vec<f32>> {
+        let Some(field) = &self.vector_field else {
+            return Ok(Vec::new());
+        };
+        self.read();
+        // Unvalidated: the vector ranks a candidate, it decides no write, so
+        // an update to the document while this transaction commits must not
+        // fail it. A merge reads one per node it plans.
+        let Some(bytes) = self.txn.get_parts(&field.key(id), &[]).await? else {
+            return Ok(Vec::new());
+        };
+        Ok(field.decode(&bytes)?.unwrap_or_default())
     }
 
     /// Adds one to `reads` for every entry this store reads from the
@@ -99,10 +148,7 @@ impl<'txn, T> KvNodeStore<'txn, T> {
 /// not defined for every backend.
 const CLEAR_BATCH: usize = 1024;
 
-impl<T> KvNodeStore<'_, T>
-where
-    T: Reader + Writer + MaybeSend,
-{
+impl KvNodeStore<'_> {
     /// Removes this build's first `limit` keys (at least one) after `after`:
     /// its epoch keys in key order, then, once none is left, its pending log's
     /// entries in position order, both counted against the one `limit`.
@@ -199,18 +245,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<T> VectorNodeStore for KvNodeStore<'_, T>
-where
-    T: Reader + Writer + MaybeSend,
-{
-    async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
-        self.read();
-        match self.txn.get(&self.node_key(id)).await? {
-            Some(bytes) => Ok(Some(decode_node(&bytes)?)),
-            None => Ok(None),
-        }
-    }
-
+impl VectorNodeStore for KvNodeStore<'_> {
     async fn get_node_advisory(&self, id: NodeId) -> Result<Option<Node>> {
         self.read();
         self.txn
@@ -245,6 +280,41 @@ where
         let key = self.node_key(node.id);
         self.txn.set(&key, &encode_node(&node)).await?;
         Ok(())
+    }
+
+    /// Only a store told where the documents are, and that the collection
+    /// allows it, leaves vectors out of its nodes; any other keeps them, as
+    /// every index did before this layout.
+    fn leaves_vectors_out(&self) -> bool {
+        self.vector_field
+            .as_ref()
+            .is_some_and(VectorField::drops_vectors)
+    }
+
+    async fn get_node_stored(&self, id: NodeId) -> Result<Option<Node>> {
+        self.read();
+        match self.txn.get(&self.node_key(id)).await? {
+            Some(bytes) => Ok(Some(decode_node(&bytes)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// A node with its vector filled in from the document it indexes when its
+    /// stored value holds none, which is the trained layout.
+    async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
+        let Some(mut node) = self.get_node_stored(id).await? else {
+            return Ok(None);
+        };
+        // A tombstone is never ranked, so its document is never read.
+        if node.deleted || self.vector_field.is_none() || !node.vector.is_empty() {
+            return Ok(Some(node));
+        }
+        node.vector = self.document_vector(id).await?;
+        if node.vector.is_empty() {
+            // No document holds a vector for it any more: a tombstone.
+            node.deleted = true;
+        }
+        Ok(Some(node))
     }
 
     async fn get_meta(&self) -> Result<Option<Meta>> {
@@ -282,27 +352,17 @@ where
 
     /// Streams the epoch's nodes, holding one at a time rather than the graph.
     /// The prefix stops at this epoch's node discriminator.
-    async fn scan_nodes<F>(&self, mut limit: usize, mut visit: F) -> Result<bool>
-    where
-        F: IterateNodesCallback + MaybeSend,
-    {
-        let mut iter = self
-            .txn
-            .iterator(IterOptions::default().with_prefix(self.node_prefix()))
-            .await?;
-        while let Some(pair) = iter.next().await? {
-            self.read();
-            if limit == 0 {
-                return Ok(false);
-            }
-            limit -= 1;
-            let node = decode_node(&pair.value)?;
-            if node.deleted {
-                continue;
-            }
-            visit(node)?;
-        }
-        Ok(true)
+    async fn scan_nodes(&self, limit: usize, visit: &mut dyn IterateNodesCallback) -> Result<bool> {
+        scan_records(self, limit, None, visit).await
+    }
+
+    async fn scan_nodes_admitted(
+        &self,
+        limit: usize,
+        admit: &dyn Admit,
+        visit: &mut dyn IterateNodesCallback,
+    ) -> Result<bool> {
+        scan_records(self, limit, Some(admit), visit).await
     }
 
     /// Removes every key of this build, in batches, so the memory held is
@@ -317,6 +377,9 @@ where
                 return Ok(());
             }
             after = last;
+            // A full batch means more work remains in this transaction; give
+            // the worker a turn rather than monopolising it.
+            workers::yield_now().await;
         }
     }
 
@@ -337,10 +400,11 @@ where
         Ok(())
     }
 
-    async fn write_aux_from_nodes<F>(&mut self, kind: u8, mut encode: F) -> Result<u64>
-    where
-        F: WriteAuxFromNodesCallback + MaybeSend,
-    {
+    async fn write_aux_from_nodes(
+        &mut self,
+        kind: u8,
+        encode: &mut dyn WriteAuxFromNodesCallback,
+    ) -> Result<u64> {
         let mut iter = self
             .txn
             .iterator(IterOptions::default().with_prefix(self.node_prefix()))
@@ -362,20 +426,24 @@ where
     /// Streams one kind's entries, holding one at a time. The prefix stops at
     /// this epoch's discriminator, so a scan cannot reach the graph or another
     /// kind.
-    async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
-    where
-        F: IterateAuxCallback + MaybeSend,
-    {
-        self.iterate_aux_while(kind, key_prefix, |key: &[u8], value: &[u8]| {
+    async fn iterate_aux(
+        &self,
+        kind: u8,
+        key_prefix: &[u8],
+        visit: &mut dyn IterateAuxCallback,
+    ) -> Result<()> {
+        self.iterate_aux_while(kind, key_prefix, &mut |key: &[u8], value: &[u8]| {
             visit(key, value).map(|()| ControlFlow::Continue(()))
         })
         .await
     }
 
-    async fn iterate_aux_while<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
-    where
-        F: IterateAuxWhileCallback + MaybeSend,
-    {
+    async fn iterate_aux_while(
+        &self,
+        kind: u8,
+        key_prefix: &[u8],
+        visit: &mut dyn IterateAuxWhileCallback,
+    ) -> Result<()> {
         let prefix = self.aux_key(kind, key_prefix);
         // Every stored entry has a separator after the discriminator, whether
         // or not the scan narrowed by a prefix.
@@ -394,10 +462,12 @@ where
         Ok(())
     }
 
-    async fn iterate_aux_from<F>(&self, kind: u8, start: &[u8], mut visit: F) -> Result<()>
-    where
-        F: IterateAuxWhileCallback + MaybeSend,
-    {
+    async fn iterate_aux_from(
+        &self,
+        kind: u8,
+        start: &[u8],
+        visit: &mut dyn IterateAuxWhileCallback,
+    ) -> Result<()> {
         let prefix = self.aux_key(kind, &[]);
         let strip = prefix.len() + 1;
         let mut options = IterOptions::default().with_prefix(prefix);
@@ -444,10 +514,7 @@ where
 
     /// Entry keys sort by position (zero-padded decimal), so a prefix scan
     /// visits the oldest entry held first.
-    async fn iterate_pending_log<F>(&self, mut visit: F) -> Result<()>
-    where
-        F: IteratePendingLogCallback + MaybeSend,
-    {
+    async fn iterate_pending_log(&self, visit: &mut dyn IteratePendingLogCallback) -> Result<()> {
         let log = self.pending_log_keys();
         let mut iter = self
             .txn
@@ -471,7 +538,7 @@ where
 
     async fn pending_log_tail(&self) -> Result<Option<u64>> {
         let mut tail = None;
-        self.iterate_pending_log(|position, _| {
+        self.iterate_pending_log(&mut |position, _| {
             tail = Some(position);
             Ok(ControlFlow::Break(()))
         })
@@ -496,4 +563,45 @@ fn be_u64(bytes: &[u8]) -> Result<u64> {
     bytes.try_into().map(u64::from_be_bytes).map_err(|_| {
         crate::index::error::Error::Other("pending log number is not eight bytes".into())
     })
+}
+
+/// The record walk both scans share: it fills a node's vector from its
+/// document only for a node `admit` takes, so a filter that rejects most of
+/// the corpus costs one record read per node and no document read.
+async fn scan_records(
+    store: &KvNodeStore<'_>,
+    mut limit: usize,
+    admit: Option<&dyn Admit>,
+    visit: &mut dyn IterateNodesCallback,
+) -> Result<bool> {
+    let mut iter = store
+        .txn
+        .iterator(IterOptions::default().with_prefix(store.node_prefix()))
+        .await?;
+    while let Some(pair) = iter.next().await? {
+        store.read();
+        if limit == 0 {
+            return Ok(false);
+        }
+        limit -= 1;
+        let mut node = decode_node(&pair.value)?;
+        if node.deleted {
+            continue;
+        }
+        if admit.is_some_and(|admit| !admit.admits(node.id)) {
+            continue;
+        }
+        // The trained layout keeps no vector in the node: it is read from
+        // the document, one per node, as a point read would read it. Only a
+        // node the filter admits is read: a rejected one is never visited, so
+        // its vector is never needed.
+        if node.vector.is_empty() {
+            node.vector = store.document_vector(node.id).await?;
+            if node.vector.is_empty() {
+                continue;
+            }
+        }
+        visit(node)?;
+    }
+    Ok(true)
 }

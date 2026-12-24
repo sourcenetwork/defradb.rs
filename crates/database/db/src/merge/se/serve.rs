@@ -8,45 +8,36 @@
 //! Both the standalone CLI and the node route inbound SE events here so
 //! the serve/receive logic lives in one place.
 
-use std::future::Future;
 use std::sync::Arc;
 
-use defra_core::thread_bounds::MaybeSend;
 use p2p::message::{QuerySEArtifactsReply, QuerySEArtifactsRequest};
-use p2p::transport::{P2PTransport, PeerId};
+use p2p::transport::{DynResponseToken, DynTransport, P2PTransport, PeerId};
 use storage::corekv::Store;
+use storage::DynStore;
 
 use super::receiver::receive_and_store_se as receive_and_store;
-
-/// Runs `work` on `pool` when the node has one, so a peer's SE request reads
-/// and writes storage on a worker, never on the network thread that took it.
-async fn on_pool<S, T, F, Fut>(
-    pool: Option<&workers::Pool>,
-    store: &Arc<S>,
-    work: F,
-) -> std::result::Result<T, String>
-where
-    S: Store + 'static,
-    F: OnPoolCallback<S, T, Fut> + MaybeSend + 'static,
-    Fut: Future<Output = std::result::Result<T, String>> + 'static,
-    T: MaybeSend + 'static,
-{
-    let store = Arc::clone(store);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        workers::run_on(pool, workers::Target::LeastLoaded, move || work(store))
-            .await
-            .map_err(|error| error.report("SE storage call").to_string())?
-    }
-    // A browser's one worker is the page's thread: the call runs where it is
-    // made.
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = pool;
-        work(store).await
-    }
-}
 use super::storage::{fetch_doc_ids_se as fetch_doc_ids, FieldQuery};
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pool_error(error: workers::Error) -> String {
+    error.report("SE storage call").to_string()
+}
+
+macro_rules! run_on_pool {
+    ($pool:expr, $body:expr) => {{
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            workers::run_on($pool, workers::Target::LeastLoaded, move || $body)
+                .await
+                .map_err(pool_error)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = $pool;
+            Ok::<_, String>($body.await)
+        }
+    }};
+}
 
 /// Handle an inbound `QuerySEArtifactsRequest` on the serving (replicator) node.
 ///
@@ -55,22 +46,38 @@ use super::storage::{fetch_doc_ids_se as fetch_doc_ids, FieldQuery};
 /// signed error reply is sent so the requester's correlator slot resolves
 /// instead of timing out. The reply goes back on the request's stream when
 /// `token` carries one.
-pub async fn handle_query_request<S, T>(
+pub async fn handle_query_request<S>(
     store: &Arc<S>,
     pool: Option<&workers::Pool>,
-    transport: &T,
+    transport: &DynTransport,
     peer_id: PeerId,
     request: QuerySEArtifactsRequest,
-    token: Option<T::ResponseToken>,
+    token: Option<DynResponseToken>,
 ) where
     S: Store + 'static,
-    T: P2PTransport,
 {
+    handle_query_request_erased(
+        DynStore::from_arc(Arc::clone(store)),
+        pool,
+        transport,
+        peer_id,
+        request,
+        token,
+    )
+    .await
+}
+
+async fn handle_query_request_erased(
+    store: DynStore,
+    pool: Option<&workers::Pool>,
+    transport: &DynTransport,
+    peer_id: PeerId,
+    request: QuerySEArtifactsRequest,
+    token: Option<DynResponseToken>,
+) {
     let query = request.clone();
-    let built = on_pool(pool, store, move |store| async move {
-        build_reply(&*store, &query).await
-    })
-    .await;
+    let built =
+        run_on_pool!(pool, async move { build_reply(&store, &query).await }).and_then(|res| res);
     let reply = match built {
         Ok(doc_ids) => QuerySEArtifactsReply::success(&request.message_id, doc_ids),
         Err(error) => {
@@ -99,13 +106,10 @@ pub async fn handle_query_request<S, T>(
     }
 }
 
-async fn build_reply<S>(
-    store: &S,
+async fn build_reply(
+    store: &DynStore,
     request: &QuerySEArtifactsRequest,
-) -> std::result::Result<Vec<String>, String>
-where
-    S: Store,
-{
+) -> std::result::Result<Vec<String>, String> {
     // Artifacts live in the datastore namespace, where truncate and purge
     // delete them (Go's `DatastoreSE` keys go through the datastore too).
     let txn = datastore::BasicTxn::new(store, 0, true)
@@ -153,10 +157,11 @@ where
     S: Store + 'static,
 {
     let (peer, data) = (peer_id.to_owned(), data.to_vec());
-    let stored = on_pool(pool, store, move |store| async move {
-        Ok(store_artifacts(&*store, &peer, &data).await)
-    })
-    .await;
+    let store = DynStore::from_arc(Arc::clone(store));
+    let stored = run_on_pool!(
+        pool,
+        async move { store_artifacts(&store, &peer, &data).await }
+    );
     stored.unwrap_or_else(|error| {
         tracing::warn!(peer_id = %peer_id, error = %error, "failed to receive SE artifacts");
         Vec::new()
@@ -165,10 +170,7 @@ where
 
 /// Receives, validates and stores `data` in one transaction: the stored doc
 /// IDs, or none when it failed, which is logged.
-async fn store_artifacts<S>(store: &S, peer_id: &str, data: &[u8]) -> Vec<String>
-where
-    S: Store,
-{
+async fn store_artifacts(store: &DynStore, peer_id: &str, data: &[u8]) -> Vec<String> {
     // The datastore namespace, as `build_reply` reads and truncate and purge
     // delete.
     let txn = match datastore::BasicTxn::new(store, 0, false).await {
@@ -201,21 +203,4 @@ where
     );
 
     result.doc_ids
-}
-
-trait OnPoolCallback<S, T, Fut>: FnOnce(Arc<S>) -> Fut
-where
-    S: Store + 'static,
-    Fut: Future<Output = std::result::Result<T, String>> + 'static,
-    T: MaybeSend + 'static,
-{
-}
-
-impl<CallbackImplementation, S, T, Fut> OnPoolCallback<S, T, Fut> for CallbackImplementation
-where
-    S: Store + 'static,
-    Fut: Future<Output = std::result::Result<T, String>> + 'static,
-    T: MaybeSend + 'static,
-    CallbackImplementation: FnOnce(Arc<S>) -> Fut + ?Sized,
-{
 }

@@ -11,7 +11,7 @@ use crate::keys::peerstore::ReplicatorRetryIDKey;
 const PEER: &str = "peer";
 const COLLECTION: &str = "collection";
 
-async fn peerstore() -> Peerstore<RegolithStore> {
+async fn peerstore() -> Peerstore {
     let peerstore = Peerstore::new(Arc::new(RegolithStore::in_memory().unwrap()));
     peerstore
         .create_replicator(PEER, b"replicator")
@@ -52,7 +52,7 @@ impl ScopeRun {
     }
 }
 
-fn commits(peerstore: &Peerstore<RegolithStore>) -> u64 {
+fn commits(peerstore: &Peerstore) -> u64 {
     peerstore
         .transaction_stats_handle()
         .expect("a regolith store counts its commits")
@@ -60,7 +60,7 @@ fn commits(peerstore: &Peerstore<RegolithStore>) -> u64 {
         .commits
 }
 
-async fn marker_docs(peerstore: &Peerstore<RegolithStore>) -> Vec<String> {
+async fn marker_docs(peerstore: &Peerstore) -> Vec<String> {
     let mut docs: Vec<String> = peerstore
         .get_retry_documents(PEER)
         .await

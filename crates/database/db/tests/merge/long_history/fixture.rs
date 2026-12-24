@@ -29,7 +29,7 @@ pub fn users_collection_id() -> &'static str {
     &ID
 }
 
-pub type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+pub type Handler = DbMergeHandler;
 
 pub async fn make_handler() -> Handler {
     let store = Arc::new(RegolithStore::in_memory().unwrap());

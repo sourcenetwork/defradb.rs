@@ -15,11 +15,8 @@ struct AcpRegistration {
     bearer_token: Option<String>,
 }
 
-struct CreateRetryAttempt<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+struct CreateRetryAttempt {
+    db: Arc<DB>,
     collection_name: String,
     collection: Collection,
     docs: Vec<(Document, ComputedBlocks)>,
@@ -28,10 +25,7 @@ where
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
 }
 
-impl<S> storage::corekv::RetryAttemptFn for CreateRetryAttempt<S>
-where
-    S: Store + 'static,
-{
+impl storage::corekv::RetryAttemptFn for CreateRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -50,10 +44,7 @@ where
     }
 }
 
-impl<S> AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitMutator {
     /// The registration an external ACP is owed for a create by the request's
     /// creator, settled once the create commits.
     fn owed_acp_registration(
@@ -294,7 +285,7 @@ where
     async fn run_create_attempt(
         &self,
         retry: &mut dyn storage::corekv::RetryTxn,
-        attempt: &CreateRetryAttempt<S>,
+        attempt: &CreateRetryAttempt,
     ) -> query::error::Result<Vec<Created>> {
         let io = retry
             .begin_attempt_io()
@@ -347,6 +338,7 @@ where
                 ))
             })?;
             let index_manager = index_manager
+                .over_collection(&collection)
                 .with_vector_caches(self.db.vector_codes())
                 .with_drains(Some(&self.db.owed.requests));
             let stores = WriteStores {
@@ -354,6 +346,7 @@ where
                 systemstore: &systemstore,
                 blockstore: &blockstore,
                 headstore: &headstore,
+                staged_downsamples: &[],
             };
             let mut created = Vec::with_capacity(attempt.docs.len());
             for (doc, computed) in &attempt.docs {

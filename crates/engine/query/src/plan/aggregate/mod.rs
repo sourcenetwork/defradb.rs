@@ -10,6 +10,7 @@ mod max;
 mod min;
 mod node;
 mod sum;
+mod target_items;
 
 pub use average::{AverageNode, AvgOp, AvgSourceMeta};
 pub use count::{CountOp, CountSourceMeta};
@@ -17,7 +18,11 @@ pub use extremum::{compare_numbers, Extreme, Extremum};
 pub use max::{MaxOp, MaxSourceMeta};
 pub use min::{MinOp, MinSourceMeta};
 pub use node::{AggregateNode, AggregateOp, NumericSourceMeta};
-pub use sum::{SumOp, SumSourceMeta};
+pub use sum::{
+    field_index_stores_floats, stores_floats, target_stores_floats, target_stores_floats_in, SumOp,
+    SumSourceMeta, SumTotal,
+};
+pub(crate) use target_items::{distinct_group_count, select_target_items};
 
 use crate::document::DocumentMapping;
 use crate::planner::PlanNode;

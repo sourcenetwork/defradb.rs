@@ -13,7 +13,7 @@ use db::{AutoCommitFetcher, AutoCommitMutator, DB};
 use defra_core::RequestContext;
 use document::{DocID, Document, NormalValue};
 use query::{DocFetcher, DocMutator};
-use storage::corekv::{RetryAttemptFuture, Store};
+use storage::corekv::RetryAttemptFuture;
 use storage::RegolithStore;
 
 const SDL: &str = "type U { n: Int @crdt(type: pcounter) @index g: Int }";
@@ -90,7 +90,7 @@ impl storage::corekv::RetryAttemptFn for RacedAttempt {
 /// An increment of `n` and a new `g` for every document still there; a
 /// document the truncate already took is not found, which a racing writer may
 /// lose.
-async fn update_all(db: &Arc<DB<RegolithStore>>, docs: &[DocID], round: i64) -> usize {
+async fn update_all(db: &Arc<DB>, docs: &[DocID], round: i64) -> usize {
     let mut written = 0;
     for doc_id in docs {
         let mut doc = Document::new(parsed(SDL));
@@ -109,10 +109,7 @@ async fn update_all(db: &Arc<DB<RegolithStore>>, docs: &[DocID], round: i64) -> 
     written
 }
 
-async fn document_heads<S>(db: &Arc<DB<S>>, docs: &[DocID]) -> Vec<(u64, Vec<Cid>)>
-where
-    S: Store + 'static,
-{
+async fn document_heads(db: &Arc<DB>, docs: &[DocID]) -> Vec<(u64, Vec<Cid>)> {
     let txn = db.new_txn(true).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
     let headstore = txn.headstore().unwrap();
@@ -220,6 +217,65 @@ fn an_unfiltered_truncate_finishes_while_every_attempt_meets_a_writer() {
         let _ = txn.discard();
     })
     .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.arrivals.retention")]
+fn a_failed_marker_preserves_the_survivors_arrival() {
+    workers::block_on(async {
+        let fail_marker = Arc::new(AtomicBool::new(false));
+        let armed = Arc::clone(&fail_marker);
+        let store = FailingWriteStore::in_memory(Arc::new(move |key, value| {
+            if key.first() == Some(&b'd') && value.is_some() && armed.swap(false, Ordering::SeqCst)
+            {
+                return Err(storage::Error::Other("injected marker failure".into()));
+            }
+            Ok(())
+        }));
+        let db = Arc::new(DB::open(store).await.unwrap());
+        let context = RequestContext::ambient();
+        db.add_collection(&context, SDL).await.unwrap();
+        let mut doc = Document::new(parsed(SDL));
+        doc.set("n", NormalValue::Int(0)).unwrap();
+        let id = AutoCommitMutator::new(Arc::clone(&db))
+            .create("U", doc)
+            .await
+            .unwrap()
+            .doc_id
+            .to_string();
+        fail_marker.store(true, Ordering::SeqCst);
+        let error = db
+            .truncate_collection_as(&context, "U", None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("injected marker failure"),
+            "{error}"
+        );
+        let fetcher = AutoCommitFetcher::new(db);
+        assert_eq!(fetcher.get_all("U").await.unwrap().len(), 1);
+        for doc_ids in [None, Some(vec![id.clone()])] {
+            let page = crate::common::arrivals::arrivals_page(
+                &fetcher,
+                &query::fetcher::DocumentArrivalOptions {
+                    collection: "U".into(),
+                    after: 0,
+                    limit: 1,
+                    doc_ids,
+                },
+            )
+            .await;
+            assert_eq!((page.head, page.next), (1, 1));
+            assert_eq!(
+                page.entries,
+                [query::fetcher::DocumentArrival {
+                    cursor: 1,
+                    doc_id: id.clone()
+                }]
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[test]

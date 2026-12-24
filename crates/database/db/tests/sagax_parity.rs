@@ -70,7 +70,7 @@ fn canonicalize_unordered(val: &JsonValue) -> JsonValue {
     }
 }
 
-async fn run_json(runner: &impl QueryExecutor, gql: &str) -> JsonValue {
+async fn run_json(runner: &(impl QueryExecutor + ?Sized), gql: &str) -> JsonValue {
     let resp = runner.execute(QueryRequest::new(gql)).await;
     assert!(
         !resp.has_errors(),
@@ -85,9 +85,9 @@ async fn setup_users(
     indexed: bool,
     with_nulls: bool,
 ) -> (
-    Arc<DB<RegolithStore>>,
+    Arc<DB>,
     CollectionVersion,
-    Arc<db::write::autocommit::AutoCommitMutator<RegolithStore>>,
+    Arc<db::write::autocommit::AutoCommitMutator>,
     Vec<DocID>,
 ) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -211,6 +211,75 @@ fn sagax_parity_all_core_shapes_nulls_aggs_groupby_docid_deletes() {
             sagax.sagax_runtime().unwrap().drain_all_jobs();
             let s_warm = canonicalize_unordered(&run_json(&sagax, q).await);
             assert_eq!(v, s_warm, "warm mismatch for unordered query `{q}`");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.sum.signed_boundary")]
+fn top_level_sum_keeps_the_signed_boundary_in_both_executors() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::open_from_arc(store).await.unwrap());
+        let version = db
+            .add_collection(
+                &RequestContext::ambient(),
+                "type Value { amount: Float integer: Int payload: JSON }",
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let mutator = db::write::autocommit::AutoCommitMutator::new(db.clone());
+        let mut doc = Document::new(version.clone());
+        doc.set("amount", NormalValue::Float64(2f64.powi(63)))
+            .unwrap();
+        doc.set("integer", NormalValue::Int(i64::MAX)).unwrap();
+        doc.set("payload", NormalValue::Json(serde_json::json!(3.75)))
+            .unwrap();
+        mutator.create("Value", doc).await.unwrap();
+        for integer in [1, 2] {
+            let mut doc = Document::new(version.clone());
+            doc.set("amount", NormalValue::Float64(1.0)).unwrap();
+            doc.set("integer", NormalValue::Int(integer)).unwrap();
+            mutator.create("Value", doc).await.unwrap();
+        }
+
+        let volcano = QueryRunner::new(
+            db::AutoCommitFetcher::new(db.clone()),
+            vec![version.clone()],
+        );
+        let sagax = QueryRunner::new(db::AutoCommitFetcher::new(db.clone()), vec![version])
+            .with_default_sagax()
+            .unwrap();
+        for runner in [&volcano as &dyn QueryExecutor, &sagax as &dyn QueryExecutor] {
+            let float = run_json(
+                runner,
+                "query { SUM(Value: {field: amount, filter: {integer: {_gt: 2}}}) }",
+            )
+            .await;
+            assert!(float["SUM"].is_f64(), "boundary must not saturate: {float}");
+            assert_eq!(float["SUM"].as_f64(), Some(2f64.powi(63)));
+            let integer = run_json(
+                runner,
+                "query { SUM(Value: {field: integer, filter: {integer: {_gt: 2}}}) }",
+            )
+            .await;
+            assert_eq!(integer["SUM"].as_i64(), Some(i64::MAX));
+            let whole = run_json(
+                runner,
+                "query { SUM(Value: {field: amount, filter: {integer: {_lt: 3}}}) }",
+            )
+            .await;
+            assert_eq!(whole["SUM"], serde_json::json!(2));
+            let empty = run_json(
+                runner,
+                "query { SUM(Value: {field: amount, filter: {integer: {_lt: 0}}}) }",
+            )
+            .await;
+            assert_eq!(empty["SUM"], serde_json::json!(0));
+            let json = run_json(runner, "query { SUM(Value: {field: payload}) }").await;
+            assert_eq!(json["SUM"], serde_json::json!(3.75));
         }
     })
     .unwrap();
@@ -615,7 +684,7 @@ const PET_SDL: &str = r#"
     }
 "#;
 
-async fn open_versions(sdl: &str) -> (Arc<DB<RegolithStore>>, Vec<CollectionVersion>) {
+async fn open_versions(sdl: &str) -> (Arc<DB>, Vec<CollectionVersion>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store).await.unwrap());
     let versions = db
@@ -915,6 +984,101 @@ fn grouped() -> Vec<String> {
             )
         })
         .collect()
+}
+
+#[test]
+fn sagax_grouped_sum_at_signed_boundary_matches_volcano() {
+    workers::block_on(async {
+        let (db, versions) = open_versions(USER_SDL).await;
+        let boundary = (1_u64 << 63) as f64;
+        let cases = [
+            ("direct", &[boundary][..], serde_json::json!(boundary)),
+            (
+                "computed",
+                &[boundary / 2.0, boundary / 2.0][..],
+                serde_json::json!(boundary),
+            ),
+            (
+                "rounded",
+                &[boundary / 2.0, boundary / 2.0 - 512.0][..],
+                serde_json::json!(boundary),
+            ),
+            (
+                "inside",
+                &[boundary, -boundary / 2.0][..],
+                serde_json::json!(1_i64 << 62),
+            ),
+            ("fractional", &[1.25, 1.25][..], serde_json::json!(2.5)),
+            ("minimum", &[-boundary][..], serde_json::json!(i64::MIN)),
+            (
+                "below",
+                &[-boundary, -boundary / 2.0][..],
+                serde_json::json!(-1.5 * boundary),
+            ),
+        ];
+        let mutator = db::write::autocommit::AutoCommitMutator::new(db.clone());
+        for (city, scores, _) in &cases {
+            for (index, score) in scores.iter().enumerate() {
+                let mut doc = Document::new(versions[0].clone());
+                doc.set("name", NormalValue::String(format!("{city}-{index}")))
+                    .unwrap();
+                doc.set("city", NormalValue::String((*city).into()))
+                    .unwrap();
+                doc.set("score", NormalValue::Float64(*score)).unwrap();
+                let age = if index == 0 { i64::MAX } else { 0 };
+                doc.set("age", NormalValue::Int(age)).unwrap();
+                mutator.create("User", doc).await.unwrap();
+            }
+        }
+
+        let plain = QueryRunner::new(
+            db::LensedAutoCommitFetcher::new(db.clone()),
+            versions.clone(),
+        );
+        let compiled = QueryRunner::new(db::LensedAutoCommitFetcher::new(db), versions)
+            .with_default_sagax()
+            .unwrap();
+        let runtime = compiled.sagax_runtime().unwrap();
+        let query =
+            "query { User(groupBy: [city]) { city f: SUM(GROUP: {field: score}) i: SUM(GROUP: {field: age}) } }";
+        run_json(&compiled, query).await;
+        runtime.drain_all_jobs();
+        let before = runtime.stats().answered;
+        let got = run_json(&compiled, query).await;
+        assert!(runtime.stats().answered > before, "{query}");
+        let want = run_json(&plain, query).await;
+        assert_eq!(canonicalize_unordered(&got), canonicalize_unordered(&want));
+        let shorthand = run_json(
+            &plain,
+            "query { User(groupBy: [city]) { city f: SUM(field: score) i: SUM(field: age) } }",
+        )
+        .await;
+        assert_eq!(
+            canonicalize_unordered(&shorthand),
+            canonicalize_unordered(&want),
+            "a grouped field shorthand reads the same typed values"
+        );
+        let rows = got["User"].as_array().unwrap();
+        let nested = run_json(
+            &plain,
+            "query { User(groupBy: [city]) { city GROUP(groupBy: [city]) { f: SUM(GROUP: {field: score}) i: SUM(GROUP: {field: age}) } } }",
+        )
+        .await;
+        let nested = nested["User"].as_array().unwrap();
+        assert_eq!(rows.len(), cases.len());
+        for (city, _, expected) in cases {
+            let row = rows.iter().find(|row| row["city"] == city).unwrap();
+            assert_eq!(row["f"], expected, "Float total for {city}");
+            assert_eq!(row["i"].as_i64(), Some(i64::MAX), "Int total for {city}");
+            let subgroups = nested.iter().find(|row| row["city"] == city).unwrap()["GROUP"]
+                .as_array()
+                .unwrap();
+            assert_eq!(subgroups.len(), 1);
+            assert_eq!(subgroups[0]["f"], expected, "nested Float total for {city}");
+            assert_eq!(subgroups[0]["i"].as_i64(), Some(i64::MAX), "nested Int total for {city}");
+        }
+    })
+    .unwrap();
 }
 
 #[test]

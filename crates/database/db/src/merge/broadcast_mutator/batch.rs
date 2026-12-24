@@ -1,19 +1,16 @@
 use async_trait::async_trait;
-use blockstore::Blockstore;
 use bytes::Bytes;
 use cid::Cid;
 use defra_core::RequestContext;
 use document::{DocID, Document};
 use kovan_queue::seg_queue::SegQueue;
 use p2p::sync::SyncCoordinator;
-use p2p::transport::P2PTransport;
 use query::mutator::{
-    BroadcastStatus, CreateResult, DeleteResult, DocMutator, MutationBatchController, UpdateResult,
+    CreateResult, DeleteResult, DocMutator, MutationBatchController, UpdateResult,
 };
 use rapidhash::RapidHashSet;
 use std::sync::Arc;
-use storage::corekv::Store;
-use tracing::{error, warn};
+use tracing::warn;
 
 use crate::block::builder::BlockResult;
 use crate::database::DB;
@@ -54,31 +51,21 @@ struct BroadcastCapture<'a> {
     follows: Option<FollowedParent>,
 }
 
-pub(crate) struct BroadcastBatchMutator<S, B, T>
-where
-    S: Store,
-    B: Blockstore,
-    T: P2PTransport,
-{
+pub(crate) struct BroadcastBatchMutator {
     inner: Arc<dyn DocMutator>,
-    sync: Arc<SyncCoordinator<B, T>>,
-    db: Arc<DB<S>>,
+    sync: Arc<SyncCoordinator>,
+    db: Arc<DB>,
     pending_broadcasts: SegQueue<PendingBroadcast>,
     inner_controller: Arc<dyn MutationBatchController>,
     se_options: super::BroadcastSeOptions,
 }
 
-impl<S, B, T> BroadcastBatchMutator<S, B, T>
-where
-    S: Store + 'static,
-    B: Blockstore + 'static,
-    T: P2PTransport + 'static,
-{
+impl BroadcastBatchMutator {
     pub(crate) fn new(
         inner: Arc<dyn DocMutator>,
         inner_controller: Arc<dyn MutationBatchController>,
-        sync: Arc<SyncCoordinator<B, T>>,
-        db: Arc<DB<S>>,
+        sync: Arc<SyncCoordinator>,
+        db: Arc<DB>,
         se_options: super::BroadcastSeOptions,
     ) -> Self {
         Self {
@@ -122,15 +109,13 @@ where
         let Some(doc_id) = doc.id() else {
             return Ok(Vec::new());
         };
-        Ok(
-            super::BroadcastMutator::<S, B, T>::generate_se_artifacts_with_options(
-                self.se_options.clone(),
-                collection.schema(),
-                &doc_id.to_string(),
-                doc,
-                fields,
-            ),
-        )
+        Ok(super::BroadcastMutator::generate_se_artifacts_with_options(
+            self.se_options.clone(),
+            collection.schema(),
+            &doc_id.to_string(),
+            doc,
+            fields,
+        ))
     }
 
     async fn capture_broadcast(&self, capture: BroadcastCapture<'_>) -> query::error::Result<()> {
@@ -242,7 +227,7 @@ where
 
     /// Registers every pending broadcast's markers, returning their errors.
     async fn register_pending(
-        sync: &Arc<SyncCoordinator<B, T>>,
+        sync: &Arc<SyncCoordinator>,
         pending: &[PendingBroadcast],
     ) -> Option<String> {
         let heads = pending.iter().flat_map(Self::pending_heads).collect();
@@ -296,7 +281,7 @@ where
     }
 
     async fn broadcast_pending_static(
-        sync: &SyncCoordinator<B, T>,
+        sync: &SyncCoordinator,
         bus: Option<&Arc<dyn events::Bus>>,
         pending: PendingBroadcast,
     ) {
@@ -342,14 +327,7 @@ where
         )
         .await;
 
-        if let BroadcastStatus::Failed(error) = &broadcast_status {
-            error!(
-                doc_id = %doc_id,
-                collection = %collection_name,
-                error = %error,
-                "Deferred batch broadcast failed — document committed locally but NOT replicated"
-            );
-        }
+        super::broadcast::log_broadcast_failure(sync, &broadcast_status);
 
         if let (Some(col_cid), Some(col_block)) = (broadcast_cid, broadcast_block) {
             let col_block_result = BlockResult {
@@ -369,26 +347,14 @@ where
             )
             .await;
 
-            if let BroadcastStatus::Failed(error) = &collection_broadcast_status {
-                error!(
-                    doc_id = %col_block_result.doc_id,
-                    collection = %collection_name,
-                    error = %error,
-                    "Deferred branchable collection broadcast failed — NOT replicated"
-                );
-            }
+            super::broadcast::log_broadcast_failure(sync, &collection_broadcast_status);
         }
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B, T> DocMutator for BroadcastBatchMutator<S, B, T>
-where
-    S: Store + 'static,
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl DocMutator for BroadcastBatchMutator {
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }
@@ -715,12 +681,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B, T> MutationBatchController for BroadcastBatchMutator<S, B, T>
-where
-    S: Store + 'static,
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl MutationBatchController for BroadcastBatchMutator {
     async fn run(
         &self,
         operation: query::mutator::MutationBatchOperation,

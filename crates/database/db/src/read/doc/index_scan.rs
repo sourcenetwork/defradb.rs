@@ -1,17 +1,13 @@
 //! Transaction-scoped index scans with one budget across every recursive branch.
 
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
-use storage::corekv::Store;
 
 use super::DbDocFetcher;
 use crate::collection::loader::get_collection_with_index_manager_query;
 use crate::error::index_read_query_error;
 use crate::read::seek::apply_cursor_seek_to_iterator;
 
-impl<S> DbDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl DbDocFetcher {
     pub(super) async fn get_by_index_scan_with_budget(
         &self,
         collection_name: &str,
@@ -112,7 +108,7 @@ where
                 // Cursor seek is intentionally not applied: ExactMatch fetches a single
                 // value; pagination over a single value is meaningless.
                 let mut iter = index
-                    .get(&datastore, values)
+                    .get_matching(&datastore, values)
                     .await
                     .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 // The full equal-key set, so indexFetches counts every entry; its page is cut below.

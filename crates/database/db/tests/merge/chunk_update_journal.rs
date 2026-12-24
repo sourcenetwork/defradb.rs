@@ -8,7 +8,7 @@ use acp::DocumentACP;
 use blockstore::{Blockstore as _, DefraBlockstore};
 use db::block::builder::BlockResult;
 use db::collection::Collection;
-use db::database::DB;
+use db::database::{DbOptions, DB};
 use db::merge::merge_handler::{DbMergeHandler, MergeError};
 use db::{AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher};
 use defra_core::block::Block;
@@ -30,7 +30,7 @@ const POLICY_SDL: &str = r#"type Article @policy(id: "chunk-policy", resource: "
 pub(super) const CHUNKS: &str = "Article__body_chunk";
 pub(super) const BODY: &str = "A short story.";
 
-type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+type Handler = DbMergeHandler;
 
 pub(super) fn owner() -> Did {
     Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap()
@@ -41,8 +41,8 @@ pub(super) fn stranger() -> Did {
 }
 
 pub(super) struct Node {
-    pub(super) db: Arc<DB<RegolithStore>>,
-    pub(super) blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    pub(super) db: Arc<DB>,
+    pub(super) blockstore: Arc<DefraBlockstore>,
     pub(super) handler: Handler,
     pub(super) acp: Arc<dyn DocumentACP>,
 }
@@ -60,8 +60,12 @@ pub(super) async fn node_with_policy(policy: bool) -> Node {
 }
 
 pub(super) async fn node_with_sdl(sdl: &str) -> Node {
+    node_with_cutters(sdl, DbOptions::default()).await
+}
+
+pub(super) async fn node_with_cutters(sdl: &str, options: DbOptions) -> Node {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+    let db = Arc::new(DB::from_arc_with_options(store.clone(), options).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), sdl)
         .await
         .unwrap();
@@ -100,7 +104,8 @@ impl Node {
             Arc::new(DbTransactionRegistry::new(self.db.clone())),
         )
         .with_mutator(Arc::new(AutoCommitMutator::new(self.db.clone())))
-        .with_acp(self.acp.clone());
+        .with_acp(self.acp.clone())
+        .with_cutters(self.db.options().cutters().clone());
         if let Some(validator) = validator {
             runner = runner.with_read_validator(validator);
         }
@@ -119,7 +124,8 @@ impl Node {
             Arc::new(DbTransactionRegistry::new(self.db.clone())),
         )
         .with_mutator(Arc::new(AutoCommitMutator::new(self.db.clone())))
-        .with_acp(self.acp.clone());
+        .with_acp(self.acp.clone())
+        .with_cutters(self.db.options().cutters().clone());
         let mut request = QueryRequest::new(query);
         request.identity = Some(owner());
         let response = runner.execute(request).await;

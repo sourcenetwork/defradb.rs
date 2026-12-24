@@ -7,7 +7,7 @@ use document::{DocID, Document};
 use query::mutator::{CreateResult, DeleteResult, DocMutator, UpdateResult};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::OnCommit;
 
 use crate::block::builder::write_delete_block_with_inputs;
 use crate::block::builder::DocRef;
@@ -61,12 +61,9 @@ fn document_json_value(doc: &Document) -> Option<serde_json::Value> {
 /// [`DocMutator::resolve_prepared_input`], records it in the memo and runs the
 /// statement again. A create keeps the short ID its first run drew, so the
 /// inputs keyed by it are found on the next run.
-pub struct DbDocMutator<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
-    txn: Held<S>,
+pub struct DbDocMutator {
+    db: Arc<DB>,
+    txn: Held,
     broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     prepared_inputs: query::prepared::PreparedInputMemo,
     /// Creates this attempt has made: the ordinal that names a create's
@@ -74,14 +71,11 @@ where
     creates: AtomicU64,
 }
 
-impl<S> DbDocMutator<S>
-where
-    S: Store + 'static,
-{
+impl DbDocMutator {
     /// Create a new transaction-scoped document mutator.
     ///
     /// Collections will be loaded lazily from the transaction's cache.
-    pub fn new(db: Arc<DB<S>>, txn: DbTxn<S>) -> Self {
+    pub fn new(db: Arc<DB>, txn: DbTxn) -> Self {
         Self::holding(db, Held::new(Arc::new(txn)), None)
     }
 
@@ -90,8 +84,8 @@ where
     /// each per-mutation `on_commit(OnCommit::Async(..))` callback both publishes to the
     /// local event bus and asks the broadcaster to push to P2P peers.
     pub fn from_shared_txn_with_broadcaster(
-        db: Arc<DB<S>>,
-        txn: LentTxn<S>,
+        db: Arc<DB>,
+        txn: LentTxn,
         broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ) -> Self {
         Self::holding(db, Held::new(txn), broadcaster)
@@ -100,16 +94,16 @@ where
     /// A mutator over a transaction lent to it, which its lender keeps and
     /// takes back: [`take_txn`](Self::take_txn) finds nothing.
     pub(crate) fn lent_with_broadcaster(
-        db: Arc<DB<S>>,
-        txn: &LentTxn<S>,
+        db: Arc<DB>,
+        txn: &LentTxn,
         broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ) -> Self {
         Self::holding(db, Held::borrowed(txn), broadcaster)
     }
 
     fn holding(
-        db: Arc<DB<S>>,
-        txn: Held<S>,
+        db: Arc<DB>,
+        txn: Held,
         broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ) -> Self {
         Self {
@@ -121,9 +115,17 @@ where
         }
     }
 
+    pub(crate) fn with_prepared_inputs_value(
+        mut self,
+        inputs: query::prepared::PreparedInputMemo,
+    ) -> Self {
+        self.prepared_inputs = inputs;
+        self
+    }
+
     /// Take the transaction out of the mutator (for commit/discard). `None`
     /// once it was taken, or while another handle still holds it.
-    pub async fn take_txn(&self) -> Option<DbTxn<S>> {
+    pub async fn take_txn(&self) -> Option<DbTxn> {
         self.txn.take()
     }
 
@@ -133,7 +135,7 @@ where
     }
 
     /// The transaction, for an operation or another handle to share.
-    pub(crate) fn shared_txn(&self) -> query::error::Result<LentTxn<S>> {
+    pub(crate) fn shared_txn(&self) -> query::error::Result<LentTxn> {
         self.txn
             .get()
             .ok_or_else(|| query::error::QueryError::execution("transaction is no longer active"))
@@ -154,9 +156,9 @@ where
     // result carries none to publish again.
     fn chunk_writes<'a>(
         &'a self,
-        txn: &'a crate::txn::DbTxn<S>,
+        txn: &'a crate::txn::DbTxn,
         context: &'a RequestContext,
-    ) -> crate::chunk::sync::ChunkWrites<'a, S> {
+    ) -> crate::chunk::sync::ChunkWrites<'a> {
         crate::chunk::sync::ChunkWrites {
             db: &self.db,
             txn,
@@ -199,10 +201,7 @@ where
     }
 }
 
-impl<S> DbDocMutator<S>
-where
-    S: Store + 'static,
-{
+impl DbDocMutator {
     #[allow(clippy::too_many_arguments)]
     async fn register_update_callback(
         &self,
@@ -243,10 +242,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocMutator for DbDocMutator<S>
-where
-    S: Store + 'static,
-{
+impl DocMutator for DbDocMutator {
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }
@@ -380,8 +376,13 @@ where
         self.ensure_collection_can_write(collection_name, &collection)
             .await?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
-        let chunk_plans =
-            crate::chunk::sync::plan_chunks(collection.schema(), &doc, None, context.encryption())?;
+        let chunk_plans = crate::chunk::sync::plan_chunks(
+            collection.schema(),
+            &doc,
+            None,
+            context.encryption(),
+            self.db.options().cutters(),
+        )?;
 
         let inputs = Some(&self.prepared_inputs);
         pipeline::embed(&self.db, &collection, &mut doc, inputs).await?;
@@ -415,6 +416,7 @@ where
             let headstore = txn.headstore().map_err(|e| {
                 query::error::QueryError::execution(format!("failed to get headstore: {}", e))
             })?;
+            let staged_downsamples = txn.created_downsamples();
             pipeline::persist(
                 &self.db,
                 &WriteStores {
@@ -422,6 +424,7 @@ where
                     systemstore: &systemstore,
                     blockstore: &blockstore,
                     headstore: &headstore,
+                    staged_downsamples: &staged_downsamples,
                 },
                 collection_name,
                 &collection,
@@ -527,6 +530,7 @@ where
             &doc,
             Some(&modified_fields),
             context.encryption(),
+            self.db.options().cutters(),
         )?;
 
         let update_doc_id = doc
@@ -544,16 +548,17 @@ where
             })?;
         doc.set_id(canonical_doc_id.clone());
 
+        let staged_downsamples = self.shared_txn()?.created_downsamples();
         if context.encryption().is_none()
             && !self
                 .db
-                .is_downsample_source(collection_name)
+                .is_downsample_source_with(&collection, &staged_downsamples)
                 .map_err(|error| query::error::QueryError::execution(error.to_string()))?
             && collection
                 .retain_changed_fields(
                     &datastore,
                     doc_short_id,
-                    &doc,
+                    &mut doc,
                     &mut modified_fields,
                     query::update_parts::Run::First,
                 )
@@ -585,6 +590,7 @@ where
             systemstore: &systemstore,
             blockstore: &blockstore,
             headstore: &headstore,
+            staged_downsamples: &staged_downsamples,
         };
         let doc_id_text = canonical_doc_id.to_string();
         let target = update_pipeline::Target {
@@ -623,7 +629,7 @@ where
             &self.db,
             &stores,
             &target,
-            &doc,
+            &mut doc,
             &modified_fields,
             heads,
             context,
@@ -776,12 +782,13 @@ where
                 &blockstore,
                 &headstore,
                 &canonical_doc_id.to_string(),
-                doc_short_id,
+                DocRef::new(collection.resolved_root_id(), doc_short_id),
                 collection_version_id,
                 sign_config,
                 context.batch_session(),
                 Some(&self.prepared_inputs),
                 None,
+                Some(&self.db.owed.requests),
             )
             .await
             .map_err(|error| {

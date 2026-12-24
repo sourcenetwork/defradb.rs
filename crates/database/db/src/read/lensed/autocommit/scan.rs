@@ -4,7 +4,6 @@ use rapidhash::{HashSetExt, RapidHashSet};
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
-use storage::corekv::Store;
 use storage::index::IndexIterator;
 
 use crate::error::index_read_query_error;
@@ -35,10 +34,7 @@ pub(super) async fn refuse_owed_index(
     Ok(())
 }
 
-impl<S> LensedAutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedAutoCommitFetcher {
     pub(super) fn get_by_index_prefix_with_values_impl<'a>(
         &'a self,
         collection_name: &'a str,
@@ -200,7 +196,7 @@ where
                 // Cursor seek is intentionally not applied: ExactMatch fetches a single
                 // value; pagination over a single value is meaningless.
                 let mut iter = index
-                    .get(&datastore, values)
+                    .get_matching(&datastore, values)
                     .await
                     .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 // The full equal-key set, so indexFetches counts every entry; its page is cut below.

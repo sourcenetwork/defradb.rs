@@ -12,7 +12,6 @@
 
 use identity::Did;
 use rapidhash::{HashSetExt, RapidHashSet};
-use storage::corekv::Store;
 use zanzibar::types::Subject;
 
 use super::settle::Write;
@@ -31,10 +30,7 @@ use crate::replica::{
 const YIELDED: &str =
     "another actor holds the replicated document; its owner gives the creator's grants";
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl ExternalDocumentAcp {
     /// The marker kept for a document, as committed.
     pub(super) async fn replica_marker(
         &self,

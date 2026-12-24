@@ -14,19 +14,16 @@ use std::sync::Arc;
 use acp::nac::NodePermission;
 use defra_core::RequestContext;
 use schema::{CollectionVersion, EncryptedIndexDescription};
-use storage::corekv::{IterOptions, Key, OnCommit, Store};
+use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
 
-use crate::collection::loader::load_collection_from_systemstore_query;
+use crate::collection::loader::{collection_names_in, load_collection_from_systemstore_query};
 use crate::collection::Collection;
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
 use crate::DB;
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Add an equality encrypted index on `field` of `collection` as
     /// `context`, checking node access in the transaction that writes it.
     pub async fn add_encrypted_index_as(
@@ -161,16 +158,13 @@ where
     }
 }
 
-async fn check_encrypted_index_access_in<S>(
-    db: &DB<S>,
+async fn check_encrypted_index_access_in(
+    db: &DB,
     context: &RequestContext,
-    txn: &DbTxn<S>,
+    txn: &DbTxn,
     collection: &str,
     permission: NodePermission,
-) -> Result<()>
-where
-    S: Store,
-{
+) -> Result<()> {
     let target = txn.get_collection(collection).await?;
     db.check_collection_or_node_permissions_in_txn(
         context,
@@ -181,14 +175,11 @@ where
     .await
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Add an equality encrypted index on `field` of `collection`, in `txn`.
     pub async fn add_encrypted_index_in(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection: &str,
         field: &str,
     ) -> Result<()> {
@@ -214,7 +205,7 @@ where
     /// Delete the encrypted index on `field` of `collection`, in `txn`.
     pub async fn delete_encrypted_index_in(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection: &str,
         field: &str,
     ) -> Result<()> {
@@ -234,11 +225,7 @@ where
 
     /// The fields of `collection` that carry an encrypted index, as `txn`
     /// sees the definition.
-    pub async fn encrypted_indexes_in(
-        &self,
-        txn: &DbTxn<S>,
-        collection: &str,
-    ) -> Result<Vec<String>> {
+    pub async fn encrypted_indexes_in(&self, txn: &DbTxn, collection: &str) -> Result<Vec<String>> {
         let found = definition_in(txn, collection).await?;
         if self.is_collection_forbidden(found.collection_id())?
             && !txn.was_collection_created(found.collection_id())
@@ -259,7 +246,7 @@ where
     /// `ListAllEncryptedIndexes` leaves it out.
     pub async fn all_encrypted_indexes_in(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
     ) -> Result<Vec<(String, Vec<String>)>> {
         let mut all = Vec::new();
         for name in collection_names_in(txn).await? {
@@ -285,12 +272,7 @@ where
     /// Change `collection`'s active definition with `change` and stage it on
     /// `txn`. The rest of `txn` reads the new definition, and the shared
     /// cache takes it once `txn` commits.
-    async fn rewrite_definition_in<F>(
-        &self,
-        txn: &DbTxn<S>,
-        collection: &str,
-        change: F,
-    ) -> Result<()>
+    async fn rewrite_definition_in<F>(&self, txn: &DbTxn, collection: &str, change: F) -> Result<()>
     where
         F: RewriteDefinitionInCallback,
     {
@@ -324,38 +306,8 @@ where
     }
 }
 
-/// The names of the collections `txn` stores an active definition for.
-async fn collection_names_in<S>(txn: &DbTxn<S>) -> Result<Vec<String>>
-where
-    S: Store,
-{
-    let prefix = CollectionNameKey::name_prefix();
-    let systemstore = txn.systemstore()?;
-    let mut iter = systemstore
-        .iterator(IterOptions::new().with_prefix(prefix.clone()))
-        .await
-        .map_err(Error::from)?;
-    let mut names = Vec::new();
-    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-        let name = pair
-            .key
-            .strip_prefix(prefix.as_slice())
-            .unwrap_or(pair.key.as_slice());
-        names.push(
-            String::from_utf8(name.to_vec()).map_err(|error| {
-                Error::text_decode("collection key contains invalid UTF-8", error)
-            })?,
-        );
-    }
-    iter.close().await.map_err(Error::Storage)?;
-    Ok(names)
-}
-
 /// `collection`'s active definition as `txn` stores it.
-async fn definition_in<S>(txn: &DbTxn<S>, collection: &str) -> Result<Collection>
-where
-    S: Store,
-{
+async fn definition_in(txn: &DbTxn, collection: &str) -> Result<Collection> {
     load_collection_from_systemstore_query(&txn.systemstore()?, collection)
         .await?
         .ok_or_else(|| Error::CollectionNotFound(collection.to_owned()))

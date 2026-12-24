@@ -10,7 +10,7 @@
 use async_trait::async_trait;
 use document::Document;
 use query::doc_stream::DocStream;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 
 use crate::collection::loader::get_collection_with_lazy_load_query;
 use crate::collection::stream::CollectionDocStream;
@@ -21,12 +21,9 @@ use super::LensedDocFetcher;
 
 /// Pulls documents from storage and applies the lensed fetcher's per-document
 /// migration to each one as it is yielded.
-struct LensedDocStream<S>
-where
-    S: Store + 'static,
-{
+struct LensedDocStream {
     inner: Box<dyn DocStream>,
-    fetcher: LensedDocFetcher<S>,
+    fetcher: LensedDocFetcher,
     collection: Collection,
     datastore: NamespaceView,
     has_migrations: bool,
@@ -34,10 +31,13 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocStream for LensedDocStream<S>
-where
-    S: Store + 'static,
-{
+impl DocStream for LensedDocStream {
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        if !self.has_migrations {
+            self.inner.set_projection(projection);
+        }
+    }
+
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let Some((doc, is_deleted)) = self.inner.next().await? else {
             return Ok(None);
@@ -76,10 +76,7 @@ where
     }
 }
 
-impl<S> LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedDocFetcher {
     pub(super) async fn stream_all_with_deleted_impl(
         &self,
         collection_name: &str,
@@ -118,10 +115,7 @@ where
     }
 }
 
-impl<S> LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedDocFetcher {
     /// The seeking counterpart of
     /// [`stream_all_with_deleted_impl`](Self::stream_all_with_deleted_impl).
     /// Identical but for its source: point reads instead of a prefix scan, so
@@ -152,10 +146,7 @@ where
     }
 }
 
-impl<S> LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedDocFetcher {
     pub(super) async fn stream_index_scan_impl(
         &self,
         collection_name: &str,

@@ -653,6 +653,77 @@ pub trait DocumentACP: MaybeSendSync {
         Ok(())
     }
 
+    /// Register view objects and report only creations attributable to this call.
+    /// A legacy success says the objects are usable, not who created them.
+    async fn register_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[AcpObject<'_>],
+    ) -> crate::ViewRegistrationAnswer {
+        crate::ViewRegistrationAnswer {
+            result: self.register_objects(identity, objects).await,
+            created: Vec::new(),
+            unattributed: (0..objects.len()).collect(),
+            receipts: Vec::new(),
+        }
+    }
+
+    /// Largest list for which this provider accepts durable application bindings.
+    fn view_registration_batch_limit(&self) -> Option<std::num::NonZeroUsize> {
+        None
+    }
+
+    fn view_journal_id(&self) -> Option<crate::ViewJournalId> {
+        None
+    }
+
+    /// Register using the application IDs already durable for these exact groups.
+    async fn register_bound_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[AcpObject<'_>],
+        _attempts: &[crate::ViewRegistrationAttempt],
+        _dispatch: &dyn crate::ViewRegistrationDispatch,
+    ) -> (
+        crate::ViewRegistrationAnswer,
+        Vec<crate::ViewRegistrationHandoff>,
+    ) {
+        (
+            self.register_view_objects(identity, objects).await,
+            Vec::new(),
+        )
+    }
+
+    /// Read an attempt's current certified result without registration authority.
+    async fn view_registration_outcome(
+        &self,
+        _id: crate::AppAttemptId,
+    ) -> Result<crate::ViewRegistrationLookup> {
+        Ok(crate::ViewRegistrationLookup::Pending)
+    }
+
+    /// Release provider-side evidence only after the application durably owns it.
+    async fn acknowledge_view_registration(
+        &self,
+        _handoff: crate::ViewRegistrationHandoff,
+    ) -> Result<()> {
+        Err(Error::ProviderUnavailable(
+            "view registration handoff unavailable".into(),
+        ))
+    }
+
+    /// Undo an attributed view registration in the serving request. Success
+    /// means removal was confirmed. Implementations must not leave a command
+    /// in flight on error; a provider with ambiguous cleanup replies needs
+    /// its durable command journal instead.
+    async fn undo_attributed_view_registration(
+        &self,
+        _actor: &Did,
+        _object: AcpObject<'_>,
+    ) -> Result<()> {
+        Err(Error::UnsupportedArchive)
+    }
+
     /// Register an ACP object with creator as owner.
     ///
     /// Documents use `id = docID`; branchable collections use

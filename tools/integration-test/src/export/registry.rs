@@ -84,6 +84,19 @@ macro_rules! registry {
             })*
             Err(format!("no action for op {}", step.op))
         }
+
+        /// The action a scenario step is.
+        pub fn action_from_wire(step: &WireStep) -> crate::Result<Actions> {
+            $({
+                let variants: Vec<Variant> = vec![$($variant),+];
+                if variants.iter().any(|v| v.op == step.op) {
+                    return from_wire_harness::<$op>(step, &variants)
+                        .map(Actions::$op)
+                        .map_err(crate::Error::operation);
+                }
+            })*
+            Err(crate::Error::operation(format!("no action for op {}", step.op)))
+        }
     };
 }
 
@@ -114,6 +127,8 @@ registry! {
     AddReplicator => [v("replicator.add")],
     AddView => [v("view.add")],
     Await => [v("schema.awaitPatch")],
+    CorruptCollectionDefinition => [v("collection.corruptDefinition")],
+    ReceiveCollectionVersion => [v("collection.receiveVersionBlock")],
     Benchmark => [v("query.benchmarkIndex")],
     Close => [v("node.stopForRestart").all(&["keepData"]).implied(&[("keepData", "true")]), v("node.close")],
     ConfigureMigration => [v("migration.set")],
@@ -138,6 +153,7 @@ registry! {
     GraphqlGet => [v("http.graphqlGet")],
     HttpAuth => [v("http.auth")],
     ImportBackup => [v("backup.import")],
+    InspectBackup => [v("backup.inspect")],
     ListActions => [v("action.awaitList").all(&["eventually"]).implied(&[("eventually", "{}")]), v("action.listAfterEventAsync").all(&["expectedAction"]), v("action.events.start").all(&["listen"]).implied(&[("listen", "true")]), v("action.list")],
     ListAllEncryptedIndexes => [v("encryptedIndex.listAll")],
     ListEncryptedIndexes => [v("encryptedIndex.list")],
@@ -153,6 +169,9 @@ registry! {
     NodeVersion => [v("node.version")],
     ObserveDocumentAccess => [v("dac.observeDocumentAccess")],
     OpenApiDocument => [v("http.openapiAlias").all(&["alias"]).implied(&[("alias", "true")]), v("http.openapi")],
+    HoldReplicatorChange => [v("replicator.holdChange")],
+    WhileReplicatorChangeHeld => [v("replicator.whileChangeHeld")],
+    AbandonReplicatorRemoval => [v("replicator.abandonRemoval")],
     Parallel => [v("scenario.expectPending").all(&["expectPending"]).implied(&[("expectPending", "true")]), v("action.parallel").when(all_safe), v("document.parallel")],
     PatchCollection => [v("schema.patchWhileCreating").all(&["collection", "document"]), v("schema.patchWithLensAsync").all(&["lens", "async"]).implied(&[("async", "true")]), v("schema.patchWithLens").all(&["lens"]), v("schema.patch")],
     PeerInfo => [v("peer.infoValidated").all(&["validated"]).implied(&[("validated", "true")]), v("peer.id").all(&["idOnly"]).implied(&[("idOnly", "true")]), v("peer.info")],
@@ -160,28 +179,38 @@ registry! {
     PruneHistory => [v("collection.pruneHistory")],
     PurgeDocs => [v("document.purge")],
     ReEnableNAC => [v("nac.reEnable")],
+    ReadBackup => [v("backup.read")],
     SaveDocs => [v("document.saveMany")],
     RefreshViews => [v("view.refresh")],
     Request => [v("query.execute")],
     Purge => [v("node.purge")],
+    ExpectHeldCompiledQueryRan => [v("node.expectHeldCompiledQueryRan")],
     Restart => [v("node.stop").all(&["stop"]).implied(&[("stop", "true")]), v("node.restart")],
     SetActiveCollectionVersion => [v("collection.setActiveVersion")],
     Start => [v("node.startNAC")],
     StorageStats => [v("storage.stats")],
+    CreateStoreBackup => [v("storage.backupCreate")],
+    ListStoreBackups => [v("storage.backupList")],
+    PurgeStoreBackups => [v("storage.backupPurge")],
+    RestoreStoreBackup => [v("storage.backupRestore")],
+    CutStoreRestoreShort => [v("storage.backupRestoreCutShort")],
     SubscriptionRequest => [v("subscription.start").all(&["query"]), v("subscription.finish")],
     SyncBranchableCollection => [v("collection.syncBranchable")],
     SyncCollectionVersions => [v("collection.syncVersions")],
     SyncDocs => [v("document.sync")],
+    StageDocSync => [v("block.stageDocSync")],
     Truncate => [v("collection.truncate")],
     TxnBegin => [v("transaction.begin")],
     TxnCommit => [v("transaction.commit")],
     TxnDiscard => [v("transaction.discard")],
     UpdateDoc => [v("document.update")],
     UpdateWithFilter => [v("document.updateWithFilter")],
+    VerifyBackup => [v("backup.verify")],
     VerifyBlockSignature => [v("signature.verifySeed").all(&["signerSeed"]), v("signature.verify")],
     Wait => [v("action.wait").all(&["expectedAction"]), v("node.wait")],
     WaitForIndexReady => [v("index.waitBuildCollections").all(&["expectedCount"]), v("index.waitBuilt").all(&["collection"]), v("index.waitBuildBlocked").all(&["blocked"]).implied(&[("blocked", "true")]), v("index.releaseBuildGate").all(&["releaseGate"]).implied(&[("releaseGate", "true")])],
     WaitForPeersEvents => [v("peer.events.start").all(&["start"]).implied(&[("start", "true")]), v("peer.awaitDisconnected").all(&["disconnected"]), v("peer.awaitReplicatorCompleted").all(&["replicatorCompleted"]), v("peer.awaitTopics")],
     WaitForSESync => [v("peer.awaitSESync")],
+    WaitCompiledQueryHeld => [v("node.waitCompiledQueryHeld")],
     WaitForSync => [v("peer.awaitMerge").all(&["docID", "blockCID"]), v("peer.awaitUpdateFields").all(&["updatedFields"]).implied(&[("updatedFields", "true")]), v("peer.awaitUpdates").all(&["docIDs"]), v("peer.awaitUpdate")],
 }
