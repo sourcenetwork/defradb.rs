@@ -1,9 +1,11 @@
 mod application_topics;
+mod bounded_broadcast;
 mod car_serve_admission;
 mod cli_hub;
 mod completion_lane;
 mod disjoint_groups;
 mod gossip_admission;
+mod governed;
 mod hub_members;
 mod hubless;
 mod large_update;
@@ -118,6 +120,7 @@ mod sync {
     mod exact_fetch;
     mod fetch_slots;
     mod missing_link_walks;
+    mod remerge_collection;
     mod branchable_collection {
         mod complex_network;
         mod simple;
@@ -131,6 +134,7 @@ mod sync {
         mod patch;
         mod simple;
         mod view;
+        mod view_materialization;
         mod view_over_synced_lens;
         mod with_nonnillable_array_fields;
         mod with_nonnillable_scalar_fields;

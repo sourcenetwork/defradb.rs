@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use datastore::NamespaceView;
 use schema::CollectionVersion;
-use storage::corekv::Key;
+use storage::corekv::{IterOptions, Key};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
 use tracing::{error, warn};
 
@@ -206,6 +206,30 @@ pub(crate) async fn load_collection_from_systemstore_query(
     name: &str,
 ) -> query::error::Result<Option<Collection>> {
     load_collection_from_systemstore_impl(systemstore, name, None).await
+}
+
+/// The names of the collections `txn` stores an active definition for, in
+/// name order.
+pub(crate) async fn collection_names_in(txn: &DbTxn) -> crate::Result<Vec<String>> {
+    let prefix = CollectionNameKey::name_prefix();
+    let systemstore = txn.systemstore()?;
+    let mut iter = systemstore
+        .iterator(IterOptions::new().with_prefix(prefix.clone()))
+        .await
+        .map_err(crate::Error::from)?;
+    let mut names = Vec::new();
+    while let Some(pair) = iter.next().await.map_err(crate::Error::Storage)? {
+        let name = pair
+            .key
+            .strip_prefix(prefix.as_slice())
+            .unwrap_or(pair.key.as_slice());
+        names.push(String::from_utf8(name.to_vec()).map_err(|error| {
+            crate::Error::text_decode("collection key contains invalid UTF-8", error)
+        })?);
+    }
+    iter.close().await.map_err(crate::Error::Storage)?;
+    names.sort();
+    Ok(names)
 }
 
 /// Load a collection's query-side schema by name from `systemstore`.

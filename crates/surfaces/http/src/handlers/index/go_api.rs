@@ -2,13 +2,15 @@
 //!
 //! Route pattern: /api/v0/collections/{name}/indexes (collection in path).
 
+use std::collections::BTreeMap;
+
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
 use defra_core::{ActionExecution, ActionStatus};
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::RapidHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{http_error_from_operation, HttpError};
@@ -54,29 +56,27 @@ pub struct GoIndexedFieldDescription {
 }
 
 /// Go-compatible index description response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct GoIndexDescription {
     /// Index name.
-    #[serde(rename = "Name")]
     pub name: String,
     /// Index ID (local identifier).
-    #[serde(rename = "ID")]
     pub id: u32,
     /// Indexed fields.
-    #[serde(rename = "Fields")]
     pub fields: Vec<GoIndexedFieldDescription>,
     /// Kind and kind-specific config.
-    #[serde(flatten)]
     pub kind: schema::IndexKind,
     /// Whether the index enforces uniqueness.
-    #[serde(rename = "Unique")]
     pub unique: bool,
 }
 
 /// Go v1 index description paired with its lifecycle state.
 #[derive(Debug, Clone, Serialize)]
 pub struct GoListIndexesResult {
-    #[serde(rename = "Description")]
+    #[serde(
+        rename = "Description",
+        serialize_with = "super::go_description::serialize_listed_description"
+    )]
     pub description: GoIndexDescription,
     #[serde(rename = "CollectionName")]
     pub collection_name: String,
@@ -183,26 +183,23 @@ pub async fn go_create_index(
         ));
     }
 
-    // Extract field names and validate
-    let field_names: Vec<String> = request.fields.iter().map(|f| f.name.clone()).collect();
-    for field in &field_names {
-        validate_identifier(field).map_err(|_| {
+    let fields: Vec<schema::IndexedFieldDescription> = request
+        .fields
+        .iter()
+        .map(|field| schema::IndexedFieldDescription {
+            name: field.name.clone(),
+            descending: field.descending,
+        })
+        .collect();
+    for field in &fields {
+        validate_identifier(&field.name).map_err(|_| {
             HttpError::BadRequest(format!(
                 "invalid field name '{}': must match [A-Za-z_][A-Za-z0-9_]*",
-                field
+                field.name
             ))
         })?;
     }
-
     if let Some(context) = txn_context(&identity, &headers)? {
-        let fields: Vec<schema::IndexedFieldDescription> = request
-            .fields
-            .iter()
-            .map(|field| schema::IndexedFieldDescription {
-                name: field.name.clone(),
-                descending: field.descending,
-            })
-            .collect();
         let kind = db::IndexManager::requested_kind(
             &fields,
             request.unique,
@@ -218,7 +215,14 @@ pub async fn go_create_index(
             kind: index_kind(index.kind, index.unique),
             name: index.name,
             id: index.id,
-            fields: request.fields,
+            fields: index
+                .fields
+                .into_iter()
+                .map(|field| GoIndexedFieldDescription {
+                    name: field.name,
+                    descending: field.descending,
+                })
+                .collect(),
             unique: index.unique,
         }));
     }
@@ -226,7 +230,7 @@ pub async fn go_create_index(
     let index = index_ops
         .create_index(
             &collection,
-            field_names,
+            fields,
             name.as_deref(),
             request.unique,
             request.vector,
@@ -240,7 +244,14 @@ pub async fn go_create_index(
     let response = GoIndexDescription {
         name: index.name,
         id: index.id,
-        fields: request.fields,
+        fields: index
+            .fields
+            .into_iter()
+            .map(|field| GoIndexedFieldDescription {
+                name: field.name,
+                descending: field.direction.as_deref() == Some("DESC"),
+            })
+            .collect(),
         unique: index.unique,
         kind: index_kind(index.kind, index.unique),
     };
@@ -354,7 +365,20 @@ fn validate_index_name(name: &str) -> crate::Result<()> {
 pub async fn go_list_all_indexes(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> crate::Result<Json<RapidHashMap<String, Vec<GoListIndexesResult>>>> {
+    headers: HeaderMap,
+) -> crate::Result<Json<BTreeMap<String, Vec<GoListIndexesResult>>>> {
+    let mut grouped: BTreeMap<String, Vec<GoListIndexesResult>> = BTreeMap::new();
+    if let Some(context) = txn_context(&identity, &headers)? {
+        let listings = state.executor.all_indexes_in_txn_as(&context).await?;
+        for (version, actions) in listings {
+            let listing = txn_listing(&version, &actions);
+            if !listing.is_empty() {
+                grouped.entry(version.name).or_default().extend(listing);
+            }
+        }
+        return Ok(Json(grouped));
+    }
+
     let index_ops = bound(state.require_index()?, &identity.context());
 
     let indexes = index_ops
@@ -362,7 +386,6 @@ pub async fn go_list_all_indexes(
         .await
         .map_err(crate::error::internal_operation)?;
 
-    let mut grouped: RapidHashMap<String, Vec<GoListIndexesResult>> = RapidHashMap::new();
     for idx in indexes {
         let collection = idx.collection.clone();
         grouped
@@ -515,7 +538,9 @@ mod tests {
         assert!(json.contains("\"ID\":1"));
         assert!(json.contains("\"Fields\""));
         assert!(json.contains("\"Kind\":0"));
-        assert!(json.contains("\"KindDescription\":{\"Unique\":true}"));
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["KindDescription"]["Unique"], true);
+        assert_eq!(parsed["KindDescription"]["Fields"], parsed["Fields"]);
         assert!(json.contains("\"Unique\":true"));
     }
 }

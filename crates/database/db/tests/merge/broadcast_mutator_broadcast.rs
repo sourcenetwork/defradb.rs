@@ -218,3 +218,91 @@ fn a_write_whose_gossip_is_not_admitted_is_counted_as_failed() {
     })
     .unwrap();
 }
+
+/// With `publish_document_topics` disabled, a write publishes only to the
+/// collection topic so per-document topics are never allocated in the
+/// transport's bounded topic table.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn a_collection_only_broadcast_publishes_only_on_the_collection_topic() {
+    workers::block_on(async {
+        let transport = ConnectedPeerTransport::new("local", "connected-peer");
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let (sync, _events) = SyncCoordinator::new(
+            transport.clone(),
+            Arc::new(DefraBlockstore::new(store, true)),
+            p2p::network::Network::on(edge::testing::edge()),
+            SyncConfig {
+                publish_document_topics: false,
+                ..SyncConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let block_result = head();
+
+        let status =
+            broadcast_with_creator(&sync, None, &block_result, "collection", "Users", None).await;
+
+        assert!(matches!(&status, BroadcastStatus::Success), "{status:?}");
+        assert_eq!(
+            transport.publishes(),
+            1,
+            "only the collection topic is published"
+        );
+    })
+    .unwrap();
+}
+
+/// Any failed broadcast emits `p2p-broadcast-dropped` on the event bus so
+/// catch-up sync observers see every unannounced head.
+#[test]
+#[mantra_macros::req_test("defra.p2p.broadcast_drop_reporting")]
+fn a_failed_broadcast_emits_p2p_broadcast_dropped() {
+    use events::{Bus, EventName, MessageData};
+
+    workers::block_on(async {
+        let transport = ConnectedPeerTransport::new("local", "connected-peer")
+            .with_publish_fails(PublishFails::Transport);
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let (sync, _events) = SyncCoordinator::new(
+            transport,
+            Arc::new(DefraBlockstore::new(store, true)),
+            p2p::network::Network::on(edge::testing::edge()),
+            SyncConfig {
+                publish_document_topics: false,
+                ..SyncConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let bus: Arc<dyn Bus> = Arc::new(events::ChannelBus::new());
+        let mut sub = bus.subscribe(&[EventName::P2PBroadcastDropped]);
+        let block_result = head();
+
+        let status = broadcast_with_creator(
+            &sync,
+            Some(&bus),
+            &block_result,
+            "collection",
+            "Users",
+            None,
+        )
+        .await;
+
+        assert!(matches!(&status, BroadcastStatus::Failed(_)), "{status:?}");
+        let recv = std::pin::pin!(sub.recv());
+        let deadline = std::pin::pin!(workers::delay(Duration::from_secs(5)).unwrap());
+        let Either::Left((Some(msg), _)) = select(recv, deadline).await else {
+            panic!("timed out waiting for p2p-broadcast-dropped event");
+        };
+        assert!(matches!(
+            msg.data,
+            MessageData::P2PBroadcastDropped(data)
+                if data.cid == block_result.cid
+                    && data.doc_id == block_result.doc_id
+                    && data.collection_id == "collection"
+        ));
+    })
+    .unwrap();
+}

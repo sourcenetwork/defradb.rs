@@ -22,7 +22,8 @@ use crate::transport::{DynTransport, MessageId, P2PTransport};
 pub enum BroadcastResult {
     /// The collection is local-only, so no network announcement was attempted.
     LocalOnly,
-    /// Both document and collection topics received the message.
+    /// Every attempted topic received the message (both topics in dual-topic
+    /// mode, or the collection topic in collection-only mode).
     Success,
     /// Only the document topic received the message.
     PartialDocumentOnly {
@@ -42,8 +43,8 @@ pub enum BroadcastResult {
         /// without an error, rather than a publish that failed.
         document_error_is_no_topic_peer: bool,
     },
-    /// No peer subscribed to either topic, so nothing was sent. Go publishes
-    /// such an update to no one, without an error.
+    /// No connected peer, or no peer subscribed to any attempted topic, so
+    /// nothing was sent. Go publishes such an update to no one, without error.
     NoSubscribers,
 }
 
@@ -93,9 +94,26 @@ impl Broadcaster {
     /// This publishes to both the document-specific and collection-specific topics,
     /// matching Go's `SendUpdate()` behavior.
     pub async fn broadcast_update(&self, broadcast: &PushLogBroadcast) -> Result<BroadcastResult> {
-        let doc_topic = DefraTopic::document(&broadcast.doc_id);
-        let collection_topic = DefraTopic::collection(&broadcast.collection_id);
+        self.broadcast_update_with_policy(broadcast, true).await
+    }
 
+    /// Broadcast an update to the network, optionally skipping the per-document
+    /// topic so the transport tracks only collection topics.
+    pub async fn broadcast_update_with_policy(
+        &self,
+        broadcast: &PushLogBroadcast,
+        publish_document_topic: bool,
+    ) -> Result<BroadcastResult> {
+        let collection_topic = DefraTopic::collection(&broadcast.collection_id);
+        if !publish_document_topic || broadcast.doc_id.is_empty() {
+            let collection_result = self
+                .transport
+                .publish(collection_topic, broadcast.clone())
+                .await;
+            return classify_collection_only_publish(broadcast, &collection_result);
+        }
+
+        let doc_topic = DefraTopic::document(&broadcast.doc_id);
         let doc_result = self.transport.publish(doc_topic, broadcast.clone()).await;
         let collection_result = self
             .transport
@@ -128,6 +146,36 @@ impl Broadcaster {
     }
 }
 
+/// Classify a collection-only broadcast publish.
+fn classify_collection_only_publish(
+    broadcast: &PushLogBroadcast,
+    collection_result: &Result<MessageId>,
+) -> Result<BroadcastResult> {
+    match collection_result {
+        Ok(col_msg_id) => {
+            tracing::debug!(
+                doc_id = %broadcast.doc_id,
+                collection_id = %broadcast.collection_id,
+                ?col_msg_id,
+                "Broadcast to collection topic"
+            );
+            Ok(BroadcastResult::Success)
+        }
+        Err(col_err) if col_err.is_no_topic_peer() => {
+            tracing::debug!(
+                doc_id = %broadcast.doc_id,
+                collection_id = %broadcast.collection_id,
+                "No peer subscribed to the collection topic; nothing to announce"
+            );
+            Ok(BroadcastResult::NoSubscribers)
+        }
+        Err(Error::TopicsFull(msg)) => Err(Error::TopicsFull(msg.clone())),
+        Err(col_err) => Err(Error::TopicPublish(format!(
+            "failed to publish to collection topic: {col_err}"
+        ))),
+    }
+}
+
 /// What a broadcast did, from its two publishes: the document topic's and the
 /// collection topic's, in that order. A topic no peer subscribed to is
 /// gossipsub's `InsufficientPeers`, which Go publishes to no one without an
@@ -149,45 +197,51 @@ fn classify_publishes(
             );
             Ok(BroadcastResult::Success)
         }
+        (Ok(_), Err(Error::TopicsFull(msg))) => {
+            tracing::debug!(
+                doc_id = %broadcast.doc_id,
+                collection_id = %broadcast.collection_id,
+                error = %msg,
+                "Partial broadcast failed: document topic succeeded, collection topic hit topics full"
+            );
+            Err(Error::TopicsFull(format!(
+                "document topic succeeded, collection topic failed: {msg}"
+            )))
+        }
         (Ok(_), Err(e)) => {
             let no_topic_peer = e.is_no_topic_peer();
-            if no_topic_peer {
-                tracing::debug!(
-                    doc_id = %broadcast.doc_id,
-                    collection_id = %broadcast.collection_id,
-                    "No peer subscribed to the collection topic; announced on the document topic"
-                );
-            } else {
-                tracing::warn!(
-                    doc_id = %broadcast.doc_id,
-                    collection_id = %broadcast.collection_id,
-                    error = %e,
-                    "Partial broadcast: document topic succeeded, collection topic failed - \
-                     some peers may not receive this update"
-                );
-            }
+            tracing::debug!(
+                doc_id = %broadcast.doc_id,
+                collection_id = %broadcast.collection_id,
+                error = %e,
+                no_topic_peer,
+                "Partial broadcast: document topic succeeded, collection topic failed"
+            );
             Ok(BroadcastResult::PartialDocumentOnly {
                 collection_error: e.to_string(),
                 collection_error_is_no_topic_peer: no_topic_peer,
             })
         }
+        (Err(Error::TopicsFull(msg)), Ok(_)) => {
+            tracing::debug!(
+                doc_id = %broadcast.doc_id,
+                collection_id = %broadcast.collection_id,
+                error = %msg,
+                "Partial broadcast failed: collection topic succeeded, document topic hit topics full"
+            );
+            Err(Error::TopicsFull(format!(
+                "collection topic succeeded, document topic failed: {msg}"
+            )))
+        }
         (Err(e), Ok(_)) => {
             let no_topic_peer = e.is_no_topic_peer();
-            if no_topic_peer {
-                tracing::debug!(
-                    doc_id = %broadcast.doc_id,
-                    collection_id = %broadcast.collection_id,
-                    "No peer subscribed to the document topic; announced on the collection topic"
-                );
-            } else {
-                tracing::warn!(
-                    doc_id = %broadcast.doc_id,
-                    collection_id = %broadcast.collection_id,
-                    error = %e,
-                    "Partial broadcast: collection topic succeeded, document topic failed - \
-                     some peers may not receive this update"
-                );
-            }
+            tracing::debug!(
+                doc_id = %broadcast.doc_id,
+                collection_id = %broadcast.collection_id,
+                error = %e,
+                no_topic_peer,
+                "Partial broadcast: collection topic succeeded, document topic failed"
+            );
             Ok(BroadcastResult::PartialCollectionOnly {
                 document_error: e.to_string(),
                 document_error_is_no_topic_peer: no_topic_peer,
@@ -204,22 +258,17 @@ fn classify_publishes(
             Ok(BroadcastResult::NoSubscribers)
         }
         (Err(doc_err), Err(col_err)) => {
-            if doc_err.is_connection_like() && col_err.is_connection_like() {
-                tracing::warn!(
-                    doc_id = %broadcast.doc_id,
-                    collection_id = %broadcast.collection_id,
-                    doc_error = %doc_err,
-                    collection_error = %col_err,
-                    "Broadcast to both topics failed because the transport was unavailable"
-                );
-            } else {
-                tracing::error!(
-                    doc_id = %broadcast.doc_id,
-                    collection_id = %broadcast.collection_id,
-                    doc_error = %doc_err,
-                    collection_error = %col_err,
-                    "Failed to broadcast to both topics"
-                );
+            tracing::debug!(
+                doc_id = %broadcast.doc_id,
+                collection_id = %broadcast.collection_id,
+                doc_error = %doc_err,
+                collection_error = %col_err,
+                "Broadcast to both topics failed"
+            );
+            if doc_err.is_topics_full() || col_err.is_topics_full() {
+                return Err(Error::TopicsFull(format!(
+                    "doc={doc_err}, collection={col_err}"
+                )));
             }
             Err(Error::TopicPublish(format!(
                 "failed to publish to both topics: doc={}, collection={}",
@@ -311,5 +360,52 @@ mod tests {
         let result = classify_publishes(&broadcast(), &no_topic_peer(), &no_topic_peer()).unwrap();
 
         assert_eq!(result, BroadcastResult::NoSubscribers);
+    }
+
+    fn topics_full() -> Result<MessageId> {
+        Err(Error::TopicsFull("topic table full".to_string()))
+    }
+
+    #[test]
+    fn classify_collection_only_publish_handles_success_no_peer_topics_full_and_error() {
+        assert_eq!(
+            classify_collection_only_publish(&broadcast(), &published()).unwrap(),
+            BroadcastResult::Success
+        );
+        assert_eq!(
+            classify_collection_only_publish(&broadcast(), &no_topic_peer()).unwrap(),
+            BroadcastResult::NoSubscribers
+        );
+        let full = classify_collection_only_publish(&broadcast(), &topics_full()).unwrap_err();
+        assert!(full.is_topics_full(), "expected TopicsFull, got {full:?}");
+        let other = classify_collection_only_publish(
+            &broadcast(),
+            &Err(Error::Transport("closed".to_string())),
+        )
+        .unwrap_err();
+        assert!(matches!(other, Error::TopicPublish(_)), "got {other:?}");
+    }
+
+    #[test]
+    fn topics_full_on_either_topic_survives_as_typed_error() {
+        let doc_only_full =
+            classify_publishes(&broadcast(), &topics_full(), &published()).unwrap_err();
+        assert!(doc_only_full.is_topics_full(), "got {doc_only_full:?}");
+
+        let col_only_full =
+            classify_publishes(&broadcast(), &published(), &topics_full()).unwrap_err();
+        assert!(col_only_full.is_topics_full(), "got {col_only_full:?}");
+
+        let mixed_doc_full =
+            classify_publishes(&broadcast(), &topics_full(), &no_topic_peer()).unwrap_err();
+        assert!(mixed_doc_full.is_topics_full(), "got {mixed_doc_full:?}");
+
+        let mixed_col_full =
+            classify_publishes(&broadcast(), &no_topic_peer(), &topics_full()).unwrap_err();
+        assert!(mixed_col_full.is_topics_full(), "got {mixed_col_full:?}");
+
+        let both_full =
+            classify_publishes(&broadcast(), &topics_full(), &topics_full()).unwrap_err();
+        assert!(both_full.is_topics_full(), "got {both_full:?}");
     }
 }

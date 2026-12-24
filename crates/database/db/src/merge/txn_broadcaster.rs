@@ -219,6 +219,7 @@ async fn broadcast(
                 signature_cids: vec![],
             };
             log_broadcast_failure(
+                &gossip,
                 &broadcast_with_creator(
                     &gossip,
                     bus.as_ref(),
@@ -240,6 +241,7 @@ async fn broadcast(
                     signature_cids: vec![],
                 };
                 log_broadcast_failure(
+                    &gossip,
                     &broadcast_with_creator(
                         &gossip,
                         bus.as_ref(),

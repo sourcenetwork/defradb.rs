@@ -9,6 +9,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Error text used when the coordinator rejects a request due to peer backpressure.
 pub const RATE_LIMITED_MESSAGE: &str = "rate limited: too many requests, retry later";
 
+/// Reply text when a DocSync request fails before a page is built. The
+/// internal reason stays in the node's log, not on the wire.
+pub const DOC_SYNC_FAILED_MESSAGE: &str = "document sync failed";
+
 /// Reply text for a receiver whose pending-DAG registry is FULL.
 ///
 /// Distinct from `RATE_LIMITED_MESSAGE` on purpose (defradb#1112). A token-bucket
@@ -348,6 +352,10 @@ pub enum Error {
     /// A committed head could not be backed by its durable sender marker.
     #[error("durable head-hint marker error: {0}")]
     DurableHeadMarker(String),
+
+    /// The transport's topic table is full; no new topic can be tracked.
+    #[error("topics full: {0}")]
+    TopicsFull(String),
 }
 
 impl Error {
@@ -413,6 +421,12 @@ impl Error {
     /// no one, without an error.
     pub fn is_no_topic_peer(&self) -> bool {
         matches!(self, Error::TopicPublish(message) if message == "InsufficientPeers")
+    }
+
+    /// Returns true if the transport refused a topic join or publish because
+    /// its topic table reached its ceiling.
+    pub fn is_topics_full(&self) -> bool {
+        matches!(self, Error::TopicsFull(_))
     }
 
     /// Best-effort classifier for common disconnect / teardown reasons surfaced
