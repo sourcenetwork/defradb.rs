@@ -8,12 +8,14 @@ ones. A merged block that left its document unchanged is not recorded at all. A 
 in order, and sees only rows of documents that are alive and that it is
 authorized to read.
 
-A provider outside the page's transaction also lets through a document it
-finds unregistered. The page then drops what is deleted, which is enough as
-long as a document is unregistered only once its history is purged. A provider
-bound to the page's transaction uses an unvalidated snapshot for the same
-reason: deciding a page does not take part in the transaction's commit
-validation.
+Who is authorized is what the policy's relationship log says: a delete and a
+purge leave it alone, so a deleted document keeps its access and the page
+itself drops the rows of deleted documents; a document whose create the log
+does not hold is nobody's. A provider outside the page's transaction answers
+from the state of the moment, and the page then looks again and drops what is
+deleted by then. A provider bound to the page's transaction uses an
+unvalidated snapshot: deciding a page does not take part in the transaction's
+commit validation.
 
 The arrival journal's page passes its rows through the same gate, so what is
 proved here about which rows a reader sees holds for its rows too.
@@ -47,11 +49,15 @@ def recordMerged (changed : Bool) (journal : List Update) (update : Update) : Li
 def visible (allowed deleted : Update → Bool) (journal : List Update) : List Update :=
   journal.filter (fun update => allowed update && !deleted update)
 
--- What a provider outside the page's transaction lets through: authorized
--- documents, and documents it finds unregistered, which it reads as public.
-def admittedOutside (allowed unregistered : Update → Bool) (journal : List Update) :
-    List Update :=
-  journal.filter (fun update => allowed update || unregistered update)
+-- What the log authorizes: a document whose create it holds, for a reader
+-- the log grants. A document it does not know is nobody's.
+def byLog (known granted : Update → Bool) (update : Update) : Bool :=
+  known update && granted update
+
+-- What a provider outside the page's transaction lets through: the
+-- documents the reader is authorized for, deleted or not.
+def admittedOutside (allowed : Update → Bool) (journal : List Update) : List Update :=
+  journal.filter (fun update => allowed update)
 
 -- The page's second look drops every row whose document is deleted by then.
 def confirmed (deleted : Update → Bool) (admitted : List Update) : List Update :=
@@ -95,22 +101,32 @@ theorem deleted_not_visible (allowed deleted : Update → Bool) (journal : List 
     update ∉ visible allowed deleted journal := by
   simp [visible, h]
 
+-- A row of a document the log does not know cannot appear in a page, whoever
+-- the log would grant once it knew it.
+theorem unknown_not_visible (known granted deleted : Update → Bool)
+    (journal : List Update) (update : Update) (h : known update = false) :
+    update ∉ visible (byLog known granted) deleted journal := by
+  -- The log authorizes nobody for it, so the page's filter drops it.
+  simp [visible, byLog, h]
+
 -- After the second look, every row left is one the reader is authorized
--- for, provided a document is unregistered only once it is deleted.
-theorem confirmed_rows_are_allowed (allowed unregistered deleted : Update → Bool)
-    (journal : List Update)
-    (ordered : ∀ update, unregistered update = true → deleted update = true)
-    (update : Update)
-    (kept : update ∈ confirmed deleted (admittedOutside allowed unregistered journal)) :
+-- for, with no condition on when a document leaves the log: nothing does.
+theorem confirmed_rows_are_allowed (allowed deleted : Update → Bool)
+    (journal : List Update) (update : Update)
+    (kept : update ∈ confirmed deleted (admittedOutside allowed journal)) :
     allowed update = true := by
-  simp only [confirmed, admittedOutside, List.mem_filter, Bool.or_eq_true,
-    Bool.not_eq_true'] at kept
-  obtain ⟨⟨_, admitted⟩, alive⟩ := kept
-  cases admitted with
-  | inl authorized => exact authorized
-  | inr public =>
-    rw [ordered update public] at alive
-    exact absurd alive (by decide)
+  -- Kept rows passed the provider's filter, which asks for authorization.
+  simp only [confirmed, admittedOutside, List.mem_filter] at kept
+  exact kept.1.2
+
+-- After the second look, no row left is of a document deleted by then.
+theorem confirmed_rows_are_alive (allowed deleted : Update → Bool)
+    (journal : List Update) (update : Update)
+    (kept : update ∈ confirmed deleted (admittedOutside allowed journal)) :
+    deleted update = false := by
+  -- Kept rows passed the second look, which asks that the document be alive.
+  simp only [confirmed, admittedOutside, List.mem_filter, Bool.not_eq_true'] at kept
+  exact kept.2
 
 -- A page never holds more rows than its limit.
 theorem page_within_limit (journal : List Update) (after limit : Nat) :
