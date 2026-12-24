@@ -130,4 +130,17 @@ theorem accepted_requires_both_halves (halves : Halves)
   simp [accepts, productionChecks] at accepted
   exact accepted
 
+-- Rust signs the same binary payload and checks the four possible pairs of results.
+def contract : List String :=
+  -- Decimal bytes preserve the terminating zero through the JSON vocabulary.
+  [String.intercalate "," ((signingInput [0, 255]).map toString),
+   -- Check the total sizes of the public key and signature.
+   toString (publicKeyLength .hybrid), toString (signatureLength .hybrid)] ++
+  -- A row gives the two primitive results and the decision the verifier owes.
+  [false, true].flatMap fun ed =>
+    -- Include both outcomes of the second check for each outcome of the first.
+    [false, true].map fun ml =>
+      -- Compute the expected result from the same definition the theorems use.
+      s!"{ed},{ml},{accepts productionChecks ⟨ed, ml⟩}"
+
 end HybridSignature

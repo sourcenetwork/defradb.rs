@@ -25,8 +25,13 @@ const OTHER_IDENTITY: &str =
 /// A node that signs, so its exports seal their trailers
 /// (`defra.backup.car.seal`), and a collection and document on it.
 fn a_signing_node() -> Vec<Actions> {
+    signing_node(None)
+}
+
+fn signing_node(key_type: Option<integration_test::actions::shared::KeyType>) -> Vec<Actions> {
     let mut actions = vec![NewNode {
         enable_signing: true,
+        key_type,
         ..Default::default()
     }
     .into()];
@@ -411,12 +416,25 @@ fn an_encrypted_export_carries_its_encryption_keys() {
 #[mantra_macros::req_test("defra.backup.car.seal")]
 #[mantra_macros::req_test("defra.backup.car.seal.verify")]
 fn verify_names_the_signer_and_holds_the_file_to_it() {
+    verify_signer(a_signing_node());
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.seal")]
+#[mantra_macros::req_test("defra.backup.car.seal.verify")]
+fn a_hybrid_backup_verifies_under_the_node_identity() {
+    use integration_test::actions::shared::KeyType;
+
+    defra_core::block::go_verifiable_policy::allow_non_go_verifiable_signing(true);
+    verify_signer(signing_node(Some(KeyType::Ed25519MlDsa65)));
+}
+
+fn verify_signer(mut actions: Vec<Actions>) {
     // The node's DID, captured before the export seals it.
     let did = Common {
         capture: captures([("signer", "/identity/DID")]),
         ..Default::default()
     };
-    let mut actions = a_signing_node();
     actions.extend([
         GetNodeIdentity {
             expected_data: json!({ "identity": m::nonempty() }),

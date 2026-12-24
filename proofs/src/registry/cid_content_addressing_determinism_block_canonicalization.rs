@@ -22,9 +22,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "HybridSignature.accepted_requires_both_halves / invalid_*_half_refused / hybrid_encodings_fit",
         axis: Lean,
         anchor: "crates/foundation/crypto/src/keys/hybrid.rs Ed25519MlDsa65PrivateKey Ed25519MlDsa65PublicKey hybrid_signing_input; crates/database/db/src/block/verify.rs verified_signature_signer_did",
-        model_ref: "HybridSignature (lake build)",
+        model_ref: "HybridSignature (lake build); Conformance.lean HybridSignature",
         tiers: &[Contract],
-        bound_by: "crates/foundation/crypto/src/keys/hybrid.rs deterministic_signature_verifies_with_both_halves, invalid_ed25519_half_is_refused, invalid_ml_dsa_65_half_is_refused, wrong_signature_length_is_refused, halves_do_not_stand_in_for_plain_signatures; crates/database/db/tests/block/verify.rs hybrid_block_signatures_require_both_halves; tools/integration-test/tests/testo/signature/hybrid.rs hybrid_signed_genesis_replicates_and_verifies",
+        bound_by: "proofs/tests/lean_conformance.rs lean_hybrid_signature_matches_rust; crates/foundation/crypto/src/keys/hybrid.rs deterministic_signature_verifies_with_both_halves, invalid_ed25519_half_is_refused, invalid_ml_dsa_65_half_is_refused, wrong_signature_length_is_refused, halves_do_not_stand_in_for_plain_signatures; crates/database/db/tests/block/verify.rs hybrid_block_signatures_require_both_halves; tools/integration-test/tests/testo/signature/hybrid.rs hybrid_signed_genesis_replicates_and_verifies, hybrid_block_signatures_with_a_bad_half_or_length_are_refused; tools/integration-test/tests/testo/signature/hybrid_ffi_verify.rs a_hybrid_block_verifies_on_a_node_and_in_a_transaction",
     },
     Property {
         family: "CID content-addressing determinism + Block canonicalization",

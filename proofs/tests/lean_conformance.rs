@@ -74,6 +74,53 @@ fn lean_relation_expression_vocab_matches_rust() {
     );
 }
 
+#[test]
+fn lean_hybrid_signature_matches_rust() {
+    use crypto::KeyType::{Ed25519, Ed25519MlDsa65, MlDsa65};
+
+    if !lake_available() {
+        return;
+    }
+    let snapshot: ContractSnapshot = load_contract().expect("load Lean conformance contract");
+    let values = &snapshot.vocab("HybridSignature").unwrap().values;
+    assert_eq!(values.len(), 7);
+    let input: Vec<u8> = values[0]
+        .split(',')
+        .map(|byte| byte.parse().unwrap())
+        .collect();
+    let seeds: Vec<u8> = (1..=64).collect();
+    let key = crypto::private_key_from_bytes(Ed25519MlDsa65, &seeds).unwrap();
+    let public = key.public_key();
+    let payload = [0, 255];
+    let signature = key.sign(&payload).unwrap();
+    assert_eq!(values[1], public.raw().len().to_string());
+    assert_eq!(values[2], signature.len().to_string());
+
+    // Verify each half independently over Lean's bytes, not Rust's preimage helper.
+    let (ed, ml) = public.raw().split_at(32);
+    let (ed_sig, ml_sig) = signature.split_at(64);
+    for (kind, bytes, half) in [(Ed25519, ed, ed_sig), (MlDsa65, ml, ml_sig)] {
+        let verifier = crypto::public_key_from_bytes(kind, bytes).unwrap();
+        assert!(verifier.verify(&input, half).unwrap());
+    }
+    for row in &values[3..] {
+        let mut fields = row.split(',').map(|field| field.parse::<bool>().unwrap());
+        let mut candidate = signature.clone();
+        for offset in [0, 64] {
+            if !fields.next().unwrap() {
+                candidate[offset] ^= 1;
+            }
+        }
+        let result = public.verify(&payload, &candidate);
+        if fields.next().unwrap() {
+            assert!(result.unwrap(), "{row}");
+        } else {
+            assert!(result.is_err(), "{row}");
+        }
+        assert!(fields.next().is_none());
+    }
+}
+
 /// `proofs/lean/Arbitration/Constants.lean` `contract`: the estimators'
 /// constants, whose side conditions the Lean proofs check on exactly these
 /// values. Each string is formatted from the live Rust constant.

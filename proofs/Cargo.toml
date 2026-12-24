@@ -25,6 +25,7 @@ serde_json = "1.0"
 thiserror.workspace = true
 
 [dev-dependencies]
+crypto = { path = "../crates/foundation/crypto" }
 # The estimator constants `tests/lean_conformance.rs` binds to the Lean contract.
 p2p = { path = "../crates/database/p2p" }
 # The refusal messages and codes `lean_refusal_vocab_matches_rust` binds to UniqueRefusal.lean.

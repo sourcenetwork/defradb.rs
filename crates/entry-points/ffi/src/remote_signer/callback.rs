@@ -32,7 +32,9 @@ pub const DEFRA_SIGN_RETRYABLE: c_int = 2;
 ///   the handle leaves such a node calling into freed memory.
 /// - `did` is the registered signing DID for this key.
 /// - `key_type` is the registered Defra key type, for example `secp256r1`.
-/// - `payload_ptr` / `payload_len` describe the exact message bytes to sign.
+/// - `payload_ptr` / `payload_len` describe the unmodified payload. For a
+///   hybrid key the host applies the prefix below exactly once, either via
+///   the composite signer or before calling the two primitives, not both.
 /// - The callback must write the signature bytes into `out_signature_ptr`,
 ///   set `out_signature_len`, and return `0` on success.
 ///
@@ -70,7 +72,8 @@ pub type DefraRemoteSignCallback = unsafe extern "C" fn(
 ///   [`DefraRemoteSignCallback`], and so is how long `signer_handle` and the
 ///   callback must stay valid: until every node using the DID is closed or
 ///   given another identity, not just until the handle is freed.
-/// - `payload_ptr` / `payload_len` are the exact message bytes to sign. They,
+/// - `payload_ptr` / `payload_len` are the unmodified payload, with the same
+///   hybrid prefix rule as [`DefraRemoteSignCallback`]. They,
 ///   `did` and `key_type` are valid only until the callback returns: copy the
 ///   payload if the signature is made later.
 /// - `completion` names this one request. Return `0` once the signature is
