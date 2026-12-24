@@ -96,7 +96,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Transactional document relationships",
-        name: "INV_Membership / INV_Revocation for userset relation managers",
+        name: "INV_Membership / INV_Revocation / INV_OnlySubjectLeaves for userset relation managers and a subject's own delete",
         axis: Tla,
         anchor: "crates/engine/acp/src/zanzibar/acp/document_acp.rs authorize_change; crates/engine/acp/src/acp_view/mod.rs manages; crates/database/db/src/access/dac/client/in_txn.rs DocumentRelationships::in_txn",
         model_ref: "MC_UsersetRelationManager_{Green,Red_*}.cfg",
@@ -105,7 +105,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Transactional document relationships",
-        name: "owner_allowed / direct_allowed / wildcard_allowed / node_owner_allowed / node_admin_allowed / foreign_node_denied / undeclared_denied",
+        name: "owner_allowed / direct_allowed / wildcard_allowed / node_owner_allowed / node_admin_allowed / foreign_node_denied / undeclared_denied / subject_leaves / stranger_delete_denied / add_needs_management",
         axis: Lean,
         anchor: "crates/engine/acp/src/zanzibar/acp/document_acp.rs authorize_change; crates/engine/acp/src/acp_view/mod.rs manages",
         model_ref: "UsersetRelationManager (lake build)",

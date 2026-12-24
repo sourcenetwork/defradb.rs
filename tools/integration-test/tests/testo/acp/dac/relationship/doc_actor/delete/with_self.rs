@@ -130,9 +130,7 @@ resources:
                 collection: "Users".into(),
                 doc_id: Text::reference("doc0_0"),
                 relation: "admin".into(),
-                expected_error: Some(
-                    "failed to delete document actor relationship with acp".into(),
-                ),
+                expected_data: json!({ "recordFound": true }),
                 common: Common {
                     identity_seed: Some(2),
                     ..Default::default()
@@ -145,7 +143,7 @@ resources:
                 collection: "Users".into(),
                 doc_id: Text::reference("doc0_0"),
                 relation: "reader".into(),
-                expected_data: json!({ "existedAlready": false }),
+                expected_error: Some("failed to add document actor relationship with acp".into()),
                 common: Common {
                     identity_seed: Some(2),
                     ..Default::default()
@@ -153,13 +151,9 @@ resources:
                 ..Default::default()
             }
             .into(),
-            WaitForSync {
-                doc_id: Some(Text::reference("doc0_0")),
-                ..Default::default()
-            }
-            .into(),
         ],
         // Deviates from Go: DefraDB requires `share`, `decrypt` and `finalize` of a document resource, which Go does not have; each resource that names `read` names `share` and `decrypt` with `read`'s expression and `finalize` with none, which keeps what the policy meant.
+        // Deviates from Go: a subject may always delete a relationship naming itself (`defra.acp.relationship_collection.leave`), so its delete of one it neither owns nor manages succeeds and its later grants are refused; Go refuses the delete.
         ..Default::default()
     }
     .execute();

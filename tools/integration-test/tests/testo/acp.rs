@@ -87,6 +87,7 @@ mod dac {
         mod exchange;
         mod fork;
         mod incoming_genesis;
+        mod leave;
         mod policy_peers;
         mod public_update;
         mod regrant;
@@ -138,6 +139,7 @@ mod dac {
         mod bump;
         mod collection_object;
         pub(super) mod common;
+        mod leave;
         mod log;
     }
     mod similarity;

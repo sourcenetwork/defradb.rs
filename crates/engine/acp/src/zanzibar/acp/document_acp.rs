@@ -46,7 +46,8 @@ where
 
     /// The checks a relationship change runs before the log judges it, in
     /// Go's order: the `owner` relation, the requestor's authority over the
-    /// relation, and for an add the subject against the relation's types.
+    /// relation (a delete of a relationship naming the requestor itself needs
+    /// none), and for an add the subject against the relation's types.
     async fn authorize_change(
         &self,
         requestor: &Did,
@@ -85,6 +86,15 @@ where
                     .any(|manager| manager.as_str() != OWNER_RELATION)
             });
         let actor = acp_view::actor(requestor)?;
+        // A subject may always delete a relationship naming itself
+        // (`defra.acp.relationship_collection.leave`); the log judges it by
+        // the same rule.
+        if delete
+            && declared.is_some()
+            && matches!(subject, Subject::Actor(target) if *target == actor)
+        {
+            return Ok(());
+        }
         let owner = acp_view::holds(
             view,
             policy_id,

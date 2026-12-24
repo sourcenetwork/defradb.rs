@@ -35,6 +35,12 @@ enum Edit {
     /// Every introspected list of a collection type's fields that names
     /// `_deleted` also names `_creator`, a `String`, just before it.
     CreatorField,
+    /// A `dac.deleteActorRelationship` step whose caller is its target, of a
+    /// relation other than `owner`, expecting an error, finds and deletes
+    /// the relationship; every later `dac.addActorRelationship` step by that
+    /// caller expecting data is refused, and the `peer.awaitUpdate` right
+    /// after it, which waits for the grant's update, is dropped.
+    SelfDelete,
 }
 
 const BRANCHABLE: &[Edit] = &[
@@ -127,13 +133,22 @@ const CREATOR_FIELD_REASON: &str = "defradb.rs adds the `_creator` system field 
      collection type (`defra.query.simple.creator`), so an introspected field list names it before \
      `_deleted`.";
 
+const SELF_DELETE: &[Edit] = &[Edit::SelfDelete];
+
+const SELF_DELETE_REASON: &str = "a subject may always delete a relationship naming itself \
+     (`defra.acp.relationship_collection.leave`), so its delete of one it neither owns nor manages \
+     succeeds and its later grants are refused; Go refuses the delete.";
+
 /// Deviations of every scenario whose steps they change.
-const ALWAYS: &[(&[Edit], &str)] = &[(CREATOR_FIELD, CREATOR_FIELD_REASON)];
+const ALWAYS: &[(&[Edit], &str)] = &[
+    (CREATOR_FIELD, CREATOR_FIELD_REASON),
+    (SELF_DELETE, SELF_DELETE_REASON),
+];
 
 /// Applies the deviation of scenario `id`, then that of every op its `steps`
 /// run, to `steps`, the corpus steps in wire form, and returns the reason of
 /// each that changed them; none, and `steps` untouched, when there is none.
-pub fn apply(id: &str, steps: &mut [Value]) -> Vec<&'static str> {
+pub fn apply(id: &str, steps: &mut Vec<Value>) -> Vec<&'static str> {
     let by_id = ENTRIES
         .iter()
         .filter(|(entry, _, _)| *entry == id)
@@ -145,13 +160,16 @@ pub fn apply(id: &str, steps: &mut [Value]) -> Vec<&'static str> {
         .collect();
     let mut reasons = Vec::new();
     for (edits, reason) in by_id.chain(by_op).chain(ALWAYS.iter().copied()) {
-        let before = steps.to_vec();
+        let before = steps.clone();
+        if edits.iter().any(|edit| matches!(edit, Edit::SelfDelete)) {
+            self_delete(steps);
+        }
         for edit in edits {
             for step in steps.iter_mut() {
                 edit_step(edit, step);
             }
         }
-        if steps != before.as_slice() {
+        if *steps != before {
             reasons.push(reason);
         }
     }
@@ -248,6 +266,67 @@ fn positive_scan_metric(value: &mut Value, metric: &str) {
             }
         }
         _ => {}
+    }
+}
+
+fn self_delete(steps: &mut Vec<Value>) {
+    let mut left: Vec<Value> = Vec::new();
+    let mut refused: Vec<usize> = Vec::new();
+    for (at, step) in steps.iter_mut().enumerate() {
+        let op = step
+            .get("op")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let Some(map) = step.as_object_mut() else {
+            continue;
+        };
+        let caller = map
+            .get("args")
+            .and_then(|args| args.get("identitySeed"))
+            .cloned();
+        match op.as_str() {
+            "dac.deleteActorRelationship" => {
+                let args = map.get("args");
+                let target = args.and_then(|args| args.get("targetIdentitySeed"));
+                let relation = args
+                    .and_then(|args| args.get("relation"))
+                    .and_then(Value::as_str);
+                if caller.is_some()
+                    && target == caller.as_ref()
+                    && relation != Some("owner")
+                    && map.contains_key("expectError")
+                {
+                    map.shift_remove("expectError");
+                    map.insert(
+                        "expect".to_owned(),
+                        serde_json::json!({ "recordFound": true }),
+                    );
+                    left.extend(caller);
+                }
+            }
+            "dac.addActorRelationship"
+                if caller.as_ref().is_some_and(|caller| left.contains(caller))
+                    && map.contains_key("expect") =>
+            {
+                map.shift_remove("expect");
+                map.insert(
+                    "expectError".to_owned(),
+                    Value::String("failed to add document actor relationship with acp".to_owned()),
+                );
+                refused.push(at);
+            }
+            _ => {}
+        }
+    }
+    for at in refused.into_iter().rev() {
+        let next = steps
+            .get(at + 1)
+            .and_then(|step| step.get("op"))
+            .and_then(Value::as_str);
+        if next == Some("peer.awaitUpdate") {
+            steps.remove(at + 1);
+        }
     }
 }
 
@@ -351,6 +430,34 @@ mod tests {
             ]))]
         );
         assert!(apply("query.simple.any", &mut steps).is_empty());
+    }
+
+    #[test]
+    fn a_subjects_own_delete_succeeds_and_its_later_grants_are_refused() {
+        let delete = |relation: &str| {
+            json!({
+                "op": "dac.deleteActorRelationship",
+                "args": { "identitySeed": 2, "targetIdentitySeed": 2, "relation": relation },
+                "expectError": "failed to delete document actor relationship with acp",
+            })
+        };
+        let add = json!({
+            "op": "dac.addActorRelationship",
+            "args": { "identitySeed": 2, "targetIdentitySeed": 3, "relation": "reader" },
+            "expect": { "existedAlready": false },
+        });
+        let wait = json!({ "op": "peer.awaitUpdate", "args": {} });
+        let mut steps = vec![delete("admin"), add.clone(), wait];
+        assert_eq!(apply("acp.any", &mut steps).len(), 1);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0]["expect"], json!({ "recordFound": true }));
+        assert!(steps[0].get("expectError").is_none());
+        assert_eq!(
+            steps[1]["expectError"],
+            json!("failed to add document actor relationship with acp")
+        );
+        let mut owner = vec![delete("owner"), add];
+        assert!(apply("acp.any", &mut owner).is_empty());
     }
 
     #[test]

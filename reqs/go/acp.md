@@ -309,7 +309,7 @@ After the owner or a managing admin revokes `reader`, `updater` or `deleter`, th
 - **Parents:** ["go.acp.dac.relationship"]
 - **Go-Tests:** ["acp/dac/relationship/doc_actor/delete/with_manager_test.go::TestACP_AdminTriesToRevokeOwnersAccess_NotAllowedError", "acp/dac/relationship/doc_actor/delete/with_self_test.go::TestACP_AdminTriesToRevokeItsOwnAccess_NotAllowedError", "acp/dac/relationship/doc_actor/delete/with_self_test.go::TestACP_OwnerTriesToRevokeItsOwnAccess_NotAllowedError"]
 
-An admin revoking the owner's `owner` relation fails with `OPERATION_FORBIDDEN`; the owner revoking its own ownership, or an admin revoking its own `admin`, fails with `failed to delete document actor relationship with acp`.
+An admin revoking the owner's `owner` relation fails with `OPERATION_FORBIDDEN`; the owner revoking its own ownership fails with `failed to delete document actor relationship with acp`. Deviates from Go: an admin revoking its own `admin` succeeds (`recordFound: true`), and the admin then grants nothing (`failed to add document actor relationship with acp`), since a subject may always delete a relationship naming itself (`defra.acp.relationship_collection.leave`); Go refuses that delete with `failed to delete document actor relationship with acp`.
 
 # `go.acp.dac.p2p`: DAC across P2P replication
 

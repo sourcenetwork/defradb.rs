@@ -22,8 +22,17 @@ keep their names: `declared` is "the resource declares the relation and a
 non-owner manager rule names it"; `nodeAdmin` is "the requester is the current
 `administrator` of the exact `nodes` document the userset names".
 
+A delete of a relationship whose target is the requester itself, named as an
+actor, needs none of that: the relation only has to be declared (a subject
+may always leave, acp1.5 decision 77, `defra.acp.relationship_collection.leave`).
+`mayChange` is the whole check; `mayManage` is the part the bound test sends.
+
 What must never happen:
 * the owner is refused (`owner_allowed`);
+* a subject is refused a delete of a declared relationship naming itself
+  (`subject_leaves`), or a delete passes for someone who is neither owner, nor
+  manager, nor the target itself (`stranger_delete_denied`), or being the
+  target lets anyone add (`add_needs_management`);
 * a relation the resource does not declare, or only the owner manages, is
   changed by a non-owner (`undeclared_denied`);
 * a userset on another document gives authority (`foreign_node_denied`);
@@ -99,6 +108,43 @@ theorem node_owner_allowed (i : Input) (declared : i.declared = true)
 theorem node_admin_allowed (i : Input) (declared : i.declared = true)
     (same : i.sameNode = true) (admin : i.nodeAdmin = true) :
     mayManage i = true := by simp [mayManage, declared, same, admin]
+
+-- One change as `authorize_change` sees it: the facts above, whether it is a
+-- delete, whether its target is the requester itself as an actor, and whether
+-- the resource declares the relation at all.
+structure Change where
+  -- The management facts.
+  input : Input
+  -- The change deletes the relationship.
+  delete : Bool
+  -- The target is the requester itself, named as an actor.
+  self : Bool
+  -- The resource declares the relation.
+  named : Bool
+
+-- The whole check: a delete naming the requester itself on a declared
+-- relation, or the management rule.
+def mayChange (c : Change) : Bool :=
+  (c.delete && c.self && c.named) || mayManage c.input
+
+-- Promise: a subject may always delete a declared relationship naming itself.
+theorem subject_leaves (c : Change) (d : c.delete = true) (s : c.self = true)
+    (n : c.named = true) : mayChange c = true := by
+  -- The first disjunct holds.
+  simp [mayChange, d, s, n]
+
+-- Promise: a delete passes only for the owner, a manager, or the target itself.
+theorem stranger_delete_denied (c : Change) (m : mayManage c.input = false)
+    (s : c.self = false) : mayChange c = false := by
+  -- Neither disjunct holds.
+  simp [mayChange, m, s]
+
+-- Promise: being the target lets nobody add a relationship; an add needs
+-- the management rule.
+theorem add_needs_management (c : Change) (a : c.delete = false) :
+    mayChange c = mayManage c.input := by
+  -- The leave disjunct is false for an add.
+  simp [mayChange, a]
 
 -- The bound Rust test sends the facts of its cases as JSON and compares the
 -- answers with what the node decided.
