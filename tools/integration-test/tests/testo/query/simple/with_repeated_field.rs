@@ -1,6 +1,6 @@
 //! One field selected more than once, under different result keys.
 
-use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
+use integration_test::actions::{Actions, AddCollection, AddDoc, AddView, Request};
 use integration_test::m;
 use integration_test::scenario::{captures, Common};
 use integration_test::test_case::TestCase;
@@ -82,6 +82,14 @@ fn a_mutation_answers_a_field_under_two_aliases() {
             "mutation { add_Author(input: {name: \"Ann\", age: 30}) { a: name b: name } }",
             json!({ "add_Author": [{ "a": "Ann", "b": "Ann" }] }),
         ),
+        answers(
+            "mutation { update_Author(filter: {name: {_eq: \"Ann\"}}, input: {age: 31}) { a: age b: age } }",
+            json!({ "update_Author": [{ "a": 31, "b": 31 }] }),
+        ),
+        answers(
+            "mutation { upsert_Author(filter: {name: {_eq: \"Ann\"}}, add: {name: \"Ann\", age: 1}, update: {age: 32}) { a: age b: age } }",
+            json!({ "upsert_Author": [{ "a": 32, "b": 32 }] }),
+        ),
     ]);
 }
 
@@ -104,6 +112,25 @@ fn a_related_record_answers_a_field_under_two_aliases() {
         answers(
             "query { Book { author { a: name b: name } } }",
             json!({ "Book": [{ "author": { "a": "John", "b": "John" } }] }),
+        ),
+    ]);
+}
+
+#[test]
+#[mantra_macros::req_test("go.query.simple.select.alias")]
+fn a_view_over_two_aliases_of_a_field_answers_both() {
+    run(vec![
+        schema(),
+        author(),
+        AddView {
+            query: "Author { a: name b: name }".into(),
+            sdl: "type AuthorView @materialized(if: false) { a: String b: String }".into(),
+            ..Default::default()
+        }
+        .into(),
+        answers(
+            "query { AuthorView { a b } }",
+            json!({ "AuthorView": [{ "a": "John", "b": "John" }] }),
         ),
     ]);
 }
