@@ -11,10 +11,10 @@ use std::collections::BTreeMap;
 
 use cid::Cid;
 use defra_core::block::generate_cid_from_bytes;
-use defra_core::view_block::{GroupHeader, GroupShape, ViewItem};
+use defra_core::view_block::{GroupHeader, GroupShape, GroupingId, ViewItem};
 use prolly::Difference;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
-use storage::keys::view::{GroupingIdBytes, ViewPositionKey};
+use storage::keys::view::ViewPositionKey;
 
 use super::refusal::Refusal;
 use crate::tree::parse_tree_key;
@@ -30,7 +30,7 @@ pub struct ReceivedVersion {
     /// The header's bytes.
     pub header_bytes: Vec<u8>,
     /// The group's grouping ID.
-    pub grouping_id: GroupingIdBytes,
+    pub grouping_id: GroupingId,
     /// Its items, by output index: each CID and its bytes.
     pub items: Vec<(Cid, Vec<u8>)>,
 }
@@ -38,17 +38,17 @@ pub struct ReceivedVersion {
 /// One version being assembled.
 #[derive(Default)]
 struct Pending {
-    grouping_id: Option<GroupingIdBytes>,
+    grouping_id: Option<GroupingId>,
     header: Option<(GroupHeader, Vec<u8>)>,
     items: BTreeMap<u64, (Cid, Vec<u8>)>,
-    waiting: Vec<(Cid, Vec<u8>, GroupingIdBytes, u32)>,
+    waiting: Vec<(Cid, Vec<u8>, GroupingId, u32)>,
 }
 
 /// The versions of one pull, under one view definition.
 pub struct Assembly {
     definition: Cid,
     shape: GroupShape,
-    entries: RapidHashMap<Cid, (GroupingIdBytes, u32)>,
+    entries: RapidHashMap<Cid, (GroupingId, u32)>,
     pending: RapidHashMap<Cid, Pending>,
     refused: RapidHashMap<Cid, Refusal>,
     asked: RapidHashSet<Cid>,
@@ -182,7 +182,7 @@ impl Assembly {
         !self.refused.is_empty()
     }
 
-    fn header(&mut self, cid: Cid, bytes: Vec<u8>, position: Option<GroupingIdBytes>) {
+    fn header(&mut self, cid: Cid, bytes: Vec<u8>, position: Option<GroupingId>) {
         if self.refused.contains_key(&cid) {
             return;
         }
@@ -209,7 +209,7 @@ impl Assembly {
             );
         }
         let grouping_id = match header.grouping_id() {
-            Ok(id) => id.0,
+            Ok(id) => id,
             Err(error) => {
                 return self.refuse(
                     cid,
@@ -244,7 +244,7 @@ impl Assembly {
         &mut self,
         cid: Cid,
         bytes: Vec<u8>,
-        grouping_id: GroupingIdBytes,
+        grouping_id: GroupingId,
         index: u32,
     ) -> Option<Cid> {
         let item = match ViewItem::accept(&bytes) {
@@ -281,7 +281,7 @@ impl Assembly {
         header_cid: Cid,
         cid: Cid,
         bytes: Vec<u8>,
-        grouping_id: GroupingIdBytes,
+        grouping_id: GroupingId,
         index: u32,
     ) {
         let Some(pending) = self.pending.get_mut(&header_cid) else {
