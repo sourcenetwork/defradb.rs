@@ -11,16 +11,15 @@
 \* article at any time, signed by him or not signed at all; he cannot sign as
 \* Alice. The article itself may reach R before or after any chunk.
 \*
-\* R merges a chunk in a transaction. With the fix, the transaction reads
-\* whether the article has arrived and whether the chunk's signer may update
-\* it. A chunk whose article has not arrived waits; one whose signer may not
-\* update the article is refused for good. A local provider joins the
-\* transaction, so a grant or revoke that commits first aborts the merge and
-\* the merge runs again on the new state. A remote provider cannot join it:
-\* its signer check is made at the edge before the transaction, so a revoke
-\* committed after that check can leave the chunk with a signer who may no
-\* longer update the article. That staleness is the remote provider contract,
-\* not the local one.
+\* R judges the article's policy with its relationship log. R merges a chunk
+\* in a transaction, which reads whether the article has arrived and whether
+\* the chunk's signer may update it in R's log. A chunk whose article has not
+\* arrived waits; so does one whose signer may not update the article, as a
+\* document block waits for what it pins: a grant that arrives later may let
+\* it count, so nothing about a chunk is refused for good. The check runs in
+\* the merge's own transaction, so a grant or revoke that commits first
+\* aborts the merge and the merge runs again on the new state; a check made
+\* only before the transaction would go stale under a revoke.
 \*
 \* With the fix the writer signs a protected article's chunks, so each one
 \* names who made it, and R builds no chunk of a protected article itself: a
@@ -30,17 +29,26 @@
 \* What must never happen:
 \*   - R stores a chunk whose signer could not update the article when the
 \*     chunk merged (INV_NoRogueChunk);
-\*   - R refuses Alice's chunk for good (INV_WriterChunkKept);
+\*   - R refuses Alice's chunk for good (INV_WriterChunkKept), or any chunk:
+\*     a later grant may let it count (INV_NothingRefusedForGood);
 \*   - R holds Alice's chunk as two documents (INV_EachChunkOnce).
+\* What must happen: Alice's chunk is stored at R in the end
+\* (LIVE_WriterChunkStored).
 \*
 \* Code it models:
 \*   crates/database/db/src/merge/merge_handler/chunk_signer.rs  check_chunk_signer
-\*     (the parent and signer check, in the merge's transaction), parent_state
+\*     (the parent and signer check, in the merge's transaction; under a judged
+\*     policy a signer who may not update the parent fails the attempt with
+\*     SIGNER_WAITS instead of refusing the chunk), parent_state
 \*     (a parent not yet stored makes the chunk wait; read_hint validates only
 \*     the stored version and deletion marker), linked_parent (the source
 \*     link, decrypted when encrypted), prepare_chunk_merge
 \*     (a chunk whose parent has not arrived waits, indexed under the parent's
-\*     DocID; the signer check before the transaction, for a provider outside it)
+\*     DocID)
+\*   crates/database/db/src/merge/merge_handler/chunk_wait.rs  wait_for_signer_standing
+\*     (a chunk whose signer may not update the parent in the log waits,
+\*     indexed under the parent's DocID, and is re-driven when the parent's
+\*     valid blocks change and by the sweep)
 \*   crates/database/db/src/merge/governance/judge.rs  release_merged_composite
 \*     (the parent's first merge re-drives the chunks waiting for it)
 \*   crates/database/db/src/merge/merge_handler/protected_update.rs  check_signed_update
@@ -56,9 +64,9 @@
 \* write the same text apart each sign their own copy of its chunk, so a peer
 \* that gets both holds it twice, as with encrypted chunks in ChunkMerge.tla.
 \* A writer started without signing is the Red_Unsigned configuration: its
-\* chunks name nobody, so protected chunk replication is unavailable until the
-\* node signs. That is the documented consequence of --no-signing, not a
-\* rebuild fallback.
+\* chunks name nobody, so they wait at R for good and protected chunk
+\* replication is unavailable until the node signs (a collection under a
+\* policy requires signatures anyway).
 \* Who may read a chunk is ChunkRead.tla's, and a chunk's hash and immutability
 \* are ChunkMerge.tla's.
 \* Numbers and finite sets are all this model needs.
@@ -68,7 +76,8 @@ CONSTANTS
   CheckParent,   \* TRUE: a merge refuses a chunk whose signer may not update the article (the fix)
   Sign,          \* TRUE: the writer signs a protected article's chunks (the fix)
   WaitForParent, \* TRUE: a chunk whose article has not arrived waits instead of being refused (the fix)
-  Provider,      \* "Local": the merge reads the article and grants in its transaction | "Remote": the provider judges at the edge before it
+  KeepWaiting,   \* TRUE: a chunk whose signer may not update the article waits for a later grant (the log)
+  Provider,      \* "InTxn": the merge reads the article and the log in its transaction | "BeforeTxn": only before it
   Rebuild,       \* TRUE: R builds the chunks of a protected article itself (the bug)
   MaxFlips       \* how many grants and revokes of Bob's right R sees, at most
 
@@ -76,7 +85,8 @@ CONSTANTS
 ASSUME CheckParent \in BOOLEAN
 ASSUME Sign \in BOOLEAN
 ASSUME WaitForParent \in BOOLEAN
-ASSUME Provider \in {"Local", "Remote"}
+ASSUME KeepWaiting \in BOOLEAN
+ASSUME Provider \in {"InTxn", "BeforeTxn"}
 ASSUME Rebuild \in BOOLEAN
 \* The number of grants and revokes is a natural number.
 ASSUME MaxFlips \in Nat
@@ -160,21 +170,24 @@ FlipBob ==
 
 \* A merge of chunk d starts: it reads whether the article is here and who
 \* may update it.
-Begin ==
-  \E d \in inflight :                                       \* a chunk on its way
+BeginOf(d) ==
+    /\ d \in inflight                                       \* a chunk on its way
     /\ pending' = pending \cup {[doc |-> d, saw |-> updaters, here |-> arrived]}  \* what it read
     /\ inflight' = inflight \ {d}                           \* it is being merged
     /\ UNCHANGED <<arrived, updaters, flips, stored, rogue, refused>>  \* nothing else changes
 
+\* Some chunk's merge starts.
+Begin == \E d \in Docs : BeginOf(d)
+
 \* The merge decides on what it read. In its own transaction, a change to what
 \* it read since then aborts it, and the chunk goes back to wait for a re-run.
-Commit ==
-  \E p \in pending :                                        \* a merge mid-way
+CommitOf(p) ==
     LET d == p.doc                                          \* its chunk
         stale == p.saw # updaters \/ p.here # arrived       \* what it read has changed
         allowed == d.sig \in p.saw                          \* its signer may update, as it read
-        in_txn == Provider = "Local"                       \* whether the provider joins the transaction
-    IN /\ pending' = pending \ {p}                          \* the merge ends
+        in_txn == Provider = "InTxn"                       \* whether the check runs in the transaction
+    IN /\ p \in pending                                     \* a merge mid-way
+       /\ pending' = pending \ {p}                          \* the merge ends
        /\ IF in_txn /\ stale
           THEN \* The transaction aborts and the chunk is merged again later.
                /\ inflight' = inflight \cup {d}             \* back on its way
@@ -187,14 +200,24 @@ Commit ==
                ELSE /\ refused' = refused \cup {d}          \* refused for good
                     /\ UNCHANGED <<inflight, stored, rogue>>  \* nothing stored
           ELSE IF CheckParent /\ ~allowed
-          THEN \* The signer may not update the article: refused for good.
-               /\ refused' = refused \cup {d}               \* refused
-               /\ UNCHANGED <<inflight, stored, rogue>>     \* nothing stored
+          THEN \* The signer may not update the article: it waits for a later
+               \* grant, or (a node without the log) is refused for good.
+               IF KeepWaiting
+               THEN /\ inflight' = inflight \cup {d}        \* back on its way
+                    /\ UNCHANGED <<stored, rogue, refused>> \* nothing stored or refused
+               ELSE /\ refused' = refused \cup {d}          \* refused for good
+                    /\ UNCHANGED <<inflight, stored, rogue>>  \* nothing stored
           ELSE \* Stored. It is rogue when its signer may not update the article now.
                /\ stored' = stored \cup {d}                 \* R holds it
                /\ rogue' = IF d.sig \in updaters THEN rogue ELSE rogue \cup {d}  \* judged by now
                /\ UNCHANGED <<inflight, refused>>           \* nothing else
        /\ UNCHANGED <<arrived, updaters, flips>>            \* R's other state stays
+
+\* Some merge decides.
+Commit == \E p \in pending : CommitOf(p)
+
+\* A merge of chunk d decides.
+CommitDoc(d) == \E p \in pending : p.doc = d /\ CommitOf(p)
 
 \* Every step that can happen.
 Next ==
@@ -208,11 +231,24 @@ Next ==
 \* Start from Init and take any steps.
 Spec == Init /\ [][Next]_vars
 
+\* The same, where Alice's chunk is sent, the article arrives, and a merge of
+\* Alice's chunk that can start or decide does so in the end. Grants and
+\* revokes are bounded, so a merge stops being aborted by them.
+FairSpec == Spec
+  /\ WF_vars(AliceSends) /\ WF_vars(ParentArrives)
+  /\ WF_vars(BeginOf(AliceChunk)) /\ WF_vars(CommitDoc(AliceChunk))
+
 \* R never holds a chunk whose signer could not update the article when it merged.
 INV_NoRogueChunk == rogue = {}
 
 \* R never refuses Alice's chunk for good.
 INV_WriterChunkKept == AliceChunk \notin refused
+
+\* R refuses no chunk for good: a grant that arrives later may let it count.
+INV_NothingRefusedForGood == refused = {}
+
+\* Alice's chunk is stored at R in the end.
+LIVE_WriterChunkStored == <>(AliceChunk \in stored)
 
 \* R holds Alice's chunk as one document at most.
 INV_EachChunkOnce == Cardinality({d \in stored : d.text = "alice"}) <= 1
