@@ -11,6 +11,11 @@ on:
         required: false
         type: string
         default: sccache
+      next-solver:
+        description: "'true' compiles the Linux jobs with rustc's next trait solver (ci:next-solver)"
+        required: false
+        type: string
+        default: 'false'
 
 permissions:
   contents: read
@@ -114,6 +119,7 @@ jobs:
         uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ inputs.compiler-cache }}
+          next-solver: ${{ inputs.next-solver }}
           key: unit-${{ matrix.group }}
       - name: Start the Tart compiler cache
         if: inputs.os == 'macos-fred'

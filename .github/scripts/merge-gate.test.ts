@@ -127,6 +127,7 @@ function gateEnv(outputs: Scope): Record<string, string> {
     FULL: outputs.full,
     FAST: outputs.fast,
     HEAVY: outputs.heavy,
+    NEXT_SOLVER: outputs.next_solver,
     TREE: outputs.tree,
     RUN_TESTO: outputs.testo,
     RUN_GO: outputs.go,
@@ -355,6 +356,40 @@ test("a ci:<job> label runs that job alone, with only the builds it needs", asyn
     expect(outputs.single).toBe("true");
     for (const name of ["full", "testo", "go", "binaries"]) expect(outputs[name]).toBe("false");
   }
+});
+
+test("ci:next-solver is read from the pull request's labels only, and starts nothing", async () => {
+  const labelled = await scope("pull_request", [], { labels: ["ci:next-solver"] });
+  expect(labelled.next_solver).toBe("true");
+  expect(labelled.single).toBe("true");
+  for (const name of ["full", "testo", "go", "binaries"]) expect(labelled[name]).toBe("false");
+  // With ci:full the suite runs, and the label reaches its jobs.
+  const full = await scope("pull_request", [], { labels: ["ci:full", "ci:next-solver"] });
+  expect(full.next_solver).toBe("true");
+  expect(full.full).toBe("true");
+  expect((await scope("pull_request", [], { labels: ["ci:full"] })).next_solver).toBe("false");
+  // A middle stack member runs no suite, so its labels count for nothing.
+  const middle = await scope("pull_request", [], { labels: ["ci:full", "ci:next-solver"], prStack: { number: 9, position: 2, size: 3 }, base: "release/1.0" });
+  expect(middle.next_solver).toBe("false");
+  // The queue and the nightly read no labels, so they keep the default solver.
+  for (const eventName of ["merge_group", "schedule", "workflow_dispatch"]) {
+    expect((await scope(eventName as "merge_group", [], { labels: ["ci:next-solver"] })).next_solver).toBe("false");
+  }
+});
+
+test("a run built with the next solver stamps no tree for the queue to reuse", async () => {
+  const labels = ["ci:full", "ci:next-solver"];
+  const labelled = await scope("pull_request", [], { labels });
+  expect(labelled.heavy).toBe("true");
+  const run = gateRun(labelled);
+  expect(run.exitCode).toBe(0);
+  expect(run.stdout.toString()).not.toContain("Heavy suite passed");
+  expect(run.stdout.toString()).not.toContain("Code shape passed");
+  expect(run.stdout.toString()).toContain("::notice title=Next solver::");
+  // The same run without the label stamps its tree, and the queue reuses it.
+  const plain = gateRun(await scope("pull_request", [], { labels: ["ci:full"] }));
+  expect(plain.stdout.toString()).toContain("::notice title=Heavy suite passed::tree tested");
+  expect(plain.stdout.toString()).not.toContain("Next solver");
 });
 
 test("the nightly and a manual run still run the whole suite", async () => {
