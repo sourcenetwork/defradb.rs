@@ -5771,3 +5771,254 @@ fn a_set_block_on_a_held_active_lww_field_is_terminal() {
 fn a_set_block_on_a_held_inactive_lww_field_is_terminal() {
     workers::block_on(assert_set_block_on_lww_field_is_terminal(true)).unwrap();
 }
+
+/// How a set block fared: applied, retried, or refused for good as a bad
+/// block or as a block of another CRDT family.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SetVerdict {
+    Apply,
+    Retry,
+    TerminalBlock,
+    TerminalFamily,
+}
+
+const SAME: &str = "floats: [Float64!] @crdt(type: set)";
+const WRONG_KIND: &str = "floats: [Int!] @crdt(type: set)";
+const WRONG_FAMILY: &str = "floats: [Float64!]";
+const ABSENT: &str = "";
+
+/// Add `Items` with `declaration`, then, for a held inactive version, replace
+/// the field by what `active` declares. Returns the version a block names.
+async fn declare_set_items(handler: &DbMergeHandler, declaration: &str, active: &str) -> String {
+    let ambient = defra_core::RequestContext::ambient();
+    handler
+        .db()
+        .add_collection(
+            &ambient,
+            &format!("type Items {{ keep: Int {declaration} }}"),
+        )
+        .await
+        .unwrap();
+    let first = handler.db().get_collection("Items").unwrap().unwrap();
+    let mut patch = Vec::new();
+    if declaration == active {
+        patch.push(serde_json::json!({
+            "op": "add", "path": "/Items/Fields/-", "value": {"Name": "extra", "Kind": "Int"},
+        }));
+    } else {
+        if declaration != ABSENT {
+            patch.push(serde_json::json!({"op": "remove", "path": "/Items/Fields/floats"}));
+        }
+        let field = match active {
+            SAME => Some(("[Float64!]", "set")),
+            WRONG_KIND => Some(("[Int!]", "set")),
+            WRONG_FAMILY => Some(("[Float64!]", "lww")),
+            _ => None,
+        };
+        if let Some((kind, crdt)) = field {
+            patch.push(serde_json::json!({
+                "op": "add", "path": "/Items/Fields/-",
+                "value": {"Name": "floats", "Kind": kind, "Typ": crdt},
+            }));
+        }
+    }
+    let patch = serde_json::to_string(&patch).unwrap();
+    handler
+        .db()
+        .patch_collection(&ambient, &patch, None)
+        .await
+        .unwrap_or_else(|error| panic!("{declaration:?} -> {active:?}: {error}"));
+    let second = handler.db().get_collection("Items").unwrap().unwrap();
+    assert_ne!(second.version_id(), first.version_id());
+    first.version_id().to_string()
+}
+
+/// Every combination of the version a set block names, how that version and
+/// the active one declare the field, and whether the operation is valid.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_block_is_judged_by_its_own_version_and_lands_in_the_active_one() {
+    use SetVerdict::*;
+    // The block's own declaration, the active one when it differs in version,
+    // and the verdict on a valid, a malformed and an invalid operation. An
+    // unheld version has no declaration of its own.
+    let refused = [TerminalBlock; 3];
+    let other_family = [TerminalFamily; 3];
+    let applied = [Apply, TerminalBlock, TerminalBlock];
+    let nowhere_to_land = [Retry, TerminalBlock, TerminalBlock];
+    let mut cases = vec![
+        ("active", SAME, SAME, applied),
+        ("active", WRONG_KIND, WRONG_KIND, refused),
+        ("active", WRONG_FAMILY, WRONG_FAMILY, other_family),
+        ("active", ABSENT, ABSENT, [Retry; 3]),
+        ("unheld", SAME, SAME, applied),
+        (
+            "unheld",
+            WRONG_KIND,
+            WRONG_KIND,
+            [Retry, TerminalBlock, Retry],
+        ),
+        ("unheld", WRONG_FAMILY, WRONG_FAMILY, [Retry; 3]),
+        ("unheld", ABSENT, ABSENT, [Retry; 3]),
+        ("inactive", SAME, SAME, applied),
+        ("inactive", SAME, WRONG_KIND, nowhere_to_land),
+        ("inactive", SAME, WRONG_FAMILY, nowhere_to_land),
+        ("inactive", SAME, ABSENT, nowhere_to_land),
+    ];
+    for active in [SAME, WRONG_KIND, WRONG_FAMILY, ABSENT] {
+        cases.push(("inactive", WRONG_KIND, active, refused));
+        cases.push(("inactive", WRONG_FAMILY, active, other_family));
+        cases.push(("inactive", ABSENT, active, [Retry; 3]));
+    }
+    let element = |value: f64| {
+        ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Float64".into()),
+            ciborium::Value::Float(value),
+        )])
+    };
+    let operations = [
+        set_peer_operation("Float64", vec![element(2.0)]),
+        vec![0xff],
+        set_peer_operation("Float64", vec![element(f64::NAN)]),
+    ];
+    workers::block_on(async {
+        for (version, exact, active, verdicts) in cases {
+            for (operation, expected) in operations.iter().zip(verdicts) {
+                let (handler, blockstore) = make_handler();
+                let named = if version == "inactive" {
+                    declare_set_items(&handler, exact, active).await
+                } else {
+                    let sdl = format!("type Items {{ keep: Int {active} }}");
+                    handler
+                        .db()
+                        .add_collection(&defra_core::RequestContext::ambient(), &sdl)
+                        .await
+                        .unwrap();
+                    let held = handler.db().get_collection("Items").unwrap().unwrap();
+                    match version {
+                        "unheld" => "unknown-schema-version".to_string(),
+                        _ => held.version_id().to_string(),
+                    }
+                };
+                let collection = handler.db().get_collection("Items").unwrap().unwrap();
+                let mut doc = Document::new(collection.schema_arc());
+                doc.set("keep", NormalValue::Int(1)).unwrap();
+                doc.set_collection_version_id(collection.version_id());
+                let (doc_id, _short_id, created) =
+                    create_doc_locally(&handler, &collection, &mut doc).await;
+                let doc_id = doc_id.to_string();
+                let metadata = BlockMetadata::normal(
+                    &doc_id,
+                    collection.collection_id(),
+                    "did:key:z6MkrSetMerge",
+                    Some("peer"),
+                    false,
+                );
+                let (cid, block, payload) =
+                    add_set_peer(&blockstore, named, created.cid, 2, operation.clone()).await;
+                let verdict = match handler
+                    .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                    .await
+                {
+                    Ok(MergeOutcome::Merged { .. }) => Apply,
+                    Ok(outcome) => panic!("{version} {exact:?} {active:?}: {outcome:?}"),
+                    Err(error) => {
+                        let error = MergeError::from(error);
+                        match (handler.error_disposition(&error), &error) {
+                            (MergeErrorDisposition::Retryable, _) => Retry,
+                            (_, MergeError::BlockDecode(_)) => TerminalBlock,
+                            (_, MergeError::UnsupportedDelta(_)) => TerminalFamily,
+                            _ => panic!("{version} {exact:?} {active:?}: {error}"),
+                        }
+                    }
+                };
+                assert_eq!(
+                    verdict, expected,
+                    "{version} block, own {exact:?}, active {active:?}, {operation:x?}"
+                );
+            }
+        }
+    })
+    .unwrap();
+}
+
+/// A block of any other family is judged by the active declaration, also when
+/// it names a held version that does not declare the field.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_text_block_naming_an_older_version_does_not_land_on_an_lww_field() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        let ambient = defra_core::RequestContext::ambient();
+        handler
+            .db()
+            .add_collection(&ambient, "type Items { keep: Int }")
+            .await
+            .unwrap();
+        let old = handler.db().get_collection("Items").unwrap().unwrap();
+        handler
+            .db()
+            .patch_collection(
+                &ambient,
+                r#"[{"op":"add","path":"/Items/Fields/-","value":{"Name":"x","Kind":"String"}}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        let active = handler.db().get_collection("Items").unwrap().unwrap();
+        let mut doc = Document::new(active.schema_arc());
+        doc.set("keep", NormalValue::Int(1)).unwrap();
+        doc.set_collection_version_id(active.version_id());
+        let (doc_id, _short_id, created) = create_doc_locally(&handler, &active, &mut doc).await;
+        let doc_id = doc_id.to_string();
+        let field = Block::new(
+            CrdtDelta::Text(TextDeltaPayload {
+                field_name: "x".into(),
+                collection_version_id: old.version_id().to_string(),
+                priority: 2,
+                data: vec![0xff],
+            }),
+            vec![created.cid],
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        blockstore
+            .put(&field_cid, &field.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let payload = CompositeDeltaPayload {
+            collection_version_id: old.version_id().to_string(),
+            priority: 2,
+            status: 1,
+        };
+        let composite = Block::new(
+            CrdtDelta::Composite(payload.clone()),
+            vec![created.cid],
+            vec![DAGLink::new("x", field_cid)],
+        );
+        let cid = composite.generate_cid().unwrap();
+        blockstore
+            .put(&cid, &composite.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let metadata = BlockMetadata::normal(
+            &doc_id,
+            active.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+        let error = MergeError::from(
+            handler
+                .process_composite_delta(&cid, &composite, &payload, &metadata, false, 0)
+                .await
+                .unwrap_err(),
+        );
+        assert!(matches!(error, MergeError::UnsupportedDelta(_)), "{error}");
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Terminal
+        );
+    })
+    .unwrap();
+}
