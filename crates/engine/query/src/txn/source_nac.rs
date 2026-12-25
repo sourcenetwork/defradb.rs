@@ -7,7 +7,7 @@ use crate::error::TransactionError;
 use crate::prepared::PreparedInputMemo;
 
 /// One independently removable edge in a node permission's source graph.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourcePermission {
     pub permission: String,

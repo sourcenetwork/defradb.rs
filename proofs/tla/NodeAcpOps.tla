@@ -78,7 +78,7 @@
 \*                                          NAC on, identity, a target given, the
 \*                                          relation, the target, then the change,
 \*                                          all in one try's scope
-\*   (not modelled) crates/surfaces/http/src/handlers/nac.rs validate_add_relationship:
+\*   (not modelled) crates/database/db/src/client/serve/node_access.rs check_added:
 \*     the batch route, which Go does not have, checks each entry's target and
 \*     relation before any write, so ahead of the identity; every
 \*     single-relationship route keeps the order above

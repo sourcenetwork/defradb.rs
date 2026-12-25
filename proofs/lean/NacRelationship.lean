@@ -18,8 +18,8 @@ Rust owners:
 
 Every route that changes one relationship (HTTP, the CLI, FFI, the embedded
 node) reaches `decide`, so this order holds for all of them. The one exception
-is the batch HTTP route, which Go does not have: crates/surfaces/http/src/handlers/nac.rs
-validate_add_relationship checks each entry's target and relation before any
+is the batch over HTTP and P2P, which Go does not have: crates/database/db/src/client/serve/node_access.rs
+check_added checks each entry's target and relation before any
 of the batch is written, and so before the identity.
 -/
 

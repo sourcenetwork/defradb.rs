@@ -15,7 +15,8 @@
 \*   - outside development mode, anything runs while NAC is off or was never
 \*     set up, whoever asks: a stranger, the NAC owner, the node's own identity;
 \*   - a request is refused as "not served" while NAC was on;
-\*   - a peer makes itself the owner of a node whose NAC was never set up;
+\*   - a peer makes itself the owner of a node whose NAC was never set up, in
+\*     development mode either;
 \*   - a token made for another node is accepted;
 \*   - a request without a token runs as the node itself;
 \*   - the node signs a remote caller's write with its own key;
@@ -33,8 +34,9 @@
 \*   crates/surfaces/p2p-adapter/src/rpc/dispatch.rs RpcService: its context
 \*     (Resolve: the identity is the token's or no one's, with no signer) and
 \*     its run (Decide to Commit);
-\*   crates/surfaces/p2p-adapter/src/rpc/schema.rs run_schema (the same run for
-\*     the collection, index, lens and view operations: each calls the function
+\*   crates/surfaces/p2p-adapter/src/rpc/schema.rs run_schema and access.rs
+\*     run_access (the same run for the collection, index, lens, view and
+\*     access control operations: each calls the function
 \*     HTTP calls, which asks its permission in the transaction or read snapshot
 \*     of its own work, so the check does not rest on the serving rule alone);
 \*   crates/building-blocks/identity/src/auth/authenticate.rs
@@ -44,6 +46,8 @@
 \*     outside a transaction), DB::check_node_permissions_in_txn (Decide and
 \*     Commit in the write's own) and DB::require_node_acp_in_txn (the same for an
 \*     operation no permission guards);
+\*   crates/database/db/src/client/serve/node_access.rs enable_node_acp (the
+\*     "setup" request, which never writes);
 \*   crates/database/db/src/nac/toggle.rs NacManager::re_enable_as (the "renew"
 \*     request).
 \* For a request that carries RequestContext::with_node_acp_required, the three
@@ -67,7 +71,7 @@ CONSTANTS
 \*   Startup       the serving rule remembers the status the node started with
 \*   NodeFirst     the node's own identity is let through before the status is read
 \*   OpenSkips     an operation with no permission of its own skips the serving rule
-\*   EnableSkips   setting NAC up skips the serving rule
+\*   SetupClaims   a peer that asks to set NAC up where it never was becomes its owner
 \*   RenewSkips    switching NAC on again skips the serving rule
 \*   RenewByAnyone switching NAC on again asks for no permission
 \*   RenewByOwner  the node's own identity cannot switch NAC on again
@@ -82,7 +86,7 @@ CONSTANTS
 \*   Undo          cutting the stream takes back a commit
 \*   ReplyByPeer   an answer goes to any waiting stream of the same peer
 \*   NoForward     the forwarding node sends for anyone
-Bugs == {"None", "Split", "Startup", "NodeFirst", "OpenSkips", "EnableSkips", "RenewSkips",
+Bugs == {"None", "Split", "Startup", "NodeFirst", "OpenSkips", "SetupClaims", "RenewSkips",
          "RenewByAnyone", "RenewByOwner", "StatusOnly",
          "IgnoreGrants", "AnyAudience",
          "AnonAsNode", "NodeSigns", "EdgeOnly", "EffectFirst", "PerPart", "Undo", "ReplyByPeer", "NoForward"}
@@ -105,7 +109,7 @@ PeerOf(r) == IF r \in {"admin", "other"} THEN "orch" ELSE r
 TokenOf(r) == IF r = "anon" THEN "none" ELSE IF r = "other" THEN "other" ELSE "target"
 \* The identity a token names.
 IdOf(r) == IF r \in {"admin", "other", "renew"} THEN "orch" ELSE IF r \in {"self", "restore"} THEN "node" ELSE "stranger"
-\* What is asked: "write" needs an admin permission, "open" needs none, "setup" sets NAC up,
+\* What is asked: "write" needs an admin permission, "open" needs none, "setup" asks for NAC to be set up,
 \* "renew" switches it on again.
 KindOf(r) == IF r \in {"open", "barred"} THEN "open" ELSE IF r = "setup" THEN "setup"
              ELSE IF r \in {"renew", "restore", "intruder"} THEN "renew" ELSE "write"
@@ -155,7 +159,6 @@ Served(r) ==
      ELSE status = "on"                                        \* the rule: NAC is on, in this read
   \/ (Bug = "NodeFirst" /\ Resolve(r) = "node")                \* RED: the node's identity goes first
   \/ (Bug = "OpenSkips" /\ KindOf(r) = "open")                 \* RED: nothing to check, so no check
-  \/ (Bug = "EnableSkips" /\ KindOf(r) = "setup")              \* RED: setting NAC up is let through
   \/ (Bug = "RenewSkips" /\ KindOf(r) = "renew")               \* RED: so is switching it on again
 
 \* Whether an identity may do what is asked, as the ordinary check answers:
@@ -163,7 +166,9 @@ Served(r) ==
 \* every identity NAC gives the permission to, a holder of a grant included.
 Holds(who, kind) ==
   CASE kind = "open" -> TRUE                                   \* no permission guards it
-    [] kind = "setup" -> status = "unset"                      \* NAC is set up only once
+    [] kind = "setup" -> /\ who # "anon"                       \* someone has to ask
+                         /\ \/ status = "on"                   \* it is on already: nothing to change
+                            \/ (Bug = "SetupClaims" /\ status = "unset")  \* RED: the first who asks gets it
     [] kind = "renew" -> /\ status = "off"                 \* only what is off is switched on again,
                       /\ \/ who = "node" /\ Bug # "RenewByOwner"  \* by the node (RED: not by it)
                          \/ who = owner                \* or by the owner, whom NAC still knows
@@ -202,7 +207,7 @@ ReadGate(r) ==
   /\ UNCHANGED <<status, owner, changes, ranAs, seen, asOwner, pending, durable, under, committed, signer, replyTo>>
 
 \* The target decides, on one read of NAC: the serving rule, the token, the
-\* permission. Setting NAC up, or on again, takes effect with the decision, in one transaction.
+\* permission. Switching NAC on again takes effect with the decision, in one transaction.
 Decide(r) ==
   /\ phase[r] = IF Bug = "Split" THEN "checked" ELSE "sent"  \* it arrived
   /\ LET who == Resolve(r)                                   \* who asks
@@ -210,11 +215,11 @@ Decide(r) ==
                 ELSE IF ~Served(r) THEN "notServed"          \* then the serving rule
                 ELSE IF Holds(who, KindOf(r)) THEN "allowed" ELSE "denied"  \* then the permission
          renews == out = "allowed" /\ KindOf(r) = "renew"                   \* NAC is on again
-         sets == out = "allowed" /\ KindOf(r) = "setup" /\ who # "anon"     \* NAC gets an owner
+         sets == out = "allowed" /\ KindOf(r) = "setup" /\ status = "unset"  \* RED: a new owner
      IN /\ phase' = [phase EXCEPT ![r] = out]                \* the outcome
         /\ ranAs' = IF out = "allowed" THEN [ranAs EXCEPT ![r] = who] ELSE ranAs  \* who it runs as
         /\ status' = IF sets \/ renews THEN "on" ELSE status           \* NAC is on from here
-        /\ owner' = IF sets THEN who ELSE owner              \* and the caller owns it
+        /\ owner' = IF sets THEN who ELSE owner              \* RED: and the caller owns it
         /\ asOwner' = [asOwner EXCEPT ![r] = who = owner]    \* whether NAC's owner asked
   /\ seen' = [seen EXCEPT ![r] = status]                     \* the status the decision read
   /\ UNCHANGED <<changes, gate, pending, durable, under, committed, signer, replyTo>>
@@ -231,8 +236,9 @@ Write(r, p) ==
        ELSE pending' = [pending EXCEPT ![r] = @ \cup {p}] /\ UNCHANGED durable
   /\ UNCHANGED <<phase, status, owner, changes, gate, ranAs, seen, asOwner, under, committed, signer, replyTo>>
 
-\* Whether what was decided for a request still holds. Setting NAC up, or on again,
-\* landed with its own decision, so nothing is left to decide anew.
+\* Whether what was decided for a request still holds. Switching NAC on
+\* again landed with its own decision, and asking for it where it is on changes
+\* nothing, so nothing is left to decide anew.
 \* RED StatusOnly asks the serving rule again, and not the permission.
 StillAllowed(r) == \/ KindOf(r) \in {"setup", "renew"}
                    \/ Served(r) /\ (Holds(ranAs[r], KindOf(r)) \/ Bug = "StatusOnly")
@@ -360,8 +366,8 @@ INV_CommittedUnderNac == \A r \in Reqs : committed[r] => (DevMode \/ under[r] = 
 \* "Not served" is answered only outside development mode, while NAC is not on.
 INV_RefusedOnlyWhenOff == \A r \in Reqs : phase[r] = "notServed" => (~DevMode /\ seen[r] # "on")
 
-\* Outside development mode, no peer ever becomes the owner of NAC.
-INV_NoPeerClaimsNode == DevMode \/ owner \in {"none", "orch"}
+\* No peer ever becomes the owner of NAC, in development mode either.
+INV_NoPeerClaimsNode == owner \in {"none", "orch"}
 
 \* A token counts only if it was made for this node.
 INV_AudienceIsTarget == \A r \in Reqs : Allowed(r) => TokenOf(r) # "other"
