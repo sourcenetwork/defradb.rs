@@ -21,7 +21,7 @@ serde_ipld_dagcbor.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-fastcdc = "3.2.1"
+fastcdc = "5.0.0"
 mantra-macros = "0.9"
 proptest.workspace = true
 rapidhash.workspace = true
