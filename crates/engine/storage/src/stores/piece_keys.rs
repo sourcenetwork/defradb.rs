@@ -50,10 +50,11 @@ pub fn list_key(cid_bytes: &[u8]) -> Vec<u8> {
 }
 
 /// The key a sealed value's piece key is stored under, `cid_bytes` its root's CID.
-pub fn seal_key(cid_bytes: &[u8]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(1 + cid_bytes.len());
+pub fn seal_key(cid_bytes: &[u8], key_id: &[u8; 32]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(1 + cid_bytes.len() + key_id.len());
     key.push(SEAL);
     key.extend_from_slice(cid_bytes);
+    key.extend_from_slice(key_id);
     key
 }
 
@@ -63,6 +64,7 @@ mod tests {
     use crate::namespace::Namespace;
 
     const CID: &[u8] = b"\x01\x55\x1e\x20\x00\x01\x02\x03";
+    const KEY_ID: [u8; 32] = [0xab; 32];
 
     /// No part key is a piece key: the part prefix outlasts the piece's.
     #[test]
@@ -77,7 +79,10 @@ mod tests {
         }
         assert_ne!(piece_part_key(CID, 1), piece_key(CID));
         assert_eq!(list_key(CID), [b"l".as_slice(), CID].concat());
-        assert_eq!(seal_key(CID), [b"k".as_slice(), CID].concat());
+        assert_eq!(
+            seal_key(CID, &KEY_ID),
+            [b"k".as_slice(), CID, &KEY_ID].concat()
+        );
     }
 
     /// A piece and a part key sit in no namespace, so no namespace-scoped pass
@@ -98,7 +103,7 @@ mod tests {
             piece_key(CID),
             piece_part_key(CID, 1),
             list_key(CID),
-            seal_key(CID),
+            seal_key(CID, &KEY_ID),
         ] {
             for namespace in namespaces {
                 assert_ne!(

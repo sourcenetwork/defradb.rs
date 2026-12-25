@@ -15,6 +15,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::Result;
 
+/// Keeps a key's fingerprint apart from any other BLAKE3 hash of its bytes.
+const KEY_ID_CONTEXT: &str = "defradb 2026-12-25 blob piece key id";
+
 /// The AES-256 key an encrypted value's pieces are sealed with.
 #[derive(Clone, PartialEq, Eq, Hash, zeroize::ZeroizeOnDrop)]
 pub struct PieceKey([u8; 32]);
@@ -27,6 +30,10 @@ impl PieceKey {
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
+
+    pub fn id(&self) -> KeyId {
+        KeyId(blake3::derive_key(KEY_ID_CONTEXT, &self.0))
+    }
 }
 
 impl std::fmt::Debug for PieceKey {
@@ -35,12 +42,114 @@ impl std::fmt::Debug for PieceKey {
     }
 }
 
+/// Names a piece key without revealing it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyId([u8; 32]);
+
+impl KeyId {
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Strict, so one id has one text.
+    fn from_lower_hex(text: &str) -> Option<Self> {
+        if text.len() != 64 {
+            return None;
+        }
+        let mut bytes = [0u8; 32];
+        let (pairs, _) = text.as_bytes().as_chunks::<2>();
+        for (index, pair) in pairs.iter().enumerate() {
+            let high = lower_hex_digit(pair[0])?;
+            let low = lower_hex_digit(pair[1])?;
+            bytes[index] = high << 4 | low;
+        }
+        Some(Self(bytes))
+    }
+}
+
+fn lower_hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+impl fmt::Display for KeyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl fmt::Debug for KeyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "KeyId({self})")
+    }
+}
+
+/// What a sealed value's key is stored under. The key id is part of it, so a
+/// forged block cannot put a wrong key in the right one's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SealRef {
+    pub root: ListRoot,
+    pub key: KeyId,
+}
+
+impl fmt::Display for SealRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.root.to_cid(), self.key)
+    }
+}
+
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+pub enum SealRefError {
+    /// No `.` separates the root from the key id.
+    #[error("seal reference {0} has no '.' between its root and key id")]
+    MissingDot(String),
+    /// The root's text is not a CID that names a piece list.
+    #[error("seal reference root {0} is not a piece list root CID")]
+    NotListRoot(String),
+    /// The key id is not 64 lowercase hex digits.
+    #[error("seal reference key id {0} is not 64 lowercase hex digits")]
+    BadKeyId(String),
+}
+
+impl std::str::FromStr for SealRef {
+    type Err = SealRefError;
+
+    fn from_str(text: &str) -> std::result::Result<Self, Self::Err> {
+        let (root, key) = text
+            .split_once('.')
+            .ok_or_else(|| SealRefError::MissingDot(text.to_owned()))?;
+        let cid = Cid::try_from(root).map_err(|_| SealRefError::NotListRoot(root.to_owned()))?;
+        let root =
+            ListRoot::from_cid(&cid).map_err(|_| SealRefError::NotListRoot(root.to_owned()))?;
+        let key =
+            KeyId::from_lower_hex(key).ok_or_else(|| SealRefError::BadKeyId(key.to_owned()))?;
+        Ok(Self { root, key })
+    }
+}
+
 /// The root of a piece list over sealed bytes, with the key that opens them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SealedPieces {
-    pub root: ListRoot,
+    seal: SealRef,
     /// Absent in a value read from JSON, which never shows the key.
-    pub key: Option<PieceKey>,
+    key: Option<PieceKey>,
+}
+
+impl SealedPieces {
+    pub fn seal(&self) -> SealRef {
+        self.seal
+    }
+
+    pub fn root(&self) -> ListRoot {
+        self.seal.root
+    }
+
+    pub fn key(&self) -> Option<&PieceKey> {
+        self.key.as_ref()
+    }
 }
 
 /// Where a Blob's bytes are.
@@ -102,8 +211,20 @@ impl std::hash::Hash for BlobValue {
 }
 
 impl BlobBody {
-    pub fn sealed(root: ListRoot, key: Option<PieceKey>) -> Self {
-        Self::Sealed(Box::new(SealedPieces { root, key }))
+    pub fn sealed(root: ListRoot, key: PieceKey) -> Self {
+        let seal = SealRef {
+            root,
+            key: key.id(),
+        };
+        Self::Sealed(Box::new(SealedPieces {
+            seal,
+            key: Some(key),
+        }))
+    }
+
+    /// For a value read back without its key.
+    pub fn sealed_ref(seal: SealRef) -> Self {
+        Self::Sealed(Box::new(SealedPieces { seal, key: None }))
     }
 }
 
@@ -226,7 +347,7 @@ impl BlobValue {
                 let root = ListRoot::from_cid(&root)
                     .map_err(|_| BlobValueError::NotBlobHash(root.to_string()))?;
                 match key {
-                    Some(key) => BlobBody::sealed(root, Some(key)),
+                    Some(key) => BlobBody::sealed(root, key),
                     None => BlobBody::Pieces(root),
                 }
             }
@@ -267,15 +388,22 @@ impl BlobValue {
     pub fn pieces_root(&self) -> Option<ListRoot> {
         match &self.body {
             BlobBody::Pieces(root) => Some(*root),
-            BlobBody::Sealed(sealed) => Some(sealed.root),
+            BlobBody::Sealed(sealed) => Some(sealed.root()),
             BlobBody::Inline(_) | BlobBody::Identity => None,
+        }
+    }
+
+    pub fn seal(&self) -> Option<SealRef> {
+        match &self.body {
+            BlobBody::Sealed(sealed) => Some(sealed.seal()),
+            _ => None,
         }
     }
 
     /// The key that seals a value's pieces, when it carries one.
     pub fn sealed_key(&self) -> Option<&PieceKey> {
         match &self.body {
-            BlobBody::Sealed(sealed) => sealed.key.as_ref(),
+            BlobBody::Sealed(sealed) => sealed.key(),
             _ => None,
         }
     }
@@ -392,7 +520,7 @@ impl Serialize for BlobValue {
             }
             .serialize(serializer),
             BlobBody::Sealed(sealed) => {
-                let Some(key) = &sealed.key else {
+                let Some(key) = sealed.key() else {
                     return Err(serde::ser::Error::custom(
                         "a sealed blob cannot be written without its key",
                     ));
@@ -400,7 +528,7 @@ impl Serialize for BlobValue {
                 SealedFields {
                     hash,
                     size: self.id.size(),
-                    pieces: sealed.root.to_cid(),
+                    pieces: sealed.root().to_cid(),
                     key,
                 }
                 .serialize(serializer)
@@ -445,7 +573,7 @@ impl<'de> Deserialize<'de> for BlobValue {
                     serde::de::Error::custom(BlobValueError::NotBlobHash(pieces.to_string()))
                 })?;
                 match key {
-                    Some(key) => BlobBody::sealed(root, Some(key)),
+                    Some(key) => BlobBody::sealed(root, key),
                     None => BlobBody::Pieces(root),
                 }
             }
@@ -706,11 +834,20 @@ mod tests {
         assert_eq!(keys, ["hash", "size"]);
     }
 
+    const DEFAULT_KEY: [u8; 32] = [7u8; 32];
+
+    fn seal() -> SealRef {
+        SealRef {
+            root: ListRoot::of(b"talk.wav"),
+            key: PieceKey::new(DEFAULT_KEY).id(),
+        }
+    }
+
     fn sealed() -> BlobValue {
         let inline = inline();
         BlobValue::with_body(
             inline.id(),
-            BlobBody::sealed(ListRoot::of(b"talk.wav"), Some(PieceKey::new([7u8; 32]))),
+            BlobBody::sealed(ListRoot::of(b"talk.wav"), PieceKey::new(DEFAULT_KEY)),
         )
         .expect("a root names any value")
     }
@@ -810,13 +947,70 @@ mod tests {
 
     #[test]
     fn writing_a_sealed_value_without_a_key_fails() {
-        let value = BlobValue::with_body(
-            inline().id(),
-            BlobBody::sealed(ListRoot::of(b"talk.wav"), None),
-        )
-        .expect("a root names any value");
+        let value = BlobValue::with_body(inline().id(), BlobBody::sealed_ref(seal()))
+            .expect("a root names any value");
+        assert_eq!(value.sealed_key(), None);
+        assert_eq!(value.seal(), Some(seal()));
         assert!(value.to_cbor().is_err());
         assert!(crate::cbor::to_vec(&value).is_err());
+    }
+
+    #[test]
+    fn a_sealed_value_names_its_root_and_key_fingerprint() {
+        assert_eq!(sealed().seal(), Some(seal()));
+        assert_eq!(
+            seal().key.as_bytes(),
+            &blake3::derive_key(KEY_ID_CONTEXT, &DEFAULT_KEY)
+        );
+    }
+
+    #[test]
+    fn a_seal_ref_text_round_trips() {
+        let seal = seal();
+        let text = seal.to_string();
+        assert_eq!(
+            text,
+            format!("{}.{}", ListRoot::of(b"talk.wav").to_cid(), seal.key)
+        );
+        assert_eq!(text.parse::<SealRef>().expect("a seal ref"), seal);
+    }
+
+    #[test]
+    fn a_seal_ref_text_refuses_each_bad_shape() {
+        let seal = seal();
+        let root = seal.root.to_cid().to_string();
+        let id = seal.key.to_string();
+        assert_eq!(id.len(), 64);
+        for bad in [root.clone(), format!("{root}{id}"), String::new()] {
+            assert!(
+                matches!(bad.parse::<SealRef>(), Err(SealRefError::MissingDot(_))),
+                "{bad}"
+            );
+        }
+        let piece = crate::PieceHash::of(b"a piece").to_cid().to_string();
+        for bad in [piece, "not-a-cid".to_owned()] {
+            assert!(
+                matches!(
+                    format!("{bad}.{id}").parse::<SealRef>(),
+                    Err(SealRefError::NotListRoot(_))
+                ),
+                "{bad}"
+            );
+        }
+        for bad in [
+            id[..63].to_owned(),
+            format!("{id}0"),
+            id.to_uppercase(),
+            "g".repeat(64),
+        ] {
+            assert!(
+                matches!(
+                    format!("{root}.{bad}").parse::<SealRef>(),
+                    Err(SealRefError::BadKeyId(_))
+                ),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

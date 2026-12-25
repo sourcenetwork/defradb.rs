@@ -7,7 +7,7 @@
 //! pieces never hold the plain value; the value's id stays over the plain bytes.
 
 use defra_core::blob::PieceKey;
-use defra_core::{BlobBody, BlobValue, RequestContext};
+use defra_core::{BlobBody, BlobValue, RequestContext, SealRef};
 use document::{Document, NormalValue};
 use pieces::{PieceSizes, PieceWriter};
 use rapidhash::RapidHashSet;
@@ -21,7 +21,7 @@ use crate::database::DB;
 ///
 /// `sealed` names the fields whose block will be encrypted: their pieces and
 /// list are over sealed bytes and carry the key that seals them. A value that
-/// arrived sealed without its key takes the key stored for its root.
+/// arrived sealed without its key takes the key stored for its seal.
 ///
 /// The puts are blind and content-addressed, so running this twice for one
 /// value writes nothing the second time. Callers run it before the transaction
@@ -43,8 +43,8 @@ pub(crate) async fn cut_blobs(
         };
         let id = blob.id();
         let (body, written) = match blob.body() {
-            BlobBody::Sealed(held) if held.key.is_none() => (
-                BlobBody::sealed(held.root, Some(stored_key(db, held.root).await?)),
+            BlobBody::Sealed(held) if held.key().is_none() => (
+                BlobBody::sealed(held.root(), stored_key(db, held.seal()).await?),
                 None,
             ),
             BlobBody::Inline(bytes) if !pieces::is_inline(bytes.len() as u64) => {
@@ -58,7 +58,7 @@ pub(crate) async fn cut_blobs(
                         .map_err(|error| {
                             crate::error::storage_query_error(error.into(), "write sealed key")
                         })?;
-                    (BlobBody::sealed(root, Some(key)), Some(root))
+                    (BlobBody::sealed(root, key), Some(root))
                 } else {
                     let root = cut(db, settings, bytes).await?;
                     (BlobBody::Pieces(root), Some(root))
@@ -184,15 +184,13 @@ pub(crate) async fn sealed_on_stored_update(
 }
 
 /// The key of a sealed value read back without it.
-async fn stored_key(db: &DB, root: pieces::ListRoot) -> query::error::Result<PieceKey> {
+async fn stored_key(db: &DB, seal: SealRef) -> query::error::Result<PieceKey> {
     db.piece_store()
-        .seal(root)
+        .seal(seal)
         .await
         .map_err(|error| crate::error::storage_query_error(error.into(), "read sealed key"))?
         .ok_or_else(|| {
-            query::error::QueryError::execution(format!(
-                "no key is stored for sealed value {root:?}"
-            ))
+            query::error::QueryError::execution(format!("no key is stored for sealed value {seal}"))
         })
 }
 

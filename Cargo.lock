@@ -3056,6 +3056,7 @@ name = "defra-core"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "blake3",
  "bytes",
  "ciborium",
  "cid",

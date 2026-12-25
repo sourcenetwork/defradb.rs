@@ -802,10 +802,10 @@ pub fn blob_to_json(blob: &defra_core::BlobValue) -> serde_json::Value {
     );
     obj.insert("size".to_string(), serde_json::Value::from(blob.size()));
     if blob.is_sealed() {
-        if let Some(root) = blob.pieces_root() {
+        if let Some(seal) = blob.seal() {
             obj.insert(
                 "sealed".to_string(),
-                serde_json::Value::String(root.to_cid().to_string()),
+                serde_json::Value::String(seal.to_string()),
             );
         }
     } else {
@@ -858,20 +858,22 @@ fn blob_from_json(
     {
         return None;
     }
-    let (is_sealed, root) = match (pieces, sealed) {
-        (Some(pieces), None) => (false, pieces),
-        (None, Some(sealed)) => (true, sealed),
+    let (sealed, root) = match (pieces, sealed) {
+        (Some(pieces), None) => (None, Some(pieces)),
+        (None, Some(sealed)) => (Some(sealed.parse::<defra_core::SealRef>().ok()?), None),
         (None, None) => return defra_core::BlobValue::from_identity(hash, size, bytes),
         _ => return None,
     };
-    // A pieces value keeps its root, so the bytes stay findable behind it.
-    let root = cid::Cid::try_from(root).ok()?;
-    let root = defra_core::ListRoot::from_cid(&root).ok()?;
     let identity = defra_core::BlobValue::from_identity(hash, size, None)?;
-    let body = if is_sealed {
-        defra_core::BlobBody::sealed(root, None)
-    } else {
-        defra_core::BlobBody::Pieces(root)
+    let body = match (sealed, root) {
+        (Some(seal), None) => defra_core::BlobBody::sealed_ref(seal),
+        (None, Some(root)) => {
+            // A pieces value keeps its root, so the bytes stay findable behind it.
+            let root = cid::Cid::try_from(root).ok()?;
+            let root = defra_core::ListRoot::from_cid(&root).ok()?;
+            defra_core::BlobBody::Pieces(root)
+        }
+        _ => return None,
     };
     defra_core::BlobValue::with_body(identity.id(), body).ok()
 }

@@ -69,17 +69,25 @@ fn encrypted_fields(fields: &[&str]) -> RequestContext {
     }))
 }
 
-/// The list root of the `audio` value a document currently holds.
-async fn audio_root(db: &Arc<DB>, doc_id: &DocID) -> ListRoot {
+/// The `audio` blob value a document currently holds.
+async fn audio_blob(db: &Arc<DB>, doc_id: &DocID) -> BlobValue {
     let doc = AutoCommitMutator::new(Arc::clone(db))
         .get_for_update("Recording", doc_id)
         .await
         .unwrap()
         .expect("the document is stored");
     match doc.get("audio") {
-        Some(NormalValue::Blob(blob)) => blob.pieces_root().expect("the audio value is cut"),
+        Some(NormalValue::Blob(blob)) => blob.clone(),
         other => panic!("audio is not a blob: {other:?}"),
     }
+}
+
+/// The list root of the `audio` value a document currently holds.
+async fn audio_root(db: &Arc<DB>, doc_id: &DocID) -> ListRoot {
+    audio_blob(db, doc_id)
+        .await
+        .pieces_root()
+        .expect("the audio value is cut")
 }
 
 /// Whether the document records itself as an owner of `root`.
@@ -126,12 +134,16 @@ async fn joined_pieces(db: &Arc<DB>, root: ListRoot) -> Vec<u8> {
 }
 
 /// The `audio` value of the document is sealed with a key stored under its
-/// root, and that key opens its pieces back to `plain`.
+/// seal, and that key opens its pieces back to `plain`.
 async fn assert_sealed(db: &Arc<DB>, doc_id: &DocID, plain: &[u8]) {
-    let root = audio_root(db, doc_id).await;
+    let seal = audio_blob(db, doc_id)
+        .await
+        .seal()
+        .expect("the audio value is sealed");
+    let root = seal.root;
     let key = db
         .piece_store()
-        .seal(root)
+        .seal(seal)
         .await
         .unwrap()
         .expect("the sealed value has its key stored");
@@ -156,10 +168,12 @@ async fn assert_sealed(db: &Arc<DB>, doc_id: &DocID, plain: &[u8]) {
 
 /// The `audio` value of the document is cut in the clear.
 async fn assert_clear(db: &Arc<DB>, doc_id: &DocID, plain: &[u8]) {
-    let root = audio_root(db, doc_id).await;
-    assert_eq!(
-        db.piece_store().seal(root).await.unwrap(),
-        None,
+    let blob = audio_blob(db, doc_id).await;
+    let root = blob.pieces_root().expect("the audio value is cut");
+    assert_eq!(blob.seal(), None, "a clear value names no seal");
+    let prefix = [b"k".as_slice(), root.to_cid().to_bytes().as_slice()].concat();
+    assert!(
+        keys_with_prefix(db, &prefix).await.is_empty(),
         "a clear value stores no seal key"
     );
     assert_eq!(joined_pieces(db, root).await, plain);

@@ -654,22 +654,23 @@ fn a_blob_held_in_pieces_answers_its_identity_and_no_bytes() {
 }
 
 #[test]
-fn a_sealed_blob_answers_its_root_under_sealed_and_no_key() {
+fn a_sealed_blob_answers_its_seal_under_sealed_and_no_key() {
     let bytes = b"hello".to_vec();
     let root = defra_core::ListRoot::of(&bytes);
     let key = defra_core::PieceKey::new([0xab; 32]);
     let value = defra_core::BlobValue::with_body(
         defra_core::BlobValue::inline(bytes).id(),
-        defra_core::BlobBody::sealed(root, Some(key.clone())),
+        defra_core::BlobBody::sealed(root, key.clone()),
     )
     .unwrap();
+    let seal = value.seal().expect("a sealed value names its seal");
     let json = document::encoding::blob_to_json(&value);
     assert_eq!(
         json,
         json!({
             "hash": value.id().to_cid().to_string(),
             "size": 5,
-            "sealed": root.to_cid().to_string(),
+            "sealed": seal.to_string(),
         })
     );
     let text = serde_json::to_string(&json).expect("json text");
@@ -688,7 +689,7 @@ fn a_sealed_blob_json_reads_back_without_its_key() {
     let root = defra_core::ListRoot::of(&bytes);
     let value = defra_core::BlobValue::with_body(
         defra_core::BlobValue::inline(bytes).id(),
-        defra_core::BlobBody::sealed(root, Some(defra_core::PieceKey::new([0xab; 32]))),
+        defra_core::BlobBody::sealed(root, defra_core::PieceKey::new([0xab; 32])),
     )
     .unwrap();
     let json = document::encoding::blob_to_json(&value);
@@ -698,21 +699,51 @@ fn a_sealed_blob_json_reads_back_without_its_key() {
     assert_eq!(blob.id(), value.id());
     assert!(blob.is_sealed());
     assert_eq!(blob.pieces_root(), Some(root));
+    assert_eq!(blob.seal(), value.seal());
     assert_eq!(blob.sealed_key(), None);
+}
+
+#[test]
+fn a_sealed_text_that_does_not_parse_is_no_blob() {
+    let value = defra_core::BlobValue::inline(b"hello".to_vec());
+    let root = defra_core::ListRoot::of(b"hello").to_cid().to_string();
+    for sealed in [
+        root.clone(),
+        format!("{root}.abcd"),
+        format!("{root}.{}", "A".repeat(64)),
+    ] {
+        let mut map = serde_json::Map::new();
+        map.insert("hash".into(), json!(value.id().to_cid().to_string()));
+        map.insert("size".into(), json!(5));
+        map.insert("sealed".into(), json!(sealed));
+        assert!(
+            json_to_normal_value_for_kind(
+                &serde_json::Value::Object(map),
+                &ScalarKind::NillableBlob
+            )
+            .is_none(),
+            "{sealed}"
+        );
+    }
 }
 
 #[test]
 fn a_sealed_map_beside_bytes_or_pieces_is_no_blob() {
     let value = defra_core::BlobValue::inline(b"hello".to_vec());
-    let root = defra_core::ListRoot::of(b"hello").to_cid().to_string();
+    let root = defra_core::ListRoot::of(b"hello");
+    let seal = defra_core::SealRef {
+        root,
+        key: defra_core::PieceKey::new([0xab; 32]).id(),
+    }
+    .to_string();
     for other in [
         ("bytes", json!("aGVsbG8=")),
-        ("pieces", json!(root.clone())),
+        ("pieces", json!(root.to_cid().to_string())),
     ] {
         let mut map = serde_json::Map::new();
         map.insert("hash".into(), json!(value.id().to_cid().to_string()));
         map.insert("size".into(), json!(5));
-        map.insert("sealed".into(), json!(root));
+        map.insert("sealed".into(), json!(seal));
         map.insert(other.0.into(), other.1);
         let map = serde_json::Value::Object(map);
         assert!(json_to_normal_value_for_kind(&map, &ScalarKind::NillableBlob).is_none());

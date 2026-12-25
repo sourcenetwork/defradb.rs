@@ -12,7 +12,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use defra_core::PieceKey;
+use defra_core::{KeyId, PieceKey, SealRef};
 use pieces::{ListRoot, PieceHash, PieceList};
 use thiserror::Error;
 
@@ -115,6 +115,16 @@ pub enum PieceError {
         /// The bytes stored under the key.
         found: usize,
     },
+    /// The bytes stored under a seal key are a key whose id is another.
+    #[error("seal key of root {root} holds a key whose id is {actual}, not {expected}")]
+    SealKeyId {
+        /// The root the key was read as.
+        root: ListRoot,
+        /// The id the seal names.
+        expected: KeyId,
+        /// The id of the key stored.
+        actual: KeyId,
+    },
 }
 
 /// The result of a private piece read or write, refused with its own cause.
@@ -213,13 +223,11 @@ impl PieceStore {
         Ok(Some(list))
     }
 
-    /// Stores the key a sealed value's pieces are sealed with, under its root.
-    ///
-    /// Like a piece's put, a root the store already holds a key for is skipped:
-    /// a root pins its sealed bytes, and a sealed value's key never changes.
+    /// Stores the key a sealed value's pieces are sealed with. Another key for
+    /// the same root is kept beside it.
     pub async fn put_seal(&self, root: ListRoot, key: &PieceKey) -> crate::Result<()> {
         let attempt = Box::new(PutSeal {
-            key: seal_key(&root.to_cid().to_bytes()),
+            key: seal_key(&root.to_cid().to_bytes(), key.id().as_bytes()),
             bytes: key.as_bytes().to_vec(),
         });
         transact::<_, ()>(&self.store, self.retry, None, attempt)
@@ -227,10 +235,9 @@ impl PieceStore {
             .map_err(|error| PieceError::Store(error.into_storage()).into())
     }
 
-    /// The key the sealed value behind `root` was sealed with, or `None` when
-    /// no key is stored for it.
-    pub async fn seal(&self, root: ListRoot) -> crate::Result<Option<PieceKey>> {
-        let key = seal_key(&root.to_cid().to_bytes());
+    /// The key `seal` names, or `None` when it is not stored.
+    pub async fn seal(&self, seal: SealRef) -> crate::Result<Option<PieceKey>> {
+        let key = seal_key(&seal.root.to_cid().to_bytes(), seal.key.as_bytes());
         let txn = self.store.new_txn(true).await?;
         let stored = txn.get(&key).await;
         txn.discard();
@@ -239,10 +246,20 @@ impl PieceStore {
         };
         let found = bytes.len();
         let slice: &[u8] = &bytes;
-        let bytes: [u8; 32] = slice
-            .try_into()
-            .map_err(|_| PieceError::SealShape { root, found })?;
-        Ok(Some(PieceKey::new(bytes)))
+        let bytes: [u8; 32] = slice.try_into().map_err(|_| PieceError::SealShape {
+            root: seal.root,
+            found,
+        })?;
+        let key = PieceKey::new(bytes);
+        if key.id() != seal.key {
+            return Err(PieceError::SealKeyId {
+                root: seal.root,
+                expected: seal.key,
+                actual: key.id(),
+            }
+            .into());
+        }
+        Ok(Some(key))
     }
 
     /// The storage failure for a `pieces` root CID that names no piece list.
