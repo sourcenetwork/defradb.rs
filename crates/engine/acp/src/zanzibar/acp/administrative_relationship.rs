@@ -94,6 +94,7 @@ impl ZanzibarDocumentACP {
                 .delete_relationship(policy_id, &relationship)
                 .await?
         } else {
+            scoped.check_link(actor, &policy, &relationship).await?;
             relationship.validate(&policy)?;
             if authorization
                 .store
