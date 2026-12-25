@@ -91,6 +91,8 @@ pub async fn read_document_for_se(
 /// Use this instead of `build_blocks_from_document` for P2P broadcast after
 /// updates/deletes, since `build_blocks_from_document` recreates blocks from
 /// scratch with wrong priority/heads.
+///
+/// A `@dagless` document has no block: the result's is empty.
 pub async fn read_latest_composite_block(
     db: &crate::database::DB,
     doc_id: &str,
@@ -107,11 +109,17 @@ pub async fn read_latest_composite_block(
         .systemstore()
         .map_err(|e| format!("Failed to get systemstore: {}", e))?;
 
-    let doc_short_id = crate::docid::map::get_doc_ref(&systemstore, doc_id)
+    let doc_ref = crate::docid::map::get_doc_ref(&systemstore, doc_id)
         .await
         .map_err(|e| format!("Failed to resolve doc ref: {}", e))?
-        .map(|doc_ref| doc_ref.doc_short_id)
         .ok_or_else(|| format!("No doc-ID mapping found for doc {}", doc_id))?;
+    if db
+        .find_collection_by_root_id(doc_ref.collection_short_id)
+        .is_some_and(|collection| collection.schema().is_dagless)
+    {
+        return Ok(crate::write::dagless::changed(doc_id, 0)?);
+    }
+    let doc_short_id = doc_ref.doc_short_id;
 
     let composite_cid = DocHeadsSnapshot::load(&headstore, doc_short_id)
         .await?

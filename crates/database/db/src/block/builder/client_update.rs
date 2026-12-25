@@ -8,10 +8,13 @@ use schema::{CType, CollectionVersion, FieldKind, ScalarKind};
 
 use super::{
     client_waves::ClientWaves, compute_signature, next_block_priority, ClientUpdateSnapshot,
+    CLIENT_SIGNING,
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientUpdateError {
+    #[error(transparent)]
+    NoHistory(#[from] schema::SchemaError),
     #[error("the authenticated update history query failed")]
     HistoryRead,
     #[error("the update snapshot is incomplete, encrypted, or does not belong to the document")]
@@ -92,6 +95,7 @@ impl ClientUpdateSignatures {
         snapshot: &ClientUpdateSnapshot,
         signer: &SigningConfig,
     ) -> Result<Self, ClientUpdateError> {
+        schema.require_history(CLIENT_SIGNING)?;
         if doc_id != snapshot.doc_id
             || snapshot.versions.len() != 1
             || !snapshot.versions.contains(&schema.version_id)

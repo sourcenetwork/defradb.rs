@@ -70,6 +70,10 @@ use storage::corekv::Key;
 pub use storage::keys::doc_id_index::DocRef;
 use storage::keys::headstore::HeadstorePriorityKey;
 
+/// What a client that signs its own write is refused as doing on a `@dagless`
+/// collection.
+const CLIENT_SIGNING: &str = "client signing";
+
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
     #[error("signature verification failed")]
@@ -543,6 +547,16 @@ impl DocHeadsSnapshot {
                 .push(cid);
         }
         Ok(snapshot)
+    }
+
+    /// The heads of a document that keeps no blocks: every one of `fields` at
+    /// the same priority.
+    pub(crate) fn at_priority(fields: impl Iterator<Item = String>, priority: u64) -> Self {
+        Self {
+            max_priority: priority,
+            max_priority_by_field: fields.map(|field| (field, priority)).collect(),
+            heads_by_field: RapidHashMap::new(),
+        }
     }
 
     pub fn max_priority(&self) -> u64 {

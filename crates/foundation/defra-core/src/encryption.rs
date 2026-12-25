@@ -126,6 +126,11 @@ pub struct EncryptionConfig {
 }
 
 impl EncryptionConfig {
+    /// Whether it asks for any encryption.
+    pub fn is_enabled(&self) -> bool {
+        self.encrypt_doc || !self.encrypt_fields.is_empty()
+    }
+
     /// Check if a field should be encrypted.
     pub fn should_encrypt_field(&self, field_name: &str) -> bool {
         self.encrypt_doc || self.encrypt_fields.iter().any(|f| f == field_name)

@@ -242,3 +242,47 @@ fn a_generated_signing_identity_is_nobody_s_principal() {
         })
         .unwrap();
 }
+
+/// A `@dagless` document added for nobody has no block to state that it has no
+/// owner, and is public all the same: also when it is deleted and added again.
+#[test]
+#[mantra_macros::req_test("defra.dagless.access")]
+fn a_dagless_document_added_for_nobody_is_public_in_vera_mode() {
+    edge::testing::edge()
+        .block_on(async {
+            let node = Node::builder()
+                .with_node_identity_did(node_identity())
+                .with_document_acp_provider(DocumentAcpProvider::new(vera()))
+                .with_requests_as_callers()
+                .build()
+                .await
+                .unwrap();
+            provision(&node).await;
+            let policy = node.database().get_collection("Record").unwrap().unwrap();
+            let policy = policy.schema().policy.clone().unwrap().id;
+            node.add_collection(&format!(
+                "type Draft @dagless @policy(id: \"{policy}\", resource: \"rows\") {{ name: String }}"
+            ))
+            .await
+            .unwrap();
+            for _ in 0..2 {
+                let added = node
+                    .execute(r#"mutation { add_Draft(input: {name: "nobody's"}) { _docID } }"#)
+                    .await;
+                assert!(!added.has_errors(), "{:?}", added.errors);
+                let rows = node.execute("{ Draft { name } }").await;
+                assert_eq!(
+                    rows.data.unwrap()["Draft"],
+                    serde_json::json!([{ "name": "nobody's" }])
+                );
+                let deleted = node
+                    .execute(r#"mutation { delete_Draft(filter: {name: {_eq: "nobody's"}}) { _docID } }"#)
+                    .await;
+                assert!(!deleted.has_errors(), "{:?}", deleted.errors);
+                let rows = node.execute("{ Draft { name } }").await;
+                assert_eq!(rows.data.unwrap()["Draft"], serde_json::json!([]));
+            }
+            node.shutdown().await.unwrap();
+        })
+        .unwrap();
+}

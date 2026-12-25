@@ -4,10 +4,13 @@ use schema::{CType, CollectionVersion, FieldKind};
 
 use super::{
     client_waves::ClientWaves, compute_signature, next_block_priority, ClientUpdateSnapshot,
+    CLIENT_SIGNING,
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientDeleteError {
+    #[error(transparent)]
+    NoHistory(#[from] schema::SchemaError),
     #[error(
         "client signing requires a live unencrypted document of the trusted nonbranchable schema"
     )]
@@ -46,6 +49,7 @@ impl ClientDeleteSignatures {
         snapshot: &ClientUpdateSnapshot,
         signer: &SigningConfig,
     ) -> Result<Self, ClientDeleteError> {
+        schema.require_history(CLIENT_SIGNING)?;
         if snapshot.doc_id != doc_id
             || snapshot.versions.len() != 1
             || !snapshot.versions.contains(&schema.version_id)

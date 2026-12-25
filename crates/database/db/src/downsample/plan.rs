@@ -113,6 +113,7 @@ impl crate::database::DB {
 
         let source = lookup(&parsed_source.collection_name)?
             .ok_or_else(|| Error::CollectionNotFound(parsed_source.collection_name.clone()))?;
+        source.require_history("a downsampled view")?;
 
         if !parsed_source.selected_fields.contains(time_field.as_str()) {
             return Err(Error::Other(format!(

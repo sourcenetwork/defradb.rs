@@ -366,6 +366,12 @@ impl Update {
         self
     }
 
+    /// The CID of the commit that made the change; `None` for a `@dagless`
+    /// document, which has no commits: its event carries no block.
+    pub fn commit(&self) -> Option<&Cid> {
+        (!self.block.is_empty()).then_some(&self.cid)
+    }
+
     /// Tag the event with the origin of the request that made the change.
     pub fn with_origin(mut self, origin: Option<String>) -> Self {
         self.origin = origin;
