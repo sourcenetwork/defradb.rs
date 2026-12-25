@@ -16,10 +16,10 @@ use crate::executor::{
     AtomicOperation, GqlWarning, QueryExecutor, QueryRequest, QueryResponse, QueryResponseError,
 };
 use crate::query_parse::{validate_operation, ParsedOperation};
-use crate::txn::{TransactionHandle, TransactionRegistry};
+use crate::txn::TransactionHandle;
 
 use super::turn::{answered, Start};
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 
 /// `future`'s output, or why its deadline ended it first: `limit` passed, or
 /// the deadline could not be kept. A worker runs its timer locally; an
@@ -185,15 +185,11 @@ impl ScopedDecision {
 /// in Go's order, the caller lacks (HTTP answers it with `200`, as Go's
 /// handler does). Every surface's runner asks the same registry, so the
 /// node's own identity and an anonymous caller are decided as everywhere.
-pub(super) async fn check_nac<F, R>(
-    runner: &QueryRunner<F, R>,
+pub(super) async fn check_nac(
+    runner: &QueryRunner,
     identity: &Option<Did>,
     parsed: &ParsedOperation,
-) -> ScopedDecision
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+) -> ScopedDecision {
     // With node access control off there is nothing to decide, and no need to
     // resolve the collections a request reads through.
     if !runner.registry.nac_enabled() {
@@ -221,15 +217,11 @@ where
 /// mutation API: the same decision over the same walk, entered with the
 /// mutations rather than the parsed operation, so the helper that executes
 /// them installs the decided set on the runner its reads go through.
-pub(super) async fn check_nac_for_mutations<F, R>(
-    runner: &QueryRunner<F, R>,
+pub(super) async fn check_nac_for_mutations(
+    runner: &QueryRunner,
     identity: &Option<Did>,
     mutations: &[crate::mapper::Mutation],
-) -> ScopedDecision
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+) -> ScopedDecision {
     if !runner.registry.nac_enabled() {
         return ScopedDecision::of(None);
     }
@@ -253,15 +245,11 @@ where
 /// The set a request whose checks all passed installs: the walk's own, unless
 /// the caller holds a node-wide `get-collection`, which allows every
 /// collection. Nothing is probed when the walk left no set to enforce.
-async fn backstop_for<F, R>(
-    runner: &QueryRunner<F, R>,
+async fn backstop_for(
+    runner: &QueryRunner,
     identity: &Option<Did>,
     walked: &super::nac_scope::WalkedTargets,
-) -> Option<Arc<super::scoped_fetcher::DecidedCollections>>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+) -> Option<Arc<super::scoped_fetcher::DecidedCollections>> {
     // Read in the same context as the checks above.
     match runner.installable_backstop(walked) {
         Some(decided) if !node_wide_get_collection(runner, identity).await => Some(decided),
@@ -273,11 +261,7 @@ where
 /// every collection; the backstop then has nothing to enforce. A refused node
 /// arm leaves it on: the scoped checks already union that arm, so a provider
 /// that cannot decide failed there first.
-async fn node_wide_get_collection<F, R>(runner: &QueryRunner<F, R>, identity: &Option<Did>) -> bool
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+async fn node_wide_get_collection(runner: &QueryRunner, identity: &Option<Did>) -> bool {
     let context = runner
         .context()
         .into_owned()
@@ -291,15 +275,11 @@ where
 }
 
 /// [`check_nac`] for one [`ScopedCheck`](super::nac_scope::ScopedCheck).
-pub(super) async fn check_nac_scoped<F, R>(
-    runner: &QueryRunner<F, R>,
+pub(super) async fn check_nac_scoped(
+    runner: &QueryRunner,
     identity: &Option<Did>,
     check: &super::nac_scope::ScopedCheck,
-) -> Option<QueryResponse>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+) -> Option<QueryResponse> {
     // The request's caller, or the one its context names when it names none.
     let context = runner
         .context()
@@ -336,22 +316,12 @@ where
 pub(super) fn convert_variables(
     variables: &Option<JsonValue>,
 ) -> Option<RapidHashMap<String, JsonValue>> {
-    variables.as_ref().and_then(|v| {
-        if let JsonValue::Object(map) = v {
-            Some(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        } else {
-            None // Non-object variables are ignored (invalid per GraphQL spec)
-        }
-    })
+    crate::subscription::variables_to_map(variables.as_ref())
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<F, R> QueryExecutor for QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryExecutor for QueryRunner {
     async fn prepare_request(
         &self,
         request: &QueryRequest,
@@ -479,10 +449,21 @@ where
         let (context, deadline) = (runner.context(), runner.deadline());
         let outcome = runner
             .drive(&request, Start::Text, |job| {
-                runner.registry.run_as(&context, handle, deadline, job)
+                runner
+                    .registry
+                    .run_as_erased(&context, handle, deadline, job)
             })
             .await;
         answered(outcome)
+    }
+
+    fn collections_in_txn(
+        &self,
+        context: RequestContext,
+        handle: &TransactionHandle,
+    ) -> Result<Arc<dyn crate::CollectionProvider>> {
+        self.for_request(context)
+            .transaction_collection_provider(handle)
     }
 
     async fn observe_document_owners_in_txn(
@@ -620,6 +601,18 @@ where
         self.registry.indexes_in_txn_as(context, collection).await
     }
 
+    async fn all_indexes_in_txn_as(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        self.registry.all_indexes_in_txn_as(context).await
+    }
+
     async fn set_active_collection_version_as(
         &self,
         context: &RequestContext,
@@ -713,14 +706,7 @@ where
         variables: Option<&serde_json::Value>,
         operation_name: Option<&str>,
     ) -> crate::Result<()> {
-        let vars = variables.and_then(|value| match value {
-            serde_json::Value::Object(map) => Some(
-                map.iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect::<RapidHashMap<String, serde_json::Value>>(),
-            ),
-            _ => None,
-        });
+        let vars = crate::subscription::variables_to_map(variables);
         let checks = match crate::query_parse::parse_request_with_limits(
             query,
             vars.as_ref(),
@@ -922,11 +908,7 @@ fn read_outcome(outcome: crate::Result<QueryResponse>) -> Option<QueryResponse> 
     }
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// [`QueryExecutor::execute_prepared`] on a runner bound to the request.
     async fn run_prepared(
         &self,
@@ -951,7 +933,7 @@ where
             let (context, deadline) = (self.context(), self.deadline());
             let outcome = self
                 .drive(&request, Start::Remembered(remembered.clone()), |job| {
-                    self.registry.read_as(&context, deadline, job)
+                    self.registry.read_as_erased(&context, deadline, job)
                 })
                 .await;
             if let Some(response) = read_outcome(outcome) {
@@ -991,7 +973,7 @@ where
             let (context, deadline) = (self.context(), self.deadline());
             let outcome = self
                 .drive(&request, Start::Parsed(parsed.clone()), |job| {
-                    self.registry.read_as(&context, deadline, job)
+                    self.registry.read_as_erased(&context, deadline, job)
                 })
                 .await;
             if let Some(response) = read_outcome(outcome) {

@@ -59,6 +59,7 @@ mod archive_tests;
 mod deadline_tests;
 mod drain;
 mod drainer;
+mod held;
 mod owed;
 mod recovery;
 mod registration;
@@ -530,13 +531,17 @@ impl ExternalDocumentAcp {
         mode: RedriveMode<'_>,
     ) -> Result<(RedriveReport, OwedSettlement, Option<Vec<u8>>)> {
         let mut failed_objects = RapidHashSet::new();
-        let (registrations, resume_startup_at) = self
-            .redrive_registrations_collecting(mode, &mut failed_objects)
+        let mut held = Vec::new();
+        let (mut registrations, resume_startup_at) = self
+            .redrive_registrations_collecting(mode, &mut failed_objects, &mut held)
             .await?;
         if registrations.provider_unavailable {
             return Ok((registrations, OwedSettlement::default(), resume_startup_at));
         }
         let changes = self.pass_with_held(None, failed_objects).await?;
+        if changes.settled > 0 && !changes.provider_unavailable {
+            self.settle_held(&held, &mut registrations).await?;
+        }
         Ok((registrations, changes, resume_startup_at))
     }
 
@@ -545,19 +550,21 @@ impl ExternalDocumentAcp {
         let _pass = self.settling.lock().await;
         let mut failed_objects = RapidHashSet::new();
         let (report, _) = self
-            .redrive_registrations_collecting(mode, &mut failed_objects)
+            .redrive_registrations_collecting(mode, &mut failed_objects, &mut Vec::new())
             .await?;
         Ok(report)
     }
 
     /// One pass over owed registrations, recording into `failed_objects` every
     /// object whose registration failed in this pass so a following change
-    /// phase does not re-attempt it in the same pass. Caller holds
+    /// phase does not re-attempt it in the same pass, and into `held` those
+    /// that wait for what they were admitted on. Caller holds
     /// `self.settling` and has checked `self.owed_layout()`.
     async fn redrive_registrations_collecting(
         &self,
         mode: RedriveMode<'_>,
         failed_objects: &mut RapidHashSet<settle::ObjectKey>,
+        held: &mut Vec<held::Held>,
     ) -> Result<(RedriveReport, Option<Vec<u8>>)> {
         let mut report = RedriveReport::default();
         let mut start = PENDING_PREFIX.to_vec();
@@ -578,8 +585,19 @@ impl ExternalDocumentAcp {
             };
             start = last.key();
             start.push(0);
-            for owed in &page {
-                let key = owed.key();
+            for read in &page {
+                let key = read.key();
+                // A child settled earlier in the pass may have settled this
+                // one first (`settle_awaited`): what the page holds is old.
+                let current = if held::settles_others(&page) {
+                    self.owed(&read.policy_id, &read.resource_name, &read.doc_id)
+                        .await?
+                } else {
+                    Some(read.clone())
+                };
+                let Some(owed) = &current else {
+                    continue;
+                };
                 let staged_only = match mode {
                     RedriveMode::StagedOnly => true,
                     RedriveMode::AllNonFinalFrom(from) => key.as_slice() < from,
@@ -591,8 +609,11 @@ impl ExternalDocumentAcp {
                     continue;
                 }
                 let also = self.creators_delegation(owed).await?;
-                match self.settle_outcome(owed, also.as_deref()).await {
-                    Ok(()) => report.settled += 1,
+                let outcome = self
+                    .settle_counted(owed, also.as_deref(), &mut report.settled)
+                    .await;
+                match outcome {
+                    Ok(()) => {}
                     Err(registration::SettleError::Provider(Error::ProviderUnavailable(
                         reason,
                     ))) => {
@@ -613,6 +634,27 @@ impl ExternalDocumentAcp {
                             "ACP provider unavailable; owed registrations stay staged"
                         );
                         return Ok((report, resume_startup_at));
+                    }
+                    Err(registration::SettleError::Held { error, sendable }) => {
+                        report.failed += 1;
+                        report.retryable += u64::from(sendable);
+                        failed_objects.insert((
+                            owed.policy_id.clone(),
+                            owed.resource_name.clone(),
+                            owed.doc_id.clone(),
+                        ));
+                        if held.len() < held::MAX_RETRIED_HELD {
+                            held.push(held::Held {
+                                owed: owed.clone(),
+                                sendable,
+                            });
+                        }
+                        tracing::debug!(
+                            target: "acp::audit",
+                            doc_id = %owed.doc_id,
+                            %error,
+                            "Owed ACP registration waits for what its create was admitted on"
+                        );
                     }
                     Err(
                         registration::SettleError::Cleanup(error)
@@ -998,46 +1040,73 @@ impl DocumentACP for ExternalDocumentAcp {
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
     ) -> Result<()> {
-        let owner = self.provider.canonical_actor(identity);
-        let facts: Vec<RecoveryFact> = objects
-            .iter()
-            .map(|object| {
-                RecoveryFact::registered(
-                    object.policy_id,
-                    object.resource,
-                    object.object_id,
-                    owner.clone(),
-                )
-            })
-            .collect();
-        self.recovery_prepare(&facts)
+        self.register_batch_with_recovery(identity, objects, registration::RegistrationMode::Legacy)
             .await
-            .map_err(|error| crate::RegistrationFailure::new(0, error))?;
-        let sent = self.provider.register_objects(identity, objects).await;
-        // The objects before a failure are registered. After a refusal the
-        // rest are not: the one refused, and the ones after it that were not
-        // tried. A provider that could not be reached may have taken the
-        // one it stopped at and every one after it, so their intents stay.
-        let (registered, answered) = match &sent {
-            Ok(()) => (facts.len(), facts.len()),
-            Err(Error::Registration(failure)) => {
-                let answered = if matches!(failure.error, Error::ProviderUnavailable(_)) {
-                    failure.index
-                } else {
-                    facts.len()
-                };
-                (failure.index, answered)
-            }
-            Err(Error::ProviderUnavailable(_)) => (0, 0),
-            Err(_) => (0, facts.len()),
-        };
-        let answers: Vec<(&RecoveryFact, bool)> = facts[..answered.min(facts.len())]
-            .iter()
-            .enumerate()
-            .map(|(index, fact)| (fact, index < registered))
-            .collect();
-        self.recovery_answered(&answers).await;
-        sent
+            .0
+            .result
+    }
+
+    async fn register_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[crate::AcpObject<'_>],
+    ) -> crate::ViewRegistrationAnswer {
+        self.register_batch_with_recovery(identity, objects, registration::RegistrationMode::View)
+            .await
+            .0
+    }
+
+    fn view_registration_batch_limit(&self) -> Option<std::num::NonZeroUsize> {
+        self.provider.view_registration_batch_limit()
+    }
+
+    fn view_journal_id(&self) -> Option<crate::ViewJournalId> {
+        self.provider.view_journal_id()
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[crate::AcpObject<'_>],
+        attempts: &[crate::ViewRegistrationAttempt],
+        dispatch: &dyn crate::ViewRegistrationDispatch,
+    ) -> (
+        crate::ViewRegistrationAnswer,
+        Vec<crate::ViewRegistrationHandoff>,
+    ) {
+        self.register_batch_with_recovery(
+            identity,
+            objects,
+            registration::RegistrationMode::Bound(attempts, dispatch),
+        )
+        .await
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        id: crate::AppAttemptId,
+    ) -> Result<crate::ViewRegistrationLookup> {
+        self.provider.view_registration_outcome(id).await
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        handoff: crate::ViewRegistrationHandoff,
+    ) -> Result<()> {
+        self.provider.acknowledge_view_registration(handoff).await
+    }
+
+    async fn undo_attributed_view_registration(
+        &self,
+        actor: &Did,
+        object: crate::AcpObject<'_>,
+    ) -> Result<()> {
+        self.recorded(
+            RecoveryFact::unregistered(object.policy_id, object.resource, object.object_id),
+            self.provider
+                .undo_attributed_view_registration(actor, object),
+        )
+        .await
     }
 
     async fn register_doc_object(

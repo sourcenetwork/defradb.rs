@@ -9,10 +9,10 @@ use multihash_codetable::{Code, MultihashDigest};
 use super::{DynResponseToken, DynTransport};
 use crate::error::{Error, Result};
 use crate::message::{
-    BranchableSyncReply, BranchableSyncRequest, DocSyncReply, DocSyncRequest, ManageMutateOp,
-    ManageQueryOp, ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest,
-    PushLogBroadcast, PushLogReply, PushLogRequest, PushSEArtifactsRequest, QuerySEArtifactsReply,
-    QuerySEArtifactsRequest,
+    BranchableSyncReply, BranchableSyncRequest, DocSyncReply, DocSyncRequest, HeldCids,
+    ManageMutateOp, ManageQueryOp, ManageQueryReply, ManageQueryRequest, ManageReply,
+    ManageRequest, PushLogBroadcast, PushLogReply, PushLogRequest, PushSEArtifactsRequest,
+    QuerySEArtifactsReply, QuerySEArtifactsRequest,
 };
 use crate::replicator::ReplicatorInfo;
 use crate::topics::DefraTopic;
@@ -300,7 +300,7 @@ impl P2PTransport for StubTransport {
         _providers: Vec<PeerId>,
         _missing: Vec<Cid>,
         _max_depth: u32,
-        _haves: Vec<Cid>,
+        _held: HeldCids,
     ) -> Result<QueryId> {
         self.defaulted_calls.fetch_add(1, Ordering::SeqCst);
         Ok(QueryId(77))
@@ -317,6 +317,19 @@ impl P2PTransport for StubTransport {
     async fn create_replicator_info(&self, _peer_id: &PeerId, _info: ReplicatorInfo) -> Result<()> {
         self.defaulted_calls.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    async fn set_replicator_info_at(
+        &self,
+        _peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removal: Option<Vec<String>>,
+    ) -> Result<Option<ReplicatorInfo>> {
+        assert_eq!(generation, 42);
+        assert_eq!(removal, Some(vec!["posts".to_owned()]));
+        self.defaulted_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(info)
     }
 
     async fn delete_replicator(&self, _peer_id: &PeerId) -> Result<()> {
@@ -506,7 +519,7 @@ async fn dyn_transport_forwards_every_defaulted_method_override() {
         .unwrap();
     assert_eq!(
         dyn_transport
-            .sync_blocks_within(cid, vec![peer.clone()], vec![cid], 1, vec![])
+            .sync_blocks_within(cid, vec![peer.clone()], vec![cid], 1, HeldCids::default())
             .await
             .unwrap(),
         QueryId(77)
@@ -516,5 +529,11 @@ async fn dyn_transport_forwards_every_defaulted_method_override() {
         .await
         .unwrap();
 
-    assert_eq!(stub.defaulted_calls.load(Ordering::SeqCst), 17);
+    let info = ReplicatorInfo::from_raw("p".into(), vec!["users".into()], vec![]);
+    let applied = dyn_transport
+        .set_replicator_info_at(&peer, Some(info), 42, Some(vec!["posts".into()]))
+        .await
+        .unwrap();
+    assert!(applied.is_some());
+    assert_eq!(stub.defaulted_calls.load(Ordering::SeqCst), 18);
 }

@@ -7,8 +7,8 @@ use schema::{CollectionVersion, IndexDescription};
 use crate::mapper::{Filter, OrderBy, Select};
 use crate::planner::index_selection::{
     can_be_ordered_by_filtered_index, can_be_ordered_by_index, filter_to_index_scan,
-    filtered_index_order_prefix, or_filter_to_index_scan, select_best_index,
-    select_best_index_with_estimates, IndexEstimates, IndexScanParams, IndexScanType,
+    filtered_index_order_prefix, or_filter_to_index_scan, prefer_ordered_sibling,
+    select_best_index, IndexEstimates, IndexScanParams, IndexScanType,
 };
 
 impl super::Planner {
@@ -74,20 +74,16 @@ impl super::Planner {
                 .as_ref()
                 .and_then(|estimates| estimates.for_select(select))
                 .unwrap_or(&no_estimates);
-            if let Some(best_index) =
-                select_best_index_with_estimates(filter, &collection.indexes, estimates)
-            {
+            if let Some(best_index) = prefer_ordered_sibling(select, collection, estimates) {
                 let best_index = if let Some(order) = select.order_by.as_ref() {
                     collection
                         .indexes
                         .iter()
                         .filter(|index| {
-                            index.fields.len() >= best_index.fields.len()
-                                && index
-                                    .fields
-                                    .iter()
-                                    .zip(&best_index.fields)
-                                    .all(|(candidate, selected)| candidate == selected)
+                            // Only a strict extension can improve the prefix. Don't
+                            // build the selected scan here and again below.
+                            index.fields.len() > best_index.fields.len()
+                                && index.fields.starts_with(&best_index.fields)
                                 && filter_to_index_scan(
                                     filter,
                                     index,

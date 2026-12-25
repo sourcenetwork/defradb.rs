@@ -3,7 +3,7 @@
 
 use super::*;
 use async_trait::async_trait;
-use query::txn::{TransactionHandle, TransactionOutcome, TransactionRegistry, TxnJob};
+use query::txn::{TransactionHandle, TransactionOutcome, TransactionRegistry, TxnJob, TxnOutput};
 use storage::corekv::MaybeSend;
 use web_time::Instant;
 
@@ -132,6 +132,72 @@ impl DbTransactionRegistry {
             })
             .into()
     }
+    async fn exec_in_txn<T>(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<T>,
+    ) -> query::Result<T>
+    where
+        T: MaybeSend + 'static,
+    {
+        let id = TxnId::parse(handle).ok_or_else(|| {
+            TransactionError::not_found(format!("transaction '{handle}' not found"))
+        })?;
+        let scope = context.clone();
+        let queued = Instant::now();
+        self.owners()
+            .map_err(|error| unavailable(error, handle))?
+            .run(id, &self.caller(context), move |owned| {
+                Box::pin(async move {
+                    report_slow_phase("run", "queue", queued);
+                    let started = Instant::now();
+                    let ran = scope.mirror(within(timeout, job(owned))).await;
+                    report_slow_phase("run", "execute", started);
+                    owned.after_request();
+                    ran
+                })
+            })
+            .await
+            .map_err(|error| unavailable(error, handle))?
+    }
+
+    async fn exec_read<T>(
+        &self,
+        context: &RequestContext,
+        timeout: Option<Duration>,
+        job: TxnJob<T>,
+    ) -> query::Result<T>
+    where
+        T: MaybeSend + 'static,
+    {
+        let queued = Instant::now();
+        let db = self.db.clone();
+        let scope = context.clone();
+        self.owners()
+            .map_err(|error| TransactionError::execution(error.to_string()))?
+            .run_anywhere("txn.read", move || async move {
+                report_slow_phase("read", "queue", queued);
+                let started = Instant::now();
+                let result = scope
+                    .mirror(async move {
+                        let txn = db
+                            .new_txn(true)
+                            .await
+                            .map_err(crate::error::transaction_error)?;
+                        // A snapshot of its own, never registered: no ID names it.
+                        let mut owned = OwnedTxn::new(TxnId::unnamed(), txn, db, None)
+                            .map_err(|error| TransactionError::execution(error.to_string()))?;
+                        within(timeout, job(&mut owned)).await
+                    })
+                    .await;
+                report_slow_phase("read", "execute", started);
+                result
+            })
+            .await
+            .map_err(|error| TransactionError::execution(error.to_string()))?
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -174,6 +240,44 @@ impl TransactionRegistry for DbTransactionRegistry {
         Ok(TransactionHandle::new(id.to_string()))
     }
 
+    async fn run_erased(
+        &self,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> query::Result<TxnOutput> {
+        self.exec_in_txn(&RequestContext::ambient(), handle, timeout, job)
+            .await
+    }
+
+    async fn run_as_erased(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> query::Result<TxnOutput> {
+        self.exec_in_txn(context, handle, timeout, job).await
+    }
+
+    async fn read_erased(
+        &self,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> query::Result<TxnOutput> {
+        self.exec_read(&RequestContext::ambient(), timeout, job)
+            .await
+    }
+
+    async fn read_as_erased(
+        &self,
+        context: &RequestContext,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> query::Result<TxnOutput> {
+        self.exec_read(context, timeout, job).await
+    }
+
     async fn run<T>(
         &self,
         handle: &TransactionHandle,
@@ -183,7 +287,7 @@ impl TransactionRegistry for DbTransactionRegistry {
     where
         T: MaybeSend + 'static,
     {
-        self.run_as(&RequestContext::ambient(), handle, timeout, job)
+        self.exec_in_txn(&RequestContext::ambient(), handle, timeout, job)
             .await
     }
 
@@ -197,32 +301,15 @@ impl TransactionRegistry for DbTransactionRegistry {
     where
         T: MaybeSend + 'static,
     {
-        let id = TxnId::parse(handle).ok_or_else(|| {
-            TransactionError::not_found(format!("transaction '{handle}' not found"))
-        })?;
-        let scope = context.clone();
-        let queued = Instant::now();
-        self.owners()
-            .map_err(|error| unavailable(error, handle))?
-            .run(id, &self.caller(context), move |owned| {
-                Box::pin(async move {
-                    report_slow_phase("run", "queue", queued);
-                    let started = Instant::now();
-                    let ran = scope.mirror(within(timeout, job(owned))).await;
-                    report_slow_phase("run", "execute", started);
-                    owned.after_request();
-                    ran
-                })
-            })
-            .await
-            .map_err(|error| unavailable(error, handle))?
+        self.exec_in_txn(context, handle, timeout, job).await
     }
 
     async fn read<T>(&self, timeout: Option<Duration>, job: TxnJob<T>) -> query::Result<T>
     where
         T: MaybeSend + 'static,
     {
-        self.read_as(&RequestContext::ambient(), timeout, job).await
+        self.exec_read(&RequestContext::ambient(), timeout, job)
+            .await
     }
 
     async fn read_as<T>(
@@ -234,31 +321,7 @@ impl TransactionRegistry for DbTransactionRegistry {
     where
         T: MaybeSend + 'static,
     {
-        let queued = Instant::now();
-        let db = self.db.clone();
-        let scope = context.clone();
-        self.owners()
-            .map_err(|error| TransactionError::execution(error.to_string()))?
-            .run_anywhere("txn.read", move || async move {
-                report_slow_phase("read", "queue", queued);
-                let started = Instant::now();
-                let result = scope
-                    .mirror(async move {
-                        let txn = db
-                            .new_txn(true)
-                            .await
-                            .map_err(crate::error::transaction_error)?;
-                        // A snapshot of its own, never registered: no ID names it.
-                        let mut owned = OwnedTxn::new(TxnId::unnamed(), txn, db, None)
-                            .map_err(|error| TransactionError::execution(error.to_string()))?;
-                        within(timeout, job(&mut owned)).await
-                    })
-                    .await;
-                report_slow_phase("read", "execute", started);
-                result
-            })
-            .await
-            .map_err(|error| TransactionError::execution(error.to_string()))?
+        self.exec_read(context, timeout, job).await
     }
 
     async fn commit(&self, handle: &TransactionHandle) -> query::Result<()> {
@@ -610,6 +673,21 @@ impl TransactionRegistry for DbTransactionRegistry {
     )> {
         let id = context_txn(context)?;
         self.indexes_in_txn(context, &id, collection)
+            .await
+            .map_err(operation_error)
+    }
+
+    async fn all_indexes_in_txn_as(
+        &self,
+        context: &RequestContext,
+    ) -> query::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let id = context_txn(context)?;
+        self.all_indexes_in_txn(context, &id)
             .await
             .map_err(operation_error)
     }

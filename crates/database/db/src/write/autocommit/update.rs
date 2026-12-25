@@ -381,6 +381,7 @@ impl AutoCommitMutator {
             query::error::QueryError::execution(format!("failed to create index manager: {error}"))
         })?;
         let index_manager = index_manager
+            .over_collection(&collection)
             .with_vector_caches(self.db.vector_codes())
             .with_drains(Some(&self.db.owed.requests));
         let result: query::error::Result<(Document, usize, Cid, Bytes, Option<(Cid, Bytes)>)> =
@@ -390,6 +391,7 @@ impl AutoCommitMutator {
                     systemstore: &systemstore,
                     blockstore: &blockstore,
                     headstore: &headstore,
+                    staged_downsamples: &[],
                 };
                 let doc_id_text = canonical_doc_id.to_string();
                 let target = pipeline::Target {

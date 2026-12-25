@@ -139,6 +139,19 @@ impl Local {
         let fail: Arc<dyn Fail> = sender.shared();
         let slot = sender.into_slot();
         let future: LocalFuture = Box::pin(async move { slot.send(future.await) });
+        self.spawn_erased(name, future, fail, daemon, watched);
+        Ok(completion)
+    }
+
+    #[inline(never)]
+    fn spawn_erased(
+        &self,
+        name: &'static str,
+        future: LocalFuture,
+        fail: Arc<dyn Fail>,
+        daemon: bool,
+        watched: bool,
+    ) {
         self.insert(
             name,
             future,
@@ -150,7 +163,6 @@ impl Local {
                 watched,
             },
         );
-        Ok(completion)
     }
 
     fn insert(

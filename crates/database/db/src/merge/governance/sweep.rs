@@ -2,6 +2,7 @@ use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta};
 use defra_core::merge::MergeBlock;
+#[cfg(feature = "p2p")]
 use std::future::Future;
 
 use crate::merge::merge_handler::{DbMergeHandler, MergeError};
@@ -29,12 +30,14 @@ impl DbMergeHandler {
     /// scan.
     ///
     /// A pass costs nothing until a merge validator is installed. Claiming a
-    /// collection by name is not enough: `governs` answers only that the name
-    /// was claimed, and an application installing a read or write validator
-    /// alone claims names too, so gating on it would have this walk the
-    /// unmerged set every interval to re-drive composites no validator can
-    /// judge. That is the gate `judge_governed` and `defer_unresolved_document`
-    /// already apply.
+    /// collection by name is not enough: with no validator `governs` answers
+    /// only that the name was claimed, and an application installing a read
+    /// or write validator alone claims names too, so gating on it would have
+    /// this walk the unmerged set every interval to re-drive composites no
+    /// validator can judge. That is the gate `judge_governed` and
+    /// `defer_unresolved_document` already apply. With a validator installed,
+    /// the pass also covers collections that declare a governance root and
+    /// carry no `@policy`.
     pub async fn sweep_unmerged_governed(&self) -> usize {
         let has_validator = self
             .db
@@ -150,6 +153,7 @@ pub const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6
 /// interval to re-judge what it deferred before it stopped. The interval is a
 /// timer of the worker pool's deadline queue; [`start_governance_sweep`] runs
 /// the whole sweep there.
+#[cfg(feature = "p2p")]
 pub async fn run_governance_sweep(
     handler: std::sync::Arc<DbMergeHandler>,
     interval: std::time::Duration,
@@ -191,7 +195,7 @@ pub async fn run_governance_sweep(
 
 /// Starts [`run_governance_sweep`] in the background on the database's worker
 /// pool. It ends at `shutdown`, when aborted, or when its worker stops.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "p2p"))]
 pub fn start_governance_sweep(
     handler: std::sync::Arc<DbMergeHandler>,
     interval: std::time::Duration,

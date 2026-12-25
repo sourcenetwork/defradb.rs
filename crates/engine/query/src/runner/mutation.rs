@@ -14,10 +14,9 @@ use crate::mutator::DocMutator;
 use crate::plan::{AddNode, DeleteNode, UpdateNode, UpsertNode};
 use crate::planner::PlanNode;
 use crate::query_parse::{parse_mutations_with_limits, ParsedOperation};
-use crate::txn::TransactionRegistry;
 
 use super::plan_drive;
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 
 pub(super) struct AuthorizedMutation {
     pub collection: Arc<schema::CollectionVersion>,
@@ -46,11 +45,7 @@ fn preserve_acp_input_error(action: &str, doc_id: &str, error: QueryError) -> Qu
     }
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry + 'static,
-{
+impl QueryRunner {
     pub(crate) async fn check_doc_access_for_read(
         &self,
         identity: &Identity,
@@ -315,11 +310,13 @@ where
                     ),
                     None => None,
                 };
+                #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
                 let runner = Arc::new(self.scoped_runner(self.acp.clone()));
                 let mutations = Arc::new(mutations);
                 let caller_identity = caller_identity.clone();
                 let prepared = prepared.cloned();
                 let acp = self.acp.clone();
+                #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
                 let operation: crate::mutator::MutationBatchOperation =
                     Arc::new(move |batch_mutator, batch_fetcher| {
                         let runner = runner.clone();
@@ -579,7 +576,7 @@ where
         // Build document mapping from requested fields
         let mapping = self.build_mutation_mapping(mutation)?;
 
-        // Resolve filter to doc_ids if filter is provided without doc_ids
+        // Resolve the filter to the doc_ids it matches, among the named ones if any
         let resolved_doc_ids = self
             .resolve_filter_to_doc_ids(mutation, caller_identity.clone(), fetcher)
             .await?;
@@ -1192,7 +1189,7 @@ where
             let mut result_doc_ids = Vec::new();
 
             while plan.next().await.map_err(map_doc_not_found)? {
-                let doc = plan.value();
+                let doc = plan.take_value();
                 if let Some(doc_id) = doc.doc_id() {
                     result_doc_ids.push(doc_id.to_string());
                 }
@@ -1536,6 +1533,11 @@ mod tests {
         created_docs: SegQueue<Document>,
         broadcast_creators: SegQueue<Option<String>>,
         prepared_writes: AtomicUsize,
+        /// The chunk embedding request every create makes, if any.
+        chunk_request: Option<crate::prepared::PreparedInputRequest>,
+        /// How many times the provider was asked for an input; it answers
+        /// the first and is unavailable afterwards.
+        resolved_inputs: AtomicUsize,
     }
 
     #[derive(Default)]
@@ -1572,7 +1574,7 @@ mod tests {
     fn truncate_validation_runner(
         validator: Arc<CapturingTruncateValidator>,
         truncator: Arc<CapturingTruncator>,
-    ) -> QueryRunner<MockFetcher> {
+    ) -> QueryRunner {
         QueryRunner::new(
             MockFetcher::new(),
             vec![CollectionVersion::new(
@@ -1687,6 +1689,8 @@ mod tests {
                 created_docs: SegQueue::new(),
                 broadcast_creators: SegQueue::new(),
                 prepared_writes: AtomicUsize::new(0),
+                chunk_request: None,
+                resolved_inputs: AtomicUsize::new(0),
             }
         }
 
@@ -1840,6 +1844,28 @@ mod tests {
         ) -> Result<Option<Document>> {
             Ok(None)
         }
+
+        async fn chunk_embedding_requests(
+            &self,
+            _collection_name: &str,
+            docs: &[Document],
+        ) -> Result<Vec<crate::prepared::PreparedInputRequest>> {
+            Ok(docs
+                .iter()
+                .filter_map(|_| self.chunk_request.clone())
+                .collect())
+        }
+
+        async fn resolve_prepared_input(
+            &self,
+            _request: &crate::prepared::PreparedInputRequest,
+        ) -> Result<Arc<[u8]>> {
+            if self.resolved_inputs.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(Arc::from(b"vector".as_slice()))
+            } else {
+                Err(crate::error::QueryError::execution("provider unavailable"))
+            }
+        }
     }
 
     #[test]
@@ -1929,6 +1955,64 @@ mod tests {
             assert_eq!(again.request_time, first.request_time);
             assert_eq!(again.inputs.get(&input).as_deref(), Some(b"ok".as_slice()));
             assert!(again.dac_bypass.bypassed);
+        })
+        .unwrap()
+    }
+
+    /// A create prepared again keeps the chunk embeddings its first
+    /// preparation was given instead of asking the provider again: an answer
+    /// it already holds is not lost to the provider failing now.
+    #[test]
+    fn a_create_prepared_again_does_not_ask_for_answered_chunk_embeddings() {
+        workers::block_on(async {
+            let collection = CollectionVersion::new(
+                "User",
+                "v1",
+                "coll-user",
+                vec![
+                    FieldDescription::new(
+                        "1",
+                        "_docID",
+                        FieldKind::doc_id(),
+                        schema::CType::LwwRegister,
+                    ),
+                    FieldDescription::new(
+                        "2",
+                        "name",
+                        FieldKind::string(),
+                        schema::CType::LwwRegister,
+                    ),
+                ],
+            );
+            let chunk = crate::prepared::PreparedInputRequest::new(
+                crate::prepared::PreparedInputKind::Embedding,
+                b"chunk".as_slice(),
+            );
+            let mutator = Arc::new(CapturingMutator {
+                chunk_request: Some(chunk.clone()),
+                ..CapturingMutator::new()
+            });
+            let runner = QueryRunner::new(MockFetcher::new(), vec![collection])
+                .with_mutator(mutator.clone());
+            let request =
+                QueryRequest::new(r#"mutation { add_User(input: [{ name: "a" }]) { _docID } }"#);
+
+            let first = runner.prepare_mutations(&request).await.unwrap().unwrap();
+            assert_eq!(
+                first.inputs.get(&chunk).as_deref(),
+                Some(b"vector".as_slice())
+            );
+
+            let again = runner
+                .prepare_mutations_again(&request, &first, true)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                again.inputs.get(&chunk).as_deref(),
+                Some(b"vector".as_slice())
+            );
+            assert_eq!(mutator.resolved_inputs.load(Ordering::SeqCst), 1);
         })
         .unwrap()
     }

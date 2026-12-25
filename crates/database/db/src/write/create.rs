@@ -271,9 +271,16 @@ pub(crate) async fn persist(
     context: &RequestContext,
     inputs: Option<&PreparedInputMemo>,
 ) -> query::error::Result<Created> {
-    db.validate_downsample_write(stores.datastore, stores.systemstore, collection, doc, None)
-        .await
-        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    db.validate_downsample_write(
+        stores.datastore,
+        stores.systemstore,
+        collection,
+        doc,
+        None,
+        stores.staged_downsamples,
+    )
+    .await
+    .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
     let prepared = collection
         .prepare_create_value(stores.datastore, doc, computed.doc_short_id, index_manager)
         .await
@@ -283,6 +290,7 @@ pub(crate) async fn persist(
         stores.headstore,
         computed,
         context.batch_session(),
+        Some(&db.owed.requests),
     )
     .await
     .map_err(|error| {
@@ -291,8 +299,16 @@ pub(crate) async fn persist(
         ))
     })?;
     let block_result = &computed.block_result;
-    let gate =
-        gate::create_gate(db, collection, doc, &block_result.doc_id, context, inputs).await?;
+    let gate = gate::create_gate(
+        db,
+        stores.systemstore,
+        collection,
+        doc,
+        &block_result.doc_id,
+        context,
+        inputs,
+    )
+    .await?;
     let doc_id = register_created_doc(
         db.document_acp(),
         context,

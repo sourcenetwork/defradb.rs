@@ -29,6 +29,8 @@ pub enum Error {
     TooManyHubs { max: usize, count: usize },
     #[error("the pinc connection limit must be between 1 and {max}, not {count}")]
     MaxConnections { max: usize, count: usize },
+    #[error("the pinc topic limit must be between 1 and {max}, not {count}")]
+    MaxTopics { max: usize, count: usize },
     #[error(
         "pinc hub {ticket} names {count} addresses: a hub is named by one, its UDP socket or a stream carrier"
     )]
@@ -73,11 +75,16 @@ pub enum Error {
         #[source]
         source: pinc::Error,
     },
+    #[error("stream deadline exceeded")]
+    StreamDeadline,
     #[error("connection closed")]
     ConnectionClosed {
         #[source]
         source: Option<pinc::Error>,
     },
+    /// The stream ended before a requested number of bytes arrived.
+    #[error("unexpected end of stream after {received} of {expected} bytes")]
+    UnexpectedEof { expected: usize, received: usize },
     #[error("transport error: {0}")]
     Stream(#[source] pinc::Error),
     #[error("failed to generate a peer key: {0}")]

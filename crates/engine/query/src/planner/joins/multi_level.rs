@@ -96,7 +96,7 @@ impl Planner {
         let mut child_plan: Box<dyn PlanNode> = Box::new(child_scan);
 
         // Insert ACP permission filter for the child collection (if ACP-protected).
-        child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection);
+        child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection, None);
 
         (child_plan, child_scan_mapping) = self.apply_multi_level_filter_joins(
             child_plan,

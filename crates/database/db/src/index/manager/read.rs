@@ -7,8 +7,10 @@ use datastore::NamespaceView;
 use document::NormalValue;
 use lens::TransformStore;
 use schema::IndexDescription;
-use storage::corekv::{MaybeSend, Reader};
-use storage::index::{Bound, ExactMatchIterator, IndexOverlay, OverlayReader, RangeIterator};
+use storage::corekv::Reader;
+use storage::index::{
+    Bound, ExactMatchIterator, IndexIterator, IndexOverlay, OverlayReader, RangeIterator,
+};
 use storage::keys::{index_pending_log, index_position_key, IndexDataStoreKey};
 
 use super::live::LiveDocs;
@@ -101,10 +103,11 @@ impl IndexRead<'_> {
         self.index
     }
 
-    pub async fn get<R>(&self, txn: &R, values: &[NormalValue]) -> Result<ExactMatchIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    pub async fn get(
+        &self,
+        txn: &dyn Reader,
+        values: &[NormalValue],
+    ) -> Result<ExactMatchIterator> {
         match &self.overlay {
             Some(overlay) => {
                 self.index
@@ -115,10 +118,35 @@ impl IndexRead<'_> {
         }
     }
 
-    pub async fn scan<R>(&self, txn: &R, reverse: bool) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    /// The entries whose first `values.len()` fields equal `values`, even when
+    /// `values` does not name every indexed field. A value list longer than the
+    /// index's fields is refused rather than silently truncated.
+    ///
+    /// An exact match finds the doc short ID right after the encoded values, so
+    /// on a composite index a match on fewer of them names a key no entry has:
+    /// the bytes it reads past are the next fields, not a short ID. Such a
+    /// match is a prefix match — a lookup by a chunk's source ID covers the
+    /// hash and source CID that follow it.
+    pub async fn get_matching(
+        &self,
+        txn: &dyn Reader,
+        values: &[NormalValue],
+    ) -> Result<Box<dyn IndexIterator>> {
+        let fields = self.description().fields.len();
+        if values.len() > fields {
+            return Err(crate::Error::Other(format!(
+                "index '{}' match gives {} values for its {fields} fields",
+                self.description().name,
+                values.len()
+            )));
+        }
+        if values.len() < fields {
+            return Ok(Box::new(self.scan_prefix(txn, values, false).await?));
+        }
+        Ok(Box::new(self.get(txn, values).await?))
+    }
+
+    pub async fn scan(&self, txn: &dyn Reader, reverse: bool) -> Result<RangeIterator> {
         match &self.overlay {
             Some(overlay) => {
                 self.index
@@ -129,15 +157,12 @@ impl IndexRead<'_> {
         }
     }
 
-    pub async fn scan_prefix<R>(
+    pub async fn scan_prefix(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         reverse: bool,
-    ) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> Result<RangeIterator> {
         match &self.overlay {
             Some(overlay) => {
                 self.index
@@ -148,17 +173,14 @@ impl IndexRead<'_> {
         }
     }
 
-    pub async fn scan_range<R>(
+    pub async fn scan_range(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         lower: Bound,
         upper: Bound,
         reverse: bool,
-    ) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> Result<RangeIterator> {
         match &self.overlay {
             Some(overlay) => {
                 self.index

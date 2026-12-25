@@ -29,6 +29,7 @@ impl Node {
         acp_store: Arc<dyn acp::AcpStore>,
         zanzibar_store: Arc<dyn acp::ZanzibarStore>,
         node_identity: Option<Arc<identity::RawIdentity>>,
+        hardware_owner: Option<&identity::Did>,
         se_key: Option<[u8; 32]>,
         store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
@@ -100,6 +101,12 @@ impl Node {
         if let Some(identity) = node_identity.as_ref() {
             db_options = db_options.with_node_identity_arc(identity.clone());
             info!("Database configured with node identity");
+        } else if let Some(did) = defra_core::signing::find_remote_signer_did() {
+            // A backup this node exports is sealed by the remote signer, not
+            // left unsealed as a node without an identity's is
+            // (`defra.backup.car.seal`).
+            db_options = db_options.with_node_identity_did(did.clone());
+            info!("Database configured with remote signer identity {did}");
         }
         db_options = db_options
             .with_embedding_url(config.embedding.url.clone())
@@ -163,6 +170,7 @@ impl Node {
 
         let nac = Self::setup_nac_manager(
             config,
+            hardware_owner,
             user_did.as_ref(),
             database.store().clone(),
             database.pool(),

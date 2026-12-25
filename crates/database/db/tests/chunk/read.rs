@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::sync::CONFIG;
 use crate::common::fixture::make_test_db_with_bus;
 
-type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
+type Runner = QueryRunner;
 
 const SDL: &str = r#"
     type Article {

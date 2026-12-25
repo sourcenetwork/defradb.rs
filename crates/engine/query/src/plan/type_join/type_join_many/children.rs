@@ -107,7 +107,7 @@ impl TypeJoinMany {
         self.child_plan.start().await?;
 
         while self.child_plan.next().await? {
-            let child_doc = self.child_plan.value();
+            let child_doc = self.child_plan.take_value();
             let child_fk_value = child_doc.get(self.child_fk_index);
 
             // Record scan order for per-parent metric simulation (used when child_limit is set)
@@ -132,15 +132,12 @@ impl TypeJoinMany {
             }
 
             // Index by FK value for O(1) lookup
-            if let Some(fk) = child_fk_value.and_then(|v| v.as_str()) {
+            if let Some(fk) = child_fk_value.and_then(|v| v.as_str()).map(str::to_owned) {
                 if parent_scope
-                    .map(|parent_doc_ids| parent_doc_ids.contains(fk))
+                    .map(|parent_doc_ids| parent_doc_ids.contains(&fk))
                     .unwrap_or(true)
                 {
-                    self.child_cache
-                        .entry(fk.to_string())
-                        .or_default()
-                        .push(child_doc.deep_clone());
+                    self.child_cache.entry(fk).or_default().push(child_doc);
                 }
             } else {
                 warn!(
@@ -539,7 +536,7 @@ impl TypeJoinMany {
                 return Ok(false);
             }
 
-            let mut parent_doc = self.parent_plan.value().deep_clone();
+            let mut parent_doc = self.parent_plan.take_value();
 
             let parent_doc_id = match parent_doc.doc_id() {
                 Some(id) => id.to_string(),
@@ -592,7 +589,7 @@ impl TypeJoinMany {
 
         while self.child_plan.next().await? {
             total_scanned += 1;
-            let child_doc = self.child_plan.value();
+            let child_doc = self.child_plan.take_value();
             let child_fk_value = child_doc.get(self.child_fk_index);
 
             // Check FK match with parent
@@ -603,7 +600,7 @@ impl TypeJoinMany {
 
             if fk_matches {
                 matching_count += 1;
-                all_children.push(child_doc.deep_clone());
+                all_children.push(child_doc);
                 // Early termination is safe for unordered child scans, and for
                 // ordered scans when the child plan is already streaming in that
                 // order. Exhaustive relation ordering still needs the full scope

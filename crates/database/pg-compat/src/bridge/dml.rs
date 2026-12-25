@@ -1,6 +1,6 @@
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, OrderByKind,
-    SelectItem, SetExpr, TableObject, Value,
+    SelectItem, SetExpr, Statement, TableObject, Value,
 };
 
 use crate::error::PgCompatError;
@@ -11,26 +11,65 @@ use super::expr::{
     translate_projection, translate_synthetic_query, translate_where, typed_graphql_value,
 };
 use super::join;
+use super::params::statement_table;
 use super::set_ops;
 use super::{
     extract_table_name, object_name_to_string, DeleteSelector, FieldTypeMap, MutationKind,
     SqlStatement, UpsertRow,
 };
 
+pub(crate) enum DescribeTarget {
+    NoData,
+    Synthetic,
+    Table(String),
+    Join(join::JoinPlan),
+}
+
+/// Check the parsed FROM shape before the SELECT/RETURNING fallback: a query
+/// can start with WITH, and a comma join has no JOIN keyword.
+pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
+    let Some(mut statement) = super::parse_statement(sql)? else {
+        return Ok(DescribeTarget::NoData);
+    };
+    if let Statement::Query(query) = &mut statement {
+        if let Some(plan) = join::describe_query(query)? {
+            return Ok(DescribeTarget::Join(plan));
+        }
+    }
+    match &statement {
+        Statement::Query(_)
+        | Statement::Update {
+            returning: Some(_), ..
+        } => {}
+        Statement::Insert(insert) if insert.returning.is_some() => {}
+        Statement::Delete(delete) if delete.returning.is_some() => {}
+        _ => return Ok(DescribeTarget::NoData),
+    }
+    Ok(match statement_table(&statement) {
+        Some(table) => DescribeTarget::Table(table),
+        None => DescribeTarget::Synthetic,
+    })
+}
+
 pub(crate) fn translate_query(
     query: &sqlparser::ast::Query,
     field_types: Option<&FieldTypeMap>,
-    joined_types: &[FieldTypeMap],
 ) -> Result<SqlStatement, PgCompatError> {
     let select = match query.body.as_ref() {
-        SetExpr::Select(s) => s.as_ref(),
+        SetExpr::Query(inner) => {
+            if join::involves_join(&inner.body) {
+                join::validate_outer_query(query)?;
+            }
+            let mut statement = translate_query(inner, field_types)?;
+            if let SqlStatement::Join(plan) = &mut statement {
+                plan.apply_outer_page(query)?;
+            }
+            return Ok(statement);
+        }
+        SetExpr::Select(s) => s,
         SetExpr::SetOperation { .. } => {
             return set_ops::translate_set_operation(query.body.as_ref(), query);
         }
-        SetExpr::Query(inner) => match join::joined_select(&inner.body) {
-            Some(select) => select,
-            None => return translate_query(inner, field_types, joined_types),
-        },
         _ => {
             return Err(PgCompatError::UnsupportedSql(
                 "only simple SELECT statements are supported".into(),
@@ -44,13 +83,13 @@ pub(crate) fn translate_query(
 
     // Check for JOINs (must come before aggregate check — a query can have both)
     if join::has_joins(select) {
-        return join::translate_join(
-            join::join_selection(select, query)?,
-            select.selection.as_ref(),
-            query,
-            field_types,
-            joined_types,
-        );
+        return join::translate_join(select, query).map(SqlStatement::Join);
+    }
+
+    if select.from.len() != 1 {
+        return Err(PgCompatError::UnsupportedSql(
+            "exactly one FROM table is required".into(),
+        ));
     }
 
     // Validate grouped HAVING even when no recognized aggregate is projected.
@@ -69,11 +108,6 @@ pub(crate) fn translate_query(
     // Check for DISTINCT
     let is_distinct = select.distinct.is_some();
 
-    if select.from.len() != 1 {
-        return Err(PgCompatError::UnsupportedSql(
-            "exactly one FROM table is required".into(),
-        ));
-    }
     let table_name = extract_table_name(&select.from[0].relation)?;
 
     let fields = translate_projection(&select.projection)?;

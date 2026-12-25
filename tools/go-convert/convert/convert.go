@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/ipfs/go-cid"
@@ -20,11 +21,15 @@ import (
 type Options struct {
 	// Created is the Unix millisecond the backup is stamped with.
 	Created uint64
+	// IncludeKeys allows the encrypted documents' keys into the file, which
+	// holds them in plaintext. Without it a store holding one is refused.
+	IncludeKeys bool
 }
 
 // Report says what the conversion wrote, for the caller to print.
 type Report struct {
-	// Collections is each collection's name with its versions written.
+	// Collections is each collection's name with its versions and documents
+	// written.
 	Collections []CollectionReport
 	// Blocks is how many blocks were written.
 	Blocks int
@@ -34,8 +39,9 @@ type Report struct {
 
 // CollectionReport is one collection the conversion wrote.
 type CollectionReport struct {
-	Name     string
-	Versions int
+	Name      string
+	Versions  int
+	Documents int
 }
 
 // Run converts the Go store opened as s, writing the archive into w.
@@ -44,15 +50,6 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the node's peer ID: %w", err)
 	}
-	archive, err := car.NewArchive(w, car.FrameTarget, car.CompressionLevel)
-	if err != nil {
-		return nil, err
-	}
-	header := car.Header{Kind: "full", Created: options.Created, Node: peer}
-	if err := archive.Header(header); err != nil {
-		return nil, err
-	}
-
 	versions, err := s.Collections()
 	if err != nil {
 		return nil, err
@@ -67,13 +64,39 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 	if len(collections) == 0 {
 		return nil, fmt.Errorf("the store holds no collection: is it a DefraDB node's data directory?")
 	}
-
-	report := &Report{}
-	written := make(map[string]bool)
+	// Every refusal a document can bring comes before the file's first byte:
+	// a history that is not whole, a missing or unallowed key, documents the
+	// restored node could not build a unique index over, and document access
+	// control the Rust node cannot hold.
+	documents, branches, err := planDocuments(s, collections, options.IncludeKeys)
+	if err != nil {
+		return nil, err
+	}
+	// Read before the file's first byte, and before the unique check, which
+	// runs the migrations a document stored at an older version reads through.
 	lenses, err := lensBlocks(s, collections)
 	if err != nil {
 		return nil, err
 	}
+	if err := checkUnique(s, collections, documents, lenses); err != nil {
+		return nil, err
+	}
+	access, err := planAccess(s, collections, documents, branches)
+	if err != nil {
+		return nil, err
+	}
+
+	archive, err := car.NewArchive(w, car.FrameTarget, car.CompressionLevel)
+	if err != nil {
+		return nil, err
+	}
+	header := car.Header{Kind: "full", Created: options.Created, Node: peer}
+	if err := archive.Header(header); err != nil {
+		return nil, err
+	}
+
+	report := &Report{}
+	written := make(map[string]bool)
 	for _, collection := range collections {
 		// The definitions come first, oldest version first, each after the
 		// blocks it links.
@@ -88,19 +111,35 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 			}
 		}
 		report.Collections = append(report.Collections, CollectionReport{
-			Name:     collection.active.Name,
-			Versions: len(collection.versions),
+			Name:      collection.active.Name,
+			Versions:  len(collection.versions),
+			Documents: documentsOf(documents, collection.ID),
 		})
 	}
 
+	// The policies come after every version record and before the migrations,
+	// as the Rust exporter writes them: an import stores them before it names
+	// a version's policy.
+	for _, policy := range access.policies {
+		if err := archive.Policy(policy); err != nil {
+			return nil, fmt.Errorf("policy %s: %w", policy.ID, err)
+		}
+	}
 	// The migrations come after every version record, each with the blocks it
-	// runs, before the documents phase 2 writes.
+	// runs, before the documents.
 	if err := writeLenses(archive, lenses, written); err != nil {
 		return nil, err
 	}
+	if err := writeDocuments(archive, s, documents, branches, written); err != nil {
+		return nil, err
+	}
+	// The relationships come last, after every object they are on.
+	for _, relationship := range access.relationships {
+		if err := archive.Relationship(relationship); err != nil {
+			return nil, err
+		}
+	}
 
-	// No documents yet: phase 2 carries them. The trailer is written over the
-	// definitions, so the file is a valid backup of the collections alone.
 	trailer, err := archive.Finish()
 	if err != nil {
 		return nil, err
@@ -110,6 +149,17 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 	return report, nil
 }
 
+// documentsOf counts the documents of the collection whose ID is id.
+func documentsOf(documents []document, id string) int {
+	count := 0
+	for _, doc := range documents {
+		if doc.collection.ID == id {
+			count++
+		}
+	}
+	return count
+}
+
 // collection is one collection with every version it holds.
 type collection struct {
 	ID     string
@@ -117,6 +167,9 @@ type collection struct {
 	active client.CollectionVersion
 	// versions is the collection's versions, oldest first.
 	versions []client.CollectionVersion
+	// shortID is the short ID the Go node keys its documents under, or 0
+	// when it holds none.
+	shortID uint64
 }
 
 // groupVersions collects the versions by collection, oldest first, following
@@ -184,41 +237,6 @@ func groupVersions(versions []client.CollectionVersion) ([]collection, error) {
 				"collection %s generates embedding vectors automatically for fields %s, "+
 					"whose configuration this converter does not carry: convert a store "+
 					"without one", version.Name, strings.Join(embeddingFields(version), ", "))
-		}
-		if policy := version.Policy.Value(); policy.ID != "" {
-			// Phase 1 carries the policy reference, never its body, so a
-			// restore would synthesize a default body under this ID: a
-			// policy nobody chose. Refused until phase 3 carries the body.
-			return nil, fmt.Errorf(
-				"collection %s is under policy %s, whose body this converter does not "+
-					"carry yet (issue #4198): convert a store without a policied collection",
-				version.Name, policy.ID)
-		}
-		if set := version.CollectionSet.Value(); set.CollectionSetID != "" {
-			return nil, fmt.Errorf(
-				"collection %s is in the relation set %s (collection %s), which defradb.rs's "+
-					"backup format does not carry yet (see issue #4214): convert a store "+
-					"without one",
-				version.Name, set.CollectionSetID, id)
-		}
-		if fields := secondaryRelationFields(version); len(fields) > 0 {
-			// Go saves no definition block for a relation's secondary side: it is
-			// only in the version the node holds, so a restore from the blocks
-			// alone would lose that side of the relation.
-			return nil, fmt.Errorf(
-				"collection %s has secondary relation fields %s, which Go stores only on "+
-					"the node and no definition block carries: convert a store without one",
-				version.Name, strings.Join(fields, ", "))
-		}
-		if fields := primaryRelationFields(version); len(fields) > 0 {
-			// A relation field's block carries its target collection and kind, but
-			// neither the relation name nor which side is primary, so a restore
-			// from blocks alone would lose them (see issue #4321).
-			return nil, fmt.Errorf(
-				"collection %s has primary relation fields %s, whose relation name and "+
-					"primary side no definition block carries (see issue #4321): convert a "+
-					"store without one",
-				version.Name, strings.Join(fields, ", "))
 		}
 		if fields := fieldsWithDefaults(version); len(fields) > 0 {
 			// Go stores field defaults only in the collection version, not in a
@@ -356,33 +374,6 @@ func embeddingFields(version client.CollectionVersion) []string {
 	return fields
 }
 
-// secondaryRelationFields returns the names of the version's relation fields
-// Go does not save in any definition block, sorted.
-func secondaryRelationFields(version client.CollectionVersion) []string {
-	var fields []string
-	for _, field := range version.Fields {
-		if field.RelationName.HasValue() && !field.IsPrimary {
-			fields = append(fields, field.Name)
-		}
-	}
-	sort.Strings(fields)
-	return fields
-}
-
-// primaryRelationFields returns the names of the version's relation fields on
-// the primary side, sorted. Their blocks carry the related collection but not
-// the relation name or the primary flag.
-func primaryRelationFields(version client.CollectionVersion) []string {
-	var fields []string
-	for _, field := range version.Fields {
-		if field.RelationName.HasValue() && field.IsPrimary {
-			fields = append(fields, field.Name)
-		}
-	}
-	sort.Strings(fields)
-	return fields
-}
-
 // fieldsWithDefaults returns the names of the version's fields that have a
 // default value, sorted.
 func fieldsWithDefaults(version client.CollectionVersion) []string {
@@ -513,6 +504,10 @@ func writeVersionState(archive *car.Archive, collectionID string, version client
 	for _, index := range version.EncryptedIndexes {
 		encrypted = append(encrypted, index.FieldName)
 	}
+	relations, err := relationFields(version)
+	if err != nil {
+		return err
+	}
 	state := car.VersionState{
 		CollectionID:     collectionID,
 		VersionID:        version.VersionID,
@@ -520,11 +515,155 @@ func writeVersionState(archive *car.Archive, collectionID string, version client
 		Indexes:          indexes,
 		EncryptedIndexes: encrypted,
 		Branchable:       version.IsBranchable,
+		CollectionSet:    collectionSet(version),
+		Relations:        relations,
+	}
+	// The order is written with the relations, and only then: a collection
+	// with no relation needs none.
+	if len(relations) > 0 {
+		state.FieldOrder = fieldOrder(version)
+	}
+	// The policy the version is under, whose body and relationships the
+	// backup carries too (`planAccess`).
+	if policy := version.Policy.Value(); policy.ID != "" {
+		state.Policy = &car.PolicyRef{ID: policy.ID, Resource: policy.ResourceName}
 	}
 	if err := archive.Version(state); err != nil {
 		return fmt.Errorf("collection %s at version %s: %w", version.Name, version.VersionID, err)
 	}
 	return nil
+}
+
+// fieldOrder is the order the version keeps its fields in, as its definition
+// states it: a patch appends the fields it adds, so neither the blocks nor the
+// names say where a field belongs.
+func fieldOrder(version client.CollectionVersion) []string {
+	order := make([]string, 0, len(version.Fields))
+	for _, field := range version.Fields {
+		order = append(order, field.Name)
+	}
+	return order
+}
+
+// collectionSet is the version's place in a collection set, when it is in one:
+// a set member's ID is in no definition block, so the record is where a reader
+// learns which member a version is.
+func collectionSet(version client.CollectionVersion) *car.CollectionSetRef {
+	set := version.CollectionSet.Value()
+	if set.CollectionSetID == "" {
+		return nil
+	}
+	return &car.CollectionSetRef{ID: set.CollectionSetID, RelativeID: set.RelativeID}
+}
+
+// relationFields is the version's relation fields, both sides of each relation,
+// with the shape of every field no definition block carries.
+//
+// A relation's secondary side and the ID field beside a single-object relation
+// are local-only: Go writes no field block for them (its `Delta` skips a field
+// with a relation name that is not primary, and the ID field beside such a
+// relation has an empty `FieldID`), so a reader rebuilding the version from
+// blocks alone has neither. Their whole shape goes in the record, as it does in
+// the Rust exporter's.
+func relationFields(version client.CollectionVersion) ([]car.RelationField, error) {
+	relations := make([]car.RelationField, 0, len(version.Fields))
+	for _, field := range version.Fields {
+		relationName := field.RelationName.Value()
+		if relationName == "" {
+			// A field in no relation: its definition block states it.
+			continue
+		}
+		relation := car.RelationField{
+			Name:         field.Name,
+			RelationName: relationName,
+			Primary:      field.IsPrimary,
+		}
+		if !carriedByABlock(field) {
+			// No block carries it, so the record carries its shape.
+			target, err := fieldTarget(version, field)
+			if err != nil {
+				return nil, err
+			}
+			relation.Uncarried = &car.UncarriedField{
+				ID:     field.FieldID,
+				Target: target,
+				Crdt:   uint8(field.Typ),
+				// Go's custom CRDTs are not carried: its `CType` has no custom
+				// code, so a field's CRDT is always one of the native six.
+			}
+		}
+		relations = append(relations, relation)
+	}
+	return relations, nil
+}
+
+// carriedByABlock is whether a definition block states the field's kind and
+// CRDT.
+//
+// A relation's secondary side holds no value, so no block states it; a
+// self-reference that names no relative is this collection's own ID, and
+// `Delta` leaves it out of the blocks too. A block also omits whether a
+// relation side holds an array: a primary array relation would otherwise come
+// back with its array flag false. A patch writes a block for the
+// self-reference, holding no kind at all, never for the first. So a field a
+// block states is one whose FieldID is that block's CID: an empty ID is a field
+// nothing numbered, and a numeric one is a field a patch numbered without a
+// block to go with it. The Rust exporter decides the same way.
+func carriedByABlock(field client.CollectionFieldDescription) bool {
+	if _, err := cid.Parse(field.FieldID); err != nil {
+		return false
+	}
+	if field.RelationName.HasValue() && !field.IsPrimary {
+		return false
+	}
+	if kind, ok := field.Kind.(*client.SelfKind); ok && kind.RelativeID == "" {
+		return false
+	}
+	if field.Kind != nil && field.Kind.IsObject() && field.Kind.IsArray() {
+		return false
+	}
+	return true
+}
+
+// fieldTarget is what a field no definition block carries holds, as the record
+// states it.
+func fieldTarget(
+	version client.CollectionVersion,
+	field client.CollectionFieldDescription,
+) (car.Target, error) {
+	switch kind := field.Kind.(type) {
+	case client.ScalarKind:
+		return car.Target{Variant: car.TargetKind, Kind: uint8(kind)}, nil
+	case client.ScalarArrayKind:
+		return car.Target{Variant: car.TargetKind, Kind: uint8(kind)}, nil
+	case *client.CollectionKind:
+		return car.Target{
+			Variant:    car.TargetCollection,
+			Collection: kind.CollectionID,
+			Array:      kind.Array,
+		}, nil
+	case *client.SelfKind:
+		if kind.RelativeID == "" {
+			// A relation to this collection itself.
+			return car.Target{Variant: car.TargetThis, Array: kind.Array}, nil
+		}
+		relative, err := strconv.Atoi(kind.RelativeID)
+		if err != nil {
+			return car.Target{}, fmt.Errorf(
+				"collection %s field %s names relative %q in its set, which is not a number",
+				version.Name, field.Name, kind.RelativeID)
+		}
+		return car.Target{Variant: car.TargetRelative, Relative: relative, Array: kind.Array}, nil
+	case *client.NamedKind:
+		return car.Target{}, fmt.Errorf(
+			"collection %s field %s relates to %q, which is a name and no collection: "+
+				"the stored version was never resolved",
+			version.Name, field.Name, kind.Name)
+	default:
+		return car.Target{}, fmt.Errorf(
+			"collection %s field %s is a relation with no target to carry: %T",
+			version.Name, field.Name, field.Kind)
+	}
 }
 
 // indexDefs maps the Go node's index descriptions onto the record's shape: the

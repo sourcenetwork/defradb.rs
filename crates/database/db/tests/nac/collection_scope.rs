@@ -95,8 +95,8 @@ struct ScopedHarness {
     db: Arc<DB>,
     nac: Arc<NacManager>,
     registry: Arc<DbTransactionRegistry>,
-    runner: Arc<QueryRunner<db::LensedAutoCommitFetcher, DbTransactionRegistry>>,
-    rest: RestOperationsImpl<db::LensedAutoCommitFetcher, DbTransactionRegistry>,
+    runner: Arc<QueryRunner>,
+    rest: RestOperationsImpl,
 }
 
 async fn harness() -> ScopedHarness {
@@ -1067,6 +1067,12 @@ fn owner_of_dac_policy_collection_does_not_bypass_dac() {
         assert_refused(
             h.registry
                 .indexes_in_txn(&acting(BOB), tx.as_str(), "Shared")
+                .await,
+            "list-index",
+        );
+        assert_refused(
+            h.registry
+                .all_indexes_in_txn(&acting(BOB), tx.as_str())
                 .await,
             "list-index",
         );

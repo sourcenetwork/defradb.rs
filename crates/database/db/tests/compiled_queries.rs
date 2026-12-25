@@ -1,12 +1,13 @@
 //! The compiled-query store of a database: registration, recovery, keys and counters.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use db::compiled_queries::{
-    CompiledQueries, CompiledQueryOptions, EMBEDDED_MEMORY_BYTES, MIN_CACHE_BYTES,
+    CompiledQueries, CompiledQueryGate, CompiledQueryGateWait, CompiledQueryOptions, QueryGateStop,
+    EMBEDDED_MEMORY_BYTES, MIN_CACHE_BYTES,
 };
 use db::DB;
 use defra_core::RequestContext;
@@ -58,7 +59,7 @@ async fn populate(db: Arc<DB>, docs: i64) -> (Arc<DB>, Vec<CollectionVersion>) {
     (db, versions)
 }
 
-type Runner = QueryRunner<db::AutoCommitFetcher>;
+type Runner = QueryRunner;
 
 fn plain(db: &Arc<DB>, versions: &[CollectionVersion]) -> Runner {
     QueryRunner::new(db::AutoCommitFetcher::new(db.clone()), versions.to_vec())
@@ -78,8 +79,14 @@ trait Condition: FnMut() -> bool {}
 
 impl<F> Condition for F where F: FnMut() -> bool {}
 
-fn wait_until(what: &str, mut done: impl Condition) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+fn wait_until(what: &str, done: impl Condition) {
+    wait_until_within(what, Duration::from_secs(20), done);
+}
+
+/// [`wait_until`] with `limit` as the deadline, for a wait a regression makes fail only by
+/// timing out: a short one keeps that failure quick.
+fn wait_until_within(what: &str, limit: Duration, mut done: impl Condition) {
+    let deadline = Instant::now() + limit;
     let mut backoff = Duration::from_millis(1);
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -262,6 +269,180 @@ fn compiled_queries_start_registers_and_recovers() {
     );
     assert_eq!(stats.answered, QUERIES.len() as u64);
     release(handle);
+}
+
+/// A gate that is never released, so every round waits out its deadline.
+struct StuckGate {
+    entered: Arc<AtomicUsize>,
+    ran: Arc<AtomicUsize>,
+}
+
+impl CompiledQueryGate for StuckGate {
+    fn enter<'gate>(
+        &'gate self,
+        _stop: Option<QueryGateStop<'gate>>,
+    ) -> CompiledQueryGateWait<'gate> {
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        // Never ready: the round can only run because its wait timed out.
+        Box::pin(std::future::pending())
+    }
+
+    fn ran(&self) {
+        self.ran.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A gate that waits for the stop it is given, as a test that holds a round across a shutdown
+/// does, and records whether it was given one at all.
+struct StopWaitingGate {
+    stop_offered: AtomicBool,
+}
+
+impl CompiledQueryGate for StopWaitingGate {
+    fn enter<'gate>(
+        &'gate self,
+        stop: Option<QueryGateStop<'gate>>,
+    ) -> CompiledQueryGateWait<'gate> {
+        self.stop_offered.store(stop.is_some(), Ordering::Release);
+        Box::pin(async move {
+            if let Some(stop) = stop {
+                stop.begun().await;
+            }
+        })
+    }
+}
+
+/// A database with no pool runs its rounds on the job task itself, which a stop ends rather than
+/// waits for: `begun` can never fire there, so the round is handed no stop and a gate that waits
+/// for one is released at once. Handed the stop instead, the round would wait out the gate's
+/// deadline and no job of the first query would run.
+#[test]
+fn an_unpooled_round_is_handed_no_stop_at_its_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, versions) = workers::block_on(seeded(20)).unwrap();
+    let gate = Arc::new(StopWaitingGate {
+        stop_offered: AtomicBool::new(false),
+    });
+    let handle = workers::block_on(CompiledQueries::start(
+        &db,
+        options(dir.path(), None)
+            .with_query_gate(gate.clone())
+            .with_query_gate_wait(Duration::from_secs(120)),
+    ))
+    .unwrap()
+    .unwrap();
+
+    workers::block_on(async {
+        let runner = compiled(&db, &versions, handle.runtime());
+        run(&runner, QUERIES[0]).await;
+    })
+    .unwrap();
+    wait_until_within(
+        "the unpooled round to run a job",
+        Duration::from_secs(5),
+        || handle.runtime().metrics().jobs.jobs_run > 0,
+    );
+    assert!(
+        !gate.stop_offered.load(Ordering::Acquire),
+        "an unpooled round was handed a stop no one can set: its gate can only time out"
+    );
+    release(handle);
+}
+
+/// The job loop must keep running rounds after a gate's wait timed out, on the job task: the
+/// round a later query needs still runs.
+fn a_timed_out_gate_leaves_the_job_loop_running(
+    db: &Arc<DB>,
+    versions: &[CollectionVersion],
+    handle: &CompiledQueries,
+    entered: &AtomicUsize,
+    ran: &AtomicUsize,
+) {
+    workers::block_on(async {
+        let runner = compiled(db, versions, handle.runtime());
+        run(&runner, QUERIES[0]).await;
+    })
+    .unwrap();
+    wait_until("the timed-out round to run a job", || {
+        handle.runtime().metrics().jobs.jobs_run > 0
+    });
+    // A round runs every job queued before it ends, so a query sent while the first round still
+    // runs would be served without a second round reaching the gate.
+    wait_until("the timed-out round to end", || {
+        ran.load(Ordering::SeqCst) > 0
+    });
+    let first = handle.runtime().metrics().jobs.jobs_run;
+    workers::block_on(async {
+        let runner = compiled(db, versions, handle.runtime());
+        run(&runner, QUERIES[1]).await;
+    })
+    .unwrap();
+    wait_until("a job after the gate timed out", || {
+        handle.runtime().metrics().jobs.jobs_run > first
+    });
+    assert!(
+        entered.load(Ordering::SeqCst) >= 2,
+        "a round reached the gate {} times, not the two the queries needed",
+        entered.load(Ordering::SeqCst)
+    );
+}
+
+/// A gate nothing releases stops holding rounds once its deadline passes: the job loop keeps
+/// running rounds for the node's life instead of ending on the timeout.
+#[test]
+fn a_gate_that_times_out_does_not_end_the_job_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, versions) = workers::block_on(seeded(20)).unwrap();
+    let entered = Arc::new(AtomicUsize::new(0));
+    let ran = Arc::new(AtomicUsize::new(0));
+    let handle = workers::block_on(CompiledQueries::start(
+        &db,
+        options(dir.path(), None)
+            .with_query_gate(Arc::new(StuckGate {
+                entered: Arc::clone(&entered),
+                ran: Arc::clone(&ran),
+            }))
+            .with_query_gate_wait(Duration::from_millis(20)),
+    ))
+    .unwrap()
+    .unwrap();
+    a_timed_out_gate_leaves_the_job_loop_running(&db, &versions, &handle, &entered, &ran);
+    release(handle);
+}
+
+/// The same, on the pool's blocking thread: the path a timed-out gate would take to end
+/// `run_jobs` for good.
+#[test]
+fn a_gate_that_times_out_does_not_end_the_job_loop_on_a_pool() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = workers::Pool::start(storage::with_worker_io(workers::Config::unplaced(1))).unwrap();
+    let store = RegolithStore::open_with_options(
+        "compiled-query-gate-timeout",
+        RegolithStoreOptions::memory().placed_on(&pool),
+    )
+    .unwrap();
+    let db = Arc::new(
+        DB::with_options(store, db::DbOptions::default().with_pool(pool.clone())).unwrap(),
+    );
+    let (db, versions) = workers::block_on(populate(db, 20)).unwrap();
+    let entered = Arc::new(AtomicUsize::new(0));
+    let ran = Arc::new(AtomicUsize::new(0));
+    let handle = workers::block_on(CompiledQueries::start(
+        &db,
+        options(dir.path(), None)
+            .with_query_gate(Arc::new(StuckGate {
+                entered: Arc::clone(&entered),
+                ran: Arc::clone(&ran),
+            }))
+            .with_query_gate_wait(Duration::from_millis(20)),
+    ))
+    .unwrap()
+    .unwrap();
+    a_timed_out_gate_leaves_the_job_loop_running(&db, &versions, &handle, &entered, &ran);
+    release(handle);
+    workers::block_on(pool.stop())
+        .expect("a thread runs the stop")
+        .expect("the stop ends");
 }
 
 #[test]

@@ -159,8 +159,10 @@ pub struct StartArgs {
     /// Private key used to authenticate with ACP: hex, its type read by its
     /// length, or `<type>:<hex>` for any type (`secp256r1:<hex>`).
     ///
-    /// Hex is a bare key (64 bytes -> Ed25519, 32 bytes -> secp256k1) or a
-    /// typed key as `defradb keyring get` prints it.
+    /// With the YubiKey backend, specify a PIV slot for the node ACP owner.
+    /// Otherwise, the key type is auto-detected from the key length:
+    /// - 64 bytes (128 hex chars) -> Ed25519
+    /// - 32 bytes (64 hex chars) -> secp256k1
     #[arg(short = 'i', long)]
     pub identity: Option<String>,
 
@@ -318,6 +320,15 @@ pub struct StartArgs {
     #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_CAR_SERVES")]
     pub p2p_max_active_car_serves: Option<usize>,
 
+    /// Max completion events handled at once by the P2P event dispatcher, and
+    /// peers asked at once by a document or branchable collection sync. A value
+    /// below 1 counts as 1 and one above 2^58 - 1 (2^26 - 1 on a 32-bit node)
+    /// as that limit. Replies to management requests
+    /// use the same slots, so a low value can hold one past its 30-second
+    /// timeout although the peer applied the request. Default: 16.
+    #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_COMPLETIONS")]
+    pub p2p_max_active_completions: Option<usize>,
+
     /// Seconds an unacknowledged pending-DAG entry lives before eviction; an
     /// acknowledged entry does not expire. Default: 300.
     #[arg(long, env = "DEFRA_P2P_PENDING_DAG_TTL_SECS")]
@@ -356,6 +367,11 @@ pub struct StartArgs {
     #[arg(long)]
     pub pg_address: Option<String>,
 
+    /// Working memory per Postgres JOIN in bytes (default: 64 MiB). Zero allows no working memory, not unlimited.
+    #[cfg(feature = "postgres")]
+    #[arg(long, env = "DEFRA_PG_JOIN_MEMORY_BYTES")]
+    pub pg_join_memory_bytes: Option<usize>,
+
     /// ACP request timeout in seconds for vera.rs calls (default: 5)
     #[arg(long, env = "DEFRA_ACP_REQUEST_TIMEOUT")]
     pub acp_request_timeout: Option<u64>,
@@ -391,8 +407,18 @@ impl StartArgs {
             eprintln!("{}", DEV_MODE_BANNER);
         }
 
-        // Parse user identity from --identity flag if provided
-        let user_identity = self.parse_user_identity()?;
+        let (user_identity, hardware_owner) =
+            if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+                let slot = yubikey_owner_slot(self.identity.as_deref())?;
+                let did = super::yubikey::owner_did(&config, slot)?;
+                tracing::debug!("YubiKey identity available as node ACP owner: {did}");
+                config.keyring.backend = crate::config::KeyringBackend::File;
+                (None, Some(did))
+            } else {
+                (self.parse_user_identity()?, None)
+            };
+
+        refuse_vera_for_a_card_owner(hardware_owner.as_ref(), config.acp.document_type.is_vera())?;
 
         // Set up Orbis remote signer if configured, held across every run
         // of the node a purge starts.
@@ -425,9 +451,14 @@ impl StartArgs {
         config.api.address = listener.local_addr()?.to_string();
         let mut signals = run::Signals::new()?;
         loop {
-            let node = Node::new(config.clone(), user_identity.clone(), edge.clone())
-                .await?
-                .with_http_listener(listener.try_clone()?);
+            let node = Node::new_with_owner(
+                config.clone(),
+                user_identity.clone(),
+                hardware_owner.clone(),
+                edge.clone(),
+            )
+            .await?
+            .with_http_listener(listener.try_clone()?);
             match node.run_until(&mut signals).await? {
                 run::RunOutcome::Stopped => return Ok(()),
                 run::RunOutcome::Purged(target) => {
@@ -717,6 +748,9 @@ impl StartArgs {
         if let Some(max) = self.p2p_max_active_car_serves {
             config.net.p2p_max_active_car_serves = max;
         }
+        if let Some(max) = self.p2p_max_active_completions {
+            config.net.p2p_max_active_completions = max;
+        }
         if let Some(secs) = self.p2p_pending_dag_ttl_secs {
             config.net.p2p_pending_dag_ttl_secs = secs;
         }
@@ -802,6 +836,10 @@ impl StartArgs {
         if let Some(ref addr) = self.pg_address {
             config.api.pg_address = addr.clone();
         }
+        #[cfg(feature = "postgres")]
+        if let Some(bytes) = self.pg_join_memory_bytes {
+            config.api.pg_join_memory_bytes = bytes;
+        }
         if let Some(timeout) = self.acp_request_timeout {
             config.acp.request_timeout = timeout;
         }
@@ -825,6 +863,29 @@ impl StartArgs {
         config.signs_blocks()?;
         Ok(())
     }
+}
+
+/// The PIV slot a YubiKey-backed `start` takes its node ACP owner from.
+///
+/// The owner is the card's identity, so the flag must name the slot: there is
+/// no default slot an operator could be surprised by.
+fn yubikey_owner_slot(identity: Option<&str>) -> Result<&str> {
+    identity.ok_or_else(|| {
+        Error::InvalidIdentity("YubiKey startup requires --identity 9a or --identity 9c".into())
+    })
+}
+
+/// Refuse a card-owned node that also selects Vera document ACP.
+///
+/// Vera signs its submissions with an inline secp256k1 key, which a card
+/// identity never supplies, so the combination has no meaning.
+fn refuse_vera_for_a_card_owner(card_owner: Option<&identity::Did>, vera: bool) -> Result<()> {
+    if card_owner.is_some() && vera {
+        return Err(Error::InvalidConfig(
+            "YubiKey identities can own node ACP, but Vera document ACP requires an inline secp256k1 --identity".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -963,5 +1024,28 @@ mod tests {
             message.contains("64-byte"),
             "the error must name the form to pass: {message}"
         );
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.identity.yubikey.owner")]
+    fn a_card_owner_needs_its_slot_and_cannot_also_select_vera() {
+        // The flag names the owner's slot; without it there is no identity to
+        // own the node, and the refusal comes before any keyring is opened.
+        assert_eq!(
+            yubikey_owner_slot(None).unwrap_err().to_string(),
+            "invalid identity: YubiKey startup requires --identity 9a or --identity 9c"
+        );
+        assert_eq!(yubikey_owner_slot(Some("9c")).unwrap(), "9c");
+        let owner = identity::RawIdentity::from_private_key(crypto::generate_secp256r1().unwrap())
+            .unwrap()
+            .did()
+            .unwrap();
+        // Vera delegates with an inline secp256k1 key a card never supplies.
+        assert_eq!(
+            refuse_vera_for_a_card_owner(Some(&owner), true).unwrap_err().to_string(),
+            "invalid config: YubiKey identities can own node ACP, but Vera document ACP requires an inline secp256k1 --identity"
+        );
+        refuse_vera_for_a_card_owner(Some(&owner), false).unwrap();
+        refuse_vera_for_a_card_owner(None, true).unwrap();
     }
 }

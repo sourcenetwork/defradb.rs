@@ -1,10 +1,11 @@
-//! Embedder stream protocols (`defra.stream_protocols`): pinc nodes that serve
-//! test protocols, and the actions that open them.
+//! Embedder stream protocols (`defra.stream_protocols`): pinc nodes that
+//! serve test protocols, and the actions that open them. Such a node can also
+//! embed a merge validator (`crate::merge_validator::RejectValue`).
 //!
-//! Stream protocols are a Rust embedder API with no HTTP, CLI or Go surface,
-//! so every action here runs under the in-process client only. Under any
-//! other client they stop with `unsupported op`, which the testo report counts
-//! as unsupported rather than failed.
+//! Stream protocols and merge validators are a Rust embedder API with no
+//! HTTP, CLI or Go surface, so every action here runs under the in-process
+//! client only. Under any other client they stop with `unsupported op`, which
+//! the testo report counts as unsupported rather than failed.
 
 mod admit;
 mod new_stream_node;
@@ -24,7 +25,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use defra_node::{Node, NodeBuilder, PincConfig};
+use defra_node::{AccessHooks, Node, NodeBuilder, PincConfig};
 use defra_pinc::{
     InboundStream, Priority, ProtocolRecvStream, ProtocolSendStream, StreamHandler, StreamProtocol,
 };
@@ -32,6 +33,7 @@ use rapidhash::fast::RandomState;
 use regolith::sync::{HopscotchMap, OnceCell, SegQueue};
 use serde::{Deserialize, Serialize};
 
+use crate::merge_validator::RejectValue;
 use crate::scenario::Failure;
 use crate::test_case::State;
 
@@ -85,6 +87,13 @@ pub enum Handler {
     /// Releases its request, writes `started`, finishes and returns without
     /// reading past its request.
     Returns,
+    /// Releases its request and waits forever without answering.
+    Silent,
+    /// Releases its request, writes more than one receive-gather chunk and
+    /// finishes.
+    Chunks,
+    /// Releases its request, writes four bytes and finishes before eight.
+    Short,
 }
 
 /// A request limit: bytes, or a peer's share of the priority's budget.
@@ -117,6 +126,9 @@ pub struct ProtocolSpec {
     /// The handler's deadline; 30 s when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_millis: Option<u64>,
+    /// The most streams one peer may open for this protocol; the default when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_streams_per_peer: Option<usize>,
     #[serde(default)]
     pub handler: Handler,
 }
@@ -136,16 +148,22 @@ impl ProtocolSpec {
     pub fn protocol(&self) -> crate::Result<StreamProtocol> {
         let priority = self.priority()?;
         let share = defra_pinc::peer_share_bytes(priority);
-        Ok(StreamProtocol {
-            // ponytail: a test protocol's tag lives for the test process.
-            tag: Box::leak(self.tag.clone().into_bytes().into_boxed_slice()),
+        let max_message = match self.max_message {
+            Size::Bytes(bytes) => bytes,
+            Size::Share => share,
+            Size::AboveShare => share + 1,
+        };
+        // ponytail: a test protocol's tag lives for the test process.
+        let tag = Box::leak(self.tag.clone().into_bytes().into_boxed_slice());
+        let protocol = StreamProtocol::new(
+            tag,
             priority,
-            max_message: match self.max_message {
-                Size::Bytes(bytes) => bytes,
-                Size::Share => share,
-                Size::AboveShare => share + 1,
-            },
-            deadline: Duration::from_millis(self.deadline_millis.unwrap_or(30_000)),
+            max_message,
+            Duration::from_millis(self.deadline_millis.unwrap_or(30_000)),
+        );
+        Ok(match self.max_streams_per_peer {
+            Some(max) => protocol.with_max_streams_per_peer(max),
+            None => protocol,
         })
     }
 }
@@ -162,6 +180,12 @@ pub struct StreamNodeSpec {
     /// Build the node with no P2P at all, still registering the protocols.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub without_network: bool,
+    /// Collections this node's merge validator claims by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claimed_collections: Vec<String>,
+    /// Embed this merge validator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_validator: Option<RejectValue>,
 }
 
 /// Build an in-process node as `spec` says, its handlers bound to it.
@@ -184,6 +208,13 @@ pub fn build(spec: &StreamNodeSpec) -> crate::Result<Arc<Node>> {
             },
             ..Default::default()
         });
+    }
+    if !spec.claimed_collections.is_empty() || spec.merge_validator.is_some() {
+        let mut hooks = AccessHooks::new(spec.claimed_collections.clone());
+        if let Some(validator) = &spec.merge_validator {
+            hooks = hooks.with_merge_validator(Arc::new(validator.clone()));
+        }
+        builder = builder.with_access_hooks(hooks);
     }
     for protocol in &spec.protocols {
         let handler = Arc::new(TestHandler {
@@ -268,6 +299,23 @@ impl StreamHandler for TestHandler {
             Handler::Returns => {
                 stream.request.release();
                 if stream.send.write_all(STARTED).await.is_ok() {
+                    let _ = stream.send.finish().await;
+                }
+            }
+            Handler::Silent => {
+                stream.request.release();
+                std::future::pending::<()>().await;
+            }
+            Handler::Chunks => {
+                stream.request.release();
+                let bytes = vec![b'a'; 64 * 1024 + 1];
+                if stream.send.write_all(&bytes).await.is_ok() {
+                    let _ = stream.send.finish().await;
+                }
+            }
+            Handler::Short => {
+                stream.request.release();
+                if stream.send.write_all(b"abcd").await.is_ok() {
                     let _ = stream.send.finish().await;
                 }
             }

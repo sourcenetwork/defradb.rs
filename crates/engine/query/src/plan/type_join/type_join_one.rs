@@ -303,7 +303,7 @@ impl TypeJoinOne {
             config.orphan_node.start().await?;
         }
         if config.orphan_node.next().await? {
-            let mut orphan_doc = config.orphan_node.value().deep_clone();
+            let mut orphan_doc = config.orphan_node.take_value();
             orphan_doc.set(
                 self.parent_side.relation_field_index(),
                 serde_json::Value::Null,
@@ -606,7 +606,7 @@ impl TypeJoinOne {
         );
 
         while self.child_plan.next().await? {
-            let child_doc = self.child_plan.value().deep_clone();
+            let child_doc = self.child_plan.take_value();
 
             let key = match &self.direction {
                 JoinDirection::Primary { .. } | JoinDirection::InvertedIndex { .. } => {
@@ -678,7 +678,7 @@ impl TypeJoinOne {
         };
 
         while self.child_plan.next().await? {
-            let child_doc = self.child_plan.value().deep_clone();
+            let child_doc = self.child_plan.take_value();
 
             // Extract child's _docID to look up parent
             let child_doc_id = match child_doc.doc_id() {
@@ -689,7 +689,7 @@ impl TypeJoinOne {
             // The relation filter reads only the child, so a child that fails
             // it is skipped before its parents are looked up.
             if let Some(ref rel_filter) = self.relation_filter {
-                if !self.check_relation_filter(&Some(child_doc.deep_clone()), rel_filter)? {
+                if !self.check_relation_filter(Some(&child_doc), rel_filter)? {
                     continue;
                 }
             }
@@ -737,7 +737,7 @@ impl TypeJoinOne {
 
             let mut parent_docs = Vec::new();
             while index_scan.next().await? {
-                parent_docs.push(index_scan.value().deep_clone());
+                parent_docs.push(index_scan.take_value());
             }
 
             let scan_info = index_scan.exec_info();
@@ -798,7 +798,7 @@ impl TypeJoinOne {
                     config.orphan_node.start().await?;
                 }
                 if config.orphan_node.next().await? {
-                    let mut orphan_doc = config.orphan_node.value().deep_clone();
+                    let mut orphan_doc = config.orphan_node.take_value();
                     orphan_doc.set(
                         self.parent_side.relation_field_index(),
                         serde_json::Value::Null,
@@ -822,7 +822,7 @@ impl TypeJoinOne {
         };
 
         while self.child_plan.next().await? {
-            let child_doc = self.child_plan.value().deep_clone();
+            let child_doc = self.child_plan.take_value();
 
             // Read the FK value from the child doc (e.g., _ownerID = parent's docID)
             let parent_doc_id = match child_doc.get(child_fk_index) {
@@ -871,7 +871,7 @@ impl TypeJoinOne {
 
             // Apply relation filter if present
             if let Some(ref rel_filter) = self.relation_filter {
-                if !self.check_relation_filter(&Some(child_doc.deep_clone()), rel_filter)? {
+                if !self.check_relation_filter(Some(&child_doc), rel_filter)? {
                     continue;
                 }
             }
@@ -908,7 +908,7 @@ impl TypeJoinOne {
                     config.orphan_node.start().await?;
                 }
                 if config.orphan_node.next().await? {
-                    let mut orphan_doc = config.orphan_node.value().deep_clone();
+                    let mut orphan_doc = config.orphan_node.take_value();
                     orphan_doc.set(
                         self.parent_side.relation_field_index(),
                         serde_json::Value::Null,
@@ -1096,7 +1096,7 @@ impl TypeJoinOne {
     /// - The child document doesn't pass the filter conditions
     fn check_relation_filter(
         &self,
-        child_doc: &Option<Doc>,
+        child_doc: Option<&Doc>,
         rel_filter: &RelationFilter,
     ) -> Result<bool> {
         match child_doc {
@@ -1255,15 +1255,15 @@ impl PlanNode for TypeJoinOne {
 
             // Apply relation filter if present
             if let Some(ref rel_filter) = self.relation_filter {
-                if !self.check_relation_filter(&child_doc, rel_filter)? {
+                if !self.check_relation_filter(child_doc.as_ref(), rel_filter)? {
                     // Filter didn't pass - skip this parent
                     continue;
                 }
             }
 
-            // Merge child into parent. A parent is copied only once it is
-            // kept, so one the relation filter drops costs no copy.
-            let mut parent_doc = self.parent_plan.value().deep_clone();
+            // Merge child into parent. The parent is taken only once it is
+            // kept, so one the relation filter drops costs no hand-off.
+            let mut parent_doc = self.parent_plan.take_value();
             self.merge_child(&mut parent_doc, child_doc);
             self.current_doc = parent_doc;
 
@@ -1273,6 +1273,10 @@ impl PlanNode for TypeJoinOne {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -1303,6 +1307,10 @@ impl PlanNode for TypeJoinOne {
         Some(self.parent_plan.as_ref())
     }
 
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.parent_plan.set_parent_drain(draining);
+    }
+
     fn document_map(&self) -> &DocumentMapping {
         &self.document_mapping
     }
@@ -1327,7 +1335,7 @@ impl PlanNode for TypeJoinOne {
 
         let child_doc = self.child_of_fetched(doc, reads).await?;
         if let Some(ref rel_filter) = self.relation_filter {
-            if !self.check_relation_filter(&child_doc, rel_filter)? {
+            if !self.check_relation_filter(child_doc.as_ref(), rel_filter)? {
                 return Ok(false);
             }
         }
