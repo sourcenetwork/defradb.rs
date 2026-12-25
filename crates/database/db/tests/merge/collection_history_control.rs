@@ -31,6 +31,70 @@ fn late_merge_cannot_displace_a_resynced_composite() {
     .unwrap();
 }
 
+/// A purge or truncate returns only once its generation is final, however
+/// long an earlier commit holds back the ordered callbacks: the re-sync the
+/// caller starts next records at that generation.
+#[test]
+fn invalidation_commit_waits_for_its_ordered_generation_bump() {
+    use regolith::sync::Event;
+    use storage::corekv::OnCommit;
+
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store).unwrap());
+        let (entered, release) = (Arc::new(Event::new()), Arc::new(Event::new()));
+        let earlier = db.new_txn(false).await.unwrap();
+        earlier
+            .systemstore()
+            .unwrap()
+            .set(b"earlier", b"commit")
+            .await
+            .unwrap();
+        let (hook_entered, hook_release) = (Arc::clone(&entered), Arc::clone(&release));
+        earlier
+            .on_commit(OnCommit::OrderedAsync(Box::new(move || {
+                Box::pin(async move {
+                    hook_entered.set();
+                    hook_release.wait().await;
+                    Ok(())
+                })
+            })))
+            .unwrap();
+
+        let purge = async {
+            entered.wait().await;
+            let txn = db.new_txn(false).await.unwrap();
+            txn.systemstore()
+                .unwrap()
+                .set(b"purge", b"commit")
+                .await
+                .unwrap();
+            db.invalidate_merged_composites_on_commit(&txn).unwrap();
+            db.invalidate_merged_collections_on_commit(&txn).unwrap();
+            let begun = (
+                db.merged_composite_generation(),
+                db.merged_collection_generation(),
+            );
+            let commit = txn.force_commit();
+            futures::pin_mut!(commit);
+            for _ in 0..64 {
+                assert!(
+                    futures::poll!(commit.as_mut()).is_pending(),
+                    "the commit returned before its generation bump"
+                );
+                workers::yield_now().await;
+            }
+            release.set();
+            commit.await.unwrap();
+            assert_eq!(db.merged_composite_generation(), begun.0 + 1);
+            assert_eq!(db.merged_collection_generation(), begun.1 + 1);
+        };
+        let (committed, ()) = futures::join!(earlier.force_commit(), purge);
+        committed.unwrap();
+    })
+    .unwrap();
+}
+
 fn users_collection() -> schema::CollectionVersion {
     query::parse_sdl(USERS_SDL).unwrap().remove(0)
 }

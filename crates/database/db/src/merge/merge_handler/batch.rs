@@ -142,6 +142,7 @@ impl BatchMergeRetryAttempt {
         // describe merges that never committed.
         self.handler.clear_wakes();
         let merged_composite_generation = self.handler.db.merged_composite_generation();
+        let merged_collection_generation = self.handler.db.merged_collection_generation();
 
         let io = retry
             .begin_attempt_io()
@@ -255,9 +256,10 @@ impl BatchMergeRetryAttempt {
                 merged_composite_generation,
                 merged_composites.iter().copied(),
             );
-            handler
-                .merged_collections
-                .extend(merged_collections.iter().map(|cid| (*cid, ())));
+            handler.record_merged_collections(
+                merged_collection_generation,
+                merged_collections.iter().copied(),
+            );
             for cid in &merged_composites {
                 handler.release_committed_composite(cid).await;
             }
