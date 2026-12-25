@@ -27,6 +27,10 @@ pub enum PgCompatError {
     CollectionNotFound(String),
     #[error("transaction error: {0}")]
     Transaction(String),
+    #[error(transparent)]
+    Net(#[from] net::Error),
+    #[error("Postgres TLS is required but no certificate is configured")]
+    TlsRequiredWithoutCertificate,
 }
 
 pub type Result<T> = std::result::Result<T, PgCompatError>;

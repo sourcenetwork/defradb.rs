@@ -60,7 +60,7 @@ The model proves:
 | `HttpClient.BodyDeadline.ends_after_timeout` / `at_most_one_timeout` / `deadline_wins_over_a_ready_piece` / `never_waits_past_the_deadline` / `no_timeout_before_the_deadline` / `no_limit_no_timeout` | A body stream gives one timeout once the limit passes, even with a piece ready, then only its end; `old_reads_after_timeout` and `late_reads_past_the_deadline` are the code before each fix. | `crates/building-blocks/net/src/http/response.rs` |
 | `RetrySchedule.restart_rung_le_one` / `restart_never_later` / `restart_within_first_rung` / `restart_respects_backpressure` / `bump_climbs` | A delivery returns a peer's retry clock to the first rung at most, never later than its deadline, and never before the receiver's backpressure deadline; a failed pass climbs one rung. | `crates/engine/storage/src/stores/retry_info.rs` |
 | `TxnAdmission.embedder_admits_every` / `byIdentity_admits_iff` / `byIdentity_turns_away_stranger` / `admits_beginner` / `default_is_byIdentity` | An embedder registry lets every request into its transactions; an identity registry, the default, lets in exactly the identity that began one; the beginner always gets in. | `crates/database/db/src/txn/registry/mod.rs` |
-| `PincHybridIdentity.invalid_ed25519_half_is_refused` / `invalid_ml_dsa_65_half_is_refused` / `missing_hybrid_public_key_is_refused` / `mismatched_hybrid_public_key_is_refused` / `legacy_origin_uses_ed25519_half` / `same_seeds_same_identity` / `different_ml_dsa_seed_different_identity` / `independent_ml_dsa_seed_is_kept` | A hybrid origin needs both signatures, its source key and a key binding to the node id; a legacy origin needs only its Ed25519 half. The same two stored seeds name the same identity, changing only the ML-DSA-65 seed changes it, and the ML-DSA-65 seed is kept independently. | `crates/database/pinc/src/identity.rs`, `crates/database/pinc/src/serve.rs`, `crates/database/pinc/src/topics.rs` |
+| `PincHybridIdentity.invalid_ed25519_half_is_refused` / `invalid_ml_dsa_65_half_is_refused` / `missing_hybrid_public_key_is_refused` / `mismatched_hybrid_public_key_is_refused` / `mismatched_legacy_public_key_is_refused` / `mismatch_is_checked_before_length` / `legacy_origin_without_key_still_verifies` / `hybrid_node_id_encoding` / `legacy_node_id_encoding` / `same_seeds_same_identity` / `different_ml_dsa_seed_different_identity` / `independent_ml_dsa_seed_is_kept` | A hybrid origin needs both signatures, its source key and a key binding to the node id; a legacy origin needs only its Ed25519 half and may omit its key, but a key it carries must bind to its node id. A key that does not bind is refused before any length check. A hybrid node id prints as `04.` and 64 hex characters, a legacy one without the prefix. The same two stored seeds name the same identity, changing only the ML-DSA-65 seed changes it, and that seed is kept as stored. | `crates/database/pinc/src/identity.rs`, `crates/database/pinc/src/serve.rs`, `crates/database/pinc/src/topics.rs` |
 | `ProviderHealth.rank_perm` / `rank_keeps_healthy_source_first` / `rank_all_healthy` / `next_delay_in_range` / `stale_starts_over` / `forget_keeps_fresh` / `forget_drops_stale` | Ranking a root's fetch providers only reorders them and keeps a healthy announcer first; a fast-failure cool-down stays within 2..30 s, starts over once stale, and pruning drops exactly the stale entries. | `crates/database/p2p/src/sync/coordinator/provider_health.rs` |
 | `LocalFetchPermit.released_before_send` / `release_preserves_queue` | A locally complete fetch returns its peer permit before waiting to send its merge event, without changing queue occupancy. | `crates/database/p2p/src/sync/coordinator/dag_fetcher.rs` |
 | `UniqueRefusal.autocommit_loser_is_unique` / `explicit_loser_is_conflict` / `code_injective` / `message_injective` / `modes_differ` | The loser of a unique race is told by its commit mode: an explicit transaction hears `transaction conflict. Please retry` with no code, an autocommit write a unique violation with `UNIQUE_CONSTRAINT_VIOLATION`; the two refusals differ in code and message. `Conformance.lean` binds them to the Rust constants. | `crates/engine/query/src/executor.rs`, `crates/database/db/src/error/mod.rs` |
@@ -94,6 +94,8 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 `confirm_serving`.
 
 `#print axioms` status checked with Lean 4.18:
+
+- `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
 
 View ACP cleanup and action recovery:
 
@@ -147,9 +149,11 @@ Peer key loading (`PeerKeyLoad`):
 - `lost_seed_is_refused`: `[Quot.sound]`
 - `keyring_start_records_the_pair`, `recorded_pair_is_used`, `keyring_restart_keeps_the_pair`: `[propext, Quot.sound]`
 
-Hybrid pinc identity (`PincHybridIdentity`): `independent_ml_dsa_seed_is_kept`
-and `same_seeds_same_identity` use no axioms; the acceptance/rejection and
-different-ML-DSA-seed theorems use `[propext]`.
+Hybrid pinc identity (`PincHybridIdentity`):
+
+- `same_seeds_same_identity`, `independent_ml_dsa_seed_is_kept`: *(no axioms)*
+- `hybrid_node_id_encoding`, `legacy_node_id_encoding`, `missing_hybrid_public_key_is_refused`, `mismatched_hybrid_public_key_is_refused`, `mismatched_legacy_public_key_is_refused`, `different_ml_dsa_seed_different_identity`: `[propext]`
+- `mismatch_is_checked_before_length`, `invalid_ed25519_half_is_refused`, `invalid_ml_dsa_65_half_is_refused`, `legacy_origin_without_key_still_verifies`: `[propext, Quot.sound]`
 
 Local-link identity (`PincLocalLinkIdentity`): `roundtrip` and
 `accepted_kind_is_the_tag` use `[propext]`; `legacy_length_is_not_a_hybrid_proof`

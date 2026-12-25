@@ -30,7 +30,10 @@ queue. The adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapt
 - **Hybrid peer identity** (`identity.rs`, `serve.rs`, `topics.rs`): two independently
   stored seeds deterministically name a tagged hybrid node ID; hybrid request and relayed-origin
   signatures are accepted only when both halves and the key binding verify, while a
-  relayed legacy Ed25519 origin uses its untagged node ID as the key. (modeled, Lean)
+  relayed legacy Ed25519 origin uses its untagged node ID as the key. DefraDB models
+  its exact-length and `04.` text checks; the pinc handshake itself is covered by
+  pinc's upstream `Handshake.tla`, `TraceHandshake.tla`, `CryptoIdentity.tla` and
+  `HandshakeHybrid.lean`. (modeled, Lean)
 - **Admission gate** (`admission.rs`): allowlist as pinc's access hook, revocation
   (`Endpoint::revoke`) checked first in both directions. NOT modeled.
 - **Direct push** (`direct_push.rs`): an update too large for a topic message goes to
@@ -45,7 +48,7 @@ queue. The adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapt
 | name | kind | property | already-modeled | priority |
 |---|---|---|---|---|
 | reply bridge | TLA+ + Lean | one answer per stream, bounded table, dropped token resets | yes — `PincReplyBridge.tla`, `PincReplyTable` | n/a |
-| hybrid peer identity | TLA+ + Lean | hybrid needs both halves and a bound key, legacy Ed25519 uses its id, two stored seeds name one identity and theft of Ed25519 does not yield ML-DSA-65 | yes — `PincHybridIdentity.tla`, `PincHybridIdentity` | n/a |
+| hybrid peer identity | TLA+ + Lean | exact lengths, mismatch-first binding, both halves, `04.`+64-hex text, legacy Ed25519 fallback, two stored seeds name one identity, and theft of Ed25519 does not yield ML-DSA-65 | yes — `PincHybridIdentity.tla`, `PincHybridIdentity`, with pinc upstream handshake proofs as dependency | n/a |
 | inbound admission | TLA+ + Lean | resident bytes within budget, per-peer share, waits end | yes — `InboundAdmission.tla`, `EmbedderStream.tla`, `EmbedderStreamOpen.tla`, `StreamProtocols`, `ByteBudget` | n/a |
 | topic delivery and join | TLA+ | only mesh members get a message, raw topics never decoded, subscribe answers only while a hub holds the join | yes — `PincTopicDelivery.tla`, `PincJoinConfirm.tla`, `MissedTopicResync.tla` | n/a |
 | dial answered / peer exchange | TLA+ | no push to an unanswered peer; peers of a node meet and keep records | yes — `PincDialAnswered.tla`, `PincPeerExchange.tla` | n/a |
