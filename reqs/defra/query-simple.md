@@ -277,6 +277,13 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 
 When one `SUM` names both Int and floating-point sources, it adds in floating point from the first value, in the requested order. A declared floating-point source selects that arithmetic even if it is empty or comes last. For example, with `testScores: [9007199254740992, 1, 1]` and `pageRatings: [0.5]`, both `SUM(testScores: {}, pageRatings: {})` and `SUM(pageRatings: {}, testScores: {})` return `9007199254740992`. An inline Float32 array still adds its own values in Float32 before contributing its subtotal; a Float32 field of a related document is widened before it is added.
 
+# `defra.query.aggregate.filtered-any-size`: Filtered totals work at any number of matches
+
+- **Parents:** ["go.query.simple.aggregate"]
+- **Scenarios:** ["query::filtered_totals::filtered_totals_cover_every_match_of_a_large_collection"]
+
+`COUNT`, `SUM` and `AVG` with a `filter` cover every matching document, however many match, and so does `COUNT(GROUP: {})` in a filtered selection with `groupBy`. With 8,000 documents whose `amount` runs from 0 to 7999, of which the first three in every twenty match, `COUNT` returns `1200`, `SUM` of `amount` returns `4789200`, `AVG` returns `3991`, and grouping the matches by the filtered field returns one group with a count of `1200`.
+
 # `go.query.simple.aggregate.average`: `AVG`
 
 - **Parents:** ["go.query.simple.aggregate"]
