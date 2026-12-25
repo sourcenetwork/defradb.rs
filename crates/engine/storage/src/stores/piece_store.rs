@@ -125,6 +125,26 @@ pub enum PieceError {
         /// The id of the key stored.
         actual: KeyId,
     },
+    /// No key is stored for a sealed value.
+    #[error("no key is stored for sealed value {root}")]
+    MissingSeal {
+        /// The root of the sealed value.
+        root: ListRoot,
+    },
+    /// A sealed value's list is too short to hold its nonce and tag.
+    #[error("sealed value {root} holds {stored} bytes, too few for a nonce and a tag")]
+    SealedLength {
+        /// The root of the sealed value.
+        root: ListRoot,
+        /// The bytes the list holds.
+        stored: u64,
+    },
+    /// A sealed value's bytes do not open with the key stored for it.
+    #[error("sealed value {root} does not open with its key")]
+    SealBroken {
+        /// The root of the sealed value.
+        root: ListRoot,
+    },
 }
 
 /// The result of a private piece read or write, refused with its own cause.

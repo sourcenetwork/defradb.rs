@@ -9,7 +9,7 @@ use regolith::sync::Lazy;
 use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
-use crate::fetcher::DocFetcher;
+use crate::fetcher::{BlobSource, DocFetcher};
 
 /// A key user JSON cannot carry, so nobody can forge a placeholder.
 pub(crate) static TOKEN: Lazy<String> = Lazy::new(|| {
@@ -18,10 +18,26 @@ pub(crate) static TOKEN: Lazy<String> = Lazy::new(|| {
     bits.iter().map(|byte| format!("{byte:02x}")).collect()
 });
 
-/// A deferred read of `root`'s bytes from `start` to `end`.
-pub(crate) fn placeholder(root: &str, start: u64, end: u64, field: &str) -> JsonValue {
+/// A deferred read of a Blob value's bytes from `start` to `end`.
+struct Deferred {
+    source: String,
+    sealed: bool,
+    start: u64,
+    end: u64,
+    field: String,
+}
+
+/// A deferred read of `source`'s bytes from `start` to `end`.
+pub(crate) fn placeholder(
+    source: &str,
+    sealed: bool,
+    start: u64,
+    end: u64,
+    field: &str,
+) -> JsonValue {
     let mut inner = serde_json::Map::new();
-    inner.insert("root".to_string(), JsonValue::String(root.to_string()));
+    inner.insert("source".to_string(), JsonValue::String(source.to_string()));
+    inner.insert("sealed".to_string(), JsonValue::Bool(sealed));
     inner.insert("start".to_string(), JsonValue::Number(start.into()));
     inner.insert("end".to_string(), JsonValue::Number(end.into()));
     inner.insert("field".to_string(), JsonValue::String(field.to_string()));
@@ -32,13 +48,19 @@ pub(crate) fn placeholder(root: &str, start: u64, end: u64, field: &str) -> Json
 
 /// A placeholder over `[start, end)` of the value `placeholder` deferred.
 pub(crate) fn slice_of(value: &JsonValue, start: u64, end: u64) -> Option<JsonValue> {
-    let (root, deferred_start, deferred_end, field) = parse(value)?;
-    let from = deferred_start.saturating_add(start);
-    let to = deferred_start.saturating_add(end).min(deferred_end);
+    let deferred = parse(value)?;
+    let from = deferred.start.saturating_add(start);
+    let to = deferred.start.saturating_add(end).min(deferred.end);
     if from >= to {
         return Some(JsonValue::String(String::new()));
     }
-    Some(placeholder(&root, from, to, &field))
+    Some(placeholder(
+        &deferred.source,
+        deferred.sealed,
+        from,
+        to,
+        &deferred.field,
+    ))
 }
 
 /// Replace every placeholder left in `row` with the base64 of its bytes.
@@ -47,10 +69,10 @@ pub(crate) async fn fill(
     fetcher: &dyn DocFetcher,
     refusals: &mut Vec<QueryError>,
 ) {
-    let mut answered: RapidHashMap<(String, u64, u64), JsonValue> = RapidHashMap::default();
+    let mut answered: RapidHashMap<(String, bool, u64, u64), JsonValue> = RapidHashMap::default();
     let mut stack = vec![row];
     while let Some(value) = stack.pop() {
-        let Some((root, start, end, field)) = parse(value) else {
+        let Some(deferred) = parse(value) else {
             match value {
                 JsonValue::Object(fields) => stack.extend(fields.values_mut()),
                 JsonValue::Array(items) => stack.extend(items.iter_mut()),
@@ -58,12 +80,26 @@ pub(crate) async fn fill(
             }
             continue;
         };
-        let key = (root.clone(), start, end);
+        let key = (
+            deferred.source.clone(),
+            deferred.sealed,
+            deferred.start,
+            deferred.end,
+        );
         if let Some(answer) = answered.get(&key) {
             *value = answer.clone();
             continue;
         }
-        match read_bytes(fetcher, &root, start, end, &field).await {
+        match read_bytes(
+            fetcher,
+            &deferred.source,
+            deferred.sealed,
+            deferred.start,
+            deferred.end,
+            &deferred.field,
+        )
+        .await
+        {
             Ok(answer) => {
                 answered.insert(key, answer.clone());
                 *value = answer;
@@ -76,23 +112,25 @@ pub(crate) async fn fill(
     }
 }
 
-fn parse(value: &JsonValue) -> Option<(String, u64, u64, String)> {
+fn parse(value: &JsonValue) -> Option<Deferred> {
     let obj = value.as_object()?;
     if obj.len() != 1 {
         return None;
     }
     let inner = obj.get(TOKEN.as_str())?.as_object()?;
-    Some((
-        inner.get("root")?.as_str()?.to_string(),
-        inner.get("start")?.as_u64()?,
-        inner.get("end")?.as_u64()?,
-        inner.get("field")?.as_str()?.to_string(),
-    ))
+    Some(Deferred {
+        source: inner.get("source")?.as_str()?.to_string(),
+        sealed: inner.get("sealed")?.as_bool()?,
+        start: inner.get("start")?.as_u64()?,
+        end: inner.get("end")?.as_u64()?,
+        field: inner.get("field")?.as_str()?.to_string(),
+    })
 }
 
 async fn read_bytes(
     fetcher: &dyn DocFetcher,
-    root: &str,
+    source: &str,
+    sealed: bool,
     start: u64,
     end: u64,
     field: &str,
@@ -101,16 +139,24 @@ async fn read_bytes(
         field: field.to_string(),
         source,
     };
-    let cid: cid::Cid = root
-        .parse()
-        .map_err(|error: cid::Error| refused(storage::Error::from(error)))?;
-    let list = defra_core::ListRoot::from_cid(&cid).map_err(|_| {
-        refused(storage::stores::piece_store::PieceStore::not_list_error(
-            &cid,
-        ))
-    })?;
+    let source = if sealed {
+        let seal = source
+            .parse::<defra_core::SealRef>()
+            .map_err(|error| refused(storage::Error::Other(error.to_string())))?;
+        BlobSource::Sealed(seal)
+    } else {
+        let cid: cid::Cid = source
+            .parse()
+            .map_err(|error: cid::Error| refused(storage::Error::from(error)))?;
+        let list = defra_core::ListRoot::from_cid(&cid).map_err(|_| {
+            refused(storage::stores::piece_store::PieceStore::not_list_error(
+                &cid,
+            ))
+        })?;
+        BlobSource::Clear(list)
+    };
     let bytes = fetcher
-        .blob_bytes(list, start, end - start)
+        .blob_bytes(source, start, end - start)
         .await
         .map_err(refused)?;
     Ok(JsonValue::String(
@@ -124,23 +170,24 @@ mod tests {
 
     #[test]
     fn a_placeholder_is_not_the_users_object() {
-        let forged =
-            serde_json::json!({"other": {"root": "x", "start": 0, "end": 1, "field": "f"}});
+        let forged = serde_json::json!(
+            {"other": {"source": "x", "sealed": false, "start": 0, "end": 1, "field": "f"}}
+        );
         assert!(parse(&forged).is_none());
-        let real = placeholder("root", 1, 2, "C.f");
+        let real = placeholder("root", false, 1, 2, "C.f");
         assert_eq!(
-            parse(&real),
-            Some(("root".to_string(), 1, 2, "C.f".to_string()))
+            parse(&real).map(|d| (d.source, d.sealed, d.start, d.end, d.field)),
+            Some(("root".to_string(), false, 1, 2, "C.f".to_string()))
         );
     }
 
     #[test]
     fn a_slice_shifts_within_the_deferred_range() {
-        let real = placeholder("root", 10, 20, "C.f");
+        let real = placeholder("root", true, 10, 20, "C.f");
         let sliced = slice_of(&real, 2, 5).unwrap();
         assert_eq!(
-            parse(&sliced),
-            Some(("root".to_string(), 12, 15, "C.f".to_string()))
+            parse(&sliced).map(|d| (d.source, d.sealed, d.start, d.end, d.field)),
+            Some(("root".to_string(), true, 12, 15, "C.f".to_string()))
         );
         assert_eq!(
             slice_of(&real, 10, 20),

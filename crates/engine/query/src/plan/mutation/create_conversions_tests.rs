@@ -136,3 +136,25 @@ fn a_blob_write_map_naming_a_pieces_root_names_its_field() {
         "Blob map names no value it holds. Field: Recording.audio"
     );
 }
+
+#[test]
+fn a_blob_write_map_naming_a_sealed_root_names_its_field() {
+    let hello = defra_core::BlobValue::inline(b"hello".to_vec());
+    let list = defra_core::ListRoot::of(b"hello");
+    let key = defra_core::PieceKey::new([3u8; 32]);
+    let seal = defra_core::SealRef {
+        root: list,
+        key: key.id(),
+    };
+    let input = json!({
+        "hash": hello.id().to_cid().to_string(),
+        "size": 5,
+        "sealed": seal.to_string(),
+    });
+    let error = json_to_normal_value_for_field(&input, "Recording", Some(&audio_field()), None)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Blob map names no value it holds. Field: Recording.audio"
+    );
+}

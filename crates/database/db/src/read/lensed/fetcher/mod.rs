@@ -30,7 +30,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use document::Document;
 use lens::{TargetedHistoryLink, TransformStore};
-use query::runner::{DocFetcher, FetchByIdsResult};
+use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
 
 use crate::collection::provider::TxnCollectionProvider;
 use crate::database::DB;
@@ -210,11 +210,11 @@ impl LensedDocFetcher {
 impl DocFetcher for LensedDocFetcher {
     async fn blob_bytes(
         &self,
-        root: defra_core::ListRoot,
+        source: BlobSource,
         offset: u64,
         len: u64,
     ) -> std::result::Result<Vec<u8>, storage::Error> {
-        query::fetcher::read_blob_bytes(self.db.piece_store(), root, offset, len).await
+        query::fetcher::read_blob_bytes(self.db.piece_store(), source, offset, len).await
     }
 
     #[allow(clippy::too_many_arguments)]

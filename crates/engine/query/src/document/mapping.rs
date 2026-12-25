@@ -372,12 +372,21 @@ fn held_bytes(
     if let Some(pieces) = source.get("pieces").and_then(JsonValue::as_str) {
         return Ok(crate::document::placeholder(
             pieces,
+            false,
             start,
             end,
             &read.label,
         ));
     }
-    // A sealed value carries `sealed`, never `pieces`: no branch answers it.
+    if let Some(sealed) = source.get("sealed").and_then(JsonValue::as_str) {
+        return Ok(crate::document::placeholder(
+            sealed,
+            true,
+            start,
+            end,
+            &read.label,
+        ));
+    }
     Err(in_pieces())
 }
 

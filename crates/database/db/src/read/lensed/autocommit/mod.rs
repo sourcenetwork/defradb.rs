@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
-use query::runner::{DocFetcher, FetchByIdsResult};
+use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
 use rapidhash::RapidHashSet;
 
 use crate::database::DB;
@@ -78,11 +78,11 @@ impl LensedAutoCommitFetcher {
 impl DocFetcher for LensedAutoCommitFetcher {
     async fn blob_bytes(
         &self,
-        root: defra_core::ListRoot,
+        source: BlobSource,
         offset: u64,
         len: u64,
     ) -> std::result::Result<Vec<u8>, storage::Error> {
-        query::fetcher::read_blob_bytes(self.db.piece_store(), root, offset, len).await
+        query::fetcher::read_blob_bytes(self.db.piece_store(), source, offset, len).await
     }
 
     fn nac_enabled(&self) -> bool {
