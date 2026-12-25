@@ -189,8 +189,15 @@ where
                 .await
                 .flatten()
         };
-        let Some(Ok(message)) = message else {
-            return Ok(());
+        let message = match message {
+            Some(Ok(message)) => message,
+            Some(Err(mut error @ PgWireError::UserError(_))) => {
+                // Invalid framing leaves no reliable boundary for recovery.
+                errors.on_error(&connection, &mut error);
+                report(&mut connection, error, true).await?;
+                return Ok(());
+            }
+            Some(Err(_)) | None => return Ok(()),
         };
         let extended_query = match connection.state() {
             PgWireConnectionState::CopyInProgress(extended_query) => extended_query,

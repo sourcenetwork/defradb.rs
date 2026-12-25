@@ -1,3 +1,12 @@
+# `defra.pgwire.frame.length`: A typed message must fit its mandatory fields
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::frames::frontend_lengths_cover_the_required_fields", "wire::connection::tests::typed_lengths_include_their_own_header"]
+
+A typed PostgreSQL frontend message declares a signed length including its four length bytes but excluding its tag. Parse needs at least 8 bytes, Bind 12, Describe and Close 6, Execute 9, Query and CopyFail 5. Other messages need at least 4; a Sync with no body is valid. Startup and encryption negotiation are not typed messages.
+
+Once the header is complete, a shorter length ends the session with `FATAL` SQLSTATE `08P01`, `invalid frontend message length`, without a `ReadyForQuery`. The bytes of any following message do not count toward the minimum.
+
 # `defra.pgwire.prepared.arity`: Describe and Bind agree on the prepared statement's parameter count
 
 - **Parents:** ["defra"]

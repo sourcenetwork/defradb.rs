@@ -29,6 +29,30 @@ use pgwire::messages::{
 use rapidhash::{HashMapExt, RapidHashMap};
 use rustls::pki_types::CertificateDer;
 
+/// The signed length includes itself but not the tag. Never count bytes of
+/// a pipelined message toward the current message's mandatory fields.
+fn check_frame_length(buf: &[u8]) -> PgWireResult<()> {
+    let Some(header) = buf.first_chunk::<5>() else {
+        return Ok(());
+    };
+    let fields = match header[0] {
+        b'P' => 4, // Two strings and a parameter count.
+        b'B' => 8, // Two strings and three counts.
+        b'C' | b'D' => 2,
+        b'E' => 5,
+        b'Q' | b'f' => 1,
+        _ => 0, // Empty bodies are legal; pgwire checks the tag.
+    };
+    if (&header[1..]).get_i32() < 4 + fields {
+        return Err(PgWireError::UserError(Box::new(ErrorInfo::new(
+            "FATAL".into(),
+            "08P01".into(),
+            "invalid frontend message length".into(),
+        ))));
+    }
+    Ok(())
+}
+
 /// How much a read asks the socket for at once.
 const READ_CHUNK: usize = 16 * 1024;
 
@@ -228,6 +252,11 @@ impl<S> Connection<S> {
                 state,
                 PgWireConnectionState::AwaitingSslRequest | PgWireConnectionState::AwaitingStartup
             );
+            if !self.decode.awaiting_frontend_startup {
+                if let Err(error) = check_frame_length(&self.read) {
+                    return Some(Err(error));
+                }
+            }
             match PgWireFrontendMessage::decode(&mut self.read, &self.decode) {
                 Ok(Some(message)) => return Some(Ok(message)),
                 Ok(None) => {}
@@ -362,5 +391,41 @@ impl<S> ClientPortalStore for Connection<S> {
 
     fn portal_store(&self) -> &Self::PortalStore {
         self.client.portal_store()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_frame_length;
+
+    #[test]
+    #[mantra_macros::req_test("defra.pgwire.frame.length")]
+    fn typed_lengths_include_their_own_header() {
+        for (tag, minimum) in [
+            (b'P', 8_i32),
+            (b'B', 12),
+            (b'C', 6),
+            (b'D', 6),
+            (b'E', 9),
+            (b'Q', 5),
+            (b'f', 5),
+            (b'S', 4),
+            (b'H', 4),
+            (b'd', 4),
+            (b'c', 4),
+            (b'X', 4),
+        ] {
+            let mut bytes = [0; 32];
+            bytes[0] = tag;
+            for length in [i32::MIN, -1, minimum - 1, minimum, minimum + 1] {
+                bytes[1..5].copy_from_slice(&length.to_be_bytes());
+                assert!(check_frame_length(&bytes[..4]).is_ok());
+                assert_eq!(
+                    check_frame_length(&bytes).is_ok(),
+                    length >= minimum,
+                    "tag {tag}, length {length}"
+                );
+            }
+        }
     }
 }
