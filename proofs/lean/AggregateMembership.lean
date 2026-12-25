@@ -1,9 +1,10 @@
 /-!
 A relation aggregate has a number or null. Membership searches exact values,
 not rounded numbers. Negated membership complements that answer. A malformed
-operand returns an error, never a successful nonmatch.
+operand returns an error, never a successful nonmatch, also when it belongs to
+another alias in the same filter.
 Rust: crates/engine/query/src/runner/query/relation_aggregate.rs,
-evaluate_alias_condition and compute_relation_aggregates.
+validate_alias_condition, evaluate_alias_condition and compute_relation_aggregates.
 -/
 namespace AggregateMembership
 -- None represents null; integers stand for exact numeric equivalence classes.
@@ -43,4 +44,13 @@ theorem invalid_before_rows (rows : List Value) (operand : Option (List Value)) 
     filterRows rows true operand = .error () ∧ filterRows rows false none = .error () := by
   -- Both branches reject before the filter runs.
   exact ⟨rfl, rfl⟩
+-- Check every condition of a filter, given whether each one is well formed.
+def checkAll (wellFormed : List Bool) : Except Unit Unit :=
+  -- One malformed condition refuses the whole filter.
+  if wellFormed.all id then .ok () else .error ()
+-- A malformed condition is an error wherever it stands in the filter.
+theorem malformed_anywhere_is_error (before after : List Bool) :
+    checkAll (before ++ false :: after) = .error () := by
+  -- The false entry makes the conjunction over all conditions false.
+  simp [checkAll]
 end AggregateMembership
