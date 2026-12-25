@@ -429,3 +429,67 @@ where
     .unwrap();
     ids
 }
+
+#[test]
+fn reindex_clear_seeds_a_diskann_live_counter() {
+    workers::block_on(async {
+        use db::index::vector::engine::diskann::codec;
+
+        let db = std::sync::Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
+        let sdl = r#"type Notes {
+            embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 4, diskann: {m: 2}})
+        }"#;
+        db.add_collection(&defra_core::RequestContext::ambient(), sdl)
+            .await
+            .unwrap();
+        let collection = db.require_collection("Notes").unwrap();
+        let short_id = collection.resolved_root_id();
+        let index_id = collection.get_indexes()[0].id;
+        {
+            let txn = db.new_txn(false).await.unwrap();
+            let mut datastore = txn.datastore().unwrap();
+            let mut kv = KvNodeStore::new(&mut datastore, short_id, index_id, 0);
+            kv.put_node(db::index::vector::store::Node::new(
+                NodeId(5),
+                vec![1.0; 4],
+                0,
+            ))
+            .await
+            .unwrap();
+            kv.put_aux(
+                codec::UNTRAINED_LIVE,
+                b"",
+                &codec::encode_untrained_live(7),
+            )
+            .await
+            .unwrap();
+            drop(kv);
+            drop(datastore);
+            txn.commit().await.unwrap();
+        }
+
+        db.reindex_collection_with_migrations("Notes").await.unwrap();
+
+        let read = db.new_txn(true).await.unwrap();
+        let mut datastore = read.datastore().unwrap();
+        let kv = KvNodeStore::new(&mut datastore, short_id, index_id, 0);
+        let stored = kv
+            .get_aux(codec::UNTRAINED_LIVE, b"")
+            .await
+            .unwrap()
+            .map(|bytes| codec::decode_untrained_live(&bytes).unwrap());
+        assert_eq!(
+            stored,
+            Some(0),
+            "reindex clear must reset the DiskANN live counter to the surviving count"
+        );
+        assert!(
+            kv.get_node(NodeId(5)).await.unwrap().is_none(),
+            "reindex clear must sweep the old node keys"
+        );
+        drop(kv);
+        drop(datastore);
+        read.discard().unwrap();
+    })
+    .unwrap();
+}

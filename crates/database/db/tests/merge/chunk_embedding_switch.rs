@@ -2214,6 +2214,94 @@ fn a_switch_that_cannot_commit_leaves_the_old_generation_whole() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.chunk.embed.switch")]
+fn embedding_switch_seeds_the_new_diskann_index_and_drops_the_retired_one() {
+    workers::block_on(async {
+        use db::index::vector::engine::diskann::codec;
+        use db::index::vector::store::{KvNodeStore, VectorNodeStore};
+
+        let (server, _requests) = start_counting_embedder();
+        let sdl = format!(
+            r#"
+            type Article {{
+                title: String
+                body: String @chunk(maxChars: 64)
+                body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m1", url: "{}") @index(vector: {{dimensions: 3, diskann: {{metric: COSINE}}}})
+            }}
+            "#,
+            server.url()
+        );
+        let local = node();
+        local
+            .db
+            .add_collection(&RequestContext::ambient(), &sdl)
+            .await
+            .unwrap();
+        let before = local
+            .db
+            .get_collection("Article__body_chunk")
+            .unwrap()
+            .expect("chunk collection");
+        let short_id = before.resolved_root_id();
+        let old_index_id = before
+            .get_indexes()
+            .iter()
+            .find(|index| index.is_vector())
+            .unwrap()
+            .id;
+        let patch = format!(
+            r#"[
+                {{"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Provider","value":"ollama"}},
+                {{"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Model","value":"m2"}},
+                {{"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/URL","value":"{}"}},
+                {{"op":"replace","path":"/Article__body_chunk/Indexes/1/KindDescription/Dimensions","value":2}}
+            ]"#,
+            server.url()
+        );
+        local
+            .db
+            .patch_collection(&RequestContext::ambient(), &patch, None)
+            .await
+            .unwrap();
+        let after = local
+            .db
+            .get_collection("Article__body_chunk")
+            .unwrap()
+            .expect("switched chunk collection");
+        let new_index_id = after
+            .get_indexes()
+            .iter()
+            .find(|index| index.is_vector())
+            .unwrap()
+            .id;
+        assert_ne!(new_index_id, old_index_id, "the switch allocates a fresh index id");
+
+        let read = local.db.new_txn(true).await.unwrap();
+        let mut datastore = read.datastore().unwrap();
+        let kv = KvNodeStore::new(&mut datastore, short_id, new_index_id, 0);
+        let seeded = kv
+            .get_aux(codec::UNTRAINED_LIVE, b"")
+            .await
+            .unwrap()
+            .map(|bytes| codec::decode_untrained_live(&bytes).unwrap());
+        assert_eq!(seeded, Some(0), "the switched DiskANN index is seeded");
+        drop(kv);
+        let kv = KvNodeStore::new(&mut datastore, short_id, old_index_id, 0);
+        assert!(
+            kv.get_aux(codec::UNTRAINED_LIVE, b"")
+                .await
+                .unwrap()
+                .is_none(),
+            "the retired DiskANN index leaves no counter"
+        );
+        drop(kv);
+        drop(datastore);
+        read.discard().unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.chunk.embed.switch.replicate")]
 fn deep_version_chain_over_1024_hops_still_classifies_ancestor() {
     workers::block_on(async {
