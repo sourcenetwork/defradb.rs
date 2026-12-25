@@ -74,7 +74,8 @@ impl super::Planner {
                 .as_ref()
                 .and_then(|estimates| estimates.for_select(select))
                 .unwrap_or(&no_estimates);
-            if let Some(best_index) = prefer_ordered_sibling(select, collection, estimates) {
+            if let Some(best_index) = prefer_ordered_sibling(select, filter, collection, estimates)
+            {
                 let best_index = if let Some(order) = select.order_by.as_ref() {
                     collection
                         .indexes
