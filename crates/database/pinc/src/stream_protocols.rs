@@ -169,13 +169,11 @@ impl StreamProtocol {
         Ok(())
     }
 
-    /// A tag Defra owns: its own service tags, another tag in the reserved
-    /// namespace, or a reserved tag it serves as an embedder protocol.
+    /// The pieces tag is Defra's own, yet it is registered as a stream protocol.
     fn is_taken_tag(&self) -> bool {
-        if !self.tag.starts_with(RESERVED_TAG_PREFIX) {
-            return services::lookup(self.tag).is_some();
-        }
-        self.tag != services::STREAM_PIECES
+        let reserved =
+            self.tag.starts_with(RESERVED_TAG_PREFIX) || services::lookup(self.tag).is_some();
+        reserved && self.tag != services::STREAM_PIECES
     }
 
     fn service(&self) -> Service {
@@ -439,6 +437,29 @@ mod tests {
         }
         assert!(protocol(b"/defra-pinc/new/1").validate().is_err());
         assert!(protocol(b"/defra-pinc").validate().is_ok());
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.stream_protocols.registration")]
+    fn the_pieces_tag_is_accepted_and_its_neighbours_are_refused() {
+        assert!(protocol(services::STREAM_PIECES).validate().is_ok());
+        let refused: [&'static [u8]; 4] = [
+            b"/defra-pinc/new/1",
+            b"/defra-pinc/pieces/2",
+            b"/defra-pinc/1",
+            b"/defra-pinc/",
+        ];
+        for tag in refused {
+            assert!(protocol(tag).validate().is_err(), "{tag:?}");
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.stream_protocols.registration")]
+    fn the_pieces_tag_registered_twice_is_refused() {
+        let pieces = protocol(services::STREAM_PIECES);
+        assert!(register(&[pieces]).is_ok());
+        assert!(register(&[pieces, pieces]).is_err());
     }
 
     #[test]

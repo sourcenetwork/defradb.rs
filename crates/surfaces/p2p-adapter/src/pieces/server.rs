@@ -15,7 +15,7 @@ use storage::stores::piece_store::PieceError;
 
 use super::message::{PieceReply, PieceRequest, Want};
 
-pub struct PieceServer {
+pub(crate) struct PieceServer {
     db: Arc<db::DB>,
     classifier: Arc<dyn BlockClassifier>,
     serve: Arc<LateBoundServeAcp>,
@@ -23,7 +23,7 @@ pub struct PieceServer {
 }
 
 impl PieceServer {
-    pub fn new(
+    pub(crate) fn new(
         db: Arc<db::DB>,
         classifier: Arc<dyn BlockClassifier>,
         serve: Arc<LateBoundServeAcp>,
@@ -37,7 +37,7 @@ impl PieceServer {
         }
     }
 
-    pub async fn answer(&self, peer: &PeerId, request: PieceRequest) -> PieceReply {
+    pub(crate) async fn answer(&self, peer: &PeerId, request: PieceRequest) -> PieceReply {
         let PieceRequest {
             doc_id,
             block,

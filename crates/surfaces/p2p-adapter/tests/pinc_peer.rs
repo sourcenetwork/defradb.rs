@@ -4,14 +4,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use defra_core::{BlobValue, RequestContext};
 use defra_p2p_adapter::{
-    P2PError, PincPeer, PincPeerConfig, ReplicatorChange, ReplicatorChangeGate,
-    ReplicatorChangeWait, TransportPeerId,
+    P2PError, PieceReply, PieceRequest, PincPeer, PincPeerConfig, ReplicatorChange,
+    ReplicatorChangeGate, ReplicatorChangeWait, TransportPeerId, Want, PIECES_PROTOCOL,
 };
 use defra_pinc::{PincEndpointConfig, PincResponseToken, PincTransport};
+use document::{Document, NormalValue};
 use futures::future::{select, Either};
 use p2p::message::{BranchableSyncReply, DocSyncReply};
 use p2p::transport::{P2PTransport, TransportEvent};
+use query::mutator::DocMutator;
 use regolith::sync::Event;
 use serde_json::json;
 use storage::RegolithStore;
@@ -732,4 +735,109 @@ async fn a_document_sync_asks_as_many_peers_at_once_as_configured() {
 #[mantra_macros::req_test("defra.p2p.completion_lane")]
 async fn a_branchable_sync_asks_as_many_peers_at_once_as_configured() {
     assert_sync_asks_within_the_limit(SyncKind::Branchable).await;
+}
+
+async fn pieces_reply(recv: &mut defra_pinc::ProtocolRecvStream) -> PieceReply {
+    let mut len = [0u8; 4];
+    recv.read_exact(&mut len).await.expect("reply length");
+    let len = u32::from_be_bytes(len) as usize;
+    let mut body = vec![0u8; len];
+    recv.read_exact(&mut body).await.expect("reply body");
+    PieceReply::decode(&body).expect("decode the pieces reply")
+}
+
+#[nuclei::test]
+async fn a_connected_reader_is_served_a_values_pieces_over_its_own_stream() {
+    const SDL: &str = "type Recording { title: String audio: Blob }";
+    const LARGE: usize = 200 * 1024;
+    const RANGE: u64 = 64 * 1024;
+
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let database = Arc::new(
+        db::DB::open_from_arc(Arc::clone(&store))
+            .await
+            .expect("open database"),
+    );
+    let versions = database
+        .add_collection(&RequestContext::ambient(), SDL)
+        .await
+        .expect("add collection");
+    let data: Vec<u8> = (0..LARGE).map(|i| (i * 31 + 7) as u8).collect();
+    let mut doc = Document::new(versions[0].clone());
+    doc.set("title", NormalValue::String("talk".into()))
+        .unwrap();
+    doc.set("audio", NormalValue::Blob(BlobValue::inline(data.clone())))
+        .unwrap();
+    let created = db::AutoCommitMutator::new(Arc::clone(&database))
+        .create("Recording", doc)
+        .await
+        .expect("create recording");
+    let commit =
+        defra_core::Block::from_dag_cbor(created.commit_block.as_deref().unwrap()).unwrap();
+    let audio_block = commit
+        .links
+        .unwrap()
+        .into_iter()
+        .find(|link| link.name == "audio")
+        .expect("the composite links its audio block")
+        .link;
+    let doc_id = created.doc_id.to_string();
+
+    let server =
+        start_peer_with_database(store, database, false, Arc::new(events::ChannelBus::new())).await;
+    let reader = start_peer(Arc::new(RegolithStore::in_memory().unwrap()), false).await;
+    let addrs = server
+        .transport
+        .listen_addresses()
+        .await
+        .expect("server addresses");
+    let server_id = server.transport.local_peer_id().clone();
+
+    let list_request = PieceRequest::new(doc_id.clone(), audio_block, Want::List);
+    let (_send, mut recv) = reader
+        .transport
+        .open_stream(
+            &server_id,
+            addrs.clone(),
+            &PIECES_PROTOCOL,
+            list_request.encode().expect("encode the list request"),
+        )
+        .await
+        .expect("open the list stream");
+    let list = p2p::rt::time::timeout(Duration::from_secs(20), pieces_reply(&mut recv))
+        .await
+        .expect("the list reply in time");
+    let PieceReply::Bytes(list_bytes) = list else {
+        panic!("the reader is served the list, got {list:?}");
+    };
+    assert!(!list_bytes.is_empty());
+
+    let range_request = PieceRequest::new(
+        doc_id,
+        audio_block,
+        Want::Stored {
+            start: 0,
+            end: RANGE,
+        },
+    );
+    let (_send, mut recv) = reader
+        .transport
+        .open_stream(
+            &server_id,
+            addrs,
+            &PIECES_PROTOCOL,
+            range_request.encode().expect("encode the range request"),
+        )
+        .await
+        .expect("open the range stream");
+    let range = p2p::rt::time::timeout(Duration::from_secs(20), pieces_reply(&mut recv))
+        .await
+        .expect("the range reply in time");
+    let PieceReply::Bytes(chunk) = range else {
+        panic!("the reader is served the range, got {range:?}");
+    };
+    assert_eq!(chunk, data[..RANGE as usize]);
+
+    reader.shutdown.shutdown().await;
+    server.shutdown.shutdown().await;
 }

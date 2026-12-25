@@ -1,10 +1,13 @@
 //! Serving part of a large Blob value's pieces to a peer.
 
-pub mod message;
-pub mod server;
+mod message;
+mod server;
+
+mod handler;
 
 #[cfg(test)]
 mod server_tests;
 
-pub use message::{Error, PieceReply, PieceRequest, Want, PROTOCOL};
-pub use server::PieceServer;
+pub(crate) use handler::registration;
+pub use message::{PieceReply, PieceRequest, Want, PROTOCOL};
+pub(crate) use server::PieceServer;

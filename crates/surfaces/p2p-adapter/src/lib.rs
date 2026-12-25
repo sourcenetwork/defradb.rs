@@ -80,10 +80,7 @@ pub use compiled_query_sharing::spawn_compiled_query_sharing;
 #[cfg(feature = "pinc")]
 pub use peer_details::PeerPushRetries;
 #[cfg(feature = "pinc")]
-pub use pieces::{
-    Error as PiecesMessageError, PieceReply, PieceRequest, PieceServer, Want,
-    PROTOCOL as PIECES_PROTOCOL,
-};
+pub use pieces::{PieceReply, PieceRequest, Want, PROTOCOL as PIECES_PROTOCOL};
 #[cfg(feature = "pinc")]
 pub use pinc::PincP2PAdapter;
 #[cfg(all(feature = "pinc", feature = "kms"))]
