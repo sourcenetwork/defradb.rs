@@ -730,6 +730,13 @@ A block the node admits for processing whose bytes do not hash to the CID it nam
 
 For a pushed head the node has not already merged, a decoded priority of `u64::MAX` takes precedence over CID verification. Even if the bytes do not match the announced CID, the reply is `block priority u64::MAX has no successor`. Otherwise a push that reaches CID verification and fails it is answered with `block CID verification failed for <cid>: content hash does not match`. Neither refusal stores a document. The receive gate does not turn a mismatched head into a handled skip. A push or gossip head shed before processing (for example, at the byte budget) is not checked.
 
+# `defra.p2p.replication.shared_blocks_arrive`: A replicated document whose blocks another arriving document is storing still arrives
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::parked_dag_wake::documents_sharing_a_block_both_arrive_at_a_replicator_target"]
+
+A replicated document whose blocks another arriving document is storing is retried once that document is stored, and is stored within the retry bound; it is never left parked. One the receiver cannot hold is dropped with a logged reason. `ParkedDagWake.tla` models the parking and the wake.
+
 # `defra.p2p.shutdown_sweeps`: Shutdown stops the P2P sweeps before the store closes
 
 - **Parents:** ["defra"]

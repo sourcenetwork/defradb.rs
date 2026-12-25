@@ -117,7 +117,7 @@ async fn storage_release_wakes_only_contended_roots_without_resetting_backoff() 
         assert!(manager.try_claim_pending_dag_dispatch(&cid, now));
     }
     let owner = manager.process_queue.try_acquire_nowait(&blocker).unwrap();
-    manager.defer_pending_dag_for_storage(&root, blocker);
+    manager.defer_pending_dag_for_storage(&root, blocker, Some("peer"), "storage");
     assert!(manager.pending_dag_ready().now_or_never().is_some());
     assert!(manager.due_pending_dag_retries(now).is_empty());
     assert!(!manager.try_claim_pending_dag_dispatch(&root, now + Duration::from_secs(60)));
@@ -145,9 +145,29 @@ async fn storage_release_before_registration_does_not_lose_wakeup() {
     drop(owner);
     assert!(manager.pending_dag_ready().now_or_never().is_some());
     assert!(manager.due_pending_dag_retries(now).is_empty());
-    manager.defer_pending_dag_for_storage(&root, blocker);
+    manager.defer_pending_dag_for_storage(&root, blocker, Some("peer"), "storage");
     assert!(manager.pending_dag_ready().now_or_never().is_some());
     assert_eq!(manager.due_pending_dag_retries(now)[0].0, root);
+}
+
+#[nuclei::test]
+async fn storage_contention_on_an_unregistered_root_is_retried_once_released() {
+    use futures::FutureExt;
+    let manager = test_manager();
+    let root = test_cid(930);
+    let blocker = test_cid(931);
+    let now = crate::rt::time::Instant::now();
+    let owner = manager.process_queue.try_acquire_nowait(&blocker).unwrap();
+    manager.defer_pending_dag_for_storage(&root, blocker, Some("peer"), "pushed");
+    let parked = manager.pending_dags.read(|pending| pending.snapshot(&root));
+    let parked = parked.expect("a contended unregistered root is parked");
+    assert_eq!(parked.storage_blocker, Some(blocker));
+    assert!(manager.due_pending_dag_retries(now).is_empty());
+    drop(owner);
+    assert!(manager.pending_dag_ready().now_or_never().is_some());
+    let due = manager.due_pending_dag_retries(now);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].0, root);
 }
 
 #[nuclei::test]

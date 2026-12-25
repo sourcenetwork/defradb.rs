@@ -445,7 +445,16 @@ impl SyncManager {
     }
 
     /// Remember contention without retaining a transport task or CAR buffer.
-    pub(crate) fn defer_pending_dag_for_storage(&self, root: &Cid, blocker: Cid) {
+    /// A root that is not registered yet (a pushed DAG fetched directly) is
+    /// parked here so it is retried once the owner releases the block; past
+    /// the pending table's cap it is dropped with a logged reason.
+    pub(crate) fn defer_pending_dag_for_storage(
+        &self,
+        root: &Cid,
+        blocker: Cid,
+        source_peer: Option<&str>,
+        doc_id: &str,
+    ) {
         let deferred = self.pending_dags.update(|pending| {
             pending
                 .get_mut(root)
@@ -455,6 +464,53 @@ impl SyncManager {
         if deferred {
             // Also wake if the owner released before registration.
             self.pending_dag_ready.notify_one();
+            return;
+        }
+        if blocker == *root {
+            // The root's own head is being stored by the current owner, which
+            // registers or merges it; parking it here would only shadow that.
+            return;
+        }
+        let now = Instant::now();
+        let dag = PendingDag {
+            doc_id: doc_id.to_string(),
+            collection_id: String::new(),
+            head_priority: None,
+            creator: String::new(),
+            missing: RapidHashSet::new(),
+            omitted_links: false,
+            source_peer: source_peer.map(str::to_owned),
+            alternate_providers: Vec::new(),
+            is_explicit_replicator: false,
+            explicit_replay_authorization: None,
+            is_recovery_registered: true,
+            inserted_at: now,
+            attempts: 0,
+            fetch_failures: 0,
+            last_fetch_error: None,
+            next_retry_at: crate::rt::time::Instant::now(),
+            key_arrival_pending: false,
+            dispatches: 0,
+            incomplete_attempts: 0,
+            merge_continuation: false,
+            storage_blocker: Some(blocker),
+            origin: crate::sync::manager::pending::PendingOrigin::Push,
+            estimates: crate::sync::arbitration::RootEstimates::default(),
+        };
+        let admitted = matches!(
+            self.try_insert_pending_dag(*root, &[], dag),
+            PendingDagAdmission::Admitted { .. }
+        );
+        if admitted {
+            self.pending_dag_ready.notify_one();
+        } else {
+            self.diagnostics.record_pending_dag_capacity_shed();
+            tracing::warn!(
+                root_cid = %root,
+                blocker_cid = %blocker,
+                doc_id,
+                "parked DAG dropped: pending table full"
+            );
         }
     }
 
@@ -485,8 +541,17 @@ impl SyncManager {
             .pending_dags
             .update(|pending| evict_expired_pending_dags(pending, now, ttl));
         self.trace_expired(expired.iter().map(|(root, _)| root));
-        for _ in &expired {
+        for (root, dag) in &expired {
             self.diagnostics.record_pending_dag_expired();
+            if let Some(blocker) = dag.storage_blocker {
+                tracing::warn!(
+                    root_cid = %root,
+                    blocker_cid = %blocker,
+                    doc_id = %dag.doc_id,
+                    age_secs = dag.inserted_at.elapsed().as_secs(),
+                    "parked DAG dropped: storage blocker held past the TTL"
+                );
+            }
         }
         if !expired.is_empty() {
             self.notify_if_durable_root_fits();
