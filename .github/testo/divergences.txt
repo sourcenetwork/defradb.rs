@@ -310,5 +310,5 @@ testo query::simple::with_version_nested::version_renders_the_commit_signature
 testo view::query_arguments::view_group_window_is_applied_once
 # Go reports a peer's synced patch of a materialized view as materialized (IsMaterialized true), though the peer holds no cached rows for it; Rust marks every synced view version non-materialized, because materialization is local state and is not carried in the block.
 testo net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized
-# Rust checks an `_alias` filter on a relation aggregate before it reads rows; Go checks it per row, so with no rows it returns an empty list instead of the error.
-testo query::one_to_many::with_max::a_malformed_max_alias_filter_is_refused_with_no_rows_to_check
+# Rust checks an `_alias` filter on a relation aggregate before it reads rows; Go checks it per row, so with no rows it returns an empty list, and with rows it names the operand's type (`unexpected type. Property: condition`) where Rust says `_in requires array`.
+testo query::one_to_many::with_max::a_malformed_max_alias_filter_is_refused_with_and_without_rows
