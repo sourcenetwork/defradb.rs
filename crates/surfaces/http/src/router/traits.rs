@@ -2,6 +2,8 @@
 
 /// Re-export NAC types from the acp crate for convenience.
 pub use acp::nac::{NacStatus, NodePermission};
+/// The purge operations the node API serves, shared with the P2P RPC.
+pub use db::client::serve::{PurgeOperations, PurgeRefusal};
 
 /// Trait for Node Access Control (NAC) operations.
 ///
@@ -56,39 +58,4 @@ pub trait CollectionLookup: defra_core::thread_bounds::MaybeSendSync {
         &self,
         version_id: &str,
     ) -> crate::Result<Option<schema::CollectionVersion>>;
-}
-
-/// The node's answer to `POST /purge`: it records the request and returns
-/// at once; the embedding application wipes the store and restarts the node
-/// once the node has stopped serving, outside the request.
-pub trait PurgeOperations: defra_core::thread_bounds::MaybeSendSync {
-    /// Asks for one purge. A repeat while one is pending is accepted and
-    /// changes nothing.
-    #[cfg_attr(
-        all(dylint_lib = "defra_code_shape", not(test)),
-        expect(
-            crate_result,
-            reason = "a refusal the purge route turns into its response"
-        )
-    )]
-    fn request_purge(&self) -> Result<(), PurgeRefusal>;
-
-    /// Whether the node runs in development mode, which a purge needs
-    /// however it is asked for: the route asks the node's own option, and
-    /// reads no setting of its own.
-    fn development(&self) -> bool;
-}
-
-/// Why a node refused a purge, before anything stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum PurgeRefusal {
-    /// The node is not in development mode (403), Go's text.
-    #[error("operation not permitted whilst development mode is disabled. Operation: Purge")]
-    DevelopmentMode,
-    /// The node has no purge handler to wipe and restart it (501).
-    #[error(
-        "purge needs the embedding application to wipe the store and restart the node: \
-         register a purge handler (NodeBuilder::with_purge_handler)"
-    )]
-    NoHandler,
 }

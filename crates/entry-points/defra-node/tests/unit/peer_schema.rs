@@ -11,6 +11,7 @@ use query::txn::WriteOutcome;
 use super::peer_calls::{operations, CALLER};
 use defra_p2p_adapter::rpc::access::Access;
 use defra_p2p_adapter::rpc::network::NetworkOperation;
+use defra_p2p_adapter::rpc::node::NodeOperation;
 
 /// Whether the operation runs in the transaction a call names; one that does
 /// not refuses a call that names one. A history prune is refused by the core,
@@ -18,7 +19,7 @@ use defra_p2p_adapter::rpc::network::NetworkOperation;
 fn runs_in_transaction(operation: &Operation) -> bool {
     match operation {
         Operation::Access(operation) => operation.runs_in_transaction(),
-        Operation::Network(_) => false,
+        Operation::Network(_) | Operation::Node(_) => false,
         Operation::CollectionExists { .. }
         | Operation::DeleteCollectionVersions { .. }
         | Operation::DeleteCollections { .. }
@@ -65,6 +66,9 @@ fn service(node: &Node) -> RpcService {
         signed_writes_only: false,
         collection_management: true,
         query_limits: query::QueryLimits::default(),
+        node_options: None,
+        node_identity_did: None,
+        purge: None,
     }
 }
 
@@ -192,6 +196,26 @@ fn network_permission(operation: &NetworkOperation) -> &'static str {
     }
 }
 
+fn node_permission(operation: &NodeOperation) -> Option<&'static str> {
+    match operation {
+        // They ask for none of their own: each checks that node access
+        // control is on, and a batch is never started or signed.
+        NodeOperation::Version
+        | NodeOperation::Options
+        | NodeOperation::Identity
+        | NodeOperation::VerifyBatch(_)
+        | NodeOperation::StartBatch
+        | NodeOperation::SignBatch => None,
+        NodeOperation::Schema => Some("get-collection"),
+        NodeOperation::StorageStats { .. } | NodeOperation::Dump => Some("read-document"),
+        NodeOperation::SignedBlock { .. } | NodeOperation::VerifyBlockSignature { .. } => {
+            Some("verify-signature")
+        }
+        // Changing a document reads its collection first, as Go orders it.
+        NodeOperation::Purge => Some("get-collection"),
+    }
+}
+
 /// The node permission the core asks for before it runs `operation`; none for
 /// an operation that asks for none of its own.
 fn permission(operation: &Operation) -> Option<&'static str> {
@@ -221,6 +245,7 @@ fn permission(operation: &Operation) -> Option<&'static str> {
         | Operation::DeleteEncryptedIndex { .. } => Some("get-collection"),
         Operation::Access(operation) => access_permission(operation),
         Operation::Network(operation) => Some(network_permission(operation)),
+        Operation::Node(operation) => node_permission(operation),
         Operation::ListActions => Some("list-action"),
         Operation::ListIndexes { collection: None } => Some("list-index"),
         Operation::ListAllEncryptedIndexes => Some("list-all-encrypted-index"),
@@ -266,6 +291,17 @@ fn an_identity_without_the_permission_is_refused_by_every_operation_that_needs_o
                     "{operation:?}"
                 );
             }
+            // Statistics tell a caller without the permission nothing of the
+            // transaction it names, as over HTTP.
+            let scan = Operation::Node(NodeOperation::StorageStats { versions: false });
+            let refusal = service
+                .run_in_core(&stranger, Some("none".to_owned()), scan)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                refusal.message,
+                "not authorized to perform operation. Permission: read-document"
+            );
             node.shutdown().await.unwrap();
         })
         .unwrap()
@@ -474,6 +510,7 @@ fn a_node_in_vera_mode_refuses_every_schema_operation_that_writes() {
                         | Operation::ListLenses
                         | Operation::Access(_)
                         | Operation::Network(_)
+                        | Operation::Node(_)
                 );
                 let refused = Failure {
                     outcome: Some(WriteOutcome::Aborted),
@@ -645,7 +682,7 @@ fn a_caller_is_refused_before_its_index_is_looked_at() {
 
 #[test]
 #[mantra_macros::req_test("defra.net.p2p_rpc.transactions")]
-fn an_access_or_network_operation_without_a_transaction_form_refuses_one() {
+fn an_operation_without_a_transaction_form_refuses_one() {
     edge::testing::edge()
         .block_on(async {
             let node = Node::builder()
@@ -658,6 +695,22 @@ fn an_access_or_network_operation_without_a_transaction_form_refuses_one() {
             for operation in operations() {
                 let access = match &operation {
                     Operation::Access(access) => access,
+                    Operation::Node(node) => {
+                        let text = match node {
+                            NodeOperation::StorageStats { .. } => {
+                                "storage statistics do not run in a transaction"
+                            }
+                            _ => "this node operation cannot run in a transaction",
+                        };
+                        assert_eq!(
+                            run(&service, &operation, Some("none".to_owned()))
+                                .await
+                                .unwrap_err(),
+                            Failure::new(400, text),
+                            "{operation:?}"
+                        );
+                        continue;
+                    }
                     Operation::Network(_) => {
                         assert_eq!(
                             run(&service, &operation, Some("none".to_owned()))
@@ -695,10 +748,13 @@ fn an_access_or_network_operation_without_a_transaction_form_refuses_one() {
 }
 
 /// A database worker never waits on the network: an operation on a remote
-/// document access provider or on the P2P network runs where the call arrived.
+/// document access provider or on the P2P network runs where the call arrived,
+/// and so does a node operation that reads no more of the store than its
+/// permission.
 #[test]
 #[mantra_macros::req_test("defra.net.p2p_rpc.access")]
 #[mantra_macros::req_test("defra.net.p2p_rpc.network")]
+#[mantra_macros::req_test("defra.net.p2p_rpc.node")]
 fn an_operation_that_uses_the_network_does_not_run_on_a_database_worker() {
     use futures::FutureExt;
     edge::testing::edge()
@@ -714,13 +770,22 @@ fn an_operation_that_uses_the_network_does_not_run_on_a_database_worker() {
                 signed_writes_only: true,
                 ..service(&node)
             };
-            // Each fails on its argument without a wait; a worker's answer
+            // Each is answered without a wait; a worker's answer
             // would need one.
             let local = operations().into_iter().filter(|operation| {
                 matches!(
                     operation,
                     Operation::Access(Access::HasDocRelationship(_))
                         | Operation::Network(NetworkOperation::SyncCollectionVersions { .. })
+                        | Operation::Node(
+                            NodeOperation::Version
+                                | NodeOperation::Options
+                                | NodeOperation::Identity
+                                | NodeOperation::VerifyBatch(_)
+                                | NodeOperation::StartBatch
+                                | NodeOperation::SignBatch
+                                | NodeOperation::Purge
+                        )
                 )
             });
             for operation in local {
@@ -761,6 +826,252 @@ fn operations_that_cannot_be_bound_to_a_caller_serve_no_peer() {
                     );
                 }
             }
+            node.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+/// A purge handler that counts the purges it is asked for.
+struct Purging {
+    development: bool,
+    answer: Result<(), db::client::serve::PurgeRefusal>,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl Purging {
+    fn new(
+        development: bool,
+        answer: Result<(), db::client::serve::PurgeRefusal>,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            development,
+            answer,
+            asked: Default::default(),
+        })
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl db::client::serve::PurgeOperations for Purging {
+    fn request_purge(&self) -> Result<(), db::client::serve::PurgeRefusal> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.answer
+    }
+
+    fn development(&self) -> bool {
+        self.development
+    }
+}
+
+/// A peer's purge is decided as HTTP's is: the node's development mode (403),
+/// collection management (503), then a handler (501). A purge that is accepted
+/// is answered, and asked for once.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.node")]
+fn a_peer_s_purge_is_refused_in_the_order_http_refuses_it() {
+    use db::client::serve::{PurgeOperations, PurgeRefusal, COLLECTION_MANAGEMENT_OFF};
+    use std::sync::Arc;
+    const NOT_DEVELOPMENT: &str =
+        "operation not permitted whilst development mode is disabled. Operation: Purge";
+    const NO_HANDLER: &str = "purge needs the embedding application to wipe the store and \
+                              restart the node: register a purge handler \
+                              (NodeBuilder::with_purge_handler)";
+    edge::testing::edge()
+        .block_on(async {
+            let node = Node::builder()
+                .with_development(true)
+                .with_pinc(test_p2p_config())
+                .build()
+                .await
+                .unwrap();
+            let purge = Operation::Node(NodeOperation::Purge);
+            // The node's gate, whether it is in development mode, whether the
+            // peer's server manages collections, and what is answered and asked.
+            let cases = [
+                (Some(Purging::new(true, Ok(()))), true, Ok(Vec::new()), 1),
+                (
+                    Some(Purging::new(false, Ok(()))),
+                    true,
+                    Err(Failure::new(403, NOT_DEVELOPMENT)),
+                    0,
+                ),
+                // Development mode is decided before collection management.
+                (
+                    Some(Purging::new(false, Ok(()))),
+                    false,
+                    Err(Failure::new(403, NOT_DEVELOPMENT)),
+                    0,
+                ),
+                (
+                    Some(Purging::new(true, Ok(()))),
+                    false,
+                    Err(Failure::new(503, COLLECTION_MANAGEMENT_OFF)),
+                    0,
+                ),
+                (
+                    Some(Purging::new(true, Err(PurgeRefusal::NoHandler))),
+                    true,
+                    Err(Failure::new(501, NO_HANDLER)),
+                    1,
+                ),
+                // No gate has no node to say it runs in development mode.
+                (None, true, Err(Failure::new(403, NOT_DEVELOPMENT)), 0),
+            ];
+            for (index, (gate, collection_management, expected, asked)) in
+                cases.into_iter().enumerate()
+            {
+                let service = RpcService {
+                    collection_management,
+                    purge: gate.clone().map(|gate| gate as Arc<dyn PurgeOperations>),
+                    ..service(&node)
+                };
+                assert_eq!(run(&service, &purge, None).await, expected, "case {index}");
+                assert_eq!(gate.map_or(0, |gate| gate.asked()), asked, "case {index}");
+            }
+            node.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+/// What a peer is told of the node is what HTTP tells: nothing of options a
+/// host never gave, the version, the schema, and the identity or `null`.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.node")]
+fn a_peer_is_told_what_the_node_reports_of_itself_over_http() {
+    use std::sync::Arc;
+    edge::testing::edge()
+        .block_on(async {
+            let node = Node::builder()
+                .with_development(true)
+                .with_pinc(test_p2p_config())
+                .build()
+                .await
+                .unwrap();
+            node.add_collection("type Users { name: String }")
+                .await
+                .unwrap();
+            let ask = |service: &RpcService, operation: NodeOperation| {
+                let operation = Operation::Node(operation);
+                let service = service.clone();
+                async move { run(&service, &operation, None).await }
+            };
+            let bare = service(&node);
+            assert_eq!(
+                ask(&bare, NodeOperation::Version).await.unwrap(),
+                serde_json::to_vec(&db::client::serve::version()).unwrap()
+            );
+            assert_eq!(
+                ask(&bare, NodeOperation::Schema).await.unwrap(),
+                node.runner().schema().await.unwrap().into_bytes()
+            );
+            assert_eq!(
+                ask(&bare, NodeOperation::Options).await.unwrap_err(),
+                Failure::new(404, "node options not available")
+            );
+            assert_eq!(ask(&bare, NodeOperation::Identity).await.unwrap(), b"null");
+
+            let options: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(r#"{"DisableP2P":true,"Store":{"Path":"<redacted>"}}"#)
+                    .unwrap();
+            let did = "did:key:zRegisteredRemote";
+            let told = RpcService {
+                node_options: Some(Arc::new(options.clone())),
+                node_identity_did: Some(did.to_owned()),
+                ..service(&node)
+            };
+            assert_eq!(
+                ask(&told, NodeOperation::Options).await.unwrap(),
+                serde_json::to_vec(&options).unwrap()
+            );
+            // A DID that is not a key and was never registered has no public key.
+            let identity = ask(&told, NodeOperation::Identity).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&identity).unwrap(),
+                serde_json::json!({ "PublicKey": null, "DID": did })
+            );
+            node.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+/// The node signs nothing for a peer, and the batch it collects for the
+/// identity the peer acts as is not the peer's to start, take or sign.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.node")]
+#[mantra_macros::req_test("defra.net.p2p_rpc.signing")]
+fn a_peer_s_start_and_sign_batch_leave_the_batch_the_node_collects_untouched() {
+    use defra_core::batch_signing::{batch_collect_cid, batch_start, batch_take_cids};
+    edge::testing::edge()
+        .block_on(async {
+            let _serial = crate::tests::SIGNING_STORE_GUARD.lock().await;
+            let node = Node::builder()
+                .with_development(true)
+                .with_pinc(test_p2p_config())
+                .build()
+                .await
+                .unwrap();
+            let service = service(&node);
+            let caller = super::peer_streams::owner();
+            let session = defra_core::signing::get_identity(&caller.did)
+                .unwrap()
+                .public_key_hex
+                .clone();
+            let context = RequestContext::default()
+                .with_remote_peer("peer")
+                .with_identity(Some(caller.did.clone()));
+            let cid: cid::Cid = super::peer_calls::NO_BLOCK.parse().unwrap();
+            batch_start(&session);
+            batch_collect_cid(&session, cid);
+            for operation in [NodeOperation::StartBatch, NodeOperation::SignBatch] {
+                let refusal = service
+                    .run_in_core(&context, None, Operation::Node(operation.clone()))
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    refusal,
+                    Failure::new(400, defra_p2p_adapter::rpc::NODE_DOES_NOT_SIGN),
+                    "{operation:?}"
+                );
+            }
+            assert_eq!(batch_take_cids(&session), Some(vec![cid]));
+            node.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+/// The node scans its storage for one request at a time, whichever surface
+/// asks: a scan another surface started refuses a peer's, which is served once
+/// that scan ends.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.node")]
+fn a_peer_s_scan_is_refused_while_another_surface_s_runs() {
+    edge::testing::edge()
+        .block_on(async {
+            let node = Node::builder()
+                .with_development(true)
+                .with_pinc(test_p2p_config())
+                .build()
+                .await
+                .unwrap();
+            let service = service(&node);
+            let scan = Operation::Node(NodeOperation::StorageStats { versions: false });
+            // What the HTTP route holds while it scans: the node's one slot.
+            let held = node.database().storage_scan_slot().try_start().unwrap();
+            assert_eq!(
+                run(&service, &scan, None).await.unwrap_err(),
+                Failure::new(503, "a storage statistics scan is already running")
+            );
+            assert_eq!(node.database().storage_scan_slot().refused(), 1);
+            drop(held);
+            let stats: serde_json::Value =
+                serde_json::from_slice(&run(&service, &scan, None).await.unwrap()).unwrap();
+            assert!(stats.get("total").is_some(), "{stats}");
+            // The slot is free again after the peer's scan.
+            let held = node.database().storage_scan_slot().try_start();
+            assert!(held.is_some());
             node.shutdown().await.unwrap();
         })
         .unwrap()

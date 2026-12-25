@@ -16,6 +16,7 @@ mod p2p_merge_shutdown;
 mod p2p_rpc;
 mod p2p_rpc_access;
 mod p2p_rpc_network;
+mod p2p_rpc_node;
 mod p2p_rpc_schema;
 mod parked_head_hint;
 mod peerless_writes;

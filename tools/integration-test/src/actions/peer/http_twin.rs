@@ -8,6 +8,7 @@ use crate::scenario::Failure;
 use crate::test_case::State;
 use cli::commands::client::http_client::mint_manage_token;
 use defra_p2p_adapter::rpc::frame::{Failure as Refusal, Operation, Truncation};
+use defra_p2p_adapter::rpc::node::NodeOperation;
 use serde_json::{json, Value};
 
 /// One HTTP request: its method, its path under `/api/v0`, its query and
@@ -66,6 +67,7 @@ fn twin(operation: &Operation) -> Option<Twin> {
     Some(match operation {
         Operation::Access(access) => super::http_twin_access::twin(access),
         Operation::Network(network) => super::http_twin_network::twin(network),
+        Operation::Node(node) => super::http_twin_node::twin(node),
         Operation::AddCollection { sdl, if_missing } => {
             let twin = Twin::new(M::POST, "collections").text(sdl.clone());
             twin.query("if-missing", if_missing.then(|| "true".to_owned()))
@@ -276,6 +278,11 @@ fn ask(
     answer
 }
 
+/// Whether the operation's answer is text, as the schema is, not JSON.
+pub(super) fn answers_text(operation: &Operation) -> bool {
+    matches!(operation, Operation::Node(NodeOperation::Schema))
+}
+
 /// A body as JSON, an empty one as null.
 fn parsed(body: &[u8]) -> crate::Result<Value> {
     match body.is_empty() {
@@ -296,8 +303,14 @@ pub(super) fn same_as_http(
     peer: Result<&[u8], &Refusal>,
 ) -> crate::Result<()> {
     let http = ask(state, node, operation, in_transaction, identity)?;
-    let body = parsed(&http.body)?;
+    let text = answers_text(operation);
+    let as_text = |body: &[u8]| Value::String(String::from_utf8_lossy(body).into_owned());
+    let body = match text && http.status == 200 {
+        true => as_text(&http.body),
+        false => parsed(&http.body)?,
+    };
     let (status, expected) = match peer {
+        Ok(answer) if text => (200, as_text(answer)),
         Ok(answer) => (200, parsed(answer)?),
         Err(refusal) => (
             refusal.status,

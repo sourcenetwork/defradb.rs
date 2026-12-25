@@ -12,6 +12,7 @@ mod documents_remove;
 mod http_twin;
 mod http_twin_access;
 mod http_twin_network;
+mod http_twin_node;
 mod info;
 mod manage;
 mod push_commit;

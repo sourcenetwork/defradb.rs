@@ -25,8 +25,41 @@ pub(super) struct HttpServerArgs<'a> {
     pub(super) manage_requester: Option<Arc<dyn defra_p2p_adapter::ManageRequester>>,
     pub(super) nac_adapter: Option<Arc<defra_http::nac_adapter::NacAdapter>>,
     pub(super) user_did: Option<&'a Did>,
+    /// What `node/options` reports, [`sanitized_options`].
+    pub(super) node_options: Arc<serde_json::Map<String, serde_json::Value>>,
     pub(super) node_identity_did: Option<String>,
+    pub(super) purge: Arc<dyn db::client::serve::PurgeOperations>,
     pub(super) edge: edge::Edge,
+}
+
+/// The DID the node's HTTP API signs anonymous requests with, and the remote
+/// signer it is when one is registered.
+fn signing_dids(
+    user_did: Option<&Did>,
+    node_identity_did: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let remote_signer_did = defra_core::signing::find_remote_signer_did();
+    let signing_did = remote_signer_did
+        .clone()
+        .or_else(|| user_did.map(ToString::to_string))
+        .or_else(|| node_identity_did.map(str::to_owned));
+    (remote_signer_did, signing_did)
+}
+
+/// The options the node reports of itself to every API that serves them, with
+/// every secret redacted.
+pub(super) fn sanitized_options(
+    config: &Config,
+    user_did: Option<&Did>,
+    node_identity_did: Option<&str>,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let (_, signing_did) = signing_dids(user_did, node_identity_did);
+    Ok(sanitized_node_options(
+        config,
+        user_did.is_some(),
+        node_identity_did.is_some(),
+        signing_did.is_some() && config.signs_blocks()?,
+    ))
 }
 
 /// The GraphQL parsing and filter evaluation limits `config` sets.
@@ -70,7 +103,9 @@ impl Node {
             manage_requester,
             nac_adapter,
             user_did,
+            node_options,
             node_identity_did,
+            purge,
             edge,
         } = args;
 
@@ -106,19 +141,10 @@ impl Node {
         )
         .with_rest_arc(query_setup.rest_ops.clone());
 
-        let remote_signer_did = defra_core::signing::find_remote_signer_did();
-        let user_identity_present = user_did.is_some();
-        let node_identity_present = node_identity_did.is_some();
-        let signing_did = remote_signer_did
-            .clone()
-            .or_else(|| user_did.map(ToString::to_string))
-            .or_else(|| node_identity_did.clone());
-        server = server.with_node_options(sanitized_node_options(
-            config,
-            user_identity_present,
-            node_identity_present,
-            signing_did.is_some() && signs_blocks,
-        ));
+        let (remote_signer_did, signing_did) = signing_dids(user_did, node_identity_did.as_deref());
+        server = server
+            .with_node_options_arc(node_options)
+            .with_purge_arc(purge);
         if let Some(did) = node_identity_did {
             server = server.with_node_identity_did(did);
         }

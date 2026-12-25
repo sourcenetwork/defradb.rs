@@ -4,6 +4,7 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -201,6 +202,8 @@ pub struct NodeSpec {
     pub process_start: ProcessStart,
     /// A Rust node built without a purge handler.
     pub no_purge_handler: bool,
+    /// How many times a Rust node of this spec told its handler of a purge.
+    pub purges: Arc<AtomicUsize>,
     /// A process node keeps its keyring on, so its peer key lives there.
     pub keyring: bool,
     /// More `start` flags for a process node.
@@ -281,10 +284,12 @@ impl Default for ProcessStart {
 
 /// The Rust nodes' purge handler: the test drives the wipe and the restart
 /// itself once a purge is accepted ([`crate::actions::Purge`]).
-struct TestPurgeHandler;
+struct TestPurgeHandler(Arc<AtomicUsize>);
 
 impl defra_node::PurgeHandler for TestPurgeHandler {
-    fn purge_requested(&self) {}
+    fn purge_requested(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 /// A node served by `defradb start` in a process of its own.
@@ -906,7 +911,7 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     builder = builder.with_development(spec.development.unwrap_or(true));
     if !spec.no_purge_handler {
-        builder = builder.with_purge_handler(Arc::new(TestPurgeHandler));
+        builder = builder.with_purge_handler(Arc::new(TestPurgeHandler(spec.purges.clone())));
     }
     let node = workers::block_on(builder.build())
         .expect("run builder")

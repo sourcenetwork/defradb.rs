@@ -215,6 +215,7 @@ impl Node {
         store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
         edge: &edge::Edge,
+        purge: Arc<super::purge::CliPurge>,
     ) -> Result<ServerSetup> {
         info!("Using unified ACP store (namespace isolated in main database)");
         let acp_store: Arc<dyn acp::AcpStore> =
@@ -234,6 +235,7 @@ impl Node {
             store_backups,
             pool,
             edge,
+            purge,
         )
         .await
     }
@@ -318,6 +320,14 @@ impl Node {
         // its compaction threads by the pool's plan.
         let pool = Self::start_pool(&config, &edge)?;
 
+        // The channel and the purge exist before the servers, so the HTTP API
+        // and the P2P RPC ask the same one.
+        let (shutdown_tx, shutdown_rx) = mpsc::channel(1);
+        let purge = Arc::new(super::purge::CliPurge::new(
+            shutdown_tx.clone(),
+            config.development,
+        ));
+
         // Initialize storage, database, and set up P2P and HTTP server
         let mut servers = match config.datastore.store {
             DatastoreType::Memory => {
@@ -349,6 +359,7 @@ impl Node {
                     backups,
                     &pool,
                     &edge,
+                    purge.clone(),
                 )
                 .await?
             }
@@ -381,6 +392,7 @@ impl Node {
                     backups,
                     &pool,
                     &edge,
+                    purge.clone(),
                 )
                 .await?
             }
@@ -390,13 +402,7 @@ impl Node {
             servers.http_server = servers.http_server.with_tls(tls);
         }
 
-        let (shutdown_tx, shutdown_rx) = mpsc::channel(1);
         let wipe_target = super::purge::wipe_target(&config)?;
-        let purge = Arc::new(super::purge::CliPurge::new(
-            shutdown_tx.clone(),
-            config.development,
-        ));
-        servers.http_server = servers.http_server.with_purge_arc(purge.clone());
 
         Ok(Self {
             purge,

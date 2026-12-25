@@ -140,7 +140,9 @@ pub(super) fn peer_client(
         }
     };
     state
-        .node_on(common.node())?
+        .node(common.node())?
+        .core()
+        .ok_or_else(|| Failure::unsupported("a call from a node in another process"))?
         .peer_client(&address(state, target)?, token)
         .map_err(failed)
 }
@@ -248,6 +250,9 @@ impl Op for CallPeer {
                     .map_err(|failure| Failure::Contradicted(failure.to_string()))?;
                 }
                 let body = answer.map_err(|error| self.refused(error))?;
+                if super::http_twin::answers_text(operation) {
+                    return Ok(Value::String(String::from_utf8_lossy(&body).into_owned()));
+                }
                 match body.is_empty() {
                     true => Ok(Value::Null),
                     false => serde_json::from_slice(&body).map_err(failed),

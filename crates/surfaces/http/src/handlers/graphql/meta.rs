@@ -15,7 +15,7 @@ pub async fn health_check() -> impl IntoResponse {
 ///
 /// Returns full version info including Go compatibility metadata.
 pub async fn version() -> Json<defra_version::VersionInfo> {
-    Json(defra_version::VersionInfo::new())
+    Json(db::client::serve::version())
 }
 
 /// Schema endpoint handler.
@@ -29,19 +29,6 @@ pub async fn schema(
 ) -> crate::Result<impl IntoResponse> {
     check_node_access(&state, &identity, NodePermission::CollectionGet).await?;
 
-    match state.executor.schema().await {
-        Ok(sdl) => Ok((StatusCode::OK, sdl).into_response()),
-        Err(e) => {
-            tracing::error!(error = %e, "Schema retrieval failed");
-            Ok((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(crate::error::ErrorResponse {
-                    error: "Failed to retrieve schema".to_string(),
-                    code: None,
-                    outcome: None,
-                }),
-            )
-                .into_response())
-        }
-    }
+    let sdl = db::client::serve::schema(state.executor.as_ref()).await?;
+    Ok((StatusCode::OK, sdl))
 }

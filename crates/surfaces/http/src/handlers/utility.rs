@@ -9,24 +9,14 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
 use crate::query_context::check_node_access;
-use crate::router::{AppState, NodePermission, PurgeRefusal};
+use crate::router::{AppState, NodePermission};
 
 /// Response for node identity endpoint (Go-compatible).
-#[derive(Debug, Clone, Serialize)]
-pub struct NodeIdentityResponse {
-    /// The node identity's public key, hex encoded.
-    #[serde(rename = "PublicKey")]
-    pub public_key: Option<String>,
-    /// The node identity's DID, when configured.
-    #[serde(rename = "DID")]
-    pub did: Option<String>,
-}
+pub use db::client::wire::NodeIdentityAnswer as NodeIdentityResponse;
 
 /// GET /api/v0/node/options
 ///
@@ -34,11 +24,9 @@ pub struct NodeIdentityResponse {
 pub async fn get_node_options(
     State(state): State<AppState>,
 ) -> crate::Result<Json<Map<String, Value>>> {
-    let options = state
-        .node_options
-        .as_ref()
-        .ok_or_else(|| HttpError::NotFound("node options not available".into()))?;
-    Ok(Json((**options).clone()))
+    Ok(Json(db::client::serve::node_options(
+        state.node_options.as_ref(),
+    )?))
 }
 
 /// GET /api/v0/node/identity
@@ -49,24 +37,9 @@ pub async fn get_node_options(
 pub async fn get_node_identity(
     State(state): State<AppState>,
 ) -> crate::Result<Json<Option<NodeIdentityResponse>>> {
-    let Some(did) = state.node_identity_did.clone() else {
-        return Ok(Json(None));
-    };
-    let public_key = public_key_for_did(&did).or_else(|| {
-        defra_core::signing::get_identity(&did).map(|identity| identity.public_key_hex.clone())
-    });
-
-    Ok(Json(Some(NodeIdentityResponse {
-        public_key,
-        did: Some(did),
-    })))
-}
-
-fn public_key_for_did(did: &str) -> Option<String> {
-    crypto::parse_did_key(did)
-        .ok()
-        .and_then(|(key_type, bytes)| crypto::public_key_from_bytes(key_type, &bytes).ok())
-        .map(|public_key| hex::encode(public_key.raw()))
+    Ok(Json(db::client::serve::node_identity(
+        state.node_identity_did.as_deref(),
+    )))
 }
 
 /// GET /api/v0/debug/dump
@@ -77,10 +50,8 @@ pub async fn dump(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<Json<Vec<String>>> {
-    let lines = state
-        .require_dump()?
-        .print_dump(&identity.context())
-        .await?;
+    let lines =
+        db::client::serve::dump(state.require_dump()?.as_ref(), &identity.context()).await?;
     Ok(Json(lines))
 }
 
@@ -100,33 +71,9 @@ pub async fn purge(
     identity: ExtractIdentity,
 ) -> crate::Result<StatusCode> {
     check_node_access(&state, &identity, NodePermission::DocumentUpdate).await?;
-
-    // The node's own option decides, whatever the route's settings: a
-    // server without a gate has no node to say it runs in development mode.
-    let development = state
-        .purge
-        .as_ref()
-        .is_some_and(|purge| purge.development());
-    if !development {
-        return Err(refused(PurgeRefusal::DevelopmentMode));
-    }
-    state.require_collection_mgmt()?;
-
-    state
-        .purge
-        .as_ref()
-        .ok_or(PurgeRefusal::NoHandler)
-        .and_then(|purge| purge.request_purge())
-        .map_err(refused)?;
-
+    let managed = state.require_collection_mgmt().is_ok();
+    db::client::serve::purge(state.purge.as_deref(), managed)?;
     Ok(StatusCode::OK)
-}
-
-fn refused(refusal: PurgeRefusal) -> HttpError {
-    match refusal {
-        PurgeRefusal::DevelopmentMode => HttpError::Forbidden(refusal.to_string()),
-        PurgeRefusal::NoHandler => HttpError::NotImplemented(refusal.to_string()),
-    }
 }
 
 #[cfg(test)]
@@ -140,6 +87,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::mock::MockQueryExecutor;
+    use crate::router::PurgeRefusal;
     use crate::Server;
 
     #[test]
