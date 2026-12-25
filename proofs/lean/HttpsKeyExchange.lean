@@ -1,7 +1,8 @@
 -- A client offers groups in preference order. The node picks the first
 -- group it supports. Hybrid goes first, with X25519 for classical peers.
 -- Correspondence: crates/building-blocks/net/src/tls.rs, provider; the group
--- order comes from rustls with prefer-post-quantum enabled by net/hybrid-tls.
+-- order comes from rustls with prefer-post-quantum enabled unconditionally by
+-- the net crate's rustls dependency.
 
 namespace HttpsKeyExchange
 

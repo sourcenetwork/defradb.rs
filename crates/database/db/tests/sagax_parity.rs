@@ -70,7 +70,7 @@ fn canonicalize_unordered(val: &JsonValue) -> JsonValue {
     }
 }
 
-async fn run_json(runner: &impl QueryExecutor, gql: &str) -> JsonValue {
+async fn run_json(runner: &(impl QueryExecutor + ?Sized), gql: &str) -> JsonValue {
     let resp = runner.execute(QueryRequest::new(gql)).await;
     assert!(
         !resp.has_errors(),
@@ -211,6 +211,75 @@ fn sagax_parity_all_core_shapes_nulls_aggs_groupby_docid_deletes() {
             sagax.sagax_runtime().unwrap().drain_all_jobs();
             let s_warm = canonicalize_unordered(&run_json(&sagax, q).await);
             assert_eq!(v, s_warm, "warm mismatch for unordered query `{q}`");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.sum.signed_boundary")]
+fn top_level_sum_keeps_the_signed_boundary_in_both_executors() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::open_from_arc(store).await.unwrap());
+        let version = db
+            .add_collection(
+                &RequestContext::ambient(),
+                "type Value { amount: Float integer: Int payload: JSON }",
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let mutator = db::write::autocommit::AutoCommitMutator::new(db.clone());
+        let mut doc = Document::new(version.clone());
+        doc.set("amount", NormalValue::Float64(2f64.powi(63)))
+            .unwrap();
+        doc.set("integer", NormalValue::Int(i64::MAX)).unwrap();
+        doc.set("payload", NormalValue::Json(serde_json::json!(3.75)))
+            .unwrap();
+        mutator.create("Value", doc).await.unwrap();
+        for integer in [1, 2] {
+            let mut doc = Document::new(version.clone());
+            doc.set("amount", NormalValue::Float64(1.0)).unwrap();
+            doc.set("integer", NormalValue::Int(integer)).unwrap();
+            mutator.create("Value", doc).await.unwrap();
+        }
+
+        let volcano = QueryRunner::new(
+            db::AutoCommitFetcher::new(db.clone()),
+            vec![version.clone()],
+        );
+        let sagax = QueryRunner::new(db::AutoCommitFetcher::new(db.clone()), vec![version])
+            .with_default_sagax()
+            .unwrap();
+        for runner in [&volcano as &dyn QueryExecutor, &sagax as &dyn QueryExecutor] {
+            let float = run_json(
+                runner,
+                "query { SUM(Value: {field: amount, filter: {integer: {_gt: 2}}}) }",
+            )
+            .await;
+            assert!(float["SUM"].is_f64(), "boundary must not saturate: {float}");
+            assert_eq!(float["SUM"].as_f64(), Some(2f64.powi(63)));
+            let integer = run_json(
+                runner,
+                "query { SUM(Value: {field: integer, filter: {integer: {_gt: 2}}}) }",
+            )
+            .await;
+            assert_eq!(integer["SUM"].as_i64(), Some(i64::MAX));
+            let whole = run_json(
+                runner,
+                "query { SUM(Value: {field: amount, filter: {integer: {_lt: 3}}}) }",
+            )
+            .await;
+            assert_eq!(whole["SUM"], serde_json::json!(2));
+            let empty = run_json(
+                runner,
+                "query { SUM(Value: {field: amount, filter: {integer: {_lt: 0}}}) }",
+            )
+            .await;
+            assert_eq!(empty["SUM"], serde_json::json!(0));
+            let json = run_json(runner, "query { SUM(Value: {field: payload}) }").await;
+            assert_eq!(json["SUM"], serde_json::json!(3.75));
         }
     })
     .unwrap();

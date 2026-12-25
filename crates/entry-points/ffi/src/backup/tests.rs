@@ -122,6 +122,17 @@ fn an_import_refuses_a_json_backup() {
     let (_directory, path) = file_with(r#"{"User": [{"_docID": "bae-1", "name": "x"}]}"#);
     assert_eq!(
         err(unsafe { defra_backup_import(node, path.as_ptr(), ptr::null(), ptr::null(), 0,) }),
+        "the file is a JSON backup, which this version no longer imports: convert a Go DefraDB \
+         node's store with `defradb-convert <go-root> -o <file.car>` and import the backup it \
+         writes"
+    );
+    assert_eq!(
+        query(node, "{ User { name } }")["data"]["User"],
+        serde_json::json!([])
+    );
+    let (_foreign_directory, foreign) = file_with("not a DefraDB backup");
+    assert_eq!(
+        err(unsafe { defra_backup_import(node, foreign.as_ptr(), ptr::null(), ptr::null(), 0,) }),
         "the file is not a DefraDB backup"
     );
     assert_eq!(
@@ -645,6 +656,50 @@ fn an_encrypted_export_runs_on_the_nodes_pool_when_the_process_default_is_down()
     ok(unsafe { defra_backup_import(target, path.as_ptr(), identity.as_ptr(), ptr::null(), 0) });
     let users = query(target, r#"{ User { name } }"#);
     assert_eq!(users["data"]["User"][0]["name"], serde_json::json!("Alice"));
+
+    // An incremental export decrypts its parent and encrypts its own output on
+    // the node's pool too: both default pools are still down.
+    query(
+        source,
+        r#"mutation { add_User(input: {name: "Bob"}) { _docID } }"#,
+    );
+    let incremental = directory.path().join("incremental.car");
+    let incremental_path = cstr(&incremental.to_string_lossy());
+    ok(unsafe {
+        defra_backup_export(
+            source,
+            incremental_path.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            path.as_ptr(),
+            recipient.as_ptr(),
+            ptr::null(),
+            identity.as_ptr(),
+            0,
+        )
+    });
+    ok(unsafe {
+        defra_backup_import(
+            target,
+            incremental_path.as_ptr(),
+            identity.as_ptr(),
+            ptr::null(),
+            0,
+        )
+    });
+    let users = query(target, r#"{ User { name } }"#);
+    let names: Vec<&str> = users["data"]["User"]
+        .as_array()
+        .expect("users as an array")
+        .iter()
+        .map(|user| user["name"].as_str().expect("a user name"))
+        .collect();
+    assert_eq!(names.len(), 2, "{users}");
+    assert!(
+        names.contains(&"Alice") && names.contains(&"Bob"),
+        "{users}"
+    );
     close(target);
     close(source);
 }
