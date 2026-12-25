@@ -15,6 +15,7 @@ use web_time::Instant;
 use crate::error::{QueryError, Result};
 use crate::mapper::{FullTextSearch, Requestable, Select};
 use crate::plan::{compare_json_values, resolve_nested_field, ReadGate};
+use crate::planner::fulltext_page::{RankedMatches, RankedSearch};
 use crate::planner::Planner;
 
 use super::super::super::fetcher::DocFetcher;
@@ -47,12 +48,66 @@ impl From<QueryError> for PathError {
 }
 
 impl QueryRunner {
+    /// The matches of the search that orders `select`'s page, when the scan can
+    /// read them best first.
+    pub(crate) async fn rank_fulltext(
+        &self,
+        select: &Select,
+        fetcher: &dyn DocFetcher,
+        collection: &CollectionVersion,
+    ) -> Result<Option<RankedMatches>> {
+        // A scan whose range is validated decides a write: the documents it did
+        // not read would no longer be watched.
+        if !fetcher.supports_fulltext_ranking() || fetcher.scans_validated() {
+            return Ok(None);
+        }
+        let Some(ranked) = RankedSearch::of(select, collection) else {
+            return Ok(None);
+        };
+        let search = ranked.search;
+        let mut scores: RapidHashMap<u64, f64> = RapidHashMap::new();
+        for field in &search.target_fields {
+            #[cfg(target_arch = "wasm32")]
+            Self::check_fulltext_analyzer(collection, field)?;
+            match fetcher
+                .search_fulltext_matches(&collection.name, field, &search.query)
+                .await
+            {
+                Ok(found) if scores.is_empty() => scores = found,
+                Ok(found) => {
+                    for (short_id, score) in found {
+                        *scores.entry(short_id).or_insert(0.0) += score;
+                    }
+                }
+                Err(error) if Self::fails_fulltext(&error) => return Err(error),
+                Err(_) => {}
+            }
+        }
+        Ok(Some(ranked.matches(scores.into_iter())))
+    }
+
+    /// Whether a failed search of one field is the request's failure. Any other
+    /// leaves the field unscored.
+    fn fails_fulltext(error: &QueryError) -> bool {
+        match error {
+            // The backstop's refusal is the request's, as the walk's would be:
+            // it fails the whole batch, not just this query's scores.
+            QueryError::FullTextIndexNotReady { .. } | QueryError::AccessRefused(_) => true,
+            #[cfg(target_arch = "wasm32")]
+            QueryError::FullTextAnalyzerUnavailable(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Every full-text score `select` needs, but those of the root search named
+    /// `ranked`, which [`Self::rank_fulltext`] already has.
     pub(crate) async fn precompute_fulltext_scores(
         &self,
         select: &Select,
         fetcher: &dyn DocFetcher,
         collections_map: &RapidHashMap<String, Arc<CollectionVersion>>,
         reader: Option<&Did>,
+        ranked: Option<&str>,
     ) -> Result<RapidHashMap<String, RapidHashMap<String, f64>>> {
         let root_collection = collections_map
             .get(&select.collection_name)
@@ -72,6 +127,9 @@ impl QueryRunner {
             for field in &current_select.fields {
                 match field {
                     Requestable::FullTextSearch(fts) => {
+                        if scope_path.len() == 1 && ranked == Some(fts.output_name()) {
+                            continue;
+                        }
                         if Self::should_defer_relation_scoped_fulltext(
                             current_select,
                             current_collection.as_ref(),
@@ -125,21 +183,7 @@ impl QueryRunner {
                                         *combined_scores.entry(doc_id).or_insert(0.0) += score;
                                     }
                                 }
-                                Err(PathError::Path(
-                                    error @ QueryError::FullTextIndexNotReady { .. },
-                                )) => {
-                                    return Err(error);
-                                }
-                                #[cfg(target_arch = "wasm32")]
-                                Err(PathError::Path(
-                                    error @ QueryError::FullTextAnalyzerUnavailable(_),
-                                )) => {
-                                    return Err(error);
-                                }
-                                // The backstop's refusal is the request's, as
-                                // the walk's would be: it fails the whole
-                                // batch, not just this query's scores.
-                                Err(PathError::Path(error @ QueryError::AccessRefused(_))) => {
+                                Err(PathError::Path(error)) if Self::fails_fulltext(&error) => {
                                     return Err(error);
                                 }
                                 // An access check on a path's documents answers

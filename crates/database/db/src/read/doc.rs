@@ -526,6 +526,26 @@ impl DocFetcher for DbDocFetcher {
         .await
     }
 
+    fn supports_fulltext_ranking(&self) -> bool {
+        true
+    }
+
+    async fn search_fulltext_matches(
+        &self,
+        collection_name: &str,
+        field_name: &str,
+        query: &str,
+    ) -> query::error::Result<rapidhash::RapidHashMap<u64, f64>> {
+        crate::read::fulltext::matches(
+            &*self.shared_txn()?,
+            collection_name,
+            field_name,
+            query,
+            None,
+        )
+        .await
+    }
+
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
         use storage::corekv::IterOptions;
         use storage::keys::datastore::ViewCacheKey;

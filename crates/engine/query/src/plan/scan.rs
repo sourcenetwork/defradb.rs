@@ -1,8 +1,10 @@
 //! ScanNode for scanning collection documents
 
 mod chunk_scope;
+mod ranked;
 
 use chunk_scope::open_chunk_scope;
+use ranked::{RankedRead, RankedScan};
 
 use async_trait::async_trait;
 use rapidhash::{HashSetExt, RapidHashSet};
@@ -17,6 +19,7 @@ use crate::document::{document_to_plan_doc_with_status, DocumentMapping};
 use crate::error::Result;
 use crate::fetcher::{DocFetcher, FieldProjection};
 use crate::mapper::Filter;
+use crate::planner::fulltext_page::RankedMatches;
 use crate::planner::vector_routing::VectorRoute;
 use crate::planner::{Doc, ExecInfo, PlanNode};
 
@@ -119,6 +122,11 @@ pub struct ScanNode {
     /// the collection directly. Drains nest (an inner join's init runs inside
     /// an outer join's drain), so this counts them instead of flagging one.
     parent_drains: usize,
+    /// The full-text search whose matches this scan reads best first.
+    ranked: Option<RankedScan>,
+    /// Whether the open stream is one `ranked` asked for. A join draining this
+    /// scan for parent IDs needs no order, so it reads the collection.
+    reading_ranked: bool,
     /// Whether to show deleted documents
     show_deleted: bool,
     /// Current document
@@ -178,6 +186,8 @@ impl ScanNode {
             vector_fell_back: false,
             vector_page: None,
             parent_drains: 0,
+            ranked: None,
+            reading_ranked: false,
             show_deleted: false,
             current_doc: Doc::default(),
             docs: Vec::new(),
@@ -238,6 +248,54 @@ impl ScanNode {
     pub fn with_vector_page(mut self, page: crate::planner::vector_routing::AcceptedRows) -> Self {
         self.vector_page = Some(page);
         self
+    }
+
+    /// Read a full-text search's matches best first, setting each document's
+    /// score at `score_index`.
+    pub(crate) fn with_ranked_matches(mut self, ranked: RankedMatches, score_index: usize) -> Self {
+        self.ranked = Some(RankedScan::new(ranked, score_index));
+        self
+    }
+
+    /// Open the ranked search's next stream, `false` when it has no more.
+    async fn open_ranked_read(&mut self) -> Result<bool> {
+        let (true, Some(ranked), Some(fetcher)) = (
+            self.reading_ranked,
+            self.ranked.as_mut(),
+            self.fetcher.clone(),
+        ) else {
+            return Ok(false);
+        };
+        let read = ranked.next_read();
+        if matches!(read, RankedRead::Done) {
+            return Ok(false);
+        }
+        if let Some(mut previous) = self.stream.take() {
+            previous.close().await?;
+        }
+        let name = &self.collection.name;
+        let stream = match read {
+            RankedRead::Matches(ids) => fetcher.stream_by_doc_short_ids(name, &ids, false).await?,
+            RankedRead::Collection | RankedRead::Done => {
+                fetcher.stream_all_with_deleted(name, false).await?
+            }
+        };
+        self.stream = Some(self.projected(stream));
+        Ok(true)
+    }
+
+    /// Set the score of `doc`, just pulled from a ranked stream. `false` for a
+    /// document this scan already returned.
+    fn score_ranked(&mut self, doc: &mut Doc) -> Result<bool> {
+        let Some(ranked) = self.ranked.as_mut().filter(|_| self.reading_ranked) else {
+            return Ok(true);
+        };
+        let short_id = self.stream.as_ref().and_then(|stream| stream.short_id());
+        let Some(score) = ranked.score(short_id, doc.doc_id().unwrap_or_default())? else {
+            return Ok(false);
+        };
+        doc.set(ranked.score_index(), serde_json::json!(score));
+        Ok(true)
     }
 
     /// Only activate this route when a join supplies its parent scope.
@@ -615,8 +673,17 @@ impl PlanNode for ScanNode {
         self.vector_exhausted = false;
         self.vector_k = 0;
         self.emitted = 0;
+        self.reading_ranked = self.ranked.is_some() && self.parent_drains == 0;
 
         if !self.docs_provided {
+            if self.reading_ranked {
+                if let Some(ranked) = &mut self.ranked {
+                    ranked.restart();
+                }
+                self.open_ranked_read().await?;
+                self.initialized = true;
+                return Ok(());
+            }
             if self.vector_route.is_some()
                 && !self.drain_disables_route()
                 && self.open_vector_stream().await?
@@ -723,13 +790,16 @@ impl PlanNode for ScanNode {
                     Some(stream) => stream.next_with_budget(&mut self.scan_budget).await?,
                     None => None,
                 };
-                let doc = match pulled {
+                let mut doc = match pulled {
                     Some((document, is_deleted)) => document_to_plan_doc_with_status(
                         &document,
                         &self.document_mapping,
                         is_deleted,
                     )?,
                     None => {
+                        if self.open_ranked_read().await? {
+                            continue;
+                        }
                         if !self.drain_disables_route() {
                             if self.wants_more_candidates() && self.open_vector_stream().await? {
                                 continue;
@@ -746,6 +816,12 @@ impl PlanNode for ScanNode {
                 self.exec_info.docs_fetched += 1;
                 // Track field fetches (actual stored fields in this document)
                 self.exec_info.fields_fetched += doc.stored_field_count as u64;
+
+                // The rows that match nothing come from a scan of the
+                // collection, which meets the matches already returned again.
+                if !self.score_ranked(&mut doc)? {
+                    continue;
+                }
 
                 // Skip deleted docs if not showing deleted
                 if !self.show_deleted && doc.is_deleted() {

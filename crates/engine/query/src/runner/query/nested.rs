@@ -65,8 +65,15 @@ impl QueryRunner {
         // by querying the leaf collection's BM25 index and lifting scores back
         // onto the root collection through relation foreign keys.
         let precompute_fulltext_start = Instant::now();
+        let ranked = self.rank_fulltext(select, fetcher, &collection).await?;
         let fts_scores = self
-            .precompute_fulltext_scores(select, fetcher, &collections_map, identity.as_ref())
+            .precompute_fulltext_scores(
+                select,
+                fetcher,
+                &collections_map,
+                identity.as_ref(),
+                ranked.as_ref().map(|ranked| ranked.output_name.as_str()),
+            )
             .await?;
         profile.precompute_fulltext_elapsed = precompute_fulltext_start.elapsed();
 
@@ -91,7 +98,7 @@ impl QueryRunner {
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
         }
-        let plan_result = planner.plan_with_index_info(select)?;
+        let plan_result = planner.plan_ranked(select, ranked)?;
         profile.plan_build_elapsed = plan_build_start.elapsed();
         warnings.extend(plan_result.warnings);
         let mut plan = plan_result.plan;

@@ -3,6 +3,7 @@ use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
 use crate::mapper::{Requestable, Select};
+use crate::planner::fulltext_page::RankedSearch;
 use crate::planner::index_selection::{
     can_be_ordered_by_index, estimate_select, select_best_index,
 };
@@ -134,15 +135,28 @@ impl QueryRunner {
             || has_similarity
             || has_secondary_relation_id
             || collection.chunk_of.is_some()
+            || self.describes_ranked(select, &collection).is_some()
         {
             // Use the Planner for views, nested selections, index usage, relation aggregates,
-            // relation filters/ordering, similarity, or secondary relation IDs
+            // relation filters/ordering, similarity, secondary relation IDs, or a page read
+            // from a full-text ranking
             self.explain_nested_select(select, &collection, explain_type)
                 .await
         } else {
             // Explain simple query plan
             self.explain_simple_select(select, &collection, explain_type)
         }
+    }
+
+    /// The search a run of `select` would read its page from. The run reads
+    /// through a snapshot, which can rank; what a description reads through
+    /// says only whether the scan is a validated one, which never is.
+    fn describes_ranked<'a>(
+        &self,
+        select: &'a Select,
+        collection: &CollectionVersion,
+    ) -> Option<RankedSearch<'a>> {
+        RankedSearch::of(select, collection).filter(|_| !self.read_fetcher().scans_validated())
     }
 
     /// Generate an explanation for a query with nested selections.
@@ -174,7 +188,11 @@ impl QueryRunner {
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
         }
-        let plan_result = planner.plan_with_index_info(select)?;
+        // A plan that is only described needs its shape, not the search's matches.
+        let ranked = self
+            .describes_ranked(select, root_collection)
+            .map(|ranked| ranked.matches(std::iter::empty()));
+        let plan_result = planner.plan_ranked(select, ranked)?;
         let plan = plan_result.plan;
 
         // Get the plan explanation based on type
