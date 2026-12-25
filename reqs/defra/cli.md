@@ -174,6 +174,17 @@ A `--member` that is not a peer id fails the start, exit code 1, before an addre
 
 `open` is whether the hub runs with `--open`, `members` the number of distinct peers it lists with `--member` (ids naming one peer, repeated or in another case, count once; the `members` of its `pinc hub running` log line counts the same way), `refusals` each counted peer's refusals by peer id (`defra.cli.hub.members`), `uncounted_refusals` the refusals of the peers past `max_counted_peers`, together, and `carriers_opened` how many stream carriers its relay took, WebSocket or TCP, which is zero for a hub started without `--ws` or `--tcp` (`defra.cli.hub.ws`, `defra.cli.hub.tcp`). It is the only route: any other method on it, HEAD included, answers 405, and the hub reads no request body.
 
+# `defra.cli.client.url`: Client `--url` accepts an HTTP URL or a bare socket address
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["node::client_url::client_commands_accept_http_urls", "node::client_url::every_spelling_of_a_node_url_reaches_the_node_with_a_valid_token", "node::client_url::unsupported_schemes_are_refused_before_authentication", "node::client_url::a_managed_peer_identity_is_refused_over_remote_http", "node::client_url::a_named_identity_is_refused_over_remote_http", "client_tests::client_bare_address_loads_and_gets_http_scheme", "client_tests::a_client_url_replaces_the_configured_address", "client_tests::start_url_still_requires_a_socket_address"]
+
+`defradb --url <endpoint> client ...` accepts both `http://127.0.0.1:9185` and `127.0.0.1:9185`. A URL with a scheme is used as the client endpoint; a bare socket address gets `http://` unless TLS is configured, when it gets `https://`. Every other command, such as `defradb --url http://127.0.0.1:9185 start`, still requires a socket address and refuses the URL with `invalid API address 'http://127.0.0.1:9185': invalid socket address syntax`.
+
+Only `http` and `https` schemes are accepted, including when the input names a scheme without `//`. Any other scheme fails before authentication or networking with `unsupported URL scheme '<scheme>': expected http or https`. A scheme without a host is refused as an invalid URL. An endpoint containing a query or fragment fails before authentication with `query and fragment are not allowed in the endpoint`. Bare host names with numeric ports and bracketed IPv6 addresses remain supported. This URL support covers `--url` and its `DEFRA_API_ADDRESS` environment form on client commands; `api.address` in config.yaml remains a socket address, and a client command given `--url` does not read it.
+
+The client signs and sends the same normalized URL. Before loading an identity, the `--identity` of `client p2p manage` included, it refuses non-loopback HTTP with `identity requires HTTPS outside loopback`. Anonymous HTTP remains available. Embedded credentials fail with `endpoint credentials are not allowed` without echoing them.
+
 # `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
 
 - **Parents:** ["go.acp.dac.p2p.remote-dac"]

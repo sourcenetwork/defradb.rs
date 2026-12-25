@@ -334,6 +334,45 @@ fn a_voided_registration_with_derived_relationships_stays_hidden_from_its_creato
     .unwrap()
 }
 
+/// A peer's document this node registered: owed again, its record still says
+/// whose document it is, and does not make the node its creator.
+#[test]
+fn a_voided_registration_of_a_replica_still_names_its_creator() {
+    workers::block_on(async {
+        let (provider, gate) = gate();
+        let txn = gate.begin(false).await.unwrap();
+        let view = txn.acpstore();
+        gate.record_replica_unit(
+            &view,
+            &crate::replica::ReplicaUnit {
+                policy_id: "policy",
+                resource: "users",
+                doc_id: "doc",
+                creator: &did("did:key:peer"),
+                registrant: &did(OWNER),
+                grants: &[],
+            },
+        )
+        .await
+        .unwrap();
+        drop(view);
+        txn.commit().await.unwrap();
+        gate.settle_if_owed("policy", "users", "doc").await.unwrap();
+        assert_eq!(gate.owed("policy", "users", "doc").await.unwrap(), None);
+        assert_eq!(provider.writes(), [format!("register doc as {OWNER}")]);
+
+        gate.owe_again(&[registration("doc"), registration("own")])
+            .await
+            .unwrap();
+        let again = gate.owed("policy", "users", "doc").await.unwrap().unwrap();
+        assert_eq!(again.replica_of, Some(did("did:key:peer")));
+        assert!(!again.vouches());
+        let own = gate.owed("policy", "users", "own").await.unwrap().unwrap();
+        assert_eq!(own.replica_of, None);
+    })
+    .unwrap()
+}
+
 /// A provider that calls `OweAgain::settle_owed` re-entrantly from inside
 /// `is_doc_registered` while `ExternalDocumentAcp` already holds its pass lock.
 struct ReentrantProvider {

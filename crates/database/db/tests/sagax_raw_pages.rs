@@ -104,3 +104,57 @@ fn raw_pages_stay_within_the_byte_limit_and_keep_every_document() {
     })
     .unwrap();
 }
+
+#[test]
+fn raw_index_stream_reads_a_partial_exact_match_on_a_composite_index() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::open_from_arc(store).await.unwrap());
+        let version = db
+            .add_collection(
+                &RequestContext::ambient(),
+                r#"type Blob @index(name: "grp_n", includes: [{field: "grp"}, {field: "n"}]) { grp: String n: Int }"#,
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let mutator = db::write::autocommit::AutoCommitMutator::new(db.clone());
+        let mut created = Vec::new();
+        for n in 0..3i64 {
+            let mut doc = Document::new(version.clone());
+            doc.set("grp", NormalValue::String("g".to_owned())).unwrap();
+            doc.set("n", NormalValue::Int(n)).unwrap();
+            let created_doc = mutator.create("Blob", doc).await.unwrap();
+            created.push(created_doc.doc_id.to_string());
+        }
+        let fetcher = db::AutoCommitFetcher::new(db);
+        let params = IndexScanParams {
+            index_name: "grp_n".to_owned(),
+            scan_type: IndexScanType::ExactMatch {
+                values: vec![NormalValue::String("g".to_owned())],
+            },
+            limit: None,
+            offset: 0,
+            value_filter: None,
+            cursor_seek: None,
+        };
+        let mut index = fetcher
+            .open_raw_index_stream("Blob", &version.version_id, &params, false, false, Some(3))
+            .await
+            .unwrap()
+            .unwrap();
+        let pages = drain(index.as_mut()).await;
+        let mut ids: Vec<u64> = pages.iter().flatten().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids.len(), 3, "a partial ExactMatch must find every entry under the prefix");
+        let mut resolved = index.resolve_doc_ids(&ids).await.unwrap();
+        resolved.sort();
+        created.sort();
+        assert_eq!(
+            resolved.into_iter().flatten().collect::<Vec<_>>(),
+            created,
+            "the stream must resolve every document under the prefix"
+        );
+    })
+    .unwrap();
+}

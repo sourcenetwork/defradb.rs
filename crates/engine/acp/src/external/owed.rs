@@ -771,6 +771,8 @@ impl ExternalDocumentAcp {
             }
         };
         self.submit_object(object).await?;
+        // What follows the entry belongs to other objects.
+        self.wake.wake_now();
         Ok(match self.entries(OwedFilter::Entry(entry)).await?.pop() {
             Some(left) if left.discarded => {
                 self.acknowledge(std::slice::from_ref(&left)).await?;
