@@ -364,3 +364,6 @@ testo query::simple::with_order::query_simple_with_blob_order_ascending
 testo query::simple::with_order::query_simple_with_blob_order_descending
 # Go reports a peer's synced patch of a materialized view as materialized (IsMaterialized true), though the peer holds no cached rows for it; Rust marks every synced view version non-materialized, because materialization is local state and is not carried in the block.
 testo net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized
+# Go also lists a parent as an orphan when its child's foreign key is indexed only
+# as the first field of a composite index, so John comes back twice; Rust once.
+testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans

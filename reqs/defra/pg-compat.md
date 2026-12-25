@@ -57,6 +57,15 @@ Rejections use SQLSTATE `42601` and these messages:
 | Modifier on a projected aggregate or on the left operand, including `DISTINCT`, `ALL`, `FILTER`, `OVER`, null treatment, ordering, or other function clauses | `unsupported SQL: HAVING aggregates do not support function modifiers` |
 | Unsupported argument form, including zero or multiple arguments, named arguments, a literal or expression instead of a column name, or `*` outside `COUNT(*)` | `unsupported SQL: HAVING aggregates require one column argument or COUNT(*)` |
 
+# `defra.pg_compat.predicate_depth`: SQL predicates have bounded nesting
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::predicate_depth::where_and_having_bound_boolean_depth", "bridge::tests::predicate_depth_follows_boolean_grouping"]
+
+SQL accepts up to 50 levels of `AND` and `OR` per expression. A flat chain of 51 comparisons joined by the same operator has depth 50. `AND` binds before `OR`, parentheses group branches, and `WHERE` and `HAVING` have independent limits. For this check the `AND` separating `BETWEEN` bounds counts as an `AND`. Operators in comments, quoted identifiers and string values do not count. SQL parentheses may nest up to 50 levels independently.
+
+Going over either limit fails before execution with SQLSTATE `42601` and `SQL parse error: expression exceeds maximum nesting depth of 50`. The same error applies to statement `Describe`.
+
 # `defra.pg_compat.having.compound_predicates`: HAVING respects Boolean precedence
 
 - **Parents:** ["defra"]
@@ -185,3 +194,11 @@ Unsupported forms return SQLSTATE `42601`:
 - **Scenarios:** ["pg_compat::bytea::bytea_columns_hold_and_show_bytes", "bridge::tests::a_bytea_column_filters_by_content_identity", "bridge::tests::a_bytea_write_takes_hex_and_escape_text"]
 
 A `BYTEA` column is a Blob in DefraDB. SQL reads it as Postgres text `\x` followed by lowercase hex, and writes it from hex (`'\xdeadbeef'`) or escape format input. A NULL value stays NULL. Comparing a column to a literal compares the bytes by content, in equality, membership and joins. `LIKE` and `ILIKE` on a `BYTEA` column fail with `42883`, `operator does not exist: bytea LIKE text` or `operator does not exist: bytea ILIKE text`.
+
+# `defra.pg_compat.tls`: The Postgres wire endpoint supports hybrid TLS
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::tls::pg_wire_tls_negotiates_hybrid_and_requires_tls", "wire::the_real_pg_server_with_tls_serves_an_upgraded_and_a_direct_session", "wire::require_tls_refuses_a_plaintext_startup", "wire::require_tls_refuses_a_plaintext_cancel_request", "wire::bytes_pipelined_after_an_ssl_request_fail_the_upgrade_at_once"]
+
+When `api.pubkey_path` and `api.privkey_path` are configured, the Postgres wire endpoint accepts both an `SSLRequest` followed by TLS and a direct TLS ClientHello, using the same certificate files and rustls/AWS-LC provider as HTTPS, which prefers `X25519MLKEM768`. A TLS client negotiates `X25519MLKEM768` when it offers that group, and `ClientInfo::is_secure` reports true for the session. The endpoint advertises the `postgresql` ALPN protocol, which libpq requires on direct TLS; a client that offers no ALPN still connects. Bytes a client sends after its `SSLRequest` and before the TLS handshake close the connection, as PostgreSQL refuses unencrypted data there. With `api.pg_require_tls` set, a client that sends a startup packet or a cancel request without TLS is refused with a fatal SQLSTATE `28000` error saying `TLS is required on this Postgres endpoint`; without the setting, plaintext remains accepted. Configuring `api.pg_require_tls` without certificates is invalid; `defradb start` checks this on its effective configuration, after start flags and the rootdir's `certs/server.crt` and `certs/server.key`, so either can satisfy a setting from `config.yaml`.
+

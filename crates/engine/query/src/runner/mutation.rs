@@ -576,7 +576,7 @@ impl QueryRunner {
         // Build document mapping from requested fields
         let mapping = self.build_mutation_mapping(mutation, &collection)?;
 
-        // Resolve filter to doc_ids if filter is provided without doc_ids
+        // Resolve the filter to the doc_ids it matches, among the named ones if any
         let resolved_doc_ids = self
             .resolve_filter_to_doc_ids(mutation, caller_identity.clone(), fetcher)
             .await?;

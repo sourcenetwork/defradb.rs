@@ -125,6 +125,10 @@ pub struct ApiConfig {
     #[cfg(feature = "postgres")]
     #[serde(default)]
     pub pg_address: String,
+    /// Refuse plaintext clients on the Postgres wire endpoint. Requires TLS.
+    #[cfg(feature = "postgres")]
+    #[serde(default)]
+    pub pg_require_tls: bool,
     /// Working memory per Postgres join, in bytes. Default: 64 MiB.
     /// Zero refuses any join that needs working memory; it is not unlimited.
     #[cfg(feature = "postgres")]
@@ -224,6 +228,8 @@ impl Default for ApiConfig {
             #[cfg(feature = "postgres")]
             pg_address: String::new(),
             #[cfg(feature = "postgres")]
+            pg_require_tls: false,
+            #[cfg(feature = "postgres")]
             pg_join_memory_bytes: pg_compat::DEFAULT_JOIN_MEMORY_BYTES,
         }
     }
@@ -256,6 +262,19 @@ impl ApiConfig {
             ));
         }
 
+        Ok(())
+    }
+
+    /// Refuse `pg_require_tls` without certificates. Run on the effective
+    /// configuration, after start flags and certificate discovery, so a flag
+    /// or the rootdir's `certs/` can satisfy a setting from `config.yaml`.
+    #[cfg(feature = "postgres")]
+    pub fn validate_pg_tls(&self) -> Result<()> {
+        if self.pg_require_tls && !self.tls_enabled() {
+            return Err(Error::InvalidConfig(
+                "api.pg_require_tls requires api.pubkey_path and api.privkey_path".to_string(),
+            ));
+        }
         Ok(())
     }
 

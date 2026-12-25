@@ -15,8 +15,10 @@ mod catalog;
 mod conflict_target;
 mod grouped_join;
 mod join_width;
+mod predicate_depth;
 mod prepared;
 mod regclass;
+mod tls;
 
 const LIMIT: Duration = Duration::from_secs(30);
 
