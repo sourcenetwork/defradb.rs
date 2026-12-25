@@ -6,6 +6,7 @@ mod common;
 mod acp_merge_handler;
 mod acp_protected_update;
 mod blob_pieces;
+mod blob_sealed_merge;
 #[cfg(feature = "p2p")]
 mod broadcast_chunk_filter;
 #[cfg(feature = "p2p")]

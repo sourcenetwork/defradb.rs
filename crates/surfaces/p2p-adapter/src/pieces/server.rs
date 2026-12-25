@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use acp::Identity;
-use defra_core::{BlobValue, Block, CrdtDelta, ListRoot};
 use p2p::access::{
     BlockAcpMeta, BlockClass, BlockClassifier, LateBoundServeAcp, ReplicatorRegistry,
 };
@@ -20,6 +19,7 @@ pub(crate) struct PieceServer {
     classifier: Arc<dyn BlockClassifier>,
     serve: Arc<LateBoundServeAcp>,
     replicators: Arc<OnceCell<Arc<ReplicatorRegistry>>>,
+    merges: Arc<OnceCell<Arc<db::merge::DbMergeHandler>>>,
 }
 
 impl PieceServer {
@@ -28,12 +28,14 @@ impl PieceServer {
         classifier: Arc<dyn BlockClassifier>,
         serve: Arc<LateBoundServeAcp>,
         replicators: Arc<OnceCell<Arc<ReplicatorRegistry>>>,
+        merges: Arc<OnceCell<Arc<db::merge::DbMergeHandler>>>,
     ) -> Self {
         Self {
             db,
             classifier,
             serve,
             replicators,
+            merges,
         }
     }
 
@@ -42,6 +44,7 @@ impl PieceServer {
             doc_id,
             block,
             want,
+            field,
         } = request;
         let pool_db = Arc::clone(&self.db);
         let classifier = Arc::clone(&self.classifier);
@@ -72,6 +75,9 @@ impl PieceServer {
         let Some(registry) = self.replicators.get() else {
             return refused(&doc_id);
         };
+        let Some(merges) = self.merges.get() else {
+            return refused(&doc_id);
+        };
         let Some(serve) = self.serve.get() else {
             return refused(&doc_id);
         };
@@ -95,12 +101,16 @@ impl PieceServer {
             return refused(&doc_id);
         }
         let pool_db = Arc::clone(&self.db);
-        let served = workers::run_on(
-            self.db.pool(),
-            workers::Target::LeastLoaded,
-            move || async move { answer_stored(&pool_db, &doc_id, &data, want).await },
-        )
-        .await;
+        let merges = Arc::clone(merges);
+        let served =
+            workers::run_on(
+                self.db.pool(),
+                workers::Target::LeastLoaded,
+                move || async move {
+                    answer_stored(&pool_db, &merges, &doc_id, &field, &data, want).await
+                },
+            )
+            .await;
         match served {
             Ok(reply) => reply,
             Err(error) => {
@@ -116,16 +126,15 @@ fn refused(doc_id: &str) -> PieceReply {
     PieceReply::Refused(format!("document not found or not authorized: {doc_id}"))
 }
 
-fn pieces_root(data: &[u8]) -> Option<ListRoot> {
-    let block = Block::from_dag_cbor(data).ok()?;
-    let CrdtDelta::Lww(delta) = block.delta else {
-        return None;
-    };
-    BlobValue::from_cbor(&delta.data).ok()?.pieces_root()
-}
-
-async fn answer_stored(db: &Arc<db::DB>, doc_id: &str, data: &[u8], want: Want) -> PieceReply {
-    let Some(root) = pieces_root(data) else {
+async fn answer_stored(
+    db: &Arc<db::DB>,
+    merges: &db::merge::DbMergeHandler,
+    doc_id: &str,
+    field: &str,
+    data: &[u8],
+    want: Want,
+) -> PieceReply {
+    let Some(root) = merges.blob_pieces_root(data, field).await else {
         return PieceReply::Missing;
     };
     let txn = match db.new_txn(true).await {

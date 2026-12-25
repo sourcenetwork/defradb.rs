@@ -3,6 +3,7 @@ use std::sync::Arc;
 use acp::Identity;
 use async_trait::async_trait;
 use db::{AutoCommitMutator, DB};
+use defra_core::encryption::EncryptionConfig;
 use defra_core::{BlobValue, CrdtDelta, ListRoot, RequestContext};
 use document::{Document, NormalValue};
 use p2p::access::{BlockAcpMeta, BlockReadGate, LateBoundServeAcp, ReplicatorRegistry, ServeAcp};
@@ -44,12 +45,13 @@ fn parsed(sdl: &str) -> schema::CollectionVersion {
     query::parse_sdl(sdl).unwrap().remove(0)
 }
 
-async fn node() -> Arc<DB> {
-    let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
-    db.add_collection(&RequestContext::ambient(), SDL)
+async fn node(sdl: &str) -> (Arc<DB>, Arc<blockstore::DefraBlockstore>) {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+    db.add_collection(&RequestContext::ambient(), sdl)
         .await
         .unwrap();
-    db
+    (db, Arc::new(blockstore::DefraBlockstore::new(store, false)))
 }
 
 struct Created {
@@ -58,7 +60,18 @@ struct Created {
 }
 
 async fn create_recording(db: &Arc<DB>, title: &str, audio: &[u8]) -> Created {
-    let mut doc = Document::new(parsed(SDL));
+    create_as(db, SDL, "audio", &RequestContext::ambient(), title, audio).await
+}
+
+async fn create_as(
+    db: &Arc<DB>,
+    sdl: &str,
+    link: &str,
+    context: &RequestContext,
+    title: &str,
+    audio: &[u8],
+) -> Created {
+    let mut doc = Document::new(parsed(sdl));
     doc.set("title", NormalValue::String(title.to_owned()))
         .unwrap();
     doc.set(
@@ -67,7 +80,7 @@ async fn create_recording(db: &Arc<DB>, title: &str, audio: &[u8]) -> Created {
     )
     .unwrap();
     let created = AutoCommitMutator::new(Arc::clone(db))
-        .create("Recording", doc)
+        .create_as(context, "Recording", doc)
         .await
         .unwrap();
     let commit =
@@ -76,7 +89,7 @@ async fn create_recording(db: &Arc<DB>, title: &str, audio: &[u8]) -> Created {
         .links
         .unwrap()
         .into_iter()
-        .find(|link| link.name == "audio")
+        .find(|candidate| candidate.name == link)
         .expect("the composite links its audio field block")
         .link;
     Created {
@@ -157,7 +170,15 @@ struct Harness {
 }
 
 async fn harness(resolver: Option<&str>, replicator: Option<ReplicatorInfo>) -> Harness {
-    let db = node().await;
+    harness_with(SDL, resolver, replicator).await
+}
+
+async fn harness_with(
+    sdl: &str,
+    resolver: Option<&str>,
+    replicator: Option<ReplicatorInfo>,
+) -> Harness {
+    let (db, blocks) = node(sdl).await;
     let classifier = DbBlockClassifier::new_arc(Arc::clone(&db));
     let gate = Arc::new(RecordingGate::default());
     let serve = Arc::new(LateBoundServeAcp::new());
@@ -173,7 +194,11 @@ async fn harness(resolver: Option<&str>, replicator: Option<ReplicatorInfo>) -> 
     }
     let replicators = Arc::new(OnceCell::new());
     assert!(replicators.set(registry).is_ok());
-    let server = PieceServer::new(db.clone(), classifier, serve, replicators);
+    let merges = Arc::new(OnceCell::new());
+    assert!(merges
+        .set(Arc::new(db::merge::DbMergeHandler::new(db.clone(), blocks)))
+        .is_ok());
+    let server = PieceServer::new(db.clone(), classifier, serve, replicators, merges);
     Harness { db, gate, server }
 }
 
@@ -186,7 +211,11 @@ fn refused_text(doc_id: &str) -> PieceReply {
 }
 
 fn request(doc_id: &str, block: cid::Cid, want: Want) -> PieceRequest {
-    PieceRequest::new(doc_id, block, want)
+    PieceRequest::new(doc_id, "audio", block, want)
+}
+
+fn field_request(doc_id: &str, field: &str, block: cid::Cid, want: Want) -> PieceRequest {
+    PieceRequest::new(doc_id, field, block, want)
 }
 
 async fn collection_id(db: &Arc<DB>) -> String {
@@ -366,7 +395,7 @@ async fn an_allowed_document_without_an_ownership_record_is_missing() {
 
 #[nuclei::test]
 async fn a_full_replicator_is_served_without_an_identity_and_a_filtered_one_is_not() {
-    let probe = node().await;
+    let probe = node(SDL).await.0;
     let collection = collection_id(&probe).await;
     let data = bytes(LARGE);
 
@@ -468,7 +497,7 @@ fn each_message_survives_a_round_trip_and_garbage_is_refused() {
             end: 4096,
         },
     ] {
-        let request = PieceRequest::new("doc-1", block, want);
+        let request = PieceRequest::new("doc-1", "audio", block, want);
         let bytes = request.encode().unwrap();
         assert_eq!(PieceRequest::decode(&bytes).unwrap(), request);
         assert!(PieceRequest::decode(&[0xff; 8]).is_err());
@@ -483,4 +512,165 @@ fn each_message_survives_a_round_trip_and_garbage_is_refused() {
         assert_eq!(PieceReply::decode(&bytes).unwrap(), reply);
         assert!(PieceReply::decode(&[0xff; 8]).is_err());
     }
+}
+
+fn encrypted_doc() -> RequestContext {
+    RequestContext::default().with_encryption(Some(EncryptionConfig {
+        encrypt_doc: true,
+        encrypt_fields: Vec::new(),
+    }))
+}
+
+/// The value of an encrypted audio field block.
+async fn opened(db: &Arc<DB>, block: cid::Cid) -> BlobValue {
+    let data = stored_block(db, &block).await;
+    let parsed = defra_core::Block::from_dag_cbor(&data).unwrap();
+    let enc = parsed.encryption.expect("the field block is encrypted");
+    let held = stored_block(db, &enc).await;
+    let key = defra_core::Encryption::from_dag_cbor(&held).unwrap().key;
+    let CrdtDelta::Lww(delta) = parsed.delta else {
+        panic!("the audio block is a field register");
+    };
+    let plain = crypto::encryption::aes::decrypt_aes(None, &delta.data, &key, &[]).unwrap();
+    BlobValue::from_cbor(&plain).unwrap()
+}
+
+#[nuclei::test]
+async fn an_encrypted_value_is_served_as_its_stored_bytes_only() {
+    let h = harness(Some(OWNER), None).await;
+    let plain = bytes(LARGE);
+    let created = create_as(&h.db, SDL, "audio", &encrypted_doc(), "talk", &plain).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+    let peer = peer();
+
+    let reply = h
+        .server
+        .answer(
+            &peer,
+            field_request(doc_id, "audio", created.audio_block, Want::List),
+        )
+        .await;
+    let PieceReply::Bytes(list_bytes) = reply else {
+        panic!("the reader is served the list, got {reply:?}");
+    };
+
+    let sealed = LARGE as u64 + 28;
+    let mut joined = Vec::new();
+    let mut start = 0u64;
+    while start < sealed {
+        let end = (start + RANGE).min(sealed);
+        let reply = h
+            .server
+            .answer(
+                &peer,
+                field_request(
+                    doc_id,
+                    "audio",
+                    created.audio_block,
+                    Want::Stored { start, end },
+                ),
+            )
+            .await;
+        let PieceReply::Bytes(chunk) = reply else {
+            panic!("the range {start}..{end} is served, got {reply:?}");
+        };
+        assert_eq!(chunk.len() as u64, end - start);
+        joined.extend_from_slice(&chunk);
+        start = end;
+    }
+    assert_eq!(joined.len() as u64, sealed);
+    assert!(
+        !joined.windows(64).any(|part| part == &plain[1000..1064]),
+        "the served bytes hold no plain window"
+    );
+
+    let value = opened(&h.db, created.audio_block).await;
+    let root = value.pieces_root().expect("the value names its list");
+    let list = h.db.piece_store().require_list(root).await.unwrap();
+    assert_eq!(list_bytes, list.encode());
+    assert_eq!(list.total_len(), sealed);
+    let key = value.sealed_key().expect("the value carries its key");
+    let opened = crypto::encryption::aes::decrypt_aes(None, &joined, key.as_bytes(), &[]).unwrap();
+    assert_eq!(opened, plain);
+}
+
+#[nuclei::test]
+async fn a_peer_without_access_to_an_encrypted_value_gets_the_same_refusal() {
+    let h = harness(Some(OWNER), None).await;
+    let created = create_as(&h.db, SDL, "audio", &encrypted_doc(), "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+
+    let denied = h
+        .server
+        .answer(
+            &peer(),
+            field_request(doc_id, "audio", created.audio_block, Want::List),
+        )
+        .await;
+    assert_eq!(denied, refused_text(doc_id));
+}
+
+#[nuclei::test]
+async fn an_encrypted_value_without_its_field_key_is_missing() {
+    let h = harness(Some(OWNER), None).await;
+    let created = create_as(&h.db, SDL, "audio", &encrypted_doc(), "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+
+    let block = stored_block(&h.db, &created.audio_block).await;
+    let parsed = defra_core::Block::from_dag_cbor(&block).unwrap();
+    let enc = parsed.encryption.expect("the field block is encrypted");
+    let txn = h.db.new_txn(false).await.unwrap();
+    txn.blockstore()
+        .unwrap()
+        .delete(&enc.to_bytes())
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+
+    let reply = h
+        .server
+        .answer(
+            &peer(),
+            field_request(doc_id, "audio", created.audio_block, Want::List),
+        )
+        .await;
+    assert_eq!(reply, PieceReply::Missing);
+}
+
+#[nuclei::test]
+async fn an_immutable_value_is_served_by_its_field_name() {
+    const IMMUTABLE_SDL: &str = "type Recording { title: String audio: Blob @immutable }";
+    let h = harness_with(IMMUTABLE_SDL, Some(OWNER), None).await;
+    let created = create_as(
+        &h.db,
+        IMMUTABLE_SDL,
+        "_immutable",
+        &RequestContext::ambient(),
+        "talk",
+        &bytes(LARGE),
+    )
+    .await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+    let peer = peer();
+
+    let audio = h
+        .server
+        .answer(
+            &peer,
+            field_request(doc_id, "audio", created.audio_block, Want::List),
+        )
+        .await;
+    assert!(matches!(audio, PieceReply::Bytes(_)), "got {audio:?}");
+
+    let title = h
+        .server
+        .answer(
+            &peer,
+            field_request(doc_id, "title", created.audio_block, Want::List),
+        )
+        .await;
+    assert_eq!(title, PieceReply::Missing);
 }

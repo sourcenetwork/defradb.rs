@@ -793,7 +793,7 @@ async fn a_connected_reader_is_served_a_values_pieces_over_its_own_stream() {
         .expect("server addresses");
     let server_id = server.transport.local_peer_id().clone();
 
-    let list_request = PieceRequest::new(doc_id.clone(), audio_block, Want::List);
+    let list_request = PieceRequest::new(doc_id.clone(), "audio", audio_block, Want::List);
     let (_send, mut recv) = reader
         .transport
         .open_stream(
@@ -814,6 +814,7 @@ async fn a_connected_reader_is_served_a_values_pieces_over_its_own_stream() {
 
     let range_request = PieceRequest::new(
         doc_id,
+        "audio",
         audio_block,
         Want::Stored {
             start: 0,

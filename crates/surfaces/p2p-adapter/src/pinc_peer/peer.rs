@@ -105,11 +105,13 @@ impl PincPeer {
         let serve_acp = Arc::new(LateBoundServeAcp::new());
         let classifier = DbBlockClassifier::new_arc(Arc::clone(&database));
         let piece_replicators = Arc::new(regolith::sync::OnceCell::new());
+        let piece_merges = Arc::new(regolith::sync::OnceCell::new());
         let piece_server = pieces::PieceServer::new(
             Arc::clone(&database),
             Arc::clone(&classifier),
             Arc::clone(&serve_acp),
             Arc::clone(&piece_replicators),
+            Arc::clone(&piece_merges),
         );
         endpoint
             .stream_protocols
@@ -225,6 +227,7 @@ impl PincPeer {
             gate: DbBlockReadGate::new_arc(Arc::clone(&document_acp)),
         });
         coordinator.set_document_acp(Arc::clone(&document_acp));
+        let _ = piece_merges.set(Arc::clone(&replication.merge_handler_inner));
         replication
             .merge_handler
             .set_strict_replicated_doc_access(strict_replicated_doc_access);
