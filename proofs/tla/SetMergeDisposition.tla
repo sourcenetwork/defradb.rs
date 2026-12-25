@@ -13,13 +13,20 @@
 \* The operation can be good, malformed, or carry an invalid element, and the
 \* stored set state may hold another element kind.
 \*
+\* The document itself is stored under a schema version too: the active one, an
+\* older one this node holds, one it does not hold, or none yet. An applied
+\* block decides which version the document is stored under afterwards.
+\*
 \* What must never happen:
 \*   * a block that conflicts with its own held declaration is retried;
 \*   * a conflict from a version this node does not hold is terminal;
 \*   * a conflict with stored set state is terminal;
 \*   * a block lands on an active field its own declaration does not match;
 \*   * a held version without the field borrows the active declaration;
-\*   * a compatible block is rejected.
+\*   * a compatible block is rejected;
+\*   * a document on the active version is moved back to the block's older one,
+\*     which may lack its other fields;
+\*   * a document is stored under a version this node does not hold.
 \*
 \* Blocks of every other CRDT family are outside this model: the active
 \* declaration judges them.
@@ -28,7 +35,9 @@
 \*   crates/database/db/src/merge/merge_handler/field.rs
 \*     merge_field_delta_in_txn
 \*   crates/database/db/src/merge/merge_handler/field_tagged.rs
-\*     merge_field_tagged, tagged_effect_error
+\*     merge_field_tagged, set_lands_on, tagged_effect_error
+\*   crates/database/db/src/merge/merge_handler/composite_persist.rs
+\*     persist_merged_document
 \*   crates/database/db/src/merge/merge_handler/chunk_identity.rs
 \*     exact_collection_version
 \*   crates/database/db/src/merge/merge_handler/error.rs
@@ -43,7 +52,9 @@
 \*   activeDecl  -> the active version's field declaration
 \*   sameKind    -> a set of the block's element kind
 \*   wrongKind   -> a set of another element kind
-\*   wrongFamily -> another CRDT family
+\*   wrongFamily -> another CRDT family, or a relation, which has none
+\*   storedOn    -> the version the document is stored under before the merge
+\*   landed      -> the version it is stored under after an applied block
 \*   missing     -> the version does not declare the field: never added,
 \*                  renamed or removed
 \*   retry       -> MergeFailed or MissingMetadata (retryable)
@@ -64,13 +75,16 @@
 \*                    active declaration.
 \*   "retryCompatible" RED: a compatible block retries instead of applying.
 \*   "retryIntrinsic" RED: an invalid block retries instead of being terminal.
+\*   "stateTerminal"  RED: a conflict with the stored set state is terminal.
+\*   "blockVersion"   RED: the document is always stored under the version the
+\*                    block names.
 EXTENDS Naturals, TLC
 
 CONSTANTS Mode
 \* Which design or planted bug the run uses.
 ASSUME Mode \in {"exact", "active", "familyUnheld", "landingFirst",
                  "landAnywhere", "borrowActive", "retryCompatible",
-                 "retryIntrinsic"}
+                 "retryIntrinsic", "stateTerminal", "blockVersion"}
 
 \* How this node knows the version the block names.
 Versions == {"active", "inactive", "unheld"}
@@ -81,9 +95,14 @@ Decls == {"sameKind", "wrongKind", "wrongFamily", "missing"}
 \* The set state stored for the field: none, or of the block's kind or not.
 States == {"none", "sameKind", "wrongKind"}
 
-VARIABLES input, outcome
-\* input is the chosen merge case; outcome is its disposition.
-vars == <<input, outcome>>
+\* The version the document is stored under before the merge: none yet, the
+\* active one, an inactive one this node holds, or one it does not hold.
+Stored == {"none", "active", "inactive", "unheld"}
+
+VARIABLES input, outcome, landed
+\* input is the chosen merge case; outcome is its disposition; landed is the
+\* version the document is stored under once the block applied.
+vars == <<input, outcome, landed>>
 
 \* Start before any merge case has been chosen.
 Init ==
@@ -92,9 +111,12 @@ Init ==
               op |-> "good",
               exact |-> "sameKind",
               activeDecl |-> "sameKind",
-              state |-> "none"]
+              state |-> "none",
+              storedOn |-> "none"]
   \* Nothing has been decided yet.
   /\ outcome = "idle"
+  \* Nothing has been stored yet.
+  /\ landed = "none"
 
 \* Whether this node holds the block's exact schema version.
 Held(version) == version /= "unheld"
@@ -140,7 +162,9 @@ Decision(version, op, exact, activeDecl, state) ==
   ELSE IF ~lands /\ Mode /= "landAnywhere"
     THEN IF op = "invalidElement" THEN Invalid ELSE "retry"
   \* Stored state of another kind is compared before the elements.
-  ELSE IF state = "wrongKind" THEN "retry"
+  \* RED "stateTerminal" refuses the block for good.
+  ELSE IF state = "wrongKind"
+    THEN IF Mode = "stateTerminal" THEN "terminalBlock" ELSE "retry"
   \* An element no set can hold.
   ELSE IF op = "invalidElement" THEN Invalid
   \* RED "retryCompatible" retries a block that should apply.
@@ -148,23 +172,40 @@ Decision(version, op, exact, activeDecl, state) ==
   \* Everything matches.
   ELSE "apply"
 
+\* The version the document is stored under after an applied block.
+Landing(version, storedOn) ==
+  \* RED "blockVersion": always the one the block names.
+  IF Mode = "blockVersion" THEN version
+  \* A document on the active version stays there.
+  ELSE IF storedOn = "active" THEN "active"
+  \* Otherwise the block's own version, when this node holds it.
+  ELSE IF Held(version) THEN version
+  \* Otherwise the version it is stored under, when this node holds that.
+  ELSE IF storedOn = "inactive" THEN "inactive"
+  \* Nothing held to stay on: the active version.
+  ELSE "active"
+
 \* Try one merge case and record its disposition.
-Merge(version, op, exact, activeDecl, state) ==
+Merge(version, op, exact, activeDecl, state, storedOn) ==
   \* Remember the case, so the invariants can judge the outcome.
   /\ input' = [version |-> version,
                op |-> op,
                exact |-> exact,
                activeDecl |-> activeDecl,
-               state |-> state]
+               state |-> state,
+               storedOn |-> storedOn]
   \* Decide it.
   /\ outcome' = Decision(version, op, exact, activeDecl, state)
+  \* Only an applied block stores the document.
+  /\ landed' = IF outcome' = "apply" THEN Landing(version, storedOn) ELSE "none"
 
 \* Any combination may arrive, in any order.
 Next ==
-  \E v \in Versions, o \in Ops, e \in Decls, a \in Decls, s \in States :
+  \E v \in Versions, o \in Ops, e \in Decls, a \in Decls, s \in States,
+     d \in Stored :
     \* On the active version, its own and the active declaration are one.
     /\ (v = "active" => e = a)
-    /\ Merge(v, o, e, a, s)
+    /\ Merge(v, o, e, a, s, d)
 
 \* Start idle, then judge cases forever.
 Spec == Init /\ [][Next]_vars
@@ -221,6 +262,15 @@ INV_CompatibleApplies ==
   outcome /= "idle" /\ input.op = "good" /\ Judged = "sameKind"
     /\ input.activeDecl = "sameKind" /\ input.state /= "wrongKind"
     => outcome = "apply"
+
+\* Promise: a document on the active version stays on it, so an older block
+\* never drops the fields its own version lacks.
+INV_ActiveStays ==
+  outcome = "apply" /\ input.storedOn = "active" => landed = "active"
+
+\* Promise: an applied block leaves its document on a version this node holds.
+INV_LandsOnHeldVersion ==
+  outcome = "apply" => landed \in {"active", "inactive"}
 
 \* Promise: once the family matches, malformed bytes are final; once the kind
 \* matches too, so is an invalid element, unless stored state conflicts first.

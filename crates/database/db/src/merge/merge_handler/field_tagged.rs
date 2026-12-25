@@ -42,6 +42,18 @@ impl DbMergeHandler {
         let failed = |error: crdt::FieldCrdtError| MergeError::MergeFailed(error.to_string());
         let target =
             super::field_ops::op_target(datastore, collection, doc_short_id, field).await?;
+        let lands_on = if tagged.ctype() == schema::CType::Set {
+            self.set_lands_on(
+                datastore,
+                collection,
+                target.is_some(),
+                exact_version_held,
+                doc_short_id,
+            )
+            .await?
+        } else {
+            None
+        };
         let state = collection
             .read_part_unvalidated(datastore, doc_short_id, &field.name)
             .await
@@ -90,6 +102,7 @@ impl DbMergeHandler {
                 parked: None,
                 superseded: false,
                 active_result: false,
+                lands_on,
             });
         }
         let part = state.as_ref().map(|state| state.part());
@@ -141,7 +154,46 @@ impl DbMergeHandler {
             parked: None,
             superseded: false,
             active_result: false,
+            lands_on,
         })
+    }
+
+    /// The version a set block leaves its document on, `None` for the block's
+    /// own. A document on the active version stays there: the operand landed on
+    /// it, and the block's version may lack its other fields. A version this
+    /// node does not hold has no layout to keep the set's state in, so the
+    /// document stays on the version it is stored under, or takes the active
+    /// one.
+    async fn set_lands_on(
+        &self,
+        datastore: &NamespaceView,
+        collection: &Collection,
+        on_active: bool,
+        block_version_held: bool,
+        doc_short_id: u64,
+    ) -> std::result::Result<Option<String>, MergeError> {
+        let active = || Some(collection.version_id().to_string());
+        if on_active {
+            return Ok(active());
+        }
+        if block_version_held {
+            return Ok(None);
+        }
+        let Some(stored) = collection
+            .load_version(datastore, doc_short_id)
+            .await
+            .map_err(MergeError::Database)?
+        else {
+            return Ok(active());
+        };
+        let systemstore = datastore.sibling(storage::namespace::Namespace::Systemstore);
+        let held = self
+            .exact_collection_version(&stored, Some(&systemstore))
+            .await?
+            .is_some_and(|schema| {
+                !schema.is_placeholder && schema.collection_id == collection.collection_id()
+            });
+        Ok(if held { Some(stored) } else { active() })
     }
 
     /// How a block's refused operand is answered. A block whose own operations

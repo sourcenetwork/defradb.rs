@@ -56,10 +56,7 @@ async fn build_blocks_from_document_erased(
             continue;
         }
 
-        let crdt = field_crdt_of(crdts, doc, field_name)?;
-        let field = schema
-            .field_by_name(field_name)
-            .ok_or_else(|| format!("field {field_name} is not in the collection definition"))?;
+        let (field, crdt) = field_crdt_of(crdts, doc, field_name)?;
         let Some(value_bytes) = crdt
             .block_data(field, field_value.value(), None)
             .map_err(|error| error.to_string())?

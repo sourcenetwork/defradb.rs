@@ -462,6 +462,16 @@ impl Collection {
         if self.load_version(datastore, doc_short_id).await?.as_deref() != Some(self.version_id()) {
             return Ok(false);
         }
+        // An operation still on the document has not reached the stored value as
+        // an operand: only the put lands it.
+        if self
+            .def
+            .fields
+            .iter()
+            .any(|field| doc.pending_op(&field.name).is_some())
+        {
+            return Ok(false);
+        }
         let Some(ids) = self.part_ids(datastore).await? else {
             return Ok(false);
         };

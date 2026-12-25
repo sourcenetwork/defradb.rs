@@ -103,10 +103,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
             continue;
         }
 
-        let crdt = field_crdt_of(crdts, doc, field_name)?;
-        let field = schema
-            .field_by_name(field_name)
-            .ok_or_else(|| format!("field {field_name} is not in the collection definition"))?;
+        let (field, crdt) = field_crdt_of(crdts, doc, field_name)?;
         crdt.op(field_value.value().clone(), true)
             .map_err(|error| error.to_string())?;
         let Some(value_bytes) = crdt

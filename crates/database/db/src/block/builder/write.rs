@@ -687,10 +687,7 @@ pub(crate) async fn build_document_blocks(
                 .ok_or_else(|| BuildError::Message("field priority overflow".into()))?
             };
 
-            let crdt = field_crdt_of(blockstore.crdts(), doc, field_name)?;
-            let field = schema
-                .field_by_name(field_name)
-                .ok_or_else(|| format!("field {field_name} is not in the collection definition"))?;
+            let (field, crdt) = field_crdt_of(blockstore.crdts(), doc, field_name)?;
             if is_create {
                 crdt.op(field_value.value().clone(), true)
                     .map_err(|error| error.to_string())?;

@@ -33,6 +33,9 @@ pub struct FieldMergeResult {
     /// though the block named another version. Its composite must store it
     /// there instead of running the migration again.
     pub(crate) active_result: bool,
+    /// The schema version the composite stores the document under when that is
+    /// not the version its block names.
+    pub(crate) lands_on: Option<String>,
 }
 
 impl FieldMergeResult {
@@ -203,6 +206,23 @@ impl DbMergeHandler {
             Some(schema) => schema.field_by_name(field_delta.field_name),
             None => active_declared,
         };
+        // A relation is declared with no CRDT type. For a set block that is a
+        // field of another type, not one nothing is known about.
+        if let (CrdtDelta::Set(_), Some(field)) = (delta, declared) {
+            if field.crdt_type == CType::None {
+                let error = crdt::FieldCrdtError::MismatchedBlock {
+                    field: field.name.clone(),
+                    declared: CType::None,
+                    block: "set",
+                }
+                .to_string();
+                return Err(if set_version.is_some() {
+                    MergeError::UnsupportedDelta(error)
+                } else {
+                    MergeError::MergeFailed(error)
+                });
+            }
+        }
         let crdt = match self
             .db
             .crdts()
@@ -219,6 +239,7 @@ impl DbMergeHandler {
                     parked: Some(crdt),
                     superseded: false,
                     active_result: false,
+                    lands_on: None,
                 })
             }
             Err(error @ crdt::FieldCrdtError::MismatchedBlock { .. })

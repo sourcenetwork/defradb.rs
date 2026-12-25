@@ -171,6 +171,9 @@ impl DbMergeHandler {
         };
 
         doc.set_collection_version_id(&context.payload.collection_version_id);
+        if let Some(version) = &state.lands_on {
+            doc.set_collection_version_id(version);
+        }
         if state.active_result {
             doc.set_collection_version_id(collection.version_id());
         }
