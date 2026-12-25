@@ -57,6 +57,7 @@ mod parked_encrypted;
 mod parked_errors;
 mod parked_refusals;
 mod plan_scan_race;
+mod purged_again;
 #[cfg(feature = "p2p")]
 mod push_docs_chunk_filter;
 #[cfg(feature = "p2p")]

@@ -31,7 +31,9 @@ enum CollectionMergeFrame {
 
 impl DbMergeHandler {
     fn has_merged_collection(&self, cid: &Cid) -> bool {
-        self.merged_collections.contains_key(cid)
+        self.merged_collections
+            .get(cid)
+            .is_some_and(|merged| merged == self.db.merged_collection_generation())
     }
 
     fn has_batch_merged_collection(batch_merged_collections: &CidSet, cid: &Cid) -> bool {
@@ -341,6 +343,7 @@ impl DbMergeHandler {
         depth: usize,
         is_root: bool,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        let merged_collection_generation = self.db.merged_collection_generation();
         let JudgedLinks {
             blocks,
             bytes,
@@ -526,7 +529,7 @@ impl DbMergeHandler {
             "Collection delta processed"
         );
 
-        self.merged_collections.insert(*cid, ());
+        self.record_merged_collections(merged_collection_generation, [*cid]);
 
         if any_merged {
             Ok(MergeOutcome::Merged)
