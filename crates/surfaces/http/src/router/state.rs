@@ -8,7 +8,7 @@ use query::rest::RestOperations;
 use query::QueryLimits;
 use serde_json::Map;
 
-use crate::handlers::storage_stats::StorageStatsScans;
+use db::database::storage_stats::StorageStatsScans;
 
 use super::{CollectionLookup, ManageRequester, NodeAcpOperations, P2POperations, PurgeOperations};
 

@@ -7,7 +7,7 @@ use tracing::info;
 
 use super::embedding_api_key;
 use super::node::{Node, ServerSetup};
-use super::server_http::{query_limits, HttpServerArgs};
+use super::server_http::{query_limits, sanitized_options, HttpServerArgs};
 use crate::config::{AcpDocumentType, Config};
 use crate::error::{Error, Result};
 use identity::Identity;
@@ -34,6 +34,7 @@ impl Node {
         store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
         edge: &edge::Edge,
+        purge: Arc<super::purge::CliPurge>,
     ) -> Result<ServerSetup> {
         let user_did = match &user_identity {
             Some(identity) => Some(identity.did().map_err(|e| {
@@ -321,6 +322,15 @@ impl Node {
 
         // Every server the node runs translates to one client API.
         let client = Self::core_client(config, &query_setup, &acp_setup);
+        // What the node reports of itself, computed once for both servers: a
+        // peer is told no more than an HTTP caller.
+        let node_options = Arc::new(sanitized_options(
+            config,
+            user_did.as_ref(),
+            node_did.as_ref().map(|did| did.to_string()).as_deref(),
+        )?);
+        let node_identity_did = node_did.map(|did| did.to_string());
+        let purge: Arc<dyn db::client::serve::PurgeOperations> = purge;
         if let (Some(rpc), Some(p2p)) = (&p2p_setup.rpc, &p2p_setup.http_adapter) {
             rpc.open(defra_p2p_adapter::rpc::RpcService {
                 database: database.clone(),
@@ -331,6 +341,9 @@ impl Node {
                 signed_writes_only: config.acp.document_type.is_vera(),
                 collection_management: true,
                 query_limits: query_limits(config),
+                node_options: Some(node_options.clone()),
+                node_identity_did: node_identity_did.clone(),
+                purge: Some(purge.clone()),
             })
             .await;
         }
@@ -353,7 +366,9 @@ impl Node {
             // The NAC routes, only on a node NAC was configured on.
             nac_adapter: nac.configured.then_some(nac.adapter),
             user_did: user_did.as_ref(),
-            node_identity_did: node_did.map(|did| did.to_string()),
+            node_options,
+            node_identity_did,
+            purge,
             edge: http_scope.edge().clone(),
         })?;
         #[cfg(feature = "postgres")]

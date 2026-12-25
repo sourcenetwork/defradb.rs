@@ -1,19 +1,27 @@
+use crate::actions::{CallPeer, PeerOperation};
 use crate::client_type::ClientType;
 use crate::nodes::ProcessBinary;
 use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use testo::prelude::*;
 
 /// Purges a node: its store is wiped and it starts again empty, as Go's
 /// `PurgeAndRestart`. `Node::purge_as` in process, `POST /purge` over HTTP,
 /// `client purge --force` through the CLI; a Rust node in this process is
 /// then wiped and built again by the test, as its embedding application
-/// would. A node in a process of its own restarts itself.
+/// would, and must have been told of the purge once. A node in a process of
+/// its own restarts itself.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Purge {
+    /// Ask over P2P from this node, without an identity, in place of the
+    /// test's client. A node in this process is asked over HTTP too, which
+    /// repeats the purge and must change nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_peer: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,7 +65,15 @@ impl Op for Purge {
                 "node {name} has no core to wipe"
             )));
         }
+        let told = || node.spec.purges.load(Ordering::SeqCst);
+        let before = told();
         self.request(state)?;
+        let purges = told() - before;
+        if purges != 1 {
+            return Err(Failure::Contradicted(format!(
+                "node {name} told its purge handler {purges} times, not once"
+            )));
+        }
         // The wipe needs the last handle to the node, as its embedder's would.
         let spec = node.spec.clone();
         drop(node);
@@ -74,10 +90,23 @@ impl Op for Purge {
 }
 
 impl Purge {
-    /// Asks node's purge through the test's client.
+    /// Asks node's purge through the test's client, or from a peer.
     fn request(&self, state: &State) -> Result<(), Failure> {
         let name = self.common.node();
         let in_process = state.node(name)?.core().is_some();
+        if let Some(caller) = &self.from_peer {
+            let call = CallPeer {
+                target: name.to_owned(),
+                operation: PeerOperation::ApiJson(json!({ "Node": "Purge" })),
+                same_as_http: in_process,
+                common: Common {
+                    node: Some(caller.clone()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            return call.run(state).map(drop);
+        }
         match state.client_type() {
             ClientType::InProcess if in_process => {
                 let core = state.node_on(name)?;

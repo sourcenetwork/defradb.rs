@@ -8,7 +8,8 @@
 
 use axum::extract::State;
 use axum::Json;
-use serde::{Deserialize, Serialize};
+use db::client::wire::{hex_bytes as hex_serde, BatchVerifyBody};
+use serde::Serialize;
 
 use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
@@ -72,65 +73,10 @@ pub async fn batch_sign(
     }))
 }
 
-/// Request body for the batch verify endpoint.
-#[derive(Deserialize)]
-pub struct BatchVerifyRequest {
-    pub sig_type: String,
-    pub identity: String,
-    #[serde(with = "hex_serde")]
-    pub value: Vec<u8>,
-    #[serde(with = "hex_serde")]
-    pub merkle_root: Vec<u8>,
-    pub cid_count: usize,
-    pub cids: Vec<String>,
-}
-
 /// POST /api/v0/batch/verify
 ///
 /// Verifies a batch signature against the provided CID list.
-pub async fn batch_verify(Json(req): Json<BatchVerifyRequest>) -> crate::Result<Json<()>> {
-    let cids: Vec<cid::Cid> = req
-        .cids
-        .iter()
-        .map(|s| s.parse::<cid::Cid>())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| HttpError::BadRequest(format!("invalid CID: {}", e)))?;
-
-    let sig = crypto::batch::BatchSignature {
-        sig_type: req.sig_type,
-        identity: req.identity,
-        value: req.value,
-        merkle_root: req.merkle_root,
-        cid_count: req.cid_count,
-    };
-
-    let valid = crypto::batch::verify_batch_signature(&sig, &cids)
-        .map_err(|e| HttpError::Internal(format!("batch verify failed: {}", e)))?;
-
-    if valid {
-        Ok(Json(()))
-    } else {
-        Err(HttpError::BadRequest(
-            "batch signature verification failed".into(),
-        ))
-    }
-}
-
-mod hex_serde {
-    use serde::{self, Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S>(bytes: &Vec<u8>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&hex::encode(bytes))
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let s = String::deserialize(deserializer)?;
-        hex::decode(&s).map_err(serde::de::Error::custom)
-    }
+pub async fn batch_verify(Json(body): Json<BatchVerifyBody>) -> crate::Result<Json<()>> {
+    db::client::serve::verify_batch(body)?;
+    Ok(Json(()))
 }

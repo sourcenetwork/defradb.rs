@@ -53,12 +53,11 @@ impl PurgeGate {
     }
 }
 
-#[cfg(feature = "http")]
-impl defra_http::PurgeOperations for PurgeGate {
-    fn request_purge(&self) -> std::result::Result<(), defra_http::PurgeRefusal> {
+impl db::client::serve::PurgeOperations for PurgeGate {
+    fn request_purge(&self) -> std::result::Result<(), db::client::serve::PurgeRefusal> {
         self.request().map_err(|error| match error {
-            Error::PurgeNeedsDevelopment => defra_http::PurgeRefusal::DevelopmentMode,
-            _ => defra_http::PurgeRefusal::NoHandler,
+            Error::PurgeNeedsDevelopment => db::client::serve::PurgeRefusal::DevelopmentMode,
+            _ => db::client::serve::PurgeRefusal::NoHandler,
         })
     }
 

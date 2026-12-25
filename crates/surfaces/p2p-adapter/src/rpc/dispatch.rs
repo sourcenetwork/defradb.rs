@@ -44,6 +44,13 @@ pub struct RpcService {
     pub collection_management: bool,
     /// The limits a subscription's text is held to, as over HTTP.
     pub query_limits: query::QueryLimits,
+    /// The options the node's host reports on `node/options`, as sanitized
+    /// for its HTTP API: a peer is told no more than an HTTP caller.
+    pub node_options: Option<Arc<serde_json::Map<String, serde_json::Value>>>,
+    /// The DID the node signs with, which `node/identity` reports.
+    pub node_identity_did: Option<String>,
+    /// What a purge asks, the one the node's HTTP API asks.
+    pub purge: Option<Arc<dyn db::client::serve::PurgeOperations>>,
 }
 
 /// Why a token was refused, in the words of its check.
@@ -245,20 +252,27 @@ impl RpcService {
             }
             // On a worker, where one that started runs to its end: a caller
             // that leaves does not stop it between its commit and what follows.
-            // One that asks a remote provider stays on the network edge.
+            // One that asks a remote provider, or reads no more of the store
+            // than its permission, stays on the network edge, as over HTTP.
             operation => {
                 live(context)?;
                 self.serves(&operation)?;
                 let (service, context) = (self.clone(), context.clone());
-                let remote = self.signed_writes_only
-                    && matches!(&operation, Operation::Access(access) if access.asks_provider());
+                let on_edge = match &operation {
+                    Operation::Access(access) => self.signed_writes_only && access.asks_provider(),
+                    Operation::Node(node) => !node.reads_store(),
+                    _ => false,
+                };
                 workers::run_on(
-                    self.database.pool().filter(|_| !remote),
+                    self.database.pool().filter(|_| !on_edge),
                     workers::Target::LeastLoaded,
                     move || async move {
                         match operation {
                             Operation::Access(operation) => {
                                 service.run_access(&context, txn, operation).await
+                            }
+                            Operation::Node(operation) => {
+                                service.run_node(&context, txn, operation).await
                             }
                             operation => service.run_schema(&context, txn, operation).await,
                         }
