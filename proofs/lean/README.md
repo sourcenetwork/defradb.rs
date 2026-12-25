@@ -96,6 +96,8 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 `#print axioms` status checked with Lean 4.18:
 
+- `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
+
 Ed25519 + ML-DSA-65 signatures (`HybridSignature`) and ML-DSA key surfaces (`MlDsaKeySurfaces`):
 
 - `HybridSignature.signing_input_is_domain_separated`, `hybrid_encodings_fit`: *(no axioms)*; `valid_hybrid_accepted`, `invalid_ed25519_half_refused`, `invalid_ml_dsa_65_half_refused`, `accepted_requires_both_halves`: `[propext]`. `lean_hybrid_signature_matches_rust` checks both halves of a Rust signature against Lean's signing input for a binary payload, checks the wire lengths and replays all four acceptance cases against the Rust verifier. This is a conformance test, not a proof of the primitives or of the Rust implementation for every input.

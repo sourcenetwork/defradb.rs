@@ -368,6 +368,56 @@ fn a_read_reserves_no_room_for_operands_a_native_merge_replaces() {
     .unwrap();
 }
 
+/// Moving a selected document through rendering must not clone its values.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.large_read_ownership")]
+fn a_large_read_makes_a_bounded_number_of_whole_value_allocations() {
+    const SIZE: usize = 20 << 20;
+    workers::block_on(async {
+        let _turn = counting_turn().await;
+        let node = Node::builder()
+            .with_compiled_queries(false)
+            .build()
+            .await
+            .unwrap();
+        node.add_collection("type Blob { body: String }")
+            .await
+            .unwrap();
+        let body = "b".repeat(SIZE);
+        let created = execute_with(
+            &node,
+            "mutation($body: String) { add_Blob(input: {body: $body}) { _docID } }",
+            serde_json::json!({ "body": body }),
+        )
+        .await;
+        assert!(!created.has_errors(), "{:?}", created.errors);
+
+        LARGE_FROM.store(SIZE / 2, Ordering::Relaxed);
+        LARGE.store(0, Ordering::Relaxed);
+        COUNTING.store(true, Ordering::Relaxed);
+        let first = node.execute("{ Blob { body } }").await;
+        COUNTING.store(false, Ordering::Relaxed);
+        assert!(!first.has_errors(), "{:?}", first.errors);
+        let copies = LARGE.load(Ordering::Relaxed);
+        eprintln!("planner 20 MiB read: {copies} allocations of at least 10 MiB");
+
+        let second = node.execute("{ Blob { body } }").await;
+        assert!(!second.has_errors(), "{:?}", second.errors);
+        let data = first.data.as_ref().unwrap();
+        assert_eq!(data["Blob"].as_array().unwrap().len(), 1);
+        let returned = data["Blob"][0]["body"].as_str().unwrap();
+        assert_eq!(returned.len(), SIZE);
+        assert!(returned.bytes().all(|byte| byte == b'b'));
+        assert_eq!(first.data, second.data, "responses stay byte-identical");
+        assert!(
+            copies <= 3,
+            "a 20 MiB read made {copies} whole-value allocations"
+        );
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
 /// Prints the whole-value allocations and bytes allocated per update, and the
 /// wall time of a series of updates, at 1, 2 and 4 MiB.
 #[test]
