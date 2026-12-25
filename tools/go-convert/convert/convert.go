@@ -24,6 +24,14 @@ type Options struct {
 	// IncludeKeys allows the encrypted documents' keys into the file, which
 	// holds them in plaintext. Without it a store holding one is refused.
 	IncludeKeys bool
+	// LockBrokenAccess carries the documents a document access-control rule
+	// the Rust node cannot carry is on locked, rather than refusing the
+	// store: registered to LockedOwner, or the node's own identity, with no
+	// other relationship.
+	LockBrokenAccess bool
+	// LockedOwner is the DID a locking conversion registers each locked
+	// object to, in place of the node's own identity from its keyring.
+	LockedOwner string
 }
 
 // Report says what the conversion wrote, for the caller to print.
@@ -35,6 +43,18 @@ type Report struct {
 	Blocks int
 	// Trailer is the CID naming the backup.
 	Trailer cid.Cid
+	// Locked is every object carried locked, by collection.
+	Locked []LockedObject
+	// LockedOwner is the identity every locked object is registered to.
+	LockedOwner string
+	// Dropped is each rule the Rust node cannot carry that is on no object
+	// the backup holds and names no policy a collection is under (a refused
+	// policy no collection is under), which a locking conversion leaves out.
+	Dropped []string
+	// StandIns is each policy rule the Rust node cannot carry that a
+	// collection is under, whose policy a locking conversion carries as the
+	// Rust node's default policy for the collection's resource.
+	StandIns []string
 }
 
 // CollectionReport is one collection the conversion wrote.
@@ -46,6 +66,11 @@ type CollectionReport struct {
 
 // Run converts the Go store opened as s, writing the archive into w.
 func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
+	if options.LockBrokenAccess && options.LockedOwner != "" {
+		if err := checkLockedOwner(options.LockedOwner); err != nil {
+			return nil, err
+		}
+	}
 	peer, err := s.PeerID()
 	if err != nil {
 		return nil, fmt.Errorf("read the node's peer ID: %w", err)
@@ -81,7 +106,7 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 	if err := checkUnique(s, collections, documents, lenses); err != nil {
 		return nil, err
 	}
-	access, err := planAccess(s, collections, documents, branches)
+	access, err := planAccess(s, collections, documents, branches, options.LockBrokenAccess, options.LockedOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +170,10 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 		return nil, err
 	}
 	report.Trailer = trailer
+	report.Locked = access.locked
+	report.LockedOwner = access.owner
+	report.Dropped = access.dropped
+	report.StandIns = access.standIns
 	report.Blocks = len(written)
 	return report, nil
 }
