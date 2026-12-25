@@ -45,8 +45,9 @@ token clock-skew validity, DID-derivation determinism, schema update-immutabilit
 single-active-version invariant, blockstore cache↔storage coherence. (Full rows: `survey/INDEX.md` §2.)
 
 ### Out of scope — 28 crates
-Plumbing/glue with no novel modelable invariant; one-line rationale per crate in
-`survey/INDEX.md` §3 (cli, ffi, wasm, http-transport, storage-encoding-glue, …).
+Plumbing/glue with no novel modelable invariant (cli is glue apart from its
+client endpoint check, which the Client endpoint family models); one-line rationale per crate in
+`survey/INDEX.md` §3 (ffi, wasm, http-transport, storage-encoding-glue, …).
 
 ## Build / run everything
 

@@ -53,13 +53,12 @@ use super::{Error as PincError, Result as PincResult};
 pub(super) use super::services::MAX_TOPIC_MESSAGE;
 
 /// The endpoint's sizes: `connections` sessions, [`MAX_STREAMS_PER_CONNECTION`]
-/// streams per connection, room for a topic per document (pinc's ceiling), and
-/// [`MAX_TOPIC_MESSAGE`].
-pub(super) fn limits(connections: usize) -> pinc::Limits {
+/// streams per connection, `topics` tracked topics, and [`MAX_TOPIC_MESSAGE`].
+pub(super) fn limits(connections: usize, topics: usize) -> pinc::Limits {
     pinc::Limits {
         connections,
         streams: MAX_STREAMS_PER_CONNECTION,
-        topics: 4096,
+        topics,
         topic_message: MAX_TOPIC_MESSAGE,
         ..pinc::Limits::default()
     }
@@ -139,6 +138,7 @@ pub(super) async fn spawn_endpoint_with_events(
     Arc<ReplicatorRegistry>,
     edge::Task<()>,
 )> {
+    PincEndpointConfig::check_max_topics(config.max_topics)?;
     let (command_tx, command_rx) = mpsc::channel::<Command>(COMMAND_CAPACITY);
     let (running, stopped) = oneshot::channel::<()>();
     let (ready_tx, ready_rx) = oneshot::channel::<PincResult<SocketAddr>>();
@@ -279,7 +279,7 @@ async fn run(
             .identity(pinc_identity(&config.seed)?)
             .alpn(ALPN_MUX)
             .local_addr(local)
-            .limits(limits(config.max_connections))
+            .limits(limits(config.max_connections, config.max_topics))
             .relays(rels.clone())
             .discovery(pinc::Records::new(directory.clone()))
             .acp(PincAdmission {
@@ -345,6 +345,7 @@ async fn run(
         raw_topics: RefCell::new(RapidHashSet::new()),
         subscribed: RefCell::new(RapidHashSet::new()),
         fanout: RefCell::new(RapidHashMap::new()),
+        max_fanout: super::topics::fanout_limit(config.max_topics),
         has_hubs,
         joining: RefCell::new(RapidHashMap::new()),
         confirmed: RefCell::new(RapidHashSet::new()),
@@ -413,6 +414,9 @@ where
     /// it names, so the engine hears who joins and leaves them, as gossipsub
     /// tells a peer's subscriptions on every topic.
     pub(super) fanout: RefCell<RapidHashMap<String, Instant>>,
+    /// The most unsubscribed topics held in `fanout` at once, scaled to the
+    /// endpoint's configured `max_topics`.
+    pub(super) max_fanout: usize,
     /// Whether the endpoint names a hub: only a hub confirms a join.
     pub(super) has_hubs: bool,
     /// The subscribes waiting for a hub to confirm their topic's join.
@@ -754,6 +758,9 @@ where
         }
         if let Some(connection) = self.link(peer) {
             if matches!(check, AdmissionCheck::Serving) {
+                // A failed probe never closes a held link: the peer's refusal
+                // already ended it, and any other failure says nothing
+                // against a link already carrying traffic.
                 confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await?;
             }
             return Ok(connection);

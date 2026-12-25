@@ -196,19 +196,8 @@ pub(crate) fn catalog_fields(plan: &crate::bridge::CatalogPlan) -> Vec<FieldInfo
 
 /// Return field infos for describe responses on synthetic queries (SELECT without FROM).
 pub fn describe_synthetic_query(sql: &str) -> Vec<FieldInfo> {
-    // Parse SQL to extract column aliases
-    use sqlparser::dialect::PostgreSqlDialect;
-    use sqlparser::parser::Parser;
-
-    let dialect = PostgreSqlDialect {};
-    let statements = match Parser::parse_sql(&dialect, sql) {
-        Ok(s) => s,
-        Err(_) => return vec![],
-    };
-
-    let stmt = match statements.first() {
-        Some(s) => s,
-        None => return vec![],
+    let Ok(Some(stmt)) = crate::bridge::parse_statement(sql) else {
+        return vec![];
     };
 
     if let sqlparser::ast::Statement::Query(query) = stmt {
@@ -256,21 +245,11 @@ pub(crate) fn pg_type_name(ty: &Type) -> &str {
 
 /// Extract column names from a RETURNING clause (INSERT/UPDATE/DELETE).
 pub fn extract_returning_columns(sql: &str) -> Vec<String> {
-    use sqlparser::dialect::PostgreSqlDialect;
-    use sqlparser::parser::Parser;
-
-    let dialect = PostgreSqlDialect {};
-    let statements = match Parser::parse_sql(&dialect, sql) {
-        Ok(s) => s,
-        Err(_) => return vec![],
+    let Ok(Some(stmt)) = crate::bridge::parse_statement(sql) else {
+        return vec![];
     };
 
-    let stmt = match statements.first() {
-        Some(s) => s,
-        None => return vec![],
-    };
-
-    let returning = match stmt {
+    let returning = match &stmt {
         sqlparser::ast::Statement::Insert(insert) => insert.returning.as_ref(),
         sqlparser::ast::Statement::Update { returning, .. } => returning.as_ref(),
         sqlparser::ast::Statement::Delete(delete) => delete.returning.as_ref(),
@@ -300,18 +279,8 @@ pub fn extract_returning_columns(sql: &str) -> Vec<String> {
 /// Handles aliases (`AS name`), qualified columns (`t.col`), and expressions.
 /// Falls back to `?column?` for unparseable items.
 pub fn extract_select_columns(sql: &str) -> Vec<String> {
-    use sqlparser::dialect::PostgreSqlDialect;
-    use sqlparser::parser::Parser;
-
-    let dialect = PostgreSqlDialect {};
-    let statements = match Parser::parse_sql(&dialect, sql) {
-        Ok(s) => s,
-        Err(_) => return vec![],
-    };
-
-    let stmt = match statements.first() {
-        Some(s) => s,
-        None => return vec![],
+    let Ok(Some(stmt)) = crate::bridge::parse_statement(sql) else {
+        return vec![];
     };
 
     if let sqlparser::ast::Statement::Query(query) = stmt {

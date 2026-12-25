@@ -347,6 +347,16 @@ A policy resource may say who may add documents to its collection (`collection: 
 
 On a node whose document ACP is vera, `create` is decided on vera's certified state before the create's transaction, and a refused create writes nothing (`defra.acp.create_gate`). An admitted document is registered with the relationships its bound fields carry (`<resource>:<doc>#<relation>@<target resource>:<field value>`), and vera checks the resource's `create` over them again and stores them with the owner relationship in one execution. Each create, whether it is a single create, a document of a batched create, or the create branch of an upsert, records its registration with its parent; the commit's `CommitRegistration` hook settles that record, and the batch's settlement leaves its documents' parent-bound registrations intact. Until vera holds the registration of a document in such a collection, nobody reads it, its creator included, also when a takeover voided the registration and it is owed again. A creator admitted by the certified state whose right is revoked before vera checks has its create commit and its registration refused: the node records the refusal with a reason starting `not authorized to create document <docID>`, never sends that create again, and nobody reads the document. The node then releases the rejected create’s document ID and index entries. A document received from a peer is owed as this node's own registration; refused as a create it is sent at most three times and then kept as refused, and it is cleared without being sent once vera holds the document's registration. Once registered, the bound relationship is the owner's to change through the relationship API like any other.
 
+# `defra.acp.create_gate.owed_parent`: A create under a parent whose registration is still owed
+
+- **Parents:** ["defra.acp.create_gate"]
+- **Scenarios:** ["embedded_vera::owed_parent::a_child_is_created_in_the_transaction_that_creates_its_parent", "embedded_vera::owed_parent::a_child_is_created_while_its_committed_parent_is_still_owed", "embedded_vera::owed_parent::an_actor_the_creator_granted_creates_under_the_owed_parent", "embedded_vera::owed_parent::a_stranger_creates_nothing_under_an_owed_parent", "access::owed_parent::a_child_and_its_parent_are_created_in_one_transaction", "access::owed_parent::a_child_is_created_under_a_committed_parent_the_provider_was_not_told_of", "access::owed_parent::a_parent_the_provider_refused_or_nobody_can_register_admits_no_child", "access::owed_parent::a_deleted_owed_parent_admits_no_child", "access::owed_parent::a_parent_settled_meanwhile_conflicts_the_create"]
+- **Scope:** "a node with embedded Vera document ACP"
+
+Until vera holds an object's registration it has no certified state for it. A create in a gated collection that names such an object is decided, in the create's own transaction, on what this node recorded when the object was created, in the same transaction or an earlier one: its creator is its owner, the relationships its registration carries are its relationships, and an actor its creator granted a relation, by a change still owed, holds that relation. An object any of these names that vera does hold is decided on certified state as before. The record counts only while its registration waits for vera's first answer with a credential of its creator, so also while vera cannot be reached: one vera refused or failed to take, one waiting for authority, and one this node made for a document of a peer admit nobody, and neither does an actor's own word. An owed deletion or transfer on the object that takes the actor's access takes this too. An intersection needs every side, and a difference on such an object admits nobody. The refusal reads as any refused create's.
+
+Vera decides again at registration, which is final. The child's registration is sent only after the registration of every object it names or was admitted through, and after the grants it was admitted on, whatever order their records are in. When vera refuses the parent's create for good, the child's registration is sent, refused and released like any refused create (`defra.acp.create_gate.refused_cleanup`); while the parent waits for authority or is refused for another reason, the child stays owed and hidden from everyone.
+
 # `defra.acp.create_gate.refused_cleanup`: A final Vera create refusal releases the local row
 
 - **Parents:** ["defra.acp.create_gate"]
@@ -361,6 +371,24 @@ After a local gated create commits, a final Vera refusal of its registration mak
 - **Scenarios:** ["acp::dac::create_gate::local_gate::a_refused_create_stores_nothing_and_an_admitted_one_takes_its_id", "acp::dac::create_gate::local_gate::an_anonymous_create_in_a_gated_collection_is_refused"]
 
 Under the local ACP engine, `create` is decided in the create's own transaction over the relationships the document's bound fields carry, and an admitted document is registered with them, stored beside its owner relationship, so a permission that follows them (`read: author->publish`) reads through them.
+
+# `defra.acp.create_gate.link`: A later link needs the right a create needs
+
+- **Parents:** ["defra.acp.create_gate"]
+- **Scenarios:** ["acp::dac::create_gate::link_gate::a_link_needs_the_right_to_create_under_the_object_it_names", "acp::dac::create_gate::link_gate::a_link_in_a_transaction_is_decided_in_it", "administrative_relationship_tests::a_node_administrator_is_told_why_its_link_is_refused"]
+
+Under the local ACP engine, adding a relationship through a relation the resource's `create` follows (`author` in `create: author->publish`) files the document under the object it names, so it is decided as the create of a document carrying it, in the transaction that stores it. The new relationship stands in for the ones the document already holds in that relation, which say nothing about the new object, and the document's relationships in the other relations `create` follows are kept. Managing the relation, or owning the document, is still needed and is not enough. A node administrator's change of a document it does not own is held to the same rule. A refused link stores nothing and fails with `permission denied: <identity> may not link <resource>/<docID> through relation '<relation>': its collection's create requires '<create>'`, in the same words whether or not the object it names exists. The relation takes only an object: an actor, `*` or a userset fails the same way. This holds for every document of the resource, in a governed collection or not, since a collection that is not governed files its documents through the relationship API alone.
+
+This is the local engine's rule only. On a Vera deployment the node passes the relationship on and vera decides it: the vera revision the workspace pins (`a147f588`) asks only whether the actor manages the relation, so there an owner may link its document to an object it may not create under.
+
+Deleting such a relationship, and adding one through any other relation, needs what it needs without the section. An object created earlier in the same transaction counts as it stands there.
+
+# `defra.acp.create_gate.bound_field`: A bound field never moves a document
+
+- **Parents:** ["defra.acp.create_gate"]
+- **Scenarios:** ["acp::dac::create_gate::link_gate::a_bound_field_cannot_be_set_changed_or_cleared_after_the_create"]
+
+The field a relation is bound to is `@immutable`, so no mutation changes it after the create, whoever makes it: an update that sets a field left null, names another object or clears it, by document ID, by filter or through an upsert, fails with `immutable field '_authorID' cannot be changed` and changes nothing. The related collection's side of the relation does not hold the field and cannot write it.
 
 # `defra.acp.create_gate.policy_section`: The `collection` section of a policy resource
 
