@@ -909,11 +909,13 @@ impl Node {
             self.wait_for_shutdown().await;
             return self.recorded_shutdown();
         }
-        self.teardown().await
+        self.teardown(true).await
     }
 
-    /// The teardown [`Node::shutdown`]'s first caller runs.
-    async fn teardown(&self) -> Result<()> {
+    /// The teardown [`Node::shutdown`]'s first caller runs. `compact` says
+    /// whether the store is compacted as it closes: not for one about to be
+    /// wiped.
+    async fn teardown(&self, compact: bool) -> Result<()> {
         tracing::info!("node shutdown: begin");
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -1002,7 +1004,11 @@ impl Node {
 
         // Nothing reaches the data path any more: the worker pool finishes
         // what it admitted and stops, then the store closes.
-        let closed = self.database.close().await;
+        let closed = if compact {
+            self.database.close().await
+        } else {
+            self.database.close_without_compaction().await
+        };
 
         // Flush buffered spans / metrics. Done after P2P shutdown so trailing
         // shutdown spans are still captured. Go DefraDB never calls provider

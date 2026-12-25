@@ -26,6 +26,7 @@ use storage::backends::DurabilityMode;
 pub use node::Node;
 pub(crate) use node::{embedding_api_key, regolith_options};
 pub use pool_args::{StartCommand, WorkerArgs};
+pub(crate) use server::compaction_options;
 
 const DEV_MODE_BANNER: &str = r#"
 ******************************************
@@ -118,6 +119,18 @@ pub struct StartArgs {
     /// index on the node (default: 268435456, 256 MiB)
     #[arg(long)]
     pub vector_memory_budget: Option<u64>,
+
+    /// Seconds without a committed write before the node compacts its store
+    /// (0 = never, default: 60)
+    #[arg(long, value_name = "SECONDS", env = "DEFRA_COMPACT_IDLE_SECS")]
+    pub compact_idle_secs: Option<u64>,
+
+    /// Soft deadline in seconds for compacting the store on a clean
+    /// shutdown, checked before each slice; planning and a slice already
+    /// running may overrun it
+    /// (0 = never, default: 10)
+    #[arg(long, value_name = "SECONDS", env = "DEFRA_COMPACT_ON_CLOSE_SECS")]
+    pub compact_on_close_secs: Option<u64>,
 
     /// Disable the peer-to-peer network synchronization system
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
@@ -699,6 +712,12 @@ impl StartArgs {
         }
         if let Some(bytes) = self.vector_memory_budget {
             config.datastore.vector_memory_budget = bytes;
+        }
+        if let Some(seconds) = self.compact_idle_secs {
+            config.datastore.compact_idle_secs = seconds;
+        }
+        if let Some(seconds) = self.compact_on_close_secs {
+            config.datastore.compact_on_close_secs = seconds;
         }
         if let Some(no_p2p) = self.no_p2p {
             config.net.p2p_disabled = no_p2p;

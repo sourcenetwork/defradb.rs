@@ -8,7 +8,7 @@ use tracing::info;
 use super::embedding_api_key;
 use super::node::{Node, ServerSetup};
 use super::server_http::HttpServerArgs;
-use crate::config::{AcpDocumentType, Config};
+use crate::config::{AcpDocumentType, Config, DatastoreConfig};
 use crate::error::{Error, Result};
 use identity::Identity;
 
@@ -91,7 +91,7 @@ impl Node {
             info!("Stored node identity signing config for DID {}", did);
         }
 
-        let mut db_options = db::DbOptions::new()
+        let mut db_options = compaction_options(db::DbOptions::new(), &config.datastore)
             .with_max_txn_retries(config.datastore.max_txn_retries)
             .with_vector_memory_budget(config.datastore.vector_memory_budget)
             .with_max_merge_depth(config.datastore.max_merge_depth)
@@ -135,6 +135,11 @@ impl Node {
 
         let vector_rebuild_task = Some(database.clone().start_vector_rebuild_task());
         info!("Vector index rebuild worker enabled");
+
+        let compaction_task = database.clone().start_compaction_task();
+        if compaction_task.is_some() {
+            info!("Idle store compaction enabled");
+        }
 
         let deferred_index_task = Some(database.clone().start_owed_work());
         database.start_resumed_index_backfills();
@@ -370,6 +375,7 @@ impl Node {
             compiled_query_sharing,
             downsample_task,
             vector_rebuild_task,
+            compaction_task,
             deferred_index_task,
             #[cfg(feature = "vera")]
             refused_create_cleanup,
@@ -384,5 +390,43 @@ impl Node {
             #[cfg(feature = "embedded-vera")]
             embedded_vera: acp_setup.embedded_vera,
         })
+    }
+}
+
+/// `options` with the node's compaction periods: how long without a write
+/// before the store is compacted, and the soft deadline a clean close checks
+/// before each compaction slice.
+/// 0 turns the period off.
+pub(crate) fn compaction_options(
+    options: db::DbOptions,
+    datastore: &DatastoreConfig,
+) -> db::DbOptions {
+    options
+        .with_compact_idle_after(Duration::from_secs(datastore.compact_idle_secs))
+        .with_compact_on_close_budget(Duration::from_secs(datastore.compact_on_close_secs))
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+
+    #[test]
+    fn the_datastore_periods_become_the_databases_compaction_periods_and_zero_is_off() {
+        let mut datastore = DatastoreConfig {
+            compact_idle_secs: 300,
+            compact_on_close_secs: 20,
+            ..DatastoreConfig::default()
+        };
+        let options = compaction_options(db::DbOptions::new(), &datastore);
+        assert_eq!(options.compact_idle_after(), Some(Duration::from_secs(300)));
+        assert_eq!(
+            options.compact_on_close_budget(),
+            Some(Duration::from_secs(20))
+        );
+        datastore.compact_idle_secs = 0;
+        datastore.compact_on_close_secs = 0;
+        let options = compaction_options(db::DbOptions::new(), &datastore);
+        assert_eq!(options.compact_idle_after(), None);
+        assert_eq!(options.compact_on_close_budget(), None);
     }
 }

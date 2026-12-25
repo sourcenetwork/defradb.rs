@@ -569,6 +569,8 @@ impl Op for NewNode {
             network: self.spec_network(&start),
             store_tuning: store.0,
             store_profile: store.1,
+            compact_idle_after: start.compact_idle_after,
+            compact_on_close_budget: start.compact_on_close_budget,
             dir,
             pinc_bind: start.pinc_bind,
             pinc_public_addrs: start.pinc_public_addrs,
@@ -708,6 +710,10 @@ struct CliStart {
     node_acp_owner: Option<String>,
     /// The store sizing the node opens with: its tuning and its profile.
     store: CliStore,
+    /// The store's idle compaction period, when the CLI or config names one.
+    compact_idle_after: Option<Duration>,
+    /// The store's close compaction budget, when the CLI or config names one.
+    compact_on_close_budget: Option<Duration>,
     /// Whether the flags or the config name pinc hubs.
     pinc_hubs_named: bool,
     /// Whether the flags or the config set P2P: `network` otherwise only
@@ -801,6 +807,8 @@ fn cli_config_start(
             config.datastore.store_tuning(),
             config.datastore.store_profile.into(),
         ),
+        compact_idle_after: Some(Duration::from_secs(config.datastore.compact_idle_secs)),
+        compact_on_close_budget: Some(Duration::from_secs(config.datastore.compact_on_close_secs)),
         pinc_hubs_named: !config.net.pinc_hubs.is_empty(),
         log_level: match config.log.level {
             cli::config::LogLevel::Debug => "debug",
@@ -1050,6 +1058,8 @@ impl NewNode {
             node_acp_owner: None,
             max_merge_depth: None,
             store: Default::default(),
+            compact_idle_after: None,
+            compact_on_close_budget: None,
             pinc_hubs_named: false,
             p2p_named: false,
             log_level: "info",
@@ -1351,6 +1361,28 @@ impl Action for NewNode {
 mod tests {
     use super::*;
     use crate::scenario::FailureKind;
+
+    /// The compaction flags reach the CLI-loaded start as the node's
+    /// periods, and the config keys do too when no flag replaces them.
+    #[test]
+    fn a_cli_node_forwards_its_compaction_periods() {
+        let start = cli_config_start(
+            None,
+            &["--compact-idle-secs", "1", "--compact-on-close-secs", "30"],
+            false,
+        )
+        .unwrap();
+        assert_eq!(start.compact_idle_after, Some(Duration::from_secs(1)));
+        assert_eq!(start.compact_on_close_budget, Some(Duration::from_secs(30)));
+        let start = cli_config_start(
+            Some("datastore:\n  compact_idle_secs: 5\n  compact_on_close_secs: 0\n"),
+            &[],
+            false,
+        )
+        .unwrap();
+        assert_eq!(start.compact_idle_after, Some(Duration::from_secs(5)));
+        assert_eq!(start.compact_on_close_budget, Some(Duration::ZERO));
+    }
 
     /// Only a node on disk the harness builds here gets its backup
     /// directory: a process node would never be told of it.

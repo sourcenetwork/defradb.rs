@@ -149,68 +149,80 @@ fn a_stopped_takeover_restarts_with_the_devices_own_voter() {
     .unwrap();
 }
 
+/// Runs the test body on an 8 MiB thread: its future embeds two node setups
+/// and a shutdown, which is close to the 2 MiB a test thread starts with in
+/// unoptimised builds.
 #[test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
 fn a_stop_during_a_switch_starts_no_node() {
-    workers::block_on(async {
-        let stranded = stranded().await;
-        let edge = edge::testing::edge();
-        let switching = vera(&stranded.phone).take_over(stranded.certificate.clone());
-        let stopping = async {
-            edge.sleep(Duration::from_millis(20)).await;
-            stranded.phone.shutdown().await
-        };
-        let (switched, stopped) = futures::join!(switching, stopping);
-        stopped.expect("phone shutdown");
-        match switched {
-            Ok(()) | Err(Error::Host(HostError::NotRunning)) => {}
-            Err(error) => panic!("the switch ended otherwise: {error}"),
-        }
-        let hosted = vera(&stranded.phone);
-        assert!(matches!(
-            hosted.term().await,
-            Err(Error::Host(HostError::NotRunning))
-        ));
-        assert!(!hosted.is_active().await);
-        assert!(matches!(
-            hosted.complete_switch().await,
-            Err(Error::Host(HostError::NotRunning))
-        ));
-        assert!(matches!(
-            hosted.restart(active(&stranded)).await,
-            Err(Error::Host(HostError::NotRunning))
-        ));
+    let thread = std::thread::Builder::new()
+        .name("switch_recovery::a_stop_during_a_switch_starts_no_node".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            workers::block_on(async {
+                let stranded = stranded().await;
+                let edge = edge::testing::edge();
+                let switching = vera(&stranded.phone).take_over(stranded.certificate.clone());
+                let stopping = async {
+                    edge.sleep(Duration::from_millis(20)).await;
+                    stranded.phone.shutdown().await
+                };
+                let (switched, stopped) = futures::join!(switching, stopping);
+                stopped.expect("phone shutdown");
+                match switched {
+                    Ok(()) | Err(Error::Host(HostError::NotRunning)) => {}
+                    Err(error) => panic!("the switch ended otherwise: {error}"),
+                }
+                let hosted = vera(&stranded.phone);
+                assert!(matches!(
+                    hosted.term().await,
+                    Err(Error::Host(HostError::NotRunning))
+                ));
+                assert!(!hosted.is_active().await);
+                assert!(matches!(
+                    hosted.complete_switch().await,
+                    Err(Error::Host(HostError::NotRunning))
+                ));
+                assert!(matches!(
+                    hosted.restart(active(&stranded)).await,
+                    Err(Error::Host(HostError::NotRunning))
+                ));
 
-        // No node the switch started outlived the stop: its directory is
-        // free for the next node, in whichever role the interrupted switch
-        // left it.
-        let start = |device| HostConfig {
-            transport: Default::default(),
-            data_dir: stranded.directory.path().join("vera"),
-            deployment: identity(),
-            device,
-            listen: stranded.paired.listen,
-            dialable: None,
-            start_deadline: Duration::from_secs(30),
-            stop_deadline: Duration::from_secs(30),
-        };
-        let next = match HostedNode::start(start(active(&stranded)), &edge).await {
-            Ok(node) => node,
-            Err(Error::Host(error)) if error.term_refusal().is_some() => HostedNode::start(
-                start(EmbeddedVeraDevice::Backup {
-                    record: stranded.deployment.clone(),
-                    active: NOBODY,
-                    switching: stranded.paired.switching(),
-                }),
-                &edge,
-            )
-            .await
-            .expect("the backup starts again"),
-            Err(error) => panic!("the directory is still held: {error}"),
-        };
-        next.stop().await.expect("stop");
-    })
-    .unwrap();
+                // No node the switch started outlived the stop: its directory is
+                // free for the next node, in whichever role the interrupted switch
+                // left it.
+                let start = |device| HostConfig {
+                    transport: Default::default(),
+                    data_dir: stranded.directory.path().join("vera"),
+                    deployment: identity(),
+                    device,
+                    listen: stranded.paired.listen,
+                    dialable: None,
+                    start_deadline: Duration::from_secs(30),
+                    stop_deadline: Duration::from_secs(30),
+                };
+                let next = match HostedNode::start(start(active(&stranded)), &edge).await {
+                    Ok(node) => node,
+                    Err(Error::Host(error)) if error.term_refusal().is_some() => HostedNode::start(
+                        start(EmbeddedVeraDevice::Backup {
+                            record: stranded.deployment.clone(),
+                            active: NOBODY,
+                            switching: stranded.paired.switching(),
+                        }),
+                        &edge,
+                    )
+                    .await
+                    .expect("the backup starts again"),
+                    Err(error) => panic!("the directory is still held: {error}"),
+                };
+                next.stop().await.expect("stop");
+            })
+            .unwrap();
+        })
+        .expect("test thread");
+    if let Err(panic) = thread.join() {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 /// A stop that begins while the switch waits for the backup's thread, or

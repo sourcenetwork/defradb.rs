@@ -113,6 +113,8 @@ where
         query_limits,
         max_txn_retries,
         deferred_index_sweep,
+        compact_idle_after,
+        compact_on_close_budget,
         vector_index_sweep,
         chunk_size,
         vector_memory_budget,
@@ -212,6 +214,12 @@ where
     }
     if let Some(every) = deferred_index_sweep {
         db_options = db_options.with_deferred_index_sweep(every);
+    }
+    if let Some(idle) = compact_idle_after {
+        db_options = db_options.with_compact_idle_after(idle);
+    }
+    if let Some(budget) = compact_on_close_budget {
+        db_options = db_options.with_compact_on_close_budget(budget);
     }
     if let Some(every) = vector_index_sweep {
         db_options = db_options.with_vector_index_sweep(every);
@@ -405,7 +413,7 @@ where
         match setup {
             Ok(setup) => setup,
             Err(error) => {
-                if let Err(close_error) = database.close().await {
+                if let Err(close_error) = database.close_without_compaction().await {
                     tracing::warn!(%close_error, "failed to close database after P2P setup error");
                 }
                 return Err(error);
@@ -676,6 +684,10 @@ where
     if let Some(replay) = database.clone().start_parked_replay() {
         background_tasks.push(replay);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(compaction) = database.clone().start_compaction_task() {
+        background_tasks.push(compaction);
+    }
     #[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
     if let Some(gate) = redrive {
         background_tasks.push(database.start_refused_create_cleanup(Arc::clone(&gate)));
@@ -828,7 +840,7 @@ fn nac_owner(
 /// fails leaves nothing holding the store open.
 async fn close_on_error<T>(database: &Arc<db::DB>, result: Result<T>) -> Result<T> {
     if result.is_err() {
-        if let Err(error) = database.close().await {
+        if let Err(error) = database.close_without_compaction().await {
             tracing::warn!(%error, "failed to close database after a failed build");
         }
     }

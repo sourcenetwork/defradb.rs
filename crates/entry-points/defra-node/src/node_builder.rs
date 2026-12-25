@@ -346,6 +346,20 @@ impl NodeBuilder {
         self
     }
 
+    /// Set how long the node commits no write before it compacts its store;
+    /// zero turns idle compaction off.
+    pub fn with_compact_idle_after(mut self, idle: Duration) -> Self {
+        self.config.compact_idle_after = Some(idle);
+        self
+    }
+
+    /// Set the soft deadline a clean close checks before each compaction slice; zero turns
+    /// it off.
+    pub fn with_compact_on_close_budget(mut self, budget: Duration) -> Self {
+        self.config.compact_on_close_budget = Some(budget);
+        self
+    }
+
     /// Set the interval at which the vector index sweep looks for HNSW
     /// rebuilds and DiskANN merges; zero disables the sweep.
     pub fn with_vector_index_sweep(mut self, every: Duration) -> Self {

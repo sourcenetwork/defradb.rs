@@ -348,6 +348,24 @@ pub struct DatastoreConfig {
     /// Room is first-come. Default: 256 MiB.
     #[serde(default = "default_vector_memory_budget")]
     pub vector_memory_budget: u64,
+    /// Seconds without a committed write before the node compacts its store,
+    /// freeing the superseded data the engine's own compaction has not yet
+    /// reached. 0 turns it off. Default: 60.
+    #[serde(default = "default_compact_idle_secs")]
+    pub compact_idle_secs: u64,
+    /// Soft deadline in seconds for compacting the store on a clean
+    /// shutdown, checked before each slice; planning and a slice already
+    /// running may overrun it. 0 turns it off. Default: 10.
+    #[serde(default = "default_compact_on_close_secs")]
+    pub compact_on_close_secs: u64,
+}
+
+fn default_compact_idle_secs() -> u64 {
+    db::DEFAULT_COMPACT_IDLE_AFTER.as_secs()
+}
+
+fn default_compact_on_close_secs() -> u64 {
+    db::DEFAULT_COMPACT_ON_CLOSE_BUDGET.as_secs()
 }
 
 fn default_vector_memory_budget() -> u64 {
@@ -378,6 +396,8 @@ impl Default for DatastoreConfig {
             max_merge_depth: default_max_merge_depth(),
             at_rest_encryption: false,
             vector_memory_budget: default_vector_memory_budget(),
+            compact_idle_secs: default_compact_idle_secs(),
+            compact_on_close_secs: default_compact_on_close_secs(),
         }
     }
 }

@@ -17,6 +17,7 @@ mod query_timeout;
 mod storage_checkpoint;
 mod storage_stats;
 mod storage_tuning;
+mod store_compaction;
 mod truncate_validator;
 mod vector_cache_reclamation;
 mod vector_memory_budget;

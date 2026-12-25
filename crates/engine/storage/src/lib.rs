@@ -119,8 +119,9 @@ pub use wipe::{check as check_wipe, wipe, WipeTarget};
 pub use backends::start_pool;
 #[cfg(not(target_arch = "wasm32"))]
 pub use backends::{
-    restore_store_backup, ListedStoreBackup, StoreBackup, StoreBackupError, StoreBackupTurn,
-    StoreBackups, STORE_RESTORE_MARKER,
+    restore_store_backup, Compaction, CompactionCounts, CompactionWatch, CountsReached,
+    ListedStoreBackup, Resume, StoreBackup, StoreBackupError, StoreBackupTurn, StoreBackups,
+    STORE_RESTORE_MARKER,
 };
 pub use backends::{
     with_worker_io, MemoryBudget, RegolithStore, RegolithStoreOptions, StoreProfile, StoreTuning,

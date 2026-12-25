@@ -104,7 +104,7 @@ impl Node {
             self.wait_for_shutdown().await;
             return Err(Error::WipeAfterShutdown);
         }
-        self.teardown().await?;
+        self.teardown(false).await?;
         drop(Arc::into_inner(self).ok_or(Error::WipeWhileHeld)?);
         edge::on_demand()?
             .spawn_blocking(move || storage::wipe(&target))

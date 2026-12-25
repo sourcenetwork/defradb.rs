@@ -31,6 +31,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod backups;
 mod classifier;
+#[cfg(not(target_arch = "wasm32"))]
+mod compaction;
 mod config;
 mod encryption;
 mod event_order;
@@ -59,6 +61,8 @@ pub use backups::{
     restore as restore_store_backup, ListedStoreBackup, StoreBackup, StoreBackupError,
     StoreBackupTurn, StoreBackups, RESTORING as STORE_RESTORE_MARKER,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use compaction::{Compaction, CompactionCounts, CompactionWatch, CountsReached, Resume};
 pub use config::RegolithStoreOptions;
 pub use store::RegolithStore;
 pub use transaction::RegolithTxn;
