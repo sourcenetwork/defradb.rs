@@ -1,5 +1,5 @@
 pub(crate) mod aggregate;
-mod catalog;
+pub(crate) mod catalog;
 mod ddl;
 pub(crate) mod dml;
 pub(crate) mod expr;
@@ -26,6 +26,14 @@ pub use catalog::{
 };
 pub use params::{count_params, is_abort_transaction, is_transaction_control, substitute_params};
 pub(crate) use params::{extract_table_from_set_expr, statement_table};
+
+/// The SELECT or other body inside any parentheses around the whole query.
+pub(crate) fn unwrap_query(mut query: &sqlparser::ast::Query) -> &sqlparser::ast::Query {
+    while let sqlparser::ast::SetExpr::Query(inner) = query.body.as_ref() {
+        query = inner;
+    }
+    query
+}
 
 /// Map of field name → scalar kind, used for schema-aware type coercion.
 pub type FieldTypeMap = RapidHashMap<String, ScalarKind>;

@@ -33,17 +33,11 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         return Ok(DescribeTarget::NoData);
     };
     if let Statement::Query(query) = &mut statement {
+        if is_having(query) {
+            return Ok(DescribeTarget::Having(query.clone()));
+        }
         if let Some(plan) = join::describe_query(query)? {
             return Ok(DescribeTarget::Join(plan));
-        }
-        let mut inner = query.as_ref();
-        while let SetExpr::Query(query) = inner.body.as_ref() {
-            inner = query;
-        }
-        if matches!(inner.body.as_ref(), SetExpr::Select(select)
-            if select.having.is_some() && !select.from.is_empty())
-        {
-            return Ok(DescribeTarget::Having(Box::new(inner.clone())));
         }
     }
     match &statement {
@@ -61,10 +55,22 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
     })
 }
 
+/// HAVING makes any SELECT an aggregate query, even with no GROUP BY. A join
+/// refuses it with its other unsupported clauses.
+fn is_having(query: &sqlparser::ast::Query) -> bool {
+    matches!(super::unwrap_query(query).body.as_ref(), SetExpr::Select(select)
+        if select.having.is_some() && select.from.len() == 1 && !join::has_joins(select))
+}
+
 pub(crate) fn translate_query(
     query: &sqlparser::ast::Query,
     field_types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
+    // The clauses around a parenthesized HAVING query are part of its page.
+    if is_having(query) {
+        return Ok(SqlStatement::HavingQuery(Box::new(query.clone())));
+    }
+
     let select = match query.body.as_ref() {
         SetExpr::Query(inner) => {
             if join::involves_join(&inner.body) {
@@ -100,11 +106,6 @@ pub(crate) fn translate_query(
         return Err(PgCompatError::UnsupportedSql(
             "exactly one FROM table is required".into(),
         ));
-    }
-
-    // HAVING makes any SELECT an aggregate query, even with no GROUP BY.
-    if select.having.is_some() {
-        return Ok(SqlStatement::HavingQuery(Box::new(query.clone())));
     }
 
     // Check for aggregates in projection

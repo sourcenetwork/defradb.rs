@@ -6,6 +6,7 @@ use testo::prelude::*;
 
 mod average;
 mod memory;
+mod values;
 
 use super::{read_message, run_session, send_query, sql, Session, WireError};
 
@@ -285,6 +286,83 @@ impl Session for Having {
                 }
             }
             Self::Grouped => {
+                for predicate in [
+                    "(NULL NOT LIKE 'x') IS NULL",
+                    "(NULL NOT ILIKE 'x') IS NULL",
+                    "('x' LIKE NULL) IS NULL",
+                    "('x' LIKE NULL ESCAPE '!!') IS NULL",
+                    "(NULL LIKE 'a!' ESCAPE '!') IS NULL",
+                    // How a parameter bound to `123` reads.
+                    "'123' LIKE 123",
+                    "'a%' LIKE 'a!%' ESCAPE '!'",
+                    "'abc' NOT LIKE 'a!%' ESCAPE '!'",
+                    "'A%' ILIKE 'a!%' ESCAPE '!'",
+                    r"'a%' LIKE 'a\%'",
+                    r"'a\bc' LIKE 'a\%' ESCAPE ''",
+                    "'abc' LIKE 'a_c'",
+                ] {
+                    rows(
+                        &mut client,
+                        &format!("SELECT COUNT(*) FROM Samples HAVING {predicate}"),
+                        &[&[Some("3")]],
+                    )
+                    .await?;
+                }
+                for (predicate, message) in [
+                    ("'a' LIKE 'a' ESCAPE '!!'", "invalid escape string"),
+                    ("NULL LIKE 'a' ESCAPE '!!'", "invalid escape string"),
+                    ("NULL NOT ILIKE 'a' ESCAPE '!!'", "invalid escape string"),
+                    (
+                        "'ab' LIKE 'a!' ESCAPE '!'",
+                        "LIKE pattern must not end with escape character",
+                    ),
+                ] {
+                    let text = format!("SELECT COUNT(*) FROM Samples HAVING {predicate}");
+                    let response = query(&mut client, &text).await?;
+                    assert_eq!(
+                        response.error,
+                        Some(("22025".into(), message.into())),
+                        "{text}"
+                    );
+                    assert_eq!(response.kinds, b"EZ", "{text}");
+                }
+                rows(&mut client, "(SELECT age, COUNT(*) FROM Samples GROUP BY age HAVING COUNT(*)>0) ORDER BY age NULLS FIRST LIMIT 1 OFFSET 1", &[&[Some("10"),Some("2")]]).await?;
+                rows(
+                    &mut client,
+                    "SELECT 1 / COUNT(*) FROM Samples WHERE age > 100 HAVING true LIMIT 0",
+                    &[],
+                )
+                .await?;
+                for (text, message) in [
+                    (
+                        "(SELECT COUNT(*) FROM Samples HAVING true LIMIT 1) LIMIT 1",
+                        "multiple LIMIT clauses not allowed",
+                    ),
+                    (
+                        "(SELECT COUNT(*) FROM Samples HAVING true OFFSET 1) OFFSET 1",
+                        "multiple OFFSET clauses not allowed",
+                    ),
+                    (
+                        "(SELECT COUNT(*) FROM Samples HAVING true ORDER BY 1) ORDER BY 1",
+                        "multiple ORDER BY clauses not allowed",
+                    ),
+                    (
+                        "SELECT COUNT(*) FROM Samples HAVING true FETCH FIRST 1 ROW ONLY",
+                        "unsupported SQL: FETCH is not supported in HAVING queries",
+                    ),
+                    (
+                        "SELECT COUNT(*) FROM Samples HAVING true FOR UPDATE",
+                        "unsupported SQL: FOR is not supported in HAVING queries",
+                    ),
+                ] {
+                    let response = query(&mut client, text).await?;
+                    assert_eq!(
+                        response.error,
+                        Some(("42601".into(), message.into())),
+                        "{text}"
+                    );
+                    assert_eq!(response.kinds, b"EZ", "{text}");
+                }
                 sql(&mut client, "CREATE TABLE Single (age INTEGER)").await?;
                 sql(&mut client, "INSERT INTO Single (age) VALUES (30)").await?;
                 rows(

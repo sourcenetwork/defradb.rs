@@ -15,6 +15,8 @@ pub(super) struct Decimal {
     /// The greatest integer not above the literal, saturated at `i128`.
     floor: i128,
     fraction: bool,
+    /// The nearest integer, a half away from zero, saturated at `i128`.
+    rounded: i128,
 }
 
 impl Decimal {
@@ -43,6 +45,12 @@ impl Decimal {
         let point = exponent.saturating_add(whole.len() as i64);
         let split = point.clamp(0, digits.len() as i64) as usize;
         let fraction = digits[split..].bytes().any(|digit| digit != b'0');
+        // A negative point puts zeros before the first digit.
+        let half = point >= 0
+            && digits[split..]
+                .bytes()
+                .next()
+                .is_some_and(|digit| digit >= b'5');
         let mut magnitude = digits[..split]
             .bytes()
             .try_fold(0_i128, |total, digit| {
@@ -60,6 +68,7 @@ impl Decimal {
                 }
             }
         }
+        let rounded = magnitude.saturating_add(i128::from(half));
         Ok(Self {
             nearest: Value::Number(nearest),
             floor: if negative {
@@ -68,7 +77,12 @@ impl Decimal {
                 magnitude
             },
             fraction,
+            rounded: if negative { -rounded } else { rounded },
         })
+    }
+
+    pub fn rounded(&self) -> i128 {
+        self.rounded
     }
 
     /// How `integer` orders against this literal.
@@ -116,6 +130,22 @@ mod tests {
                 Ordering::Greater
             };
             assert_eq!(literal.order_of(equal), expected, "{text}");
+        }
+        for (text, rounded) in [
+            ("2.5", 3),
+            ("-2.5", -3),
+            ("2.4999", 2),
+            ("0.05", 0),
+            ("6e-2", 0),
+            ("5e-1", 1),
+            ("9007199254740993.0", 9007199254740993),
+            ("-9223372036854775808.5", i128::from(i64::MIN) - 1),
+        ] {
+            assert_eq!(
+                Decimal::parse(text).ok().unwrap().rounded(),
+                rounded,
+                "{text}"
+            );
         }
         for text in ["1e300", "-1e300"] {
             let literal = Decimal::parse(text).ok().unwrap();

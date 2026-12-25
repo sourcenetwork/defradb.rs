@@ -4,6 +4,7 @@ mod bind;
 mod decimal;
 mod expression;
 mod memory;
+mod pattern;
 mod plan;
 mod value;
 
@@ -12,13 +13,15 @@ use pgwire::api::results::{FieldInfo, Response};
 use pgwire::api::Type;
 use pgwire::error::{PgWireError, PgWireResult};
 use query::{QueryRequest, TransactionGuard};
+use schema::{FieldDescription, FieldKind};
 use serde_json::Value;
-use sqlparser::ast::{Query, SetExpr, TableFactor};
+use sqlparser::ast::{Query, Select, SetExpr, TableFactor};
 
+use super::query_join::WorkSlice;
 use super::{pg_error, DefraQueryHandler};
 use crate::bridge::join::alias_name;
 use memory::Budget;
-use plan::Plan;
+use plan::{check_clauses, Plan};
 
 /// Rows asked for at once. The byte budget also bounds each page.
 const PAGE_ROWS: usize = 1000;
@@ -36,6 +39,18 @@ struct Source {
     inputs: Vec<Input>,
 }
 
+/// Whether a row holds this field's own value, not another document.
+fn has_values(field: &FieldDescription) -> bool {
+    field.kind.is_scalar() || matches!(field.kind, FieldKind::ScalarArray(_))
+}
+
+fn selected(query: &Query) -> PgWireResult<&Select> {
+    match crate::bridge::unwrap_query(query).body.as_ref() {
+        SetExpr::Select(select) => Ok(select),
+        _ => Err(bind::unsupported("HAVING requires SELECT")),
+    }
+}
+
 impl DefraQueryHandler {
     async fn having_source(
         &self,
@@ -43,9 +58,7 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Source> {
-        let SetExpr::Select(select) = query.body.as_ref() else {
-            return Err(bind::unsupported("HAVING requires SELECT"));
-        };
+        let select = selected(query)?;
         if select.from.len() != 1 {
             return Err(bind::unsupported("HAVING requires exactly one FROM source"));
         }
@@ -66,7 +79,7 @@ impl DefraQueryHandler {
         let inputs = collection
             .fields
             .iter()
-            .filter(|field| field.kind.is_scalar())
+            .filter(|field| has_values(field))
             .map(|field| Input {
                 source: source.clone(),
                 field: field.name.clone(),
@@ -86,6 +99,7 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Vec<FieldInfo>> {
+        check_clauses(query)?;
         let source = self.having_source(query, txn_id, caller).await?;
         Plan::describe(query, &source.inputs)
     }
@@ -96,6 +110,7 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
+        check_clauses(query)?;
         // Every page reads one snapshot: the session's transaction, or a
         // read-only one that ends with this statement.
         let guard;
@@ -117,8 +132,10 @@ impl DefraQueryHandler {
         let source = self.having_source(query, Some(txn_id), caller).await?;
         let mut plan = Plan::bind(query, &source.inputs)?;
         let mut budget = Budget(self.join_memory_bytes);
-        self.push_rows(&source, &mut plan, &mut budget, txn_id, caller)
-            .await?;
+        if !plan.returns_no_rows() {
+            self.push_rows(&source, &mut plan, &mut budget, txn_id, caller)
+                .await?;
+        }
         plan.finish(budget).await
     }
 
@@ -142,6 +159,7 @@ impl DefraQueryHandler {
             .join(" ");
         let fields = if fields.is_empty() { "_docID" } else { &fields };
         let mut after = String::new();
+        let mut slice = WorkSlice::default();
         loop {
             let graphql = if source.view {
                 format!("query {{ {table} {{ {fields} }} }}")
@@ -168,6 +186,7 @@ impl DefraQueryHandler {
             let data = response.data.unwrap_or_default();
             let page = if source.view { &data } else { &data["_cursor"] };
             for doc in page[table.as_str()].as_array().into_iter().flatten() {
+                slice.step().await;
                 let row = source
                     .inputs
                     .iter()

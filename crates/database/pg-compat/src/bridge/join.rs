@@ -123,7 +123,14 @@ pub(super) fn has_joins(select: &Select) -> bool {
 fn unsupported_clause(query: &Query) -> Option<&'static str> {
     if query.order_by.is_some() {
         Some("ORDER BY")
-    } else if query.fetch.is_some() {
+    } else {
+        unsupported_page(query)
+    }
+}
+
+/// A clause that changes the rows a query returns and that no plan applies.
+pub(crate) fn unsupported_page(query: &Query) -> Option<&'static str> {
+    if query.fetch.is_some() {
         Some("FETCH")
     } else if !query.limit_by.is_empty() {
         Some("LIMIT BY")
@@ -362,7 +369,7 @@ impl Visitor for ReadOnlyCte {
 
 // An unused read-only CTE does not affect the join. Never mistake a
 // reference to a CTE for a collection with the same name.
-fn validate_with(query: &Query, select: &Select) -> crate::Result<()> {
+pub(crate) fn validate_with(query: &Query, select: &Select) -> crate::Result<()> {
     let Some(with) = &query.with else {
         return Ok(());
     };

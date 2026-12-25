@@ -1,6 +1,6 @@
 //! Admission and execution of the wire protocol's supported metadata reads.
 mod array;
-pub(super) mod bind;
+pub(crate) mod bind;
 mod predicates;
 mod source;
 

@@ -90,6 +90,17 @@ def canonical : NumericKey → Int
 -- DISTINCT and GROUP BY cannot split an exact integer from its whole float.
 theorem numeric_key_agreement (value : Int) : canonical (.integer value) = canonical (.wholeFloat value) := by
   rfl -- Both carry the same exact integer key.
+-- A kept group stores the first spelling of its key and matches others by the canonical one.
+-- Rust: crates/database/pg-compat/src/handler/having/value.rs Identity.
+def keep (kept : List NumericKey) (next : NumericKey) : List NumericKey :=
+  if kept.any (fun known => canonical known == canonical next) then kept else kept ++ [next]
+-- Reading back the first key gives the value as the row held it, so a float stays a float.
+theorem first_key_keeps_its_type (key : NumericKey) : keep [] key = [key] := by
+  rfl -- Nothing was kept before, so the key is stored unchanged.
+-- Another spelling of the same number joins that group and does not change its key.
+theorem equal_number_joins (first next : NumericKey) (same : canonical first = canonical next) :
+    keep [first] next = [first] := by
+  simp [keep, same] -- The two canonical keys are equal, so nothing is added.
 -- A predicate has an unknown result when SQL null participates in comparison.
 inductive Truth where
   | yes | no | unknown -- Unknown is not the same as true or false.
@@ -150,4 +161,62 @@ theorem literal_order_exact (integer n d : Int) (positive : 0 < d) :
           omega -- That is past the literal, which is impossible.
         · omega -- So the two are equal.
       exact Or.inr ⟨same, by rw [same, Int.mul_comm] at less; omega⟩ -- Something must be left over.
+-- LIKE after both operands are present: NOT flips a plain yes or no.
+def likeTruth (negated matched : Bool) : Truth := if matched == negated then .no else .yes
+-- Expression::evaluate in handler/having/expression.rs, in its order of checks.
+-- `none` is an error; `some .unknown` is SQL NULL, which is not an error.
+def like (pattern value : Bool) (escape : List Char) (dangling negated matched : Bool) :
+    Option Truth :=
+  if !pattern then some .unknown -- A missing pattern needs no escape string.
+  else if escape.length > 1 then none -- pattern.rs escape_char refuses a second character.
+  else if !value then some .unknown -- Missing text never reaches the matcher.
+  else if dangling then none -- pattern.rs matches finds nothing after the escape.
+  else some (likeTruth negated matched)
+-- A missing pattern is unknown whatever else is wrong with the question.
+theorem absent_pattern (v d n m : Bool) (e : List Char) :
+    like false v e d n m = some .unknown := by
+  rfl -- The first check decides.
+-- With a pattern but no text, only a bad escape string is still an error.
+theorem absent_text (e : List Char) (d n m : Bool) :
+    like true false e d n m = (if e.length > 1 then none else some .unknown) := by
+  simp [like] -- Neither the matcher nor NOT can change either branch.
+-- A missing operand never keeps a group, with NOT or without it.
+theorem absent_operand_never_passes (p v d n m : Bool) (e : List Char)
+    (missing : p = false ∨ v = false) (t : Truth) (answer : like p v e d n m = some t) :
+    keeps t = false := by
+  -- A missing pattern answers unknown at once.
+  cases p with
+  | false => simp [like] at answer; subst answer; rfl
+  | true =>
+    -- So the text is what is missing, and the matcher is never reached.
+    have absent : v = false := by simpa using missing
+    subst absent
+    rw [absent_text] at answer
+    -- A bad escape string is an error, any other answer is unknown.
+    split at answer
+    · cases answer
+    · cases answer; rfl
+-- Reading fewer rows is safe when every row WHERE keeps is read.
+theorem safe_read_filter (rows : List Nat) (read keep : Nat → Bool)
+    (covers : ∀ row, keep row = true → read row = true) :
+    (rows.filter read).filter keep = rows.filter keep := by
+  -- Filtering twice keeps the rows that pass both, and `keep` implies `read`.
+  rw [List.filter_filter]
+  congr 1
+  funext row
+  cases kept : keep row with
+  | false => simp -- WHERE rejects the row either way.
+  | true => simp [covers row kept] -- The read kept it too.
+-- The fetch reads _ as a plain character, so it can lose a row WHERE keeps.
+theorem unsafe_read_filter :
+    (([1, 2] : List Nat).filter (· == 2)).filter (· == 1) ≠ [1, 2].filter (· == 1) := by
+  decide -- Row one passes WHERE but was never read.
+-- LIMIT inside the parentheses and OFFSET outside are one page: skip, then count.
+theorem limit_first_shortens_the_page :
+    ((([1, 2, 3] : List Nat).take 2).drop 1).length < (([1, 2, 3].drop 1).take 2).length := by
+  decide -- Cutting at the limit first leaves one group instead of two.
+-- LIMIT 0 asks for no projection, so none can fail.
+theorem zero_page (rows : List Nat) (project : Nat → Option Nat) :
+    (rows.take 0).map project = [] := by
+  simp -- There is no row to project.
 end PgHavingExecution -- Finish the execution laws.
