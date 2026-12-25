@@ -24,6 +24,21 @@ pub struct JoinSide {
 }
 
 impl JoinSide {
+    /// A unidirectional relation has no back-reference or foreign key on the target.
+    pub(crate) fn target(
+        collection: CollectionVersion,
+        back_reference: Option<&FieldDescription>,
+        relation: &FieldDescription,
+        index: usize,
+    ) -> Result<Self> {
+        let field = back_reference.cloned().unwrap_or_else(|| {
+            let mut field = relation.clone();
+            field.is_primary = false;
+            field
+        });
+        Self::new(collection, field, index)
+    }
+
     /// Create a new join side.
     ///
     /// Automatically derives the FK field index for non-array relations by looking

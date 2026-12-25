@@ -69,6 +69,14 @@ impl IndexType {
         Ok(Self::new(collection_short_id, desc))
     }
 
+    /// Get a mutable reference to the VectorIndex if this is one.
+    pub fn as_vector_mut(&mut self) -> Option<&mut VectorIndex> {
+        match self {
+            IndexType::Vector(idx) => Some(idx),
+            _ => None,
+        }
+    }
+
     /// Get a reference to the VectorIndex if this is one.
     pub fn as_vector(&self) -> Option<&VectorIndex> {
         match self {

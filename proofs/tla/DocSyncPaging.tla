@@ -10,7 +10,9 @@
 \* Rust: crates/database/p2p/src/sync/doc_sync_ids.rs page_with_followers and
 \* snapshot; crates/database/p2p/src/sync/doc_sync_continuation.rs validate;
 \* crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs
-\* SyncCoordinator::handle_doc_sync_request and handle_doc_sync_reply.
+\* SyncCoordinator::handle_doc_sync_request and handle_doc_sync_reply. A
+\* follower lookup that fails aborts the reply with an error rather than a
+\* partial page; this model assumes every lookup succeeds.
 EXTENDS Naturals, Sequences
 \* The requested parents, in request order.
 Requested == <<6, 1>>

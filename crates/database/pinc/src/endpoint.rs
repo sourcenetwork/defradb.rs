@@ -45,25 +45,20 @@ use super::reply_table::ReplyTable;
 use super::services::ALPN_MUX;
 use super::stream_protocols::{StreamProtocols, MAX_STREAMS_PER_CONNECTION};
 use super::token::PincResponseToken;
-use super::topics::PublishCounters;
+use super::topics::{OutboundTopicBudget, PublishCounters};
 use super::transport::PincTransport;
 use super::wire::pinc_error;
 use super::{Error as PincError, Result as PincResult};
 
-/// The largest payload one topic message carries: pinc's default, and
-/// gossipsub's too. A publish over it fails with `GossipTooLarge`, and the
-/// KMS splits a key batch whose reply would be larger
-/// ([`PincTransport::max_raw_publish`](super::PincTransport)).
-pub(super) const MAX_TOPIC_MESSAGE: usize = 64 * 1024;
+pub(super) use super::services::MAX_TOPIC_MESSAGE;
 
 /// The endpoint's sizes: `connections` sessions, [`MAX_STREAMS_PER_CONNECTION`]
-/// streams per connection, room for a topic per document (pinc's ceiling), and
-/// [`MAX_TOPIC_MESSAGE`].
-pub(super) fn limits(connections: usize) -> pinc::Limits {
+/// streams per connection, `topics` tracked topics, and [`MAX_TOPIC_MESSAGE`].
+pub(super) fn limits(connections: usize, topics: usize) -> pinc::Limits {
     pinc::Limits {
         connections,
         streams: MAX_STREAMS_PER_CONNECTION,
-        topics: 4096,
+        topics,
         topic_message: MAX_TOPIC_MESSAGE,
         ..pinc::Limits::default()
     }
@@ -143,6 +138,7 @@ pub(super) async fn spawn_endpoint_with_events(
     Arc<ReplicatorRegistry>,
     edge::Task<()>,
 )> {
+    PincEndpointConfig::check_max_topics(config.max_topics)?;
     let (command_tx, command_rx) = mpsc::channel::<Command>(COMMAND_CAPACITY);
     let (running, stopped) = oneshot::channel::<()>();
     let (ready_tx, ready_rx) = oneshot::channel::<PincResult<SocketAddr>>();
@@ -283,7 +279,7 @@ async fn run(
             .identity(pinc_identity(&config.seed)?)
             .alpn(ALPN_MUX)
             .local_addr(local)
-            .limits(limits(config.max_connections))
+            .limits(limits(config.max_connections, config.max_topics))
             .relays(rels.clone())
             .discovery(pinc::Records::new(directory.clone()))
             .acp(PincAdmission {
@@ -349,6 +345,7 @@ async fn run(
         raw_topics: RefCell::new(RapidHashSet::new()),
         subscribed: RefCell::new(RapidHashSet::new()),
         fanout: RefCell::new(RapidHashMap::new()),
+        max_fanout: super::topics::fanout_limit(config.max_topics),
         has_hubs,
         joining: RefCell::new(RapidHashMap::new()),
         confirmed: RefCell::new(RapidHashSet::new()),
@@ -362,6 +359,8 @@ async fn run(
         request_write_timeout: config.request_write_timeout,
         publishes,
         fetch_stats,
+        outbound_topics: OutboundTopicBudget::new(config.outbound_topic_bytes),
+        direct_send_retry_base: config.direct_send_retry_base,
     });
     if let Some((bridge, queues)) = links {
         let linker = Rc::clone(&node);
@@ -415,6 +414,9 @@ where
     /// it names, so the engine hears who joins and leaves them, as gossipsub
     /// tells a peer's subscriptions on every topic.
     pub(super) fanout: RefCell<RapidHashMap<String, Instant>>,
+    /// The most unsubscribed topics held in `fanout` at once, scaled to the
+    /// endpoint's configured `max_topics`.
+    pub(super) max_fanout: usize,
     /// Whether the endpoint names a hub: only a hub confirms a join.
     pub(super) has_hubs: bool,
     /// The subscribes waiting for a hub to confirm their topic's join.
@@ -438,6 +440,10 @@ where
     pub(super) publishes: Arc<PublishCounters>,
     /// How each peer answered this node's CAR fetches.
     pub(super) fetch_stats: Arc<FetchStats>,
+    /// Room for direct topic payloads retained by hubless publishes.
+    pub(super) outbound_topics: OutboundTopicBudget,
+    /// The base pause before a direct topic send retries a busy refusal.
+    pub(super) direct_send_retry_base: Duration,
 }
 
 /// Reap finished endpoint tasks and check whether room remains for another.
@@ -752,6 +758,9 @@ where
         }
         if let Some(connection) = self.link(peer) {
             if matches!(check, AdmissionCheck::Serving) {
+                // A failed probe never closes a held link: the peer's refusal
+                // already ended it, and any other failure says nothing
+                // against a link already carrying traffic.
                 confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await?;
             }
             return Ok(connection);
@@ -762,8 +771,10 @@ where
         let mut to = NodeAddr::new(*peer);
         to.direct = direct;
         // A dial is handed over before the peer answers when its access was
-        // allowed lately; the peer counts as connected only once it answered,
-        // so a peer that stopped is never reported reachable.
+        // allowed lately. Waiting here keeps every application stream off a
+        // resumed connection until the peer answers, so DefraDB emits no 0-RTT
+        // application data; pinc does not expose its early_data switch yet
+        // (sourcenetwork/pinc#792).
         let dial = async {
             let connection = self.ep.connect(to, ALPN_MUX).await?;
             connection.answered().await?;
@@ -958,7 +969,9 @@ where
             } => {
                 let requester = Rc::clone(&self);
                 let spawned = self.spawn_inline(async move {
-                    requester.request(peer_id, tag, body, outbound, reply).await;
+                    requester
+                        .request(peer_id, tag, body.into(), outbound, reply)
+                        .await;
                 });
                 if spawned.is_none() {
                     // The reply sender went with the refused future; the caller

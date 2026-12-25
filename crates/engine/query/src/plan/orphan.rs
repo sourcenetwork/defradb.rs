@@ -10,8 +10,9 @@ use rapidhash::fast::RandomState;
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::fetcher::DocFetcher;
+use crate::plan::fk_lookup::FkLookup;
+use crate::planner::IndexScanParams;
 use crate::planner::{Doc, ExecInfo, PlanNode};
-use crate::planner::{IndexScanParams, IndexScanType};
 
 /// Shared set of parent docIDs yielded by the main join.
 /// TypeJoinOne writes to this during iteration; OrphanNode reads it to skip non-orphans.
@@ -32,6 +33,7 @@ enum Inner {
         fetcher: Option<Arc<dyn DocFetcher>>,
         child_collection_name: String,
         child_fk_index_name: String,
+        lookup: FkLookup,
         child_fk_field_name: String,
     },
 }
@@ -76,12 +78,25 @@ impl OrphanNode {
                 fetcher,
                 child_collection_name,
                 child_fk_index_name,
+                lookup: FkLookup::Simple,
                 child_fk_field_name,
             },
             document_mapping,
             current_doc: Doc::default(),
             exec_info: ExecInfo::default(),
         }
+    }
+
+    pub(crate) fn with_child_index(mut self, collection: &schema::CollectionVersion) -> Self {
+        if let Inner::SecondarySide {
+            child_fk_index_name,
+            lookup,
+            ..
+        } = &mut self.inner
+        {
+            *lookup = FkLookup::for_index(collection, child_fk_index_name);
+        }
+        self
     }
 
     fn source_node(&self) -> &dyn PlanNode {
@@ -141,7 +156,7 @@ impl PlanNode for OrphanNode {
                 if !scan.next().await? {
                     return Ok(false);
                 }
-                self.current_doc = scan.value().deep_clone();
+                self.current_doc = scan.take_value();
                 Ok(true)
             }
             Inner::SecondarySide {
@@ -150,12 +165,13 @@ impl PlanNode for OrphanNode {
                 fetcher,
                 child_collection_name,
                 child_fk_index_name,
+                lookup,
                 child_fk_field_name,
             } => loop {
                 if !parent_scan.next().await? {
                     return Ok(false);
                 }
-                let doc = parent_scan.value();
+                let doc = parent_scan.take_value();
                 self.exec_info.docs_fetched += 1;
                 self.exec_info.fields_fetched += 1;
                 if let Some(doc_id) = doc.doc_id() {
@@ -175,7 +191,7 @@ impl PlanNode for OrphanNode {
                         if !children.is_empty() {
                             continue;
                         }
-                        self.current_doc = doc.deep_clone();
+                        self.current_doc = doc;
                         return Ok(true);
                     }
                     let scan_result = fetcher
@@ -183,9 +199,8 @@ impl PlanNode for OrphanNode {
                             child_collection_name,
                             &IndexScanParams {
                                 index_name: child_fk_index_name.clone(),
-                                scan_type: IndexScanType::ExactMatch {
-                                    values: vec![NormalValue::String(doc_id.to_string())],
-                                },
+                                scan_type: lookup
+                                    .scan(vec![NormalValue::String(doc_id.to_string())]),
                                 limit: Some(1),
                                 offset: 0,
                                 value_filter: None,
@@ -198,7 +213,7 @@ impl PlanNode for OrphanNode {
                         continue;
                     }
                 }
-                self.current_doc = doc.deep_clone();
+                self.current_doc = doc;
                 return Ok(true);
             },
         }

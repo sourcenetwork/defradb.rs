@@ -79,6 +79,9 @@ impl super::Planner {
             filter_for_plan
         };
 
+        let filter_for_plan = filter_for_plan
+            .map(|filter| chunk_source_filter(&filter, collection).unwrap_or(filter));
+
         // Check if filter is complex (has relation conditions inside logical operators)
         // or has multi-level relation paths (e.g., {author: {published: {rating: ...}}}),
         // or names a secondary relation ID inside a logical operator: that ID is
@@ -194,4 +197,32 @@ impl super::Planner {
             is_complex_filter,
         })
     }
+}
+
+/// Only generated chunks inherit the target's read gate. Ordinary relations
+/// must retain the join even when the stored foreign key matches.
+pub(super) fn chunk_source_filter(
+    filter: &Filter,
+    collection: &CollectionVersion,
+) -> Option<Filter> {
+    use schema::{CHUNK_SOURCE_FIELD, CHUNK_SOURCE_ID_FIELD};
+
+    collection.chunk_of.as_ref()?;
+    let conditions = filter.conditions();
+    let source = conditions.get(CHUNK_SOURCE_FIELD)?.as_object()?;
+    if source.len() != 1 || conditions.contains_key(CHUNK_SOURCE_ID_FIELD) {
+        return None;
+    }
+    let id = source.get("_docID")?;
+    let predicate = id.as_object()?;
+    if predicate.len() != 1 || !(predicate.contains_key("_eq") || predicate.contains_key("_in")) {
+        return None;
+    }
+    let mut normalized = conditions.clone();
+    normalized.remove(CHUNK_SOURCE_FIELD);
+    normalized.insert(CHUNK_SOURCE_ID_FIELD.into(), id.clone());
+    Some(Filter::from_conditions_with_max_depth(
+        normalized,
+        filter.max_depth(),
+    ))
 }

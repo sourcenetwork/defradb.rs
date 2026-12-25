@@ -141,11 +141,6 @@ pub struct QueryRequest {
     /// client cannot turn filter input validation off.
     #[serde(skip)]
     pub filter_origin: FilterOrigin,
-
-    /// Inputs the caller already holds, such as a backup's chunk vectors.
-    /// Never read from the wire, so a client cannot plant an answer.
-    #[serde(skip)]
-    pub known_inputs: Option<crate::prepared::KnownInputs>,
 }
 
 /// Who wrote a request's filters, which decides whether they are checked
@@ -172,14 +167,7 @@ impl QueryRequest {
             context: RequestContext::default(),
             parsed: None,
             filter_origin: FilterOrigin::Request,
-            known_inputs: None,
         }
-    }
-
-    /// Attach answers the request's attempts use instead of asking for them.
-    pub fn with_known_inputs(mut self, inputs: crate::prepared::KnownInputs) -> Self {
-        self.known_inputs = Some(inputs);
-        self
     }
 
     /// Set who wrote the request's filters.
@@ -971,6 +959,23 @@ pub trait QueryExecutor: MaybeSendSync {
         rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
     )> {
         let _ = (context, collection);
+        Err(TransactionError::not_supported(
+            "this index operation is not supported by this executor",
+        )
+        .into())
+    }
+
+    /// [`TransactionRegistry::all_indexes_in_txn_as`](crate::txn::TransactionRegistry::all_indexes_in_txn_as).
+    async fn all_indexes_in_txn_as(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let _ = context;
         Err(TransactionError::not_supported(
             "this index operation is not supported by this executor",
         )

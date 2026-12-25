@@ -98,6 +98,11 @@ pub const DEFAULT_MAX_MERGE_DEPTH: usize = 8192;
 /// A lock-free set of block CIDs.
 pub type CidSet = HopscotchMap<Cid, (), RandomState>;
 
+/// Composite CIDs already merged into a particular generation of the
+/// document state. A purge or truncate advances the generation, so an entry
+/// from before it no longer counts as merged.
+pub type MergedComposites = HopscotchMap<Cid, u64, RandomState>;
+
 /// Decryption keys fetched outside the engine-owned attempts of one merge,
 /// shared by those attempts without a lock.
 pub(crate) type RetryDecryptionKeys = Arc<HopscotchMap<Cid, Zeroizing<[u8; 32]>, RandomState>>;
@@ -135,10 +140,12 @@ pub struct DbMergeHandler {
     single_history_turn: bool,
     /// Optional merge hook for policy-specific behavior around composite merges.
     composite_merge_hook: Arc<regolith::sync::OnceCell<Arc<dyn CompositeMergeHook>>>,
-    /// Tracks composite CIDs that have already been merged, preventing
-    /// duplicate processing from concurrent dual-broadcast paths (doc topic
-    /// + collection topic). Matches Go's `loadComposites` dedup guard.
-    pub(crate) merged_composites: Arc<CidSet>,
+    /// Tracks composite CIDs that have already been merged at a document
+    /// generation, preventing duplicate processing from concurrent
+    /// dual-broadcast paths (doc topic + collection topic). Matches Go's
+    /// `loadComposites` dedup guard while a purge or truncate can make the
+    /// same CID mergeable again.
+    pub(crate) merged_composites: Arc<MergedComposites>,
     /// Tracks collection CIDs that have already been merged, preventing
     /// replayed collection blocks from re-adding obsolete collection heads.
     pub(crate) merged_collections: Arc<CidSet>,
@@ -405,6 +412,18 @@ impl DbMergeHandler {
         &self.merged_collections
     }
 
+    pub(crate) fn record_merged_composites<I>(&self, generation: u64, cids: I)
+    where
+        I: IntoIterator<Item = Cid>,
+    {
+        for cid in cids {
+            // An older merge can finish its post-commit work after re-sync.
+            self.merged_composites.compute(cid, |cached| {
+                Some(generation.max(cached.copied().unwrap_or_default()))
+            });
+        }
+    }
+
     /// DEK block CIDs whose prefetch has already been spawned.
     pub fn prefetched_dek_cids(&self) -> &Arc<CidSet> {
         &self.prefetched_dek_cids
@@ -447,7 +466,7 @@ impl DbMergeHandler {
             history_mode: false,
             single_history_turn: false,
             composite_merge_hook: Arc::new(regolith::sync::OnceCell::new()),
-            merged_composites: Arc::new(cid_set()),
+            merged_composites: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             merged_collections: Arc::new(cid_set()),
             se_enc_key: Arc::new(regolith::sync::OnceCell::new()),
             #[cfg(not(target_arch = "wasm32"))]

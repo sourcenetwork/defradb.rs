@@ -73,6 +73,9 @@ pub struct DbOptions {
     pub replication_filter: Option<Arc<dyn crate::replication_filter::ReplicationFilter>>,
     /// How often maintenance retries deferred indexes and owed reindexes. `None` is five seconds.
     pub deferred_index_sweep: Option<std::time::Duration>,
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. `None` is sixty seconds; zero disables the sweep.
+    pub vector_index_sweep: Option<std::time::Duration>,
     /// The gate every index backfill passes before each batch. `None` lets
     /// every batch run.
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
@@ -100,6 +103,9 @@ pub struct DbOptions {
     /// field's chunks asks this set, so a node never cuts a field with another
     /// cutter than the one its definition names.
     pub cutters: chunk_split::split::Cutters,
+    /// The bytes one DiskANN merge transaction may stage. `None` is
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES).
+    pub vector_merge_budget: Option<u64>,
     /// Development mode, the node's `development` option: only then does the
     /// database serve a dump, a backup import, or a lens read from a file on
     /// the node's disk, whatever the caller. A backup export needs it unless
@@ -137,6 +143,7 @@ impl std::fmt::Debug for DbOptions {
             .field("pool", &self.pool)
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
+            .field("vector_index_sweep", &self.vector_index_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
             .field("backup_export_gate", &self.backup_export_gate.is_some())
             .field("action_start_gate", &self.action_start_gate.is_some())
@@ -145,6 +152,7 @@ impl std::fmt::Debug for DbOptions {
             .field("vector_memory_budget", &self.vector_memory_budget)
             .field("max_merge_depth", &self.max_merge_depth)
             .field("cutters", &self.cutters)
+            .field("vector_merge_budget", &self.vector_merge_budget)
             .field("development", &self.development);
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("store_backups", &self.store_backups.is_some());
@@ -192,6 +200,15 @@ impl DbOptions {
             .unwrap_or(crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET)
     }
 
+    /// Bounds the bytes one DiskANN merge transaction stages to `bytes`
+    /// instead of
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES),
+    /// so a test can make a small backlog take several merges.
+    pub fn with_vector_merge_budget(mut self, bytes: u64) -> Self {
+        self.vector_merge_budget = Some(bytes);
+        self
+    }
+
     /// Sets the maximum number of transaction retries.
     pub fn with_max_txn_retries(mut self, retries: u32) -> Self {
         self.max_txn_retries = Some(retries);
@@ -219,6 +236,20 @@ impl DbOptions {
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
+    }
+
+    /// Sets how often the vector index sweep looks for HNSW rebuilds and
+    /// DiskANN merges.
+    pub fn with_vector_index_sweep(mut self, every: std::time::Duration) -> Self {
+        self.vector_index_sweep = Some(every);
+        self
+    }
+
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. Zero disables the sweep.
+    pub fn vector_index_sweep(&self) -> std::time::Duration {
+        self.vector_index_sweep
+            .unwrap_or(crate::index::vector::rebuild_task::DEFAULT_VECTOR_INDEX_SWEEP)
     }
 
     /// Replaces the `@chunk` cutters this node cuts with. The builder with
@@ -453,6 +484,11 @@ pub struct DB {
     /// `?Send`, so wrapping it in an `Arc` would be an `Arc` over a value that
     /// is neither `Send` nor `Sync`.
     merge_governance: regolith::sync::OnceCell<crate::merge::governance::MergeGovernance>,
+    /// Generation of the durable document state that the merge handler's
+    /// in-memory `merged_composites` cache describes. Purge and truncate
+    /// advance it when their deletion commits, so re-fetched blocks merge
+    /// again instead of matching a cache entry from before the deletion.
+    merged_composite_generation: Arc<AtomicU64>,
     /// Which replicated documents this node registers with a remote ACP
     /// provider. Set once, before replication starts.
     replica_registration: regolith::sync::OnceCell<Arc<crate::merge::ReplicaRegistration>>,
@@ -655,6 +691,7 @@ impl DB {
             node_access_writes: regolith::sync::OnceCell::new(),
             dac_policies: regolith::sync::OnceCell::new(),
             merge_governance: regolith::sync::OnceCell::new(),
+            merged_composite_generation: Arc::new(AtomicU64::new(0)),
             replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),
@@ -933,8 +970,9 @@ impl DB {
     }
 
     /// Install app merge governance. First call wins; install it before any
-    /// replication starts so no composite of a claimed collection merges
-    /// ungoverned.
+    /// replication starts so no composite of a governed collection (one
+    /// claimed by name, or, with a validator, one that declares a governance
+    /// root and carries no `@policy`) merges ungoverned.
     pub fn set_merge_governance(&self, governance: crate::merge::governance::MergeGovernance) {
         let _ = self.merge_governance.set(governance);
     }
@@ -968,6 +1006,25 @@ impl DB {
         &self,
     ) -> Option<&Arc<dyn crate::merge::governance::LocalCommitRelease>> {
         self.local_commit_release.get()
+    }
+
+    /// The generation of document state that a merged-composite cache entry
+    /// describes.
+    pub(crate) fn merged_composite_generation(&self) -> u64 {
+        self.merged_composite_generation.load(Ordering::Acquire)
+    }
+
+    /// Make cached document composites from before a purge or truncate stale
+    /// immediately, and again once the deletion commits so a delayed
+    /// post-merge callback cannot reinsert an entry that predates it.
+    pub(crate) fn invalidate_merged_composites_on_commit(&self, txn: &DbTxn) -> Result<()> {
+        self.merged_composite_generation
+            .fetch_add(1, Ordering::AcqRel);
+        let generation = Arc::clone(&self.merged_composite_generation);
+        txn.on_commit(storage::corekv::OnCommit::Ordered(Box::new(move || {
+            generation.fetch_add(1, Ordering::AcqRel);
+        })))?;
+        Ok(())
     }
 
     /// Install the replication broadcaster weakly so schema-driven derived

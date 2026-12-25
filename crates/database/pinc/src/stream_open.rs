@@ -1,6 +1,7 @@
 //! Opening a stream for an embedder protocol.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use pinc::Hosted;
 
@@ -9,11 +10,13 @@ use p2p::transport::{PeerAddr, PeerId};
 
 use super::addr::{parse_node_id, socket_addrs};
 use super::endpoint::Node;
-use super::protocol_stream::{bridge, ProtocolRecvStream, ProtocolSendStream};
+use super::protocol_stream::{bridge_opener, ProtocolRecvStream, ProtocolSendStream};
 use super::requests::OPEN_STREAM_TIMEOUT;
 use super::stream_protocols::StreamProtocol;
 use super::wire;
 use super::{Error, Result};
+
+const OPEN_DEADLINE_MARGIN: Duration = Duration::from_millis(100);
 
 impl<H> Node<H>
 where
@@ -56,9 +59,22 @@ where
         send.set_urgency(protocol.priority.urgency())
             .await
             .map_err(|source| Error::protocol("stream urgency", source))?;
-        let (mut send, recv, pump_send, pump_recv, _) = bridge(send, recv, 0);
+        let deadline = p2p::rt::time::Instant::now() + protocol.deadline + OPEN_DEADLINE_MARGIN;
+        let (mut send, recv, pump_send, pump_recv, cancel, end) = bridge_opener(send, recv);
         let pumps = async move {
-            futures::join!(pump_send, pump_recv);
+            let pumps = async {
+                futures::join!(pump_send, pump_recv);
+            };
+            futures::pin_mut!(pumps);
+            let deadline = p2p::rt::time::sleep_until(deadline);
+            futures::pin_mut!(deadline);
+            if let futures::future::Either::Right(_) =
+                futures::future::select(pumps.as_mut(), deadline.as_mut()).await
+            {
+                end.time_out();
+                cancel.fire();
+                pumps.as_mut().await;
+            }
         };
         if self.spawn(pumps).is_none() {
             return Err(P2pError::Transport("the pinc endpoint is busy".to_owned()).into());

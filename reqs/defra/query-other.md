@@ -381,6 +381,13 @@ An aggregate over two array fields (`total: SUM(testScores: {}, pageRatings: {})
 
 Array fields can be selected inside `GROUP` of a `groupBy: [name]` query, and `groupBy: [favouriteIntegers]` groups docs whose arrays are element-wise equal.
 
+# `defra.query.join.composite_fk`: Relations work with composite foreign-key indexes
+
+- **Parents:** ["go.query.one_to_many.join", "go.query.one_to_one.join"]
+- **Scenarios:** ["index::foreign_key_prefix::a_single_parent_uses_its_composite_fk_index", "index::foreign_key_prefix::a_secondary_one_to_one_uses_its_composite_fk_index", "index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans"]
+
+A relation query returns the same matching documents when the child foreign key is the first field of a composite index as it does with a single-field index. This includes a single selected parent, reverse one-to-one lookups and exhaustive joins that include documents without a matching relation. Unrelated foreign keys do not contribute rows, and the lookup does not fail because the remaining index fields were not supplied.
+
 # `go.query.one_to_many.join`: Resolving the relation in both directions
 
 - **Parents:** ["go.query.one_to_many"]
@@ -466,6 +473,8 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 
 `averageRating: AVG(published: {field: rating})` (and MIN, MAX, SUM) returns the per-author aggregate (AVG 4.7 for 4.9 and 4.5; MIN 4.5; MAX 4.9; SUM 9.4), and the alias can filter authors (`filter: {_alias: {totalRating: {_gt: 5}}}`) or order them (`order: {_alias: {totalRating: DESC}}`).
 
+A flat `_alias` filter on a relation aggregate uses the general alias evaluator's operators. `_in` uses exact numeric equality; null matches null. `_nin` includes null when null is absent from its array. Non-array membership operands fail with `_in requires array` or `_nin requires array`. Logical operators (`_and`, `_or`, `_not`) fail with `logical operator not allowed in aggregate alias condition`. Both checks apply even when there are no rows. Comparing a numeric aggregate to a string through `_gt` fails with `unexpected type. Property: condition`.
+
 # `go.query.one_to_many.aggregate.sum-ordered-paging`: SUM with order, limit, offset and parent filters
 
 - **Parents:** ["go.query.one_to_many.aggregate"]
@@ -487,6 +496,7 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 - **Scenarios:** ["query::one_to_many::with_limited_selection_aggregates::aggregates_after_count_ignore_a_limited_selection", "query::one_to_many::with_limited_selection_aggregates::aggregates_after_count_ignore_an_offset_selection", "query::one_to_many::with_limited_selection_aggregates::aggregates_after_count_ignore_an_ordered_limited_selection", "query::one_to_many::with_limited_selection_aggregates::aggregates_without_count_ignore_a_limited_selection", "query::one_to_many::with_limited_selection_aggregates::aggregates_with_different_filters_read_their_own_rows", "query::one_to_many::with_limited_selection_aggregates::aggregates_with_different_filters_and_no_selection_read_their_own_rows", "query::one_to_many::with_limited_selection_aggregates::unfiltered_aggregates_ignore_a_filtered_selection"]
 
 `COUNT`, `SUM`, `AVG`, `MIN` and `MAX` over a relation aggregate every child their own `filter` matches, whatever `limit`, `offset` or `order` a rendered selection of the same relation uses and in whatever order or combination the aggregates are requested. With books of 80, 120, 150 and 330 pages, `authoredBooks(filter: {pages: {_gt: 100}}, limit: 1)` renders one book while `COUNT` gives 3, `SUM` 600, `AVG` 200, `MIN` 120 and `MAX` 330 over `{pages: {_gt: 100}}`; aggregates with different filters in one query (`COUNT` over `_gt: 100` is 3, `SUM` over `_gt: 140` is 480, an unfiltered `MIN` is 80) each read their own children. A selection's filter never narrows an unfiltered aggregate either: beside `authoredBooks(filter: {pages: {_gt: 100}})`, `SUM(authoredBooks: {field: pages})` is 680 and `MIN` 80. An aggregate's filter never narrows a selection: `authoredBooks(order: {pages: ASC}, limit: 1)` beside `COUNT(authoredBooks: {filter: {pages: {_gt: 100}}})` still renders the 80-page book.
+
 
 # `go.query.one_to_one.join`: Resolving the relation in both directions
 
@@ -703,3 +713,10 @@ A secondary relation ID condition (`_publisherID` on `Book` where `Publisher { b
 - **Scenarios:** ["query::relation_order_with_filter::ascending::unindexed", "query::relation_order_with_filter::ascending::indexed", "query::relation_order_with_filter::descending::unindexed", "query::relation_order_with_filter::descending::indexed", "query::relation_order_with_filter::ascending_with_limit::unindexed", "query::relation_order_with_filter::ascending_with_limit::indexed", "query::relation_order_with_filter::descending_with_narrowing_filter::unindexed", "query::relation_order_with_filter::descending_with_narrowing_filter::indexed", "query::relation_order_with_filter::selected_relation::unindexed", "query::relation_order_with_filter::selected_relation::indexed", "query::relation_order_with_filter::same_field_filter::unindexed", "query::relation_order_with_filter::same_field_filter::indexed"]
 
 `Book(filter: {publisher: {rank: {_gt: 0}}}, order: {publisher: {score: ASC|DESC}})` returns the books whose related object passes the filter, ordered by the related `score`, whether or not the relation is selected, for a one-to-one relation and for the single side of a one-to-many one, with or without indexes on those fields. A `limit` takes the first rows of that order, and a selected relation renders only its selected fields.
+
+# `defra.query.unselected_fields`: A scan decodes only the fields its query uses
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["query::unselected_fields::a_filtered_search_scores_the_same_with_the_vector_selected", "query::unselected_fields::a_selected_vector_renders_its_decimal_values"]
+
+A query returns the same rows, in the same order and with the same scores, whether or not the documents it reads hold fields it never selects, filters, orders or aggregates. A `BM25` query over `Memory { memory user_id embedding }` filtered on `user_id` scores each row the same with `embedding` selected as without, and a selected `[Float32!]` field renders each element as its shortest decimal (`[0.1, 0.2, 0.3]`).
