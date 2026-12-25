@@ -6,6 +6,8 @@ mod context_tests;
 mod go_compat;
 #[path = "integration/go_compat_jwt.rs"]
 mod go_compat_jwt;
+#[path = "integration/key_reference_guards.rs"]
+mod key_reference_guards;
 #[path = "integration/lib_tests.rs"]
 mod lib_tests;
 #[path = "integration/property_tests.rs"]

@@ -381,6 +381,13 @@ An aggregate over two array fields (`total: SUM(testScores: {}, pageRatings: {})
 
 Array fields can be selected inside `GROUP` of a `groupBy: [name]` query, and `groupBy: [favouriteIntegers]` groups docs whose arrays are element-wise equal.
 
+# `defra.query.join.composite_fk`: Relations work with composite foreign-key indexes
+
+- **Parents:** ["go.query.one_to_many.join", "go.query.one_to_one.join"]
+- **Scenarios:** ["index::foreign_key_prefix::a_single_parent_uses_its_composite_fk_index", "index::foreign_key_prefix::a_secondary_one_to_one_uses_its_composite_fk_index", "index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans"]
+
+A relation query returns the same matching documents when the child foreign key is the first field of a composite index as it does with a single-field index. This includes a single selected parent, reverse one-to-one lookups and exhaustive joins that include documents without a matching relation. Unrelated foreign keys do not contribute rows, and the lookup does not fail because the remaining index fields were not supplied.
+
 # `go.query.one_to_many.join`: Resolving the relation in both directions
 
 - **Parents:** ["go.query.one_to_many"]
@@ -652,11 +659,13 @@ With PostgreSQL enabled, `defradb start --pg-join-memory-bytes <bytes>` override
 
 An unused `WITH` definition made up of read-only `SELECT` and `VALUES` queries does not change the join result. Parenthesized queries and set operations over those read-only bodies are also allowed. Other parsed bodies, including `INSERT`, `UPDATE`, `SELECT INTO` and `TABLE public.Teams`, fail during statement and portal `Describe` and `Execute` with `42601`, `unsupported SQL: WITH with JOIN`. This rule applies inside parentheses, nested `WITH` definitions, subqueries and both sides of a set operation. Referencing a CTE on either side of a join produces the same error, even if a collection has the same name.
 
-`WHERE` conditions on separate tables may be combined with `AND`. A filter on the nullable side of a `LEFT JOIN` must exclude unmatched rows. See `defra.pg_compat.joins` for the errors on extra `FROM` inputs, invalid `ON` conditions, unsupported predicates, `SELECT DISTINCT` and ordering or fetching from a parenthesized join.
+`WHERE` conditions on separate tables may be combined with `AND`. Each filter uses its own input's column types. Comparing an integer column with `'bad'` fails during both `Describe` and execution (`42601`, `unsupported SQL: invalid integer: bad`), even with `LIMIT 0`. A filter on the nullable side of a `LEFT JOIN` must exclude unmatched rows. See `defra.pg_compat.joins` for the errors on extra `FROM` inputs, invalid `ON` conditions, unsupported predicates, `SELECT DISTINCT` and ordering or fetching from a parenthesized join.
 
 Other unsupported forms fail with `42601`, `unsupported SQL: ` followed by `only simple table references in JOIN` (including a table call such as `Teams(1)`), `<clause> with JOIN` (`ORDER BY`, `HAVING`, `GROUP BY ALL`, `FETCH`, `SELECT INTO`, `QUALIFY`, `TABLESAMPLE`, `alias column list`) or `unsupported JOIN aggregate: <expression>` (including `COUNT(ALL *)`, `FILTER` or `OVER`).
 
 A join result with more than 32,767 columns after wildcard expansion fails at binding with `54011`, `too many columns in JOIN result`. The working memory limit includes generated fetch requests, input rows, the current grouping key alongside retained groups, and encoded rows. Fetching a join input stops at the first row that would exceed the remaining budget, even when the output has a `LIMIT`.
+
+Each input's `WHERE` filter, including escaped values, must fit with its request, the rows collected for it and any rows already held. Filters for separate inputs need not fit simultaneously. This is a limit on charged bytes, not a guarantee about allocator usage.
 
 The generated request and the rows collected for it must fit together. Bounded join inputs stream a collection scan rather than materializing secondary-index results, even for an indexed filter. Document ID point reads remain available. Without `ORDER BY`, results need not follow index order.
 
@@ -701,3 +710,10 @@ A secondary relation ID condition (`_publisherID` on `Book` where `Publisher { b
 - **Scenarios:** ["query::relation_order_with_filter::ascending::unindexed", "query::relation_order_with_filter::ascending::indexed", "query::relation_order_with_filter::descending::unindexed", "query::relation_order_with_filter::descending::indexed", "query::relation_order_with_filter::ascending_with_limit::unindexed", "query::relation_order_with_filter::ascending_with_limit::indexed", "query::relation_order_with_filter::descending_with_narrowing_filter::unindexed", "query::relation_order_with_filter::descending_with_narrowing_filter::indexed", "query::relation_order_with_filter::selected_relation::unindexed", "query::relation_order_with_filter::selected_relation::indexed", "query::relation_order_with_filter::same_field_filter::unindexed", "query::relation_order_with_filter::same_field_filter::indexed"]
 
 `Book(filter: {publisher: {rank: {_gt: 0}}}, order: {publisher: {score: ASC|DESC}})` returns the books whose related object passes the filter, ordered by the related `score`, whether or not the relation is selected, for a one-to-one relation and for the single side of a one-to-many one, with or without indexes on those fields. A `limit` takes the first rows of that order, and a selected relation renders only its selected fields.
+
+# `defra.query.unselected_fields`: A scan decodes only the fields its query uses
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["query::unselected_fields::a_filtered_search_scores_the_same_with_the_vector_selected", "query::unselected_fields::a_selected_vector_renders_its_decimal_values"]
+
+A query returns the same rows, in the same order and with the same scores, whether or not the documents it reads hold fields it never selects, filters, orders or aggregates. A `BM25` query over `Memory { memory user_id embedding }` filtered on `user_id` scores each row the same with `embedding` selected as without, and a selected `[Float32!]` field renders each element as its shortest decimal (`[0.1, 0.2, 0.3]`).

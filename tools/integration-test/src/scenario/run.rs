@@ -224,7 +224,7 @@ fn match_envelope(
     }
 }
 
-fn run<A, R, M>(original: &A, state: &mut State, call: &R, call_mut: &M) -> Result<(), String>
+fn run<A, R, M>(original: &A, state: &mut State, call: &R, call_mut: M) -> Result<(), String>
 where
     A: Op,
     R: PollUntilCallback<A>,
@@ -405,7 +405,7 @@ pub fn execute<A>(action: &A, state: &mut State)
 where
     A: Op,
 {
-    report(action, run(action, state, &A::run, &A::run_mut));
+    report(action, run(action, state, &A::run, A::run_mut));
 }
 
 /// Runs an action with `call`, one client's body for it: resolves the
@@ -417,7 +417,15 @@ where
     R: PollUntilCallback<A>,
 {
     let call_mut = |action: &A, state: &mut State| call(action, state);
-    report(action, run(action, state, &call, &call_mut));
+    report(action, run(action, state, &call, call_mut));
+}
+
+pub(crate) fn execute_mut<A, M>(action: &A, state: &mut State, call_mut: M)
+where
+    A: Op,
+    M: RunCallback<A>,
+{
+    report(action, run(action, state, &A::run, call_mut));
 }
 
 fn report<A>(action: &A, outcome: Result<(), String>)
@@ -526,7 +534,7 @@ mod tests {
         };
         let mut state = State::default();
         let failed_mut = |a: &crate::actions::TxnCommit, s: &mut State| failed(a, s);
-        assert!(run(&commit, &mut state, &failed, &failed_mut).is_ok());
+        assert!(run(&commit, &mut state, &failed, failed_mut).is_ok());
         for action in [
             crate::actions::TxnCommit {
                 expected_commit_outcome: Some("aborted".to_owned()),
@@ -537,7 +545,7 @@ mod tests {
                 ..commit.clone()
             },
         ] {
-            let error = run(&action, &mut state, &failed, &failed_mut).unwrap_err();
+            let error = run(&action, &mut state, &failed, failed_mut).unwrap_err();
             assert!(error.contains("through an envelope"), "{error}");
         }
     }
@@ -586,7 +594,7 @@ where
 {
 }
 
-trait RunCallback<A>: Fn(&A, &mut State) -> crate::Result<Value>
+pub(crate) trait RunCallback<A>: FnOnce(&A, &mut State) -> crate::Result<Value>
 where
     A: Op,
 {
@@ -595,7 +603,7 @@ where
 impl<CallbackImplementation, A> RunCallback<A> for CallbackImplementation
 where
     A: Op,
-    CallbackImplementation: Fn(&A, &mut State) -> crate::Result<Value> + ?Sized,
+    CallbackImplementation: FnOnce(&A, &mut State) -> crate::Result<Value>,
 {
 }
 

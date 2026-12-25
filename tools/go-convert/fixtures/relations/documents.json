@@ -1,0 +1,147 @@
+[
+  {
+    "request": "query { User(showDeleted: true) { _docID _deleted dogs { _docID } name } }",
+    "data": {
+      "User": [
+        {
+          "_deleted": false,
+          "_docID": "bae-ac6a3aa6-a819-5d00-944b-49598843d1cc",
+          "dogs": [
+            {
+              "_docID": "bae-1483115b-4085-534d-8db3-42dd826c9875"
+            }
+          ],
+          "name": "Ada"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { User { _docID } }",
+    "data": {
+      "User": [
+        {
+          "_docID": "bae-ac6a3aa6-a819-5d00-944b-49598843d1cc"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-ac6a3aa6-a819-5d00-944b-49598843d1cc\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreiatpaaarotkdt2xvweb5qhxhjjqylh2dvijjvk7orcbwucnlieaja",
+          "docID": "bae-ac6a3aa6-a819-5d00-944b-49598843d1cc",
+          "fieldName": "name",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreieakiny3kkelxg72725rmzwbugmgszeccfyinca4yvzz3qnn7twfq",
+          "docID": "bae-ac6a3aa6-a819-5d00-944b-49598843d1cc",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreiatpaaarotkdt2xvweb5qhxhjjqylh2dvijjvk7orcbwucnlieaja",
+              "fieldName": "name"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { Dog(showDeleted: true) { _docID _deleted name owner { _docID } parent { _docID } } }",
+    "data": {
+      "Dog": [
+        {
+          "_deleted": false,
+          "_docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
+          "name": "Rex",
+          "owner": {
+            "_docID": "bae-ac6a3aa6-a819-5d00-944b-49598843d1cc"
+          },
+          "parent": {
+            "_docID": "bae-1483115b-4085-534d-8db3-42dd826c9875"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { Dog { _docID } }",
+    "data": {
+      "Dog": [
+        {
+          "_docID": "bae-1483115b-4085-534d-8db3-42dd826c9875"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-1483115b-4085-534d-8db3-42dd826c9875\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreifgtilmk2v2ldzebgko5p6e2esn3iy4vrnhj4v2ad2va7ohj4uhgm",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
+          "fieldName": "_ownerID",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreidklrigekpogh4aqji62n5xpjklupsmwxa6tjrrzn7ihmasdc2n7y",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
+          "fieldName": "_parentID",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreihswoanoispqojn6yb2umvidgkjwjy3mumbcnncl7mab22zvkanqm",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
+          "fieldName": "name",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreiarvneadjov235y4fegkke33k7mhwuylashuq2hsmphht2gbwcx7e",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
+          "fieldName": "_C",
+          "height": 3,
+          "links": [
+            {
+              "cid": "bafyreifgtilmk2v2ldzebgko5p6e2esn3iy4vrnhj4v2ad2va7ohj4uhgm",
+              "fieldName": "_ownerID"
+            }
+          ]
+        },
+        {
+          "cid": "bafyreidlwgv4aks6q7mzzpaqikv2zt3v43k33lvcqmhibbnbu2jtzbayau",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
+          "fieldName": "_C",
+          "height": 2,
+          "links": [
+            {
+              "cid": "bafyreidklrigekpogh4aqji62n5xpjklupsmwxa6tjrrzn7ihmasdc2n7y",
+              "fieldName": "_parentID"
+            }
+          ]
+        },
+        {
+          "cid": "bafyreicdf7k3eqyx2o5je4tkd7ih72crdx23y6n3mtu36qalzw422q3coa",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreihswoanoispqojn6yb2umvidgkjwjy3mumbcnncl7mab22zvkanqm",
+              "fieldName": "name"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

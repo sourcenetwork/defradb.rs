@@ -34,6 +34,14 @@ A field that names no cutter cuts with the built-in text cutter, whose name is `
 
 A field's `@chunk` definition records the cutter that cuts it, beside its `maxChars`, `overlap` and splitter version. The default `text` is left out of the stored definition, so a definition written before cutters were named reads back as the text cutter with the same bytes, the same collection ID and the same chunks; only another cutter is written out, and it changes both the definition's bytes and its ID, since another cutter cuts other chunks. A patch that names another cutter fails with an error containing `Changed: the @chunk cutter`: a field's cutter and splitter version cannot change, so another cutter is a new field or a new collection. A definition naming a cutter this node does not provide is refused when its chunks are cut or checked: a local declaration is refused as `defra.chunk.declare.unknown_cutter` says, and a definition received from a peer is kept as written and its text writes and merges fail until the node provides that cutter.
 
+# `defra.chunk.cutter.hash`: A cutter's chunk hash must be its text's
+
+- **Parents:** ["defra.chunk.cutter"]
+- **Scenarios:** ["chunk::cutter_hash::a_chunk_a_misreporting_cutter_rebuilds_is_refused", "db::chunk::sync::tests::a_chunk_whose_hash_is_not_its_texts_is_refused", "db::chunk::sync::tests::a_rebuilt_chunk_whose_hash_is_not_its_texts_is_refused", "db::chunk::follow::a_parent_whose_cutter_misreports_its_hash_fails_the_sync", "db::merge::chunk_delete::a_chunk_delete_whose_parents_cutter_misreports_its_hash_is_refused", "p2p::sync::doc_sync_ids::tests::a_failed_follower_lookup_fails_the_request", "p2p::sync::doc_sync_ids::tests::a_failed_follower_lookup_fails_a_follower_page", "p2p::sync::coordinator::access_tests::a_doc_sync_follower_failure_reaches_the_requester"]
+- **Scope:** "the `db::` checks are crate tests, not testo: they install a misreporting cutter in memory and drive `plan_chunks`, a merge's rebuild, a follower lookup and a peer's chunk delete directly, which no testo client configures; the `p2p::sync::doc_sync_ids::tests::` and `p2p::sync::coordinator::access_tests::` checks are crate tests too, driving follower listing with a head provider that fails, which no testo client configures; the testo test `chunk::cutter_hash::` builds its own node with a misreporting cutter and merges a Text CRDT edit, which is what a client sees"
+
+A chunk a cutter cuts must report the hash of its text, since a peer refuses a chunk whose hash is not its text's. Every path that cuts a chunked field's text with its cutter to write, rebuild, sync or judge a peer's chunk checks that before anything is stored, sent or deleted: an edit's write, a merge's rebuild of a Text CRDT field's chunks, a document sync's cut of the parent's current text, and the parent-state cut that judges a peer's chunk create, chunk delete or late old-generation chunk. A chunk whose `hash` is not `text_hash` of its text fails the write or the merge, and fails the sync or peer's chunk judgement that cut it, with `@chunk cutter for {collection}.{field} returned a chunk whose hash {hash} is not its text's`, and nothing is stored, sent or deleted. A document sync whose follower lookup fails sends an error reply with `document sync failed` and no results, and fails the request. A query's cut of a parent's text to decide which stored chunks it shows does not fail the query; it hides every chunk the cut does not report.
+
 # `defra.chunk.declare`: Declaring a chunked field
 
 - **Parents:** ["defra.chunk"]
@@ -440,7 +448,7 @@ Two nodes with KMS share an article whose `body` is encrypted. While disconnecte
 - **Parents:** ["defra.chunk.replicate"]
 - **Scenarios:** ["chunk::replicate_doc_sync::a_document_sync_brings_the_parents_chunks", "chunk::replicate_doc_sync::an_article_with_more_chunks_than_the_request_limit_syncs"]
 
-A second node that syncs one article by its docID from the first gets the article and exactly its chunks in `Article__body_chunk`. The reply names the chunks only when they carry vectors or the text is encrypted, since the second node's merge makes the others itself. A paged request is bounded by its requested document IDs and serves those followers on subsequent pages. An unpaged request counts the requested documents and their followers once each. If their combined count exceeds the limit, it is refused with `DocSyncRequest with its documents' chunks exceeds the limit of <limit> doc IDs`.
+A second node that syncs one article by its docID from the first gets the article and exactly its chunks in `Article__body_chunk`. The reply names the chunks only when they carry vectors or the text is encrypted, since the second node's merge makes the others itself. A paged request is bounded by its requested document IDs and serves those followers on subsequent pages. An unpaged request counts the requested documents and their followers once each. If their combined count exceeds the limit, it is refused with `DocSyncRequest with its documents' chunks exceeds the limit of <limit> doc IDs`. If listing a requested document's followers fails, the request fails and the reply carries the error `document sync failed` with no results.
 
 # `defra.chunk.replicate.doc_sync_many`: A document sync pages an article's many chunks
 
@@ -550,6 +558,13 @@ Two connected nodes have `Article` under a policy. On the first, identity 3 adds
 - **Scenarios:** ["chunk::access_verify::block_verify_of_a_protected_chunk_answers_as_its_parent"]
 
 On a node that signs its blocks, Alice adds an article with five paragraphs under a policy. Verifying the article's signed head against Alice's key succeeds for Alice and fails with `missing permission` for Bob and for a request with no identity. Alice's node signs the chunks of her protected article, so verifying a chunk's head block or its `text` block answers the same: it succeeds for Alice and fails with `missing permission` for Bob and for a request with no identity. A chunk delete block is signed and follows the parent's policy too, but `_commits` does not expose chunk history after the parent is deleted; that path is covered by the database unit test. Only the in-process client signs with Alice's identity, so this is checked there.
+
+# `defra.chunk.filter.indexed_parent`: A parent field filter lists its chunks with or without an index
+
+- **Parents:** ["defra.chunk"]
+- **Scenarios:** ["chunk::relation_filter::a_chunk_listing_filters_on_an_indexed_parent_field", "chunk::relation_filter::a_chunk_listing_filters_on_an_unindexed_parent_field", "chunk::relation_filter::a_chunk_listing_filters_on_a_unique_parent_field"]
+
+`Doc__text_chunk(filter: {source: {key: {_eq: "a"}}})` returns only the matching parent's chunks without an error, whether the parent field is indexed, unique-indexed or unindexed. A parent with multiple chunks returns every matching chunk, and unrelated parents contribute no chunks.
 
 # `defra.chunk.embed`: Embedding chunks
 
@@ -844,9 +859,9 @@ An article about rivers, edited to be about music, has only its music chunk left
 # `defra.chunk.rank.access`: A reader ranks only the articles they may read
 
 - **Parents:** ["defra.chunk.rank"]
-- **Scenarios:** ["chunk::rank_access::a_reader_ranks_only_the_articles_they_may_read_through_a_grant_and_a_delete", "chunk::rank_access::a_revoked_reader_stops_ranking_the_article"]
+- **Scenarios:** ["chunk::rank_access::a_reader_ranks_only_the_articles_they_may_read_through_a_grant_and_a_delete", "chunk::rank_access::a_revoked_reader_stops_ranking_the_article", "chunk::rank_access::a_protected_chunk_embedded_similarity_warns_that_a_filter_kept_it_off_the_index"]
 
-Under a local policy, with Alice's article about rivers and a public article about engines created with no identity, `limit: 2` returns both to Alice, hers first with similarity 1. `limit: 1` returns the public article, with similarity 0, to Bob and to a request with no identity, though Alice's article is nearer. Once Alice makes Bob a reader, `limit: 1` returns her article to Bob, and still the public one to a request with no identity. Once she deletes it, `limit: 1` returns the public article to Bob and to Alice. Once she removes Bob as a reader instead, `limit: 1` returns the public article to Bob again, and still hers to her.
+Under a local policy, with Alice's article about rivers and a public article about engines created with no identity, `limit: 2` returns both to Alice, hers first with similarity 1. `limit: 1` returns the public article, with similarity 0, to Bob and to a request with no identity, though Alice's article is nearer. Once Alice makes Bob a reader, `limit: 1` returns her article to Bob, and still the public one to a request with no identity. Once she deletes it, `limit: 1` returns the public article to Bob and to Alice. Once she removes Bob as a reader instead, `limit: 1` returns the public article to Bob again, and still hers to her. On that collection the ranking runs through the article's chunks behind the read check, not through the collection's vector index, and the query warns `VECTOR_INDEX_UNUSED` with reason `filter` for `body_v`.
 
 # `defra.chunk.rank.own_app`: A chunk its own app check refuses never scores its article
 
@@ -903,6 +918,13 @@ A COSINE index holds no entry for a vector with no usable direction: one that is
 - **Scenarios:** ["chunk::rank_metric::a_dot_product_index_ranks_by_dot_product"]
 
 With `@index(vector: {dimensions: 3, hnsw: {metric: DOT}})` on `body_v`, an article about rivers and rivers ranks above one about rivers, with similarities 2 and 1.
+
+# `defra.chunk.rank.stored_values`: Chunk similarity scores the stored `Float32` values
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_stored_values::chunk_similarity_scores_stored_float32_values"]
+
+`SIMILARITY` on a chunk collection's `[Float32!]` embedding and on the article ranked by its chunks reads each element as the 32-bit value the field stores, as it does on a single-vector field (`defra.query.simple.similarity.stored_values`). A chunk embedding stored as `[0.1, 0, 0]` scored against `[1, 0, 0]` under `DOT` gives the article and its passage `0.10000000149011612`, not `0.1`.
 
 # `defra.chunk.rank.wrong_length`: A query vector of the wrong length fails
 

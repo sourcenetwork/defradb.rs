@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use super::{normalized_embedding_url, with_deadline, Client};
+use super::Client;
+#[cfg(feature = "embedding-http")]
+use super::{normalized_embedding_url, with_deadline};
 
 /// `text` limited to at most `tokens` UTF-8 bytes, cut only between characters:
 /// the cut a refused text gets before it is sent again.
@@ -49,6 +51,23 @@ pub enum ReportedLimit {
 /// Ollama feeds in `model_info` from `/show`. A provider that does not report
 /// a limit, or is unavailable, leaves the caller on the limit the refusal
 /// names or none.
+///
+/// Without the `embedding-http` feature there is no client to ask, so every
+/// provider is unreachable.
+#[cfg(not(feature = "embedding-http"))]
+pub async fn reported_embedding_input_limit(
+    _client: &Client,
+    _provider: &str,
+    _url: &str,
+    _model: &str,
+    _api_key: &str,
+    _timeout: Duration,
+) -> ReportedLimit {
+    ReportedLimit::Unreachable
+}
+
+/// The input limit a provider reports for `model`, when it reports one.
+#[cfg(feature = "embedding-http")]
 pub async fn reported_embedding_input_limit(
     client: &Client,
     provider: &str,
@@ -115,6 +134,7 @@ pub async fn reported_embedding_input_limit(
 
 /// One request the limit probe makes: how a provider's model metadata is
 /// asked for a model's input limit.
+#[cfg(feature = "embedding-http")]
 enum Probe {
     Get(String),
     /// The endpoint, and the body of its `POST`.
@@ -123,6 +143,7 @@ enum Probe {
 
 /// How `provider`'s model metadata is asked for a model's input limit. A
 /// provider with no metadata endpoint has none.
+#[cfg(feature = "embedding-http")]
 fn probe_endpoints(provider: &str, base: &str, model: &str) -> Vec<Probe> {
     match provider {
         "openai" => vec![
@@ -140,10 +161,12 @@ fn probe_endpoints(provider: &str, base: &str, model: &str) -> Vec<Probe> {
 
 /// A status the embedding request itself would send again: a request
 /// timeout, rate limiting or a server error.
+#[cfg(any(feature = "embedding-http", test))]
 fn transient(status: u16) -> bool {
     matches!(status, 408 | 429) || (500..600).contains(&status)
 }
 
+#[cfg(any(feature = "embedding-http", test))]
 fn reported_limit_for_model(answer: &serde_json::Value, model: &str) -> Option<u32> {
     if let Some(entries) = answer.get("data").and_then(serde_json::Value::as_array) {
         return entries
@@ -161,6 +184,7 @@ fn reported_limit_for_model(answer: &serde_json::Value, model: &str) -> Option<u
     reported_limit(answer)
 }
 
+#[cfg(any(feature = "embedding-http", test))]
 fn reported_limit(answer: &serde_json::Value) -> Option<u32> {
     const NAMES: &[&str] = &[
         "max_input_tokens",
