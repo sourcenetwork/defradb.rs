@@ -276,8 +276,8 @@ pub fn eval_op(actual: &JsonValue, op: FilterOp, expected: &JsonValue) -> Result
             }
             Ok(true)
         }
-        FilterOp::And | FilterOp::Or | FilterOp::Not => Err(QueryError::internal(
-            "logical ops should be handled at top level",
+        FilterOp::And | FilterOp::Or | FilterOp::Not => Err(QueryError::invalid_filter(
+            "logical operator not allowed in a condition on one value",
         )),
     }
 }
