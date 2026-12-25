@@ -64,6 +64,13 @@ With `@index` on `age`, filtering `age: {_eq: 30}` over three docs reports `scan
 
 For a policy-backed collection, `@explain(type: execute)` reports `filterMatches`, `docFetches`, `fieldFetches`, `indexFetches` and scan `iterations` after the permission filter drops documents that matched the request filter and that document ACP hides. A caller with no relation to the only matching document sees zero matches and fetches; a caller whose request filter rejects every document still reports what the scan read. A one-to-many join over a policy-backed related collection counts the readable children its child plans read, including the index plan that decides a relation filter, and not the reads of children the caller may not read. An authenticated caller with the request's DAC bypass sees the document, its ordinary counters, and may read it or update or delete it through both plain and explained operations. An autocommit explained mutation runs as one batch attempt, so its DAC bypass and document checks use the attempt's transaction; an explained query or mutation in an explicit transaction uses that transaction and its bypass, and a mutation is discarded with it.
 
+# `defra.explain.execute.stored_field_fetches`: `fieldFetches` counts every stored field of a document a scan reads
+
+- **Parents:** ["go.explain.execute"]
+- **Scenarios:** ["query::unselected_fields::explain_counts_every_stored_field_of_a_partly_selected_document"]
+
+`fieldFetches` is the number of fields stored in the documents a scan read, as Go counts the key-value pairs it fetched, whether or not the query selects them: a `Memory { memory user_id embedding }` collection selecting only `user_id` over three documents reports `docFetches: 3` and `fieldFetches: 9`. A scan that decodes only the fields its query uses reports the same count.
+
 # `defra.explain.index_name`: Index scans name their index in Rust plans
 
 - **Parents:** ["defra"]
@@ -76,7 +83,7 @@ The Rust execution explain includes `indexName` on an index-backed `scanNode`. A
 - **Parents:** ["defra"]
 - **Scenarios:** ["explain.execute.vector_index_fetches.hnsw_search_counts_its_reads", "explain.execute.vector_index_fetches.flat_search_counts_its_reads", "explain.execute.vector_index_fetches.ivfflat_search_counts_its_reads", "explain.execute.vector_index_fetches.ivfpq_search_counts_its_reads", "explain.execute.vector_index_fetches.ssg_search_counts_its_reads", "explain.execute.vector_index_fetches.diskann_search_counts_its_reads", "query.simple.query-simple-with-similarity-on-vector-index-returns-k-nearest"]
 
-For a query routed to a vector index (`User(order: {_alias: {sim: DESC}}, limit: k)` selecting `sim: SIMILARITY(vector: {...})` on a field with `@index(vector: ...)`), `@explain(type: execute)` reports on the routed `scanNode` an `indexFetches` equal to the number of vector-index entries the search read from storage (graph nodes, inverted-list entries, codebooks, the index's metadata and pending entries), summed over every widening pass, the way a scalar index counts each entry it reads. With eight indexed documents and `limit: 2` it is at least 2 for every algorithm (`hnsw`, `flat`, `ivfflat`, `ivfpq`, `ssg`, `diskann`), and a larger page that needs more widening passes reports the reads from every pass. An empty index's failed advisory-metadata read and ordinary-metadata fallback count two fetches even though the scan falls back and does not name the index as serving the page. Go reports 1 for the whole search; the count is a measurement only and changes no query result. Plan explain (default and `simple`) does not report `indexFetches`.
+For a query routed to a vector index (`User(order: {_alias: {sim: DESC}}, limit: k)` selecting `sim: SIMILARITY(vector: {...})` on a field with `@index(vector: ...)`), `@explain(type: execute)` reports on the routed `scanNode` an `indexFetches` equal to the number of vector-index entries the search read from storage (graph nodes, inverted-list entries, codebooks, the index's metadata and pending entries), summed over every widening pass, the way a scalar index counts each entry it reads. With eight indexed documents and `limit: 2` it is at least 2 for every algorithm (`hnsw`, `flat`, `ivfflat`, `ivfpq`, `ssg`, `diskann`), and a larger page that needs more widening passes reports the reads from every pass. An empty index's failed advisory-metadata read and ordinary-metadata fallback count two fetches even though the scan falls back and does not name the index as serving the page. For a routed read under a document policy or app read validator, the permission filter redacts `indexFetches` to the entries of the rows the read check let through, as it does the scan's other counters; an unrouted protected read subtracts hidden reads as before. Go reports 1 for the whole search; the count is a measurement only and changes no query result. Plan explain (default and `simple`) does not report `indexFetches`.
 
 # `go.explain.execute.orphan`: Orphan node counters
 
@@ -465,6 +472,19 @@ After a successful response, the client may send another Start frame on the same
 - **Scope:** "document tests: go client only; branchable tests: go and C clients only"
 
 On a DAC-protected collection, verifying a doc's block as an identity without access fails with `missing permission`, while the owner verifies it; on a private `@branchable` collection the collection-level block (no docID) is verifiable only by an identity with read access to the collection object.
+
+# `defra.encryption`: Rust encryption behavior
+
+- **Parents:** ["defra"]
+
+Encryption behavior defined by the Rust node.
+
+# `defra.encryption.kms_topic_startup_retry`: A named pinc hub outage does not fail node startup
+
+- **Parents:** ["defra.encryption"]
+- **Scenarios:** ["p2p::kms::pubsub_transport::tests::a_named_hub_outage_does_not_fail_transport_construction", "net::hub_members::a_node_naming_only_a_hub_that_does_not_list_it_serves_local_queries", "encryption::peer_hub_recovery::a_peer_releases_keys_after_its_unavailable_hub_returns"]
+
+Creating the KMS pubsub transport registers its local routing topics synchronously. Joining the legacy encryption topic, the hybrid encryption topic and the node's response topic is best effort: when a named pinc hub does not confirm a join, the node still starts and retries each unconfirmed join in the background until a hub accepts it. Key release remains unavailable until the joins succeed. Stopping a node does not wait for hub recovery. This retry contract covers KMS topics only, not document replication topics.
 
 # `defra.encryption.peer.registered_identity`: A peer whose node identity the host registered fetches keys from a node with no identity
 

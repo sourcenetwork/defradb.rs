@@ -233,11 +233,12 @@ pub fn mint_manage_token(private_key_hex: &str, target_peer_id: &str) -> Result<
         .map_err(|e| crate::error::Error::InvalidIdentity(format!("invalid hex: {e}")))?;
     let id = super::super::raw_identity_from_key_bytes("manage", &key_bytes)?;
 
-    let token_bytes = identity::new_token(
+    let token_bytes = identity::new_token_with_format(
         &id,
         std::time::Duration::from_secs(15 * 60),
         Some(target_peer_id.to_string()),
         None,
+        identity::TokenFormat::FullKey,
     )
     .map_err(|e| {
         crate::error::Error::InvalidIdentity(format!("failed to mint manage token: {e}"))

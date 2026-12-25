@@ -20,9 +20,20 @@ refused. Also: an arrow whose relation the document does not carry (its field
 was null) never holds, and a name that is not an arrow (which acp-rs refuses
 in `create`) never admits anything.
 
+A document can also be linked to a further object after its create, through the
+relationship API. A link through a relation `create` follows files the document
+under that object, so it is decided as the create of a document carrying it: the
+new link stands in for whatever the document already holds in that relation, and
+its links in other relations stay. What must never happen: the object the
+document was created under vouches for another one, so a creator files the
+document under an object it has no right on. A link through any other relation is
+not this decision's business.
+
 Rust owner: `authorize_create` and `admits` in
 `crates/engine/acp/src/create_decision.rs`, over `RelationExpression` in
-`crates/building-blocks/zanzibar/src/expression/mod.rs`.
+`crates/building-blocks/zanzibar/src/expression/mod.rs`. For a later link:
+`followed_relations` and `authorize_create_through` in `create_decision.rs`, and
+`check_link` in `crates/engine/acp/src/zanzibar/acp/create_gate.rs`.
 -/
 namespace CreateDecision
 
@@ -130,5 +141,69 @@ theorem other_never_admits (check : String → String → Bool) (derived : List 
       admits check derived (.diff (.other n) e) = false := by
   -- Both reduce to `false` by definition.
   simp [admits]
+
+/-- Whether `create` follows relation `r` through some arrow. -/
+def follows (r : String) : Expr → Bool
+  -- An arrow follows its own relation.
+  | .arrow r' _ => r' == r
+  -- Any other name follows nothing.
+  | .other _ => false
+  -- A combination follows what either side follows.
+  | .union a b => follows r a || follows r b
+  | .inter a b => follows r a || follows r b
+  | .diff a b => follows r a || follows r b
+
+/-- The links a new link is decided on: itself, and the document's links in
+every other relation. The ones it already holds in the same relation are left
+out. -/
+def decidedOn (links : List Derived) (new : Derived) : List Derived :=
+  new :: links.filter (fun d => d.relation ≠ new.relation)
+
+/-- Whether `new` may be added to a document holding `links`: always when
+`create` does not follow its relation, else as a create over `decidedOn`. -/
+def linkAdmits (check : String → String → Bool) (links : List Derived)
+    (new : Derived) (e : Expr) : Bool :=
+  !follows new.relation e || admits check (decidedOn links new) e
+
+/-- Under `create: r->p`, a link through `r` is admitted exactly when the
+requester holds `p` on the object it names, whatever the document already
+links. -/
+theorem link_needs_its_own_object (check : String → String → Bool)
+    (links : List Derived) (r p target : String) :
+    linkAdmits check links ⟨r, target⟩ (.arrow r p) = check p target := by
+  -- Every other link of relation `r` was filtered out, so only `target` is
+  -- asked.
+  have none : (links.filter (fun d => d.relation ≠ r)).filter
+      (fun d => d.relation = r) = [] := by
+    simp [List.filter_filter, List.filter_eq_nil_iff]
+  simp [linkAdmits, follows, admits, decidedOn, none]
+
+/-- Deciding on the document's own links as well would be wrong: some document
+created under an object its creator holds would admit a link to one it does
+not. -/
+theorem an_existing_link_must_not_vouch :
+    ∃ (check : String → String → Bool) (links : List Derived) (new : Derived) (e : Expr),
+      admits check (new :: links) e = true ∧ linkAdmits check links new e = false :=
+  -- The creator holds `p` on "own" only.
+  ⟨fun _ target => target == "own", [⟨"r", "own"⟩], ⟨"r", "foreign"⟩, .arrow "r" "p",
+    by decide, by decide⟩
+
+/-- A link through a relation `create` does not follow is admitted. -/
+theorem other_relations_are_free (check : String → String → Bool)
+    (links : List Derived) (new : Derived) (e : Expr)
+    (free : follows new.relation e = false) :
+    linkAdmits check links new e = true := by
+  -- The first disjunct holds.
+  simp [linkAdmits, free]
+
+/-- A link `create` follows is admitted only when a create over the same links
+would be. -/
+theorem a_link_is_no_wider_than_a_create (check : String → String → Bool)
+    (links : List Derived) (new : Derived) (e : Expr)
+    (followed : follows new.relation e = true)
+    (admitted : linkAdmits check links new e = true) :
+    admits check (decidedOn links new) e = true := by
+  -- The first disjunct is false, so the second holds.
+  simpa [linkAdmits, followed] using admitted
 
 end CreateDecision

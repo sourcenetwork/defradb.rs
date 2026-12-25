@@ -8,6 +8,7 @@ mod mutation_selection;
 mod types;
 
 pub use cursor::{CursorAliases, CursorPageInfoFields, CursorParams};
+pub(crate) use filter::eval_op;
 pub use filter::{
     like_pattern_match, EnclosingArgument, Filter, FilterOp, FilterSource, PathStep,
     VariablePosition,

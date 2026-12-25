@@ -89,6 +89,7 @@ wakes nobody (`Red_CounterNoWake`).
 | Order within a collection | Commit-receipt order, for local writes and P2P merges alike: both register their events as ordered post-commit callbacks (`register_ordered_events`), which go out in receipt order. | `EventOrder.tla` `Ordered`, `INV_CommitOrder`; `crates/engine/storage/src/backends/regolith/event_order.rs` `a_later_receipt_waits_for_an_earlier_commit_still_in_flight`; `event_order.rs` `reversed_concurrent_receipts_dispatch_in_seq_order` |
 | Order across collections | Not stated: events carry no sequence number. | none |
 | Restart | Nothing survives: the bus is in memory and keeps no cursor. | `proofs/survey/events.md` (live-only) |
+| Shutdown | `Node::shutdown` closes the bus: a subscription an embedder still holds ends, so its `recv` returns `None`. | `crates/entry-points/defra-node/src/shutdown_bus_tests.rs` `shutdown_ends_a_subscription_the_embedder_still_holds` |
 | Resubscription | A new subscription sees only events published after it. Subscribe, then read state; reading first can miss an update. | `ChangeDelivery.tla` `Red_ReadBeforeSubscribe` |
 | Gap detection | The dropped counter, read with `check_and_reset_dropped()`. It is raised for every drop, but it wakes no reader: a reader that drained the buffer and read zero just before the count landed waits with nothing to wake it. | `crates/foundation/events/tests/unit/channel_bus.rs` `raw_overflow_recorded_after_a_drain_is_counted_but_wakes_no_reader`; `ChangeDelivery.tla` `Red_CounterNoWake` |
 | Combination | Not supported as the wake-up source of the pattern above. | `ChangeDelivery.tla` `Red_CounterNoWake` |
@@ -130,8 +131,8 @@ reads a client's own updates back. Go has no such header and ignores it.
 A GraphQL subscription whose root field is a plain collection selection reads one collection. When the stream
 opens it resolves that collection's stable ID, once, and from then on skips, before building the query, an
 update another collection published, so a node serving many idle streams pays no query for collections they do
-not read. A relation or `_join` selection still reads its root collection alone, and `_commits`, root aggregates
-and the journal's own fields name no collection, so they keep every update exactly as before. A view keeps every
+not read. A relation or nested `_join` selection still reads its root collection alone. An open `_commits`
+subscription keeps every update; query-only roots such as aggregates and journal fields are refused at open. A view keeps every
 update too: its rows come from its source query, whose writes carry the source's collection ID. The update's
 collection is read through `Update::observation_collection_id`; comparing `collection_id` would drop a chunk
 rebuild or a merge of the subscribed collection, whose `collection_id` is a version ID. Filtering needs the
@@ -161,13 +162,14 @@ plain `Select`, views included (`#4909`), and fails the subscription when the lo
 | Question | Answer | Evidence |
 |---|---|---|
 | Delivery | Durable, read by cursor. One row per document, however it arrived. In a collection with a `@policy`, a reader is handed only the rows of documents it may read that are neither deleted nor purged, through the update journal's gate (`Gate::admits`); in a `@chunk` collection, only the rows of chunks whose parent it may read and whose parent's current text uses them. | `reqs/defra/change-delivery.md` `defra.events.arrivals.visibility`, `defra.events.arrivals.chunk`; `tools/integration-test/tests/testo/subscription/delivery/arrivals.rs`, `tools/integration-test/tests/testo/chunk/journal_visibility.rs`; `crates/database/db/tests/read/arrival_transactions.rs` `rollback_is_atomic_and_duplicate_arrivals_do_not_advance`; `CommitOrderedAppend.tla` (regolith) |
-| Duplicates | None: the document is the once key, so a create racing a merge of it keeps one row. | `crates/database/db/tests/read/arrival_transactions.rs` `rollback_is_atomic_and_duplicate_arrivals_do_not_advance` |
-| Order within a collection | Commit order, dense cursors from 1. | `crates/database/db/tests/read/arrival_transactions.rs` `reversed_concurrent_commits_receive_cursors_in_commit_order` |
+| Duplicates | A create racing a merge of the same document keeps one row. A full truncate lets the same DocID arrive again at a new cursor. | `crates/database/db/tests/read/arrival_transactions.rs` `rollback_is_atomic_and_duplicate_arrivals_do_not_advance`; `defra.events.arrivals.retention` |
+| Order within a collection | Commit order, consecutive cursors from the oldest retained row. | `crates/database/db/tests/read/arrival_transactions.rs` `reversed_concurrent_commits_receive_cursors_in_commit_order` |
 | Order across collections | None: each collection has its own cursors. | none |
-| Restart | The journal and a saved cursor survive a reopen. Retention across truncate, purge, backup restore and `drop_all`: TBD. | `crates/database/db/tests/read/arrival_transactions.rs` `cursor_survives_database_reopen` |
-| Resubscription | A read is a snapshot: the stored rows it covers are a dense prefix up to `head`. The rows a reader is handed skip those of documents it may not read (see Gap detection). | `CommitOrderedAppend.tla` (regolith) snapshot prefix |
+| Restart | The journal and a saved cursor survive a reopen. Retention across backup restore and `drop_all`: TBD. | `crates/database/db/tests/read/arrival_transactions.rs` `cursor_survives_database_reopen` |
+| Retention | A full truncate removes arrivals through the head it reads, including in the collection's chunk journals. A filtered truncate, a delete or a purge keeps them. | `defra.events.arrivals.retention`; `tools/integration-test/tests/testo/subscription/delivery/arrivals.rs` |
+| Resubscription | A read with or without `docID` skips removed cursors before counting toward `limit`. If a full truncate left no rows, `next` is `head`. Visibility checks still apply to retained rows (see Gap detection). | `defra.events.arrivals.retention` |
 | Gap detection | The stored rows are dense; in a read without `docID`, a row missing from storage in the read range is an error, never skipped. A `docID` read takes each cursor from the document's once key and does not read the row, so it does not detect a missing row. The cursors a reader is handed are not: a row of a document it may not read, or of a deleted or purged document in a collection with a `@policy`, is passed silently and `next` moves past it (`arrivals::read`, `execute_arrivals_query`). A cursor past `head` fails with `arrival cursor is beyond this node's collection head` (a test through a client is TBD). | `crates/database/db/src/event/arrivals.rs` |
-| Combination | Read on wake-up, as the update journal. | `ChangeDelivery.tla` (as for the update journal) |
+| Combination | Read on wake-up. Arrivals announce documents, not removals. A full truncate sends no resync signal here: rebuild derived state from the collection after a truncate. | `defra.events.arrivals.retention` |
 
 ### Update journal (`_documentUpdates`)
 
