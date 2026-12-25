@@ -37,9 +37,9 @@ fn test_p2p_config() -> PincConfig {
 /// the KMS key exchange reach peers only through one.
 #[cfg(feature = "pinc-hub")]
 async fn hub() -> (String, edge::Task<()>) {
-    let seed = defra_pinc::generate_seed().expect("hub seed");
+    let seeds = defra_pinc::PeerSeeds::generate().expect("hub seed");
     let bind = std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
-    let mut config = crate::PincHubConfig::new(seed, bind);
+    let mut config = crate::PincHubConfig::new(seeds, bind);
     config.members = defra_pinc::PincAllowlistConfig::AcceptAll;
     let (ticket, _, task) = crate::spawn_pinc_hub(config, edge::testing::edge())
         .await

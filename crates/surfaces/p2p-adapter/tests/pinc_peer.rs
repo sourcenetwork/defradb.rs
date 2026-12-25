@@ -53,7 +53,7 @@ async fn start_peer_with_gate(
         Arc::new(acp::MemoryZanzibarStore::new()),
     ));
     let endpoint = PincEndpointConfig::new(
-        defra_pinc::generate_seed().expect("peer key"),
+        defra_pinc::PeerSeeds::generate().expect("peer key"),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     );
     let mut config = PincPeerConfig::new(endpoint, document_acp, edge::testing::edge());
@@ -413,7 +413,7 @@ async fn a_zero_governance_sweep_interval_is_refused_before_the_peer_starts() {
         Arc::new(acp::MemoryZanzibarStore::new()),
     ));
     let endpoint = PincEndpointConfig::new(
-        defra_pinc::generate_seed().expect("peer key"),
+        defra_pinc::PeerSeeds::generate().expect("peer key"),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     );
     let mut config = PincPeerConfig::new(endpoint, document_acp, edge::testing::edge());
@@ -520,7 +520,7 @@ async fn max_active_completions_reaches_the_started_peer() {
             Arc::new(acp::MemoryZanzibarStore::new()),
         ));
         let endpoint = PincEndpointConfig::new(
-            defra_pinc::generate_seed().expect("peer key"),
+            defra_pinc::PeerSeeds::generate().expect("peer key"),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         );
         let mut config = PincPeerConfig::new(endpoint, document_acp, edge::testing::edge());
@@ -550,7 +550,7 @@ struct SilentPeer {
 impl SilentPeer {
     async fn connected_to(peer: &PincPeer) -> Self {
         let config = PincEndpointConfig::new(
-            defra_pinc::generate_seed().expect("peer key"),
+            defra_pinc::PeerSeeds::generate().expect("peer key"),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         );
         let (transport, events, _replicators, task) =
@@ -649,7 +649,7 @@ async fn assert_sync_asks_within_the_limit(kind: SyncKind) {
             Arc::new(acp::MemoryZanzibarStore::new()),
         ));
         let endpoint = PincEndpointConfig::new(
-            defra_pinc::generate_seed().expect("peer key"),
+            defra_pinc::PeerSeeds::generate().expect("peer key"),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         );
         let mut config = PincPeerConfig::new(endpoint, document_acp, edge::testing::edge());

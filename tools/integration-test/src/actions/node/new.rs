@@ -588,9 +588,13 @@ impl Op for NewNode {
             pinc_max_topics: self.pinc_max_topics,
             publish_document_topics: self.publish_document_topics,
             pinc_hub_ca: self.pinc_hub_ca.as_ref().map(|ca| ca.as_str().into()),
-            peer_key: self
-                .peer_key_seed
-                .map(|seed| crate::scenario::identity::peer_key_seed(seed.into())),
+            peer_key: self.peer_key_seed.map(|seed| {
+                let seed = seed.into();
+                (
+                    crate::scenario::identity::peer_key_seed(seed),
+                    crate::scenario::identity::peer_ml_dsa_seed(seed),
+                )
+            }),
             without_hub: self.without_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.as_deref().cloned(),

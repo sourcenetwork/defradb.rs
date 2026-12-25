@@ -6,14 +6,14 @@ use std::time::{Duration, Instant};
 use cid::Cid;
 use multihash_codetable::{Code, MultihashDigest};
 
-use super::{connect, loopback, run, seed, TestNode};
+use super::{connect, loopback, run, TestNode};
 use crate::PincEndpointConfig;
 use p2p::transport::{FetchFailureCause, P2PTransport, TransportEvent};
 
 #[test]
 fn a_block_sync_a_provider_never_answers_times_out_at_the_configured_timeout() {
     run(async {
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(super::seeds(), loopback());
         config.max_connections = 8;
         config.block_sync_timeout = Duration::from_millis(300);
         let mut requester = TestNode::with_config(config).await;

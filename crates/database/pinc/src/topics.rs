@@ -833,7 +833,7 @@ mod tests {
     use p2p::transport::PeerId;
 
     fn signed_origin() -> (Keypair, PushLogBroadcast) {
-        let seed = crate::identity::hybrid_seed(&[3; 32]);
+        let seed = crate::identity::hybrid_seed(&crate::PeerSeeds::from_arrays([3; 32], [4; 32]));
         let key = Keypair::from_seed(IdentityAlg::Hybrid, seed.as_slice()).unwrap();
         let mut public_key = vec![0; IdentityAlg::Hybrid.public_key_len()];
         let len = key.public_key(&mut public_key).unwrap();

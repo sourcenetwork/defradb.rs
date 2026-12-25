@@ -971,6 +971,21 @@ impl Peerstore {
         txn.get(b"/p2p/local-peer-key").await
     }
 
+    /// Store the Ed25519 and ML-DSA-65 seeds of the node's peer key in one
+    /// transaction, so a crash never leaves one half to pair with another.
+    pub async fn set_local_peer_seeds(&self, ed25519: &[u8], ml_dsa: &[u8]) -> Result<()> {
+        let mut txn = self.store.new_txn(false).await?;
+        txn.set(b"/p2p/local-peer-key", ed25519).await?;
+        txn.set(b"/p2p/local-peer-ml-dsa-seed", ml_dsa).await?;
+        txn.commit().await
+    }
+
+    /// Load the node's ML-DSA-65 peer seed.
+    pub async fn get_local_peer_ml_dsa_seed(&self) -> Result<Option<Bytes>> {
+        let txn = self.store.new_txn(true).await?;
+        txn.get(b"/p2p/local-peer-ml-dsa-seed").await
+    }
+
     /// Public identity bound to an application-owned peer keyring.
     pub async fn get_local_peer_keyring_identity(&self) -> Result<Option<Bytes>> {
         let txn = self.store.new_txn(true).await?;
@@ -978,9 +993,9 @@ impl Peerstore {
     }
 
     /// Record keyring mode without storing any private key material.
-    pub async fn set_local_peer_keyring_identity(&self, public_key: &[u8]) -> Result<()> {
+    pub async fn set_local_peer_keyring_identity(&self, identity: &[u8]) -> Result<()> {
         let mut txn = self.store.new_txn(false).await?;
-        txn.set(b"/p2p/local-peer-keyring-identity", public_key)
+        txn.set(b"/p2p/local-peer-keyring-identity", identity)
             .await?;
         txn.commit().await
     }

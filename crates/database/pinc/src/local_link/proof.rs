@@ -291,8 +291,14 @@ mod tests {
     #[test]
     #[mantra_macros::req_test("defra.proximity.identity")]
     fn hybrid_link_proofs_bind_the_key_and_both_signature_halves() {
-        let a = crate::identity::PincIdentity::from_ed_seed(&[1; 32]).unwrap();
-        let b = crate::identity::PincIdentity::from_ed_seed(&[2; 32]).unwrap();
+        let a = crate::identity::PincIdentity::from_seeds(&crate::PeerSeeds::from_arrays(
+            [1; 32], [3; 32],
+        ))
+        .unwrap();
+        let b = crate::identity::PincIdentity::from_seeds(&crate::PeerSeeds::from_arrays(
+            [2; 32], [4; 32],
+        ))
+        .unwrap();
         let (a_id, b_id) = (a.keypair().node_id(), b.keypair().node_id());
         let sender = handshake(true, &[3; 32], &[4; 32], &a_id, &b_id);
         let receiver = handshake(false, &[4; 32], &[3; 32], &b_id, &a_id);

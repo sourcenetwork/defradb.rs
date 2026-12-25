@@ -89,8 +89,10 @@ pub struct HubArgs {
     )]
     pub diagnostics: Option<SocketAddr>,
 
-    /// The file holding the hub's 32-byte key, so its peer id survives a
-    /// restart. A missing file gets a new key (default: `<rootdir>/hub.key`).
+    /// The file holding the hub's 64-byte hybrid seed (Ed25519 then
+    /// ML-DSA-65), so its peer id survives a restart. A legacy 32-byte file is
+    /// upgraded once with an independent ML-DSA-65 seed; a missing file gets
+    /// both seeds (default: `<rootdir>/hub.key`).
     #[arg(long)]
     pub key_file: Option<PathBuf>,
 }
@@ -111,8 +113,8 @@ impl HubArgs {
             .key_file
             .clone()
             .unwrap_or_else(|| config.rootdir.join("hub.key"));
-        let seed = defra_pinc::load_or_generate_seed(Some(&key_file)).await?;
-        let mut hub_config = defra_pinc::HubConfig::new(seed, self.bind);
+        let seeds = defra_pinc::load_or_generate_seeds(Some(&key_file)).await?;
+        let mut hub_config = defra_pinc::HubConfig::new(seeds, self.bind);
         hub_config.public_addrs = self.public_addr.clone();
         let ws_tls = match (&self.ws_tls_cert, &self.ws_tls_key) {
             (Some(cert), Some(key)) => Some((cert.clone(), key.clone())),

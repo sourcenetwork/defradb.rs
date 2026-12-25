@@ -21,8 +21,10 @@ fn pinc_uses_the_application_keyring_identity_after_restart() -> Result<()> {
             )?);
             let key = crypto::generate_ed25519()?;
             keyring.set(keyring::PEER_KEY, key.raw())?;
+            keyring.set(keyring::PEER_ML_DSA_KEY, &[9u8; 32])?;
             let seed: [u8; 32] = key.raw()[..32].try_into()?;
-            let expected = defra_pinc::peer_id_from_seed(&seed)
+            let seeds = defra_pinc::PeerSeeds::from_arrays(seed, [9u8; 32]);
+            let expected = defra_pinc::peer_id_from_seeds(&seeds)
                 .map_err(|error| error.to_string())?
                 .to_string();
             for _ in 0..2 {

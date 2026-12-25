@@ -1,8 +1,9 @@
 ---- MODULE PincHybridIdentity ----
 \* The story, in plain words.
 \*
-\* A pinc node starts from one stored 32-byte peer seed and derives a hybrid
-\* identity: an Ed25519 half and an ML-DSA-65 half. Its public node id is a
+\* A pinc node starts from two separately stored 32-byte seeds and builds a
+\* hybrid identity: an Ed25519 half and an ML-DSA-65 half. Neither seed is
+\* derived from the other. Its public node id is a
 \* 32-byte value; a hybrid id is written as `04.` followed by 64 lowercase
 \* hex characters, while an older Ed25519 id is the bare 64 hex characters of
 \* its public key. Valid P-256 (02.) and ML-DSA-65 (03.) ids are outside
@@ -28,9 +29,10 @@
 \* computed by the modeled key, length, mismatch-first, and both-half checks,
 \* not by free input booleans.
 \*
-\* The independent-ML-DSA-seed property for a stolen Ed25519 seed is the W1
-\* follow-up tracked separately by #4443; this model binds the verification
-\* path in the current code and leaves seed separation to that proof.
+\* A thief may steal the stored Ed25519 seed and try to compute the ML-DSA-65
+\* seed from it. That must never give the seed the node really uses.
+\* Rust: identity.rs PincIdentity::from_seeds, hybrid_seed; seed.rs PeerSeeds,
+\* load_or_generate_seeds.
 
 EXTENDS Naturals, FiniteSets, Sequences
 
@@ -54,7 +56,8 @@ FaultNames == {
   "NoKeyBinding",
   "NoLegacyBinding", "SkipKeyLength", "SkipSigLength", "LengthFirst",
   "SkipEdProof", "SkipHybridProof", "DropPrefix", "AllowUpper", "AllowShort",
-  "RestartDrift", "ParseFirst", "SkipSender", "SkipPresence", "AllowBadTag"
+  "RestartDrift", "ParseFirst", "SkipSender", "SkipPresence", "AllowBadTag",
+  "DerivedSeed"
 }
 
 Fault(faults, name) == name \in faults
@@ -259,34 +262,52 @@ Inputs == {
 }
 
 \* Remember each first start, even if another seed is loaded in between.
-Seeds == {1, 2}
-HybridIdentity(s) == [edSeed |-> s, mlDsaSeed |-> s * 17 + 1]
-VARIABLES input, outcome, seed, identity, first, encoded, decoded
-vars == <<input, outcome, seed, identity, first, encoded, decoded>>
+\* A stored pair is <<Ed25519 seed, ML-DSA-65 seed>>. The two pairs share the
+\* Ed25519 seed, so only the ML-DSA-65 seed can tell their identities apart.
+Seeds == {<<1, 1>>, <<1, 2>>}
+\* The other stored pair.
+Other(s) == CHOOSE t \in Seeds : t # s
+\* The value anyone who knows an Ed25519 seed can compute from it.
+DerivedMlDsa(ed) == ed * 17 + 1
+\* The identity keeps both stored halves; the fault derives the second one.
+HybridIdentity(s) ==
+  [edSeed |-> s[1],
+   mlDsaSeed |-> IF Fault(Faults, "DerivedSeed") THEN DerivedMlDsa(s[1]) ELSE s[2]]
+\* Stands for a pair the node has not started with yet.
+Unseen == [edSeed |-> 0, mlDsaSeed |-> 0]
+\* `guessed` holds the ML-DSA-65 seeds a thief computed from stolen Ed25519 seeds.
+VARIABLES input, outcome, seed, identity, first, encoded, decoded, guessed
+vars == <<input, outcome, seed, identity, first, encoded, decoded, guessed>>
 TypeOK ==
   /\ Faults \subseteq FaultNames
   /\ input \in Inputs /\ seed \in Seeds
   /\ outcome \in {i.expected : i \in Inputs}
-  /\ first \in [Seeds -> {HybridIdentity(s) : s \in Seeds} \cup {HybridIdentity(0)}]
+  /\ first \in [Seeds -> {HybridIdentity(s) : s \in Seeds} \cup {Unseen}]
+  /\ guessed \subseteq {DerivedMlDsa(s[1]) : s \in Seeds}
 
-\* Start with one observed identity; zero marks the unseen seed.
+\* Start with one observed identity; the other pair is unseen.
 Init ==
   \* Observe both codec directions on independently specified inputs.
   /\ encoded = <<NodeText(EdANode), NodeText(HybridANode)>>
   /\ decoded = [t \in {EdText, HybridText, Upper, Short, BadTag} |-> NodeFromText(t)]
   /\ input \in Inputs
   /\ outcome = Outcome(Faults, input)
-  /\ seed = 1 /\ identity = HybridIdentity(1)
-  /\ first = [s \in Seeds |-> IF s = 1 THEN identity ELSE HybridIdentity(0)]
+  /\ seed = <<1, 1>> /\ identity = HybridIdentity(<<1, 1>>)
+  /\ first = [s \in Seeds |-> IF s = <<1, 1>> THEN identity ELSE Unseen]
+  /\ guessed = {}
 
 \* Only a restart can trigger the drift regression.
 Start(s) ==
   /\ seed' = s
-  /\ identity' = IF Fault(Faults, "RestartDrift") /\ first[s] # HybridIdentity(0)
-                 THEN HybridIdentity(3 - s) ELSE HybridIdentity(s)
-  /\ first' = IF first[s] = HybridIdentity(0) THEN [first EXCEPT ![s] = identity'] ELSE first
-  /\ UNCHANGED <<input, outcome, encoded, decoded>>
-Next == \E s \in Seeds : Start(s)
+  /\ identity' = IF Fault(Faults, "RestartDrift") /\ first[s] # Unseen
+                 THEN HybridIdentity(Other(s)) ELSE HybridIdentity(s)
+  /\ first' = IF first[s] = Unseen THEN [first EXCEPT ![s] = identity'] ELSE first
+  /\ UNCHANGED <<input, outcome, encoded, decoded, guessed>>
+\* A thief takes the Ed25519 seed in use and computes what it can from it.
+StealEdSeed ==
+  /\ guessed' = guessed \cup {DerivedMlDsa(seed[1])}
+  /\ UNCHANGED <<input, outcome, seed, identity, first, encoded, decoded>>
+Next == (\E s \in Seeds : Start(s)) \/ StealEdSeed
 Spec == Init /\ [][Next]_vars
 
 \* Promise: every result matches the literal verdict, including error precedence.
@@ -300,4 +321,13 @@ INV_NodeIdEncoding ==
 
 \* Promise: a restart reproduces the identity observed on the first load.
 INV_StableIdentity == identity = first[seed]
+
+\* Promise: a stolen Ed25519 seed never gives the ML-DSA-65 seed in use.
+INV_NoMlDsaFromStolenEdSeed == identity.mlDsaSeed \notin guessed
+
+\* Promise: two started pairs that differ only in the ML-DSA-65 seed have
+\* different identities.
+INV_DifferentMlDsaChangesIdentity ==
+  \A s, t \in Seeds :
+    (s[2] # t[2] /\ first[s] # Unseen /\ first[t] # Unseen) => first[s] # first[t]
 ====

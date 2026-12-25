@@ -16,13 +16,12 @@ hybrid origin that omits its public key is refused. Local-link proofs have the
 exact legacy 64-byte size or the hybrid 5,357-byte size (1,984-byte key then
 3,373-byte signature), so a shortened hybrid proof cannot become a legacy one.
 
-Rust anchors: `crates/database/pinc/src/identity.rs` `PincIdentity::from_ed_seed`,
-`hybrid_seed`, `peer_id_from_seed`; `crates/database/pinc/src/serve.rs`
+Rust anchors: `crates/database/pinc/src/identity.rs` `PincIdentity::from_seeds`,
+`hybrid_seed`, `peer_id_from_seeds`; `crates/database/pinc/src/serve.rs`
 `verify_signed_sender`; `crates/database/pinc/src/topics.rs`
 `authenticate_origin`, `verify_origin`; `crates/database/pinc/src/local_link/proof.rs`
-`Handshake::check`. Cryptographic primitive soundness, BLAKE3 collision
-resistance and the independent-seed property tracked by #4443 are boundaries
-or separate models.
+`Handshake::check`. Cryptographic primitive soundness and BLAKE3 collision
+resistance are boundaries.
 -/
 
 namespace PincHybridIdentity
@@ -235,24 +234,35 @@ theorem mismatched_legacy_public_key_is_refused (claimed : NodeId)
                     signature := signature } = false := by
   simp [acceptsOrigin, verifyOrigin, verifyNode, doesNotMatch]
 
-/-- Two starts with the same stored seed derive the same hybrid identity. -/
+/-- A hybrid identity named by two separately stored seeds. -/
 structure Identity where
   ed25519Seed : Nat
-  mlDsaInput : String × Nat
+  mlDsa65Seed : Nat
   deriving DecidableEq, Repr
 
-def contextTag : String := "defradb/pinc/hybrid-ml-dsa-65-seed/v1"
+/-- `PincIdentity::from_seeds`: both stored seeds are used as given. -/
+def hybridIdentity (ed25519 mlDsa65 : Nat) : Identity :=
+  { ed25519Seed := ed25519, mlDsa65Seed := mlDsa65 }
 
-def hybridIdentity (seed : Nat) : Identity :=
-  { ed25519Seed := seed, mlDsaInput := (contextTag, seed) }
-
-theorem context_is_the_domain_separator (seed : Nat) :
-    (hybridIdentity seed).mlDsaInput.1 = "defradb/pinc/hybrid-ml-dsa-65-seed/v1" := by
+/-- Promise: two starts with the same stored pair have the same identity. -/
+theorem same_seeds_same_identity (firstEd firstMl secondEd secondMl : Nat)
+    (sameEd : firstEd = secondEd) (sameMl : firstMl = secondMl) :
+    hybridIdentity firstEd firstMl = hybridIdentity secondEd secondMl := by
+  cases sameEd
+  cases sameMl
   rfl
 
-theorem same_seed_same_identity (first second : Nat) (same : first = second) :
-    hybridIdentity first = hybridIdentity second := by
-  subst second
+/-- Promise: changing only the ML-DSA-65 seed changes the identity. -/
+theorem different_ml_dsa_seed_different_identity (ed firstMl secondMl : Nat)
+    (different : firstMl ≠ secondMl) :
+    hybridIdentity ed firstMl ≠ hybridIdentity ed secondMl := by
+  intro same
+  simp [hybridIdentity] at same
+  exact different same
+
+/-- Promise: the ML-DSA-65 seed is the stored one, whatever the Ed25519 seed. -/
+theorem independent_ml_dsa_seed_is_kept (ed mlDsa65 : Nat) :
+    (hybridIdentity ed mlDsa65).mlDsa65Seed = mlDsa65 := by
   rfl
 
 end PincHybridIdentity

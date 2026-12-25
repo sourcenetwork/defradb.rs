@@ -1,12 +1,12 @@
 use crypto::Key;
 use identity::IdentityKeyType;
 use keyring::{
-    FileKeyring, Keyring, ENCRYPTION_KEY, PEER_KEY, PREVIOUS_ENCRYPTION_KEYS,
+    FileKeyring, Keyring, ENCRYPTION_KEY, PEER_KEY, PEER_ML_DSA_KEY, PREVIOUS_ENCRYPTION_KEYS,
     SEARCHABLE_ENCRYPTION_KEY,
 };
 
-use super::{add, add_identity, check, generate, remove_unusable, Existing};
-use crate::commands::wizard::step::KeyKind;
+use super::{add, add_identity, check, generate, inspect, remove_unusable, Existing};
+use crate::commands::wizard::step::{Held, KeyKind};
 
 const NODE_IDENTITY_KEY: &str = "node-identity-key";
 
@@ -237,6 +237,42 @@ fn a_stored_key_is_overwritten_when_told_to_replace_it() {
     .expect("replace");
 
     assert_eq!(keyring.get(ENCRYPTION_KEY).unwrap().as_slice(), [9u8; 32]);
+}
+
+#[test]
+fn replacing_the_peer_key_drops_the_ml_dsa_half_of_the_old_one() {
+    let (_dir, keyring) = keyring();
+    keyring.set(PEER_KEY, &[1u8; 64]).unwrap();
+    keyring.set(PEER_ML_DSA_KEY, &[2u8; 32]).unwrap();
+
+    assert!(generate(&keyring, KeyKind::Peer, Existing::Refuse).is_err());
+    assert_eq!(keyring.get(PEER_ML_DSA_KEY).unwrap().as_slice(), [2u8; 32]);
+    generate(&keyring, KeyKind::Peer, Existing::Replace).expect("replace");
+
+    assert!(matches!(
+        keyring.get(PEER_ML_DSA_KEY),
+        Err(keyring::Error::NotFound(_))
+    ));
+}
+
+#[test]
+fn a_malformed_ml_dsa_half_is_found_and_removed() {
+    let (_dir, keyring) = keyring();
+    let peer = crypto::generate_ed25519().expect("key");
+    keyring.set(PEER_KEY, peer.raw()).unwrap();
+    keyring.set(PEER_ML_DSA_KEY, &[2u8; 31]).unwrap();
+    assert_eq!(
+        inspect(&keyring, KeyKind::Peer).unwrap(),
+        Some(Held::Malformed)
+    );
+
+    remove_unusable(&keyring, KeyKind::Peer).expect("remove");
+
+    assert_eq!(keyring.get(PEER_KEY).unwrap().as_slice(), peer.raw());
+    assert!(matches!(
+        keyring.get(PEER_ML_DSA_KEY),
+        Err(keyring::Error::NotFound(_))
+    ));
 }
 
 #[test]

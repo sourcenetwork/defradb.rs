@@ -242,22 +242,28 @@ mod node {
             .get(keyring::PEER_KEY)
             .expect("the key is in the host keyring");
         assert_eq!(key.len(), 64);
-        assert_eq!(store.writes.load(Ordering::SeqCst), 1);
+        let ml_dsa = store
+            .keys
+            .get(keyring::PEER_ML_DSA_KEY)
+            .expect("the ML-DSA-65 seed is in the host keyring");
+        assert_eq!(ml_dsa.len(), 32);
+        assert_eq!(store.writes.load(Ordering::SeqCst), 2);
 
         let again = node_with(with_keyring(options(&path, &listen), &store));
         assert_eq!(peer_id(again), identity, "a restart keeps the identity");
         close(again);
         assert_eq!(
             store.writes.load(Ordering::SeqCst),
-            1,
+            2,
             "and writes no new key"
         );
 
         let other = tempfile::tempdir().unwrap();
         let other_path = cstr(&other.path().to_string_lossy());
+        let hybrid_key = [key.as_slice(), ml_dsa.as_slice()].concat();
         let from_key = node_with(NodeInitOptions {
-            p2p_private_key: key.as_ptr(),
-            p2p_private_key_len: key.len() as c_int,
+            p2p_private_key: hybrid_key.as_ptr(),
+            p2p_private_key_len: hybrid_key.len() as c_int,
             ..options(&other_path, &listen)
         });
         assert_eq!(
