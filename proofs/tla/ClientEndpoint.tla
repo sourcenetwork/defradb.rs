@@ -2,14 +2,15 @@
 \* A client checks its endpoint before authentication can contact the node.
 \* A typo must not downgrade an identity-bearing request to plain HTTP.
 \* Rust: crates/entry-points/cli/src/commands/client/http_client/mod.rs
-\* validate_endpoint (the scheme, host and suffix checks);
+\* client_endpoint (the scheme, host, suffix, credentials and transport checks);
 \* crates/entry-points/cli/src/commands/client/mod.rs ClientArgs::execute
 \* (validation before identity setup), get_url and has_url_scheme (a supplied
 \* scheme is kept, never rewritten);
 \* crates/entry-points/cli/src/commands/client/p2p/manage.rs
 \* ManageTarget::resolve (the same check for its own identity).
 EXTENDS TLC
-\* Negative controls omit either the scheme or host check.
+\* Each RED configuration turns off one of these checks: the scheme, the host, the
+\* suffix, keeping the given scheme, the transport, or the credentials.
 CONSTANTS CheckScheme, CheckHost, CheckSuffix, PreserveScheme, CheckTransport, CheckCredentials
 \* Record the parsed endpoint and whether authentication has been reached.
 VARIABLES scheme, host, suffix, phase, signed, loopback, credentials

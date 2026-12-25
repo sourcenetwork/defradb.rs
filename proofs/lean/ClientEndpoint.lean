@@ -1,5 +1,5 @@
 /- Client endpoints must be HTTP or HTTPS with a host before a request can
-   carry credentials. Models client::http_client::validate_endpoint in
+   carry credentials. Models client::http_client::client_endpoint in
    crates/entry-points/cli/src/commands/client/http_client/mod.rs.
    URL parsing supplies the host observation; this proof does not parse URLs. -/
 namespace ClientEndpoint
@@ -31,10 +31,6 @@ theorem supported_hosts_are_accepted :
     accepts .http true = true ∧ accepts .https true = true := by
   -- Each supported branch returns the present-host observation.
   exact ⟨rfl, rfl⟩
-
-end ClientEndpoint
-
-namespace ClientEndpoint
 
 -- A query or fragment changes where a raw appended API path goes.
 def acceptsBase (scheme : Scheme) (hasHost hasSuffix : Bool) : Bool :=

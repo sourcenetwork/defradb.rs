@@ -107,6 +107,22 @@ fn a_managed_peer_identity_is_refused_over_remote_http() {
 
 #[test]
 #[mantra_macros::req_test("defra.cli.client.url")]
+fn a_named_identity_is_refused_over_remote_http() {
+    // A missing name would fail first if the endpoint were checked too late.
+    let output = client(
+        "http://192.0.2.1:9185",
+        &["--identity-name", "missing", "collection", "describe"],
+    );
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("identity requires HTTPS outside loopback"),
+        "{error}"
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.client.url")]
 fn unsupported_schemes_are_refused_before_authentication() {
     for endpoint in [
         "htps://127.0.0.1:9",

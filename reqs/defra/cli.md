@@ -177,7 +177,7 @@ A `--member` that is not a peer id fails the start, exit code 1, before an addre
 # `defra.cli.client.url`: Client `--url` accepts an HTTP URL or a bare socket address
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["node::client_url::client_commands_accept_http_urls", "node::client_url::every_spelling_of_a_node_url_reaches_the_node_with_a_valid_token", "node::client_url::unsupported_schemes_are_refused_before_authentication", "node::client_url::a_managed_peer_identity_is_refused_over_remote_http", "client_tests::client_bare_address_loads_and_gets_http_scheme", "client_tests::a_client_url_replaces_the_configured_address", "client_tests::start_url_still_requires_a_socket_address"]
+- **Scenarios:** ["node::client_url::client_commands_accept_http_urls", "node::client_url::every_spelling_of_a_node_url_reaches_the_node_with_a_valid_token", "node::client_url::unsupported_schemes_are_refused_before_authentication", "node::client_url::a_managed_peer_identity_is_refused_over_remote_http", "node::client_url::a_named_identity_is_refused_over_remote_http", "client_tests::client_bare_address_loads_and_gets_http_scheme", "client_tests::a_client_url_replaces_the_configured_address", "client_tests::start_url_still_requires_a_socket_address"]
 
 `defradb --url <endpoint> client ...` accepts both `http://127.0.0.1:9185` and `127.0.0.1:9185`. A URL with a scheme is used as the client endpoint; a bare socket address gets `http://` unless TLS is configured, when it gets `https://`. Every other command, such as `defradb --url http://127.0.0.1:9185 start`, still requires a socket address and refuses the URL with `invalid API address 'http://127.0.0.1:9185': invalid socket address syntax`.
 

@@ -133,7 +133,7 @@ fn a_client_url_replaces_the_configured_address() {
     let (config, url) = load_client_config(root.path(), "127.0.0.1:9185");
     assert_eq!(get_url(&config, url), "http://127.0.0.1:9185");
 
-    let cli = Cli::try_parse_from([
+    let mut cli = Cli::try_parse_from([
         "defradb",
         "--rootdir",
         root.path().to_str().unwrap(),
@@ -141,6 +141,8 @@ fn a_client_url_replaces_the_configured_address() {
         "node-identity",
     ])
     .expect("parse client command without --url");
+    // `DEFRA_API_ADDRESS` in the caller's environment fills this too.
+    cli.url = None;
     assert!(matches!(
         Config::load(&cli),
         Err(Error::InvalidApiAddress(address, _)) if address == "http://127.0.0.1:9"
