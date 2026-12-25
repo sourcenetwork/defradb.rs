@@ -262,7 +262,7 @@ impl Planner {
                         child_fk_field_name,
                         mapping.clone(),
                     )
-                    .with_child_index(&target_collection);
+                    .with_child_index(target_collection);
                     let direction = parent_order_for_child
                         .as_ref()
                         .and_then(|o| o.conditions.first())

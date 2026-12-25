@@ -232,6 +232,66 @@ fn a_many_to_one_filter_matches_only_readable_related_documents() {
     run(integration_test::scenario_id!(), actions);
 }
 
+/// Only a generated chunk collection reads its `source` relation through the
+/// stored parent ID. An ordinary relation of that name keeps the join and the
+/// check on its target.
+#[test]
+#[mantra_macros::req_test("defra.acp.relation_filters")]
+fn an_ordinary_relation_named_source_matches_only_readable_related_documents() {
+    let by_source = |id: &str, predicate: [&str; 2]| {
+        Text::concat([
+            Text::from(format!(
+                r#"query {{ Employee(filter: {{source: {{_docID: {{{}""#,
+                predicate[0]
+            )),
+            Text::reference(id),
+            Text::from(format!(r#""{}}}}}}}) {{ name }} }}"#, predicate[1])),
+        ])
+    };
+    let employee = |name: &str, company: &str| json!({ "name": name, "source": m::r(company) });
+    let mut actions = vec![
+        add_policy(),
+        add_collections(
+            "name: String source: Company",
+            "name: String employees: [Employee]",
+        ),
+        add_doc(
+            "Company",
+            json!({ "name": "Public Company" }),
+            None,
+            "public",
+        ),
+        add_doc(
+            "Company",
+            json!({ "name": "Private Company" }),
+            Some(OWNER),
+            "private",
+        ),
+        add_doc("Employee", employee("In public", "public"), None, "e0"),
+        add_doc("Employee", employee("In private", "private"), None, "e1"),
+    ];
+    for predicate in [["_eq: ", ""], ["_in: [", "]"]] {
+        for reader in [None, Some(OTHER)] {
+            actions.push(query_text(
+                reader,
+                by_source("private", predicate),
+                names("Employee", &[]),
+            ));
+            actions.push(query_text(
+                reader,
+                by_source("public", predicate),
+                names("Employee", &["In public"]),
+            ));
+        }
+        actions.push(query_text(
+            Some(OWNER),
+            by_source("private", predicate),
+            names("Employee", &["In private"]),
+        ));
+    }
+    run(integration_test::scenario_id!(), actions);
+}
+
 #[test]
 #[mantra_macros::req_test("defra.acp.relation_filters")]
 fn a_one_to_many_filter_matches_only_readable_related_documents() {
