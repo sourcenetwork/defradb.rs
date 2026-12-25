@@ -14,8 +14,10 @@ fn relation_case(id: &'static str, many: bool, exhaustive: bool) {
     } else {
         "{ User(filter: {name: {_eq: \"John\"}}) { name devices { model } } }"
     };
+    // An index on the ordered field makes the join read children first and scan for orphans.
+    let model_index = if exhaustive { "@index" } else { "" };
     let device = if many {
-        json!([{"model": "phone"}])
+        json!([{"model": "phone"}, {"model": "tablet"}])
     } else {
         json!({"model": "phone"})
     };
@@ -32,7 +34,7 @@ fn relation_case(id: &'static str, many: bool, exhaustive: bool) {
             sdl: format!(
                 r#"type User {{ name: String devices: {relation} }}
                    type Device @index({unique} includes: [{{field: "_ownerID"}}, {{field: "model"}}]) {{
-                           model: String owner: User @primary
+                           model: String {model_index} owner: User @primary
                        }}"#
             )
             .into(),
@@ -66,6 +68,16 @@ fn relation_case(id: &'static str, many: bool, exhaustive: bool) {
         }
         .into(),
     ];
+    if many {
+        actions.push(
+            AddDoc {
+                collection: "Device".into(),
+                doc_map: Some(json!({"model": "tablet", "owner": m::r("john")})),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
     if !exhaustive {
         actions.push(
             AddDoc {
@@ -80,6 +92,14 @@ fn relation_case(id: &'static str, many: bool, exhaustive: bool) {
         Request {
             request: query.into(),
             expected_data: expected,
+            common: Common {
+                unordered_documents: if many {
+                    vec!["/data/User/0/devices".into()]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            },
             ..Default::default()
         }
         .into(),
