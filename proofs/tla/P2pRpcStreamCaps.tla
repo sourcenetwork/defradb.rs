@@ -4,9 +4,12 @@
 \* subscription, a backup). Peers are strangers, so the node bounds how many it
 \* serves: per peer, so one peer cannot take everything, and in all, so many
 \* peers cannot either. Short and long streams are two protocols with their own
-\* bounds: a peer full of subscriptions can still ask a question. A stream takes a
-\* place in its peer's count first and then one in the total; if the total is
-\* full, it gives the first one back.
+\* bounds: a peer full of subscriptions can still ask a question. A client-signing
+\* session, which stays open while its caller signs, is a kind of long stream with
+\* bounds of its own, and the model's long kind stands for it as for the others.
+\* A stream takes a place in its peer's count first and then one in the total; if
+\* the total is full, it gives the first one back. A signing session takes both in
+\* one step, which is a case of the two steps here, and never waits for a place.
 \*
 \* What must never happen: a peer or all peers together hold more streams of a
 \* kind than allowed; a place stays taken after its stream ended; long streams
@@ -17,6 +20,10 @@
 \*     peer's place, then the total's) and StreamPlace (given back when dropped),
 \*     with DefraProtocol's bounds. The long streams' own are specified before
 \*     their code (#3705);
+\*   crates/surfaces/p2p-adapter/src/rpc/stream/sign_slots.rs SigningSlots::take
+\*     (a long kind's places, in one step) and SigningSlot (given back when
+\*     dropped, whatever ends the session), with its own bounds: four per peer and
+\*     32 in all;
 \*   crates/database/pinc/src/serve.rs Node::serve_stream (Ask, Answer: a stream past a
 \*     bound is reset with RESET_BUSY before its handler runs).
 EXTENDS Naturals

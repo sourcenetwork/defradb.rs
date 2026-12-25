@@ -45,7 +45,7 @@ pub(super) fn owner() -> Owner {
 
 impl Owner {
     /// A token that names `target` and lasts `seconds`.
-    fn token(&self, target: &str, seconds: u64) -> String {
+    pub(super) fn token(&self, target: &str, seconds: u64) -> String {
         let (peer, _) = defra_pinc::parse_public_peer_addr(target).unwrap();
         let token = identity::new_token(
             &self.identity,
@@ -57,7 +57,20 @@ impl Owner {
         String::from_utf8(token).unwrap()
     }
 
-    fn caller(&self) -> db::NacCaller {
+    /// The key the identity signs with, which is the key of its DID.
+    pub(super) fn signing(&self) -> defra_core::signing::SigningConfig {
+        let public = self.identity.public_key_bytes();
+        defra_core::signing::SigningConfig {
+            key_type: defra_core::signing::SigningKeyType::Ed25519,
+            private_key_bytes: self.identity.private_key_bytes(),
+            public_key_hex: hex::encode(&public),
+            public_key_bytes: public,
+            remote_signer: None,
+            signing_authorization: None,
+        }
+    }
+
+    pub(super) fn caller(&self) -> db::NacCaller {
         db::NacCaller {
             identity: Some(identity::Did::new(self.did.clone()).unwrap()),
             ..Default::default()
@@ -76,7 +89,7 @@ pub(super) async fn target(owner: &Owner) -> Node {
         .unwrap()
 }
 
-async fn plain(development: bool) -> Node {
+pub(super) async fn plain(development: bool) -> Node {
     Node::builder()
         .with_development(development)
         .with_pinc(test_p2p_config())
@@ -85,7 +98,10 @@ async fn plain(development: bool) -> Node {
         .unwrap()
 }
 
-async fn within<T>(waiting_for: &str, future: impl std::future::Future<Output = T>) -> T {
+pub(super) async fn within<T>(
+    waiting_for: &str,
+    future: impl std::future::Future<Output = T>,
+) -> T {
     edge::testing::edge()
         .timeout(DEADLINE, future)
         .await
@@ -104,14 +120,14 @@ async fn ends_with(mut stream: RpcSubscription, failure: Failure) {
         .is_none());
 }
 
-fn refused(error: CallError) -> Failure {
+pub(super) fn refused(error: CallError) -> Failure {
     match error {
         CallError::Refused(failure) => failure,
         other => panic!("answered {other:?}"),
     }
 }
 
-fn nac_off() -> Failure {
+pub(super) fn nac_off() -> Failure {
     Failure::new(403, NOT_SERVED)
 }
 

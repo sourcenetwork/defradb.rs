@@ -19,12 +19,20 @@
 \*     P2pRpcRequest's writes do);
 \*   - a write commits although NAC was off when it did.
 \*
-\* Specified before its code (#3703; built in #3705). It builds on
-\*   crates/database/db/src/stream/signing/waves.rs SigningWaves::answer (Answer:
-\*     the exact wave and its signatures are checked) and
-\*   crates/database/db/src/stream/signing/serve.rs serve (the session, which reads
-\*     the end of its stream while it waits: Cut).
-\* A session's end by its token or its 90 seconds is a Cut here.
+\* Built in the core and the P2P adapter (#4908; specified before its code in
+\* #3703). Where each step is:
+\*   Answer  crates/database/db/src/stream/signing/waves.rs SigningWaves::answer
+\*           (the exact wave and its signatures are checked, against the caller's
+\*           own key), reached from the stream's frames by
+\*           crates/surfaces/p2p-adapter/src/rpc/stream/sign_transport.rs inbound:
+\*           a stream carries its own frames only, so the stream is the session
+\*   Commit  the executor, run with the peer's context by
+\*           crates/surfaces/p2p-adapter/src/rpc/stream/sign_serve.rs run, which
+\*           asks node access control again as the caller
+\*   Cut     the same run: crates/database/db/src/stream/signing/serve.rs serve
+\*           reads the end of its stream while it waits, and run stops it when
+\*           the token ends, its 90 seconds pass, or the node stops
+\* A session's end by its token, its 90 seconds or the node stopping is a Cut here.
 EXTENDS Naturals
 
 \* "None" for the design; otherwise the one guard a RED config breaks:

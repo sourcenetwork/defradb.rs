@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
-/// The crates this family's models cover. What is specified but not served yet
-/// (#3705, #3706) is anchored on the code it builds on.
+/// The crates this family's models cover. Each model is anchored on the code
+/// that serves what it specifies, or on the code it builds on.
 pub(super) const CRATES: &str = "pinc, db, identity, p2p-adapter, defra-node, http, cli, ffi";
 
 pub(super) const PROPERTIES: &[Property] = &[
@@ -27,7 +27,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "P2P RPC",
         name: "INV_NothingSentUnauthorized / INV_EndSaysWhy / PROP_BlamesNacOnlyWhenOff / PROP_OpensOnlyAllowed / PROP_ExpiryEnds / PROP_NacOffEnds",
         axis: Tla,
-        anchor: "crates/database/db/src/stream/delivery/graphql.rs graphql; crates/database/db/src/stream/delivery/event_bus.rs events; crates/database/db/src/nac/watch.rs NacWatch; crates/database/db/src/nac/mod.rs NacManager; crates/database/db/src/nac/news.rs News; crates/database/db/src/nac/toggle.rs disable_as, re_enable_as; crates/surfaces/p2p-adapter/src/rpc/stream/ending.rs ends; crates/surfaces/p2p-adapter/src/rpc/stream/serve.rs serve, deliver; crates/surfaces/p2p-adapter/src/rpc/stream/open.rs open_stream",
+        anchor: "crates/database/db/src/stream/delivery/graphql.rs graphql; crates/database/db/src/stream/delivery/event_bus.rs events; crates/database/db/src/nac/watch.rs NacWatch; crates/database/db/src/nac/mod.rs NacManager; crates/database/db/src/nac/news.rs News; crates/database/db/src/nac/toggle.rs disable_as, re_enable_as; crates/surfaces/p2p-adapter/src/rpc/stream/ending.rs ends; crates/surfaces/p2p-adapter/src/rpc/stream/serve.rs serve_watch, deliver; crates/surfaces/p2p-adapter/src/rpc/stream/open.rs open_watch",
         model_ref: "MC_P2pRpcSubscription_{Green,Red_NoTimer,Red_LookFirst,Red_TellFirst,Red_SilentPurge,Red_ForgetOff,Red_LookNow,Red_OpenAnyway,Red_SilentEnd,Red_WrongReason,Red_StaleCopy,Red_FreshContext,Red_DroppedCaller}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -36,7 +36,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "P2P RPC",
         name: "INV_PeerCap / INV_TotalCap / INV_PlacesExact / INV_LongNeverBlocksCalls",
         axis: Tla,
-        anchor: "crates/database/pinc/src/stream_protocols.rs DefraProtocol, Registered, StreamPlace; crates/database/pinc/src/serve.rs serve_stream",
+        anchor: "crates/database/pinc/src/stream_protocols.rs DefraProtocol, Registered, StreamPlace; crates/database/pinc/src/serve.rs serve_stream; crates/surfaces/p2p-adapter/src/rpc/stream/sign_slots.rs SigningSlots, SigningSlot",
         model_ref: "MC_P2pRpcStreamCaps_{Green,Red_NoPeerCap,Red_NoTotal,Red_KeepFirst,Red_Leak,Red_OneTag,Red_OneTotal}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -45,16 +45,16 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "P2P RPC",
         name: "INV_OwnStream / INV_OwnKey / INV_NoCommitAfterCut / INV_CommitUnderNac",
         axis: Tla,
-        anchor: "crates/database/db/src/stream/signing/serve.rs serve; crates/database/db/src/stream/signing/waves.rs SigningWaves; crates/database/pinc/src/stream_protocols.rs StreamHandler",
+        anchor: "crates/database/db/src/stream/signing/serve.rs serve; crates/database/db/src/stream/signing/waves.rs SigningWaves; crates/surfaces/p2p-adapter/src/rpc/stream/sign_serve.rs run; crates/surfaces/p2p-adapter/src/rpc/stream/sign_transport.rs inbound; crates/database/pinc/src/stream_protocols.rs StreamHandler",
         model_ref: "MC_P2pRpcSigning_{Green,Red_BySessionId,Red_AnyKey,Red_LateAnswer,Red_NoRecheck}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
     Property {
         family: "P2P RPC",
-        name: "read4_prefix4 / readFrame_frame / readFrame_refuses_over_cap / decodeCall_encode / decodeCall_left_out / decodeCall_refuses_unknown / decodeCall_refuses_repeat / decodeFailure_refuses_unknown / decodeFailure_refuses_repeat / decodeAsk_encode / decodeFailure_encode / decodeFailure_left_out / decodeReply_encode / pieces_bounded / large_result_arrives / cut_result_is_none",
+        name: "read4_prefix4 / readFrame_frame / readFrame_refuses_over_cap / decodeCall_encode / decodeCall_left_out / decodeCall_refuses_unknown / decodeCall_refuses_repeat / decodeFailure_refuses_unknown / decodeFailure_refuses_repeat / decodeAsk_encode / decodeFailure_encode / decodeFailure_left_out / decodeReply_encode / pieces_bounded / large_result_arrives / cut_result_is_none / writeFrame_refuses_over_cap / writeFrame_reads_back / readItems_map_bytes / decodeNumbered_encode / decodeNumbered_refuses_unknown / decodeNumbered_refuses_repeat / a_wave_is_no_requester_message / signatures_are_no_reply",
         axis: Lean,
-        anchor: "crates/surfaces/p2p-adapter/src/rpc/frame.rs Call, Reply, Failure, write, read; crates/surfaces/p2p-adapter/src/rpc/serve.rs write_result; crates/surfaces/p2p-adapter/src/rpc/client.rs RpcClient; crates/database/pinc/src/wire.rs length_prefix; crates/database/pinc/src/serve.rs admit",
+        anchor: "crates/surfaces/p2p-adapter/src/rpc/frame.rs Call, Reply, Failure, write, read; crates/surfaces/p2p-adapter/src/rpc/sign_wire.rs Wave, Signatures, Ask; crates/surfaces/p2p-adapter/src/rpc/stream/sign_transport.rs sink; crates/surfaces/p2p-adapter/src/rpc/stream/sign_client.rs client_sign; crates/surfaces/p2p-adapter/src/rpc/serve.rs write_result; crates/surfaces/p2p-adapter/src/rpc/client.rs RpcClient; crates/database/pinc/src/wire.rs length_prefix; crates/database/pinc/src/serve.rs admit",
         model_ref: "P2pRpcFrame (lake build)",
         tiers: &[Boundary],
         bound_by: "",

@@ -22,15 +22,21 @@ the value a message is written as, and takes serde's own round trip of that
 value as given.
 
 Rust anchors: `crates/surfaces/p2p-adapter/src/rpc/frame.rs` `Call`, `Reply`,
-`Failure`, `write`, `read`; `crates/surfaces/p2p-adapter/src/rpc/serve.rs`
+`Failure`, `encode`, `write`, `read`;
+`crates/surfaces/p2p-adapter/src/rpc/sign_wire.rs` `Wave`, `Signatures`, `Ask`;
+`crates/surfaces/p2p-adapter/src/rpc/serve.rs`
 `write_result` (a result in pieces) and
 `crates/surfaces/p2p-adapter/src/rpc/client.rs` `RpcClient::call` (put back together); `crates/surfaces/p2p-adapter/src/rpc/stream/serve.rs` `deliver` and
-`write_item` (the replies of a stream, an item in pieces) and
+`crates/surfaces/p2p-adapter/src/rpc/stream/writing.rs` `write_item` (the replies
+of a stream, an item in pieces) and
 `crates/surfaces/p2p-adapter/src/rpc/stream/client.rs` `RpcSubscription::next`
 (put back together). The first frame of a stream is written by
 `crates/database/pinc/src/wire.rs` `length_prefix` and read, under the same cap,
-by `crates/database/pinc/src/serve.rs` `admit`. The messages to sign with, of an
-upload are specified here before their code.
+by `crates/database/pinc/src/serve.rs` `admit`. A signing stream's waves and
+their answers are written and read by
+`crates/surfaces/p2p-adapter/src/rpc/stream/sign_transport.rs` `sink` and `inbound`
+(the target) and `crates/surfaces/p2p-adapter/src/rpc/stream/sign_client.rs`
+`client_sign` (the caller); its response is a result in pieces.
 -/
 
 namespace P2pRpcFrame
@@ -96,6 +102,29 @@ theorem readFrame_refuses_over_cap (cap n : Nat) (next : List Nat)
   rw [read4_prefix4 _ _ h32]
   simp [hover]
 
+
+/-- The writer's check: a body past the cap is refused, as `encode` refuses it,
+and never cut. A frame within the cap is written whole. -/
+def writeFrame (cap : Nat) (body : List Nat) : Option (List Nat) :=
+  -- past the cap: nothing is written
+  if cap < body.length then none
+  -- within it: the whole frame
+  else some (frame body)
+
+/-- A body past the cap is refused by the writer, not cut to fit. -/
+theorem writeFrame_refuses_over_cap (cap : Nat) (body : List Nat) (hover : cap < body.length) :
+    writeFrame cap body = none := by
+  -- the check fails on the length
+  simp [writeFrame, hover]
+
+/-- A body within the cap is written whole, and the reader reads it back whole. -/
+theorem writeFrame_reads_back (cap : Nat) (body next : List Nat)
+    (hcap : body.length ≤ cap) (h32 : body.length < 4294967296) :
+    (writeFrame cap body).bind (fun written => readFrame cap (written ++ next)) =
+      some (body, next) := by
+  -- the check passes, and the frame reads back
+  simp [writeFrame, Nat.not_lt.mpr hcap, readFrame_frame cap body next hcap h32]
+
 /-! ## 3. Messages as values -/
 
 /-- The value a message is written as, before serde writes its CBOR bytes. -/
@@ -110,6 +139,8 @@ inductive Value where
   | bytes (b : List Nat)
   -- named fields
   | map (fields : List (String × Value))
+  -- a list of values
+  | list (items : List Value)
 
 /-- The value of a named field, if it is there. -/
 def field (fields : List (String × Value)) (name : String) : Option Value :=
@@ -244,6 +275,110 @@ theorem identity_not_a_field : "identity" ∉ callFields := by
   -- it is none of the four names
   decide
 
+/-! ## 4b. A wave and its answer -/
+
+/-- What a wave and the answer to it both carry: the wave's number and one byte
+string for each block, in the wave's order. A wave carries the blocks to sign, and
+the answer one signature for each. -/
+structure Numbered where
+  -- the number the target gave the wave, counted from 1
+  number : Nat
+  -- the byte strings, in order
+  items : List (List Nat)
+
+/-- The names a wave's or an answer's fields may have: the number, and the list's own name. -/
+def numberedFields (name : String) : List String :=
+  -- two fields
+  ["wave", name]
+
+/-- The byte strings as the list of values serde writes. -/
+def encodeItems (items : List (List Nat)) : Value :=
+  -- each one as raw bytes
+  .list (items.map Value.bytes)
+
+/-- Read the list back: every entry must be raw bytes. -/
+def readItems : List Value → Option (List (List Nat))
+  -- no entry left
+  | [] => some []
+  -- raw bytes, then the rest
+  | .bytes b :: rest => (readItems rest).map (b :: ·)
+  -- an entry of another kind is not a list of byte strings
+  | _ => none
+
+/-- A list of byte strings reads back as it was. -/
+theorem readItems_map_bytes (items : List (List Nat)) :
+    readItems (items.map Value.bytes) = some items := by
+  -- one entry at a time
+  induction items with
+  -- nothing to read
+  | nil => rfl
+  -- the first entry, then the rest
+  | cons b bs ih => simp [readItems, ih]
+
+/-- A wave or an answer as named fields: its number, and the list under `name`. -/
+def encodeNumbered (name : String) (m : Numbered) : Value :=
+  -- each field under its name
+  .map [("wave", .nat m.number), (name, encodeItems m.items)]
+
+/-- Read the two fields, wherever they are. -/
+def readNumbered (name : String) (fs : List (String × Value)) : Option Numbered :=
+  match field fs "wave", field fs name with
+  -- a number and a list of values
+  | some (.nat n), some (.list vs) => (readItems vs).map (fun items => ⟨n, items⟩)
+  -- one is missing or of another kind
+  | _, _ => none
+
+/-- Read a wave or an answer back; a field it does not know, or one given twice, refuses it. -/
+def decodeNumbered (name : String) : Value → Option Numbered
+  -- named fields: only known ones, each once
+  | .map fs =>
+    if onlyKnown (numberedFields name) fs && noRepeat fs then readNumbered name fs else none
+  -- not named fields
+  | _ => none
+
+/-- A wave or an answer reads back with its number and its byte strings in order. -/
+theorem decodeNumbered_encode (name : String) (hname : name ≠ "wave") (m : Numbered) :
+    decodeNumbered name (encodeNumbered name m) = some m := by
+  -- both fields are found under their names and read back
+  obtain ⟨n, items⟩ := m
+  have h1 : (name == "wave") = false := by simpa using hname
+  have h2 : ("wave" == name) = false := by
+    cases h : ("wave" == name)
+    · rfl
+    · exact absurd (beq_iff_eq.mp h).symm hname
+  have hfn : field [("wave", Value.nat n), (name, Value.list (items.map Value.bytes))] "wave" =
+      some (Value.nat n) := by
+    simp [field, List.find?]
+  have hfi : field [("wave", Value.nat n), (name, Value.list (items.map Value.bytes))] name =
+      some (Value.list (items.map Value.bytes)) := by
+    simp [field, List.find?, h2]
+  have hk : onlyKnown (numberedFields name)
+      [("wave", Value.nat n), (name, Value.list (items.map Value.bytes))] = true := by
+    simp [onlyKnown, numberedFields]
+  have hn : noRepeat [("wave", Value.nat n), (name, Value.list (items.map Value.bytes))] =
+      true := by
+    simp [noRepeat, h1]
+  simp only [encodeNumbered, encodeItems, decodeNumbered, hk, hn, Bool.and_self, if_true,
+    readNumbered, hfn, hfi, readItems_map_bytes, Option.map_some']
+
+/-- A wave or an answer with a field it does not know is refused. -/
+theorem decodeNumbered_refuses_unknown (name : String) (fs : List (String × Value))
+    (field' : String) (v : Value) (hin : (field', v) ∈ fs)
+    (hunknown : field' ∉ numberedFields name) : decodeNumbered name (.map fs) = none := by
+  -- the names check fails on that field
+  have h : onlyKnown (numberedFields name) fs = false := by
+    simp only [onlyKnown, List.all_eq_false]
+    exact ⟨(field', v), hin, by simpa using hunknown⟩
+  simp [decodeNumbered, h]
+
+/-- A wave or an answer that gives a field twice, such as two numbers, is refused. -/
+theorem decodeNumbered_refuses_repeat (name : String) (before between after : List (String × Value))
+    (field' : String) (v w : Value) :
+    decodeNumbered name (.map (before ++ (field', v) :: (between ++ (field', w) :: after))) =
+      none := by
+  -- the check for repeats fails
+  simp only [decodeNumbered, noRepeat_finds_repeat, Bool.and_false, Bool.false_eq_true, if_false]
+
 /-! ## 5. The target's messages -/
 
 /-- What became of a write that answered with an error. -/
@@ -274,8 +409,8 @@ inductive Reply where
   | done
   -- the operation failed
   | error (failure : Failure)
-  -- digests to sign
-  | wave (digests : Value)
+  -- blocks to sign, numbered
+  | wave (w : Numbered)
   -- a subscription is open
   | ready
   -- one change
@@ -380,7 +515,7 @@ def encodeReply : Reply → Value
   | .ok r => .map [("Ok", r)]
   | .chunk b => .map [("Chunk", .bytes b)]
   | .error f => .map [("Error", encodeFailure f)]
-  | .wave d => .map [("Wave", d)]
+  | .wave w => .map [("Wave", encodeNumbered "blocks" w)]
   | .data r => .map [("Data", r)]
   -- a kind without a content is its name
   | .done => .text "End"
@@ -395,7 +530,7 @@ def decodeReply : Value → Option Reply
     if kind = "Ok" then some (.ok v)
     else if kind = "Chunk" then (match v with | .bytes b => some (.chunk b) | _ => none)
     else if kind = "Error" then (decodeFailure v).map .error
-    else if kind = "Wave" then some (.wave v)
+    else if kind = "Wave" then (decodeNumbered "blocks" v).map .wave
     else if kind = "Data" then some (.data v)
     else none
   -- a name alone
@@ -411,7 +546,8 @@ def decodeReply : Value → Option Reply
 /-- Every reply reads back as the one sent, so no kind is taken for another. -/
 theorem decodeReply_encode (r : Reply) : decodeReply (encodeReply r) = some r := by
   -- one kind at a time
-  cases r <;> simp [encodeReply, decodeReply, decodeFailure_encode]
+  cases r <;> simp [encodeReply, decodeReply, decodeFailure_encode,
+    decodeNumbered_encode "blocks" (by decide)]
 
 /-! ## 6. The requester's messages -/
 
@@ -422,14 +558,14 @@ inductive Ask where
   | chunk (bytes : List Nat)
   -- the last piece was sent
   | done
-  -- the signatures of one wave
-  | signatures (s : Value)
+  -- the signatures of one wave, numbered
+  | signatures (s : Numbered)
 
 /-- A requester's message as a value, as a reply is written. -/
 def encodeAsk : Ask → Value
   -- a kind with a content is one field named after it
   | .chunk b => .map [("Chunk", .bytes b)]
-  | .signatures s => .map [("Signatures", s)]
+  | .signatures s => .map [("Signatures", encodeNumbered "signatures" s)]
   -- a kind without a content is its name
   | .done => .text "End"
 
@@ -438,7 +574,7 @@ def decodeAsk : Value → Option Ask
   -- one field: its name is the kind
   | .map [(kind, v)] =>
     if kind = "Chunk" then (match v with | .bytes b => some (.chunk b) | _ => none)
-    else if kind = "Signatures" then some (.signatures v)
+    else if kind = "Signatures" then (decodeNumbered "signatures" v).map .signatures
     else none
   -- a name alone
   | .text kind => if kind = "End" then some .done else none
@@ -448,7 +584,20 @@ def decodeAsk : Value → Option Ask
 /-- Every message of the requester reads back as the one sent. -/
 theorem decodeAsk_encode (a : Ask) : decodeAsk (encodeAsk a) = some a := by
   -- one kind at a time
-  cases a <;> simp [encodeAsk, decodeAsk]
+  cases a <;> simp [encodeAsk, decodeAsk, decodeNumbered_encode "signatures" (by decide)]
+
+/-- A wave is no message of the requester: the two directions never take each
+other's messages for their own. -/
+theorem a_wave_is_no_requester_message (w : Numbered) :
+    decodeAsk (encodeReply (.wave w)) = none := by
+  -- the kind's name is not one the requester has
+  simp [encodeReply, decodeAsk]
+
+/-- Signatures are no reply of the target. -/
+theorem signatures_are_no_reply (s : Numbered) :
+    decodeReply (encodeAsk (.signatures s)) = none := by
+  -- the kind's name is not one the target has
+  simp [encodeAsk, decodeReply]
 
 /-! ## 7. A large result in pieces -/
 
@@ -577,6 +726,29 @@ theorem neg_unchecked_repeats_accept_two_operations :
     by simp [readCall, readOptField, field, List.find?, readOptText],
     by simp [decodeCall, noRepeat]⟩
 
+/-- RED: a reader that does not check the names takes a wave that carries one more
+field, which the real one refuses. -/
+theorem neg_unchecked_names_accept_foreign_wave_field :
+    ∃ fs : List (String × Value), (readNumbered "blocks" fs).isSome ∧
+      (decodeNumbered "blocks" (.map fs)).isNone := by
+  -- a whole wave with one more field
+  exact ⟨[("wave", .nat 1), ("blocks", .list []), ("signer", .text "node")],
+    by simp [readNumbered, readItems, field, List.find?],
+    by simp [decodeNumbered, onlyKnown, numberedFields]⟩
+
+/-- RED: a writer that cuts a body to the cap instead of refusing it writes a frame that
+reads back as a different, shorter body. -/
+def cutFrame (cap : Nat) (body : List Nat) : List Nat :=
+  -- the first `cap` bytes only
+  frame (body.take cap)
+
+/-- RED: a wave cut to the cap reaches the reader as a shorter wave, with no sign of it. -/
+theorem neg_cut_wave_reads_as_shorter :
+    ∃ cap body, readFrame cap (cutFrame cap body) ≠ some (body, []) ∧
+      readFrame cap (cutFrame cap body) = some (body.take cap, []) := by
+  -- two bytes, a cap of one: one byte arrives
+  exact ⟨1, [1, 2], by decide, by decide⟩
+
 end P2pRpcFrame
 
 #print axioms P2pRpcFrame.read4_prefix4
@@ -604,3 +776,13 @@ end P2pRpcFrame
 #print axioms P2pRpcFrame.neg_cut_result_looks_whole
 #print axioms P2pRpcFrame.neg_unchecked_names_accept_identity
 #print axioms P2pRpcFrame.neg_unchecked_repeats_accept_two_operations
+#print axioms P2pRpcFrame.writeFrame_refuses_over_cap
+#print axioms P2pRpcFrame.writeFrame_reads_back
+#print axioms P2pRpcFrame.readItems_map_bytes
+#print axioms P2pRpcFrame.decodeNumbered_encode
+#print axioms P2pRpcFrame.decodeNumbered_refuses_unknown
+#print axioms P2pRpcFrame.decodeNumbered_refuses_repeat
+#print axioms P2pRpcFrame.a_wave_is_no_requester_message
+#print axioms P2pRpcFrame.signatures_are_no_reply
+#print axioms P2pRpcFrame.neg_unchecked_names_accept_foreign_wave_field
+#print axioms P2pRpcFrame.neg_cut_wave_reads_as_shorter

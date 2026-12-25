@@ -46,6 +46,7 @@ chrono = { version = "0.4", features = ["serde"], optional = true }
 cid = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 futures-lite = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
 kovan-map = { workspace = true, optional = true }
 kovan-queue = { workspace = true, optional = true }
 rapidhash = { workspace = true, optional = true }
@@ -61,6 +62,7 @@ web-time = { workspace = true, optional = true }
 db = { path = "../../database/db", default-features = false, features = ["machine-code"] }
 edge = { path = "../../foundation/edge", features = ["testing"] }
 crypto = { path = "../../foundation/crypto" }
+pinc.workspace = true
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
 data-encoding = "2"
@@ -90,6 +92,7 @@ pinc = [
     "dep:events",
     "dep:futures",
     "dep:futures-lite",
+    "dep:hex",
     "dep:kovan-map",
     "dep:kovan-queue",
     "dep:lens",

@@ -32,7 +32,7 @@ pub(super) fn on(node: &str, identity: Option<u64>) -> Common {
 }
 
 /// Two nodes that call, and the one that serves them.
-fn nodes(development: bool) -> Vec<Actions> {
+pub(super) fn nodes(development: bool) -> Vec<Actions> {
     nodes_with(development, NewNode::default())
 }
 
@@ -142,7 +142,7 @@ pub(super) fn holds(reader: Option<u64>, query: &str, data: Value) -> Actions {
     .into()
 }
 
-fn users(names: &[&str]) -> Value {
+pub(super) fn users(names: &[&str]) -> Value {
     let users: Vec<Value> = names.iter().map(|name| json!({ "name": name })).collect();
     json!({ "Users": users })
 }

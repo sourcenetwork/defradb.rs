@@ -1,18 +1,31 @@
-//! Subscriptions and the event stream over P2P, on `/defra/rpc-stream/0.1`.
+//! Subscriptions, the event stream and client signing over P2P, on
+//! `/defra/rpc-stream/0.1`.
 //!
-//! The caller sends a [`Call`](super::frame::Call) of a [`StreamOperation`] and
-//! keeps its send half open, sending nothing: the serving node ends the
-//! stream, and frees its place, as soon as that half closes. The node answers
-//! with [`Reply::Ready`](super::frame::Reply::Ready), the items, and
+//! The caller sends a [`Call`](super::frame::Call) of a [`StreamOperation`]. For
+//! a subscription or the event stream it keeps its send half open, sending
+//! nothing: the serving node ends the stream, and frees its place, as soon as
+//! that half closes. The node answers with
+//! [`Reply::Ready`](super::frame::Reply::Ready), the items, and
 //! [`Reply::Complete`](super::frame::Reply::Complete); a call it refuses gets
 //! one [`Reply::Error`](super::frame::Reply::Error) and nothing else.
 //! `proofs/tla/P2pRpcSubscription.tla` specifies when a stream ends.
+//!
+//! A client-signing call is a conversation: the node sends each
+//! [`Reply::Wave`](super::frame::Reply::Wave), the caller answers it with
+//! [`Ask::Signatures`](super::sign_wire::Ask::Signatures), and the node ends
+//! with the result as a call with one answer gets it. The stream is the
+//! session, and `proofs/tla/P2pRpcSigning.tla` specifies when it ends.
 
 mod client;
 mod ending;
 mod open;
 mod peer;
 mod serve;
+mod sign_client;
+mod sign_serve;
+mod sign_slots;
+mod sign_transport;
+mod writing;
 
 use std::time::Duration;
 
@@ -20,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 pub use client::{Item, RpcSubscription};
 pub(super) use serve::Streams;
+pub(super) use sign_slots::SigningSlots;
 
 /// How long a reader may take nothing before the stream is dropped: a frame
 /// write that waits this long resets the stream.
@@ -44,6 +58,25 @@ pub enum StreamOperation {
         #[serde(default)]
         event: Option<String>,
     },
+    /// One write the caller signs itself, block by block: a GraphQL mutation
+    /// and the caller's Ed25519 public key, hex-encoded, in the transaction the
+    /// call names when it names one.
+    ClientSign {
+        query: String,
+        #[serde(default)]
+        operation_name: Option<String>,
+        #[serde(default)]
+        variables: Option<serde_json::Value>,
+        public_key: String,
+    },
+}
+
+impl StreamOperation {
+    /// Whether the node refusing or losing this operation leaves a write
+    /// undecided, or ruled out.
+    pub(crate) fn may_write(&self) -> bool {
+        matches!(self, Self::ClientSign { .. })
+    }
 }
 
 #[cfg(test)]

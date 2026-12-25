@@ -14,8 +14,9 @@ use query::QueryLimits;
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use super::signer::{SessionSigner, Wave};
+use super::start::{check_start, StartRefusal};
 use super::waves::SigningWaves;
-use super::{Inbound, ServerFrame, SessionStart};
+use super::{Inbound, ServerFrame};
 use crate::stream::FrameError;
 
 /// The longest a session runs, however long its bearer lasts.
@@ -69,53 +70,6 @@ pub enum SessionEnd {
 pub trait SignedAdmission<Check>: Fn() -> Check {}
 
 impl<X, Check> SignedAdmission<Check> for X where X: Fn() -> Check {}
-
-/// Whether the session may run `start`: one unencrypted create of one or
-/// more documents, or one update or delete of a single document.
-fn accepted_mutation(start: &SessionStart, limits: QueryLimits) -> bool {
-    let variables = match &start.variables {
-        Some(serde_json::Value::Object(map)) => {
-            Some(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        }
-        None => None,
-        _ => return false,
-    };
-    let Ok(query::query_parse::ParsedOperation::Mutation {
-        mutations,
-        explain: None,
-        ..
-    }) = query::query_parse::parse_request_with_limits(
-        &start.query,
-        variables.as_ref(),
-        start.operation_name.as_deref(),
-        limits,
-    )
-    else {
-        return false;
-    };
-    mutations.len() == 1
-        && mutations[0].encryption().is_none()
-        && match mutations[0].mutation_type {
-            query::MutationType::Add => !mutations[0].create_input.is_empty(),
-            query::MutationType::Update => {
-                super::update::single_document_target(&mutations[0]).is_some()
-                    && !mutations[0].update_input.is_empty()
-            }
-            query::MutationType::Delete => {
-                super::delete::single_document_target(&mutations[0]).is_some()
-            }
-            _ => false,
-        }
-}
-
-/// Why a session does not take the key its start names.
-///
-/// The key is Ed25519, in lowercase hex: the hex text is what every block the
-/// session signs records as its signer, and so what a created document's ID is
-/// made of, so one key has one spelling.
-#[derive(Debug, thiserror::Error)]
-#[error("the public key is not valid: client signing takes an Ed25519 public key in hex")]
-struct InvalidKey;
 
 /// Send one frame; `false` ends the session. A frame too large for the
 /// transport is answered with [`ServerFrame::MessageTooLarge`].
@@ -178,20 +132,18 @@ where
             _ => return SessionEnd::Closed,
         }
     };
-    if current_lifetime(expiration).is_none() || !accepted_mutation(&start, limits) {
+    if current_lifetime(expiration).is_none() {
         return SessionEnd::Closed;
     }
-    let Some(public) =
-        crypto::public_key_from_canonical_hex(crypto::KeyType::Ed25519, &start.public_key_hex)
-    else {
-        let refusal = QueryResponse::error(InvalidKey.to_string());
-        send(transport, ServerFrame::Response(refusal)).await;
-        return SessionEnd::Closed;
+    let public = match check_start(&start, caller, limits) {
+        Ok(public) => public,
+        Err(refusal @ StartRefusal::InvalidKey) => {
+            let refusal = QueryResponse::error(refusal.to_string());
+            send(transport, ServerFrame::Response(refusal)).await;
+            return SessionEnd::Closed;
+        }
+        Err(_) => return SessionEnd::Closed,
     };
-    let public: Arc<dyn crypto::PublicKey> = Arc::from(public);
-    if public.did().ok().as_deref() != Some(caller.as_str()) {
-        return SessionEnd::Closed;
-    }
     if !admission().await || current_lifetime(expiration).is_none() {
         return SessionEnd::Closed;
     }
