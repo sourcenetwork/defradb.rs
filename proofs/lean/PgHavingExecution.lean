@@ -90,6 +90,17 @@ def canonical : NumericKey → Int
 -- DISTINCT and GROUP BY cannot split an exact integer from its whole float.
 theorem numeric_key_agreement (value : Int) : canonical (.integer value) = canonical (.wholeFloat value) := by
   rfl -- Both carry the same exact integer key.
+-- A kept group stores the first spelling of its key and matches others by the canonical one.
+-- Rust: crates/database/pg-compat/src/handler/having/value.rs Identity.
+def keep (kept : List NumericKey) (next : NumericKey) : List NumericKey :=
+  if kept.any (fun known => canonical known == canonical next) then kept else kept ++ [next]
+-- Reading back the first key gives the value as the row held it, so a float stays a float.
+theorem first_key_keeps_its_type (key : NumericKey) : keep [] key = [key] := by
+  rfl -- Nothing was kept before, so the key is stored unchanged.
+-- Another spelling of the same number joins that group and does not change its key.
+theorem equal_number_joins (first next : NumericKey) (same : canonical first = canonical next) :
+    keep [first] next = [first] := by
+  simp [keep, same] -- The two canonical keys are equal, so nothing is added.
 -- A predicate has an unknown result when SQL null participates in comparison.
 inductive Truth where
   | yes | no | unknown -- Unknown is not the same as true or false.

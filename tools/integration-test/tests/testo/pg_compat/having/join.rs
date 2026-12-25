@@ -55,7 +55,7 @@ impl Session for Joined {
         rows(&mut client, &page, &[&[Some("Bob")], &[Some("Cara")]]).await?;
         rows(
             &mut client,
-            &format!("SELECT 1 / COUNT(*) {join} HAVING true LIMIT 0"),
+            &format!("SELECT 1 / COUNT(*) {join} WHERE p.name = 'nobody' HAVING true LIMIT 0"),
             &[],
         )
         .await?;
@@ -135,6 +135,19 @@ impl Session for Joined {
                 .filter_map(|row| row[0].as_deref())
                 .collect();
             assert_eq!(names, expected, "{condition}");
+        }
+        // A clause no plan applies is refused with or without parentheses.
+        for (clause, name) in [("FETCH FIRST 1 ROW ONLY", "FETCH"), ("FOR UPDATE", "FOR")] {
+            let grouped = format!("SELECT p.name {join} GROUP BY p.name HAVING COUNT(*)>0");
+            for text in [
+                format!("{grouped} {clause}"),
+                format!("({grouped} {clause})"),
+                format!("({grouped}) {clause}"),
+            ] {
+                let response = query(&mut client, &text).await?;
+                let message = format!("unsupported SQL: {name} is not supported in HAVING queries");
+                assert_eq!(response.error, Some(("42601".into(), message)), "{text}");
+            }
         }
         // Names resolve as in any other join: folded aliases and base names.
         rows(

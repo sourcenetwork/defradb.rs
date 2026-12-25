@@ -1,11 +1,13 @@
+use std::cmp::Ordering;
+
 use pgwire::api::Type;
-use pgwire::error::PgWireResult;
+use pgwire::error::{PgWireError, PgWireResult};
 use serde_json::Value;
 use sqlparser::ast::{BinaryOperator, UnaryOperator};
 
 use super::super::pg_error;
 use super::decimal::Decimal;
-use super::value::{arithmetic, cast_integer, compare, integer, truth};
+use super::value::{arithmetic, cast_integer, compare, integer, is_float, truth};
 
 #[derive(Clone, PartialEq)]
 pub(super) enum Expression {
@@ -82,14 +84,16 @@ impl Expression {
             | Self::Unary(UnaryOperator::Not, _) => Type::BOOL,
             Self::Binary(_, Eq | NotEq | Gt | GtEq | Lt | LtEq | And | Or, _) => Type::BOOL,
             Self::Binary(_, StringConcat, _) => Type::TEXT,
-            Self::Binary(a, _, b) => {
-                if a.datatype() == Type::FLOAT8 || b.datatype() == Type::FLOAT8 {
-                    Type::FLOAT8
-                } else {
-                    a.datatype()
-                }
-            }
-            Self::Unary(_, inner) => inner.datatype(),
+            Self::Binary(a, _, b) => match (a.datatype(), b.datatype()) {
+                (Type::FLOAT4, Type::FLOAT4) => Type::FLOAT4,
+                (a, b) if is_float(&a) || is_float(&b) => Type::FLOAT8,
+                // An operand of no known type, such as NULL, does not decide.
+                _ => Type::INT8,
+            },
+            Self::Unary(_, inner) => match inner.datatype() {
+                kind if is_float(&kind) => kind,
+                _ => Type::INT8,
+            },
             Self::Scalar(name, args) if name == "abs" => {
                 args.first().map(Self::datatype).unwrap_or(Type::TEXT)
             }
@@ -114,7 +118,7 @@ impl Expression {
         match self {
             Self::Literal(value) => Ok(value.clone()),
             Self::Decimal(decimal) => Ok(decimal.nearest.clone()),
-            Self::Column(index, _) => Ok(row[*index].clone()),
+            Self::Column(index, kind) => Ok(typed(row[*index].clone(), || kind.clone())),
             Self::Key(index, _) => Ok(keys[*index].clone()),
             Self::Aggregate(index, _) => Ok(aggregates[*index].clone()),
             Self::Binary(left, op, right) => {
@@ -136,16 +140,7 @@ impl Expression {
                     });
                 }
                 if matches!(op, Eq | NotEq | Gt | GtEq | Lt | LtEq) {
-                    let order = match (left.as_ref(), right.as_ref()) {
-                        (Self::Decimal(literal), _) if integer(&b).is_some() => {
-                            integer(&b).map(|value| literal.order_of(value).reverse())
-                        }
-                        (_, Self::Decimal(literal)) if integer(&a).is_some() => {
-                            integer(&a).map(|value| literal.order_of(value))
-                        }
-                        _ => compare(&a, &b)?,
-                    };
-                    let Some(order) = order else {
+                    let Some(order) = left.order(&a, right, &b)? else {
                         return Ok(Value::Null);
                     };
                     return Ok(match op {
@@ -206,23 +201,23 @@ impl Expression {
             Self::Case(operand, cases, otherwise) => {
                 let operand = operand
                     .as_ref()
-                    .map(|expression| evaluate(expression))
+                    .map(|expression| Ok::<_, PgWireError>((expression, evaluate(expression)?)))
                     .transpose()?;
                 for (condition, result) in cases {
-                    let condition = evaluate(condition)?;
+                    let value = evaluate(condition)?;
                     let applies = match &operand {
-                        Some(operand) => {
-                            compare(operand, &condition)?.is_some_and(|order| order.is_eq())
-                        }
-                        None => truth(&condition, "CASE")? == Some(true),
+                        Some((operand, compared)) => operand
+                            .order(compared, condition, &value)?
+                            .is_some_and(|order| order.is_eq()),
+                        None => truth(&value, "CASE")? == Some(true),
                     };
                     if applies {
-                        return evaluate(result);
+                        return Ok(typed(evaluate(result)?, || self.datatype()));
                     }
                 }
                 otherwise
                     .as_ref()
-                    .map(|expression| evaluate(expression))
+                    .map(|expression| Ok(typed(evaluate(expression)?, || self.datatype())))
                     .unwrap_or(Ok(Value::Null))
             }
             Self::Scalar(name, args) => {
@@ -230,7 +225,7 @@ impl Expression {
                     for expression in args {
                         let value = evaluate(expression)?;
                         if !value.is_null() {
-                            return Ok(value);
+                            return Ok(typed(value, || self.datatype()));
                         }
                     }
                     return Ok(Value::Null);
@@ -240,10 +235,6 @@ impl Expression {
                     .map(evaluate)
                     .collect::<PgWireResult<Vec<_>>>()?;
                 match name.as_str() {
-                    "coalesce" => Ok(args
-                        .into_iter()
-                        .find(|value| !value.is_null())
-                        .unwrap_or(Value::Null)),
                     _ if args.first().is_some_and(Value::is_null) => Ok(Value::Null),
                     "lower" => Ok(args[0]
                         .as_str()
@@ -281,14 +272,55 @@ impl Expression {
                         .into());
                 }
                 if *kind != Type::FLOAT8 {
-                    return cast_integer(&value, kind, matches!(**inner, Self::Decimal(_)));
+                    let literal = match inner.as_ref() {
+                        Self::Decimal(decimal) => Some(decimal),
+                        _ => None,
+                    };
+                    return cast_integer(&value, kind, literal);
                 }
-                let text = value
-                    .as_str()
-                    .map_or_else(|| value.to_string(), str::to_owned);
-                Ok(Decimal::parse(text.trim())?.nearest)
+                let text = match &value {
+                    Value::String(text) => text.trim().to_owned(),
+                    Value::Number(number) => number.to_string(),
+                    _ => {
+                        return Err(pg_error(
+                            "42846",
+                            "cannot cast value to double precision".into(),
+                        ))
+                    }
+                };
+                if text.parse::<f64>().is_err() {
+                    return Err(pg_error(
+                        "22P02",
+                        format!("invalid input syntax for type double precision: \"{text}\""),
+                    ));
+                }
+                Ok(Decimal::parse(&text)?.nearest)
             }
         }
+    }
+
+    /// How two evaluated operands order. A literal an `i64` cannot hold
+    /// compares with an integer by its exact position.
+    fn order(&self, a: &Value, other: &Self, b: &Value) -> PgWireResult<Option<Ordering>> {
+        match (self, integer(a), other, integer(b)) {
+            (Self::Decimal(literal), _, _, Some(value)) => {
+                Ok(Some(literal.order_of(value).reverse()))
+            }
+            (_, Some(value), Self::Decimal(literal), _) => Ok(Some(literal.order_of(value))),
+            _ => compare(a, b),
+        }
+    }
+}
+
+/// A read answers a whole float as an integer, and a CASE may mix the two.
+/// Arithmetic needs the value in the type its expression has.
+fn typed<F>(value: Value, kind: F) -> Value
+where
+    F: FnOnce() -> Type,
+{
+    match integer(&value) {
+        Some(whole) if is_float(&kind()) => (whole as f64).into(),
+        _ => value,
     }
 }
 
@@ -300,6 +332,8 @@ fn common_type<'expression>(expressions: impl Iterator<Item = &'expression Expre
         let next = expression.datatype();
         if next == Type::FLOAT8 || kind == Type::FLOAT8 {
             kind = Type::FLOAT8;
+        } else if next == Type::FLOAT4 || kind == Type::FLOAT4 {
+            kind = Type::FLOAT4;
         } else {
             kind = next;
         }

@@ -54,7 +54,7 @@ Window aggregates fail with SQLSTATE 42601 and `unsupported SQL: aggregate windo
 - **Parents:** ["defra"]
 - **Scenarios:** ["pg_compat::having_preserves_boolean_precedence_over_pg", "pg_compat::having::grouped_values_are_filtered_before_pagination"]
 
-HAVING preserves AND, OR, NOT, parentheses and SQL null truth. AND binds more tightly than OR. Comparisons support =, !=, <>, <, <=, > and >=. A non-Boolean predicate fails with SQLSTATE 42804 and `argument of HAVING must be type boolean`. An unsupported binary operator fails with SQLSTATE 42601 and `unsupported SQL: unsupported HAVING operator: <operator>`.
+HAVING preserves AND, OR, NOT, parentheses and SQL null truth. IN and BETWEEN, negated or not, follow the comparisons they stand for: a NULL in the list never matches and keeps NOT IN from holding. AND binds more tightly than OR. Comparisons support =, !=, <>, <, <=, > and >=. A non-Boolean predicate fails with SQLSTATE 42804 and `argument of HAVING must be type boolean`. An unsupported binary operator fails with SQLSTATE 42601 and `unsupported SQL: unsupported HAVING operator: <operator>`.
 
 LIKE and ILIKE return NULL for a NULL pattern without checking ESCAPE. For any other pattern, ESCAPE defaults to a backslash, and an empty ESCAPE turns quoting off. An ESCAPE longer than one character fails with SQLSTATE 22025 and `invalid escape string`, even when the value is NULL. Otherwise a NULL value returns NULL without matching. NOT keeps both NULL results. While matching, `%` stands for any sequence and `_` for one character. A pattern ending in its escape character fails with SQLSTATE 22025 and `LIKE pattern must not end with escape character`.
 

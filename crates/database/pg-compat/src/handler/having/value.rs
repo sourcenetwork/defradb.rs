@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
 
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
@@ -6,6 +7,7 @@ use serde_json::Value;
 use sqlparser::ast::BinaryOperator;
 
 use super::super::pg_error;
+use super::decimal::Decimal;
 
 pub(super) fn key(value: Value) -> Value {
     if let Value::Number(number) = &value {
@@ -22,6 +24,41 @@ pub(super) fn key(value: Value) -> Value {
         }
     }
     value
+}
+
+/// Values as SQL tells them apart: `1` and `1.0` are one key. The first
+/// spelling is kept, so reading a key back keeps its type.
+#[derive(Clone)]
+pub(super) struct Identity(pub Vec<Value>);
+
+impl PartialEq for Identity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self.0.iter().zip(&other.0).all(|pair| match pair {
+                (a @ Value::Number(_), b @ Value::Number(_)) => key(a.clone()) == key(b.clone()),
+                (a, b) => a == b,
+            })
+    }
+}
+
+impl Eq for Identity {}
+
+impl Hash for Identity {
+    fn hash<H>(&self, state: &mut H)
+    where
+        H: Hasher,
+    {
+        for value in &self.0 {
+            match value {
+                Value::Number(_) => key(value.clone()).hash(state),
+                value => value.hash(state),
+            }
+        }
+    }
+}
+
+pub(super) fn is_float(kind: &Type) -> bool {
+    matches!(*kind, Type::FLOAT4 | Type::FLOAT8)
 }
 
 pub(super) fn integer(value: &Value) -> Option<i128> {
@@ -80,7 +117,11 @@ pub(super) fn truth(value: &Value, context: &str) -> PgWireResult<Option<bool>> 
 
 /// Convert to an integer type, rounding as PostgreSQL does: a numeric literal
 /// away from zero at a half, a double to the even neighbour.
-pub(super) fn cast_integer(value: &Value, kind: &Type, literal: bool) -> PgWireResult<Value> {
+pub(super) fn cast_integer(
+    value: &Value,
+    kind: &Type,
+    literal: Option<&Decimal>,
+) -> PgWireResult<Value> {
     let (name, low, high) = match *kind {
         Type::INT2 => ("smallint", i16::MIN.into(), i16::MAX.into()),
         Type::INT4 => ("integer", i32::MIN.into(), i32::MAX.into()),
@@ -88,6 +129,7 @@ pub(super) fn cast_integer(value: &Value, kind: &Type, literal: bool) -> PgWireR
     };
     let out_of_range = || pg_error("22003", format!("{name} out of range"));
     let number = match value {
+        _ if literal.is_some() => literal.unwrap().rounded(),
         Value::String(text) => match text.trim().parse::<i128>() {
             Ok(number) => number,
             Err(_) => {
@@ -101,7 +143,6 @@ pub(super) fn cast_integer(value: &Value, kind: &Type, literal: bool) -> PgWireR
         Value::Number(number) => match (integer(value), number.as_f64()) {
             (Some(number), _) => number,
             // The cast saturates, so a huge double still fails the range.
-            (None, Some(float)) if literal => float.round() as i128,
             (None, Some(float)) => float.round_ties_even() as i128,
             (None, None) => return Err(out_of_range()),
         },

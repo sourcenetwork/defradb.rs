@@ -37,14 +37,38 @@ impl Budget {
 
     /// Retain `next` in place of `prior`, giving back what `prior` held.
     pub fn replace(&mut self, prior: Option<&Value>, next: &Value) -> PgWireResult<()> {
-        let held = prior.and_then(Value::as_str).map_or(0, str::len);
-        self.0 += held;
-        self.debit(next.as_str().map_or(0, str::len))
+        let mut left = usize::MAX;
+        if let Some(prior) = prior {
+            query::limits::debit_result_payload(&mut left, prior).map_err(|_| Self::exceeded())?;
+        }
+        self.0 += usize::MAX - left;
+        query::limits::debit_result_payload(&mut self.0, next).map_err(|_| Self::exceeded())
     }
 
     /// Charge one hash map entry and the values it owns.
     pub fn entry<T>(&mut self, values: &[Value]) -> PgWireResult<()> {
         self.debit(BUCKETS * (size_of::<T>() + 1))?;
         values.iter().try_for_each(|value| self.value(value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    #[mantra_macros::req_test("defra.postgres.aggregate.having.memory")]
+    fn a_kept_extreme_pays_for_its_whole_value() {
+        let large = json!({"k": "x".repeat(100_000)});
+        assert!(Budget(4096).replace(None, &large).is_err());
+        // Replacing it gives back exactly what it held.
+        let mut budget = Budget(200_000);
+        budget.replace(None, &large).unwrap();
+        assert!(budget.0 < 100_000);
+        budget.replace(Some(&large), &1.into()).unwrap();
+        let mut plain = Budget(200_000);
+        plain.replace(None, &1.into()).unwrap();
+        assert_eq!(budget.0, plain.0);
     }
 }

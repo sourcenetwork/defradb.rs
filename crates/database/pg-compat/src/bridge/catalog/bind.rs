@@ -321,6 +321,15 @@ fn row_count(value: &Value) -> Option<usize> {
     usize::try_from(text.parse::<i64>().ok()?).ok()
 }
 
+/// One `LIMIT` or `OFFSET` bound; `NULL` is no bound.
+pub(crate) fn row_bound(expr: &Expr, shape_only: bool) -> Option<Option<usize>> {
+    match window_operand(expr)? {
+        Value::Null => Some(None),
+        Value::Placeholder(_) if shape_only => Some(None),
+        value => row_count(value).map(Some),
+    }
+}
+
 /// The outermost `LIMIT`/`OFFSET`: an integer, `NULL`, or — for a prepared
 /// statement's shape — a placeholder later bound to one. Any other bound is
 /// refused, not dropped.
@@ -328,20 +337,13 @@ pub(super) fn row_window(
     query: &sqlparser::ast::Query,
     shape_only: bool,
 ) -> Option<(Option<usize>, Option<usize>)> {
-    let bound = |expr: &Expr| -> Option<Option<usize>> {
-        match window_operand(expr)? {
-            Value::Null => Some(None),
-            Value::Placeholder(_) if shape_only => Some(None),
-            value => row_count(value).map(Some),
-        }
-    };
     let limit = match query.limit.as_ref() {
         None => None,
-        Some(expr) => bound(expr)?,
+        Some(expr) => row_bound(expr, shape_only)?,
     };
     let offset = match query.offset.as_ref() {
         None => None,
-        Some(offset) => bound(&offset.value)?,
+        Some(offset) => row_bound(&offset.value, shape_only)?,
     };
     Some((limit, offset))
 }

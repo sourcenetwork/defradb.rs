@@ -18,10 +18,11 @@ use schema::{FieldDescription, FieldKind};
 use serde_json::Value;
 use sqlparser::ast::{Query, Select, SetExpr, TableFactor};
 
+use super::query_join::WorkSlice;
 use super::{pg_error, DefraQueryHandler};
 use crate::bridge::join::{alias_name, has_joins};
 use memory::Budget;
-use plan::Plan;
+use plan::{check_clauses, Plan};
 
 /// Rows asked for at once. The byte budget also bounds each page.
 const PAGE_ROWS: usize = 1000;
@@ -102,6 +103,7 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Vec<FieldInfo>> {
+        check_clauses(query)?;
         if has_joins(selected(query)?) {
             return self.describe_join_having(query, txn_id, caller).await;
         }
@@ -115,6 +117,7 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
+        check_clauses(query)?;
         // Every page reads one snapshot: the session's transaction, or a
         // read-only one that ends with this statement.
         let guard;
@@ -166,6 +169,7 @@ impl DefraQueryHandler {
             .join(" ");
         let fields = if fields.is_empty() { "_docID" } else { &fields };
         let mut after = String::new();
+        let mut slice = WorkSlice::default();
         loop {
             let graphql = if source.view {
                 format!("query {{ {table} {{ {fields} }} }}")
@@ -192,6 +196,7 @@ impl DefraQueryHandler {
             let data = response.data.unwrap_or_default();
             let page = if source.view { &data } else { &data["_cursor"] };
             for doc in page[table.as_str()].as_array().into_iter().flatten() {
+                slice.step().await;
                 let row = source
                     .inputs
                     .iter()

@@ -1,20 +1,21 @@
 use std::sync::Arc;
 
 use futures::stream;
-use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response};
+use pgwire::api::results::{FieldFormat, FieldInfo, QueryResponse, Response};
 use pgwire::error::{PgWireError, PgWireResult};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use serde_json::Value;
-use sqlparser::ast::{Expr, GroupByExpr, OrderByKind, Query, SelectItem, SetExpr};
+use sqlparser::ast::{Distinct, Expr, GroupByExpr, OrderByKind, Query, SelectItem, SetExpr};
 
 use super::aggregate::{Accumulator, Aggregate};
 use super::bind::{peel, unsupported, Binder};
 use super::expression::Expression;
 use super::memory::Budget;
-use super::value::{compare, key, truth};
+use super::value::{compare, truth, Identity};
 use super::Input;
-use crate::bridge::join::{alias_name, unsupported_page, JoinPlan};
-use crate::handler::query_join::WorkSlice;
+use crate::bridge::catalog::bind::row_bound;
+use crate::bridge::join::{alias_name, unsupported_page, validate_with, JoinPlan};
+use crate::handler::query_join::{JoinRowEncoder, WorkSlice};
 
 /// Groups keep the order their first rows arrived in.
 struct Group {
@@ -38,7 +39,93 @@ pub(super) struct Plan {
     skip: usize,
     take: usize,
     distinct: bool,
-    groups: RapidHashMap<Vec<Value>, Group>,
+    groups: RapidHashMap<Identity, Group>,
+}
+
+/// The query and those inside its parentheses, outermost first. Parentheses
+/// around the whole SELECT add clauses to its one page.
+fn layers(query: &Query) -> Vec<&Query> {
+    let mut layers = vec![query];
+    let mut query = query;
+    while let SetExpr::Query(inner) = query.body.as_ref() {
+        query = inner;
+        layers.push(query);
+    }
+    layers
+}
+
+/// Refuses every clause the plan does not apply, before anything is read.
+pub(super) fn check_clauses(query: &Query) -> PgWireResult<()> {
+    let select = super::selected(query)?;
+    let of_select = if select.into.is_some() {
+        Some("SELECT INTO")
+    } else if select.qualify.is_some() {
+        Some("QUALIFY")
+    } else if select.top.is_some() {
+        Some("TOP")
+    } else if matches!(select.distinct, Some(Distinct::On(_))) {
+        Some("DISTINCT ON")
+    } else {
+        None
+    };
+    let clause = of_select.or_else(|| {
+        layers(query).into_iter().find_map(|layer| {
+            // An unused read-only CTE changes nothing.
+            unsupported_page(layer).or(validate_with(layer, select).err().map(|_| "WITH"))
+        })
+    });
+    match clause {
+        Some(clause) => Err(unsupported(format!(
+            "{clause} is not supported in HAVING queries"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The SELECT expression a GROUP BY or ORDER BY position or label names.
+fn referenced<'output>(
+    clause: &str,
+    expression: &Expr,
+    output: &'output [(Expr, String)],
+) -> PgWireResult<Option<&'output Expr>> {
+    match peel(expression) {
+        Expr::Value(value) => {
+            let sqlparser::ast::Value::Number(text, _) = &value.value else {
+                return Ok(None);
+            };
+            if text.bytes().any(|byte| !byte.is_ascii_digit()) {
+                return Err(super::super::pg_error(
+                    "42601",
+                    format!("non-integer constant in {clause}"),
+                ));
+            }
+            text.parse::<usize>()
+                .ok()
+                .and_then(|index| output.get(index.checked_sub(1)?))
+                .map(|(expression, _)| Some(expression))
+                .ok_or_else(|| {
+                    super::super::pg_error(
+                        "42P10",
+                        format!("{clause} position {text} is not in select list"),
+                    )
+                })
+        }
+        Expr::Identifier(name) => {
+            let mut matching = output
+                .iter()
+                .filter(|(_, alias)| *alias == alias_name(name))
+                .map(|(expression, _)| expression);
+            let first = matching.next();
+            if matching.any(|other| Some(other) != first) {
+                return Err(super::super::pg_error(
+                    "42702",
+                    format!("{clause} \"{}\" is ambiguous", alias_name(name)),
+                ));
+            }
+            Ok(first)
+        }
+        _ => Ok(None),
+    }
 }
 
 fn repeated(clause: &str) -> PgWireError {
@@ -88,23 +175,8 @@ impl Plan {
         join: Option<&JoinPlan>,
         describe: bool,
     ) -> PgWireResult<Self> {
-        // Parentheses around the whole SELECT add clauses to its one page.
-        let mut layers = vec![query];
-        let mut query = query;
-        while let SetExpr::Query(inner) = query.body.as_ref() {
-            query = inner;
-            layers.push(query);
-        }
-        for layer in &layers {
-            if let Some(clause) = unsupported_page(layer) {
-                return Err(unsupported(format!(
-                    "{clause} is not supported in HAVING queries"
-                )));
-            }
-        }
-        let SetExpr::Select(select) = query.body.as_ref() else {
-            return Err(unsupported("HAVING requires SELECT"));
-        };
+        let layers = layers(query);
+        let select = super::selected(query)?;
         let mut binder = Binder::new(inputs, join, describe);
         let mut output = Vec::new();
         for item in &select.projection {
@@ -133,32 +205,14 @@ impl Plan {
             _ => return Err(unsupported("unsupported GROUP BY modifiers")),
         };
         for expression in group_ast {
+            // GROUP BY prefers an input column to a label.
             let expression = match peel(expression) {
-                Expr::Value(value) if matches!(value.value, sqlparser::ast::Value::Number(..)) => {
-                    let index = expression
-                        .to_string()
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|index| index.checked_sub(1));
-                    index
-                        .and_then(|index| output.get(index))
-                        .map(|(expression, _)| expression.clone())
-                        .ok_or_else(|| unsupported("GROUP BY position is not in SELECT"))?
+                Expr::Identifier(name) if inputs.iter().any(|input| input.field == name.value) => {
+                    expression
                 }
-                Expr::Identifier(name) if !inputs.iter().any(|input| input.field == name.value) => {
-                    let mut matching = output
-                        .iter()
-                        .filter(|(_, alias)| *alias == alias_name(name));
-                    let first = matching
-                        .next()
-                        .ok_or_else(|| unsupported(format!("unknown GROUP BY alias: {name}")))?;
-                    if matching.next().is_some() {
-                        return Err(unsupported(format!("ambiguous GROUP BY alias: {name}")));
-                    }
-                    first.0.clone()
-                }
-                _ => expression.clone(),
-            };
+                _ => referenced("GROUP BY", expression, &output)?.unwrap_or(expression),
+            }
+            .clone();
             let key = binder.expression(&expression, false)?;
             binder.group_ast.push(expression);
             binder.keys.push(key);
@@ -196,26 +250,8 @@ impl Plan {
                 ));
             };
             for expression in expressions {
-                let resolved = match peel(&expression.expr) {
-                    Expr::Identifier(name) => output
-                        .iter()
-                        .find(|(_, alias)| *alias == alias_name(name))
-                        .map(|(expr, _)| expr),
-                    Expr::Value(value)
-                        if matches!(value.value, sqlparser::ast::Value::Number(..)) =>
-                    {
-                        expression
-                            .expr
-                            .to_string()
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|index| index.checked_sub(1))
-                            .and_then(|index| output.get(index))
-                            .map(|(expr, _)| expr)
-                    }
-                    _ => None,
-                }
-                .unwrap_or(&expression.expr);
+                let resolved =
+                    referenced("ORDER BY", &expression.expr, &output)?.unwrap_or(&expression.expr);
                 let ascending = expression.options.asc.unwrap_or(true);
                 order.push((
                     binder.expression(resolved, true)?,
@@ -237,11 +273,9 @@ impl Plan {
                 )
             })
             .collect();
-        let literal = |expression: &Expr| {
-            expression
-                .to_string()
-                .parse::<usize>()
-                .map_err(|_| unsupported("LIMIT and OFFSET require nonnegative integers"))
+        let bound = |expression: &Expr| {
+            row_bound(expression, describe)
+                .ok_or_else(|| unsupported("LIMIT and OFFSET require nonnegative integers"))
         };
         let mut offset = None;
         let mut limit = None;
@@ -257,15 +291,11 @@ impl Plan {
                 }
             }
         }
-        let skip = offset
-            .filter(|_| !describe)
-            .map(literal)
-            .transpose()?
-            .unwrap_or(0);
+        let skip = offset.map(bound).transpose()?.flatten().unwrap_or(0);
         let take = limit
-            .filter(|_| !describe)
-            .map(literal)
+            .map(bound)
             .transpose()?
+            .flatten()
             .unwrap_or(usize::MAX);
         let mut plan = Self {
             fields,
@@ -283,7 +313,7 @@ impl Plan {
         if plan.keys.is_empty() {
             // One implicit group exists even for an empty input.
             let group = plan.new_group();
-            plan.groups.insert(Vec::new(), group);
+            plan.groups.insert(Identity(Vec::new()), group);
         }
         Ok(plan)
     }
@@ -306,10 +336,11 @@ impl Plan {
         let keys = self
             .keys
             .iter()
-            .map(|expression| expression.evaluate(row, &[], &[]).map(key))
-            .collect::<PgWireResult<Vec<_>>>()?;
+            .map(|expression| expression.evaluate(row, &[], &[]))
+            .collect::<PgWireResult<Vec<_>>>()
+            .map(Identity)?;
         if !self.groups.contains_key(&keys) {
-            budget.entry::<(Vec<Value>, Group)>(&keys)?;
+            budget.entry::<(Identity, Group)>(&keys.0)?;
             budget.debit(self.aggregates.len() * size_of::<Accumulator>())?;
             let group = self.new_group();
             self.groups.insert(keys.clone(), group);
@@ -331,10 +362,10 @@ impl Plan {
         let mut slice = WorkSlice::default();
         let mut rows = Vec::new();
         let mut seen = RapidHashSet::default();
-        budget.debit(self.groups.len() * size_of::<(Vec<Value>, Group)>())?;
+        budget.debit(self.groups.len() * size_of::<(Identity, Group)>())?;
         let mut groups: Vec<_> = std::mem::take(&mut self.groups).into_iter().collect();
         groups.sort_unstable_by_key(|(_, group)| group.position);
-        for (keys, group) in &groups {
+        for (Identity(keys), group) in &groups {
             slice.step().await;
             let values = self
                 .aggregates
@@ -351,11 +382,12 @@ impl Plan {
                 .map(|expression| expression.evaluate(&[], keys, &values))
                 .collect::<PgWireResult<Vec<_>>>()?;
             if self.distinct {
-                if seen.contains(&row) {
+                let identity = Identity(row.clone());
+                if seen.contains(&identity) {
                     continue;
                 }
-                budget.entry::<Vec<Value>>(&row)?;
-                seen.insert(row.clone());
+                budget.entry::<Identity>(&row)?;
+                seen.insert(identity);
             }
             let order = self
                 .order
@@ -415,15 +447,18 @@ impl Plan {
         }
         let schema = Arc::new(self.fields);
         let mut encoded = Vec::new();
+        // The encoder pays for each field before it writes it.
+        let mut encoder = JoinRowEncoder::reporting(budget.0, Budget::exceeded);
         for output in rows.into_iter().skip(self.skip).take(self.take) {
             slice.step().await;
-            let mut encoder = DataRowEncoder::new(schema.clone());
+            encoder.reserve_row()?;
             for (value, field) in output.row.iter().zip(schema.iter()) {
-                crate::encode::encode_value(&mut encoder, Some(value), field.datatype())?;
+                match value {
+                    Value::String(text) => encoder.text(Some(text))?,
+                    value => encoder.value(Some(value), field)?,
+                }
             }
-            let row = encoder.take_row();
-            budget.debit(2 * size_of_val(&row) + row.data.len())?;
-            encoded.push(Ok(row));
+            encoded.push(Ok(encoder.take_row(schema.len())));
         }
         Ok(Response::Query(QueryResponse::new(
             schema,

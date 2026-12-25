@@ -8,6 +8,7 @@
 \* Rust: crates/database/pg-compat/src/handler/having/join.rs needs_sql, split_where, row,
 \* handle_join_having;
 \* crates/database/pg-compat/src/handler/query_join.rs applies_to_input, walk_join;
+\* crates/database/pg-compat/src/bridge/expr.rs compares_exactly;
 \* crates/database/pg-compat/src/handler/having/plan.rs Plan::bind_mode, Plan::finish.
 EXTENDS Naturals, Sequences, FiniteSets
 \* Every RED configuration names the one rule it breaks; GREEN breaks none.
@@ -23,23 +24,26 @@ People == {1, 2, 3}
 Orders == {[owner |-> 1, amount |-> 10], [owner |-> 1, amount |-> 20], [owner |-> 2, amount |-> 30]}
 \* The empty order a LEFT JOIN pairs Cara with.
 None == [owner |-> 0, amount |-> 0]
-\* No condition; name LIKE 'A_ice'; amount > 15; amount IS NULL.
-Conditions == {"none", "pattern", "amount", "missing"}
+\* No condition; name LIKE 'A_ice'; amount > 15; amount IS NULL; amount = 21.0.
+Conditions == {"none", "pattern", "amount", "missing", "decimal"}
 \* What SQL says about a pair. Comparing an empty amount is unknown, so not kept.
 Holds(person, order) ==
     CASE where = "none" -> TRUE
       [] where = "pattern" -> person = 1
       [] where = "amount" -> order # None /\ order.amount > 15
       [] where = "missing" -> order = None
+      \* Exactly 21, which no order has: 20 is its neighbour, not its equal.
+      [] where = "decimal" -> order.amount = 21
 \* Conditions applied while fetching. An amount comparison is safe: it also
-\* rejects the empty order. A pattern and a null test are not; the planted bugs
-\* push them anyway.
+\* rejects the empty order. A pattern, a null test and a decimal compared with
+\* an integer are not; the planted bugs push them anyway.
 Pushed == \/ where = "amount"
           \/ where = "pattern" /\ Bug = "push-pattern"
           \/ where = "missing" /\ Bug = "push-null"
+          \/ where = "decimal" /\ Bug = "push-decimal"
 \* A pushed condition on the orders makes the LEFT JOIN an inner join. The
 \* planted bug keeps it a LEFT JOIN and lists people without a matching order.
-KeepsUnmatched == ~(Pushed /\ where = "amount") \/ Bug = "keep-left"
+KeepsUnmatched == ~(Pushed /\ where \in {"amount", "decimal"}) \/ Bug = "keep-left"
 \* The clerk starts with empty hands, any condition, and LIMIT 0 or LIMIT 2.
 Init == /\ where \in Conditions /\ limit \in {0, 2}
         /\ people = {} /\ orders = {} /\ todo = {} /\ kept = {}
@@ -56,6 +60,8 @@ Fetch == /\ phase = "fetch"
             ELSE \* A fetch reads '_' as an underscore, so a pushed 'A_ice' finds nobody.
                  /\ people' = IF Pushed /\ where = "pattern" THEN {} ELSE People
                  /\ orders' = {o \in Orders : /\ Pushed /\ where = "amount" => o.amount > 15
+                                              \* A fetch rounds a decimal, so 21.0 also finds 20.
+                                              /\ Pushed /\ where = "decimal" => o.amount \in {20, 21}
                                               \* No stored order has an empty amount.
                                               /\ ~(Pushed /\ where = "missing")}
                  /\ todo' = Pairs(people', orders', KeepsUnmatched)

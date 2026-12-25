@@ -127,7 +127,8 @@ impl DefraQueryHandler {
             layer = inner;
         }
         // The join only pairs rows. Grouping, paging and the projection are
-        // the plan's, so none of them reach the join translation.
+        // the plan's, and so is refusing the page clauses it does not apply.
+        // None of them reach the join translation.
         let mut paired = select.clone();
         paired.projection = Vec::new();
         paired.group_by = GroupByExpr::Expressions(Vec::new(), Vec::new());
@@ -138,6 +139,12 @@ impl DefraQueryHandler {
         unpaged.order_by = None;
         unpaged.limit = None;
         unpaged.offset = None;
+        unpaged.fetch = None;
+        unpaged.limit_by = Vec::new();
+        unpaged.locks = Vec::new();
+        unpaged.for_clause = None;
+        unpaged.settings = None;
+        unpaged.format_clause = None;
         let mut join = translate_join(&paired, &unpaged).map_err(translation_error)?;
         let schemas = self.join_schemas(&join, txn_id, caller).await?;
         let inputs = schemas
@@ -239,7 +246,7 @@ mod tests {
     #[mantra_macros::req_test("defra.postgres.group.join.having")]
     fn only_exact_conditions_reach_the_reads() {
         let schemas: Vec<_> = [
-            "type People { id: Int name: String }",
+            "type People { id: Int name: String score: Float }",
             "type Orders { owner: Int amount: Int }",
         ]
         .map(|sdl| Arc::new(query::parse_sdl(sdl).unwrap().remove(0)))
@@ -259,6 +266,28 @@ mod tests {
                 "p.id = CAST('1' AS BIGINT)",
                 "",
                 "(p.id = CAST('1' AS BIGINT))",
+            ),
+            (
+                "p.id = 9007199254740993.0",
+                "",
+                "(p.id = 9007199254740993.0)",
+            ),
+            ("p.id IN (1, 2.5)", "", "(p.id IN (1, 2.5))"),
+            ("p.id BETWEEN -1e3 AND 5", "", "(p.id BETWEEN -1e3 AND 5)"),
+            (
+                "p.id > 9223372036854775807 AND p.id > 9223372036854775808",
+                "(p.id > 9223372036854775807)",
+                "(p.id > 9223372036854775808)",
+            ),
+            (
+                "p.id >= -9223372036854775808",
+                "(p.id >= -9223372036854775808)",
+                "",
+            ),
+            (
+                "p.score > 1.5 AND p.score < 1e999",
+                "(p.score > 1.5)",
+                "(p.score < 1e999)",
             ),
             ("o.amount IS NULL", "", "(o.amount IS NULL)"),
             ("p.id = 1 OR o.amount > 5", "", "(p.id = 1 OR o.amount > 5)"),

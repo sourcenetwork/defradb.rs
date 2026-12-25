@@ -1,5 +1,5 @@
 pub(crate) mod aggregate;
-mod catalog;
+pub(crate) mod catalog;
 mod ddl;
 pub(crate) mod dml;
 pub(crate) mod expr;

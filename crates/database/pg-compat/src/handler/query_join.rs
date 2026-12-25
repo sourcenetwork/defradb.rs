@@ -27,6 +27,7 @@ use tracing::debug;
 use crate::bridge::expr::Filter;
 use crate::bridge::join::{JoinClause, JoinItem, JoinPlan};
 use crate::bridge::JoinType;
+use crate::types::field_kind_to_pg_type;
 
 use super::{pg_error, DefraQueryHandler};
 use bind::{BoundJoin, GroupedJoin, OnTypes, Projection};
@@ -45,8 +46,17 @@ pub(super) fn applies_to_input(
     conjunct: &Expr,
     schemas: &[Arc<CollectionVersion>],
 ) -> bool {
-    predicate::filters(plan, Some(conjunct), schemas)
-        .is_ok_and(|filters| filters.iter().any(|slot| !slot.is_empty()))
+    predicate::filters(plan, Some(conjunct), schemas).is_ok_and(|filters| {
+        filters.iter().any(|slot| !slot.is_empty())
+            && filters.iter().zip(schemas).all(|(slot, schema)| {
+                let integer = |name: &str| {
+                    schema.fields.iter().any(|field| {
+                        field.name == name && field_kind_to_pg_type(&field.kind) == Type::INT8
+                    })
+                };
+                slot.iter().all(|filter| filter.compares_exactly(&integer))
+            })
+    })
 }
 
 impl DefraQueryHandler {
@@ -580,23 +590,39 @@ impl<'docs> JoinWalker<'docs> {
 // DataRowEncoder grows a private buffer before exposing the encoded size.
 // JOIN fields are text-format, including arrays (JSONB). Write their length
 // prefixes and payloads here so even a single field cannot outrun the budget.
-struct JoinRowEncoder {
+pub(super) struct JoinRowEncoder {
     budget: Budget,
+    exceeded: fn() -> PgWireError,
     data: Vec<u8>,
     scalar: BytesMut,
 }
 
 impl JoinRowEncoder {
     fn new(budget: Budget) -> Self {
+        Self::reporting(budget.0, Budget::exceeded)
+    }
+
+    /// An encoder that may use `bytes` and reports `exceeded` beyond them.
+    pub(super) fn reporting(bytes: usize, exceeded: fn() -> PgWireError) -> Self {
         Self {
-            budget,
+            budget: Budget(bytes),
+            exceeded,
             data: Vec::new(),
             scalar: BytesMut::new(),
         }
     }
 
+    fn debit(&mut self, bytes: usize) -> PgWireResult<()> {
+        self.budget.debit(bytes).map_err(|_| (self.exceeded)())
+    }
+
+    /// Pays for the slot a finished row takes in the answer.
+    pub(super) fn reserve_row(&mut self) -> PgWireResult<()> {
+        self.debit(2 * size_of::<PgWireResult<DataRow>>())
+    }
+
     fn reserve(&mut self, bytes: usize) -> PgWireResult<()> {
-        self.budget.debit(bytes)?;
+        self.debit(bytes)?;
         let required = self.data.len() + bytes;
         let capacity = self.data.capacity();
         if required > capacity {
@@ -608,7 +634,7 @@ impl JoinRowEncoder {
         Ok(())
     }
 
-    fn text(&mut self, value: Option<&str>) -> PgWireResult<()> {
+    pub(super) fn text(&mut self, value: Option<&str>) -> PgWireResult<()> {
         self.reserve(4 + value.map_or(0, str::len))?;
         self.data.put_i32(value.map_or(-1, |s| s.len() as i32));
         if let Some(s) = value {
@@ -628,7 +654,7 @@ impl JoinRowEncoder {
         Ok(())
     }
 
-    fn value(&mut self, value: Option<&Value>, field: &FieldInfo) -> PgWireResult<()> {
+    pub(super) fn value(&mut self, value: Option<&Value>, field: &FieldInfo) -> PgWireResult<()> {
         match value {
             None | Some(Value::Null) => self.text(None),
             Some(Value::String(s)) if *field.datatype() != Type::JSONB => self.text(Some(s)),
@@ -650,7 +676,7 @@ impl JoinRowEncoder {
                 self.data.put_i32(0);
                 serde_json::to_writer(&mut *self, json).map_err(|err| {
                     if err.io_error_kind() == Some(io::ErrorKind::OutOfMemory) {
-                        Budget::exceeded()
+                        (self.exceeded)()
                     } else {
                         PgWireError::ApiError(Box::new(err))
                     }
@@ -662,7 +688,7 @@ impl JoinRowEncoder {
         }
     }
 
-    fn take_row(&mut self, width: usize) -> DataRow {
+    pub(super) fn take_row(&mut self, width: usize) -> DataRow {
         let mut data = std::mem::take(&mut self.data);
         data.shrink_to_fit();
         DataRow::new(Bytes::from(data).into(), width as i16)
@@ -692,9 +718,7 @@ async fn encode_join_rows(
     let mut encoded = Vec::new();
     walker
         .window(walker.plan.offset, walker.plan.limit, |row| {
-            encoder
-                .budget
-                .debit(2 * size_of::<PgWireResult<DataRow>>())?;
+            encoder.reserve_row()?;
             for ((_, value), field) in row.projected().zip(schema.iter()) {
                 encoder.value(value, field)?;
             }
