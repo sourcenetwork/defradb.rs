@@ -94,6 +94,12 @@ pub struct ReplicatorExtras {
     pub expected_authorizer_did: Option<String>,
 }
 
+/// The one address to give another node, when there is one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareableAddress {
+    pub address: Option<String>,
+}
+
 /// Go's `PeerInfo`: every listen address, each one naming this node.
 pub async fn peer_info<P>(p2p: &P) -> crate::Result<Vec<String>>
 where

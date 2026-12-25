@@ -729,6 +729,7 @@ where
                     document_acp.clone(),
                     query_limits,
                 )),
+                p2p: setup.manage_controller.clone(),
                 local_peer_id: setup.local_peer_id.clone(),
                 signed_writes_only: remote_acp,
                 collection_management: extras.collection_management,

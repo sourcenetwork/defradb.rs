@@ -1,6 +1,6 @@
-//! The operations on collections, indexes, lenses, views and access control
-//! over P2P: the core
-//! refuses a peer's call by itself while node access control is off.
+//! The operations on collections, indexes, lenses, views, access control and the
+//! P2P network over P2P: the core refuses a peer's call by itself while node
+//! access control is off.
 
 use super::*;
 use defra_core::{RequestContext, P2P_API_REFUSED};
@@ -10,6 +10,7 @@ use query::txn::WriteOutcome;
 
 use super::peer_calls::{operations, CALLER};
 use defra_p2p_adapter::rpc::access::Access;
+use defra_p2p_adapter::rpc::network::NetworkOperation;
 
 /// Whether the operation runs in the transaction a call names; one that does
 /// not refuses a call that names one. A history prune is refused by the core,
@@ -17,6 +18,7 @@ use defra_p2p_adapter::rpc::access::Access;
 fn runs_in_transaction(operation: &Operation) -> bool {
     match operation {
         Operation::Access(operation) => operation.runs_in_transaction(),
+        Operation::Network(_) => false,
         Operation::CollectionExists { .. }
         | Operation::DeleteCollectionVersions { .. }
         | Operation::DeleteCollections { .. }
@@ -58,6 +60,7 @@ fn service(node: &Node) -> RpcService {
             node.document_acp(),
             query::QueryLimits::default(),
         )),
+        p2p: node.p2p_system().unwrap().ops().clone(),
         local_peer_id: "local".into(),
         signed_writes_only: false,
         collection_management: true,
@@ -99,6 +102,7 @@ fn the_core_refuses_every_operation_by_itself_while_access_control_is_off() {
         .block_on(async {
             let node = Node::builder()
                 .with_development(false)
+                .with_pinc(test_p2p_config())
                 .build()
                 .await
                 .unwrap();
@@ -164,6 +168,30 @@ fn access_permission(operation: &Access) -> Option<&'static str> {
     }
 }
 
+fn network_permission(operation: &NetworkOperation) -> &'static str {
+    match operation {
+        NetworkOperation::PeerInfo
+        | NetworkOperation::ShareableAddress
+        | NetworkOperation::SyncStatus
+        | NetworkOperation::PeerDetails { .. } => "get-p2p-peer-info",
+        NetworkOperation::ActivePeers => "get-p2p-active-peers",
+        NetworkOperation::Connect { .. } => "connect-p2p-peer",
+        NetworkOperation::Disconnect { .. } => "disconnect-p2p-peer",
+        NetworkOperation::ListReplicators => "list-p2p-replicator",
+        NetworkOperation::AddReplicator { .. } => "add-p2p-replicator",
+        NetworkOperation::DeleteReplicator { .. } => "delete-p2p-replicator",
+        NetworkOperation::ListP2pCollections => "list-p2p-collection",
+        NetworkOperation::AddP2pCollections { .. } => "add-p2p-collection",
+        NetworkOperation::DeleteP2pCollections { .. } => "delete-p2p-collection",
+        NetworkOperation::SyncBranchableCollection { .. } => "sync-p2p-branchable-collection",
+        NetworkOperation::SyncCollectionVersions { .. } => "sync-p2p-collection-versions",
+        NetworkOperation::ListP2pDocuments => "list-p2p-document",
+        NetworkOperation::AddP2pDocuments { .. } => "add-p2p-document",
+        NetworkOperation::DeleteP2pDocuments { .. } => "delete-p2p-document",
+        NetworkOperation::SyncDocuments { .. } => "sync-p2p-documents",
+    }
+}
+
 /// The node permission the core asks for before it runs `operation`; none for
 /// an operation that asks for none of its own.
 fn permission(operation: &Operation) -> Option<&'static str> {
@@ -192,6 +220,7 @@ fn permission(operation: &Operation) -> Option<&'static str> {
         | Operation::ListEncryptedIndexes { .. }
         | Operation::DeleteEncryptedIndex { .. } => Some("get-collection"),
         Operation::Access(operation) => access_permission(operation),
+        Operation::Network(operation) => Some(network_permission(operation)),
         Operation::ListActions => Some("list-action"),
         Operation::ListIndexes { collection: None } => Some("list-index"),
         Operation::ListAllEncryptedIndexes => Some("list-all-encrypted-index"),
@@ -379,6 +408,7 @@ fn an_operation_whose_caller_leaves_runs_to_its_end() {
         .block_on(async {
             let node = Node::builder()
                 .with_development(true)
+                .with_pinc(test_p2p_config())
                 .build()
                 .await
                 .unwrap();
@@ -419,6 +449,7 @@ fn a_node_in_vera_mode_refuses_every_schema_operation_that_writes() {
         .block_on(async {
             let node = Node::builder()
                 .with_development(true)
+                .with_pinc(test_p2p_config())
                 .build()
                 .await
                 .unwrap();
@@ -442,6 +473,7 @@ fn a_node_in_vera_mode_refuses_every_schema_operation_that_writes() {
                         | Operation::ListAllEncryptedIndexes
                         | Operation::ListLenses
                         | Operation::Access(_)
+                        | Operation::Network(_)
                 );
                 let refused = Failure {
                     outcome: Some(WriteOutcome::Aborted),
@@ -462,6 +494,7 @@ fn a_node_without_collection_management_refuses_it_to_peers() {
         .block_on(async {
             let node = Node::builder()
                 .with_development(true)
+                .with_pinc(test_p2p_config())
                 .build()
                 .await
                 .unwrap();
@@ -612,18 +645,33 @@ fn a_caller_is_refused_before_its_index_is_looked_at() {
 
 #[test]
 #[mantra_macros::req_test("defra.net.p2p_rpc.transactions")]
-fn an_access_operation_without_a_transaction_form_refuses_one() {
+fn an_access_or_network_operation_without_a_transaction_form_refuses_one() {
     edge::testing::edge()
         .block_on(async {
             let node = Node::builder()
                 .with_development(true)
+                .with_pinc(test_p2p_config())
                 .build()
                 .await
                 .unwrap();
             let service = service(&node);
             for operation in operations() {
-                let Operation::Access(access) = &operation else {
-                    continue;
+                let access = match &operation {
+                    Operation::Access(access) => access,
+                    Operation::Network(_) => {
+                        assert_eq!(
+                            run(&service, &operation, Some("none".to_owned()))
+                                .await
+                                .unwrap_err(),
+                            Failure::new(
+                                400,
+                                "this P2P network operation cannot run in a transaction"
+                            ),
+                            "{operation:?}"
+                        );
+                        continue;
+                    }
+                    _ => continue,
                 };
                 let (txn, refused) = match access {
                     Access::OwnDocuments(_) | Access::ChangeSourcePermission(_) => {
@@ -647,15 +695,17 @@ fn an_access_operation_without_a_transaction_form_refuses_one() {
 }
 
 /// A database worker never waits on the network: an operation on a remote
-/// document access provider runs where the call arrived.
+/// document access provider or on the P2P network runs where the call arrived.
 #[test]
 #[mantra_macros::req_test("defra.net.p2p_rpc.access")]
-fn an_operation_on_a_remote_provider_does_not_run_on_a_database_worker() {
+#[mantra_macros::req_test("defra.net.p2p_rpc.network")]
+fn an_operation_that_uses_the_network_does_not_run_on_a_database_worker() {
     use futures::FutureExt;
     edge::testing::edge()
         .block_on(async {
             let node = Node::builder()
                 .with_development(true)
+                .with_pinc(test_p2p_config())
                 .build()
                 .await
                 .unwrap();
@@ -664,17 +714,53 @@ fn an_operation_on_a_remote_provider_does_not_run_on_a_database_worker() {
                 signed_writes_only: true,
                 ..service(&node)
             };
-            let operation = operations()
-                .into_iter()
-                .find(|operation| {
-                    matches!(operation, Operation::Access(Access::HasDocRelationship(_)))
-                })
+            // Each fails on its argument without a wait; a worker's answer
+            // would need one.
+            let local = operations().into_iter().filter(|operation| {
+                matches!(
+                    operation,
+                    Operation::Access(Access::HasDocRelationship(_))
+                        | Operation::Network(NetworkOperation::SyncCollectionVersions { .. })
+                )
+            });
+            for operation in local {
+                assert!(
+                    Box::pin(run(&service, &operation, None))
+                        .now_or_never()
+                        .is_some(),
+                    "{operation:?}"
+                );
+            }
+            node.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+/// P2P operations that cannot check their caller run nothing for a peer.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.network")]
+fn operations_that_cannot_be_bound_to_a_caller_serve_no_peer() {
+    edge::testing::edge()
+        .block_on(async {
+            let node = Node::builder()
+                .with_development(true)
+                .with_pinc(test_p2p_config())
+                .build()
+                .await
                 .unwrap();
-            // It fails on the missing collection without a wait; a worker's
-            // answer would need one.
-            assert!(Box::pin(run(&service, &operation, None))
-                .now_or_never()
-                .is_some());
+            let service = RpcService {
+                p2p: std::sync::Arc::new(defra_http::mock::MockP2POperations::new()),
+                ..service(&node)
+            };
+            for operation in operations() {
+                if matches!(operation, Operation::Network(_)) {
+                    assert_eq!(
+                        run(&service, &operation, None).await.unwrap_err(),
+                        Failure::new(403, P2P_API_REFUSED),
+                        "{operation:?}"
+                    );
+                }
+            }
             node.shutdown().await.unwrap();
         })
         .unwrap()

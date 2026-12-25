@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
 use super::access::Access;
+use super::network::NetworkOperation;
 
 /// The version of the messages this node speaks.
 pub const VERSION: u32 = 1;
@@ -176,6 +177,8 @@ pub enum Operation {
     },
     /// Policies, document relationships and node access control.
     Access(Access),
+    /// The node's own P2P network: its peers, replicators and what it follows.
+    Network(NetworkOperation),
 }
 
 /// Which documents a truncate removes. A filter that is null is a filter the
@@ -230,14 +233,16 @@ impl Operation {
             | Self::AddView { .. }
             | Self::RefreshViews { .. }
             | Self::GcDownsampleHistories { .. }
-            | Self::Access(_) => false,
+            | Self::Access(_)
+            | Self::Network(_) => false,
         }
     }
 
     /// Whether this operation may write blocks, which a node in Vera mode signs.
-    /// Access control is kept outside them.
+    /// Access control and the state of the P2P network are kept outside them.
+    /// A sync stores blocks other nodes wrote, as they are.
     pub(super) fn may_write_blocks(&self) -> bool {
-        !matches!(self, Self::Access(_)) && self.may_write()
+        !matches!(self, Self::Access(_) | Self::Network(_)) && self.may_write()
     }
 
     /// Whether losing the answer to this operation leaves something undecided.
@@ -252,6 +257,7 @@ impl Operation {
                 query::write_outcome::graphql_is_write(query, named)
             }
             Self::Access(operation) => operation.may_write(),
+            Self::Network(operation) => operation.may_write(),
             Self::CommitTransaction
             | Self::AddCollection { .. }
             | Self::PatchCollections { .. }

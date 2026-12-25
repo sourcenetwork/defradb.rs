@@ -4,9 +4,10 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use serde::Serialize;
 
-use super::{map_p2p_bad_request, map_p2p_internal};
+use defra_p2p_adapter::peer::ShareableAddress;
+
+use super::map_p2p_internal;
 use crate::error::peer_refused;
 use crate::identity_extractor::ExtractIdentity;
 use crate::query_context::check_node_access;
@@ -17,12 +18,6 @@ use crate::router::{peer, AppState, NodePermission};
 ///
 /// The node's pinc addresses, each `<peer id>@<ip>:<port>`.
 pub type P2pInfoResponse = Vec<String>;
-
-/// Response for the single best shareable P2P address.
-#[derive(Debug, Clone, Serialize)]
-pub struct ShareableAddressResponse {
-    pub address: Option<String>,
-}
 
 /// Get P2P node information (Go-compatible format).
 ///
@@ -75,7 +70,7 @@ pub async fn peer_details(
     identity: ExtractIdentity,
     Path(peer_id): Path<String>,
 ) -> crate::Result<Json<serde_json::Value>> {
-    let peer_id = crate::router::TransportPeerId::new(peer_id).map_err(map_p2p_bad_request)?;
+    let peer_id = defra_p2p_adapter::answer::peer_id(peer_id)?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     let details = p2p.peer_details(&peer_id).await.map_err(map_p2p_internal)?;
     Ok(Json(details))
@@ -89,11 +84,11 @@ pub async fn peer_details(
 pub async fn get_shareable_address(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> crate::Result<Json<ShareableAddressResponse>> {
+) -> crate::Result<Json<ShareableAddress>> {
     let p2p = bound(state.require_p2p()?, &identity.context());
     let address = p2p.shareable_address().await.map_err(map_p2p_internal)?;
 
-    Ok(Json(ShareableAddressResponse { address }))
+    Ok(Json(ShareableAddress { address }))
 }
 
 /// List active peers (Go-compatible).
@@ -151,7 +146,7 @@ mod tests {
 
     #[test]
     fn test_shareable_address_response_serialize() {
-        let response = ShareableAddressResponse {
+        let response = ShareableAddress {
             address: Some("endpoint-ticket".to_string()),
         };
         let json = serde_json::to_string(&response).unwrap();

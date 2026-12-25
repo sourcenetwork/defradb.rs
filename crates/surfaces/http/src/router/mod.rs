@@ -13,11 +13,10 @@ pub(crate) use defra_p2p_adapter::{
     management_refused, peer, ExplicitReplayCapabilityInput, ManageRequester, P2PError,
     P2POperations, RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult,
     ReplicationFilters, SyncBranchableRequest, SyncDocumentsRequest, SyncVersionsRequest,
-    TransportPeerId,
 };
 #[cfg(any(test, feature = "test-utils"))]
 pub(crate) use defra_p2p_adapter::{
-    P2PResult, P2pDocumentInfo, P2pDocumentRequest, ReplicatorInfo,
+    P2PResult, P2pDocumentInfo, P2pDocumentRequest, ReplicatorInfo, TransportPeerId,
 };
 #[cfg(feature = "server")]
 pub use routes::{create_router, create_router_with_rest, create_router_with_state};

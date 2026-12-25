@@ -47,7 +47,7 @@
 \* tracked_task.rs TrackedTask maps its same poll to Error::Edge; shutdown still
 \* classifies the typed EdgeError::Panicked. Dropping edge::Task itself detaches;
 \* TrackedTask still sets its existing stop Event on drop and on abort.
-\* network.rs Network::timeout and coordinator/mod.rs broadcast admission retain
+\* crates/database/p2p/src/network.rs Network::timeout and coordinator/mod.rs broadcast admission retain
 \* their Elapsed leaf inside the P2P error. Every old timeout classifier stays.
 \* Unused rt::join_next wrappers are removed. The wasm Task::join retains
 \* its nuclei-compatible completion contract.

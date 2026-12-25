@@ -1,11 +1,33 @@
-//! Reads the bodies the access control operations share with HTTP as a call
-//! carries them, under every name HTTP takes for a field: a field the body does
-//! not have is refused, where HTTP, like Go, ignores it.
+//! Reads the bodies an operation shares with HTTP as a call carries them, under
+//! every name HTTP takes for a field: a field the body does not have is refused,
+//! where HTTP, like Go, ignores it.
 
 use db::client::wire::{
     CollectionRelationshipBody, DocDecisionBody, DocRelationshipBody, NodeRelationshipBody,
 };
 use serde::{Deserialize, Deserializer};
+
+use crate::{ExplicitReplayCapabilityInput, ReplicationFilter, ReplicationFilters};
+
+#[derive(Deserialize)]
+#[serde(remote = "ReplicationFilter", deny_unknown_fields)]
+struct Filter {
+    #[serde(rename = "Field", default)]
+    field: String,
+    #[serde(rename = "Value", default)]
+    value: serde_json::Value,
+    #[serde(rename = "Conditions", alias = "predicate", default)]
+    conditions: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "ExplicitReplayCapabilityInput", deny_unknown_fields)]
+struct ReplayCapability {
+    #[serde(rename = "CollectionID")]
+    collection_id: String,
+    #[serde(rename = "Capability")]
+    capability: String,
+}
 
 #[derive(Deserialize)]
 #[serde(remote = "DocRelationshipBody", deny_unknown_fields)]
@@ -102,4 +124,29 @@ where
     D: Deserializer<'de>,
 {
     CollectionRelationship::deserialize(input)
+}
+
+pub(super) fn replication_filters<'de, D>(input: D) -> Result<ReplicationFilters, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct Entry(#[serde(with = "Filter")] ReplicationFilter);
+    let entries = std::collections::BTreeMap::<String, Entry>::deserialize(input)?;
+    Ok(entries
+        .into_iter()
+        .map(|(name, entry)| (name, entry.0))
+        .collect())
+}
+
+pub(super) fn replay_capabilities<'de, D>(
+    input: D,
+) -> Result<Vec<ExplicitReplayCapabilityInput>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct Entry(#[serde(with = "ReplayCapability")] ExplicitReplayCapabilityInput);
+    let entries = Vec::<Entry>::deserialize(input)?;
+    Ok(entries.into_iter().map(|entry| entry.0).collect())
 }
