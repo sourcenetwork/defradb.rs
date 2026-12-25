@@ -6,6 +6,7 @@
 /// - Reference to the database for collection operations
 use crate::collection::{populate_collection_root_id, Collection};
 use crate::error::{Error, Result};
+use crate::read::lensed::generation_cache::GenerationCache;
 use catalog::Catalog;
 use cid::Cid;
 use datastore::{BasicTxn, NamespaceView, RootView};
@@ -720,6 +721,25 @@ impl DbTxn {
         self.shared_collections
             .as_ref()?
             .peek(|map| map.get(name).cloned())
+    }
+
+    /// The collections kept for the committed schema version this
+    /// transaction's snapshot sees, and that version. `None` for a transaction
+    /// that writes: its commit validates its loads, and it may have staged a
+    /// definition of its own.
+    pub(crate) async fn committed_collections(
+        &self,
+    ) -> Result<Option<(u64, &GenerationCache<Collection>)>> {
+        let Some(collections) = self.shared_collections.as_ref() else {
+            return Ok(None);
+        };
+        if !self.is_readonly()? {
+            return Ok(None);
+        }
+        Ok(self
+            .schema_version()
+            .await?
+            .map(|version| (version, &collections.committed)))
     }
 
     /// The database's committed handle for the collection `collection_id`, if

@@ -11,8 +11,9 @@
 use std::sync::Arc;
 
 use crate::collection::provider::TxnCollectionProvider;
+use crate::collection::Collection;
 use crate::database::DB;
-use crate::txn::{reclaim, LentTxn};
+use crate::txn::{reclaim, DbTxn, LentTxn};
 use crate::DbCollectionProvider;
 use crate::DbTransactionRegistry;
 use crate::LensedAutoCommitFetcher;
@@ -626,6 +627,133 @@ fn a_definition_named_like_another_key_does_not_answer_it() {
             "registered Z did not answer its own definition"
         );
         reclaim(txn).unwrap().discard().unwrap();
+    })
+    .unwrap()
+}
+
+/// The collection a load of `Users` through `txn` answers, as every fetcher
+/// loads it.
+async fn loaded(txn: &DbTxn) -> Collection {
+    crate::collection::loader::get_collection_with_lazy_load(txn, "Users")
+        .await
+        .unwrap()
+        .0
+}
+
+/// The collection kept for `Users` at the version `txn` sees.
+async fn kept(txn: &DbTxn) -> Option<Arc<Collection>> {
+    let (version, committed) = txn.committed_collections().await.unwrap()?;
+    committed.get(version, "Users")
+}
+
+#[test]
+fn a_load_is_kept_for_the_next_read_only_transaction() {
+    workers::block_on(async {
+        let db = db().await;
+        let first = db.new_txn(true).await.unwrap();
+        assert!(kept(&first).await.is_none());
+        let answered = loaded(&first).await;
+
+        let second = db.new_txn(true).await.unwrap();
+        assert!(kept(&second).await.is_some(), "the first load was not kept");
+        // A load of its own would have built a definition of its own.
+        assert!(Arc::ptr_eq(
+            &loaded(&second).await.schema_for_queries(),
+            &answered.schema_for_queries()
+        ));
+        first.discard().unwrap();
+        second.discard().unwrap();
+    })
+    .unwrap()
+}
+
+/// Two snapshots, one on each side of a change, each load their own
+/// definition, whichever of them loaded last.
+#[test]
+fn a_kept_load_never_answers_a_snapshot_of_another_version() {
+    workers::block_on(async {
+        let db = db().await;
+        let warm = db.new_txn(true).await.unwrap();
+        loaded(&warm).await;
+        warm.discard().unwrap();
+
+        let old = db.new_txn(true).await.unwrap();
+        db.patch_collection(
+            &RequestContext::ambient(),
+            r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"nickname","Kind":"String"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+        let new = db.new_txn(true).await.unwrap();
+        assert!(has_field(loaded(&new).await.schema(), "nickname"));
+        assert!(!has_field(loaded(&old).await.schema(), "nickname"));
+        let newer = db.new_txn(true).await.unwrap();
+        assert!(has_field(loaded(&newer).await.schema(), "nickname"));
+        for txn in [old, new, newer] {
+            txn.discard().unwrap();
+        }
+    })
+    .unwrap()
+}
+
+/// Whether an index answers queries is part of what is kept.
+#[test]
+fn a_kept_load_follows_the_indexes() {
+    workers::block_on(async {
+        let db = db().await;
+        let indexes = || async {
+            let txn = db.new_txn(true).await.unwrap();
+            let indexes = loaded(&txn).await.schema_for_queries().indexes.len();
+            txn.discard().unwrap();
+            indexes
+        };
+        assert_eq!(indexes().await, 1);
+        db.drop_index("Users", "Users_name_ASC").await.unwrap();
+        assert_eq!(indexes().await, 0);
+    })
+    .unwrap()
+}
+
+/// A transaction that writes loads its definitions itself: its commit
+/// validates those reads, and what it staged is not committed.
+#[test]
+fn a_writable_transaction_neither_uses_nor_keeps_a_load() {
+    workers::block_on(async {
+        let db = db().await;
+        let txn = db.new_txn(false).await.unwrap();
+        loaded(&txn).await;
+        assert!(txn.committed_collections().await.unwrap().is_none());
+        txn.discard().unwrap();
+
+        let reader = db.new_txn(true).await.unwrap();
+        assert!(kept(&reader).await.is_none());
+        reader.discard().unwrap();
+    })
+    .unwrap()
+}
+
+/// The process's own handle follows a commit a step late, so what it says
+/// beyond the definition, whether a lens is in the history, may be old. A kept
+/// load would stay that old, so it takes nothing from that handle.
+#[test]
+fn a_kept_load_comes_from_the_snapshot_alone() {
+    workers::block_on(async {
+        let db = db().await;
+        let handle = db
+            .collections
+            .peek(|map| map.get("Users").cloned())
+            .unwrap();
+        db.collections.rcu(|old| {
+            let mut map = old.clone();
+            map.put(handle.clone().with_lens_in_history(Some(true)));
+            map
+        });
+
+        let txn = db.new_txn(true).await.unwrap();
+        loaded(&txn).await;
+        assert_ne!(kept(&txn).await.unwrap().lens_in_history, Some(true));
+        txn.discard().unwrap();
     })
     .unwrap()
 }

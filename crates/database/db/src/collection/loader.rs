@@ -566,10 +566,26 @@ pub(crate) async fn query_collection(
     if let Some(collection) = txn.cached_collection(collection_name) {
         return Ok(Some(collection));
     }
+    let committed = txn
+        .committed_collections()
+        .await
+        .map_err(query_exec_error)?;
+    if let Some((version, kept)) = committed {
+        if let Some(collection) = kept.get(version, collection_name) {
+            let collection = Collection::clone(&collection);
+            txn.cache_collection_named(collection_name, collection.clone());
+            return Ok(Some(collection));
+        }
+    }
     // Cache miss: load from SystemStore. A definition byte-equal to the
     // database's committed handle reuses that handle's decoded schema and
-    // part-ID map instead of parsing them again.
-    let shared = txn.shared_collection(collection_name);
+    // part-ID map instead of parsing them again. A load that is kept comes
+    // from the snapshot alone: that handle follows this process's commits a
+    // step late, and one kept from it would stay late.
+    let shared = match committed {
+        Some(_) => None,
+        None => txn.shared_collection(collection_name),
+    };
     let collection =
         load_collection_from_systemstore_impl(systemstore, collection_name, shared.as_ref())
             .await?;
@@ -587,6 +603,9 @@ pub(crate) async fn query_collection(
         // definition's name would answer a later lookup of that name with
         // this collection.
         txn.cache_collection_named(collection_name, collection.clone());
+        if let Some((version, kept)) = committed {
+            kept.publish(version, collection_name, &Arc::new(collection.clone()));
+        }
     }
     Ok(collection)
 }

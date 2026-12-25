@@ -4,7 +4,10 @@
 //! The lensed fetchers derive values (a collection's version facts, its
 //! targeted history, its migration context) from a source that changes in
 //! generations: the committed migration graph, or a transaction's own schema
-//! writes. The cache publishes one immutable snapshot per generation through
+//! writes. The database keeps the collections read-only transactions loaded
+//! the same way, by the committed schema version they were loaded at.
+//!
+//! The cache publishes one immutable snapshot per generation through
 //! an `Atom`: a reader loads it without waiting, a computed value is added by
 //! publishing a copy that holds it, a newer generation starts from an empty
 //! snapshot, and a value computed under an older generation is never
