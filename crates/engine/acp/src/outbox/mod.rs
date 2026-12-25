@@ -36,6 +36,7 @@ mod report;
 mod staging;
 mod submission;
 
+pub(crate) use ops::live_adds;
 pub(crate) use ops::tuple_rest;
 pub use ops::{tuple_head, tuple_unsettled_in};
 

@@ -42,11 +42,37 @@ impl crate::database::DB {
         auth_collection_id: &str,
         collection: &Collection,
     ) -> Result<usize> {
-        let doc_ids = self.collect_doc_short_ids(collection).await?;
+        let root = collection.resolved_root_id();
+        let (doc_ids, arrival_head) = self
+            .collect_doc_short_ids(context, auth_collection_id, collection)
+            .await?;
         for chunk in doc_ids.chunks(CHUNK_SIZE) {
             self.mark_chunk_deleted(context, auth_collection_id, collection, chunk)
                 .await?;
         }
+        // Publish only the marked snapshot, before purge lets a DocID return.
+        // Without markers this is the first write and needs its own check.
+        let auth = doc_ids
+            .is_empty()
+            .then(|| (context.clone(), auth_collection_id.to_owned()));
+        let db = Arc::clone(self);
+        self.transact_db(move |txn| {
+            let db = Arc::clone(&db);
+            let auth = auth.clone();
+            Box::pin(async move {
+                if let Some((context, id)) = auth {
+                    db.check_collection_access_in_txn(
+                        &context,
+                        txn.acpstore()?,
+                        &id,
+                        acp::nac::NodePermission::CollectionTruncate,
+                    )
+                    .await?;
+                }
+                crate::event::arrivals::retire(&txn.systemstore()?, root, arrival_head).await
+            })
+        })
+        .await?;
         for chunk in doc_ids.chunks(CHUNK_SIZE) {
             self.truncate_chunk(collection, chunk).await?;
         }
@@ -58,39 +84,59 @@ impl crate::database::DB {
         let metadata_auth = doc_ids.is_empty().then_some((context, auth_collection_id));
         self.truncate_collection_metadata(metadata_auth, collection)
             .await?;
-        // Deferred state last, and only for documents that no longer exist:
+        // Clean deferred state only for documents that no longer exist:
         // each page asks that in its own transaction, so a create that
         // committed while the chunks went keeps the work it owes.
         self.truncate_deferred_indexes(collection).await?;
-        // The rows name blocks this truncate deleted; a reader holding a
-        // cursor before them is told to resync instead.
-        crate::event::update_retention::drop_rows(self, collection.resolved_root_id()).await?;
+        // Retire references to deleted blocks before reclaiming arrival rows:
+        // even a failed reclamation must leave update readers able to resync.
+        crate::event::update_retention::drop_rows(self, root).await?;
+        crate::event::arrivals::drop_rows(self, root, arrival_head).await?;
         Ok(doc_ids.len())
     }
 
-    /// Collect all doc short IDs for a collection using a read-only transaction.
-    async fn collect_doc_short_ids(&self, collection: &Collection) -> Result<Vec<u64>> {
+    /// Capture the document list and the arrival head in one snapshot.
+    async fn collect_doc_short_ids(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        auth_collection_id: &str,
+        collection: &Collection,
+    ) -> Result<(Vec<u64>, u64)> {
         use storage::keys::doc_id_index::decode_doc_short_id;
 
-        let txn = self.new_txn(true).await?;
-        let doc_ids;
-        {
-            let datastore = txn.datastore()?;
-            let doc_prefix = collection.collection_key_prefix();
-            let prefix_len = doc_prefix.len();
-            let opts = IterOptions::new().with_prefix(doc_prefix);
-            let mut iter = datastore.iterator(opts).await.map_err(Error::from)?;
-            let mut ids = Vec::new();
-            while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-                if let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix_len..]) {
-                    ids.push(doc_short_id);
+        let db = Arc::clone(self);
+        let context = context.clone();
+        let auth_collection_id = auth_collection_id.to_owned();
+        let root = collection.resolved_root_id();
+        let prefix = collection.collection_key_prefix();
+        self.transact_db(move |txn| {
+            let db = Arc::clone(&db);
+            let context = context.clone();
+            let auth_collection_id = auth_collection_id.clone();
+            let prefix = prefix.clone();
+            Box::pin(async move {
+                db.check_collection_access_in_txn(
+                    &context,
+                    txn.acpstore()?,
+                    &auth_collection_id,
+                    acp::nac::NodePermission::CollectionTruncate,
+                )
+                .await?;
+                let prefix_len = prefix.len();
+                let opts = IterOptions::new().with_prefix(prefix).with_keys_only(true);
+                let mut iter = txn.datastore()?.iterator(opts).await?;
+                let mut ids = Vec::new();
+                while let Some(pair) = iter.next().await? {
+                    if let Ok(id) = decode_doc_short_id(&pair.key[prefix_len..]) {
+                        ids.push(id);
+                    }
                 }
-            }
-            iter.close().await.map_err(Error::Storage)?;
-            doc_ids = ids;
-        }
-        let _ = txn.discard();
-        Ok(doc_ids)
+                iter.close().await?;
+                let through = crate::event::arrivals::head(&txn.systemstore()?, root).await?;
+                Ok((ids, through))
+            })
+        })
+        .await
     }
 
     /// Set the deletion marker of a chunk of documents in one engine-retried

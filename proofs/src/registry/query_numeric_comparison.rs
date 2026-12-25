@@ -16,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Tla,
         anchor: "crates/engine/query/src/mapper/filter/eval/operators.rs compare, eval_op; \
             crates/engine/query/src/plan/orderby.rs compare_non_null, compare_by_condition_static, compare_docs_static; \
-            crates/engine/query/src/runner/query/relation_aggregate.rs order, same_value, matches_alias_condition, compute_relation_aggregates",
+            crates/engine/query/src/runner/query/relation_aggregate.rs order, evaluate_alias_condition, compute_relation_aggregates",
         model_ref: "MC_QueryNumericComparison_{Green,Red_RoundNumbers,Red_NullLast,Red_NullRangeMatches,Red_NullEqualsZero,Red_LaterClauseWins}.cfg",
         tiers: &[Behavioral],
         bound_by: BINDINGS,
@@ -31,7 +31,7 @@ pub(super) const PROPERTIES: &[Property] = &[
             crates/engine/query/src/plan/type_join/type_join_many/compare.rs compare_json_values; \
             crates/engine/query/src/runner/commits/grouping.rs compare_json_values; \
             crates/engine/query/src/runner/commits/nested_filter.rs numeric_order, check_filter_op; \
-            crates/engine/query/src/runner/query/relation_aggregate.rs order, same_value, matches_alias_condition, compute_relation_aggregates",
+            crates/engine/query/src/runner/query/relation_aggregate.rs order, evaluate_alias_condition, compute_relation_aggregates",
         model_ref: "QueryNumericComparison.number_branch_exact / scalar_order_exact / scalar_equality_exact / numeric_alias_exact / empty_max_alias / first_difference / adjacent_ints",
         tiers: &[Contract],
         bound_by: BINDINGS,

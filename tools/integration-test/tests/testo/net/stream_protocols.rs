@@ -455,6 +455,31 @@ fn a_handler_past_its_deadline_is_cut_with_code_7() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.opener")]
+fn an_opener_read_from_a_silent_peer_fails_at_the_protocol_deadline() {
+    let served = ProtocolSpec {
+        deadline_millis: Some(60_000),
+        ..protocol("/test/silent/1", Handler::Silent)
+    };
+    let opened = ProtocolSpec {
+        deadline_millis: Some(200),
+        ..served.clone()
+    };
+    TestCase::from_actions(vec![
+        serving("db0", vec![served]),
+        serving("db1", Vec::new()),
+        fails(
+            OpenStream {
+                read: ReadMode::All,
+                ..open("db1", "db0", opened)
+            },
+            "stream deadline exceeded",
+        ),
+    ])
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.stream_protocols.stream_limit")]
 fn a_peer_cannot_open_more_streams_than_the_protocol_allows() {
     let limited = ProtocolSpec {

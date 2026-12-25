@@ -75,6 +75,8 @@ pub enum Error {
         #[source]
         source: pinc::Error,
     },
+    #[error("stream deadline exceeded")]
+    StreamDeadline,
     #[error("connection closed")]
     ConnectionClosed {
         #[source]
