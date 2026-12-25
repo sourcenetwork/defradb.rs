@@ -103,6 +103,9 @@ pub struct DbOptions {
     /// field's chunks asks this set, so a node never cuts a field with another
     /// cutter than the one its definition names.
     pub cutters: chunk_split::split::Cutters,
+    /// The bytes one DiskANN merge transaction may stage. `None` is
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES).
+    pub vector_merge_budget: Option<u64>,
     /// Development mode, the node's `development` option: only then does the
     /// database serve a dump, a backup import, or a lens read from a file on
     /// the node's disk, whatever the caller. A backup export needs it unless
@@ -149,6 +152,7 @@ impl std::fmt::Debug for DbOptions {
             .field("vector_memory_budget", &self.vector_memory_budget)
             .field("max_merge_depth", &self.max_merge_depth)
             .field("cutters", &self.cutters)
+            .field("vector_merge_budget", &self.vector_merge_budget)
             .field("development", &self.development);
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("store_backups", &self.store_backups.is_some());
@@ -194,6 +198,15 @@ impl DbOptions {
     pub fn vector_memory_budget(&self) -> u64 {
         self.vector_memory_budget
             .unwrap_or(crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET)
+    }
+
+    /// Bounds the bytes one DiskANN merge transaction stages to `bytes`
+    /// instead of
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES),
+    /// so a test can make a small backlog take several merges.
+    pub fn with_vector_merge_budget(mut self, bytes: u64) -> Self {
+        self.vector_merge_budget = Some(bytes);
+        self
     }
 
     /// Sets the maximum number of transaction retries.
@@ -951,8 +964,9 @@ impl DB {
     }
 
     /// Install app merge governance. First call wins; install it before any
-    /// replication starts so no composite of a claimed collection merges
-    /// ungoverned.
+    /// replication starts so no composite of a governed collection (one
+    /// claimed by name, or, with a validator, one that declares a governance
+    /// root and carries no `@policy`) merges ungoverned.
     pub fn set_merge_governance(&self, governance: crate::merge::governance::MergeGovernance) {
         let _ = self.merge_governance.set(governance);
     }

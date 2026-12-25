@@ -65,6 +65,9 @@ pub struct DefraClient {
     pub(crate) event_bus: Arc<events::ChannelBus>,
     pub(crate) identity: Option<ClientIdentity>,
     deferred_drain: futures::future::AbortHandle,
+    deferred_drain_done: Option<futures::channel::oneshot::Receiver<()>>,
+    vector_sweep: futures::future::AbortHandle,
+    vector_sweep_done: Option<futures::channel::oneshot::Receiver<()>>,
     closed: bool,
 }
 
@@ -305,6 +308,7 @@ impl DefraClient {
 
         let db = Arc::new(db);
         let (deferred_drain, registration) = futures::future::AbortHandle::new_pair();
+        let (drain_done, drain_finished) = futures::channel::oneshot::channel();
         wasm_bindgen_futures::spawn_local({
             let drain = DB::run_owed_work(Arc::downgrade(&db), |every| {
                 gloo_timers::future::TimeoutFuture::new(
@@ -313,6 +317,23 @@ impl DefraClient {
             });
             async move {
                 let _ = futures::future::Abortable::new(drain, registration).await;
+                let _ = drain_done.send(());
+            }
+        });
+        // The vector index sweep runs on the same page worker as everything
+        // else, in bounded slices that yield, so a rebuild never monopolises
+        // the page.
+        let (vector_sweep, sweep_registration) = futures::future::AbortHandle::new_pair();
+        let (sweep_done, sweep_finished) = futures::channel::oneshot::channel();
+        wasm_bindgen_futures::spawn_local({
+            let sweep = DB::run_vector_rebuild_sweep(Arc::downgrade(&db), |after| {
+                gloo_timers::future::TimeoutFuture::new(
+                    u32::try_from(after.as_millis()).unwrap_or(u32::MAX),
+                )
+            });
+            async move {
+                let _ = futures::future::Abortable::new(sweep, sweep_registration).await;
+                let _ = sweep_done.send(());
             }
         });
         let document_acp: Arc<dyn acp::DocumentACP> =
@@ -336,6 +357,9 @@ impl DefraClient {
             event_bus,
             identity,
             deferred_drain,
+            deferred_drain_done: Some(drain_finished),
+            vector_sweep,
+            vector_sweep_done: Some(sweep_finished),
             closed: false,
         })
     }
@@ -548,6 +572,18 @@ impl DefraClient {
         // Drop runner first — it holds Arc<DB> refs via fetcher, mutator, and provider
         self.runner = None;
         self.deferred_drain.abort();
+        // A sweep that outlived its database would rebuild against a closed
+        // store.
+        self.vector_sweep.abort();
+        // Each task holds the database while it is suspended, and aborting
+        // only asks it to stop. Wait for both to drop their references before
+        // taking the database apart.
+        if let Some(done) = self.deferred_drain_done.take() {
+            let _ = done.await;
+        }
+        if let Some(done) = self.vector_sweep_done.take() {
+            let _ = done.await;
+        }
 
         let store = self.store.take();
         if let Some(db) = self.db.take() {

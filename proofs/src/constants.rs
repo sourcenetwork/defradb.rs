@@ -88,6 +88,30 @@ pub const CONSTANTS: &[Constant] = &[
         models: &[Scaled("proofs/tla/StreamLimit.tla", "Limit")],
     },
     Constant {
+        file: "crates/database/pinc/src/config.rs",
+        name: "MAX_TOPICS",
+        value: Count(4096),
+        models: &[Exact(
+            "proofs/lean/BroadcastTopics.lean",
+            "maxTopicsCeiling",
+        )],
+    },
+    Constant {
+        file: "crates/database/pinc/src/topics.rs",
+        name: "MAX_FANOUT",
+        value: Count(64),
+        models: &[Exact(
+            "proofs/lean/BroadcastTopics.lean",
+            "maxFanoutCeiling",
+        )],
+    },
+    Constant {
+        file: "crates/database/p2p/src/sync/coordinator/failure_gate.rs",
+        name: "BROADCAST_FAILURE_SUMMARY_WINDOW",
+        value: Secs(60),
+        models: &[Scaled("proofs/tla/BroadcastFailureGate.tla", "Window")],
+    },
+    Constant {
         file: PENDING,
         name: "PENDING_DAG_TTL",
         value: Secs(300),
@@ -156,6 +180,18 @@ pub const CONSTANTS: &[Constant] = &[
         name: "PERSISTED_RETRY_SWEEP_INTERVAL",
         value: Secs(2),
         models: &[],
+    },
+    Constant {
+        file: "crates/foundation/keyring/src/yubikey.rs",
+        name: "DEVICE_LOCK_WAIT",
+        value: Secs(30),
+        models: &[Scaled("proofs/tla/YubiKeyIdentity.tla", "Deadline")],
+    },
+    Constant {
+        file: "crates/foundation/keyring/src/yubikey.rs",
+        name: "PIN_RETRY_FLOOR",
+        value: Count(2),
+        models: &[Scaled("proofs/tla/YubiKeyIdentity.tla", "Floor")],
     },
     Constant {
         file: "crates/engine/storage/src/stores/retry_info.rs",

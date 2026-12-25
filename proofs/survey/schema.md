@@ -24,7 +24,7 @@ collection / collection-set) via defra-core `Block` + DAG-CBOR.
 | Schema-def CID determinism | Lean | same field/collection/collection-set content ⇒ byte-identical DAG-CBOR ⇒ same CID; distinct content ⇒ distinct CID | yes — `defra-core.md` "CID content-addressing determinism" + `Block::new` canonicalization; this crate is a caller | low |
 | collection-set CID order-invariance | Lean | `generate_collection_set_cid` invariant under permutation of circular-relation member CIDs (Block::new sorts links) | yes — subsumed by defra-core `Block::new` link-ordering canonicalization | low |
 | Definition-update immutability monoid | Lean | the immutability validators are sound: any accepted (old→new) patch preserves name/id/version_id/policy/indexes/branchable; rejects all mutations of those (totality over the field set) | no | low |
-| Single-active-version / relation-primary invariant | Lean | ≤1 active version per collection_id; each relation has exactly one primary side | no | low |
+| Single-active-version / relation-primary invariant | Lean | ≤1 active version per collection_id; each relation has exactly one primary side | partly — `CollectionActiveVersion.lean` covers the active version under patches; relation-primary is not modeled | low |
 
 ## Verdict
 **Not model-worthy as a standalone slice.** The crate's algebraic core — content-addressing

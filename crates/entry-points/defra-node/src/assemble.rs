@@ -125,6 +125,7 @@ where
         compiled_queries: _,
         compiled_query_cache_bytes: _,
         compiled_query_sharing: _,
+        compiled_query_gate: _,
         replication_filter,
         index_build_gate,
         action_start_gate,

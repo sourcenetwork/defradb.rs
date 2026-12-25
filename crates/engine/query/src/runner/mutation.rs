@@ -576,7 +576,7 @@ impl QueryRunner {
         // Build document mapping from requested fields
         let mapping = self.build_mutation_mapping(mutation)?;
 
-        // Resolve filter to doc_ids if filter is provided without doc_ids
+        // Resolve the filter to the doc_ids it matches, among the named ones if any
         let resolved_doc_ids = self
             .resolve_filter_to_doc_ids(mutation, caller_identity.clone(), fetcher)
             .await?;
@@ -1189,7 +1189,7 @@ impl QueryRunner {
             let mut result_doc_ids = Vec::new();
 
             while plan.next().await.map_err(map_doc_not_found)? {
-                let doc = plan.value();
+                let doc = plan.take_value();
                 if let Some(doc_id) = doc.doc_id() {
                     result_doc_ids.push(doc_id.to_string());
                 }
