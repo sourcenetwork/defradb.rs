@@ -824,6 +824,11 @@ jobs:
               # The CLI's yubikey-gated unit tests also need no card: a simulated
               # PIV slot drives the `identity token` YubiKey branch.
               cargo nextest run --cargo-profile super-dev -p cli --features yubikey --lib -E 'test(/commands::yubikey::/)'
+          # The minimal feature sets build `db` in nine separate configurations that share
+          # no compiled unit (a feature set, a test or check mode and the features
+          # its dev-dependencies turn on each make one), so they run in three jobs
+          # by cost: the node's feature sets (`db` checked as a dependency), the
+          # all-targets lint of `db` itself and the two test builds of `db`.
           - group: minimal
             commands: |
               cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings
@@ -831,9 +836,6 @@ jobs:
               cargo clippy -p defra-node --no-default-features --features native,p2p --all-targets -- -D warnings
               cargo clippy -p defra-pinc --lib -- -D warnings
               cargo clippy -p defra-p2p-adapter --no-default-features --all-targets -- -D warnings
-              cargo clippy -p db --no-default-features --features native --all-targets -- -D warnings
-              cargo test -p db --no-default-features --features native --lib -- replace_late
-              cargo test -p db --no-default-features --features native,machine-code --test compiled_query_sharing
               cargo check -p p2p --no-default-features
               cargo check -p defra-http --no-default-features --lib
           # The C API builds apart from the node, so it runs in a job of its own
@@ -843,6 +845,13 @@ jobs:
               cargo clippy -p ffi --no-default-features --features native,p2p --all-targets -- -D warnings
               cargo clippy -p ffi --no-default-features --features native --all-targets -- -D warnings
               cargo test -p ffi --no-default-features --features native --lib
+          - group: minimal-db-lint
+            commands: |
+              cargo clippy -p db --no-default-features --features native --all-targets -- -D warnings
+          - group: minimal-db-test
+            commands: |
+              cargo test -p db --no-default-features --features native --lib -- replace_late
+              cargo test -p db --no-default-features --features native,machine-code --test compiled_query_sharing
     steps:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
