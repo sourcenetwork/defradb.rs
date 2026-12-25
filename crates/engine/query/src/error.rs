@@ -263,6 +263,9 @@ pub enum QueryError {
     #[error("cut blob: {0}")]
     BlobCut(#[source] pieces::Error),
 
+    #[error("not available offline. Field: {field}")]
+    BlobNotLocal { field: String },
+
     #[error("reading bytes from pieces failed. Field: {field}: {source}")]
     BlobPieceRead {
         field: String,
@@ -632,6 +635,7 @@ impl QueryError {
             | Self::AcpCheckFailed { .. }
             | Self::CommitAccessCheckFailed(_)
             | Self::BlobBytesInPieces { .. }
+            | Self::BlobNotLocal { .. }
             | Self::BlobPieceRead { .. }
             | Self::BlobCut(_)
             | Self::AcpRegistrationCheckFailed { .. }

@@ -546,3 +546,91 @@ fn a_json_object_shaped_like_a_placeholder_comes_back_unchanged() {
     })
     .unwrap()
 }
+
+/// The ownership record of `doc_id`, for every root, is deleted.
+async fn disown(db: &Arc<DB>, doc_id: &str) -> usize {
+    let mut txn = db.store().new_txn(false).await.unwrap();
+    let mut keys = Vec::new();
+    {
+        let mut iterator = txn
+            .iterator(IterOptions::new().with_prefix(b"s/blob/owner/".to_vec()))
+            .await
+            .unwrap();
+        while let Some(pair) = iterator.next().await.unwrap() {
+            if pair.key.ends_with(doc_id.as_bytes()) {
+                keys.push(pair.key);
+            }
+        }
+    }
+    for key in &keys {
+        txn.delete(key).await.unwrap();
+    }
+    txn.commit().await.unwrap();
+    keys.len()
+}
+
+#[test]
+fn a_document_does_not_read_the_pieces_of_another_one() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        let first = add_recording(executor.as_ref(), "first", &audio).await;
+        add_recording(executor.as_ref(), "second", &audio).await;
+        assert_eq!(disown(&db, &first).await, 1);
+
+        for selection in ["bytes", "bytes(offset: 10, length: 20)"] {
+            let request = format!(
+                r#"{{ Recording(filter: {{title: {{_eq: "first"}}}}) {{ audio {{ size {selection} }} }} }}"#
+            );
+            let (data, errors) = run(executor.as_ref(), &request).await;
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.contains("not available offline. Field: Recording.audio")),
+                "{errors:?}"
+            );
+            assert!(!data.to_string().contains(&STANDARD.encode(&audio[10..30])));
+        }
+
+        let (data, errors) = run(
+            executor.as_ref(),
+            r#"{ Recording(filter: {title: {_eq: "second"}}) { audio { bytes } } }"#,
+        )
+        .await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(decoded(&data["Recording"][0]["audio"]["bytes"]), audio);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_missing_piece_is_not_available_offline() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        add(executor.as_ref(), "talk", &bytes(LARGE)).await;
+        assert!(drop_keys(&db, b"f").await > 0);
+
+        let (_, errors) = run(executor.as_ref(), "{ Recording { audio { bytes } } }").await;
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("not available offline. Field: Recording.audio")),
+            "{errors:?}"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn hash_and_size_of_a_value_that_is_not_here_still_answer() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        let id = add_recording(executor.as_ref(), "talk", &bytes(LARGE)).await;
+        assert_eq!(disown(&db, &id).await, 1);
+
+        let (data, errors) = run(executor.as_ref(), "{ Recording { audio { hash size } } }").await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(data["Recording"][0]["audio"]["size"], 204800);
+    })
+    .unwrap()
+}

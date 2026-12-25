@@ -9,8 +9,7 @@ use p2p::access::{
 use p2p::transport::PeerId;
 use regolith::sync::OnceCell;
 use storage::stores::piece_layout::CAP;
-use storage::stores::piece_range::{RangeError, ValueRange};
-use storage::stores::piece_store::PieceError;
+use storage::stores::piece_range::ValueRange;
 
 use super::message::{PieceReply, PieceRequest, Want};
 
@@ -188,22 +187,9 @@ async fn answer_stored(
 /// A missing piece or list is the peer's answer; any other storage failure is
 /// logged and still answers nothing is held.
 fn storage_failure(error: storage::Error) -> PieceReply {
-    if is_missing(&error) {
+    if error.is_missing_piece() {
         return PieceReply::Missing;
     }
     tracing::warn!(%error, "pieces storage read failed");
     PieceReply::Missing
-}
-
-fn is_missing(error: &storage::Error) -> bool {
-    match error {
-        storage::Error::Piece(cause) => matches!(
-            cause.cause(),
-            PieceError::MissingList { .. } | PieceError::MissingPart { .. }
-        ),
-        storage::Error::Range(cause) => {
-            matches!(cause.cause(), RangeError::MissingPiece { .. })
-        }
-        _ => false,
-    }
 }

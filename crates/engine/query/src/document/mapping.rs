@@ -304,6 +304,7 @@ pub fn blob_read_span(
 pub fn project_blob_partial(
     value: &JsonValue,
     read: &BlobRead,
+    doc_id: Option<&str>,
 ) -> (JsonValue, Option<BlobRefusal>) {
     let Some(source) = value.as_object() else {
         return (JsonValue::Null, None);
@@ -325,7 +326,7 @@ pub fn project_blob_partial(
         Err(error) => return refuse(error),
     };
     if let Some((start, end)) = span {
-        match held_bytes(source, read, size, start, end) {
+        match held_bytes(source, read, size, start, end, doc_id) {
             Ok(bytes) => {
                 obj.insert("bytes".to_string(), bytes);
             }
@@ -336,7 +337,7 @@ pub fn project_blob_partial(
 }
 
 pub fn project_blob(value: &JsonValue, read: &BlobRead) -> Result<JsonValue> {
-    match project_blob_partial(value, read) {
+    match project_blob_partial(value, read, None) {
         (_, Some(refusal)) => Err(refusal.into()),
         (projected, None) => Ok(projected),
     }
@@ -348,6 +349,7 @@ fn held_bytes(
     size: u64,
     start: u64,
     end: u64,
+    doc_id: Option<&str>,
 ) -> std::result::Result<JsonValue, BlobRefusal> {
     let in_pieces = || BlobRefusal::BytesInPieces {
         field: read.label.clone(),
@@ -369,8 +371,10 @@ fn held_bytes(
             return Ok(sliced);
         }
     }
+    let doc_id = doc_id.ok_or_else(in_pieces)?;
     if let Some(pieces) = source.get("pieces").and_then(JsonValue::as_str) {
         return Ok(crate::document::placeholder(
+            doc_id,
             pieces,
             false,
             start,
@@ -380,6 +384,7 @@ fn held_bytes(
     }
     if let Some(sealed) = source.get("sealed").and_then(JsonValue::as_str) {
         return Ok(crate::document::placeholder(
+            doc_id,
             sealed,
             true,
             start,
@@ -521,7 +526,8 @@ impl DocumentMapping {
             };
             let value = match &render_key.blob {
                 Some(read) => {
-                    let (projected, refusal) = project_blob_partial(&value, read);
+                    let doc_id = doc.get(DOC_ID_FIELD_INDEX).and_then(JsonValue::as_str);
+                    let (projected, refusal) = project_blob_partial(&value, read, doc_id);
                     refusals.extend(refusal);
                     projected
                 }
@@ -745,7 +751,7 @@ mod tests {
         let mut read = blob_read(Some(BlobBytes::Whole), cap);
         read.hash = true;
         read.size = true;
-        let (projected, refusal) = project_blob_partial(&inline_blob(b"hello"), &read);
+        let (projected, refusal) = project_blob_partial(&inline_blob(b"hello"), &read, Some("d"));
         let refusal = refusal.expect("an over-cap read is refused");
         assert_eq!(
             QueryError::from(refusal).to_string(),

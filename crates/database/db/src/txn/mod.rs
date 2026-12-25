@@ -689,23 +689,24 @@ impl DbTxn {
         Ok(Some(Self::of_database(txn, self.vector_codes.clone())))
     }
 
-    /// `len` bytes of the Blob value `source` names, from `offset`.
+    /// The bytes of a Blob value one document holds, through this transaction.
     pub(crate) async fn blob_bytes(
         &self,
-        source: query::fetcher::BlobSource,
-        offset: u64,
-        len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
+        request: &query::fetcher::BlobRequest,
+    ) -> std::result::Result<Vec<u8>, query::fetcher::BlobReadError> {
         let Some(store) = self.store.as_ref() else {
-            return Err(storage::Error::Other(
-                "this transaction cannot read Blob pieces".to_string(),
+            return Err(query::fetcher::BlobReadError::Storage(
+                storage::Error::Other("this transaction cannot read Blob pieces".to_string()),
             ));
         };
         let pieces = storage::stores::piece_store::PieceStore::from_dyn(
             (**store).clone(),
             storage::corekv::RetryOptions::new(1),
         )?;
-        query::fetcher::read_blob_bytes(&pieces, source, offset, len).await
+        let systemstore = self.systemstore().map_err(|error| {
+            query::fetcher::BlobReadError::Storage(storage::Error::Other(error.to_string()))
+        })?;
+        crate::read::blob::owned_bytes(&systemstore, &pieces, request).await
     }
 
     /// The CRDT types of the node whose store the transaction runs on.

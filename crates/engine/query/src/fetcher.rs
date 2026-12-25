@@ -25,6 +25,34 @@ pub enum BlobSource {
     Sealed(defra_core::SealRef),
 }
 
+impl BlobSource {
+    /// The list root whose pieces hold the value.
+    pub fn root(&self) -> defra_core::ListRoot {
+        match self {
+            BlobSource::Clear(root) => *root,
+            BlobSource::Sealed(seal) => seal.root,
+        }
+    }
+}
+
+/// Bytes of a Blob value one document holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobRequest {
+    pub doc_id: String,
+    pub source: BlobSource,
+    pub offset: u64,
+    pub len: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BlobReadError {
+    /// The document has no such pieces of its own on this node.
+    #[error("the pieces are not on this node for this document")]
+    NotHere,
+    #[error(transparent)]
+    Storage(#[from] storage::Error),
+}
+
 /// `len` bytes of the Blob value `source` names, from `offset`.
 pub async fn read_blob_bytes(
     piece_store: &storage::stores::piece_store::PieceStore,
@@ -1037,16 +1065,14 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
-    /// `len` bytes of the Blob value `source` names, from `offset`.
+    /// The bytes of a Blob value one document holds.
     async fn blob_bytes(
         &self,
-        _source: BlobSource,
-        _offset: u64,
-        _len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
-        Err(storage::Error::Other(
+        _request: &BlobRequest,
+    ) -> std::result::Result<Vec<u8>, BlobReadError> {
+        Err(BlobReadError::Storage(storage::Error::Other(
             "this fetcher cannot read Blob pieces".to_string(),
-        ))
+        )))
     }
 
     /// Open a pull-based bounded raw index stream (matching index entries joined with raw

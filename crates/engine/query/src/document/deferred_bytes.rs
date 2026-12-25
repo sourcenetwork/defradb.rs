@@ -9,7 +9,7 @@ use regolith::sync::Lazy;
 use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
-use crate::fetcher::{BlobSource, DocFetcher};
+use crate::fetcher::{BlobReadError, BlobRequest, BlobSource, DocFetcher};
 
 /// A key user JSON cannot carry, so nobody can forge a placeholder.
 pub(crate) static TOKEN: Lazy<String> = Lazy::new(|| {
@@ -20,6 +20,7 @@ pub(crate) static TOKEN: Lazy<String> = Lazy::new(|| {
 
 /// A deferred read of a Blob value's bytes from `start` to `end`.
 struct Deferred {
+    doc_id: String,
     source: String,
     sealed: bool,
     start: u64,
@@ -29,6 +30,7 @@ struct Deferred {
 
 /// A deferred read of `source`'s bytes from `start` to `end`.
 pub(crate) fn placeholder(
+    doc_id: &str,
     source: &str,
     sealed: bool,
     start: u64,
@@ -36,6 +38,7 @@ pub(crate) fn placeholder(
     field: &str,
 ) -> JsonValue {
     let mut inner = serde_json::Map::new();
+    inner.insert("doc".to_string(), JsonValue::String(doc_id.to_string()));
     inner.insert("source".to_string(), JsonValue::String(source.to_string()));
     inner.insert("sealed".to_string(), JsonValue::Bool(sealed));
     inner.insert("start".to_string(), JsonValue::Number(start.into()));
@@ -55,6 +58,7 @@ pub(crate) fn slice_of(value: &JsonValue, start: u64, end: u64) -> Option<JsonVa
         return Some(JsonValue::String(String::new()));
     }
     Some(placeholder(
+        &deferred.doc_id,
         &deferred.source,
         deferred.sealed,
         from,
@@ -69,7 +73,8 @@ pub(crate) async fn fill(
     fetcher: &dyn DocFetcher,
     refusals: &mut Vec<QueryError>,
 ) {
-    let mut answered: RapidHashMap<(String, bool, u64, u64), JsonValue> = RapidHashMap::default();
+    let mut answered: RapidHashMap<(String, String, bool, u64, u64), JsonValue> =
+        RapidHashMap::default();
     let mut stack = vec![row];
     while let Some(value) = stack.pop() {
         let Some(deferred) = parse(value) else {
@@ -81,6 +86,7 @@ pub(crate) async fn fill(
             continue;
         };
         let key = (
+            deferred.doc_id.clone(),
             deferred.source.clone(),
             deferred.sealed,
             deferred.start,
@@ -92,6 +98,7 @@ pub(crate) async fn fill(
         }
         match read_bytes(
             fetcher,
+            &deferred.doc_id,
             &deferred.source,
             deferred.sealed,
             deferred.start,
@@ -119,6 +126,7 @@ fn parse(value: &JsonValue) -> Option<Deferred> {
     }
     let inner = obj.get(TOKEN.as_str())?.as_object()?;
     Some(Deferred {
+        doc_id: inner.get("doc")?.as_str()?.to_string(),
         source: inner.get("source")?.as_str()?.to_string(),
         sealed: inner.get("sealed")?.as_bool()?,
         start: inner.get("start")?.as_u64()?,
@@ -129,6 +137,7 @@ fn parse(value: &JsonValue) -> Option<Deferred> {
 
 async fn read_bytes(
     fetcher: &dyn DocFetcher,
+    doc_id: &str,
     source: &str,
     sealed: bool,
     start: u64,
@@ -155,10 +164,21 @@ async fn read_bytes(
         })?;
         BlobSource::Clear(list)
     };
+    let request = BlobRequest {
+        doc_id: doc_id.to_string(),
+        source,
+        offset: start,
+        len: end - start,
+    };
     let bytes = fetcher
-        .blob_bytes(source, start, end - start)
+        .blob_bytes(&request)
         .await
-        .map_err(refused)?;
+        .map_err(|error| match error {
+            BlobReadError::NotHere => QueryError::BlobNotLocal {
+                field: field.to_string(),
+            },
+            BlobReadError::Storage(source) => refused(source),
+        })?;
     Ok(JsonValue::String(
         base64::engine::general_purpose::STANDARD.encode(&bytes),
     ))
@@ -171,23 +191,37 @@ mod tests {
     #[test]
     fn a_placeholder_is_not_the_users_object() {
         let forged = serde_json::json!(
-            {"other": {"source": "x", "sealed": false, "start": 0, "end": 1, "field": "f"}}
+            {"other": {"doc": "d", "source": "x", "sealed": false, "start": 0, "end": 1, "field": "f"}}
         );
         assert!(parse(&forged).is_none());
-        let real = placeholder("root", false, 1, 2, "C.f");
+        let real = placeholder("d", "root", false, 1, 2, "C.f");
         assert_eq!(
-            parse(&real).map(|d| (d.source, d.sealed, d.start, d.end, d.field)),
-            Some(("root".to_string(), false, 1, 2, "C.f".to_string()))
+            parse(&real).map(|d| (d.doc_id, d.source, d.sealed, d.start, d.end, d.field)),
+            Some((
+                "d".to_string(),
+                "root".to_string(),
+                false,
+                1,
+                2,
+                "C.f".to_string()
+            ))
         );
     }
 
     #[test]
     fn a_slice_shifts_within_the_deferred_range() {
-        let real = placeholder("root", true, 10, 20, "C.f");
+        let real = placeholder("d", "root", true, 10, 20, "C.f");
         let sliced = slice_of(&real, 2, 5).unwrap();
         assert_eq!(
-            parse(&sliced).map(|d| (d.source, d.sealed, d.start, d.end, d.field)),
-            Some(("root".to_string(), true, 12, 15, "C.f".to_string()))
+            parse(&sliced).map(|d| (d.doc_id, d.source, d.sealed, d.start, d.end, d.field)),
+            Some((
+                "d".to_string(),
+                "root".to_string(),
+                true,
+                12,
+                15,
+                "C.f".to_string()
+            ))
         );
         assert_eq!(
             slice_of(&real, 10, 20),

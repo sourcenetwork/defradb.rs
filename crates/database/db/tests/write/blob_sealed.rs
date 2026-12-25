@@ -695,3 +695,39 @@ fn the_same_bytes_written_again_keep_the_sealed_value() {
     })
     .unwrap();
 }
+
+#[test]
+fn encrypting_a_value_whose_pieces_are_another_documents_is_refused() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let plain = bytes(LARGE);
+        let doc_id = clear_recording(&db, &plain).await;
+        let root = audio_root(&db, &doc_id).await;
+        let txn = db.new_txn(false).await.unwrap();
+        txn.systemstore()
+            .unwrap()
+            .delete(format!("/blob/owner/{}/{doc_id}", root.to_cid()).as_bytes())
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        assert!(!owns(&db, &root, &doc_id).await);
+
+        let doc = stored(&db, &doc_id).await;
+        let error = AutoCommitMutator::new(Arc::clone(&db))
+            .update_as(
+                &encrypted_fields(&["audio"]),
+                "Recording",
+                doc,
+                audio_only(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("not available offline. Field: Recording.audio"),
+            "{error}"
+        );
+    })
+    .unwrap();
+}

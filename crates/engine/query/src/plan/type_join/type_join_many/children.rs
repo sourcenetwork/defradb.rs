@@ -486,7 +486,7 @@ impl TypeJoinMany {
                 let value = match &rk.blob {
                     Some(read) => {
                         let (projected, refusal) =
-                            crate::document::project_blob_partial(value, read);
+                            crate::document::project_blob_partial(value, read, doc.doc_id());
                         refusals.extend(refusal);
                         projected
                     }

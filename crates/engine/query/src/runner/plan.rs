@@ -575,6 +575,10 @@ pub(crate) fn doc_to_json_with_refusals(
     // Several render keys on one index are aliases of one value: the last of
     // them moves it out of the row, the earlier ones copy what they render.
     // Record each index's last position once so the render is linear in keys.
+    let doc_id = doc
+        .get(crate::document::DOC_ID_FIELD_INDEX)
+        .and_then(JsonValue::as_str)
+        .map(str::to_string);
     let mut last_position = RapidHashMap::with_capacity(mapping.render_keys.len());
     for (position, render_key) in mapping.render_keys.iter().enumerate() {
         last_position.insert(render_key.index, position);
@@ -607,7 +611,7 @@ pub(crate) fn doc_to_json_with_refusals(
         };
         let value = match &render_key.blob {
             Some(read) => {
-                let (projected, refusal) = project_blob_partial(&value, read);
+                let (projected, refusal) = project_blob_partial(&value, read, doc_id.as_deref());
                 refusals.extend(refusal.into_iter().map(QueryError::from));
                 projected
             }

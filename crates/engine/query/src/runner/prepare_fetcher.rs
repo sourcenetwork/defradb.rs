@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use document::Document;
 
 use crate::error::{QueryError, Result};
-use crate::fetcher::{BlobSource, DocFetcher, FetchByIdsResult, IndexScanResult};
+use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
 use crate::planner::index_selection::IndexScanParams;
 
 pub(super) struct PreparationFetcher<'a> {
@@ -23,11 +23,9 @@ impl PreparationFetcher<'_> {
 impl DocFetcher for PreparationFetcher<'_> {
     async fn blob_bytes(
         &self,
-        source: BlobSource,
-        offset: u64,
-        len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
-        self.base.blob_bytes(source, offset, len).await
+        request: &crate::fetcher::BlobRequest,
+    ) -> std::result::Result<Vec<u8>, crate::fetcher::BlobReadError> {
+        self.base.blob_bytes(request).await
     }
 
     async fn get_all(&self, collection: &str) -> Result<Vec<Document>> {

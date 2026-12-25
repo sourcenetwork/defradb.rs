@@ -50,10 +50,10 @@ use identity::Did;
 use crate::doc_stream::DocStream;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{
-    AnchoredDocument, BlobSource, CommitsQueryOptions, DocFetcher, DocumentArrivalOptions,
-    DocumentArrivalPage, DocumentReader, DocumentUpdateOptions, DocumentUpdatePage,
-    FetchByIdsResult, HistoricalAnchor, IndexEntryValues, IndexScanEntry, IndexScanResult,
-    JsonConflict, JsonConflictOptions, RawDocStream, VectorCandidates,
+    AnchoredDocument, CommitsQueryOptions, DocFetcher, DocumentArrivalOptions, DocumentArrivalPage,
+    DocumentReader, DocumentUpdateOptions, DocumentUpdatePage, FetchByIdsResult, HistoricalAnchor,
+    IndexEntryValues, IndexScanEntry, IndexScanResult, JsonConflict, JsonConflictOptions,
+    RawDocStream, VectorCandidates,
 };
 use crate::planner::index_selection::IndexScanParams;
 
@@ -172,11 +172,9 @@ pub(crate) const ACCESS_REFUSED: &str =
 impl DocFetcher for ScopedFetcher {
     async fn blob_bytes(
         &self,
-        source: BlobSource,
-        offset: u64,
-        len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
-        self.inner.blob_bytes(source, offset, len).await
+        request: &crate::fetcher::BlobRequest,
+    ) -> std::result::Result<Vec<u8>, crate::fetcher::BlobReadError> {
+        self.inner.blob_bytes(request).await
     }
 
     async fn change_node_admin_relationship(
