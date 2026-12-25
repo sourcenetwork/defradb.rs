@@ -817,9 +817,16 @@ When a collection still needs a rebuild at the snapshot being searched, `BM25` o
 # `defra.bm25.order`: Ordering by score
 
 - **Parents:** ["defra.bm25"]
-- **Scenarios:** ["query::bm25::simple::ordering_by_the_score_ranks_the_best_match_first"]
+- **Scenarios:** ["query::bm25::simple::ordering_by_the_score_ranks_the_best_match_first", "query::bm25::page::a_page_is_a_slice_of_the_whole_ranking", "query::bm25::page::a_page_holds_only_documents_the_reader_can_read", "query::bm25::page::a_page_in_a_transaction_ranks_its_own_writes", "query::bm25::page::a_page_keeps_the_other_scores_and_relations_of_its_rows", "query::bm25::page::a_page_over_two_fields_adds_their_scores"]
 
-`order: {_alias: {score: DESC}}` puts the best-scoring document first and non-matching documents, at `0`, after it.
+`order: {_alias: {score: DESC}}` puts the best-scoring document first and non-matching documents, at `0`, after it. Documents with equal scores keep the order an unordered query returns them in, so a `limit` and `offset` cut the same ranking a query without them returns.
+
+# `defra.bm25.page_cost`: A page of the best matches reads only its own documents
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::page::a_page_reads_only_its_own_documents", "query::bm25::page::a_score_floor_reads_no_document_below_it", "query::bm25::page::a_term_nothing_holds_reads_only_the_page", "query::bm25::page::a_page_explains_the_read_it_makes"]
+
+A query with a `limit` whose only order is `{_alias: {score: DESC}}`, on a `BM25` over the collection's own fields, reads `limit + offset` documents, however many documents the collection holds or the search matches. When fewer documents match, the rest of the page is read from the start of the collection, in the order an unordered query returns them, so a match met there is read a second time. A filter that is only a lowest score (`{_alias: {score: {_gt: …}}}` or `_geq`) keeps this, and a filter that leaves out a score of `0` reads no document that does not match. Documents the reader may not read are read and skipped on top of these, and so are the few read ahead while a remote access check is awaited. Related documents selected beside the score cost what they cost in a query without the page. A query with another filter, another order, a `groupBy`, a document ID or commit selection, an aggregate or `_similarity` beside the score, or that shows deleted documents, and a query on a view or a chunk collection, read every document they can return and sort them.
 
 # `defra.bm25.filtered_cost`: A filtered search scores only its filter's index candidates
 

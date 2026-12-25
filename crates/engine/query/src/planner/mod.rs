@@ -17,6 +17,7 @@ mod chunk_passage;
 #[cfg(test)]
 mod chunk_passage_tests;
 mod chunk_similarity;
+pub(crate) mod fulltext_page;
 pub mod index_selection;
 mod joins;
 mod mapping;

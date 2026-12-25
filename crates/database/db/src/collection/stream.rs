@@ -208,6 +208,11 @@ impl DocStream for ShortIdDocStream {
         self.projection = Some(projection);
     }
 
+    fn short_id(&self) -> Option<u64> {
+        let last = self.position.checked_sub(1)?;
+        self.doc_short_ids.get(last).copied()
+    }
+
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let mut budget = workers::Budget::new(64);
         self.next_with_budget(&mut budget).await

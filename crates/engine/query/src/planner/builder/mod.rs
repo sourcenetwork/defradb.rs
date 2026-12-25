@@ -31,6 +31,8 @@ use crate::fetcher::DocFetcher;
 use crate::limits::QueryLimits;
 use crate::mapper::{Requestable, Select};
 use crate::plan::{IndexScanNode, PermissionFilterNode, SEFilterNode, ScanNode, SelectNode};
+use crate::planner::aggregates::score_index;
+use crate::planner::fulltext_page::RankedMatches;
 use crate::planner::index_selection::{IndexScanParams, SelectEstimates};
 use crate::planner::vector_routing;
 use crate::planner::PlanNode;
@@ -336,12 +338,22 @@ impl Planner {
     ///
     /// Returns a `PlanResult` containing both the plan and optional `IndexScanParams`
     /// when an index can be used to optimize the query.
+    pub fn plan_with_index_info(&self, select: &Select) -> Result<PlanResult> {
+        self.plan_ranked(select, None)
+    }
+
+    /// [`Self::plan_with_index_info`], for a select whose page is read from
+    /// `ranked`, the matches of the full-text search that orders it.
     #[instrument(
         name = "query.plan",
-        skip(self, select),
+        skip(self, select, ranked),
         fields(collection = %select.collection_name)
     )]
-    pub fn plan_with_index_info(&self, select: &Select) -> Result<PlanResult> {
+    pub(crate) fn plan_ranked(
+        &self,
+        select: &Select,
+        ranked: Option<RankedMatches>,
+    ) -> Result<PlanResult> {
         let collection = self
             .collections
             .get(&select.collection_name)
@@ -493,7 +505,9 @@ impl Planner {
         // must not turn that read back into a scan of every document it owns.
         let point_id = ScanNode::point_id_for(select.doc_ids.as_deref(), select.filter.as_ref());
         let point_read = !select.show_deleted && point_id.is_some();
-        let (index_scan, index_provides_ordering) = if vector_route.is_some() || point_read {
+        let (index_scan, index_provides_ordering) = if ranked.is_some() {
+            (None, true)
+        } else if vector_route.is_some() || point_read {
             (None, false)
         } else if let Some(ref fetcher) = self.fetcher {
             // Only use index if fetcher supports index queries
@@ -576,6 +590,12 @@ impl Planner {
             // Attach fetcher if available for on-demand data loading
             if let Some(ref fetcher) = self.fetcher {
                 scan = scan.with_fetcher(fetcher.clone());
+            }
+            if let Some(ranked) = &ranked {
+                scan = scan.with_ranked_matches(
+                    ranked.clone(),
+                    score_index(&ranked.output_name, &scan_mapping)?,
+                );
             }
             if let Some(route) = vector_route {
                 scan = scan.with_vector_route(route);
@@ -820,6 +840,7 @@ impl Planner {
             &scan_mapping,
             &[select.field.output_name().to_string()],
             reads_gated,
+            ranked.as_ref(),
         )?;
 
         // Apply the alias filter on the scores, before GroupBy/Aggregates/OrderBy/Limit.

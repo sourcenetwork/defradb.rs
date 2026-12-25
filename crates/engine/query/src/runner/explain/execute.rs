@@ -312,12 +312,17 @@ impl QueryRunner {
 
             // The plan scores BM25 through these, so an explain that skipped
             // them would report a plan whose scores are all zero.
+            let ranked = match collections_map.get(&select.collection_name) {
+                Some(collection) => self.rank_fulltext(select, fetcher, collection).await?,
+                None => None,
+            };
             let fts_scores = self
                 .precompute_fulltext_scores(
                     select,
                     fetcher,
                     &collections_map,
                     caller_identity.as_ref(),
+                    ranked.as_ref().map(|ranked| ranked.output_name.as_str()),
                 )
                 .await?;
 
@@ -339,7 +344,7 @@ impl QueryRunner {
             if let Some(ref lens_store) = self.lens_store {
                 planner = planner.with_lens_store(lens_store.clone());
             }
-            let plan_result = planner.plan_with_index_info(select)?;
+            let plan_result = planner.plan_ranked(select, ranked)?;
             warnings.extend(plan_result.warnings);
             let mut plan = plan_result.plan;
 
