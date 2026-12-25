@@ -18,6 +18,7 @@ mod p2p_rpc_access;
 mod p2p_rpc_network;
 mod p2p_rpc_node;
 mod p2p_rpc_schema;
+mod p2p_rpc_sign;
 mod parked_head_hint;
 mod peerless_writes;
 mod pinc_bind;

@@ -93,6 +93,51 @@ impl SignedRequest {
             response_key,
         })
     }
+
+    /// The field of the response that names the documents written.
+    pub fn response_key(&self) -> &str {
+        &self.response_key
+    }
+}
+
+/// `response`, when it is what the session's `graph` was signed for: a GraphQL
+/// error is the peer's answer as it is, and a success must come after every
+/// block was signed and name the documents the graph writes, under
+/// `response_key`.
+#[cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "the session's own protocol failure, which its caller reports as its own"
+    )
+)]
+pub fn accept_response<G>(
+    response: QueryResponse,
+    response_key: &str,
+    graph: &G,
+) -> Result<QueryResponse, ClientSigningError>
+where
+    G: SignedGraph,
+{
+    if response.errors.is_empty() {
+        if !graph.is_complete() {
+            return Err(ClientSigningError::Incomplete);
+        }
+        if !response
+            .data
+            .as_ref()
+            .and_then(|data| data.get(response_key))
+            .and_then(Value::as_array)
+            .is_some_and(|docs| {
+                docs.iter()
+                    .map(|doc| doc.get("_docID").and_then(Value::as_str))
+                    .eq(graph.doc_ids().map(Some))
+            })
+        {
+            return Err(ClientSigningError::DocumentId);
+        }
+    }
+    Ok(response)
 }
 
 /// The one mutation of a parsed request, when the request holds exactly one
@@ -185,25 +230,7 @@ where
                     .await?;
             }
             ServerFrame::Response(response) => {
-                if response.errors.is_empty() {
-                    if !graph.is_complete() {
-                        return Err(ClientSigningError::Incomplete);
-                    }
-                    if !response
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.get(&response_key))
-                        .and_then(Value::as_array)
-                        .is_some_and(|docs| {
-                            docs.iter()
-                                .map(|doc| doc.get("_docID").and_then(Value::as_str))
-                                .eq(graph.doc_ids().map(Some))
-                        })
-                    {
-                        return Err(ClientSigningError::DocumentId);
-                    }
-                }
-                return Ok(response);
+                return accept_response(response, &response_key, graph);
             }
         }
     }

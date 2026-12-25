@@ -156,7 +156,7 @@ headstore).
 | vera.rs policy creation | Boundary | over abstract IDs: that vera.rs's SHA-256 derivation separates definitions, nonces and creators is vera.rs's and acp's property (their vectors); in-process node tests in `crates/engine/vera-embedded/tests/policy_ids.rs` |
 | Policy relation binding identity | Boundary | over a field definition's entries, not its bytes; that the CBOR encoder writes an entry list the same way every time is the encoder's; pinned identities in `crates/engine/query/src/sdl_parse/identity_tests.rs`, unit tests in `crates/foundation/schema/tests/integration/policy_binding_tests.rs` |
 | Policy nonce text | Boundary | over digit values; that a character reads back as its digit value in either case is the character table's; unit tests in `crates/engine/acp/tests/integration/policy_nonce_tests.rs` |
-| P2P RPC | Boundary | specified before its code (#3703, built in #3705 and #3706): `P2pRpcRequest`, `P2pRpcTransactions`, `P2pRpcSubscription`, `P2pRpcStreamCaps`, `P2pRpcSigning` (TLA+), `P2pRpcFrame` (Lean); over the value a message is written as, serde's own CBOR round trip taken as given |
+| P2P RPC | Boundary | specified before its code (#3703) and served by the P2P adapter since (client signing: #4908): `P2pRpcRequest`, `P2pRpcTransactions`, `P2pRpcSubscription`, `P2pRpcStreamCaps`, `P2pRpcSigning` (TLA+), `P2pRpcFrame` (Lean); over the value a message is written as, serde's own CBOR round trip taken as given |
 
 ```bash
 proofs/verify-all.sh                 # TLA + Lean + conformance (behavioral if binary present)

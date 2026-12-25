@@ -14,6 +14,7 @@ mod node_client;
 mod schema;
 mod schema_client;
 mod serve;
+pub mod sign_wire;
 mod stream;
 
 pub use client::{CallError, RpcClient};

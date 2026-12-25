@@ -23,15 +23,17 @@ mod frame;
 pub mod json;
 mod serve;
 mod signer;
+mod start;
 pub mod update;
 mod waves;
 
-pub use client::{converse, ClientSigningError, SignedGraph, SignedRequest};
+pub use client::{accept_response, converse, ClientSigningError, SignedGraph, SignedRequest};
 pub use frame::{ClientFrame, Inbound, ServerFrame, SessionStart, WaveAnswer};
 pub use serve::{
     current_lifetime, serve, session_lifetime, SessionEnd, SignedAdmission, SignedExecution,
     SESSION_TIMEOUT,
 };
+pub use start::{check_start, StartRefusal};
 pub use waves::SigningWaveError;
 
 #[cfg(test)]

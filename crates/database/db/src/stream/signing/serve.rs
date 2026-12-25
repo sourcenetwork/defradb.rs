@@ -14,8 +14,9 @@ use query::QueryLimits;
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use super::signer::{SessionSigner, Wave};
+use super::start::check_start;
 use super::waves::SigningWaves;
-use super::{Inbound, ServerFrame, SessionStart};
+use super::{Inbound, ServerFrame};
 use crate::stream::FrameError;
 
 /// The longest a session runs, however long its bearer lasts.
@@ -69,44 +70,6 @@ pub enum SessionEnd {
 pub trait SignedAdmission<Check>: Fn() -> Check {}
 
 impl<X, Check> SignedAdmission<Check> for X where X: Fn() -> Check {}
-
-/// Whether the session may run `start`: one unencrypted create of one or
-/// more documents, or one update or delete of a single document.
-fn accepted_mutation(start: &SessionStart, limits: QueryLimits) -> bool {
-    let variables = match &start.variables {
-        Some(serde_json::Value::Object(map)) => {
-            Some(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        }
-        None => None,
-        _ => return false,
-    };
-    let Ok(query::query_parse::ParsedOperation::Mutation {
-        mutations,
-        explain: None,
-        ..
-    }) = query::query_parse::parse_request_with_limits(
-        &start.query,
-        variables.as_ref(),
-        start.operation_name.as_deref(),
-        limits,
-    )
-    else {
-        return false;
-    };
-    mutations.len() == 1
-        && mutations[0].encryption().is_none()
-        && match mutations[0].mutation_type {
-            query::MutationType::Add => !mutations[0].create_input.is_empty(),
-            query::MutationType::Update => {
-                super::update::single_document_target(&mutations[0]).is_some()
-                    && !mutations[0].update_input.is_empty()
-            }
-            query::MutationType::Delete => {
-                super::delete::single_document_target(&mutations[0]).is_some()
-            }
-            _ => false,
-        }
-}
 
 /// Send one frame; `false` ends the session. A frame too large for the
 /// transport is answered with [`ServerFrame::MessageTooLarge`].
@@ -167,18 +130,12 @@ where
             _ => return SessionEnd::Closed,
         }
     };
-    if current_lifetime(expiration).is_none() || !accepted_mutation(&start, limits) {
+    if current_lifetime(expiration).is_none() {
         return SessionEnd::Closed;
     }
-    let Ok(public) =
-        crypto::public_key_from_string(crypto::KeyType::Ed25519, &start.public_key_hex)
-    else {
+    let Ok(public) = check_start(&start, caller, limits) else {
         return SessionEnd::Closed;
     };
-    let public: Arc<dyn crypto::PublicKey> = Arc::from(public);
-    if public.did().ok().as_deref() != Some(caller.as_str()) {
-        return SessionEnd::Closed;
-    }
     if !admission().await || current_lifetime(expiration).is_none() {
         return SessionEnd::Closed;
     }

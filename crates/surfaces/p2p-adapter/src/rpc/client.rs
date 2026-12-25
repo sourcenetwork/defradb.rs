@@ -22,7 +22,7 @@ use serde::Deserialize;
 use super::frame::{self, Call, Failure, FrameError, Operation, Reply, VERSION};
 
 /// How long a peer that sent its whole answer has to end the stream.
-const LAST_READ: Duration = Duration::from_secs(1);
+pub(super) const LAST_READ: Duration = Duration::from_secs(1);
 
 /// Why an operation on a peer gave no result.
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +33,10 @@ pub enum CallError {
     /// The call was not sent.
     #[error(transparent)]
     NotSent(FrameError),
+    /// The request is not the write the caller approved to sign: nothing was
+    /// sent.
+    #[error("{0}")]
+    Unapproved(String),
     /// The peer ran nothing.
     #[error("peer {peer} is busy: too many open requests")]
     Busy { peer: String },
@@ -199,7 +203,8 @@ impl RpcClient {
                 | Reply::Ready
                 | Reply::Data(_)
                 | Reply::ResyncRequired
-                | Reply::Complete => {
+                | Reply::Complete
+                | Reply::Wave(_) => {
                     return Err(self.no_answer("a malformed result", undecided(may_write)))
                 }
             }
