@@ -372,9 +372,11 @@ impl QueryRunner {
 
                     if needs_post_filter {
                         for (alias, condition) in alias_obj {
-                            if aggregate_output_names.contains(alias.as_str()) {
-                                validate_alias_condition(condition)?;
-                            }
+                            validate_alias_condition(
+                                alias,
+                                condition,
+                                aggregate_output_names.contains(alias.as_str()),
+                            )?;
                         }
                         let mut filter_error = None;
                         results.retain(|result| {
@@ -714,22 +716,30 @@ mod float32_tests {
     }
 }
 
-/// Whether `value` satisfies every operator condition in `condition`.
-fn validate_alias_condition(condition: &JsonValue) -> Result<()> {
+/// Refuses a condition of a flat `_alias` block no value can be compared with,
+/// so the answer is the same with and without rows. `is_aggregate` is false for
+/// an alias beside the aggregates, which may name a relation and its fields.
+fn validate_alias_condition(alias: &str, condition: &JsonValue, is_aggregate: bool) -> Result<()> {
     use crate::mapper::FilterOp;
 
-    let Some(conditions) = condition.as_object() else {
-        return Ok(());
-    };
+    let logical =
+        || QueryError::invalid_filter("logical operator not allowed in aggregate alias condition");
+    if FilterOp::parse(alias).is_some_and(|op| op.is_logical()) {
+        return Err(logical());
+    }
+    let conditions = condition
+        .as_object()
+        .ok_or_else(|| QueryError::invalid_filter("alias field condition must be object"))?;
     for (name, operand) in conditions {
         match FilterOp::parse(name) {
             Some(FilterOp::In | FilterOp::Nin) if !operand.is_array() => {
                 return Err(QueryError::invalid_filter(format!("{name} requires array")));
             }
-            Some(op) if op.is_logical() => {
-                return Err(QueryError::invalid_filter(
-                    "logical operator not allowed in aggregate alias condition",
-                ));
+            Some(op) if op.is_logical() => return Err(logical()),
+            None if is_aggregate || name.starts_with('_') => {
+                return Err(QueryError::invalid_filter(format!(
+                    "unknown operator. Operator: {name}"
+                )));
             }
             _ => {}
         }
@@ -737,6 +747,8 @@ fn validate_alias_condition(condition: &JsonValue) -> Result<()> {
     Ok(())
 }
 
+/// Whether `value` satisfies every operator condition in `condition`, which
+/// [`validate_alias_condition`] accepted.
 fn evaluate_alias_condition(value: &JsonValue, condition: &JsonValue) -> Result<bool> {
     let Some(conditions) = condition.as_object() else {
         return Ok(true);

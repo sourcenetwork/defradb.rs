@@ -312,3 +312,6 @@ testo view::query_arguments::view_group_window_is_applied_once
 testo net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized
 # Rust checks an `_alias` filter on a relation aggregate before it reads rows; Go checks it per row, so with no rows it returns an empty list, and with rows it names the operand's type (`unexpected type. Property: condition`) where Rust says `_in requires array`.
 testo query::one_to_many::with_max::a_malformed_max_alias_filter_is_refused_with_and_without_rows
+# Go also lists a parent as an orphan when its child's foreign key is indexed only
+# as the first field of a composite index, so John comes back twice; Rust once.
+testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans
