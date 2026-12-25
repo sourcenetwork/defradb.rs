@@ -129,7 +129,7 @@ UNIT_NAMES = (
     "foreign_home_trust::tests::a_trust_whose_commitment_differs_is_refused_before_any_read",
     "header_catchup::tests::a_failed_head_lookup_keeps_the_subscription_opened_first",
     "header_catchup::tests::a_head_older_than_the_light_clients_freshness_limit_is_not_sent",
-    "later_links::a_later_link_reaches_a_parent_a_registration_may_not",
+    "later_links::a_later_link_is_decided_as_a_registration",
     "outcome_note::tests::a_failed_staging_cleanup_does_not_mask_the_primary_write_error",
     "outcome_note::tests::a_note_of_another_version_is_refused",
     "outcome_note::tests::a_noted_outcome_is_revised_to_what_a_replay_came_to",
