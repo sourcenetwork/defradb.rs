@@ -141,10 +141,14 @@ pub enum BackupError {
     /// error's size.
     #[error("backup was imported before with trailer CID {}, and this file's trailer CID is {}", .0.0, .0.1)]
     TrailerMismatch(Box<(Cid, Cid)>),
-    /// A relationship on a document this import did not create.
+    /// A relationship on a document an import of the file or its chain
+    /// created for another caller: forged, as far as this caller goes.
     #[error("backup relationship names document {0}, which this import did not create")]
     ForeignRelationship(String),
-    /// A relationship on a collection this import did not create.
+    /// A relationship on a collection an import of the file or its chain
+    /// created for another caller, or on one the backup does not cover as
+    /// `@branchable` or the node does not serve `@branchable` under the
+    /// relationship's policy and resource.
     #[error("backup relationship names collection {0}, which this import did not create")]
     ForeignCollectionRelationship(String),
     /// A policy for a collection version the node serves without one.

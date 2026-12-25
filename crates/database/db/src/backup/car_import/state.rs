@@ -985,45 +985,81 @@ pub(super) fn revocations(
     Ok(tuples)
 }
 
-/// Whether the object `object_id` (the document, or the collection with
-/// `collection`) was created for `caller_value` by `headers`, the backup's file
-/// and the chain's before it.
-async fn created(
+/// Whose import created an object, by its created marks under the backup's
+/// file and the chain's before it.
+pub(super) enum Mark {
+    /// An import of this caller's: the relationship is restored.
+    Ours,
+    /// Only another caller's import: a relationship on it is forged as far
+    /// as this caller goes.
+    Theirs,
+    /// No import of the file or its chain: the node held it before, or the
+    /// node does not hold it at all.
+    Unmarked,
+}
+
+/// Whose import created the object `object_id` (the document, or the
+/// collection with `collection`), by its marks under `headers`, the backup's
+/// file and the chain's before it, against `caller_value`.
+pub(super) async fn mark(
     systemstore: &datastore::NamespaceView,
     headers: &[Cid],
     collection: bool,
     object_id: &str,
     caller_value: &[u8],
-) -> crate::Result<bool> {
+) -> crate::Result<Mark> {
+    let mut found = Mark::Unmarked;
     for header in headers {
         let mark = match collection {
             true => super::record::collection_mark(header, object_id),
             false => super::record::doc_mark(header, object_id),
         };
-        if systemstore.get(&mark).await?.as_deref() == Some(caller_value) {
-            return Ok(true);
+        match systemstore.get(&mark).await? {
+            Some(value) if value.as_ref() == caller_value => return Ok(Mark::Ours),
+            Some(_) => found = Mark::Theirs,
+            None => {}
         }
     }
-    Ok(false)
+    Ok(found)
 }
 
-/// Adds `relationships` to the node's document access control, in one
-/// transaction that first checks the caller may still import. Each must be
-/// on a document the backup `header` created, or on one an earlier file of
-/// `chain` did, or on a collection of `branchable`, the `@branchable`
-/// collections the backup holds, that the node serves as `@branchable` under
-/// the relationship's policy and resource: the registration that makes its
-/// creator its owner (`defra.backup.car.import.access_control`). Each must suit
-/// its policy, as a relationship added on the node must. A relationship the
-/// node holds is written again unchanged.
+/// What [`store_relationships`] made of one of the backup's relationships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Restored {
+    /// Stored, on what this caller's imports created: the import records it.
+    Stored,
+    /// On what the node held, which holds it as it stands: nothing written.
+    Accepted,
+    /// On what the node held, which does not hold it: nothing written, and
+    /// the import reports it.
+    Skipped,
+}
+
+/// Restores `relationships` in one transaction that first checks the caller
+/// may still import, answering what it made of each, in their order
+/// (`defra.backup.car.import.access_control`). One on a document the backup
+/// `header` created for this caller, or an earlier file of `chain` did, or on
+/// such a collection of `branchable` (the `@branchable` collections the
+/// backup holds) that the node serves as `@branchable` under the
+/// relationship's policy and resource, is stored: written again unchanged
+/// when the node holds it. One on what those files created for another
+/// caller, by its created marks or because it is in `foreign` (the documents
+/// whose genesis another caller's import marked), refuses the import before
+/// the transaction writes anything. One on
+/// what no import of them created, a document or collection the node held,
+/// writes nothing (`defra.backup.car.import.admin`): accepted when the node
+/// holds it as it stands, by a read the commit validates so a revocation
+/// committing first runs the transaction again, and skipped otherwise. Each
+/// must suit its policy, as a relationship added on the node must.
 pub(super) async fn store_relationships(
     caller: &RequestContext,
     database: &Arc<DB>,
     header: Cid,
     chain: &[Cid],
     branchable: &RapidHashSet<Cid>,
-    relationships: Vec<RelationshipState>,
-) -> crate::Result<()> {
+    foreign: &RapidHashSet<String>,
+    relationships: &[RelationshipState],
+) -> crate::Result<Vec<Restored>> {
     let mut tuples = Vec::with_capacity(relationships.len());
     for relationship in relationships {
         let subject = acp::parse_target_subject(&relationship.subject).map_err(|error| {
@@ -1047,21 +1083,23 @@ pub(super) async fn store_relationships(
                                 })
                         });
                 if !registered {
-                    return Err(
-                        BackupError::ForeignCollectionRelationship(relationship.object).into(),
-                    );
+                    return Err(BackupError::ForeignCollectionRelationship(
+                        relationship.object.clone(),
+                    )
+                    .into());
                 }
                 true
             }
             Err(_) => false,
         };
         tuples.push((
-            relationship.policy,
+            relationship.policy.clone(),
             collection,
+            !collection && foreign.contains(&relationship.object),
             zanzibar::types::Relationship {
-                resource: relationship.resource,
-                object_id: relationship.object,
-                relation: relationship.relation,
+                resource: relationship.resource.clone(),
+                object_id: relationship.object.clone(),
+                relation: relationship.relation.clone(),
                 subject,
             },
         ));
@@ -1086,8 +1124,9 @@ pub(super) async fn store_relationships(
                 let systemstore = txn.systemstore()?;
                 let store = acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
                 let caller_value = super::record::caller_value(&caller);
-                for (policy_id, collection, relationship) in tuples.iter() {
-                    if !created(
+                let mut restored = Vec::with_capacity(tuples.len());
+                for (policy_id, collection, foreign, relationship) in tuples.iter() {
+                    let mark = match mark(
                         &systemstore,
                         &headers,
                         *collection,
@@ -1096,15 +1135,9 @@ pub(super) async fn store_relationships(
                     )
                     .await?
                     {
-                        return Err(if *collection {
-                            BackupError::ForeignCollectionRelationship(
-                                relationship.object_id.clone(),
-                            )
-                        } else {
-                            BackupError::ForeignRelationship(relationship.object_id.clone())
-                        }
-                        .into());
-                    }
+                        Mark::Unmarked if *foreign => Mark::Theirs,
+                        mark => mark,
+                    };
                     let Some(policy) = store.get_policy(policy_id).await.map_err(corrupt)? else {
                         return Err(BackupError::Corrupt(format!(
                             "backup relationship names policy {policy_id}, which the node does not hold"
@@ -1114,12 +1147,45 @@ pub(super) async fn store_relationships(
                     // As a relationship added on the node: a relation its
                     // policy does not declare is refused too.
                     relationship.validate(&policy).map_err(corrupt)?;
-                    store
-                        .store_relationship(policy_id, relationship)
-                        .await
-                        .map_err(corrupt)?;
+                    let decided = match mark {
+                        Mark::Ours => {
+                            store
+                                .store_relationship(policy_id, relationship)
+                                .await
+                                .map_err(corrupt)?;
+                            Restored::Stored
+                        }
+                        Mark::Theirs => {
+                            return Err(if *collection {
+                                BackupError::ForeignCollectionRelationship(
+                                    relationship.object_id.clone(),
+                                )
+                            } else {
+                                BackupError::ForeignRelationship(relationship.object_id.clone())
+                            }
+                            .into());
+                        }
+                        // A validated point read: a revocation of it that
+                        // commits first conflicts with this transaction,
+                        // which runs again and skips it.
+                        Mark::Unmarked => match store
+                            .has_relationship(
+                                policy_id,
+                                &relationship.resource,
+                                &relationship.object_id,
+                                &relationship.relation,
+                                &relationship.subject,
+                            )
+                            .await
+                            .map_err(corrupt)?
+                        {
+                            true => Restored::Accepted,
+                            false => Restored::Skipped,
+                        },
+                    };
+                    restored.push(decided);
                 }
-                Ok(())
+                Ok(restored)
             })
         })
         .await

@@ -167,7 +167,37 @@ fn describe_backup_import(doc: &mut Value) {
             "required": true
         },
         "responses": {
-            "200": { "$ref": "#/components/responses/success" },
+            "200": {
+                "description": "The import is recorded. The body is its report: `{}`, or the relationships the backup holds on documents and collections no import of the file or its chain created that the import skipped, since the node does not hold them as they stand (`defra.backup.car.import.access_control`).",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "skipped": {
+                                    "type": "integer",
+                                    "description": "How many relationships the import skipped; absent when none."
+                                },
+                                "skippedRelationships": {
+                                    "type": "array",
+                                    "description": "Each relationship the import skipped, in the file's order; absent when none.",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["policy", "resource", "object", "relation", "subject"],
+                                        "properties": {
+                                            "policy": { "type": "string" },
+                                            "resource": { "type": "string" },
+                                            "object": { "type": "string", "description": "A DocID, or a `@branchable` collection's ID." },
+                                            "relation": { "type": "string" },
+                                            "subject": { "type": "string", "description": "An identity's DID, or `*`." }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
             "400": { "$ref": "#/components/responses/rust_error" },
             "401": { "$ref": "#/components/responses/rust_error" },
             "403": { "$ref": "#/components/responses/rust_error" },
