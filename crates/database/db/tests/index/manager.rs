@@ -2173,3 +2173,53 @@ mod requested_kind {
         );
     }
 }
+
+#[test]
+fn diskann_index_creation_seeds_its_untrained_live_counter() {
+    use db::index::vector::engine::diskann::codec;
+    use db::index::vector::store::{KvNodeStore, VectorNodeStore};
+    use schema::{DistanceMetric, IndexKind, VectorAlgorithm, VectorIndexDescription};
+
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let db = DB::new(store).unwrap();
+        let txn = db.new_txn(false).await.unwrap();
+        let index_id;
+        {
+            let datastore = txn.datastore().unwrap();
+            let mut manager = IndexManager::new(1);
+            let desc = manager
+                .create_index_of_kind(
+                    &datastore,
+                    "docs",
+                    "by_embedding".to_string(),
+                    vec![IndexedFieldDescription {
+                        name: "embedding".to_string(),
+                        descending: false,
+                    }],
+                    IndexKind::Vector(VectorIndexDescription::with_defaults(
+                        VectorAlgorithm::DiskAnn,
+                        DistanceMetric::Cosine,
+                        8,
+                    )),
+                )
+                .await
+                .unwrap();
+            index_id = desc.id;
+        }
+        txn.commit().await.unwrap();
+        let read = db.new_txn(true).await.unwrap();
+        let mut datastore = read.datastore().unwrap();
+        let kv = KvNodeStore::new(&mut datastore, 1, index_id, 0);
+        let stored = kv
+            .get_aux(codec::UNTRAINED_LIVE, b"")
+            .await
+            .unwrap()
+            .map(|bytes| codec::decode_untrained_live(&bytes).unwrap());
+        assert_eq!(stored, Some(0), "creating a DiskANN index seeds u=0");
+        drop(kv);
+        drop(datastore);
+        read.discard().unwrap();
+    })
+    .unwrap();
+}

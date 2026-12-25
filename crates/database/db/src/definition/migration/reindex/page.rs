@@ -357,21 +357,6 @@ async fn clear(
             .iter()
             .find(|index| u64::from(index.id) >= *next_index)
         else {
-            let mut datastore = datastore.clone();
-            for index in &indexes {
-                if index
-                    .vector()
-                    .is_some_and(|vector| vector.algorithm == schema::VectorAlgorithm::DiskAnn)
-                {
-                    crate::index::vector::index::seed_untrained_live(
-                        &mut datastore,
-                        short_id,
-                        index.id,
-                    )
-                    .await
-                    .map_err(Error::Storage)?;
-                }
-            }
             *stage = Stage::Walk {
                 fence: None,
                 last: 0,
@@ -414,6 +399,26 @@ async fn clear(
             used += removed.min(left);
             done = removed < left;
             last = at.or(last);
+        }
+        if done
+            && index
+                .vector()
+                .is_some_and(|vector| vector.algorithm == schema::VectorAlgorithm::DiskAnn)
+        {
+            // Seed as soon as this index is clear, not after every index is:
+            // a writer that reaches it meanwhile would otherwise take the
+            // legacy tracked initialization path and conflict over the counter.
+            // A writer can also restore a node behind the clear cursor, so the
+            // count is reconciled from the surviving nodes rather than seeded
+            // as zero.
+            let mut datastore = datastore.clone();
+            crate::index::vector::index::seed_untrained_live_from_nodes(
+                &mut datastore,
+                short_id,
+                index.id,
+            )
+            .await
+            .map_err(Error::Storage)?;
         }
         *budget -= used;
         *stage = if done {

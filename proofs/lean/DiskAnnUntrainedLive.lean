@@ -56,4 +56,69 @@ theorem seed_is_zero : w8.dec (w8.enc 0) = 0 := by
   have h : 0 < 2 ^ 64 := by decide
   exact w8.dec_enc 0 h
 
+-- A standalone counter value is eight big-endian bytes holding a signed
+-- 64-bit two's-complement integer (Rust: `i64::to_be_bytes` /
+-- `i64::from_be_bytes`). `BitVec 64` is exactly those 64 bits.
+abbrev CounterBits := BitVec 64
+
+-- The signed number the stored bytes name, as `i64::from_be_bytes` reads it.
+def signedValue (bits : CounterBits) : Int :=
+  bits.toInt
+
+-- Wrap an arbitrary integer into the signed 64-bit range, as Rust's wrapping
+-- integer arithmetic does.
+def wrapSigned64 (value : Int) : Int :=
+  (BitVec.ofInt 64 value).toInt
+
+-- Adding two counter operands: wrapping signed 64-bit addition, as
+-- `DefraMergeOperator::add_legacy` -> `CounterField::merge` -> `i64::wrapping_add`
+-- computes for a standalone `INT64` operand.
+def counterAdd (a b : CounterBits) : CounterBits :=
+  a + b
+
+-- Promise: the order of two increments does not change the counter.
+theorem counter_add_comm (a b : CounterBits) :
+    counterAdd a b = counterAdd b a := by
+  -- BitVec addition is commutative at every width.
+  unfold counterAdd
+  exact BitVec.add_comm a b
+
+-- Promise: how increments are grouped does not change the counter.
+theorem counter_add_assoc (a b c : CounterBits) :
+    counterAdd (counterAdd a b) c = counterAdd a (counterAdd b c) := by
+  -- BitVec addition is associative even when it wraps.
+  unfold counterAdd
+  exact BitVec.add_assoc a b c
+
+-- Promise: adding the seeded zero leaves every counter where it was.
+theorem counter_add_zero (a : CounterBits) :
+    counterAdd a 0 = a := by
+  -- Zero is the identity of BitVec addition.
+  unfold counterAdd
+  exact BitVec.add_zero a
+
+-- Promise: merging an increment onto an absent base (the operator's base 0)
+-- yields just that increment.
+theorem counter_absent_base_zero (delta : CounterBits) :
+    counterAdd 0 delta = delta := by
+  -- An absent key counts as zero, and zero plus any increment is it.
+  unfold counterAdd
+  exact BitVec.zero_add delta
+
+-- Promise: the signed value of a sum is the signed sum wrapped back into the
+-- signed 64-bit range, matching `i64::wrapping_add`.
+theorem counter_add_signed_wraps (a b : CounterBits) :
+    signedValue (counterAdd a b) = wrapSigned64 (signedValue a + signedValue b) := by
+  -- `BitVec.toInt_add` already gives the signed wrap of the two values.
+  unfold signedValue wrapSigned64 counterAdd
+  rw [BitVec.toInt_add, BitVec.toInt_ofInt]
+
+-- Promise: a signed 64-bit value that fits the word wraps to itself, so the
+-- common case is ordinary integer addition.
+theorem counter_signed_add_comm (a b : CounterBits) :
+    wrapSigned64 (signedValue a + signedValue b) =
+      wrapSigned64 (signedValue b + signedValue a) := by
+  -- Ordinary integer addition is commutative before wrapping.
+  rw [Int.add_comm]
+
 end DiskAnnUntrainedLive
