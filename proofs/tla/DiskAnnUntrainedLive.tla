@@ -16,7 +16,7 @@
 \* Who acts: two concurrent writers, A and B, each inserts (new or replacing)
 \* or deletes one node from the same snapshot, then commits; and one paged
 \* clear walks the epoch's node keys, removes them without touching the
-\* counter, then removes the counter and seeds the exact surviving count.
+\* counter, then scans the surviving nodes and commits the seeded count.
 \*
 \* What must never happen:
 \*   - when no clear is in progress, a stored count does not equal the number
@@ -28,11 +28,16 @@
 \* delta of the node change, with no delta for replacement. A legacy
 \* initializer records a tracked read of the absent key, so two initializers
 \* conflict instead of overwriting each other's scan. Inserts and deletes
-\* use a tracked node read, so overlapping changes to one id conflict. A
-\* positive count is confirmed by scanning the actual live nodes before
-\* training is due, so a stale count left by a clear page cannot train early.
-\* The last clear page's seeded put replaces the counter; a concurrent writer
-\* that would merge into it conflicts and retries against the new count.
+\* use a tracked node read on every path, so overlapping changes to one id
+\* conflict. A positive count is confirmed by scanning the actual live nodes
+\* before training is due, so a stale count left by a clear page cannot train
+\* early. The last clear page captures the surviving live set in its seed
+\* scan and, with a validated range scan, may commit only if no writer
+\* changed a node since; otherwise the page retries. A blind zero seed or an
+\* unvalidated scan instead commits a stale count. The store also makes a
+\* writer's counter merge conflict with the clear's replacement put, but that
+\* conflict is not needed for the invariant: the tracked node read makes the
+\* writer's delta exact against the post-clear live set.
 \*
 \* Code it models:
 \*   crates/database/db/src/index/vector/index.rs seed_untrained_live,
@@ -48,35 +53,37 @@
 EXTENDS Naturals, Integers, FiniteSets
 
 CONSTANTS
-  Ids,            \* node ids the writers can touch, in key order
-  InitialLive,    \* ids already live before the writers begin
-  InitialSeed,    \* TRUE: the index was seeded with a count of InitialLive
-  Wanted,         \* training threshold: live nodes needed before training
-  TrackedInit,    \* TRUE: legacy initialization records a tracked absence read
-  TrackedNode,    \* TRUE: inserts/deletes record a tracked node read
-  ReplaceCounts,  \* TRUE (RED): a replacement increments the counter
-  ConfirmCounts,  \* TRUE: a positive count is confirmed by scanning live nodes
-  SeedFromNodes   \* TRUE: clear seed writes the surviving live count; FALSE (RED) writes zero
+  Ids,              \* node ids the writers can touch, in key order
+  InitialLive,      \* ids already live before the writers begin
+  InitialSeed,      \* TRUE: the index was seeded with a count of InitialLive
+  Wanted,           \* training threshold: live nodes needed before training
+  TrackedInit,      \* TRUE: legacy initialization records a tracked absence read
+  TrackedNode,      \* TRUE: inserts/deletes record a tracked node read
+  ReplaceCounts,    \* TRUE (RED): a replacement increments the counter
+  ConfirmCounts,    \* TRUE: a positive count is confirmed by scanning live nodes
+  SeedFromNodes,    \* TRUE: clear seed writes the surviving live count; FALSE (RED) writes zero
+  ValidatedSeedScan \* TRUE: clear seed commit requires no node change since its scan; FALSE (RED) allows stale commit
 
 \* No count stored yet (the legacy layout).
 ABSENT == -99
 
 \* A transaction record: its operation, id, and snapshot of the index.
 Tx == [status : {"tx"}, op : {"insert", "delete"}, id : Ids,
-       snapLive : SUBSET Ids, snapCounter : Int, snapCleared : BOOLEAN]
+       snapLive : SUBSET Ids, snapCounter : Int]
 
 Idle == [status |-> "idle"]
 
 VARIABLES
-  live,    \* ids live on disk now
-  counter, \* stored count, or ABSENT
-  clearing,\* clear phase: "none", or "paging" while node keys are removed
-  passed,  \* node keys the clear cursor has already walked past
-  cleared, \* TRUE once the clear completed; one clear per behavior is enough
-  tA,      \* transaction A: "idle" or its record
-  tB       \* transaction B: "idle" or its record
+  live,      \* ids live on disk now
+  counter,   \* stored count, or ABSENT
+  clearing,  \* clear phase: "none", "paging" while node keys are removed, "seeding" after the seed scan
+  passed,    \* node keys the clear cursor has already walked past
+  cleared,   \* TRUE once the clear completed; one clear per behavior is enough
+  seedLive,  \* surviving live set captured by the clear's seed scan
+  tA,        \* transaction A: "idle" or its record
+  tB         \* transaction B: "idle" or its record
 
-vars == <<live, counter, clearing, passed, cleared, tA, tB>>
+vars == <<live, counter, clearing, passed, cleared, seedLive, tA, tB>>
 
 \* Applying one operation to a live set.
 Apply(l, op, id) ==
@@ -88,28 +95,20 @@ IsReplace(tx) == tx.op = "insert" /\ tx.id \in tx.snapLive
 \* Whether the operation actually changes the node set.
 Changes(tx) == Apply(tx.snapLive, tx.op, tx.id) # tx.snapLive
 
-\* Whether a transaction merges into a present counter. A replacement leaves
-\* the count unchanged and writes no merge, so it does not conflict with the
-\* clear's replacement of the counter key.
-CounterWrite(tx) ==
-  IF tx.op = "insert" THEN ~IsReplace(tx) ELSE tx.id \in tx.snapLive
-
 \* A transaction begins on the current committed snapshot.
 BeginTx ==
   \/ /\ tA.status = "idle"                         \* writer A is free
      /\ \E op \in {"insert", "delete"} :           \* choose what A will do
            \E id \in Ids :                          \* and which node
              tA' = [status |-> "tx", op |-> op, id |-> id,
-                    snapLive |-> live, snapCounter |-> counter,
-                    snapCleared |-> cleared]        \* record A's snapshot
-     /\ UNCHANGED <<live, counter, clearing, passed, cleared, tB>> \* nothing committed yet
+                    snapLive |-> live, snapCounter |-> counter] \* record A's snapshot
+     /\ UNCHANGED <<live, counter, clearing, passed, cleared, seedLive, tB>> \* nothing committed yet
   \/ /\ tB.status = "idle"                         \* writer B is free
      /\ \E op \in {"insert", "delete"} :           \* choose what B will do
            \E id \in Ids :                          \* and which node
              tB' = [status |-> "tx", op |-> op, id |-> id,
-                    snapLive |-> live, snapCounter |-> counter,
-                    snapCleared |-> cleared]        \* record B's snapshot
-     /\ UNCHANGED <<live, counter, clearing, passed, cleared, tA>> \* nothing committed yet
+                    snapLive |-> live, snapCounter |-> counter] \* record B's snapshot
+     /\ UNCHANGED <<live, counter, clearing, passed, cleared, seedLive, tA>> \* nothing committed yet
 
 \* The new live set after tx commits: its own change lands on current live.
 CommittedLive(tx) == Apply(live, tx.op, tx.id)
@@ -130,11 +129,12 @@ CanCommit(tx) ==
   LET present == tx.snapCounter # ABSENT          \* was a count stored?
   IN IF ~present THEN                             \* legacy absent count
        /\ ~TrackedInit \/ counter = tx.snapCounter \* initializer conflicts if another wrote
+       /\ ~TrackedNode \/ ((tx.id \in live) = (tx.id \in tx.snapLive)) \* node read not overtaken
        /\ (Changes(tx) \/ IsReplace(tx))          \* no-op writes need no initialization
      ELSE                                         \* count already stored
        /\ ~TrackedNode \/ ((tx.id \in live) = (tx.id \in tx.snapLive)) \* node read not overtaken
        /\ (tx.op = "insert" \/ tx.id \in tx.snapLive) \* delete saw a live node
-       /\ ~CounterWrite(tx) \/ cleared = tx.snapCleared \* merge conflicts with the clear's seed put
+       \* The merge's delta follows the exact node read above; no counter guard is needed.
 
 \* Commit a transaction: update live and count per the policy above.
 CommitTx ==
@@ -149,6 +149,7 @@ CommitTx ==
      /\ clearing' = clearing                      \* a writer does not clear
      /\ passed' = passed                          \* a writer does not move cursor
      /\ cleared' = cleared                        \* a writer does not seed
+     /\ seedLive' = seedLive                      \* a writer does not capture the seed scan
      /\ tA' = Idle                                \* A is free again
      /\ UNCHANGED tB                              \* B untouched
   \/ /\ tB.status = "tx"                          \* B has a transaction
@@ -162,6 +163,7 @@ CommitTx ==
      /\ clearing' = clearing                      \* a writer does not clear
      /\ passed' = passed                          \* a writer does not move cursor
      /\ cleared' = cleared                        \* a writer does not seed
+     /\ seedLive' = seedLive                      \* a writer does not capture the seed scan
      /\ tB' = Idle                                \* B is free again
      /\ UNCHANGED tA                              \* A untouched
 
@@ -170,8 +172,9 @@ BeginClear ==
   /\ clearing = "none"                            \* no clear is running
   /\ ~cleared                                     \* the one modeled clear has not completed
   /\ passed = {}                                  \* the cursor starts at the first key
+  /\ seedLive = {}                                \* no seed scan yet
   /\ clearing' = "paging"                         \* the first clear page starts
-  /\ UNCHANGED <<live, counter, passed, cleared, tA, tB>> \* no keys removed yet
+  /\ UNCHANGED <<live, counter, passed, cleared, seedLive, tA, tB>> \* no keys removed yet
 
 \* One clear page walks past one node key. The node key is removed if it is
 \* live; the counter key sorts after every node, so the count is unchanged.
@@ -181,19 +184,30 @@ ClearNode ==
   /\ \E id \in Ids \ passed :                     \* take an unvisited node key
        /\ live' = live \ {id}                     \* remove the node if present
        /\ passed' = passed \cup {id}              \* cursor moves past this key
-       /\ UNCHANGED <<counter, clearing, cleared, tA, tB>> \* its key is gone; count is not
+       /\ UNCHANGED <<counter, clearing, cleared, seedLive, tA, tB>> \* its key is gone; count is not
 
-\* The final clear page removes the counter key and writes the seeded count in
-\* one transaction. The seed scan is a validated range over the surviving
-\* nodes, so a node a writer put back behind the cursor is counted. A blind
-\* zero seed instead drops that surviving node.
-FinishClear ==
+\* The final clear page starts its seed scan: a validated range over the
+\* surviving nodes. It captures the live set but has not committed the
+\* seeded counter yet, so a writer can still change nodes before commit.
+SeedScan ==
   /\ clearing = "paging"                          \* still clearing pages
   /\ passed = Ids                                 \* every node key walked
+  /\ clearing' = "seeding"                        \* scan captured, commit still pending
+  /\ seedLive' = live                             \* surviving live set the scan saw
+  /\ UNCHANGED <<live, counter, passed, cleared, tA, tB>>
+
+\* Commit the final clear page's seed. With a validated scan, a node change
+\* since SeedScan blocks the commit (the page retries). Without one, a stale
+\* snapshot is written as the count. A blind zero seed writes zero instead of
+\* the captured surviving count.
+FinishClear ==
+  /\ clearing = "seeding"                         \* seed scan was taken
+  /\ (~ValidatedSeedScan \/ live = seedLive)      \* validated range sees concurrent node writes
   /\ clearing' = "none"                           \* the clear transaction commits
   /\ passed' = {}                                 \* the next cursor starts over
   /\ cleared' = TRUE                              \* this clear completed
-  /\ counter' = IF SeedFromNodes THEN Cardinality(live) ELSE 0 \* exact count, or buggy zero
+  /\ seedLive' = {}                               \* reset the captured scan
+  /\ counter' = IF SeedFromNodes THEN Cardinality(seedLive) ELSE 0 \* exact count, or buggy zero
   /\ UNCHANGED <<live, tA, tB>>                   \* the clear changes no node
 
 \* Whether training is due, as the engine decides it. With `ConfirmCounts`,
@@ -212,10 +226,11 @@ Init ==
   /\ clearing = "none"                            \* no clear in progress
   /\ passed = {}                                  \* cursor has not started
   /\ cleared = FALSE                              \* no clear completed yet
+  /\ seedLive = {}                                \* no seed scan yet
   /\ tA = Idle                                    \* no writer A transaction
   /\ tB = Idle                                    \* no writer B transaction
 
-Next == BeginTx \/ CommitTx \/ BeginClear \/ ClearNode \/ FinishClear
+Next == BeginTx \/ CommitTx \/ BeginClear \/ ClearNode \/ SeedScan \/ FinishClear
 
 Spec == Init /\ [][Next]_vars
 
