@@ -1357,8 +1357,11 @@ impl SyncCoordinator {
         self.manager.collection_policy.set(policy).is_ok()
     }
 
-    pub(super) fn collection_is_local(&self, collection_id: &str) -> bool {
-        self.manager.collection_is_local(collection_id)
+    pub(super) async fn collection_is_local(
+        &self,
+        collection_id: &str,
+    ) -> crate::error::Result<bool> {
+        self.manager.collection_is_local(collection_id).await
     }
 
     pub(super) async fn collection_version_is_local(&self, version_id: &str) -> bool {

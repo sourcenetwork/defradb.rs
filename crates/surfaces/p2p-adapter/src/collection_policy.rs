@@ -5,7 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use p2p::sync::CollectionReplicationPolicy;
 
-/// Reads local-only state from the live collection catalog.
+/// Reads local-only state from the collection catalog, active or not.
 pub struct DbCollectionReplicationPolicy {
     db: Arc<db::DB>,
 }
@@ -23,12 +23,11 @@ impl DbCollectionReplicationPolicy {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl CollectionReplicationPolicy for DbCollectionReplicationPolicy {
-    fn is_local_collection(&self, collection_id: &str) -> bool {
+    async fn is_local_collection(&self, collection_id: &str) -> p2p::error::Result<bool> {
         self.db
-            .find_collection_by_id(collection_id)
-            .ok()
-            .flatten()
-            .is_some_and(|collection| collection.schema().is_local)
+            .is_local_collection(collection_id)
+            .await
+            .map_err(|error| p2p::error::Error::ReceiveGateUnavailable(error.to_string()))
     }
 
     async fn is_local_collection_version(&self, version_id: &str) -> bool {

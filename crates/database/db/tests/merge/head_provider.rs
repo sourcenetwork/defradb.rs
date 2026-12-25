@@ -216,6 +216,41 @@ fn local_only_documents_have_no_document_heads() {
     .unwrap()
 }
 
+/// A handle whose catalog does not hold the collection reads the flag from
+/// the stored definition instead of taking the documents for shared ones.
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn an_uncached_local_only_collection_exposes_no_document_heads() {
+    workers::block_on(async {
+        for (sdl, name, local) in [
+            ("type Private @local { body: String }", "Private", true),
+            ("type Shared { body: String }", "Shared", false),
+        ] {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+            db.add_collection(&defra_core::RequestContext::ambient(), sdl)
+                .await
+                .unwrap();
+            let collection = db.get_collection(name).unwrap().unwrap();
+            let mut doc = Document::new(collection.schema_arc());
+            doc.set("body", "private".to_string()).unwrap();
+            let created = AutoCommitMutator::new(db).create(name, doc).await.unwrap();
+
+            let uncached = Arc::new(DB::from_arc(store).unwrap());
+            assert!(uncached
+                .find_collection_by_id(collection.collection_id())
+                .unwrap()
+                .is_none());
+            let heads = DbHeadProvider::new(uncached)
+                .get_document_heads(&created.doc_id.to_string())
+                .await
+                .unwrap();
+            assert_eq!(heads.is_empty(), local, "{name}: {heads:?}");
+        }
+    })
+    .unwrap()
+}
+
 async fn doc_short_id_for(db: &Arc<DB>, doc_id: &str) -> u64 {
     let txn = db.new_txn(true).await.unwrap();
     let systemstore = txn.systemstore().unwrap();

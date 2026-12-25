@@ -91,3 +91,63 @@ fn local_auxiliary_blocks_are_not_served_in_open_mode() {
 fn shared_auxiliary_blocks_remain_readable_in_controlled_mode() {
     run(async { check(false, AccessMode::Controlled).await });
 }
+
+/// Purging keeps the collection's history and deactivating takes it out of
+/// the in-memory catalog; a peer that knows its ID still learns nothing.
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn a_deactivated_local_collection_answers_a_peer_with_no_heads() {
+    run(async {
+        for local in [true, false] {
+            let db = database_with(local, true).await;
+            let created = document(&db, false).await;
+            let collection_id = db
+                .get_collection("User")
+                .unwrap()
+                .unwrap()
+                .collection_id()
+                .to_string();
+            db.purge_by_doc_ids("User", &[created.doc_id], None)
+                .await
+                .unwrap();
+            db.patch_collection(
+                &RequestContext::default(),
+                r#"[{"op":"replace","path":"/User/IsActive","value":false}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+            let source = peer(db, AccessMode::Open, Arc::new(events::NoOpBus::new())).await;
+            let config = defra_pinc::PincEndpointConfig::new(
+                defra_pinc::generate_seed().unwrap(),
+                "127.0.0.1:0".parse().unwrap(),
+            );
+            let (requester, _responses, _, task) =
+                defra_pinc::spawn_endpoint(config, edge::testing::edge())
+                    .await
+                    .unwrap();
+            let provider = source.transport.local_peer_id().clone();
+            requester
+                .dial(
+                    &provider,
+                    source.transport.listen_addresses().await.unwrap(),
+                )
+                .await
+                .unwrap();
+
+            let request = p2p::message::BranchableSyncRequest::new(collection_id);
+            let reply = p2p::rt::time::timeout(
+                DEADLINE,
+                requester.ask_branchable_sync(&provider, &request),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+            assert_eq!(reply.heads.is_empty(), local, "{reply:?}");
+            requester.shutdown().await.unwrap();
+            task.await.unwrap();
+            source.shutdown.shutdown().await;
+        }
+    });
+}

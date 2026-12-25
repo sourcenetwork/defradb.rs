@@ -1430,10 +1430,7 @@ pub async fn retry_collection_commit(
     marker_generation: u64,
     car_authority: &p2p::sync::HeadHintCarAuthority,
 ) -> crate::Result<()> {
-    if db
-        .find_collection_by_id(collection_id)?
-        .is_some_and(|collection| collection.schema().is_local)
-    {
+    if db.is_local_collection(collection_id).await? {
         return Ok(());
     }
     let network = db.network()?;

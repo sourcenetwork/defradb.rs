@@ -47,7 +47,7 @@ impl SyncCoordinator {
         request: crate::message::BranchableSyncRequest,
         token: Option<DynResponseToken>,
     ) -> Result<()> {
-        if self.collection_is_local(&request.collection_id) {
+        if self.collection_is_local(&request.collection_id).await? {
             tracing::debug!(
                 peer_id = %peer_id,
                 collection_id = %request.collection_id,

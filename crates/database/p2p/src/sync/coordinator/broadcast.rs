@@ -160,7 +160,7 @@ impl SyncCoordinator {
         collection_id: &str,
         creator_override: Option<&str>,
     ) -> Result<BroadcastResult> {
-        if self.collection_is_local(collection_id) {
+        if self.collection_is_local(collection_id).await? {
             tracing::debug!(collection_id, "Skipping gossip for local-only collection");
             return Ok(BroadcastResult::LocalOnly);
         }
@@ -249,7 +249,7 @@ impl SyncCoordinator {
         collection_id: &str,
         creator_override: Option<&str>,
     ) -> Result<()> {
-        if self.collection_is_local(collection_id) {
+        if self.collection_is_local(collection_id).await? {
             tracing::debug!(
                 collection_id,
                 "Skipping replicator push for local-only collection"
@@ -281,7 +281,7 @@ impl SyncCoordinator {
         document: &JsonValue,
         creator_override: Option<&str>,
     ) -> Result<()> {
-        if self.collection_is_local(collection_id) {
+        if self.collection_is_local(collection_id).await? {
             tracing::debug!(
                 collection_id,
                 "Skipping document push for local-only collection"
@@ -319,7 +319,8 @@ impl SyncCoordinator {
         parent_document: Option<&Arc<JsonValue>>,
         creator_override: Option<&str>,
     ) -> Result<()> {
-        if self.collection_is_local(collection_id) || self.collection_is_local(parent_collection_id)
+        if self.collection_is_local(collection_id).await?
+            || self.collection_is_local(parent_collection_id).await?
         {
             tracing::debug!(
                 collection_id,
@@ -347,8 +348,8 @@ impl SyncCoordinator {
     }
 
     async fn admit_replicator_push(&self, push: PendingPush) -> Result<()> {
-        if self.collection_is_local(&push.collection_id)
-            || self.collection_is_local(&push.decided_in)
+        if self.collection_is_local(&push.collection_id).await?
+            || self.collection_is_local(&push.decided_in).await?
         {
             return Ok(());
         }
@@ -516,6 +517,18 @@ impl SyncCoordinator {
         Ok(jobs)
     }
 
+    /// Artifacts stay here for a local-only collection, and when the policy
+    /// cannot tell.
+    async fn withholds_se_artifacts(&self, collection_id: &str) -> bool {
+        match self.collection_is_local(collection_id).await {
+            Ok(local) => local,
+            Err(error) => {
+                tracing::error!(collection_id, %error, "Could not tell whether the collection is local-only; its search artifacts were not pushed");
+                true
+            }
+        }
+    }
+
     /// Push searchable-encryption artifacts for a committed document to
     /// replicators of the collection. This mirrors Go's SE coordinator, which
     /// listens to committed update events independently of document access.
@@ -524,7 +537,7 @@ impl SyncCoordinator {
         collection_id: &str,
         artifacts: Vec<SEArtifact>,
     ) {
-        if self.collection_is_local(collection_id) {
+        if self.withholds_se_artifacts(collection_id).await {
             return;
         }
         if artifacts.is_empty() {
@@ -616,7 +629,7 @@ impl SyncCoordinator {
         artifacts: Vec<SEArtifact>,
         document: &JsonValue,
     ) {
-        if self.collection_is_local(collection_id) {
+        if self.withholds_se_artifacts(collection_id).await {
             return;
         }
         if artifacts.is_empty() {

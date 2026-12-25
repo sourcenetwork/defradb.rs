@@ -334,6 +334,18 @@ pub(crate) async fn get_collections_by_collection_id_known(
     Ok(collections)
 }
 
+/// Whether the stored definition of `collection_id` is local-only. The flag is
+/// part of the collection's identity, so every version agrees on it.
+pub(crate) async fn stored_is_local(
+    systemstore: &NamespaceView,
+    collection_id: &str,
+) -> Result<bool> {
+    Ok(get_collections_by_collection_id(systemstore, collection_id)
+        .await?
+        .iter()
+        .any(|version| version.is_local))
+}
+
 /// Load a single collection version by its version ID.
 ///
 /// # Arguments

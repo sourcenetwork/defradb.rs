@@ -102,8 +102,9 @@ impl DbHeadProvider {
         };
         if self
             .db
-            .find_collection_by_root_id(doc_ref.collection_short_id)
-            .is_some_and(|collection| collection.schema().is_local)
+            .is_local_root(&systemstore, doc_ref.collection_short_id)
+            .await
+            .map_err(|e| HeadReadError::db("failed to load collection definition", e))?
         {
             return Ok(Vec::new());
         }
@@ -286,10 +287,13 @@ impl DocumentHeadProvider for DbHeadProvider {
     async fn get_collection_heads(&self, collection_id: &str) -> p2p::error::Result<Vec<Cid>> {
         if self
             .db
-            .find_collection_by_id(collection_id)
-            .ok()
-            .flatten()
-            .is_some_and(|collection| collection.schema().is_local)
+            .is_local_collection(collection_id)
+            .await
+            .map_err(|e| {
+                p2p::error::Error::HeadProvider(format!(
+                    "failed to load collection definition: {e}"
+                ))
+            })?
         {
             return Ok(Vec::new());
         }

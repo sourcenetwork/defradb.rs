@@ -30,10 +30,14 @@ impl GateBlocks for StoredBlocks<'_> {
 }
 
 impl SyncManager {
-    pub(crate) fn collection_is_local(&self, collection_id: &str) -> bool {
-        self.collection_policy
-            .get()
-            .is_some_and(|policy| policy.is_local_collection(collection_id))
+    pub(crate) async fn collection_is_local(
+        &self,
+        collection_id: &str,
+    ) -> crate::error::Result<bool> {
+        match self.collection_policy.get() {
+            Some(policy) => policy.is_local_collection(collection_id).await,
+            None => Ok(false),
+        }
     }
 
     pub(crate) async fn collection_version_is_local(&self, version_id: &str) -> bool {
@@ -107,7 +111,7 @@ pub(super) async fn gate_arrival(
     manager: &SyncManager,
     message: &PushLogBroadcast,
 ) -> crate::error::Result<bool> {
-    if manager.collection_is_local(&message.collection_id)
+    if manager.collection_is_local(&message.collection_id).await?
         || manager.block_is_local_collection(&message.block).await
     {
         tracing::debug!(
@@ -211,11 +215,10 @@ impl SyncCoordinator {
             blocks.retain(|(cid, _)| !local.contains(cid));
         }
         let pending = self.manager.pending_dag_snapshot(root);
-        if pending
-            .as_ref()
-            .is_some_and(|pending| self.collection_is_local(&pending.collection_id))
-        {
-            return self.discharge_refused_fetch(root).await;
+        if let Some(pending) = &pending {
+            if self.collection_is_local(&pending.collection_id).await? {
+                return self.discharge_refused_fetch(root).await;
+            }
         }
         let Some(gate) = self.manager.receive_gate.get() else {
             return Ok(true);

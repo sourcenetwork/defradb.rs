@@ -84,17 +84,15 @@ impl SyncCoordinator {
             return Ok(());
         }
         match self.manager.query_root(query_id) {
-            Some(root_cid)
-                if self
-                    .manager
-                    .pending_dag_snapshot(&root_cid)
-                    .is_some_and(|pending| self.collection_is_local(&pending.collection_id)) =>
-            {
-                tracing::debug!(cid = %cid, "Rejecting block sync for local-only collection");
-                self.manager.diagnostics.record_receive_gate_refusal();
-                return Ok(());
+            Some(root_cid) => {
+                if let Some(pending) = self.manager.pending_dag_snapshot(&root_cid) {
+                    if self.collection_is_local(&pending.collection_id).await? {
+                        tracing::debug!(cid = %cid, "Rejecting block sync for local-only collection");
+                        self.manager.diagnostics.record_receive_gate_refusal();
+                        return Ok(());
+                    }
+                }
             }
-            Some(_) => {}
             None => {
                 blockstore::verify_block_cid(&cid, &data)
                     .map_err(|error| crate::error::blockstore_verify_to_p2p(error, &cid))?;
