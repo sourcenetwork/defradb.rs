@@ -56,7 +56,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/foundation/schema/src/definition_validation/chunk_validators.rs chunk_embedding_switch_compatible, chunk_embedding_switch_settings; crates/foundation/schema/src/definition_validation/mod.rs validate_stored_embedding_changes",
         model_ref: "EmbeddingDefaults (lake build)",
         tiers: &[Contract],
-        bound_by: "crates/foundation/schema/tests/chunk_validation_tests.rs a_stored_chunk_embedding_cannot_change_to_what_a_default_resolves, a_switch_cannot_clear_a_chunk_embeddings_settings; tools/integration-test/tests/testo/chunk/embed_switch_refused.rs a_switch_cannot_clear_a_setting_the_embedding_names, a_switch_cannot_clear_a_stored_embedding_setting",
+        bound_by: "crates/foundation/schema/tests/integration/chunk_validation_tests.rs a_stored_chunk_embedding_cannot_change_to_what_a_default_resolves, a_switch_cannot_clear_a_chunk_embeddings_settings; tools/integration-test/tests/testo/chunk/embed_switch_refused.rs a_switch_cannot_clear_a_setting_the_embedding_names, a_switch_cannot_clear_a_stored_embedding_setting",
     },
     Property {
         // A patch reports, per version, each embedding message that version

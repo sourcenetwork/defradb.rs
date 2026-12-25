@@ -65,7 +65,7 @@ fn a_missing_embedding_model_reports_one_schema_error_prefix() {
     .unwrap()
 }
 
-async fn write(db: &Arc<DB<RegolithStore>>, text: &str) {
+async fn write(db: &Arc<DB>, text: &str) {
     let collection = db.get_collection("Texts").unwrap().unwrap();
     let mut doc = Document::new(collection.schema_arc());
     doc.set("text", text).unwrap();
@@ -151,7 +151,7 @@ const WITH_DEFAULTS: &str = r#"type Texts @embedding(provider: "openai", model: 
     vector: [Float32!] @embedding(fields: ["text"])
 }"#;
 
-async fn with_defaults() -> (Arc<DB<RegolithStore>>, schema::CollectionVersion) {
+async fn with_defaults() -> (Arc<DB>, schema::CollectionVersion) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     let version = db
         .add_collection(&defra_core::RequestContext::ambient(), WITH_DEFAULTS)
@@ -218,7 +218,7 @@ fn a_test_of_the_collections_defaults_is_a_precondition() {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("test failed"), "{error}");
-        let fields = |db: &DB<RegolithStore>| db.get_collection("Texts").unwrap().unwrap().schema().fields.len();
+        let fields = |db: &DB| db.get_collection("Texts").unwrap().unwrap().schema().fields.len();
         let before = fields(&db);
 
         db.patch_collection(&context, &patch("coll-model"), None)
