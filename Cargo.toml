@@ -618,13 +618,13 @@ opt-level = "z"
 
 [patch.crates-io]
 # Use one Vera revision for the client and embedded node.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e33ae0af76cae905ae7866bf971535a3b5bbe15c" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e33ae0af76cae905ae7866bf971535a3b5bbe15c" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e33ae0af76cae905ae7866bf971535a3b5bbe15c" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e33ae0af76cae905ae7866bf971535a3b5bbe15c" }
-vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e33ae0af76cae905ae7866bf971535a3b5bbe15c" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e33ae0af76cae905ae7866bf971535a3b5bbe15c" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e33ae0af76cae905ae7866bf971535a3b5bbe15c" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
+vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
 
 # Temporary: pinc 0.1.0 lacks Identity::from_seed_alg (#3920) and
 # Builder::optional_relay_role / Option<Box<Part>> runtime role toggle (#4534).
