@@ -19,7 +19,14 @@ Rust owners: crates/database/db/src/database/mod.rs
 crates/database/db/src/merge/merge_handler/composite.rs
 `DbMergeHandler::has_merged_composite`;
 crates/database/db/src/merge/merge_handler/mod.rs
-`DbMergeHandler::record_merged_composites` and `MergedComposites`.
+`DbMergeHandler::record_merged_composites`, `record_merged` and `MergedCids`.
+
+The same cache rules hold for the collection blocks of a branchable
+collection, whose generation only an unfiltered truncate advances:
+`DB::merged_collection_generation`,
+`DB::invalidate_merged_collections_on_commit`,
+`DbMergeHandler::has_merged_collection` and
+`DbMergeHandler::record_merged_collections`.
 -/
 
 namespace MergedCompositeGeneration

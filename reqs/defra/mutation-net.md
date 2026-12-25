@@ -584,9 +584,11 @@ A sync that asks one peer over pinc for six documents, one of which the node alr
 # `defra.net.sync.purged_again`: A purged or truncated document can be synced again
 
 - **Parents:** ["defra.net.sync.documents_complete"]
-- **Scenarios:** ["net::sync::documents_complete::a_purged_document_can_be_synced_again", "net::sync::documents_complete::a_truncated_document_can_be_synced_again"]
+- **Scenarios:** ["net::sync::documents_complete::a_purged_document_can_be_synced_again", "net::sync::documents_complete::a_truncated_document_can_be_synced_again", "net::sync::documents_complete::a_truncated_branchable_collection_can_be_synced_again"]
 
-A node that synced a document of a collection that is not `@branchable` from a peer, then purged or truncated it locally, can sync the same document from that peer again when the peer still holds its unchanged history: the node fetches and merges the document, and a query returns it again.
+A node that synced a document of a collection that is not `@branchable` from a peer, then purged or truncated it locally, can sync the same document from that peer again when the peer still holds its unchanged history: the node fetches and merges the document, and a query returns it again. The document takes the values of the history the peer offers: nothing the node merged before the purge or truncate changes them, even when the peer offers only part of that history.
+
+Truncating a `@branchable` collection without a filter deletes its collection history too, so the node can sync the collection from that peer again. Purging documents of a `@branchable` collection, or truncating it with a filter, keeps their history, and this requirement does not cover syncing them again.
 
 # `defra.net.sync.branchable_answered`: A branchable collection sync succeeds only when a peer answered
 
