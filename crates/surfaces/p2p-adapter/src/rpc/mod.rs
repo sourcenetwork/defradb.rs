@@ -1,8 +1,11 @@
 //! The node API over P2P: a peer sends an operation on a pinc stream, and this
 //! node runs it in the core as the identity in its token, never as itself.
 
+pub mod access;
+mod access_client;
 mod client;
 mod dispatch;
+mod exact;
 pub mod frame;
 mod schema;
 mod schema_client;

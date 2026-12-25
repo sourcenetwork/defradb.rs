@@ -18,7 +18,10 @@ fn failed(error: db::Error) -> Failure {
 
 /// The context of an operation that runs in the transaction the call names,
 /// when it names one.
-fn in_txn(context: &RequestContext, txn: Option<String>) -> Result<RequestContext, Failure> {
+pub(super) fn in_txn(
+    context: &RequestContext,
+    txn: Option<String>,
+) -> Result<RequestContext, Failure> {
     match txn {
         Some(id) => Ok(context.clone().with_txn(Some(txn_id(&id)?))),
         None => Ok(context.clone()),
@@ -28,7 +31,7 @@ fn in_txn(context: &RequestContext, txn: Option<String>) -> Result<RequestContex
 /// Refuses a call that names a transaction, for an operation that has no
 /// form in one. Over HTTP a truncate that names one applies at once or, with
 /// a filter, is refused; the other routes ignore the transaction header.
-fn outside_txn(txn: &Option<String>, operation: &str) -> Result<(), Failure> {
+pub(super) fn outside_txn(txn: &Option<String>, operation: &str) -> Result<(), Failure> {
     match txn {
         Some(_) => Err(Failure::new(
             400,
@@ -38,14 +41,14 @@ fn outside_txn(txn: &Option<String>, operation: &str) -> Result<(), Failure> {
     }
 }
 
-fn answer<T>(result: Result<T, ErrorAnswer>) -> Result<Vec<u8>, Failure>
+pub(super) fn answer<T>(result: Result<T, ErrorAnswer>) -> Result<Vec<u8>, Failure>
 where
     T: Serialize,
 {
     json(&result.map_err(Failure::from)?)
 }
 
-fn done(result: Result<(), ErrorAnswer>) -> Result<Vec<u8>, Failure> {
+pub(super) fn done(result: Result<(), ErrorAnswer>) -> Result<Vec<u8>, Failure> {
     result.map_err(Failure::from)?;
     Ok(Vec::new())
 }
@@ -225,7 +228,8 @@ impl RpcService {
                     .map_err(failed)?;
                 json(&serde_json::json!({}))
             }
-            Operation::Graphql { .. }
+            Operation::Access(_)
+            | Operation::Graphql { .. }
             | Operation::BeginTransaction { .. }
             | Operation::CommitTransaction
             | Operation::DiscardTransaction

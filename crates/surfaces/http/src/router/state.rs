@@ -152,14 +152,10 @@ impl AppState {
         }
     }
 
-    /// The client API for document ACP operations, on a node that runs
-    /// document ACP.
-    pub fn require_doc_acp(&self) -> crate::Result<&Arc<dyn db::Client>> {
-        const MISSING: &str = "Document ACP operations are not enabled. Start the server with ACP enabled to use this feature.";
-        match self.require_client(MISSING)? {
-            client if client.serves_document_acp() => Ok(client),
-            _ => Err(crate::error::HttpError::ServiceUnavailable(MISSING.into())),
-        }
+    /// The client API for document ACP operations, which refuse a node that
+    /// runs no document ACP themselves.
+    pub fn require_document_acp_client(&self) -> crate::Result<&Arc<dyn db::Client>> {
+        self.require_client(db::client::serve::DOCUMENT_ACP_OFF)
     }
 
     /// The client API, when the node runs document ACP.
@@ -183,7 +179,7 @@ impl AppState {
     pub fn require_nac(&self) -> crate::Result<&Arc<dyn NodeAcpOperations>> {
         self.nac.as_ref().ok_or_else(|| {
             crate::error::HttpError::ServiceUnavailable(
-                "NAC (Node Access Control) is not enabled. Start the server with --node-acp-enable to use this feature.".into()
+                db::client::serve::NODE_ACP_UNAVAILABLE.into(),
             )
         })
     }

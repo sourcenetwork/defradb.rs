@@ -1,50 +1,23 @@
-//! ACP (Access Control Policy) endpoint handlers.
-//!
-//! The policy handlers read the request and call the core, which checks the
-//! caller's node permissions and owns every error:
-//! - Add policy (Go's route; the raw policy text is the body, as Go sends it)
-//! - List policies, get a policy by ID, the light client status (Rust only)
+//! ACP (Access Control Policy) endpoint handlers: each reads the request and
+//! runs the operation both the HTTP and the P2P API serve, from
+//! `db::client::serve`.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::HeaderMap,
     Json,
 };
-use serde::{Deserialize, Serialize};
+use db::client::serve;
+use db::client::wire::{
+    DocDecisionAnswer, DocDecisionBody, DocRelationshipAddedAnswer, DocRelationshipBody,
+    DocRelationshipDeletedAnswer, OwnDocumentsAnswer, OwnDocumentsBody, PolicyAnswer,
+    PolicyIdAnswer,
+};
+use serde::Deserialize;
 
-use crate::error::HttpError;
+use super::txn_header::call_context;
 use crate::identity_extractor::ExtractIdentity;
 use crate::router::AppState;
-
-/// Response for adding a policy.
-#[derive(Debug, Clone, Serialize)]
-pub struct AddPolicyResponse {
-    #[serde(rename = "PolicyID")]
-    pub policy_id: String,
-}
-
-/// A policy as the list and get routes answer it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PolicyInfo {
-    pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resources: Option<serde_json::Value>,
-}
-
-impl From<&acp::Policy> for PolicyInfo {
-    fn from(policy: &acp::Policy) -> Self {
-        Self {
-            id: policy.id.clone(),
-            name: Some(policy.name.clone()),
-            description: policy.attributes.get("description").cloned(),
-            resources: serde_json::to_value(&policy.resources).ok(),
-        }
-    }
-}
 
 /// The add-policy route's query: the caller's nonce, which a remote ACP
 /// (vera.rs) derives the policy ID from. Go sends none.
@@ -55,393 +28,119 @@ pub struct AddPolicyQuery {
     pub nonce: Option<String>,
 }
 
-/// Add a DAC policy. Go's `acpHandler.AddDACPolicy`, with an optional
-/// `?nonce=` the remote ACP derives the ID from; sent again with the same
-/// nonce, the request returns the same policy and makes no second one.
-///
-/// POST /api/v1/acp/document/policy
+/// `POST /api/v0/acp/document/policy`. Go's `acpHandler.AddDACPolicy`: the raw
+/// policy text is the body.
 pub async fn add_policy(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    axum::extract::Query(query): axum::extract::Query<AddPolicyQuery>,
+    Query(query): Query<AddPolicyQuery>,
     body: String,
-) -> crate::Result<Json<AddPolicyResponse>> {
-    let nonce = query
-        .nonce
-        .map(|nonce| nonce.parse::<acp::PolicyNonce>())
-        .transpose()
-        .map_err(|e| HttpError::BadRequest(e.to_string()))?;
-    let policy_id = state
-        .executor
-        .add_dac_policy_as(&identity.context(), &body, nonce)
-        .await?;
-    Ok(Json(AddPolicyResponse { policy_id }))
+) -> crate::Result<Json<PolicyIdAnswer>> {
+    let (executor, nonce) = (state.executor.as_ref(), query.nonce.as_deref());
+    Ok(Json(
+        serve::add_policy(executor, &identity.context(), &body, nonce).await?,
+    ))
 }
 
-/// List every DAC policy the node holds.
-///
-/// GET /api/v0/acp/policy
+/// `GET /api/v0/acp/policy`
 pub async fn list_policies(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> crate::Result<Json<Vec<PolicyInfo>>> {
-    let policies = state
-        .executor
-        .list_dac_policies_as(&identity.context())
-        .await?;
-    Ok(Json(policies.iter().map(PolicyInfo::from).collect()))
+) -> crate::Result<Json<Vec<PolicyAnswer>>> {
+    Ok(Json(
+        serve::list_policies(state.executor.as_ref(), &identity.context()).await?,
+    ))
 }
 
-/// Get a DAC policy by ID.
-///
-/// GET /api/v0/acp/policy/:id
+/// `GET /api/v0/acp/policy/{id}`
 pub async fn get_policy(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Path(id): Path<String>,
-) -> crate::Result<Json<PolicyInfo>> {
-    let policy = state
-        .executor
-        .get_dac_policy_as(&identity.context(), &id)
-        .await?
-        .ok_or_else(|| HttpError::NotFound(format!("Policy '{}' not found", id)))?;
-    Ok(Json(PolicyInfo::from(&policy)))
+) -> crate::Result<Json<PolicyAnswer>> {
+    Ok(Json(
+        serve::get_policy(state.executor.as_ref(), &identity.context(), &id).await?,
+    ))
 }
 
-/// Get the remote ACP's light client status.
-///
-/// GET /api/v0/acp/status
+/// `GET /api/v0/acp/status`
 pub async fn get_status(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<Json<acp::LightClientStatus>> {
-    let status = state
-        .executor
-        .acp_light_client_status_as(&identity.context())
-        .await?;
-    Ok(Json(status))
+    Ok(Json(
+        serve::document_acp_status(state.executor.as_ref(), &identity.context()).await?,
+    ))
 }
 
-/// Request body for document ACP relationship operations. Go's client sends
-/// `{"CollectionName", "DocID", "Relation", "TargetActor"}`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct DocRelationshipRequest {
-    #[serde(alias = "CollectionName")]
-    pub collection: String,
-    #[serde(alias = "DocID", alias = "docID")]
-    pub doc_id: String,
-    #[serde(alias = "Relation")]
-    pub relation: String,
-    #[serde(alias = "TargetActor", alias = "actor")]
-    pub target_actor: String,
-}
-
-/// Response for document ACP relationship operations (Go-compatible).
-#[derive(Debug, Clone, Serialize)]
-pub struct DocRelationshipResponse {
-    #[serde(rename = "ExistedAlready")]
-    pub existed_already: bool,
-    /// Present when the change was staged in the request's transaction for
-    /// a remote provider instead of applied. Go has no such answer.
-    #[serde(rename = "Staged", skip_serializing_if = "Option::is_none")]
-    pub staged: Option<StagedRelationship>,
-}
-
-/// A relationship change recorded as owed in the request's transaction: it
-/// is sent to the remote provider after the commit, and grants or revokes
-/// nothing there until the provider holds it. A staged revocation denies its
-/// subject in the transaction at once, and on this node from the commit.
-#[derive(Debug, Clone, Copy, Serialize)]
-pub struct StagedRelationship {
-    /// The change's place in the node's queue of owed changes.
-    #[serde(rename = "Seq")]
-    pub seq: u64,
-    /// Whether the acting DID's authority was checked before staging:
-    /// `false` only for an add staged while the provider could not be
-    /// asked, which the provider then decides.
-    #[serde(rename = "AuthorityChecked")]
-    pub authority_checked: bool,
-}
-
-fn staged(change: db::RelationshipChange) -> Option<StagedRelationship> {
-    match change {
-        db::RelationshipChange::Applied { .. } => None,
-        db::RelationshipChange::Staged {
-            seq,
-            authority_checked,
-        } => Some(StagedRelationship {
-            seq,
-            authority_checked,
-        }),
-    }
-}
-
-/// The client API that changes relationships for a request in `context`: in
-/// the transaction it names, only on a node whose document ACP joins it or
-/// stages changes owed to it there.
-fn relationship_operations<'a>(
-    state: &'a AppState,
-    context: &defra_core::RequestContext,
-) -> crate::Result<&'a dyn db::Client> {
-    let client = state.require_doc_acp()?;
-    if context.txn().is_some() && !client.relationships_in_transactions() {
-        return Err(HttpError::NotImplemented(
-            "transaction-bound document relationships are unavailable".into(),
-        ));
-    }
-    Ok(client.as_ref())
-}
-
-fn relationship(body: &DocRelationshipRequest) -> db::DocRelationship<'_> {
-    db::DocRelationship {
-        collection: &body.collection,
-        doc_id: &body.doc_id,
-        relation: &body.relation,
-        target: &body.target_actor,
-    }
-}
-
-/// Known documents whose ownership the authenticated caller asks about.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OwnDocumentsRequest {
-    pub collection: String,
-    pub doc_ids: Vec<String>,
-}
-
-/// A visible document's ownership relative to the authenticated caller.
-#[derive(Debug, Serialize)]
-pub struct OwnDocument {
-    pub doc_id: String,
-    pub visible: bool,
-    pub is_owner: bool,
-    /// Ownership presence is disclosed only for an ordinarily readable document.
-    pub owner_registered: bool,
-}
-
-#[derive(Debug, Serialize)]
-pub struct OwnDocumentsResponse {
-    pub documents: Vec<OwnDocument>,
-}
-
-/// Observe only the caller's ownership, using the same transaction and read
-/// authorization as the selected documents.
+/// `POST /api/v0/acp/document/is-owner`
 pub async fn own_documents(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
-    Json(body): Json<OwnDocumentsRequest>,
-) -> crate::Result<Json<OwnDocumentsResponse>> {
-    let actor = identity
-        .did()
-        .ok_or_else(|| HttpError::Unauthorized("authentication required".into()))?;
-    let context = super::txn_header::txn_context(&identity, &headers)?
-        .ok_or_else(|| HttpError::BadRequest("x-defradb-tx is required".into()))?
-        .with_dac_bypass(false);
-    if !context.authorization_valid_now() || context.identity() != Some(actor.as_str()) {
-        return Err(HttpError::Unauthorized(
-            "request authorization expired".into(),
+    Json(body): Json<OwnDocumentsBody>,
+) -> crate::Result<Json<OwnDocumentsAnswer>> {
+    if identity.did().is_none() {
+        return Err(crate::HttpError::Unauthorized(
+            "authentication required".into(),
         ));
     }
-    let handle =
-        query::TransactionHandle::new(context.txn().expect("transaction is present").to_string());
-    let rows = state
-        .executor
-        .observe_document_owners_in_txn(
-            context,
-            &handle,
-            &body.collection,
-            &body.doc_ids,
-            Some(actor.clone()),
-        )
-        .await
-        .map_err(|error| HttpError::QueryExecution(error.to_string()))?;
-    Ok(Json(OwnDocumentsResponse {
-        documents: rows
-            .into_iter()
-            .map(|row| OwnDocument {
-                doc_id: row.doc_id,
-                visible: row.visible,
-                is_owner: row.visible && row.owner.as_ref() == Some(actor),
-                owner_registered: row.visible && row.owner.is_some(),
-            })
-            .collect(),
-    }))
+    let context = call_context(&identity, &headers)?;
+    Ok(Json(
+        serve::own_documents(state.executor.as_ref(), &context, &body).await?,
+    ))
 }
 
-/// Response for deleting a document ACP relationship (Go-compatible).
-#[derive(Debug, Clone, Serialize)]
-pub struct DocRelationshipDeleteResponse {
-    #[serde(rename = "RecordFound")]
-    pub record_found: bool,
-    /// Present when the delete was staged, as for an add.
-    #[serde(rename = "Staged", skip_serializing_if = "Option::is_none")]
-    pub staged: Option<StagedRelationship>,
-}
-
-fn validate_add_doc_relationship(body: &DocRelationshipRequest) -> crate::Result<()> {
-    if body.collection.is_empty() {
-        return Err(HttpError::BadRequest(
-            "collection name can't be empty".into(),
-        ));
-    }
-    if body.target_actor.is_empty() || body.doc_id.is_empty() || body.relation.is_empty() {
-        return Err(HttpError::BadRequest(
-            "missing a required argument needed to add doc actor relationship.".into(),
-        ));
-    }
-    if body.relation == "owner" {
-        return Err(HttpError::BadRequest(
-            "failed to add document actor relationship with acp: \
-             OPERATION_FORBIDDEN: cannot add owner relation"
-                .into(),
-        ));
-    }
-    Ok(())
-}
-
-async fn apply_add_doc_relationship(
-    client: &dyn db::Client,
-    context: &defra_core::RequestContext,
-    body: &DocRelationshipRequest,
-) -> crate::Result<DocRelationshipResponse> {
-    let change = client
-        .change_doc_relationship(context, relationship(body), false)
-        .await?;
-
-    Ok(DocRelationshipResponse {
-        existed_already: change.existed_already(),
-        staged: staged(change),
-    })
-}
-
-/// Request body for document ACP decision preview operations.
-#[derive(Debug, Clone, Deserialize)]
-pub struct DocDecisionRequest {
-    pub actor: String,
-    pub permission: String,
-    #[serde(rename = "policyID", alias = "policy_id")]
-    pub policy_id: String,
-    #[serde(rename = "resourceName", alias = "resource_name")]
-    pub resource_name: String,
-    #[serde(rename = "docID", alias = "doc_id")]
-    pub doc_id: String,
-}
-
-/// Response for document ACP decision preview operations.
-#[derive(Debug, Clone, Serialize)]
-pub struct DocDecisionResponse {
-    pub allowed: bool,
-}
-
-fn parse_doc_permission(permission: &str) -> crate::Result<acp::DocumentPermission> {
-    match permission {
-        "read" => Ok(acp::DocumentPermission::Read),
-        "update" => Ok(acp::DocumentPermission::Update),
-        "delete" => Ok(acp::DocumentPermission::Delete),
-        _ => Err(HttpError::BadRequest(format!(
-            "invalid document permission '{}'",
-            permission
-        ))),
-    }
-}
-
-/// Check document ACP access without mutating relationships.
-///
-/// POST /api/v0/acp/document/decide
-///
-/// Requires `DacStatus` permission when NAC is enabled.
+/// `POST /api/v0/acp/document/decide`
 pub async fn decide_doc_access(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    Json(body): Json<DocDecisionRequest>,
-) -> crate::Result<Json<DocDecisionResponse>> {
-    if body.actor.is_empty()
-        || body.permission.is_empty()
-        || body.policy_id.is_empty()
-        || body.resource_name.is_empty()
-        || body.doc_id.is_empty()
-    {
-        return Err(HttpError::BadRequest(
-            "missing a required argument needed to decide doc access.".into(),
-        ));
-    }
-
-    let actor = body
-        .actor
-        .parse::<identity::Did>()
-        .map_err(|e| HttpError::BadRequest(format!("invalid actor DID: {}", e)))?;
-    let permission = parse_doc_permission(&body.permission)?;
-
-    let allowed = state
-        .require_doc_acp()?
-        .check_doc_access(
-            &identity.context(),
-            &actor,
-            permission,
-            &body.policy_id,
-            &body.resource_name,
-            &body.doc_id,
-        )
-        .await?;
-
-    Ok(Json(DocDecisionResponse { allowed }))
+    Json(body): Json<DocDecisionBody>,
+) -> crate::Result<Json<DocDecisionAnswer>> {
+    let client = state.require_document_acp_client()?.as_ref();
+    Ok(Json(
+        serve::decide_doc_access(client, &identity.context(), &body).await?,
+    ))
 }
 
-/// Add a document ACP relationship.
-///
-/// POST /api/v0/acp/document/relationship
-///
-/// Requires `DacRelationAdd` permission when NAC is enabled.
+/// `POST /api/v0/acp/document/relationship`
 pub async fn add_doc_relationship(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
-    Json(body): Json<DocRelationshipRequest>,
-) -> crate::Result<Json<DocRelationshipResponse>> {
-    let context = super::txn_header::call_context(&identity, &headers)?;
-    let client = relationship_operations(&state, &context)?;
+    Json(body): Json<DocRelationshipBody>,
+) -> crate::Result<Json<DocRelationshipAddedAnswer>> {
+    let context = call_context(&identity, &headers)?;
+    let client = state.require_document_acp_client()?.as_ref();
     Ok(Json(
-        apply_add_doc_relationship(client, &context, &body).await?,
+        serve::add_doc_relationship(client, &context, &body).await?,
     ))
 }
 
-/// Add multiple document ACP relationships in one request.
-///
-/// POST /api/v0/acp/document/relationships
-///
-/// The request and response arrays have matching order. All entries are
-/// structurally validated before the first write. A backend refusal stops
-/// processing without rolling back earlier entries; in a named transaction the
-/// caller may discard all of them with the transaction.
+/// `POST /api/v0/acp/document/relationships`: several at once, the answers in
+/// the order of the request.
 pub async fn add_doc_relationships(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
-    Json(bodies): Json<Vec<DocRelationshipRequest>>,
-) -> crate::Result<Json<Vec<DocRelationshipResponse>>> {
-    for body in &bodies {
-        validate_add_doc_relationship(body)?;
-    }
-
-    let context = super::txn_header::call_context(&identity, &headers)?;
-    let client = relationship_operations(&state, &context)?;
-    let mut results = Vec::with_capacity(bodies.len());
-    for body in &bodies {
-        results.push(apply_add_doc_relationship(client, &context, body).await?);
-    }
-    Ok(Json(results))
+    Json(bodies): Json<Vec<DocRelationshipBody>>,
+) -> crate::Result<Json<Vec<DocRelationshipAddedAnswer>>> {
+    let context = call_context(&identity, &headers)?;
+    let client = state.require_document_acp_client()?.as_ref();
+    Ok(Json(
+        serve::add_doc_relationships(client, &context, &bodies).await?,
+    ))
 }
 
 /// Query for GET /api/v0/acp/document/relationships.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct DocRelationshipsQuery {
     pub collection: String,
     #[serde(rename = "docID", alias = "doc_id")]
     pub doc_id: String,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct DocActorRelationshipQuery {
     pub collection: String,
     #[serde(rename = "docID")]
@@ -451,97 +150,54 @@ pub struct DocActorRelationshipQuery {
     pub target: String,
 }
 
+/// `GET /api/v0/acp/document/relationship`
 pub async fn observe_doc_actor_relationship(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    axum::extract::Query(query): axum::extract::Query<DocActorRelationshipQuery>,
+    Query(query): Query<DocActorRelationshipQuery>,
 ) -> crate::Result<Json<bool>> {
-    if identity.did().is_none() {
-        return Err(HttpError::Unauthorized(
-            "identity required for document ACP".into(),
-        ));
-    }
-    if [
-        &query.collection,
-        &query.doc_id,
-        &query.relation,
-        &query.target,
-    ]
-    .iter()
-    .any(|value| value.is_empty())
-    {
-        return Err(HttpError::BadRequest(
-            "collection, docID, relation and targetActor are required".into(),
-        ));
-    }
-    state
-        .require_doc_acp()?
-        .observe_doc_relationship(
-            &identity.context(),
-            db::DocRelationship {
-                collection: &query.collection,
-                doc_id: &query.doc_id,
-                relation: &query.relation,
-                target: &query.target,
-            },
-        )
-        .await
-        .map(Json)
-        .map_err(HttpError::from)
+    let client = state.require_document_acp_client()?.as_ref();
+    let relationship = DocRelationshipBody {
+        collection: query.collection,
+        doc_id: query.doc_id,
+        relation: query.relation,
+        target_actor: query.target,
+    };
+    Ok(Json(
+        serve::has_doc_relationship(client, &identity.context(), &relationship).await?,
+    ))
 }
 
-/// List a document's ACP relationships.
-///
 /// `GET /api/v0/acp/document/relationships?collection=<name>&docID=<id>`
-///
-/// The core allows the document's owner or a holder of a relation that
-/// manages one on its resource, as the embedded
-/// `ScopedNode::list_dac_relationships`.
 pub async fn list_doc_relationships(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    axum::extract::Query(query): axum::extract::Query<DocRelationshipsQuery>,
+    Query(query): Query<DocRelationshipsQuery>,
 ) -> crate::Result<Json<Vec<acp::DocumentRelationship>>> {
-    if identity.did().is_none() {
-        return Err(HttpError::Unauthorized(
-            "identity required for document ACP".into(),
-        ));
-    }
-    if query.collection.is_empty() || query.doc_id.is_empty() {
-        return Err(HttpError::BadRequest(
-            "collection and docID are required".into(),
-        ));
-    }
-    state
-        .require_doc_acp()?
-        .list_doc_relationships(&identity.context(), &query.collection, &query.doc_id)
-        .await
-        .map(Json)
-        .map_err(HttpError::from)
+    let client = state.require_document_acp_client()?.as_ref();
+    Ok(Json(
+        serve::list_doc_relationships(
+            client,
+            &identity.context(),
+            &query.collection,
+            &query.doc_id,
+        )
+        .await?,
+    ))
 }
 
-/// Remove a document ACP relationship.
-///
-/// DELETE /api/v0/acp/document/relationship
-///
-/// Requires `DacRelationDelete` permission when NAC is enabled.
+/// `DELETE /api/v0/acp/document/relationship`
 pub async fn remove_doc_relationship(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
-    Json(body): Json<DocRelationshipRequest>,
-) -> crate::Result<Json<DocRelationshipDeleteResponse>> {
-    let context = super::txn_header::call_context(&identity, &headers)?;
-    let client = relationship_operations(&state, &context)?;
-
-    let change = client
-        .change_doc_relationship(&context, relationship(&body), true)
-        .await?;
-
-    Ok(Json(DocRelationshipDeleteResponse {
-        record_found: change.record_found(),
-        staged: staged(change),
-    }))
+    Json(body): Json<DocRelationshipBody>,
+) -> crate::Result<Json<DocRelationshipDeletedAnswer>> {
+    let context = call_context(&identity, &headers)?;
+    let client = state.require_document_acp_client()?.as_ref();
+    Ok(Json(
+        serve::delete_doc_relationship(client, &context, &body).await?,
+    ))
 }
 
 #[cfg(test)]
@@ -549,11 +205,12 @@ mod tests {
     use super::*;
     use crate::mock::{MockClient, MockQueryExecutor};
     use crate::router::AppStateBuilder;
+    use crate::HttpError;
     use query::executor::QueryExecutor;
     use std::sync::Arc;
 
-    fn doc_relationship(relation: &str, target_actor: &str) -> DocRelationshipRequest {
-        DocRelationshipRequest {
+    fn doc_relationship(relation: &str, target_actor: &str) -> DocRelationshipBody {
+        DocRelationshipBody {
             collection: "Users".into(),
             doc_id: "bae-123".into(),
             relation: relation.into(),
@@ -563,7 +220,7 @@ mod tests {
 
     #[test]
     fn doc_relationship_request_takes_gos_field_names() {
-        let body: DocRelationshipRequest = serde_json::from_value(serde_json::json!({
+        let body: DocRelationshipBody = serde_json::from_value(serde_json::json!({
             "CollectionName": "Users",
             "DocID": "bae-123",
             "Relation": "reader",
@@ -578,7 +235,7 @@ mod tests {
 
     #[test]
     fn test_add_policy_response_serialize() {
-        let response = AddPolicyResponse {
+        let response = PolicyIdAnswer {
             policy_id: "policy-123".to_string(),
         };
         let json = serde_json::to_string(&response).unwrap();
@@ -588,7 +245,7 @@ mod tests {
 
     #[test]
     fn test_policy_info_serialize() {
-        let info = PolicyInfo {
+        let info = PolicyAnswer {
             id: "policy-123".to_string(),
             name: Some("Test Policy".to_string()),
             description: None,
@@ -603,7 +260,7 @@ mod tests {
 
     #[test]
     fn test_doc_decision_request_accepts_camel_and_snake_case() {
-        let camel: DocDecisionRequest = serde_json::from_str(
+        let camel: DocDecisionBody = serde_json::from_str(
             r#"{
                 "actor": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
                 "permission": "read",
@@ -617,7 +274,7 @@ mod tests {
         assert_eq!(camel.resource_name, "resource");
         assert_eq!(camel.doc_id, "doc");
 
-        let snake: DocDecisionRequest = serde_json::from_str(
+        let snake: DocDecisionBody = serde_json::from_str(
             r#"{
                 "actor": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
                 "permission": "delete",
@@ -637,10 +294,7 @@ mod tests {
     #[test]
     fn a_staged_change_is_answered_with_its_place_and_an_applied_one_as_go() {
         let applied = db::RelationshipChange::Applied { existed: true };
-        let add = DocRelationshipResponse {
-            existed_already: applied.existed_already(),
-            staged: staged(applied),
-        };
+        let add = DocRelationshipAddedAnswer::from(applied);
         assert_eq!(
             serde_json::to_value(&add).unwrap(),
             serde_json::json!({"ExistedAlready": true})
@@ -649,10 +303,7 @@ mod tests {
             seq: 7,
             authority_checked: false,
         };
-        let add = DocRelationshipResponse {
-            existed_already: change.existed_already(),
-            staged: staged(change),
-        };
+        let add = DocRelationshipAddedAnswer::from(change);
         assert_eq!(
             serde_json::to_value(&add).unwrap(),
             serde_json::json!({
@@ -660,10 +311,7 @@ mod tests {
                 "Staged": {"Seq": 7, "AuthorityChecked": false}
             })
         );
-        let delete = DocRelationshipDeleteResponse {
-            record_found: change.record_found(),
-            staged: staged(change),
-        };
+        let delete = DocRelationshipDeletedAnswer::from(change);
         assert_eq!(
             serde_json::to_value(&delete).unwrap(),
             serde_json::json!({
@@ -671,26 +319,6 @@ mod tests {
                 "Staged": {"Seq": 7, "AuthorityChecked": false}
             })
         );
-    }
-
-    #[test]
-    fn test_parse_doc_permission() {
-        assert_eq!(
-            parse_doc_permission("read").unwrap(),
-            acp::DocumentPermission::Read
-        );
-        assert_eq!(
-            parse_doc_permission("update").unwrap(),
-            acp::DocumentPermission::Update
-        );
-        assert_eq!(
-            parse_doc_permission("delete").unwrap(),
-            acp::DocumentPermission::Delete
-        );
-        assert!(matches!(
-            parse_doc_permission("admin"),
-            Err(HttpError::BadRequest(_))
-        ));
     }
 
     #[nuclei::test]

@@ -3,14 +3,16 @@
 
 use crate::actions::peer::support::failed;
 use crate::client_type::network_edge;
+use crate::scenario::identity::private_key_hex;
 use crate::scenario::Failure;
 use crate::test_case::State;
+use cli::commands::client::http_client::mint_manage_token;
 use defra_p2p_adapter::rpc::frame::{Failure as Refusal, Operation, Truncation};
 use serde_json::{json, Value};
 
 /// One HTTP request: its method, its path under `/api/v0`, its query and
 /// its body.
-struct Twin {
+pub(super) struct Twin {
     method: http::Method,
     path: String,
     query: Vec<(&'static str, String)>,
@@ -19,7 +21,7 @@ struct Twin {
 }
 
 impl Twin {
-    fn new(method: http::Method, path: impl Into<String>) -> Self {
+    pub(super) fn new(method: http::Method, path: impl Into<String>) -> Self {
         Self {
             method,
             path: path.into(),
@@ -29,17 +31,17 @@ impl Twin {
         }
     }
 
-    fn query(mut self, key: &'static str, value: Option<String>) -> Self {
+    pub(super) fn query(mut self, key: &'static str, value: Option<String>) -> Self {
         self.query.extend(value.map(|value| (key, value)));
         self
     }
 
-    fn text(mut self, body: impl Into<String>) -> Self {
+    pub(super) fn text(mut self, body: impl Into<String>) -> Self {
         self.body = Some(body.into().into_bytes());
         self
     }
 
-    fn json(mut self, body: &impl serde::Serialize) -> Self {
+    pub(super) fn json(mut self, body: &impl serde::Serialize) -> Self {
         self.body = Some(serde_json::to_vec(body).expect("a body that serializes"));
         self.content_type = "application/json";
         self
@@ -47,7 +49,7 @@ impl Twin {
 }
 
 /// The request `operation` is, or `None` for one that is not a call of the
-/// collection, index, lens and view API.
+/// collection, index, lens, view and access control API.
 fn twin(operation: &Operation) -> Option<Twin> {
     use http::Method as M;
     let selector = |twin: Twin,
@@ -62,6 +64,7 @@ fn twin(operation: &Operation) -> Option<Twin> {
             )
     };
     Some(match operation {
+        Operation::Access(access) => super::http_twin_access::twin(access),
         Operation::AddCollection { sdl, if_missing } => {
             let twin = Twin::new(M::POST, "collections").text(sdl.clone());
             twin.query("if-missing", if_missing.then(|| "true".to_owned()))
@@ -189,13 +192,29 @@ struct Answer {
     body: Vec<u8>,
 }
 
-fn send(state: &State, url: String, twin: Twin, txn: Option<String>) -> crate::Result<Answer> {
+fn send(
+    state: &State,
+    url: String,
+    twin: Twin,
+    txn: Option<String>,
+    identity: Option<u64>,
+) -> crate::Result<Answer> {
     let edge = network_edge();
+    let token = match identity {
+        None => None,
+        Some(seed) => {
+            let host = url.split('/').nth(2).unwrap_or_default();
+            Some(mint_manage_token(&private_key_hex(seed), host).map_err(failed)?)
+        }
+    };
     state
         .block_on(edge.clone().spawn(async move {
             let mut request = net::http::Client::new(edge)
                 .request(twin.method, url)
                 .query(&twin.query);
+            if let Some(token) = token {
+                request = request.header("Authorization", format!("Bearer {token}"));
+            }
             if let Some(txn) = txn {
                 request = request.header("x-defradb-tx", txn);
             }
@@ -213,7 +232,7 @@ fn send(state: &State, url: String, twin: Twin, txn: Option<String>) -> crate::R
         .map_err(failed)
 }
 
-/// The same operation asked of `node`'s HTTP API, as nobody: in a transaction
+/// The same operation asked of `node`'s HTTP API by `identity`: in a transaction
 /// of its own when `in_transaction`, which it opens and discards, so the
 /// operation is the first it runs there.
 fn ask(
@@ -221,6 +240,7 @@ fn ask(
     node: &str,
     operation: &Operation,
     in_transaction: bool,
+    identity: Option<u64>,
 ) -> crate::Result<Answer> {
     let twin = twin(operation).ok_or_else(|| {
         Failure::operation(format!("{operation:?} has no HTTP request to compare with"))
@@ -234,16 +254,23 @@ fn ask(
                 format!("{root}/tx"),
                 Twin::new(http::Method::POST, "tx"),
                 None,
+                identity,
             )?;
             let begun: Value = serde_json::from_slice(&begun.body).map_err(failed)?;
             Some(begun["id"].to_string())
         }
     };
     let url = format!("{root}/{}", twin.path);
-    let answer = send(state, url, twin, txn.clone());
+    let answer = send(state, url, twin, txn.clone(), identity);
     if let Some(txn) = txn {
         let url = format!("{root}/tx/{txn}");
-        send(state, url, Twin::new(http::Method::DELETE, "tx"), None)?;
+        send(
+            state,
+            url,
+            Twin::new(http::Method::DELETE, "tx"),
+            None,
+            identity,
+        )?;
     }
     answer
 }
@@ -264,9 +291,10 @@ pub(super) fn same_as_http(
     node: &str,
     operation: &Operation,
     in_transaction: bool,
+    identity: Option<u64>,
     peer: Result<&[u8], &Refusal>,
 ) -> crate::Result<()> {
-    let http = ask(state, node, operation, in_transaction)?;
+    let http = ask(state, node, operation, in_transaction, identity)?;
     let body = parsed(&http.body)?;
     let (status, expected) = match peer {
         Ok(answer) => (200, parsed(answer)?),

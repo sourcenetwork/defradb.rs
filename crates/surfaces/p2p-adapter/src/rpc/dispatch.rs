@@ -35,7 +35,8 @@ pub struct RpcService {
     pub client: Arc<dyn db::Client>,
     /// The one audience a token must name.
     pub local_peer_id: String,
-    /// The node is in Vera mode, where every block is signed.
+    /// The node is in Vera mode, where every block is signed and the document
+    /// access provider is remote.
     pub signed_writes_only: bool,
     /// The node serves collection management, as its HTTP API is set to.
     pub collection_management: bool,
@@ -236,14 +237,24 @@ impl RpcService {
             }
             // On a worker, where one that started runs to its end: a caller
             // that leaves does not stop it between its commit and what follows.
+            // One that asks a remote provider stays on the network edge.
             operation => {
                 live(context)?;
                 self.serves(&operation)?;
                 let (service, context) = (self.clone(), context.clone());
+                let remote = self.signed_writes_only
+                    && matches!(&operation, Operation::Access(access) if access.asks_provider());
                 workers::run_on(
-                    self.database.pool(),
+                    self.database.pool().filter(|_| !remote),
                     workers::Target::LeastLoaded,
-                    move || async move { service.run_schema(&context, txn, operation).await },
+                    move || async move {
+                        match operation {
+                            Operation::Access(operation) => {
+                                service.run_access(&context, txn, operation).await
+                            }
+                            operation => service.run_schema(&context, txn, operation).await,
+                        }
+                    },
                 )
                 .await
                 .map_err(|error| Failure::from(ErrorAnswer::from(&db::Error::from(error))))?
@@ -252,12 +263,12 @@ impl RpcService {
         }
     }
 
-    /// Refuses a schema operation this node is not set to run for a peer.
+    /// Refuses an operation this node is not set to run for a peer.
     fn serves(&self, operation: &Operation) -> Result<(), Failure> {
         if !self.collection_management && operation.manages_collections() {
             return Err(Failure::new(503, COLLECTION_MANAGEMENT_OFF));
         }
-        match self.signed_writes_only && operation.may_write() {
+        match self.signed_writes_only && operation.may_write_blocks() {
             true => Err(Failure {
                 outcome: Some(WriteOutcome::Aborted),
                 ..Failure::new(400, VERA_NEEDS_SIGNATURE)

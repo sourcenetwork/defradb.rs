@@ -9,6 +9,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
+use super::access::Access;
+
 /// The version of the messages this node speaks.
 pub const VERSION: u32 = 1;
 
@@ -172,6 +174,8 @@ pub enum Operation {
         #[serde(default)]
         names: Option<Vec<String>>,
     },
+    /// Policies, document relationships and node access control.
+    Access(Access),
 }
 
 /// Which documents a truncate removes. A filter that is null is a filter the
@@ -225,12 +229,18 @@ impl Operation {
             | Self::ListLenses
             | Self::AddView { .. }
             | Self::RefreshViews { .. }
-            | Self::GcDownsampleHistories { .. } => false,
+            | Self::GcDownsampleHistories { .. }
+            | Self::Access(_) => false,
         }
     }
 
-    /// Whether this operation may write: losing its answer leaves something
-    /// undecided, and a node in Vera mode refuses it unless the caller signs.
+    /// Whether this operation may write blocks, which a node in Vera mode signs.
+    /// Access control is kept outside them.
+    pub(super) fn may_write_blocks(&self) -> bool {
+        !matches!(self, Self::Access(_)) && self.may_write()
+    }
+
+    /// Whether losing the answer to this operation leaves something undecided.
     pub(crate) fn may_write(&self) -> bool {
         match self {
             Self::Graphql {
@@ -241,6 +251,7 @@ impl Operation {
                 let named = operation_name.as_deref().filter(|name| !name.is_empty());
                 query::write_outcome::graphql_is_write(query, named)
             }
+            Self::Access(operation) => operation.may_write(),
             Self::CommitTransaction
             | Self::AddCollection { .. }
             | Self::PatchCollections { .. }
