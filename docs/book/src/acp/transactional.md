@@ -549,6 +549,16 @@ returns a recorded credential.
   `proofs/tla/AcpOutbox.tla`). The provider may hold a change it refused on a second
   submission (see *A change submitted twice*); abandoning changes nothing on the
   provider either way.
+- **A create under a parent that is still owed.** The provider has no certified state
+  for an object it was not told of yet, so a gated create that names one is decided on
+  this node's own record of it, in the create's transaction (`acp::OwedCreate`): its
+  creator owns it, and holds or passes on what its registration's relationships and the
+  creator's own staged grants say. Only a registration waiting for its first answer with
+  its creator's credential counts, never a refused, failed, parked or peer's one, and an
+  owed revocation takes the right at once. The child's registration is sent after the
+  parent's and after the grant it was admitted on, since a create the provider refuses is
+  deleted for good. The provider decides again then: a child of a refused parent is
+  refused and released with it.
 - **A registration and its authority.** The create records what lets the node register
   the document as its creator once the request is gone: `node_key` when the node holds
   a key for the creator, else the delegation the request **itself carries** for the
@@ -664,13 +674,20 @@ type Book @governed(root: "library") @policy(id: "POLICY_ID", resource: "book") 
 At create the node derives `book:<docID>#author@author:<_authorID>` from the
 bound field and registers the document with it. Vera checks `create` over the
 stored relationships plus the derived ones and stores the owner and the derived
-relationships in one execution. The local engine accepts the section and gates
-nothing with it. Under Vera a create without an identity in a gated collection
-is refused before anything is written. The registration runs after the commit:
-until Vera holds it only the document's creator reads or changes it, and a
-registration Vera refuses is final, its document stays unregistered and is
-hidden, from its creator too. After creation the bound relation is discretionary: the owner may
-change it through the relationship API like any other.
+relationships in one execution. The local engine decides `create` over the
+derived relationships in the transaction that registers the document. Under Vera
+a create without an identity in a gated collection is refused before anything is
+written. The registration runs after the commit: until Vera holds it only the
+document's creator reads or changes it, and a registration Vera refuses is final,
+its document stays unregistered and is hidden, from its creator too.
+
+After creation the owner may still change the bound relation through the
+relationship API. The local engine decides a relationship added through a
+relation `create` follows as a create under the object it names, in the same
+transaction: otherwise a book created under one author could be moved under
+another who never admitted its writer. This check does not cover a Vera
+deployment: Vera decides such a change by its own rules, and the revision this
+workspace pins (`a147f588`) asks only who manages the relation.
 
 A receiver sharing the creator's Vera deployment waits for the object's
 registration. A replicated genesis is registered with the relationships derived

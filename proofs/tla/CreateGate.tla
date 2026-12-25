@@ -40,7 +40,16 @@
 \*   4. a registration Vera refused as a create is sent again
 \*      - INV_RefusalFinal;
 \*   5. a replica's registration is sent more than MaxReplicaSends times
-\*      - INV_ReplicaBounded.
+\*      - INV_ReplicaBounded;
+\*   6. the local engine lets someone link a document it holds to an object
+\*      under which they could not have created it - INV_NoForeignLink.
+\*
+\* A document the local engine holds can later be linked to a further object
+\* through the relationship API. That link files the document there exactly as
+\* a create would have, so it needs the same right, read in the transaction
+\* that stores the link: otherwise whoever may create under their own object
+\* creates there and moves the document under someone else's. Vera answers the
+\* relationship changes sent to it by its own rules, which are not modelled.
 \*
 \* What the model leaves open on purpose: someone admitted when the node
 \* decided, whose right was revoked before Vera checked, holds the ID of a
@@ -58,8 +67,9 @@
 \* PendingRegistration::create_refused and note_failure in crates/engine/acp/
 \* src/external/registration.rs; the replica bound and its clearing:
 \* MAX_REPLICA_CREATE_SENDS and parked_create there. The anonymous refusal:
-\* create_gate in gate.rs. Lean proves the decision equal to acp-rs's
-\* (proofs/lean/CreateDecision.lean).
+\* create_gate in gate.rs. The link: check_link in crates/engine/acp/src/
+\* zanzibar/acp/create_gate.rs. Lean proves the decision equal to acp-rs's,
+\* and what a link is decided on (proofs/lean/CreateDecision.lean).
 
 EXTENDS Naturals
 
@@ -83,12 +93,14 @@ CONSTANTS Bug, Remote, MaxReplicaSends
 \* replicaSends: how often the replica's registration was sent.
 \* origin:    the creator's own registration of the replica on its node:
 \*            "pending", "held" or "refused".
+\* foreign:   turns TRUE when a link is stored for someone who had no right
+\*            to create under the object it names; kept to state promise 6.
 VARIABLES rights, certified, holder, admitted, reg, hidden, voided, rejected, resent,
-          replica, replicaSends, origin
+          replica, replicaSends, origin, foreign
 
 \* Every variable, for stuttering steps.
 vars == <<rights, certified, holder, admitted, reg, hidden, voided, rejected, resent,
-          replica, replicaSends, origin>>
+          replica, replicaSends, origin, foreign>>
 
 \* The two people who may try to create the same document.
 People == {"a", "b"}
@@ -106,6 +118,7 @@ Init == /\ rights \in SUBSET People
         /\ replica = "none"
         /\ replicaSends = 0
         /\ origin = "pending"
+        /\ foreign = FALSE
 
 \* The local engine's state never lags: it decides on the rights themselves.
 \* So only Vera's certified state can differ from them.
@@ -116,13 +129,13 @@ ChangeRights == /\ rights' \in SUBSET People
                 \* The local engine reads the rights themselves.
                 /\ certified' = IF Remote THEN certified ELSE rights'
                 /\ UNCHANGED <<holder, admitted, reg, hidden, voided, rejected, resent,
-                               replica, replicaSends, origin>>
+                               replica, replicaSends, origin, foreign>>
 
 \* The node reads a newer certified state from Vera.
 Certify == /\ Remote
            /\ certified' = rights
            /\ UNCHANGED <<rights, holder, admitted, reg, hidden, voided, rejected, resent,
-                          replica, replicaSends, origin>>
+                          replica, replicaSends, origin, foreign>>
 
 \* Person p creates the document. The guard: p is admitted by the rights the
 \* node decides on (the certified state for Vera, decided before the
@@ -143,7 +156,23 @@ Create(p) ==
     /\ reg' = IF Remote THEN "owed" ELSE "held"
     \* The owed record is of this node's own create: its creator reads it.
     /\ hidden' = FALSE
-    /\ UNCHANGED <<rights, certified, voided, rejected, resent, replica, replicaSends, origin>>
+    /\ UNCHANGED <<rights, certified, voided, rejected, resent, replica, replicaSends, origin, foreign>>
+
+\* The document's holder p links it to a further object under the local
+\* engine. The rights here are those on that object, as they are now: they may
+\* have changed since the create. The guard: p holds them, in the transaction
+\* that stores the link. Bug "LinkUngated" asks only that p owns the document.
+Link(p) ==
+    \* Only a document the local engine holds.
+    /\ ~Remote
+    /\ holder = p
+    /\ reg = "held"
+    \* The decision, or the planted bug.
+    /\ p \in rights \/ Bug = "LinkUngated"
+    \* Remember whether a link was stored without the right.
+    /\ foreign' = (foreign \/ p \notin rights)
+    /\ UNCHANGED <<rights, certified, holder, admitted, reg, hidden, voided, rejected, resent,
+                   replica, replicaSends, origin>>
 
 \* A create without an identity: nobody can be checked, so it is refused in
 \* the transaction. Bug "AnonymousAdmitted" lets it commit.
@@ -154,14 +183,14 @@ CreateAnonymous ==
     /\ admitted' = FALSE
     /\ reg' = IF Remote THEN "owed" ELSE "held"
     /\ hidden' = FALSE
-    /\ UNCHANGED <<rights, certified, voided, rejected, resent, replica, replicaSends, origin>>
+    /\ UNCHANGED <<rights, certified, voided, rejected, resent, replica, replicaSends, origin, foreign>>
 
 \* The node sends the owed registration; Vera decides `create` on the rights
 \* as they are now. Admitted: Vera holds it. Refused: the refusal is final.
 Settle == /\ reg = "owed"
           /\ reg' = IF holder \in rights THEN "held" ELSE "refused"
           /\ UNCHANGED <<rights, certified, holder, admitted, hidden, voided, rejected, resent,
-                         replica, replicaSends, origin>>
+                         replica, replicaSends, origin, foreign>>
 
 \* Vera refuses the registration for a reason that is not the create rule.
 Reject == /\ Remote
@@ -169,7 +198,7 @@ Reject == /\ Remote
           /\ reg' = "rejected"
           /\ rejected' = TRUE
           /\ UNCHANGED <<rights, certified, holder, admitted, hidden, voided, resent,
-                         replica, replicaSends, origin>>
+                         replica, replicaSends, origin, foreign>>
 
 \* Such a registration is staged to be sent again, by its creator with a new
 \* authority or after a failed lookup. The record goes on hiding the document;
@@ -178,7 +207,7 @@ Restage == /\ reg = "rejected"
            /\ reg' = "owed"
            /\ hidden' = (hidden \/ Bug # "RestageForgetsRefusal")
            /\ UNCHANGED <<rights, certified, holder, admitted, voided, rejected, resent,
-                          replica, replicaSends, origin>>
+                          replica, replicaSends, origin, foreign>>
 
 \* A refused registration is sent again. Only Bug "ResendRefused" does it.
 Resend == /\ reg = "refused"
@@ -186,7 +215,7 @@ Resend == /\ reg = "refused"
           /\ resent' = TRUE
           /\ reg' = IF holder \in rights THEN "held" ELSE "refused"
           /\ UNCHANGED <<rights, certified, holder, admitted, hidden,
-                         voided, rejected, replica, replicaSends, origin>>
+                         voided, rejected, replica, replicaSends, origin, foreign>>
 
 \* A takeover voids a registration Vera held: it is owed again. The record
 \* hides the document; Bug "VoidDropsGated" loses that.
@@ -196,7 +225,7 @@ Void == /\ Remote
         /\ hidden' = (Bug # "VoidDropsGated")
         /\ voided' = TRUE
         /\ UNCHANGED <<rights, certified, holder, admitted, rejected, resent,
-                       replica, replicaSends, origin>>
+                       replica, replicaSends, origin, foreign>>
 
 \* Who reads the document. Vera holding the registration lets the policy
 \* decide (anyone here, the policy's readers being beside the point). Owed,
@@ -212,13 +241,13 @@ Reads(x) == \/ reg = "held"
 ReceiveReplica == /\ replica = "none"
                   /\ replica' = "owed"
                   /\ UNCHANGED <<rights, certified, holder, admitted, reg,
-                                 hidden, voided, rejected, resent, replicaSends, origin>>
+                                 hidden, voided, rejected, resent, replicaSends, origin, foreign>>
 
 \* The creator's own registration of the replica, on its node, settles.
 OriginSettles == /\ origin = "pending"
                  /\ origin' \in {"held", "refused"}
                  /\ UNCHANGED <<rights, certified, holder, admitted, reg,
-                                hidden, voided, rejected, resent, replica, replicaSends>>
+                                hidden, voided, rejected, resent, replica, replicaSends, foreign>>
 
 \* The node settles the replica's record. Held by its creator: cleared,
 \* nothing sent. Otherwise it is sent and refused as a create; once it was
@@ -234,7 +263,7 @@ SettleReplica ==
                              /\ Bug # "ReplicaUnbounded"
                           THEN "parked" ELSE "owed"
     /\ UNCHANGED <<rights, certified, holder, admitted, reg, hidden, voided, rejected, resent,
-                   origin>>
+                   origin, foreign>>
 
 \* A parked replica is cleared, unsent, once its creator's registration is
 \* held.
@@ -242,12 +271,13 @@ ClearParked == /\ replica = "parked"
                /\ origin = "held"
                /\ replica' = "cleared"
                /\ UNCHANGED <<rights, certified, holder, admitted, reg, hidden,
-                              voided, rejected, resent, replicaSends, origin>>
+                              voided, rejected, resent, replicaSends, origin, foreign>>
 
 \* Every step the system can take.
 Next == \/ ChangeRights
         \/ Certify
         \/ \E p \in People : Create(p)
+        \/ \E p \in People : Link(p)
         \/ CreateAnonymous
         \/ Settle
         \/ Reject
@@ -281,6 +311,10 @@ INV_RefusalFinal == ~resent
 
 \* Promise 5: a replica's registration is sent a bounded number of times.
 INV_ReplicaBounded == replicaSends <= MaxReplicaSends
+
+\* Promise 6: nobody links a document to an object they could not have
+\* created it under.
+INV_NoForeignLink == ~foreign
 
 \* The replica counter cannot pass the bound plus one before a check fails,
 \* so the state space stays finite in every configuration.
