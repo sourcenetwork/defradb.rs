@@ -148,6 +148,23 @@ impl crate::database::DB {
                 .map_err(Error::from)?;
         }
 
+        {
+            let mut datastore = txn.datastore()?;
+            for index in &schema.indexes {
+                if index
+                    .vector()
+                    .is_some_and(|vector| vector.algorithm == schema::VectorAlgorithm::DiskAnn)
+                {
+                    crate::index::vector::index::seed_untrained_live(
+                        &mut datastore,
+                        short_id,
+                        index.id,
+                    )
+                    .await
+                    .map_err(Error::Storage)?;
+                }
+            }
+        }
         crate::collection::parts::prepare(self.store().as_ref(), &systemstore, &schema).await?;
 
         // 1. Store full schema at /collection/id/{version_id}
@@ -198,7 +215,9 @@ impl crate::database::DB {
 
         let commitments = schema::Commitments::of(&schema);
         let mut field_cids = Vec::with_capacity(sorted_fields.len());
+        let mut field_budget = workers::Budget::new(16);
         for field in &sorted_fields {
+            field_budget.spend(1).await;
             // Generate field block with priority=1 (matches Go)
             match schema::generate_field_block_with_priority_and_heads(
                 field,
@@ -421,12 +440,14 @@ impl crate::database::DB {
             .collect();
 
         let mut finalized_schemas = Vec::with_capacity(schemas.len());
+        let mut budget = workers::Budget::new(4);
 
         for schema in schemas {
             let finalized = self
                 .create_collection_with_txn(txn, schema, roots.as_mut())
                 .await?;
             finalized_schemas.push(finalized);
+            budget.spend(1).await;
         }
 
         // Build old_collection_id -> new_collection_id mapping
@@ -518,9 +539,11 @@ impl crate::database::DB {
         }
 
         let mut collections = Vec::with_capacity(finalized_schemas.len());
+        let mut index_budget = workers::Budget::new(16);
         for schema in &finalized_schemas {
             collections
                 .push(Collection::load_index_actions(schema.clone(), &txn.systemstore()?).await?);
+            index_budget.spend(1).await;
         }
         let cache = std::sync::Arc::clone(&self.collections);
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {

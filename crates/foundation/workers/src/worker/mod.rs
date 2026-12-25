@@ -49,6 +49,7 @@ use crate::{Error, WorkerId};
 pub(crate) struct Tuning {
     pub inbox_batch: usize,
     pub run_batch: usize,
+    pub turn_slice: Duration,
     pub io_budget: usize,
     pub idle_spin: Duration,
     pub stuck_after: Duration,

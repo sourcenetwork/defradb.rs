@@ -386,6 +386,17 @@ impl crate::database::DB {
                 vector_indexes.push(index);
             }
         }
+        // Only an active definition seeds a fresh counter: clearing sweeps
+        // every version, but a retired index must not leave an orphan counter.
+        let mut active_vector_ids: Vec<u32> = versions
+            .iter()
+            .filter(|version| version.is_active)
+            .flat_map(|version| version.indexes.iter())
+            .filter(|index| index.is_vector())
+            .map(|index| index.id)
+            .collect();
+        active_vector_ids.sort_unstable();
+        active_vector_ids.dedup();
 
         // Index entries go one declared index at a time, failed builds
         // included: a short ID below 240 is one raw byte, so the collection's
@@ -413,6 +424,19 @@ impl crate::database::DB {
             let mut datastore = datastore.clone();
             crate::index::vector::index::clear_index_epoch(&mut datastore, short_id, index.id)
                 .await?;
+            if active_vector_ids.contains(&index.id)
+                && index
+                    .vector()
+                    .is_some_and(|vector| vector.algorithm == schema::VectorAlgorithm::DiskAnn)
+            {
+                crate::index::vector::index::seed_untrained_live(
+                    &mut datastore,
+                    short_id,
+                    index.id,
+                )
+                .await
+                .map_err(Error::Storage)?;
+            }
         }
         // Searchable-encryption artifacts, including those a replicator
         // received for documents it may not hold (Go collection_truncate.go).

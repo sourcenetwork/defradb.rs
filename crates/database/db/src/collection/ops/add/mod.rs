@@ -75,6 +75,9 @@ impl crate::database::DB {
             })?;
         schema::definition_validation::validate_new_collections_beside(&collections, &kept)
             .map_err(AddCollectionError::Validation)?;
+        if collections.len() > 1 {
+            workers::yield_now().await;
+        }
         self.check_policies(&collections).await?;
         self.check_policy_bindings(&collections).await?;
         Ok(collections)

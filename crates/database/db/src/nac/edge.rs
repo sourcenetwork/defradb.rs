@@ -192,22 +192,28 @@ async fn decide(grants: &NacManager, named: Vec<Did>) -> Option<Decided> {
     if identities.contains(&unnamed) {
         return None;
     }
+    let mut budget = workers::Budget::new(16);
     let mut decided = Decided {
         enabled,
         named: RapidHashMap::with_capacity(identities.len()),
-        unnamed: held(grants, &unnamed).await?,
+        unnamed: held(grants, &unnamed, &mut budget).await?,
     };
     for identity in identities {
-        let permissions = held(grants, &identity).await?;
+        let permissions = held(grants, &identity, &mut budget).await?;
         decided.named.insert(identity, permissions);
     }
     Some(decided)
 }
 
 /// The permissions `identity` holds on `grants`, by the engine.
-async fn held(grants: &NacManager, identity: &Did) -> Option<RapidHashSet<NodePermission>> {
+async fn held(
+    grants: &NacManager,
+    identity: &Did,
+    budget: &mut workers::Budget,
+) -> Option<RapidHashSet<NodePermission>> {
     let mut held = RapidHashSet::new();
     for &permission in NodePermission::all() {
+        budget.spend(1).await;
         if grants
             .nac
             .check_permission(identity, permission)

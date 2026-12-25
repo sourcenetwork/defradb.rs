@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use db::index::vector::store::VectorNodeStore;
 use db::{
     AutoCommitFetcher, AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry,
     LensedAutoCommitFetcher, DB,
@@ -1180,4 +1181,176 @@ fn truncate_of_an_empty_collection_does_not_build_its_vector_index() {
         );
     })
     .unwrap()
+}
+
+/// Truncate clears every version's DiskANN epoch but seeds only active
+/// indexes, so a retired index does not leave an orphan counter key.
+#[test]
+fn truncate_seeds_only_active_diskann_indexes() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let sdl = r#"type Notes {
+            embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 4, diskann: {m: 2}})
+        }"#;
+        db.add_collection(&RequestContext::ambient(), sdl)
+            .await
+            .unwrap();
+        let active = db.get_collection("Notes").unwrap().unwrap();
+        let short_id = active.resolved_root_id();
+        let active_id = active.get_indexes()[0].id;
+        let retired_id = 9;
+        let mut retained = active.schema().clone();
+        retained.version_id = "bafyreitruncretireddiskannversion".to_string();
+        retained.is_active = false;
+        retained.indexes.push(
+            schema::IndexDescription {
+                name: "retired_embedding".to_string(),
+                id: retired_id,
+                fields: vec![schema::IndexedFieldDescription {
+                    name: "embedding".to_string(),
+                    descending: false,
+                }],
+                unique: false,
+                kind: None,
+                auto_generated: false,
+            }
+            .as_vector(schema::VectorIndexDescription::with_defaults(
+                schema::VectorAlgorithm::DiskAnn,
+                schema::DistanceMetric::Cosine,
+                4,
+            )),
+        );
+        let mut doc = Document::new(active.schema().clone());
+        doc.set(
+            "embedding",
+            NormalValue::Float32Array(vec![1.0, 0.0, 0.0, 0.0]),
+        )
+        .unwrap();
+        AutoCommitMutator::new(Arc::clone(&db))
+            .create("Notes", doc)
+            .await
+            .unwrap();
+
+        let txn = db.new_txn(false).await.unwrap();
+        {
+            let systemstore = txn.systemstore().unwrap();
+            systemstore
+                .set(
+                    &storage::keys::systemstore::CollectionKey::new(&retained.version_id).bytes(),
+                    &serde_json::to_vec(&retained).unwrap(),
+                )
+                .await
+                .unwrap();
+            systemstore
+                .set(
+                    &storage::keys::systemstore::CollectionVersionKey::new(
+                        &retained.collection_id,
+                        &retained.version_id,
+                    )
+                    .bytes(),
+                    b"1",
+                )
+                .await
+                .unwrap();
+            let mut datastore = txn.datastore().unwrap();
+            let mut active_kv = db::index::vector::store::KvNodeStore::new(
+                &mut datastore,
+                short_id,
+                active_id,
+                0,
+            );
+            active_kv
+                .put_node(db::index::vector::store::Node::new(
+                    db::index::vector::store::NodeId(77),
+                    vec![1.0; 4],
+                    0,
+                ))
+                .await
+                .unwrap();
+            let mut retired_kv = db::index::vector::store::KvNodeStore::new(
+                &mut datastore,
+                short_id,
+                retired_id,
+                0,
+            );
+            retired_kv
+                .put_node(db::index::vector::store::Node::new(
+                    db::index::vector::store::NodeId(5),
+                    vec![1.0; 4],
+                    0,
+                ))
+                .await
+                .unwrap();
+        }
+        {
+            let datastore = txn.datastore().unwrap();
+            for (index_id, count) in [(active_id, 7i64), (retired_id, 9i64)] {
+                datastore
+                    .set(
+                        &storage::keys::datastore::VectorAuxKey::new(
+                            short_id, index_id, 0, b'u', b"",
+                        )
+                        .bytes(),
+                        &count.to_be_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        txn.commit().await.unwrap();
+
+        db.truncate_collection_as(&RequestContext::ambient(), "Notes", None)
+            .await
+            .unwrap();
+
+        let read = db.new_txn(true).await.unwrap();
+        let datastore = read.datastore().unwrap();
+        let active_key =
+            storage::keys::datastore::VectorAuxKey::new(short_id, active_id, 0, b'u', b"")
+                .bytes();
+        let retired_key =
+            storage::keys::datastore::VectorAuxKey::new(short_id, retired_id, 0, b'u', b"")
+                .bytes();
+        let active_bytes = datastore.get(&active_key).await.unwrap();
+        assert_eq!(
+            active_bytes.as_deref().map(|bytes| bytes.to_vec()),
+            Some(0i64.to_be_bytes().to_vec()),
+            "the active DiskANN counter is reset to zero"
+        );
+        assert!(
+            datastore.get(&retired_key).await.unwrap().is_none(),
+            "a retired DiskANN index leaves no orphan counter"
+        );
+        for (index_id, node_id) in [(active_id, 77u64), (retired_id, 5u64)] {
+            let node_key = storage::keys::datastore::VectorIndexKey::node(
+                short_id, index_id, 0, node_id,
+            )
+            .bytes();
+            assert!(
+                datastore.get(&node_key).await.unwrap().is_none(),
+                "truncate must sweep node {node_id} of index {index_id}"
+            );
+        }
+        let mut epoch_keys = 0;
+        let mut iter = datastore
+            .iterator(
+                IterOptions::new()
+                    .with_prefix(storage::keys::datastore::vector_epoch_prefix(
+                        short_id, active_id, 0,
+                    )),
+            )
+            .await
+            .unwrap();
+        while iter.next().await.unwrap().is_some() {
+            epoch_keys += 1;
+        }
+        iter.close().await.unwrap();
+        assert_eq!(
+            epoch_keys, 1,
+            "the active epoch holds only its freshly seeded counter"
+        );
+        drop(datastore);
+        read.discard().unwrap();
+    })
+    .unwrap();
 }

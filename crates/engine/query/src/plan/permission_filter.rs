@@ -215,6 +215,9 @@ pub struct PermissionFilterNode {
     hidden_docs: u64,
     hidden_fields: u64,
 
+    /// Cooperative yield budget across synchronous/cached permission checks.
+    budget: workers::Budget,
+
     /// The rows this check let through, when a routed scan below it fills a
     /// page of rows that cleared the check rather than of candidates it
     /// emitted. `None` when nothing below is routed.
@@ -265,6 +268,7 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            budget: workers::Budget::new(64),
             accepted: None,
         }
     }
@@ -315,6 +319,7 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            budget: workers::Budget::new(64),
             accepted: None,
         }
     }
@@ -344,6 +349,7 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            budget: workers::Budget::new(64),
             accepted: None,
         }
     }
@@ -548,6 +554,7 @@ impl PlanNode for PermissionFilterNode {
                         return Ok(true);
                     }
                     self.record_hidden(&doc);
+                    self.budget.spend(1).await;
                 }
             }
 
@@ -558,6 +565,7 @@ impl PlanNode for PermissionFilterNode {
                 }
                 Some(Ok((doc, false))) => {
                     self.record_hidden(&doc);
+                    self.budget.spend(1).await;
                     continue;
                 }
                 Some(Err(error)) => return Err(error),

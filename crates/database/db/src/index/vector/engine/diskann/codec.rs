@@ -5,6 +5,7 @@
 //! Graph    1 version  1 has entry  8 entry  8 live  8 generation
 //! Record   m own code  4 neighbor count  per neighbor: 8 id, m code
 //! Deleted  empty: a tombstone awaiting consolidation
+//! Live     8 live count, before training
 //! ```
 //!
 //! The vectors inserted since the last merge are the build's pending log
@@ -50,6 +51,9 @@ pub const CODEBOOK: u8 = b'b';
 pub const GRAPH: u8 = b'g';
 pub const DELETED: u8 = b'd';
 pub const CODE: u8 = b'c';
+/// Live vectors counted while untrained, so the threshold check is a point
+/// read rather than a scan of every node on every write.
+pub const UNTRAINED_LIVE: u8 = b'u';
 
 const VERSION: u8 = 0x01;
 const TRAINED_LEN: usize = 1 + 4 + 4;
@@ -107,6 +111,17 @@ impl State {
             generation: self.generation,
         }
     }
+}
+
+pub fn encode_untrained_live(count: i64) -> [u8; 8] {
+    count.to_be_bytes()
+}
+
+pub fn decode_untrained_live(bytes: &[u8]) -> Result<i64> {
+    bytes
+        .try_into()
+        .map(i64::from_be_bytes)
+        .map_err(|_| invalid("DISKANN live count is not eight bytes"))
 }
 
 pub fn encode_trained(trained: &Trained) -> Vec<u8> {
