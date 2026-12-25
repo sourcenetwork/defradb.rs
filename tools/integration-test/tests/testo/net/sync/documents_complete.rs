@@ -3,10 +3,11 @@
 //! document it already holds does not keep it waiting.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, ConnectPeers, NewNode, Request, SyncDocs,
+    Actions, AddCollection, AddDoc, ConnectPeers, NewNode, PurgeDocs, Request, SyncDocs, Truncate,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::{json, Value};
 
 const RECEIVER: &str = "db0";
@@ -127,4 +128,104 @@ fn a_document_already_held_does_not_hold_up_the_sync() {
     actions.push(sync(0..DOCS, Some(2_500)));
     actions.push(all_docs_on_receiver());
     TestCase::from_actions(actions).execute();
+}
+
+fn one_synced_document() -> Vec<Actions> {
+    let mut actions = connected_peers();
+    actions.push(
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Alice" })),
+            common: Common {
+                node: Some(SENDER.into()),
+                capture: captures([("doc", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        SyncDocs {
+            collection: "Users".into(),
+            doc_ids: vec![Text::reference("doc")],
+            concurrency: 1,
+            common: on(RECEIVER),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(receiver_users(json!([{ "name": "Alice" }])));
+    actions
+}
+
+fn receiver_users(users: Value) -> Actions {
+    Request {
+        request: "query { Users { name } }".into(),
+        expected_data: json!({ "Users": users }),
+        common: on(RECEIVER),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn sync_one_document() -> Actions {
+    SyncDocs {
+        collection: "Users".into(),
+        doc_ids: vec![Text::reference("doc")],
+        concurrency: 1,
+        common: on(RECEIVER),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn rust_clients() -> Option<&'static [ClientType]> {
+    Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli])
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.sync.purged_again")]
+fn a_purged_document_can_be_synced_again() {
+    let mut actions = one_synced_document();
+    actions.push(
+        PurgeDocs {
+            collection: "Users".into(),
+            doc_ids: vec![Text::reference("doc")],
+            expected_count: Some(1),
+            common: on(RECEIVER),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(receiver_users(json!([])));
+    actions.push(sync_one_document());
+    actions.push(receiver_users(json!([{ "name": "Alice" }])));
+
+    let mut case = TestCase::from_actions(actions);
+    case.without_db = true;
+    case.client_types = rust_clients();
+    case.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.sync.purged_again")]
+fn a_truncated_document_can_be_synced_again() {
+    let mut actions = one_synced_document();
+    actions.push(
+        Truncate {
+            collection: "Users".into(),
+            common: on(RECEIVER),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(receiver_users(json!([])));
+    actions.push(sync_one_document());
+    actions.push(receiver_users(json!([{ "name": "Alice" }])));
+
+    let mut case = TestCase::from_actions(actions);
+    case.without_db = true;
+    case.client_types = rust_clients();
+    case.execute();
 }

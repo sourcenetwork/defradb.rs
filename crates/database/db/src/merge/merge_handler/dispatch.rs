@@ -56,6 +56,7 @@ impl MergeRetryAttempt {
         // merges that never committed.
         self.handler.clear_wakes();
         self.handler.reset_retry_dek_prefetch_request();
+        let merged_composite_generation = self.handler.db.merged_composite_generation();
         let io = retry
             .begin_attempt_io()
             .map_err(|error| MergeError::Database(crate::error::Error::Storage(error)))?;
@@ -151,9 +152,10 @@ impl MergeRetryAttempt {
         field_cids.sort_unstable();
         field_cids.dedup();
         let after_commit = async move {
-            handler
-                .merged_composites
-                .extend(merged_composites.iter().map(|cid| (*cid, ())));
+            handler.record_merged_composites(
+                merged_composite_generation,
+                merged_composites.iter().copied(),
+            );
             handler
                 .merged_collections
                 .extend(merged_collections.iter().map(|cid| (*cid, ())));
@@ -317,6 +319,7 @@ impl DbMergeHandler {
         let mut retry_deks = super::retry_decryption_keys();
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
+        let mut grant_inputs = super::grant_input::inputs();
         let mut history_mode = false;
         let mut prepare_history_keys = false;
         let mut history_rejection = None;
@@ -355,6 +358,7 @@ impl DbMergeHandler {
                     Arc::clone(&prefetch_requested),
                 )
                 .with_retry_inputs(Arc::clone(&retry_inputs))
+                .with_grant_inputs(Arc::clone(&grant_inputs))
                 .with_fresh_wakes();
             handler.history_mode = history_mode;
             let attempt = MergeRetryAttempt {
@@ -387,6 +391,7 @@ impl DbMergeHandler {
                         })?;
                     if matches!(outcome, MergeOutcome::Yielded) && !self.single_history_turn {
                         retry_deks = super::retry_decryption_keys();
+                        grant_inputs = super::grant_input::inputs();
                         prepare_history_keys = history_mode;
                         workers::yield_now().await;
                         continue;
@@ -432,6 +437,11 @@ impl DbMergeHandler {
                                 retry_deks.insert(cid, zeroize::Zeroizing::new(key));
                             }
                             Err(error) => break Err(MergeError::Kms(error)),
+                        }
+                    }
+                    Ok(MergeError::NeedsGrantInput(request)) => {
+                        if let Err(error) = self.answer_grant_input(&grant_inputs, *request).await {
+                            break Err(error);
                         }
                     }
                     Ok(MergeError::NeedsInput(request)) => {

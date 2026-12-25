@@ -109,10 +109,22 @@ impl SyncCoordinator {
 
     /// Returns true only when the peer is explicitly registered as a
     /// replicator for the collection.
-    pub(super) fn is_registered_replicator(&self, peer_id_str: &str, collection_id: &str) -> bool {
+    pub(crate) fn is_registered_replicator(&self, peer_id_str: &str, collection_id: &str) -> bool {
         self.access
             .replicators
             .is_replicator(collection_id, peer_id_str)
+    }
+
+    pub(crate) fn recheck_replicator_trust(
+        &self,
+        queued: bool,
+        peer: Option<&str>,
+        collection: Option<&str>,
+    ) -> bool {
+        queued
+            && peer
+                .zip(collection)
+                .is_some_and(|(peer, collection)| self.is_registered_replicator(peer, collection))
     }
 
     /// Check if a peer may use unscoped pull-sync protocols.

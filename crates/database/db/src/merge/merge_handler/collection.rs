@@ -29,6 +29,12 @@ enum CollectionMergeFrame {
     },
 }
 
+impl MergeError {
+    pub(super) fn needs_merge_input(&self) -> bool {
+        matches!(self, Self::NeedsInput(_) | Self::NeedsGrantInput(_))
+    }
+}
+
 impl DbMergeHandler {
     fn has_merged_collection(&self, cid: &Cid) -> bool {
         self.merged_collections.contains_key(cid)
@@ -74,13 +80,19 @@ impl DbMergeHandler {
         }
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
+        let grant_inputs = super::grant_input::inputs();
         let context = defra_core::RequestContext::default();
         loop {
-            let handler = self.with_retry_inputs(Arc::clone(&retry_inputs));
+            let handler = self
+                .with_retry_inputs(Arc::clone(&retry_inputs))
+                .with_grant_inputs(Arc::clone(&grant_inputs));
             match handler
                 .process_collection_delta_once(cid, block, payload, metadata, depth)
                 .await
             {
+                Err(MergeError::NeedsGrantInput(request)) => {
+                    self.answer_grant_input(&grant_inputs, *request).await?;
+                }
                 Err(MergeError::NeedsInput(request)) => {
                     retry_inputs
                         .answer_wave(&request, |wave| {
@@ -193,7 +205,8 @@ impl DbMergeHandler {
                         // A parent's rejection must stop the walk even when the
                         // parent is not the root: the root would otherwise
                         // install a head over history this node refused.
-                        Err(error @ (MergeError::HistoryRequired | MergeError::NeedsInput(_)))
+                        Err(error) if error.needs_merge_input() => return Err(error),
+                        Err(error @ MergeError::HistoryRequired)
                         | Err(error @ MergeError::HistoryAborted(_))
                         | Err(error @ MergeError::UnadvanceablePriority) => return Err(error),
                         Err(error) if !is_root => {
@@ -419,15 +432,16 @@ impl DbMergeHandler {
                                 retryable_skip.get_or_insert(outcome);
                             }
                             Err(e) => {
-                                if matches!(
-                                    e,
-                                    MergeError::HistoryRequired
-                                        | MergeError::HistoryAborted(_)
-                                        | MergeError::NeedsDecryptionKey(_)
-                                        | MergeError::NeedsInput(_)
-                                        | MergeError::UnadvanceablePriority
-                                        | MergeError::DepthExceeded { .. }
-                                ) {
+                                if e.needs_merge_input()
+                                    || matches!(
+                                        e,
+                                        MergeError::HistoryRequired
+                                            | MergeError::HistoryAborted(_)
+                                            | MergeError::NeedsDecryptionKey(_)
+                                            | MergeError::UnadvanceablePriority
+                                            | MergeError::DepthExceeded { .. }
+                                    )
+                                {
                                     return Err(e);
                                 }
                                 tracing::debug!(link_cid = %link_cid, error = %e, "Composite merge failed");
@@ -669,7 +683,8 @@ impl DbMergeHandler {
                         // A terminal rejection of a parent block must stop the
                         // batch even when the parent is not the root: the root
                         // would otherwise install a head over it.
-                        Err(error @ (MergeError::HistoryRequired | MergeError::NeedsInput(_)))
+                        Err(error) if error.needs_merge_input() => return Err(error),
+                        Err(error @ MergeError::HistoryRequired)
                         | Err(error @ MergeError::HistoryAborted(_))
                         | Err(error @ MergeError::UnadvanceablePriority) => return Err(error),
                         Err(error) if !is_root => {
@@ -813,15 +828,16 @@ impl DbMergeHandler {
                             retryable_skip.get_or_insert(outcome);
                         }
                         Err(e) => {
-                            if matches!(
-                                e,
-                                MergeError::HistoryRequired
-                                    | MergeError::HistoryAborted(_)
-                                    | MergeError::NeedsDecryptionKey(_)
-                                    | MergeError::NeedsInput(_)
-                                    | MergeError::UnadvanceablePriority
-                                    | MergeError::DepthExceeded { .. }
-                            ) {
+                            if e.needs_merge_input()
+                                || matches!(
+                                    e,
+                                    MergeError::HistoryRequired
+                                        | MergeError::HistoryAborted(_)
+                                        | MergeError::NeedsDecryptionKey(_)
+                                        | MergeError::UnadvanceablePriority
+                                        | MergeError::DepthExceeded { .. }
+                                )
+                            {
                                 return Err(e);
                             }
                             tracing::debug!(link_cid = %link_cid, error = %e, "Composite merge failed in batch");

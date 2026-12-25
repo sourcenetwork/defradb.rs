@@ -253,6 +253,7 @@ client_actions! {
         NewStreamNode,
         OpenStream,
         PushCommit,
+        PendingReplicatorPush,
         ReadKeptStream,
         UnblockStreamHandlers,
         Await,

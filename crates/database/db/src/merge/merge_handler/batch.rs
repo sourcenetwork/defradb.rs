@@ -141,6 +141,7 @@ impl BatchMergeRetryAttempt {
         // this attempt object after failing its callbacks: its wake keys
         // describe merges that never committed.
         self.handler.clear_wakes();
+        let merged_composite_generation = self.handler.db.merged_composite_generation();
 
         let io = retry
             .begin_attempt_io()
@@ -179,6 +180,7 @@ impl BatchMergeRetryAttempt {
             SegQueue::new();
         let mut outcomes = Vec::with_capacity(self.blocks.len());
         let mut batch_error = None;
+        let mut grant_requests = Vec::new();
 
         {
             let datastore = txn.datastore()?;
@@ -210,6 +212,10 @@ impl BatchMergeRetryAttempt {
                     )
                     .await;
                 match result {
+                    // This attempt ends without committing, so the blocks left
+                    // run only to ask for their own fallback in the same pass.
+                    Err(MergeError::NeedsGrantInput(request)) => grant_requests.push(*request),
+                    _ if !grant_requests.is_empty() => {}
                     Ok(MergeOutcome::Rejected { reason }) => {
                         batch_error = Some(MergeError::UniqueConstraintViolation(reason));
                         break;
@@ -230,6 +236,9 @@ impl BatchMergeRetryAttempt {
             }
         }
 
+        if !grant_requests.is_empty() {
+            batch_error = Some(MergeError::NeedsBatchGrantInput(grant_requests));
+        }
         if let Some(error) = batch_error {
             let _ = txn.discard();
             return Err(error);
@@ -250,9 +259,10 @@ impl BatchMergeRetryAttempt {
         field_cids.sort_unstable();
         field_cids.dedup();
         let after_commit = async move {
-            handler
-                .merged_composites
-                .extend(merged_composites.iter().map(|cid| (*cid, ())));
+            handler.record_merged_composites(
+                merged_composite_generation,
+                merged_composites.iter().copied(),
+            );
             handler
                 .merged_collections
                 .extend(merged_collections.iter().map(|cid| (*cid, ())));
@@ -457,11 +467,13 @@ impl DbMergeHandler {
             .await;
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
+        let grant_inputs = super::grant_input::inputs();
 
         let result = loop {
             let attempt = BatchMergeRetryAttempt {
                 handler: self
                     .with_retry_inputs(Arc::clone(&retry_inputs))
+                    .with_grant_inputs(Arc::clone(&grant_inputs))
                     .with_fresh_wakes(),
                 blocks: blocks.to_vec(),
                 retry_deks: retry_deks.clone(),
@@ -514,6 +526,12 @@ impl DbMergeHandler {
                                 Err(error) => break Err(MergeError::Kms(error)),
                             },
                             Err(error) => break Err(MergeError::Kms(error)),
+                        }
+                    }
+                    Ok(MergeError::NeedsBatchGrantInput(requests)) => {
+                        if let Err(error) = self.answer_grant_inputs(&grant_inputs, requests).await
+                        {
+                            break Err(error);
                         }
                     }
                     Ok(MergeError::NeedsInput(request)) => {

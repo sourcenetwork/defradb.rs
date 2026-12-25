@@ -649,3 +649,48 @@ fn an_unavailable_membership_lookup_never_authorizes_replica_registration() {
     })
     .unwrap()
 }
+
+/// The provider reads a batch of `documents` registered documents costs, all
+/// of them merged in one transaction.
+async fn batch_reads(documents: usize) -> usize {
+    let chain = Chain::new();
+    let node = key().did;
+    let creator = key();
+    let receiver = Receiver::open(
+        &chain,
+        &node,
+        Some(embedder(vec![creator.did.clone()], vec![])),
+    )
+    .await;
+    let source = Source::open().await;
+    let mut batch = Vec::with_capacity(documents);
+    for index in 0..documents {
+        let (doc, genesis) = source.create(&creator, &format!("Alice {index}")).await;
+        chain
+            .as_node(&creator.did)
+            .register_doc_object(&creator.did, POLICY, RESOURCE, &doc, &[])
+            .await
+            .unwrap();
+        chain.grant(&doc, "reader", &node);
+        batch.push((doc, genesis));
+    }
+    chain.reads.store(0, Ordering::SeqCst);
+    assert_eq!(
+        receiver.receive_batch(&source, &batch).await,
+        vec![MergeOutcome::Merged; documents]
+    );
+    chain.reads.load(Ordering::SeqCst)
+}
+
+/// Each pass over a batch asks the provider about its documents again, so a
+/// pass per missing read answer would make the reads grow with the square of
+/// the batch.
+#[test]
+fn a_batch_asks_for_every_missing_read_answer_in_one_pass() {
+    workers::block_on(async {
+        let (two, eight) = (batch_reads(2).await, batch_reads(8).await);
+        assert!(two > 0, "the provider decides each document");
+        assert_eq!(eight, 4 * two, "reads grow with the batch, not its square");
+    })
+    .unwrap()
+}

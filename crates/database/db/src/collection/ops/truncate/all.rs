@@ -187,22 +187,29 @@ impl crate::database::DB {
         collection: &Collection,
         doc_short_ids: &[u64],
     ) -> Result<()> {
+        let db = Arc::clone(self);
         let collection = collection.clone();
         let doc_short_ids = doc_short_ids.to_vec();
         self.transact_db(move |txn| {
+            let db = Arc::clone(&db);
             let collection = collection.clone();
             let doc_short_ids = doc_short_ids.clone();
-            Box::pin(async move { Self::truncate_chunk_in(txn, &collection, &doc_short_ids).await })
+            Box::pin(
+                async move { Self::truncate_chunk_in(&db, txn, &collection, &doc_short_ids).await },
+            )
         })
         .await
     }
 
     async fn truncate_chunk_in(
+        db: &crate::database::DB,
         txn: &DbTxn,
         collection: &Collection,
         doc_short_ids: &[u64],
     ) -> Result<()> {
         use storage::keys::HeadstorePriorityKey;
+
+        db.invalidate_merged_composites_on_commit(txn)?;
 
         let datastore = txn.datastore()?;
         let headstore = txn.headstore()?;
@@ -283,7 +290,7 @@ impl crate::database::DB {
                     )
                     .await?;
                 }
-                Self::truncate_metadata_in(txn, &collection).await
+                Self::truncate_metadata_in(&db, txn, &collection).await
             })
         })
         .await
@@ -321,7 +328,11 @@ impl crate::database::DB {
         Ok(())
     }
 
-    async fn truncate_metadata_in(txn: &DbTxn, collection: &Collection) -> Result<()> {
+    async fn truncate_metadata_in(
+        db: &crate::database::DB,
+        txn: &DbTxn,
+        collection: &Collection,
+    ) -> Result<()> {
         use storage::index::FullTextIndex;
         use storage::keys::datastore::ViewCacheKey;
         use storage::keys::{
@@ -330,6 +341,7 @@ impl crate::database::DB {
 
         let collection_id = collection.collection_id();
         let short_id = collection.resolved_root_id();
+        db.invalidate_merged_composites_on_commit(txn)?;
 
         let datastore = txn.datastore()?;
         let headstore = txn.headstore()?;

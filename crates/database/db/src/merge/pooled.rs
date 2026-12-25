@@ -84,7 +84,8 @@ impl<H> PooledMergeHandler<H> {
 }
 
 /// A block's metadata, owned, so it can cross to the merge's worker.
-struct OwnedMetadata {
+#[derive(Debug)]
+pub(crate) struct OwnedMetadata {
     doc_id: Option<String>,
     collection_id: Option<String>,
     creator: Option<String>,
@@ -98,7 +99,7 @@ struct OwnedMetadata {
 }
 
 impl OwnedMetadata {
-    fn of(metadata: &BlockMetadata<'_>) -> Self {
+    pub(crate) fn of(metadata: &BlockMetadata<'_>) -> Self {
         let owned = |value: Option<&str>| value.map(str::to_owned);
         Self {
             doc_id: owned(metadata.doc_id),
@@ -114,7 +115,7 @@ impl OwnedMetadata {
         }
     }
 
-    fn borrowed(&self) -> BlockMetadata<'_> {
+    pub(crate) fn borrowed(&self) -> BlockMetadata<'_> {
         BlockMetadata {
             doc_id: self.doc_id.as_deref(),
             collection_id: self.collection_id.as_deref(),

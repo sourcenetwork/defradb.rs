@@ -162,6 +162,7 @@ impl crate::database::DB {
         if targets.is_empty() {
             return Ok(0);
         }
+        self.invalidate_merged_composites_on_commit(txn)?;
 
         let se_prefix = DatastoreSE::collection_prefix(collection.collection_id());
         let mut se_iter = datastore

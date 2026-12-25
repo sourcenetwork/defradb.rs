@@ -12,9 +12,10 @@ use crate::document::{documents_to_plan_docs, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::fetcher::DocFetcher;
 use crate::mapper::{Filter, OrderDirection};
+use crate::plan::fk_lookup::FkLookup;
 use crate::plan::IndexScanNode;
 use crate::plan::OrphanNode;
-use crate::planner::index_selection::{IndexScanParams, IndexScanType};
+use crate::planner::index_selection::IndexScanParams;
 use crate::planner::{Doc, ExecInfo, PlanNode};
 
 use super::{JoinChildMetrics, JoinDirection, JoinSide};
@@ -79,6 +80,7 @@ pub struct TypeJoinOne {
     current_doc: Doc,
     /// The direction of this join, determined by which side holds the FK.
     pub(crate) direction: JoinDirection,
+    fk_lookup: FkLookup,
     /// Whether initialized
     initialized: bool,
     /// Cached child documents indexed by lookup key.
@@ -238,6 +240,7 @@ impl TypeJoinOne {
             document_mapping,
             current_doc: Doc::default(),
             direction,
+            fk_lookup: FkLookup::Simple,
             initialized: false,
             child_cache: RapidHashMap::new(),
             relation_filter: None,
@@ -336,6 +339,7 @@ impl TypeJoinOne {
         fetcher: Option<Arc<dyn DocFetcher>>,
         sort_direction: crate::mapper::OrderDirection,
     ) -> Self {
+        self.fk_lookup = FkLookup::for_index(&parent_collection, &fk_index_name);
         self.direction = JoinDirection::InvertedIndex {
             parent_fk_index_name: fk_index_name,
             parent_fk_field_index: fk_field_index,
@@ -368,6 +372,7 @@ impl TypeJoinOne {
     ) -> Self {
         let collection_name = collection_name.into();
         let index_name = index_name.into();
+        self.fk_lookup = FkLookup::for_index(self.child_side.collection(), &index_name);
         self.indexed_inverted_child_fetch = Some(IndexedInvertedChildFetch {
             fetcher,
             collection_name,
@@ -548,9 +553,9 @@ impl TypeJoinOne {
                 &indexed_fetch.collection_name,
                 &IndexScanParams {
                     index_name: indexed_fetch.index_name,
-                    scan_type: IndexScanType::ExactMatch {
-                        values: vec![NormalValue::String(parent_doc_id.to_string())],
-                    },
+                    scan_type: self
+                        .fk_lookup
+                        .scan(vec![NormalValue::String(parent_doc_id.to_string())]),
                     limit: Some(1),
                     offset: 0,
                     value_filter: None,
@@ -689,12 +694,9 @@ impl TypeJoinOne {
                 }
             }
 
-            // Build index scan params: ExactMatch on FK field = child_docID
             let params = IndexScanParams {
                 index_name: fk_index_name.clone(),
-                scan_type: IndexScanType::ExactMatch {
-                    values: vec![NormalValue::String(child_doc_id)],
-                },
+                scan_type: self.fk_lookup.scan(vec![NormalValue::String(child_doc_id)]),
                 limit: None,
                 offset: 0,
                 value_filter: None,

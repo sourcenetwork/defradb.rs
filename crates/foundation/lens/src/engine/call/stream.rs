@@ -13,6 +13,7 @@ use serde::Serialize;
 use super::channel::{channel, ByteReceiver, ByteSender};
 use super::stage::{self, Stage};
 use super::Pipeline;
+use crate::engine::pool::PoolLeases;
 use crate::engine::LensEngine;
 use crate::{Error, Result};
 
@@ -25,6 +26,7 @@ type Work = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 pub(crate) struct CallStream {
     work: Option<Work>,
     output: Pin<Box<dyn Stream<Item = Vec<u8>> + Send>>,
+    leases: Option<PoolLeases>,
     permit: Option<OwnedSemaphorePermit>,
     failed: bool,
 }
@@ -41,6 +43,8 @@ where
     S: Stream + Send + 'static,
     S::Item: Serialize + Send,
 {
+    let leases = PoolLeases::claim(&pipeline, permit.as_ref());
+    let pooled = leases.is_some();
     let ticking = engine.ticking();
     let modules = pipeline.len();
     let (feed, mut documents) = channel();
@@ -53,6 +57,7 @@ where
             index: if inverse { modules - 1 - step } else { step },
             inverse,
             last: step + 1 == modules,
+            pooled,
         };
         work.push(Box::pin(stage::run(
             engine.clone(),
@@ -69,6 +74,7 @@ where
             futures::future::try_join_all(work).await.map(drop)
         })),
         output: Box::pin(futures::stream::unfold(documents, receive)),
+        leases,
         permit,
         failed: false,
     }
@@ -96,6 +102,7 @@ impl CallStream {
     /// permit.
     fn finish(&mut self) {
         self.work = None;
+        self.leases = None;
         self.permit = None;
     }
 }

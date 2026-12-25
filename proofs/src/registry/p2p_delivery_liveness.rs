@@ -8,7 +8,8 @@ pub(super) const PROPERTIES: &[Property] = &[
         // Composes the sender's markers, the receiver's admission and durable
         // records, the fetch pool and the hub's forward. The GREENs are the
         // target contract, not main: main violates this today, and REDs
-        // F1, F2, F3, F4 and both halves of F5 are main's behaviour.
+        // F1, F2, F3 and both halves of F5 are main's behaviour. F4 is closed:
+        // the node restores its replicators before any receiving loop starts.
         // Assumes no kill between a local commit and its marker registration:
         // the drain before P2P stops covers a graceful stop only, and no
         // durable state covers that window.

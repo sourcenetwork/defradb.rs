@@ -56,7 +56,7 @@
 \*   queue, back  in-memory pending entries whose next_retry_at has passed, or not yet
 \*   slot     fetch slots (reserve_pending_dag_fetch) and limiter permits (DagFetchLimiter)
 \*   cursor   the resync cursor (records_after_resync_cursor)
-\*   known    whether startup restored the replicator list (restore_p2p_state)
+\*   known    whether startup restored the replicator list (restore_replicators)
 \*   conn     the transport's connection per pair (pinc endpoint.rs Node::connected)
 \*   pull     limiter permits held by an advisory pull fetch (doc_sync.rs)
 \*   flood    the merge loop's channel is full (try_reserve fails)

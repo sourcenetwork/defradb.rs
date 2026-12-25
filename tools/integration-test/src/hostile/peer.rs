@@ -4,7 +4,9 @@
 //! node cannot tell it from another defra node: it holds its own endpoint key
 //! and signs its PushLog envelopes with it.
 
+use regolith::sync::Event;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use defra_pinc::{generate_seed, spawn_endpoint, PincEndpointConfig, PincTransport};
@@ -29,6 +31,13 @@ impl HostilePeer {
     /// a fetch for blocks it is missing, stays open and unanswered until the
     /// peer drops, so a fetch from it runs to its own timeout.
     pub async fn dial(p2p_addrs: &[String]) -> Self {
+        Self::dial_with_car(p2p_addrs, None).await
+    }
+
+    pub async fn dial_with_car(
+        p2p_addrs: &[String],
+        serving: Option<(Arc<Fragment>, Arc<Event>)>,
+    ) -> Self {
         // On loopback, where the harness binds its nodes.
         let config = PincEndpointConfig::new(
             generate_seed().expect("seed"),
@@ -41,9 +50,38 @@ impl HostilePeer {
 
         // A held request keeps its reply stream open until the drain stops,
         // and the queue must keep moving or the endpoint stalls.
+        let responder = transport.clone();
         let drain = edge.spawn_service(async move {
             let mut held = Vec::new();
             while let Some(event) = events.recv().await {
+                let event = match (&serving, event) {
+                    (
+                        Some((fragment, release)),
+                        p2p::transport::TransportEvent::CarFetchRequest {
+                            request,
+                            token: Some(token),
+                            ..
+                        },
+                    ) => {
+                        release.wait().await;
+                        let roots = request.response_roots();
+                        let blocks: Vec<_> = fragment
+                            .blocks
+                            .iter()
+                            .filter(|(cid, _)| {
+                                roots.contains(&fragment.root) || roots.contains(cid)
+                            })
+                            .map(|(cid, bytes)| (cid, bytes.as_slice()))
+                            .collect();
+                        let car = p2p::sync::car::encode_car(&roots, &blocks).expect("fixture CAR");
+                        responder
+                            .send_car_response_token(token, car)
+                            .await
+                            .expect("serve fixture CAR");
+                        continue;
+                    }
+                    (_, event) => event,
+                };
                 if held.len() < HELD_REQUESTS {
                     held.push(event);
                 }
