@@ -29,6 +29,12 @@ pub enum AnswerKind {
     /// A create whose document ID is stored.
     DocumentAlreadyExists,
     UnprocessableEntity,
+    /// An upload that sent nothing for longer than the node waits.
+    RequestTimeout,
+    /// An upload that declares no length where the node bounds its size.
+    LengthRequired,
+    /// An upload larger than the node takes.
+    PayloadTooLarge,
     Internal,
     NotImplemented,
     ServiceUnavailable,
@@ -43,10 +49,13 @@ impl AnswerKind {
             Self::Unauthorized => 401,
             Self::Forbidden => 403,
             Self::NotFound => 404,
+            Self::RequestTimeout => 408,
             Self::Conflict
             | Self::TransactionConflict
             | Self::UniqueViolation
             | Self::DocumentAlreadyExists => 409,
+            Self::LengthRequired => 411,
+            Self::PayloadTooLarge => 413,
             Self::UnprocessableEntity => 422,
             Self::Internal => 500,
             Self::NotImplemented => 501,

@@ -15,6 +15,7 @@ use super::access::Access;
 use super::network::NetworkOperation;
 use super::node::NodeOperation;
 use super::sign_wire::Wave;
+use super::store_backup::StoreBackupOperation;
 
 /// The version of the messages this node speaks.
 pub const VERSION: u32 = 1;
@@ -186,6 +187,8 @@ pub enum Operation {
     /// The node itself: its version, schema, options and identity, storage
     /// statistics, signed blocks, batch verification, dump and purge.
     Node(NodeOperation),
+    /// The store backups in the node's backup directory.
+    StoreBackup(StoreBackupOperation),
 }
 
 /// Which documents a truncate removes. A filter that is null is a filter the
@@ -242,7 +245,8 @@ impl Operation {
             | Self::GcDownsampleHistories { .. }
             | Self::Access(_)
             | Self::Network(_)
-            | Self::Node(_) => false,
+            | Self::Node(_)
+            | Self::StoreBackup(_) => false,
         }
     }
 
@@ -251,7 +255,10 @@ impl Operation {
     /// operations are kept outside them. A sync stores blocks other nodes
     /// wrote, as they are.
     pub(super) fn may_write_blocks(&self) -> bool {
-        !matches!(self, Self::Access(_) | Self::Network(_) | Self::Node(_)) && self.may_write()
+        !matches!(
+            self,
+            Self::Access(_) | Self::Network(_) | Self::Node(_) | Self::StoreBackup(_)
+        ) && self.may_write()
     }
 
     /// Whether losing the answer to this operation leaves something undecided.
@@ -268,6 +275,7 @@ impl Operation {
             Self::Access(operation) => operation.may_write(),
             Self::Network(operation) => operation.may_write(),
             Self::Node(operation) => operation.may_write(),
+            Self::StoreBackup(operation) => operation.may_write(),
             Self::CommitTransaction
             | Self::AddCollection { .. }
             | Self::PatchCollections { .. }

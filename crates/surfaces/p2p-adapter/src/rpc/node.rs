@@ -191,7 +191,7 @@ impl RpcService {
     }
 
     /// The core's decision whether the caller holds `permission`.
-    async fn check_permission(
+    pub(super) async fn check_permission(
         &self,
         context: &RequestContext,
         permission: NodePermission,

@@ -1,3 +1,17 @@
+#[cfg(feature = "http")]
+#[path = "../tests/unit/peer_backup.rs"]
+mod peer_backup;
+#[cfg(feature = "http")]
+#[path = "../tests/unit/peer_backup_ends.rs"]
+mod peer_backup_ends;
+#[cfg(feature = "http")]
+#[path = "../tests/unit/peer_backup_limits.rs"]
+mod peer_backup_limits;
+#[cfg(feature = "http")]
+#[path = "../tests/unit/peer_backup_raw.rs"]
+mod peer_backup_raw;
+#[path = "../tests/unit/peer_backup_store.rs"]
+mod peer_backup_store;
 #[path = "../tests/unit/peer_calls.rs"]
 mod peer_calls;
 #[path = "../tests/unit/peer_schema.rs"]

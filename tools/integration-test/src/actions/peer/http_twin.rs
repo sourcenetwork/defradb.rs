@@ -68,6 +68,7 @@ fn twin(operation: &Operation) -> Option<Twin> {
         Operation::Access(access) => super::http_twin_access::twin(access),
         Operation::Network(network) => super::http_twin_network::twin(network),
         Operation::Node(node) => super::http_twin_node::twin(node),
+        Operation::StoreBackup(backup) => super::http_twin_backup::twin(backup),
         Operation::AddCollection { sdl, if_missing } => {
             let twin = Twin::new(M::POST, "collections").text(sdl.clone());
             twin.query("if-missing", if_missing.then(|| "true".to_owned()))

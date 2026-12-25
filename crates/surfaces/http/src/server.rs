@@ -536,9 +536,10 @@ impl Server {
         let limits = BodyLimits {
             schema: self.route_body_limit(self.config.max_schema_size),
             backup_import: crate::handlers::backup::ImportLimits {
-                size: (self.config.max_backup_size > 0).then_some(self.config.max_backup_size),
-                idle: (self.config.request_timeout > 0)
-                    .then(|| Duration::from_secs(self.config.request_timeout)),
+                backup: db::client::serve::BackupLimits::of_settings(
+                    self.config.max_backup_size,
+                    self.config.request_timeout,
+                ),
                 full_export: (self.config.max_body_size > 0).then_some(self.config.max_body_size),
             },
         };

@@ -344,6 +344,10 @@ impl Node {
                 node_options: Some(node_options.clone()),
                 node_identity_did: node_identity_did.clone(),
                 purge: Some(purge.clone()),
+                backup_limits: db::client::serve::BackupLimits::of_settings(
+                    config.api.max_backup_size,
+                    config.api.request_timeout,
+                ),
             })
             .await;
         }

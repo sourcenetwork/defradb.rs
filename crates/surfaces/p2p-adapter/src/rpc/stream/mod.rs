@@ -15,7 +15,22 @@
 //! [`Ask::Signatures`](super::sign_wire::Ask::Signatures), and the node ends
 //! with the result as a call with one answer gets it. The stream is the
 //! session, and `proofs/tla/P2pRpcSigning.tla` specifies when it ends.
+//!
+//! A block backup is a file in pieces. An export sends
+//! [`Reply::Chunk`](super::frame::Reply::Chunk)s and
+//! [`Reply::End`](super::frame::Reply::End), and its caller keeps its send
+//! half open, which is how it says it is still there; an incremental export
+//! first reads its caller's parent chain as [`Ask::Chunk`](super::sign_wire::Ask::Chunk)s
+//! and [`Ask::End`](super::sign_wire::Ask::End). An import reads the same
+//! messages and answers [`Reply::Ok`](super::frame::Reply::Ok) once the
+//! backup is recorded. Only the end makes a file whole.
+//! `proofs/tla/P2pRpcBackup.tla` specifies when each ends.
 
+mod backup_client;
+mod backup_core;
+mod backup_pump;
+mod backup_serve;
+mod backup_wire;
 mod client;
 mod ending;
 mod open;
@@ -31,6 +46,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub use backup_client::RpcExport;
+pub use backup_wire::BackupExportRequest;
 pub use client::{Item, RpcSubscription};
 pub(super) use serve::Streams;
 pub(super) use sign_slots::SigningSlots;
@@ -69,13 +86,26 @@ pub enum StreamOperation {
         variables: Option<serde_json::Value>,
         public_key: String,
     },
+    /// A block backup of the node, written to the caller as it is made.
+    BackupExport(BackupExportRequest),
+    /// An incremental block backup: the caller sends the request and its
+    /// parent chain first, as the body of the HTTP export, then reads the
+    /// backup.
+    BackupExportChain,
+    /// A block backup the caller sends, restored as it arrives. `length` is
+    /// the size it declares, which a node that bounds uploads requires, as
+    /// the HTTP import requires a `Content-Length`.
+    BackupImport {
+        #[serde(default)]
+        length: Option<u64>,
+    },
 }
 
 impl StreamOperation {
     /// Whether the node refusing or losing this operation leaves a write
     /// undecided, or ruled out.
     pub(crate) fn may_write(&self) -> bool {
-        matches!(self, Self::ClientSign { .. })
+        matches!(self, Self::ClientSign { .. } | Self::BackupImport { .. })
     }
 }
 

@@ -4,7 +4,7 @@ mod damage;
 mod dump;
 mod export;
 mod file;
-mod files;
+pub(crate) mod files;
 mod import;
 mod inspect;
 mod read;
