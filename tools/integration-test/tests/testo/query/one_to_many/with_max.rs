@@ -193,16 +193,6 @@ fn query_one_to_many_with_max_alias_in_filter_matches_number_and_skips_empty_rel
                 ..Default::default()
             }
             .into(),
-            Request {
-                request: "query { Author(filter: {_alias: {maxRating: {_in: 5}}}) { maxRating: MAX(published: {field: rating}) } }".into(),
-                expected_error: Some("_in requires array".into()),
-                ..Default::default()
-            }.into(),
-            Request {
-                request: "query { Author(filter: {_alias: {maxRating: {_and: []}}}) { maxRating: MAX(published: {field: rating}) } }".into(),
-                expected_error: Some("logical operator not allowed in aggregate alias condition".into()),
-                ..Default::default()
-            }.into(),
             AddDoc {
                 collection: "Author".into(),
                 doc_map: Some(json!({ "name": "Match" })),
@@ -297,6 +287,45 @@ fn query_one_to_many_with_max_alias_in_filter_matches_number_and_skips_empty_rel
             Request {
                 request: "query { Author(filter: {_alias: {maxRating: {_in: [5]}}}) { name maxRating: MAX(published: {field: rating}) } }".into(),
                 expected_data: json!({"Author": [{"name": "Nonmatch", "maxRating": 5.0}]}),
+                ..Default::default()
+            }.into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("go.query.one_to_many.aggregate.alias")]
+fn a_malformed_max_alias_filter_is_refused_with_no_rows_to_check() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: r#"
+                    type Book {
+                        name: String
+                        rating: Float
+                        author: Author
+                    }
+
+                    type Author {
+                        name: String
+                        published: [Book]
+                    }
+                "#
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Author(filter: {_alias: {maxRating: {_in: 5}}}) { maxRating: MAX(published: {field: rating}) } }".into(),
+                expected_error: Some("_in requires array".into()),
+                ..Default::default()
+            }.into(),
+            Request {
+                request: "query { Author(filter: {_alias: {maxRating: {_and: []}}}) { maxRating: MAX(published: {field: rating}) } }".into(),
+                expected_error: Some("logical operator not allowed in aggregate alias condition".into()),
                 ..Default::default()
             }.into(),
         ],

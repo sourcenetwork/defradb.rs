@@ -789,7 +789,7 @@ fn ordered_sibling_cannot_displace_a_cheaper_scan_or_retarget_a_cursor() {
     let tied = estimates(&[("jobs", 1024), ("timeline", 1024)]);
     let fewer = estimates(&[("jobs", 2), ("timeline", 3)]);
     let winner = |select: &crate::mapper::Select, costs: &IndexEstimates| {
-        prefer_ordered_sibling(select, collection, costs)
+        prefer_ordered_sibling(select, select.filter.as_ref().unwrap(), collection, costs)
             .unwrap()
             .name
             .as_str()
@@ -835,9 +835,14 @@ fn ordered_sibling_cannot_displace_a_cheaper_scan_or_retarget_a_cursor() {
     .unwrap();
     let array_tied = estimates(&[("jobs", 1024), ("by_scores", 1024)]);
     assert_eq!(
-        prefer_ordered_sibling(&array_query[0], items, &array_tied)
-            .unwrap()
-            .name,
+        prefer_ordered_sibling(
+            &array_query[0],
+            array_query[0].filter.as_ref().unwrap(),
+            items,
+            &array_tied
+        )
+        .unwrap()
+        .name,
         "jobs"
     );
 }
