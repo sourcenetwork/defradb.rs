@@ -55,6 +55,11 @@ const REPUBLISH_INTERVAL: Duration = Duration::from_secs(1);
 /// replay parallelism bound: each buffered request replays as its own task.
 const PENDING_CAP: usize = 32;
 
+/// A named pinc hub may be temporarily unreachable when the node starts.
+/// Topic joins retry in the background until they are confirmed, so an
+/// optional hub never prevents the rest of the node from running.
+const SUBSCRIPTION_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Gossip-backed `KeyTransport` over [`DynTransport`].
 ///
 /// Outgoing fetches are correlated by request-CID via [`Correlator`]; replies
@@ -89,9 +94,9 @@ pub struct PubsubKeyTransport {
 }
 
 impl PubsubKeyTransport {
-    /// Subscribe to both request topics and the local reply topic, and register
-    /// them for raw routing. Requests that arrive before a handler is installed
-    /// are replayed on `edge`.
+    /// Register both request topics and the local reply topic for raw routing,
+    /// then retry their subscriptions in the background. Requests that arrive
+    /// before a handler is installed are replayed on `edge`.
     pub async fn new<T>(
         transport: T,
         identity_resolver: Arc<dyn PeerIdentityResolver>,
@@ -374,27 +379,15 @@ impl PubsubKeyTransport {
         let self_response_topic = format!("{ENCRYPTION_TOPIC}/{local_peer_id}/_response");
 
         transport
-            .subscribe(DefraTopic::Encryption)
-            .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe encryption topic: {e}")))?;
-        transport
             .register_pubsub_rpc_topic(ENCRYPTION_TOPIC.to_string())
             .await
             .map_err(|e| kms::Error::Internal(format!("register raw routing: {e}")))?;
-        transport
-            .subscribe_raw(HYBRID_ENCRYPTION_TOPIC.to_string())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe hybrid encryption: {e}")))?;
         transport
             .register_pubsub_rpc_topic(HYBRID_ENCRYPTION_TOPIC.to_string())
             .await
             .map_err(|e| {
                 kms::Error::Internal(format!("register hybrid encryption routing: {e}"))
             })?;
-        transport
-            .subscribe_raw(self_response_topic.clone())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe encryption _response: {e}")))?;
         transport
             .register_pubsub_rpc_topic(self_response_topic.clone())
             .await
@@ -413,7 +406,86 @@ impl PubsubKeyTransport {
             subscribed: regolith::sync::Notify::new(),
         });
         let _ = transport.self_ref.set(Arc::downgrade(&transport));
+        transport.start_subscription_retry();
         Ok(transport)
+    }
+
+    /// Retry joins without blocking construction, until all topics are joined
+    /// or the transport is dropped or its edge scope closes.
+    fn start_subscription_retry(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.edge
+            .spawn_service(async move {
+                Self::retry_subscriptions(weak).await;
+            })
+            .detach();
+    }
+
+    async fn retry_subscriptions(weak: Weak<Self>) {
+        let mut encryption = false;
+        let mut hybrid = false;
+        let mut response = false;
+
+        loop {
+            let Some(transport) = weak.upgrade() else {
+                return;
+            };
+
+            let join_encryption = async {
+                if !encryption {
+                    match transport.transport.subscribe(DefraTopic::Encryption).await {
+                        Ok(_) => encryption = true,
+                        Err(error) => {
+                            warn!(
+                                error = %error,
+                                "KMS encryption topic join is not confirmed; retrying"
+                            );
+                        }
+                    }
+                }
+            };
+            let join_hybrid = async {
+                if !hybrid {
+                    match transport
+                        .transport
+                        .subscribe_raw(HYBRID_ENCRYPTION_TOPIC.to_string())
+                        .await
+                    {
+                        Ok(_) => hybrid = true,
+                        Err(error) => {
+                            warn!(
+                                error = %error,
+                                "KMS hybrid encryption topic join is not confirmed; retrying"
+                            );
+                        }
+                    }
+                }
+            };
+            let join_response = async {
+                if !response {
+                    match transport
+                        .transport
+                        .subscribe_raw(transport.self_response_topic.clone())
+                        .await
+                    {
+                        Ok(_) => response = true,
+                        Err(error) => {
+                            warn!(
+                                error = %error,
+                                "KMS response topic join is not confirmed; retrying"
+                            );
+                        }
+                    }
+                }
+            };
+            futures::join!(join_encryption, join_hybrid, join_response);
+            drop(transport);
+
+            if encryption && hybrid && response {
+                return;
+            }
+            crate::rt::time::sleep(SUBSCRIPTION_RETRY_INTERVAL).await;
+        }
     }
 }
 
@@ -670,6 +742,8 @@ mod tests {
         publish_attempts: Arc<AtomicUsize>,
         published: PublishedRawMessages,
         closed: Arc<AtomicBool>,
+        subscription_failures: Arc<AtomicUsize>,
+        subscribed_topics: Arc<Atom<Vec<String>>>,
     }
 
     impl RacyTransport {
@@ -683,7 +757,34 @@ mod tests {
                 publish_attempts: Arc::new(AtomicUsize::new(0)),
                 published: Arc::new(Atom::new(Vec::new())),
                 closed: Arc::new(AtomicBool::new(false)),
+                subscription_failures: Arc::new(AtomicUsize::new(0)),
+                subscribed_topics: Arc::new(Atom::new(Vec::new())),
             }
+        }
+
+        fn fail_subscriptions(&self, times: usize) {
+            self.subscription_failures.store(times, Ordering::SeqCst);
+        }
+
+        fn subscription_failed(&self) -> Option<Error> {
+            if self
+                .subscription_failures
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
+                    remaining.checked_sub(1)
+                })
+                .is_err()
+            {
+                return None;
+            }
+            Some(Error::Transport("no pinc hub confirmed the join".into()))
+        }
+
+        fn record_subscription(&self, topic: String) {
+            self.subscribed_topics.rcu(|topics| {
+                let mut topics = topics.clone();
+                topics.push(topic.clone());
+                topics
+            });
         }
 
         fn subscriber_known(&self) -> bool {
@@ -739,7 +840,11 @@ mod tests {
                 Ok(Vec::new())
             }
         }
-        async fn subscribe(&self, _t: DefraTopic) -> Result<bool> {
+        async fn subscribe(&self, t: DefraTopic) -> Result<bool> {
+            if let Some(error) = self.subscription_failed() {
+                return Err(error);
+            }
+            self.record_subscription(t.topic_string());
             Ok(true)
         }
         async fn unsubscribe(&self, _t: DefraTopic) -> Result<bool> {
@@ -764,7 +869,11 @@ mod tests {
                 Err(Error::TopicPublish("InsufficientPeers".to_string()))
             }
         }
-        async fn subscribe_raw(&self, _t: String) -> Result<bool> {
+        async fn subscribe_raw(&self, t: String) -> Result<bool> {
+            if let Some(error) = self.subscription_failed() {
+                return Err(error);
+            }
+            self.record_subscription(t);
             Ok(true)
         }
         async fn register_pubsub_rpc_topic(&self, _t: String) -> Result<()> {
@@ -882,6 +991,57 @@ mod tests {
             "request must go on encryption/v1"
         );
         assert_eq!(pubs[0].1, b"fetch");
+    }
+
+    #[nuclei::test(threads = 0)]
+    #[mantra_macros::req_test("defra.encryption.kms_topic_startup_retry")]
+    async fn a_named_hub_outage_does_not_fail_transport_construction() {
+        let transport = RacyTransport::new(0);
+        transport.fail_subscriptions(1);
+        let subscribed_topics = transport.subscribed_topics.clone();
+        let response_topic = format!("{ENCRYPTION_TOPIC}/{}/_response", transport.local_peer_id);
+
+        let _kt = PubsubKeyTransport::new(
+            transport,
+            Arc::new(crate::AnonymousResolver),
+            edge::testing::edge(),
+        )
+        .await
+        .expect("an optional hub outage must not fail construction");
+
+        crate::rt::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if subscribed_topics.load().len() == 3 {
+                    return;
+                }
+                crate::rt::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("all KMS topic joins should eventually be confirmed");
+
+        let topics = subscribed_topics.load().to_vec();
+        assert_eq!(topics.len(), 3);
+        assert!(topics.contains(&ENCRYPTION_TOPIC.to_string()));
+        assert!(topics.contains(&HYBRID_ENCRYPTION_TOPIC.to_string()));
+        assert!(topics.contains(&response_topic));
+    }
+
+    #[nuclei::test(threads = 0)]
+    async fn subscription_retry_drains_while_the_transport_is_retained() {
+        let scope = edge::testing::edge().scope();
+        let transport = RacyTransport::new(0);
+        transport.fail_subscriptions(usize::MAX);
+        let kt = PubsubKeyTransport::new(
+            transport,
+            Arc::new(crate::AnonymousResolver),
+            scope.edge().clone(),
+        )
+        .await
+        .unwrap();
+
+        assert!(scope.drain(Duration::from_secs(2)).await.is_complete());
+        assert!(Arc::strong_count(&kt) >= 1);
     }
 
     /// A subscription event wakes a request waiting for a subscriber at once,
