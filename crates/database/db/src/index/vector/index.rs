@@ -25,7 +25,7 @@ use super::engine::ssg::{Ssg, SsgParams};
 use super::params::Params;
 use super::pending::{self, Backlog, PendingEntry, PendingOp};
 use super::store::KvNodeStore;
-use super::store::{NodeId, VectorNodeStore};
+use super::store::NodeId;
 use crate::collection::Collection;
 use crate::index::error::{Error, Result};
 use defra_core::vector::Element;
