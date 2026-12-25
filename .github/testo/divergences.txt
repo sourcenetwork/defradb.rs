@@ -312,3 +312,6 @@ testo view::query_arguments::view_group_window_is_applied_once
 testo net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized
 # Go keeps one slot for every alias of a field, so a view over `a: name b: name` answers only the last alias and null for the others; Rust answers both.
 testo query::simple::with_repeated_field::a_view_over_two_aliases_of_a_field_answers_both
+# Go also lists a parent as an orphan when its child's foreign key is indexed only
+# as the first field of a composite index, so John comes back twice; Rust once.
+testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans
