@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use defra_core::{DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION};
+use defra_core::{DEFAULT_CUTTER, DEFAULT_CUTTER_VERSION, DEFAULT_SPLITTER_VERSION};
 use rapidhash::{HashSetExt, RapidHashSet};
 use thiserror::Error;
 
@@ -129,7 +129,13 @@ pub fn chunk_settings_change(
         Some(ChunkSettingsChange::ChunkedFields)
     } else if !same_by(&before, &after, |field| field.splitter_version) {
         Some(ChunkSettingsChange::SplitterVersion)
-    } else if !same_by(&before, &after, |field| field.cutter.clone()) {
+    } else if !same_by(&before, &after, |field| {
+        (
+            field.cutter.clone(),
+            field.cutter_version,
+            field.cutter_hash.clone(),
+        )
+    }) {
         Some(ChunkSettingsChange::Cutter)
     } else if previous.chunk_of != next.chunk_of {
         Some(ChunkSettingsChange::ChunkOf)
@@ -149,6 +155,8 @@ fn same_ignoring_rules(left: &[&ChunkedField], right: &[&ChunkedField]) -> bool 
     let unruled = |field: &&ChunkedField| ChunkedField {
         splitter_version: DEFAULT_SPLITTER_VERSION,
         cutter: DEFAULT_CUTTER.to_string(),
+        cutter_version: DEFAULT_CUTTER_VERSION,
+        cutter_hash: None,
         ..(*field).clone()
     };
     left.iter().map(unruled).eq(right.iter().map(unruled))

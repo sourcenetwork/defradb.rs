@@ -28,6 +28,8 @@ fn chunked(splitter_version: u32) -> ChunkedField {
         overlap: 0,
         splitter_version,
         cutter: defra_core::DEFAULT_CUTTER.into(),
+        cutter_version: defra_core::DEFAULT_CUTTER_VERSION,
+        cutter_hash: None,
     }
 }
 
@@ -668,4 +670,52 @@ fn a_copy_whose_text_does_not_match_never_hides_the_real_chunk() {
         assert!(store.shows(&real).await);
     })
     .unwrap()
+}
+
+#[test]
+fn keys_differ_by_cutter_version_and_hash() {
+    let version = defra_core::DEFAULT_SPLITTER_VERSION;
+    let base = chunked(version);
+    let key = |chunked: &ChunkedField| super::CutKey::new("Some text.", chunked);
+    assert!(key(&base) == key(&base.clone()));
+    let mut other_version = base.clone();
+    other_version.cutter_version += 1;
+    assert!(key(&base) != key(&other_version));
+    let mut other_hash = base.clone();
+    other_hash.cutter_hash = Some("other".into());
+    assert!(key(&base) != key(&other_hash));
+}
+
+/// A cutter whose cut fails, leaving the text uncut.
+struct FailingCutter;
+
+impl chunk_split::split::Cutter for FailingCutter {
+    fn name(&self) -> &'static str {
+        "failing"
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn cut(&self, _source: &str) -> chunk_split::Result<Vec<chunk_split::split::Chunk>> {
+        Err(chunk_split::Error::ModuleRefused { reason: "x".into() })
+    }
+}
+
+#[test]
+fn a_failed_cut_is_not_cached() {
+    let version = defra_core::DEFAULT_SPLITTER_VERSION;
+    let cutters = Cutters::new([chunk_split::split::Registration::new(
+        "failing",
+        |_config: ChunkConfig| FailingCutter,
+    )])
+    .unwrap();
+    let mut failing = chunked(version);
+    failing.cutter = "failing".into();
+    let cache = ChunkCutCache::new(1024 * 1024);
+    assert!(cache
+        .get_or_cut(&parent_with("Some text."), &failing, &cutters)
+        .is_none());
+    assert_eq!(cache.len(), 0);
 }

@@ -372,13 +372,13 @@ mod tests {
             fn version(&self) -> u32 {
                 1
             }
-            fn cut(&self, source: &str) -> Vec<chunk_split::split::Chunk> {
-                vec![chunk_split::split::Chunk {
+            fn cut(&self, source: &str) -> chunk_split::Result<Vec<chunk_split::split::Chunk>> {
+                Ok(vec![chunk_split::split::Chunk {
                     start: 0,
                     end: source.chars().count(),
                     text: source.to_string(),
                     hash: "00".repeat(32),
-                }]
+                }])
             }
         }
         let cutters = chunk_split::split::Cutters::new([chunk_split::split::Registration::new(
@@ -416,13 +416,13 @@ mod tests {
             fn version(&self) -> u32 {
                 1
             }
-            fn cut(&self, source: &str) -> Vec<chunk_split::split::Chunk> {
-                vec![chunk_split::split::Chunk {
+            fn cut(&self, source: &str) -> chunk_split::Result<Vec<chunk_split::split::Chunk>> {
+                Ok(vec![chunk_split::split::Chunk {
                     start: 0,
                     end: source.chars().count(),
                     text: source.to_string(),
                     hash: "00".repeat(32),
-                }]
+                }])
             }
         }
         let cutters = chunk_split::split::Cutters::new([chunk_split::split::Registration::new(

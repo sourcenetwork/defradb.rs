@@ -847,7 +847,9 @@ impl NodeBuilder {
     /// Build and start the embedded DefraDB node.
     pub async fn build(mut self) -> Result<Node> {
         let crdts = crdt::Crdts::new(std::mem::take(&mut self.crdts))?;
-        let cutters = chunk_split::split::Cutters::new(std::mem::take(&mut self.cutters))?;
+        let cutters = Arc::new(db::chunk::NodeCutters::new(
+            chunk_split::split::Cutters::new(std::mem::take(&mut self.cutters))?,
+        ));
         #[cfg(feature = "p2p")]
         check_access_hooks(&self.config, self.access_hooks.as_ref())?;
         #[cfg(feature = "p2p")]

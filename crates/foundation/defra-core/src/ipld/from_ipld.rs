@@ -10,7 +10,7 @@ use crate::block::{
     CustomDeltaPayload, DAGLink, Encryption, FieldDefinitionDeltaPayload, ImmutableDeltaPayload,
     JsonDeltaPayload, LwwDeltaPayload, PieceSettingsDelta, Signature, SignatureHeader,
     SignatureType, TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta,
-    DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
+    DEFAULT_CUTTER, DEFAULT_CUTTER_VERSION, DEFAULT_SPLITTER_VERSION,
 };
 use crate::{Error, Result};
 
@@ -544,6 +544,14 @@ impl TryFrom<&Ipld> for ChunkedFieldDelta {
             cutter: match map.contains_key("cutter") {
                 true => parse_string(map, "cutter")?,
                 false => DEFAULT_CUTTER.to_string(),
+            },
+            cutter_version: match map.contains_key("cutterVersion") {
+                true => parse_u32(map, "cutterVersion")?,
+                false => DEFAULT_CUTTER_VERSION,
+            },
+            cutter_hash: match map.contains_key("cutterHash") {
+                true => Some(parse_string(map, "cutterHash")?),
+                false => None,
             },
         })
     }

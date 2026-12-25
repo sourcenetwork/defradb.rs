@@ -6,7 +6,7 @@
 //! relations are resolved, so it is built like any other type.
 
 use chunk_split::split::{ChunkConfig, Cutters, SplitterVersion};
-use defra_core::DEFAULT_CUTTER;
+use defra_core::{DEFAULT_CUTTER, DEFAULT_CUTTER_VERSION};
 use graphql_parser::schema::{Directive, Value};
 use schema::{
     chunk_collection_name, template_reads, CType, ChunkSource, ChunkedField, CHUNK_HASH_FIELD,
@@ -91,13 +91,18 @@ pub(super) fn parse_chunk_directive(
         overlap as usize,
     )
     .map_err(|error| QueryError::parse(format!("@chunk {error}. Field: {owner}")))?;
+    let cutter_version = read("cutterVersion", DEFAULT_CUTTER_VERSION)?;
+    // Asked by name and version, not checked against a hash: a definition
+    // being written is recording its hash now.
     let provided = cutters
-        .cutter(&named, config)
+        .cutter(&named, cutter_version, config)
         .map_err(|error| QueryError::parse(format!("{error}. Field: {owner}")))?;
     Ok(ChunkDirective {
         max_chars,
         overlap,
         cutter: provided.name().to_string(),
+        cutter_version: provided.version(),
+        cutter_hash: provided.hash().map(str::to_string),
     })
 }
 
@@ -244,6 +249,8 @@ impl SdlParser<'_> {
                 overlap: spec.config.overlap,
                 splitter_version: chunk_split::split::SplitterVersion::CURRENT.number(),
                 cutter: spec.config.cutter.clone(),
+                cutter_version: spec.config.cutter_version,
+                cutter_hash: spec.config.cutter_hash.clone(),
             });
 
             // One index on `_sourceID`, `hash` and `sourceCID` lists a parent's

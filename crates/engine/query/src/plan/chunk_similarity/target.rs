@@ -112,7 +112,7 @@ impl ChunkTarget {
 
     /// The chunk hashes `text` cuts into.
     pub(crate) fn listed_in(&self, text: &str) -> Option<RapidHashSet<String>> {
-        Some(cut_hashes(text, self.cutter.as_ref()?))
+        cut_hashes(text, self.cutter.as_ref()?)
     }
 
     /// Whether the chunk collection's own app check lets the reader see `chunk`.
@@ -211,6 +211,8 @@ mod tests {
                 overlap: 0,
                 splitter_version: defra_core::DEFAULT_SPLITTER_VERSION,
                 cutter: defra_core::DEFAULT_CUTTER.into(),
+                cutter_version: defra_core::DEFAULT_CUTTER_VERSION,
+                cutter_hash: None,
             },
             chunks: "Article__body_chunk".into(),
             source_index: None,

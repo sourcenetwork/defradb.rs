@@ -383,6 +383,27 @@ pub enum Error {
         source: chunk_split::Error,
     },
 
+    /// A `@chunk` cutter failed to cut the field's text.
+    #[error("cannot cut or check the chunks of {field}: {source}")]
+    CutFailed {
+        field: String,
+        source: chunk_split::Error,
+    },
+
+    /// A cutter module this node refused to register.
+    #[error("cannot register the @chunk cutter '{name}': {source}")]
+    Cutter {
+        name: String,
+        source: Box<lens::Error>,
+    },
+
+    /// A cutter module whose name a built-in cutter already holds.
+    #[error("cannot register the @chunk cutter '{name}': {source}")]
+    CutterName {
+        name: String,
+        source: chunk_split::Error,
+    },
+
     /// A `@chunk` cutter returned a chunk whose hash is not its text's.
     #[error("@chunk cutter for {field} returned a chunk whose hash {hash} is not its text's")]
     CutterMisreportedHash { field: String, hash: String },

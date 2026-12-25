@@ -1,8 +1,8 @@
 //! `@chunk` settings, on the parent collection and on its chunk collection.
 
 use defra_core::{
-    is_default_cutter, is_default_splitter_version, ChunkOfDelta, ChunkedFieldDelta,
-    DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
+    is_default_cutter, is_default_cutter_version, is_default_splitter_version, ChunkOfDelta,
+    ChunkedFieldDelta, DEFAULT_CUTTER, DEFAULT_CUTTER_VERSION, DEFAULT_SPLITTER_VERSION,
 };
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +49,20 @@ pub struct ChunkedField {
         skip_serializing_if = "is_default_cutter"
     )]
     pub cutter: String,
+    /// The version of the cutter's rules its chunks are cut with.
+    #[serde(
+        rename = "CutterVersion",
+        default = "default_cutter_version",
+        skip_serializing_if = "is_default_cutter_version"
+    )]
+    pub cutter_version: u32,
+    /// The hex SHA-256 of the module a node registered under that name and version.
+    #[serde(
+        rename = "CutterHash",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cutter_hash: Option<String>,
 }
 
 fn default_splitter_version() -> u32 {
@@ -57,6 +71,10 @@ fn default_splitter_version() -> u32 {
 
 fn default_cutter() -> String {
     DEFAULT_CUTTER.to_string()
+}
+
+fn default_cutter_version() -> u32 {
+    DEFAULT_CUTTER_VERSION
 }
 
 impl ChunkedField {
@@ -85,6 +103,8 @@ impl From<&ChunkedField> for ChunkedFieldDelta {
             overlap: chunked.overlap,
             splitter_version: chunked.splitter_version,
             cutter: chunked.cutter.clone(),
+            cutter_version: chunked.cutter_version,
+            cutter_hash: chunked.cutter_hash.clone(),
         }
     }
 }
@@ -97,6 +117,8 @@ impl From<&ChunkedFieldDelta> for ChunkedField {
             overlap: delta.overlap,
             splitter_version: delta.splitter_version,
             cutter: delta.cutter.clone(),
+            cutter_version: delta.cutter_version,
+            cutter_hash: delta.cutter_hash.clone(),
         }
     }
 }

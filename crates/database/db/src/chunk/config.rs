@@ -26,7 +26,12 @@ pub fn chunk_config(collection: &str, field: &ChunkedField) -> Result<ChunkConfi
 pub fn chunk_cutter(collection: &str, field: &ChunkedField, cutters: &Cutters) -> Result<Cut> {
     let config = chunk_config(collection, field)?;
     cutters
-        .cutter(&field.cutter, config)
+        .resolve(
+            &field.cutter,
+            field.cutter_version,
+            config,
+            field.cutter_hash.as_deref(),
+        )
         .map_err(|source| Error::UnknownCutter {
             field: name(collection, field),
             source,
@@ -43,7 +48,10 @@ pub fn verified_cut(
     text: &str,
 ) -> Result<Vec<Chunk>> {
     let cutter = chunk_cutter(collection, field, cutters)?;
-    let chunks = cutter.cut(text);
+    let chunks = cutter.cut(text).map_err(|source| Error::CutFailed {
+        field: name(collection, field),
+        source,
+    })?;
     if let Some(chunk) = chunks
         .iter()
         .find(|chunk| chunk.hash != chunk_split::hash::text_hash(&chunk.text))

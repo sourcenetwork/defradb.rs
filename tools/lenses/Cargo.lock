@@ -220,6 +220,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-wasm32-cutter"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rust-wasm32-filter"
 version = "0.1.0"
 dependencies = [

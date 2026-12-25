@@ -99,9 +99,9 @@ pub struct DbOptions {
     /// [`DEFAULT_MAX_MERGE_DEPTH`](crate::merge::DEFAULT_MAX_MERGE_DEPTH).
     pub max_merge_depth: Option<usize>,
     /// The `@chunk` cutters this node cuts with: the built-in text one, and
-    /// those registered on the node builder. Every path that cuts or checks a
-    /// field's chunks asks this set, so a node never cuts a field with another
-    /// cutter than the one its definition names.
+    /// those registered on the node builder or at runtime. Every path that cuts
+    /// or checks a field's chunks asks this set, so a node never cuts a field
+    /// with another cutter than the one its definition names.
     pub cutters: chunk_split::split::Cutters,
     /// The bytes one DiskANN merge transaction may stage. `None` is
     /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES).

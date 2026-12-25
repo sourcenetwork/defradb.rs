@@ -4,6 +4,9 @@
 //! Documents are transformed at query time from old schema versions to new ones.
 
 mod config;
+#[cfg(feature = "wasmtime-runtime")]
+mod cutter;
+mod cutters;
 mod doc;
 mod engine;
 mod error;
@@ -15,6 +18,9 @@ mod store;
 mod wasm;
 
 pub use config::{LensConfig, LensModule};
+#[cfg(feature = "wasmtime-runtime")]
+pub use cutter::{CompiledCutter, CutterRuntime};
+pub use cutters::{module_hash, CutterId, CutterRegistry, RegisteredCutter};
 pub use doc::{LensDoc, DELETED_FIELD, DOC_ID_FIELD};
 pub use engine::{default_store, default_store_on, UnsupportedTransformStore};
 #[cfg(feature = "wasmtime-runtime")]

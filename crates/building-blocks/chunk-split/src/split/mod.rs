@@ -17,18 +17,22 @@
 
 mod atoms;
 mod cutter;
+mod module;
 mod overlap;
 mod pack;
 mod paragraphs;
+mod ranges;
 mod registry;
 mod segments;
 mod version;
 
 pub use atoms::{cut_sentences, cut_words};
-pub use cutter::{Cutter, TextCutter, UnknownCutter, TEXT_CUTTER};
+pub use cutter::{Cutter, CutterHash, TextCutter, UnknownCutter, TEXT_CUTTER};
+pub use module::{CutModule, ModuleCutter};
 pub use overlap::REPEAT_SHARE;
 pub use paragraphs::{paragraphs, Para};
-pub use registry::{BuildCutter, Cut, Cutters, Registration, RegistryError};
+pub use ranges::from_ranges;
+pub use registry::{BuildCutter, BuildModule, Cut, Cutters, Registration, RegistryError};
 pub use segments::{fence_before, segments, units, Unit, SEGMENT_CHUNKS};
 pub use version::{SplitterVersion, UnknownSplitterVersion};
 

@@ -24,8 +24,13 @@ pub trait Cutter: Send + Sync {
     /// unversioned cutter.
     fn version(&self) -> u32;
 
-    /// The chunks `source` cuts into.
-    fn cut(&self, source: &str) -> Vec<Chunk>;
+    /// The chunks `source` cuts into, or the failure that lost the cut.
+    fn cut(&self, source: &str) -> crate::Result<Vec<Chunk>>;
+
+    /// Hex SHA-256 of the module this cutter runs; `None` for one of this build.
+    fn hash(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// The text splitter, the cutter of every `@chunk` field that names none other.
@@ -55,8 +60,8 @@ impl Cutter for TextCutter {
         self.config.version.number()
     }
 
-    fn cut(&self, source: &str) -> Vec<Chunk> {
-        split(source, &self.config)
+    fn cut(&self, source: &str) -> crate::Result<Vec<Chunk>> {
+        Ok(split(source, &self.config))
     }
 }
 
@@ -69,4 +74,36 @@ pub struct UnknownCutter {
     pub name: String,
     /// The cutters the refusing node has, for the refusal to name them.
     pub provided: String,
+}
+
+/// A definition names a cutter whose module this node does not hold, or holds at other bytes.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "@chunk cutter '{name}' version {version} does not cut with the module this definition records: the definition records module {}, and this node holds {}. Register the module the definition records on this node, so every node cuts this text alike",
+    recorded_of(.recorded),
+    held_of(.held)
+)]
+pub struct CutterHash {
+    pub name: String,
+    pub version: u32,
+    /// Hex SHA-256 the definition records, if it records one.
+    pub recorded: Option<String>,
+    /// Hex SHA-256 of the module this node holds, if it holds one.
+    pub held: Option<String>,
+}
+
+/// The module a definition records, as a [`CutterHash`] refusal names it.
+fn recorded_of(recorded: &Option<String>) -> String {
+    match recorded {
+        Some(hash) => hash.clone(),
+        None => "none".to_string(),
+    }
+}
+
+/// The module this node holds, as a [`CutterHash`] refusal names it.
+fn held_of(held: &Option<String>) -> String {
+    match held {
+        Some(hash) => format!("module {hash}"),
+        None => "no module under that name and version".to_string(),
+    }
 }

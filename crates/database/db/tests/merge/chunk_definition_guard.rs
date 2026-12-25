@@ -105,6 +105,8 @@ fn chunked_by(cutter: &str, max_chars: u32, splitter_version: u32) -> Vec<Chunke
         overlap: 1,
         splitter_version,
         cutter: cutter.to_string(),
+        cutter_version: defra_core::DEFAULT_CUTTER_VERSION,
+        cutter_hash: None,
     }]
 }
 

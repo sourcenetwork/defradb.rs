@@ -32,7 +32,7 @@ fn a_parsed_field_cuts_with_the_text_cutter() {
     assert_eq!(field.cutter, TEXT_CUTTER);
     let cutter = chunk_cutter("Article", &field, &Cutters::default()).unwrap();
     assert_eq!(
-        cutter.cut("Some text."),
+        cutter.cut("Some text.").unwrap(),
         vec![Chunk {
             start: 0,
             end: 10,
