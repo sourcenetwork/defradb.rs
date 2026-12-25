@@ -438,8 +438,11 @@ impl crate::database::DB {
             // may read the retained history, so every active switch keeps the
             // policy bound to the collection's lineage.
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
-            let opts = IterOptions::new().with_prefix(version_prefix);
+            let opts = IterOptions::new()
+                .with_prefix(version_prefix)
+                .with_validation(true);
             let mut iter = systemstore.iterator(opts).await?;
+            let mut current = None;
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 let key_str = String::from_utf8_lossy(&pair.key);
                 let Some(other_version_id) = key_str.rsplit('/').next() else {
@@ -470,8 +473,39 @@ impl crate::database::DB {
                         crate::collection::acp::POLICY_IMMUTABLE.to_string(),
                     ));
                 }
+                if other_schema.is_active {
+                    current = Some(other_schema);
+                }
             }
             iter.close().await.map_err(Error::Storage)?;
+            if let Some(current) = current.as_mut() {
+                crate::collection::populate_collection_root_id(&systemstore, current).await?;
+            }
+
+            // A stored version that becomes active with a policy the
+            // collection's current version does not carry binds it, however
+            // the version came to be stored, so it is authorized and registers
+            // the retained documents as a patch that binds the policy does. A
+            // restore has no retained documents yet: the import registers
+            // each one as it restores it.
+            if !restoring
+                && !target_schema.is_active
+                && target_schema.policy.is_some()
+                && current
+                    .as_ref()
+                    .is_none_or(|active| active.policy != target_schema.policy)
+            {
+                self.validate_policy_binding(txn, context, inputs, &target_schema)
+                    .await?;
+                self.register_binding(
+                    txn,
+                    context,
+                    current.as_ref(),
+                    &target_schema,
+                    crate::definition::patch::BindingSource::Activation,
+                )
+                .await?;
+            }
 
             // Rotate the claim once per handoff, including a generic refresh
             // registered while the collection had no active version.
@@ -517,7 +551,9 @@ impl crate::database::DB {
 
             // Find and deactivate other versions with the same collection_id
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
-            let opts = IterOptions::new().with_prefix(version_prefix);
+            let opts = IterOptions::new()
+                .with_prefix(version_prefix)
+                .with_validation(true);
             let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {

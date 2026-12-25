@@ -102,13 +102,14 @@ impl crate::database::DB {
 
     async fn prepare_beside(
         &self,
+        context: &RequestContext,
         sdl: &str,
         known: RapidHashMap<String, String>,
         kept: KeptCollections,
         if_exists: IfExists,
     ) -> std::result::Result<Arc<Prepared>, AddCollectionError> {
         let collections = self
-            .prepare_new_collections(sdl, known.clone(), kept.clone())
+            .prepare_new_collections(context, sdl, known.clone(), kept.clone())
             .await?;
         let names: Vec<_> = collections.iter().map(|c| c.name.clone()).collect();
         let count = names.iter().filter(|name| kept.id(name).is_none()).count();
@@ -145,7 +146,7 @@ impl crate::database::DB {
             IfExists::KeepSame => self.cached_kept(),
         };
         let mut prepared = self
-            .prepare_beside(sdl, self.known_collections(), kept, if_exists)
+            .prepare_beside(context, sdl, self.known_collections(), kept, if_exists)
             .await?;
         let mut preparations_left = self.options().retry_options().max_attempts;
         let mut registered = RapidHashSet::new();
@@ -170,6 +171,7 @@ impl crate::database::DB {
                         .ok_or(AddCollectionError::KeptChanging)?;
                     prepared = self
                         .prepare_beside(
+                            context,
                             sdl,
                             self.known_beside(&stored),
                             KeptCollections::of(&stored),

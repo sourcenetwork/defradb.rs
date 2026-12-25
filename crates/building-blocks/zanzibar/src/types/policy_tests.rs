@@ -147,3 +147,20 @@ fn a_fixed_target_arrow_to_another_resource_reads_nothing_here() {
     ]);
     assert_eq!(sources(&policy), ["writer"]);
 }
+
+/// The author a node records for a policy is part of its stored body, and a
+/// body written before the field existed parses with none: a policy this node
+/// never added has no author to hold an attaching caller to.
+#[test]
+fn a_recorded_author_round_trips_and_an_older_body_has_none() {
+    let authored = policy(vec![Relation::direct("reader")]).with_author("did:key:author");
+    let json = serde_json::to_vec(&authored).unwrap();
+    let back: Policy = serde_json::from_slice(&json).unwrap();
+    assert_eq!(back.author.as_deref(), Some("did:key:author"));
+    assert!(String::from_utf8(json.clone())
+        .unwrap()
+        .contains("\"author\""));
+
+    let legacy: Policy = serde_json::from_str(r#"{"id":"p","name":"p","resources":[]}"#).unwrap();
+    assert_eq!(legacy.author, None);
+}

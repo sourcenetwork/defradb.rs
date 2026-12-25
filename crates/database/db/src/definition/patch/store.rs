@@ -1,6 +1,15 @@
 use super::*;
 use std::sync::Arc;
-use storage::corekv::{OnAbort, OnCommit};
+use storage::corekv::OnCommit;
+
+/// How a version that binds a policy came to be active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BindingSource {
+    /// A patch changed a version or added one.
+    Patch,
+    /// `SetActiveCollectionVersion` activated a version already stored.
+    Activation,
+}
 
 impl crate::database::DB {
     /// Create and store a new schema version from a validated patched schema.
@@ -285,8 +294,14 @@ impl crate::database::DB {
         }
 
         if policy_bound {
-            self.register_retained_documents_for_binding(txn, old_schema, &new_schema, context)
-                .await?;
+            self.register_retained_documents_for_binding(
+                txn,
+                old_schema,
+                &new_schema,
+                context,
+                BindingSource::Patch,
+            )
+            .await?;
         }
 
         {
@@ -346,27 +361,9 @@ impl crate::database::DB {
             }
         }
 
-        let pending_binding = if policy_bound && new_schema.is_active {
-            let policy = new_schema.policy.clone().ok_or_else(|| {
-                Error::InvalidPatch("policy binding has no policy to apply".to_string())
-            })?;
-            let collection_id = new_schema.collection_id.clone();
-            let binding_policies = Arc::clone(&self.binding_policies);
-            let before_commit_policies = Arc::clone(&binding_policies);
-            let before_commit_collection_id = collection_id.clone();
-            txn.before_commit(Box::new(move || {
-                before_commit_policies.insert(before_commit_collection_id.clone(), policy.clone());
-                Ok(())
-            }))?;
-            let abort_policies = Arc::clone(&binding_policies);
-            let abort_collection_id = collection_id.clone();
-            txn.on_abort(OnAbort::Sync(Box::new(move || {
-                abort_policies.remove(&abort_collection_id);
-            })))?;
-            Some((binding_policies, collection_id))
-        } else {
-            None
-        };
+        // The version's policy reaches readers when this commit publishes the
+        // collection below, in commit-receipt order; nothing is published
+        // before the commit lands, so an abort leaves nothing to withdraw.
 
         let committed_migration = if let Some(mut config) = migration {
             config.source_collection_version_id = old_version_id.to_string();
@@ -584,7 +581,6 @@ impl crate::database::DB {
             }
             txn.cache_collection_named(&registered_name, collection.clone());
         }
-        let published_binding = pending_binding;
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
             if let Some(collection) = cached_collection {
                 collections.publish_named(&registered_name, collection, &[]);
@@ -598,9 +594,6 @@ impl crate::database::DB {
                     cache.note_lens(&lensed_collection_id);
                     cache
                 });
-            }
-            if let Some((policies, collection_id)) = published_binding {
-                policies.remove(&collection_id);
             }
         })))?;
         if new_schema.is_active {
@@ -628,20 +621,60 @@ impl crate::database::DB {
         })
     }
 
-    /// Register every retained live document under the policy a new active
-    /// version binds, in that version's transaction. The collection's cached
-    /// policy only changes after commit, so no reader can observe the new
-    /// policy before its retained documents are registered.
+    /// What a version that becomes active with a policy its collection's
+    /// current version does not carry owes in the transaction that activates
+    /// it: every retained document registered under the policy. The policy is
+    /// visible to readers only through the collection cache the commit
+    /// publishes, in commit-receipt order. A patch that adds a version and an
+    /// activation of a stored one take this path; a patch that changes a
+    /// version registers in `store_new_version`. `current` is the collection's
+    /// active version before, if it has one.
+    pub(crate) async fn register_binding(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        current: Option<&CollectionVersion>,
+        new_schema: &CollectionVersion,
+        source: BindingSource,
+    ) -> Result<()> {
+        self.register_retained_documents_for_binding(
+            txn,
+            current.unwrap_or(new_schema),
+            new_schema,
+            context,
+            source,
+        )
+        .await
+    }
+
+    /// Register every retained document under the policy a new active version
+    /// binds, in that version's transaction, owned by the caller. A patch
+    /// needs a caller and a provider that can join the transaction even when
+    /// the collection holds none; the activation of a stored version needs
+    /// them only when it has documents to register. A document already
+    /// registered under the policy keeps that registration. The collection's
+    /// cached policy only changes after commit, so no reader can observe the
+    /// new policy before its retained documents are registered.
     async fn register_retained_documents_for_binding(
         &self,
         txn: &DbTxn,
         old_schema: &CollectionVersion,
         new_schema: &CollectionVersion,
         context: &defra_core::RequestContext,
+        source: BindingSource,
     ) -> Result<()> {
         let policy = new_schema.policy.as_ref().ok_or_else(|| {
             Error::InvalidPatch("policy binding has no policy to apply".to_string())
         })?;
+        let collection = Collection::new(old_schema.clone(), self.crdts().clone());
+        let datastore = txn.datastore()?;
+        let systemstore = txn.systemstore()?;
+        let documents = collection
+            .get_all_with_datastore_including_deleted_validated(&datastore, &systemstore)
+            .await?;
+        if documents.is_empty() && source == BindingSource::Activation {
+            return Ok(());
+        }
         let owner = context
             .identity()
             .ok_or_else(|| {
@@ -667,15 +700,6 @@ impl crate::database::DB {
                 new_schema.name
             ))
         })?;
-        let collection = Collection::new(old_schema.clone(), self.crdts().clone());
-        let datastore = txn.datastore()?;
-        let systemstore = txn.systemstore()?;
-        let documents = collection
-            .get_all_with_datastore_including_deleted_validated(&datastore, &systemstore)
-            .await?;
-        if documents.is_empty() {
-            return Ok(());
-        }
 
         for document in documents {
             let doc_id = document.id().ok_or_else(|| {
@@ -684,21 +708,24 @@ impl crate::database::DB {
                     new_schema.name
                 ))
             })?;
-            bound
-                .register_doc_object(
-                    &owner,
-                    &policy.id,
-                    &policy.resource_name,
-                    &doc_id.to_string(),
-                    &[],
-                )
+            let doc_id = doc_id.to_string();
+            let registration = |error: acp::Error| {
+                Error::Acp(format!(
+                    "failed to register retained document {doc_id} under policy '{}': {error}",
+                    policy.id
+                ))
+            };
+            if bound
+                .is_doc_registered(&policy.id, &policy.resource_name, &doc_id)
                 .await
-                .map_err(|error| {
-                    Error::Acp(format!(
-                        "failed to register retained document {doc_id} under policy '{}': {error}",
-                        policy.id
-                    ))
-                })?;
+                .map_err(registration)?
+            {
+                continue;
+            }
+            bound
+                .register_doc_object(&owner, &policy.id, &policy.resource_name, &doc_id, &[])
+                .await
+                .map_err(registration)?;
         }
         Ok(())
     }

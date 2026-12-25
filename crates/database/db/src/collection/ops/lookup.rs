@@ -201,7 +201,35 @@ impl crate::database::DB {
             .peek(|cache| cache.by_id(collection_id).cloned()))
     }
 
-    /// The policy that currently governs `version`'s collection.
+    /// The policy that governs `version`'s collection at `txn`'s snapshot.
+    ///
+    /// Resolved from the transaction's own systemstore, not the collection
+    /// cache. A binding is durable when its transaction commits and reaches the
+    /// cache only when the commit publishes, so a reader that resolves through
+    /// the cache between the two would serve the collection's retained
+    /// history as public. A snapshot taken after the commit holds the binding
+    /// whether or not the cache does yet; one taken before it holds none, and
+    /// decides by the policy its rows are read at.
+    pub async fn effective_policy_for_version_in_txn(
+        &self,
+        txn: &crate::txn::DbTxn,
+        version: &schema::CollectionVersion,
+    ) -> Result<Option<schema::PolicyDescription>> {
+        let systemstore = txn.systemstore()?;
+        let active_policy =
+            crate::get_collections_by_collection_id(&systemstore, &version.collection_id)
+                .await?
+                .into_iter()
+                .find(|candidate| candidate.is_active)
+                .and_then(|active| active.policy);
+        Ok(active_policy.or_else(|| version.policy.clone()))
+    }
+
+    /// The policy that governs `version`'s collection in the collection cache.
+    ///
+    /// The cache holds a binding only once its commit has published, so a
+    /// reader that has a transaction resolves through
+    /// [`Self::effective_policy_for_version_in_txn`] instead.
     ///
     /// A bound policy lives on the active version, while retained document
     /// blocks still name the policy-less version that created them. Resolve
@@ -215,11 +243,7 @@ impl crate::database::DB {
         let active_policy = self
             .find_collection_by_id(&version.collection_id)?
             .and_then(|collection| collection.schema().policy.clone());
-        Ok(self
-            .binding_policies
-            .get(&version.collection_id)
-            .or(active_policy)
-            .or_else(|| version.policy.clone()))
+        Ok(active_policy.or_else(|| version.policy.clone()))
     }
 
     /// Find a collection by the root ID its documents' refs carry.

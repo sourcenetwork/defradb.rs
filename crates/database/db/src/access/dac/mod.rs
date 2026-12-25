@@ -13,6 +13,7 @@ use acp::nac::NodePermission;
 use acp::policy_yaml::{self, ParsedPolicy};
 use acp::{LightClientStatus, Policy, PolicyNonce};
 use defra_core::RequestContext;
+use query::prepared::PreparedInputMemo;
 
 use crate::database::DB;
 
@@ -129,8 +130,12 @@ impl DB {
                     .map_err(|e| failed(e.to_string()))?,
                 IdSeed::Nonce(_) => return Err(DacPolicyError::NonceNeedsRemoteAcp),
             };
-            let built = build(&parsed, counter).map_err(failed)?;
-            policies.keep(&built).await.map_err(failed)?;
+            let mut built = build(&parsed, counter).map_err(failed)?;
+            policies
+                .record_author(&mut built, creator)
+                .await
+                .map_err(|error| failed(error.to_string()))?;
+            policies.keep(&mut built).await.map_err(failed)?;
             return Ok(built.id);
         };
         let remote_failed = |source: acp::Error| DacPolicyError::AddFailed {
@@ -151,7 +156,11 @@ impl DB {
             .await
             .map_err(remote_failed)?;
         built.id = policy_id.clone();
-        policies.keep(&built).await.map_err(failed)?;
+        policies
+            .record_author(&mut built, creator)
+            .await
+            .map_err(|error| failed(error.to_string()))?;
+        policies.keep(&mut built).await.map_err(failed)?;
         Ok(policy_id)
     }
 
@@ -241,6 +250,147 @@ impl DB {
             acp::validate_resource_interface(policy_id, resource_name, stored.as_ref())
                 .map_err(DacPolicyError::ResourceInterface)?,
         )
+    }
+
+    /// [`Self::validate_resource_interface`] with the policy read in the
+    /// transaction `view` belongs to, so it is the one the binding commits
+    /// against. A policy absent there is asked of the remote ACP when the node
+    /// has one. With `inputs`, that fetch is made outside the transaction, which
+    /// keeps the copy, and the request runs again to find it, so the
+    /// transaction never writes a policy it has read. Without them (an explicit
+    /// transaction) there is no outside to fetch in, and a policy the node does
+    /// not hold is refused rather than bound under a body it never held.
+    pub(crate) async fn validate_resource_interface_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        inputs: Option<&PreparedInputMemo>,
+        policy_id: &str,
+        resource_name: &str,
+    ) -> crate::Result<()> {
+        let policies = self.dac_policies().ok_or(DacPolicyError::AcpNotAvailable)?;
+        let mut stored = policies.get_in_txn(view, policy_id).await?;
+        if stored.is_none() && policies.remote_policies().is_some() {
+            stored = match inputs {
+                Some(inputs) => inputs.dac_policy(policy_id)?,
+                None => {
+                    return Err(DacPolicyError::RemotePolicyNotHeld {
+                        policy_id: policy_id.to_owned(),
+                    }
+                    .into())
+                }
+            };
+        }
+        Ok(
+            acp::validate_resource_interface(policy_id, resource_name, stored.as_ref())
+                .map_err(DacPolicyError::ResourceInterface)?,
+        )
+    }
+
+    /// Whether the identity acting in `context` may attach policy
+    /// `policy_id` with `@policy`: the policy's author, or an identity
+    /// holding the node `add-dac-policy` grant (the node's own identity holds
+    /// it, and a node without NAC enforces no grant). A policy this node
+    /// holds no author for, such as one only a remote ACP has, needs the
+    /// grant.
+    ///
+    /// A missing policy answers `Ok`: this check is always paired with
+    /// [`Self::validate_resource_interface`], which names the missing policy,
+    /// so there is no author to hold the caller to and no second refusal to
+    /// write.
+    ///
+    /// This is the early refusal, before a transaction opens; the grant is
+    /// read again in the transaction that commits the binding by
+    /// [`Self::validate_policy_attachment_in_txn`].
+    pub(crate) async fn validate_policy_attachment(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<()> {
+        if !self
+            .policy_attachment_needs_grant(context, policy_id, Lookup::Remote)
+            .await?
+        {
+            return Ok(());
+        }
+        self.check_node_access_as(context, NodePermission::DacPolicyAdd)
+            .await
+            .map_err(|error| policy_attachment_refusal(error, policy_id))
+    }
+
+    /// [`Self::validate_policy_attachment`] read in the transaction `view`
+    /// belongs to: the grant fallback is the transaction's own read, so a
+    /// revocation that commits first aborts the attempt.
+    ///
+    /// The policy's author is read in `view` as well, so the author and the
+    /// grant both come from the transaction that commits the binding, and a
+    /// change to either aborts it. It asks no remote ACP, which a transaction
+    /// must not: a policy `view` does not hold has no author to recognise the
+    /// caller by, so it needs the grant, which also refuses a policy that is
+    /// not there rather than leaving it to a second read to find it.
+    pub(crate) async fn validate_policy_attachment_in_txn(
+        &self,
+        context: &RequestContext,
+        view: datastore::NamespaceView,
+        policy_id: &str,
+    ) -> crate::Result<()> {
+        if !self
+            .policy_attachment_needs_grant(context, policy_id, Lookup::InTxn(view.clone()))
+            .await?
+        {
+            return Ok(());
+        }
+        self.check_node_access_in_txn(context, view, NodePermission::DacPolicyAdd)
+            .await
+            .map_err(|error| policy_attachment_refusal(error, policy_id))
+    }
+
+    /// Whether attaching `policy_id` needs the node grant: no policy lookup,
+    /// a missing policy (named by the resource-interface check beside this
+    /// one), or an acting caller who recorded it all answer `false`.
+    async fn policy_attachment_needs_grant(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+        lookup: Lookup,
+    ) -> crate::Result<bool> {
+        let Some(policies) = self.dac_policies() else {
+            return Ok(false);
+        };
+        let policy = match lookup {
+            Lookup::Remote => policies.get(policy_id).await?,
+            Lookup::InTxn(view) => match policies.get_in_txn(view, policy_id).await? {
+                None => return Ok(true),
+                held => held,
+            },
+        };
+        let Some(policy) = policy else {
+            return Ok(false);
+        };
+        let is_author = context
+            .identity()
+            .filter(|identity| !identity.is_empty())
+            .is_some_and(|caller| policy.author.as_deref() == Some(caller));
+        Ok(!is_author)
+    }
+}
+
+/// Where an attachment check looks a policy up.
+enum Lookup {
+    /// The local copy, then the remote ACP, whose copy is kept locally.
+    Remote,
+    /// The local copy, read in a transaction.
+    InTxn(datastore::NamespaceView),
+}
+
+/// Map a missing node grant for [`NodePermission::DacPolicyAdd`] to the
+/// attachment refusal, keeping any other error as it is.
+fn policy_attachment_refusal(error: crate::Error, policy_id: &str) -> crate::Error {
+    match error {
+        crate::Error::NotAuthorized { .. } => DacPolicyError::NotPolicyAuthor {
+            policy_id: policy_id.to_owned(),
+        }
+        .into(),
+        error => error,
     }
 }
 

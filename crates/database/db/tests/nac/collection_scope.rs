@@ -97,9 +97,18 @@ struct ScopedHarness {
     registry: Arc<DbTransactionRegistry>,
     runner: Arc<QueryRunner>,
     rest: RestOperationsImpl,
+    /// The store the node's DAC policies are held in.
+    policy_store: Arc<PersistentZanzibarStore>,
 }
 
 async fn harness() -> ScopedHarness {
+    harness_with(false).await
+}
+
+/// A harness whose `DacPolicies` read a store of their own, empty and apart
+/// from the database's, when `split`: a policy read that is not made in the
+/// binding's transaction finds nothing there.
+async fn harness_with(split: bool) -> ScopedHarness {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     let zstore = Arc::new(PersistentZanzibarStore::from_store(store));
@@ -112,7 +121,14 @@ async fn harness() -> ScopedHarness {
 
     let dac: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(zstore.clone()));
     db.set_document_acp(dac.clone());
-    db.set_dac_policies(Arc::new(db::DacPolicies::local(zstore)));
+    let dac_store = if split {
+        Arc::new(PersistentZanzibarStore::from_store(Arc::new(
+            RegolithStore::in_memory().unwrap(),
+        )))
+    } else {
+        zstore.clone()
+    };
+    db.set_dac_policies(Arc::new(db::DacPolicies::local(dac_store)));
 
     let registry = Arc::new(DbTransactionRegistry::new(db.clone()));
     let runner = Arc::new(
@@ -132,6 +148,7 @@ async fn harness() -> ScopedHarness {
         registry,
         runner,
         rest,
+        policy_store: zstore,
     }
 }
 
@@ -1600,6 +1617,7 @@ resources:
             .unwrap();
 
         h.grant_node(ALICE, NodePermission::CollectionCreate).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
         h.grant_node(CHARLIE, NodePermission::CollectionGet).await;
         h.grant_node(CHARLIE, NodePermission::DocumentRead).await;
         h.grant_node(CHARLIE, NodePermission::DocumentUpdate).await;
@@ -2970,6 +2988,1073 @@ fn bm25_over_a_dotted_relation_path_is_refused_without_the_reached_collection() 
         // (`defra.acp.nac_collection_scope.isolation`).
         let query = r#"{ Alpha { name score: BM25(query: "s", fields: ["beta.secret"]) } }"#;
         assert_gql_refused(&h.gql(ALICE, query).await, "get-collection");
+    })
+    .unwrap();
+}
+
+/// A policy whose `note` resource documents can use.
+const POLICY_YAML: &str = r#"
+name: policy_author
+resources:
+  - name: note
+    relations:
+      - name: reader
+    permissions:
+      - name: read
+        expr: reader
+      - name: update
+      - name: delete
+"#;
+
+fn assert_txn_conflict(result: query::Result<()>) {
+    let error = result.expect_err("the transaction must lose to the revoke");
+    assert!(
+        error.to_string().contains("transaction conflict"),
+        "expected a transaction conflict, got: {error}"
+    );
+}
+
+/// A non-author ALICE may stage an add holding `add-dac-policy`; revoking that
+/// grant before the transaction commits conflicts the commit, so no
+/// collection binds the policy.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn an_explicit_collection_add_rechecks_the_policy_attachment_grant_in_its_transaction() {
+    workers::block_on(async {
+        let h = harness().await;
+        let policy_id =
+            h.db.add_dac_policy_as(&acting(OWNER), POLICY_YAML)
+                .await
+                .unwrap();
+        h.grant_node(ALICE, NodePermission::CollectionCreate).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+
+        let tx = h.begin_txn(ALICE, false).await;
+        let sdl = format!(
+            r#"type Granted @policy(id: "{policy_id}", resource: "note") {{ title: String }}"#
+        );
+        h.registry
+            .add_collection(&acting(ALICE), tx.as_str(), &sdl, schema::IfExists::Refuse)
+            .await
+            .unwrap();
+        h.revoke_node(ALICE, NodePermission::DacPolicyAdd).await;
+        assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &tx).await);
+        assert!(
+            h.db.get_collection("Granted").unwrap().is_none(),
+            "the commit conflicted with the revoked grant"
+        );
+    })
+    .unwrap();
+}
+
+/// The same rule for a patch that binds a policy to an existing collection.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn an_explicit_patch_rechecks_the_policy_attachment_grant_in_its_transaction() {
+    workers::block_on(async {
+        let h = harness().await;
+        let policy_id = h
+            .db
+            .add_dac_policy_as(&acting(OWNER), POLICY_YAML)
+            .await
+            .unwrap();
+        h.db.add_collection(
+            &acting(OWNER),
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        h.grant_node(ALICE, NodePermission::CollectionPatch).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+
+        let tx = h.begin_txn(ALICE, false).await;
+        let patch = format!(
+            r#"[{{"op":"add","path":"/Users/Policy","value":{{"ID":"{policy_id}","ResourceName":"note"}}}}]"#
+        );
+        h.registry
+            .patch_collection_in_txn_as(&acting(ALICE), tx.as_str(), &patch, None)
+            .await
+            .unwrap();
+        h.revoke_node(ALICE, NodePermission::DacPolicyAdd).await;
+        assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &tx).await);
+        assert!(
+            h.db.get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema()
+                .policy
+                .is_none(),
+            "the conflicted patch bound no policy"
+        );
+    })
+    .unwrap();
+}
+
+/// A patch that copies a collection to a version under a new ID and binds a
+/// policy on the copy is a binding too: a caller holding only
+/// `patch-collection`, who did not add the policy, is refused, and the grant
+/// opens it.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn a_patch_adding_a_version_that_binds_a_policy_needs_the_attachment_grant() {
+    workers::block_on(async {
+        let h = harness().await;
+        let policy_id =
+            h.db.add_dac_policy_as(&acting(OWNER), POLICY_YAML)
+                .await
+                .unwrap();
+        let users =
+            h.db.add_collection(
+                &acting(OWNER),
+                r#"type Users @governed(root: "users-root") { name: String }"#,
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        h.grant_node(ALICE, NodePermission::CollectionPatch).await;
+
+        let block = schema::generate_collection_block_full(
+            None,
+            &[],
+            2,
+            &[users.version_id.parse().unwrap()],
+        )
+        .unwrap();
+        let txn = h.db.new_txn(false).await.unwrap();
+        txn.blockstore()
+            .unwrap()
+            .set(&block.cid.to_bytes(), &block.bytes)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        let patch = json!([
+            {"op": "copy", "from": "/Users", "path": "/NewUsers"},
+            {"op": "replace", "path": "/NewUsers/VersionID", "value": block.cid.to_string()},
+            {"op": "replace", "path": "/Users/IsActive", "value": false},
+            {"op": "add", "path": "/NewUsers/Policy",
+             "value": {"ID": policy_id, "ResourceName": "note"}},
+        ])
+        .to_string();
+        let refused =
+            h.db.patch_collection(&acting(ALICE), &patch, None)
+                .await
+                .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .starts_with("not authorized to attach policy"),
+            "{refused}"
+        );
+        assert!(
+            h.db.get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema()
+                .policy
+                .is_none(),
+            "the refused patch bound no policy"
+        );
+
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        h.db.patch_collection(&acting(ALICE), &patch, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            h.db.get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema()
+                .policy
+                .as_ref()
+                .map(|policy| policy.id.as_str()),
+            Some(policy_id.as_str()),
+            "the grant lets the added version bind the policy"
+        );
+    })
+    .unwrap();
+}
+
+/// The author a binding is checked against is the one the binding's own
+/// transaction reads, not one a separate read of the policy store reports: a
+/// caller holding only `patch-collection` cannot bind a policy another
+/// identity added because a read made outside the transaction missed it.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn the_author_is_read_in_the_binding_transaction() {
+    workers::block_on(async {
+        // The policies the database reads are held apart from the store the
+        // transaction sees, so only a read in the transaction finds this one.
+        let h = harness_with(true).await;
+        let mut policy = acp::policy_yaml::build_policy(
+            &acp::policy_yaml::parse_policy_yaml(POLICY_YAML).unwrap(),
+            1,
+        )
+        .unwrap();
+        policy.author = Some(OWNER.to_owned());
+        h.policy_store.store_policy(&policy).await.unwrap();
+        h.db.add_collection(
+            &acting(OWNER),
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        h.grant_node(ALICE, NodePermission::CollectionPatch).await;
+
+        let patch = json!([{
+            "op": "add",
+            "path": "/Users/Policy",
+            "value": {"ID": policy.id, "ResourceName": "note"},
+        }])
+        .to_string();
+        let refused =
+            h.db.patch_collection(&acting(ALICE), &patch, None)
+                .await
+                .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .starts_with("not authorized to attach policy"),
+            "{refused}"
+        );
+        assert!(h
+            .db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .policy
+            .is_none());
+
+        // The author the transaction reads is the one that counts: a policy
+        // ALICE added, held where only the transaction sees it, is hers to
+        // bind with no grant.
+        let mut hers = acp::policy_yaml::build_policy(
+            &acp::policy_yaml::parse_policy_yaml(POLICY_YAML).unwrap(),
+            2,
+        )
+        .unwrap();
+        hers.author = Some(ALICE.to_owned());
+        assert_ne!(hers.id, policy.id);
+        h.policy_store.store_policy(&hers).await.unwrap();
+        let patch = json!([{
+            "op": "add",
+            "path": "/Users/Policy",
+            "value": {"ID": hers.id, "ResourceName": "note"},
+        }])
+        .to_string();
+        h.db.patch_collection(&acting(ALICE), &patch, None)
+            .await
+            .unwrap();
+    })
+    .unwrap();
+}
+
+/// A governed collection with no policy, holding the document `secret`, and a
+/// policy OWNER added: what a later binding has to protect.
+async fn users_holding_a_secret(h: &ScopedHarness) -> (String, schema::CollectionVersion, String) {
+    let policy_id =
+        h.db.add_dac_policy_as(&acting(OWNER), POLICY_YAML)
+            .await
+            .unwrap();
+    let users =
+        h.db.add_collection(
+            &acting(OWNER),
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap()
+        .remove(0);
+    let created = h
+        .gql(
+            OWNER,
+            r#"mutation { create_Users(input: {name: "secret"}) { _docID } }"#,
+        )
+        .await;
+    assert!(!created.has_errors(), "{:?}", created.errors);
+    let doc_id = created.data.as_ref().unwrap()["create_Users"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.grant_node(ALICE, NodePermission::CollectionPatch).await;
+    h.grant_node(BOB, NodePermission::CollectionGet).await;
+    (policy_id, users, doc_id)
+}
+
+/// Store `version` of a collection without activating it, as a store from
+/// before the rule or an import leaves it.
+async fn store_inactive(h: &ScopedHarness, version: &schema::CollectionVersion) {
+    assert!(!version.is_active);
+    let txn = h.db.new_txn(false).await.unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    systemstore
+        .set(
+            &storage::keys::systemstore::CollectionKey::new(&version.version_id).bytes(),
+            &serde_json::to_vec(version).unwrap(),
+        )
+        .await
+        .unwrap();
+    systemstore
+        .set(
+            &storage::keys::systemstore::CollectionVersionKey::new(
+                &version.collection_id,
+                &version.version_id,
+            )
+            .bytes(),
+            b"1",
+        )
+        .await
+        .unwrap();
+    drop(systemstore);
+    txn.commit().await.unwrap();
+}
+
+/// The names of the `Users` documents `actor` reads.
+async fn users_read_by(h: &ScopedHarness, actor: &str) -> serde_json::Value {
+    let response = h.gql(actor, "{ Users { name } }").await;
+    assert!(!response.has_errors(), "{:?}", response.errors);
+    response.data.unwrap()["Users"].clone()
+}
+
+/// A version that binds a policy and becomes active owes the same as a patch
+/// that binds it to the active version: its author, and the retained documents
+/// registered under the policy, so no reader sees them unprotected. One a
+/// patch added under a new ID is such a version.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn an_added_active_version_binding_a_policy_registers_the_retained_documents() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        let block = schema::generate_collection_block_full(
+            None,
+            &[],
+            2,
+            &[users.version_id.parse().unwrap()],
+        )
+        .unwrap();
+        let txn = h.db.new_txn(false).await.unwrap();
+        txn.blockstore()
+            .unwrap()
+            .set(&block.cid.to_bytes(), &block.bytes)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        let patch = json!([
+            {"op": "copy", "from": "/Users", "path": "/NewUsers"},
+            {"op": "replace", "path": "/NewUsers/VersionID", "value": block.cid.to_string()},
+            {"op": "replace", "path": "/Users/IsActive", "value": false},
+            {"op": "add", "path": "/Users/Fields/-", "value": {"Name": "note", "Kind": 11}},
+            {"op": "add", "path": "/NewUsers/Policy",
+             "value": {"ID": policy_id, "ResourceName": "note"}},
+        ])
+        .to_string();
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        h.db.patch_collection(&acting(ALICE), &patch, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            h.db.get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema()
+                .policy
+                .as_ref()
+                .map(|policy| policy.id.as_str()),
+            Some(policy_id.as_str()),
+            "the added version is the active one and binds the policy"
+        );
+        assert_eq!(users_read_by(&h, OWNER).await, json!([{"name": "secret"}]));
+        assert_eq!(users_read_by(&h, BOB).await, json!([]));
+    })
+    .unwrap();
+}
+
+/// A stored inactive version that carries a policy, as an older node or an
+/// import left, binds it when activated: the activation needs the policy's
+/// author or the attachment grant, and registers the retained documents.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn activating_a_stored_version_that_binds_a_policy_needs_the_grant_and_protects_documents() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        let mut stored = users.clone();
+        stored.version_id = "stored-users-with-policy".to_owned();
+        stored.is_active = false;
+        stored.policy = Some(schema::PolicyDescription::new(&policy_id, "note"));
+        stored.policy_cid = None;
+        store_inactive(&h, &stored).await;
+
+        let refused =
+            h.db.set_active_collection_version_as(&acting(ALICE), &stored.version_id)
+                .await
+                .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .starts_with("not authorized to attach policy"),
+            "{refused}"
+        );
+        assert!(h
+            .db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .policy
+            .is_none());
+
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        h.db.set_active_collection_version_as(&acting(ALICE), &stored.version_id)
+            .await
+            .unwrap();
+        assert_eq!(users_read_by(&h, OWNER).await, json!([{"name": "secret"}]));
+        assert_eq!(users_read_by(&h, BOB).await, json!([]));
+    })
+    .unwrap();
+}
+
+/// A patch that adds an active version leaves that version the only active
+/// one, even when the version it changes in the same patch is stored inactive.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn an_added_active_version_is_the_only_active_version() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        let block = schema::generate_collection_block_full(
+            None,
+            &[],
+            2,
+            &[users.version_id.parse().unwrap()],
+        )
+        .unwrap();
+        let txn = h.db.new_txn(false).await.unwrap();
+        txn.blockstore()
+            .unwrap()
+            .set(&block.cid.to_bytes(), &block.bytes)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        let patch = json!([
+            {"op": "copy", "from": "/Users", "path": "/NewUsers"},
+            {"op": "replace", "path": "/NewUsers/VersionID", "value": block.cid.to_string()},
+            {"op": "replace", "path": "/Users/IsActive", "value": false},
+            {"op": "add", "path": "/Users/Fields/-", "value": {"Name": "note", "Kind": 11}},
+            {"op": "add", "path": "/NewUsers/Policy",
+             "value": {"ID": policy_id, "ResourceName": "note"}},
+        ])
+        .to_string();
+        h.db.patch_collection(&acting(ALICE), &patch, None)
+            .await
+            .unwrap();
+        let active: Vec<_> =
+            h.db.get_all_collection_versions()
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|version| version.name == "Users" && version.is_active)
+                .map(|version| version.version_id)
+                .collect();
+        assert_eq!(active, [block.cid.to_string()]);
+        // The collection can be patched again.
+        h.db.patch_collection(
+            &acting(ALICE),
+            r#"[{"op": "add", "path": "/Users/Fields/-", "value": {"Name": "more", "Kind": 11}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+    })
+    .unwrap();
+}
+
+/// A patch that makes a stored inactive version active, policy included, binds
+/// that policy as the activation of a stored version does: its caller needs the
+/// attachment grant, and the retained documents are registered, so the version
+/// does not open them to readers it was never granted to.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_patch_activating_a_stored_version_that_binds_a_policy_needs_the_grant_and_protects_documents()
+{
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        let mut stored = users.clone();
+        stored.version_id = "stored-users-with-policy".to_owned();
+        stored.is_active = false;
+        stored.policy = Some(schema::PolicyDescription::new(&policy_id, "note"));
+        stored.policy_cid = None;
+        store_inactive(&h, &stored).await;
+        let patch = json!([
+            {"op": "replace", "path": "/Users/IsActive", "value": false},
+            {"op": "add", "path": "/Users/Fields/-", "value": {"Name": "note", "Kind": 11}},
+            {"op": "replace", "path": "/stored-users-with-policy/IsActive", "value": true},
+        ])
+        .to_string();
+
+        let refused =
+            h.db.patch_collection(&acting(ALICE), &patch, None)
+                .await
+                .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("not authorized to attach policy"),
+            "{refused}"
+        );
+        assert_eq!(users_read_by(&h, OWNER).await, json!([{"name": "secret"}]));
+
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        h.db.patch_collection(&acting(ALICE), &patch, None)
+            .await
+            .unwrap();
+        assert_eq!(users_read_by(&h, OWNER).await, json!([{"name": "secret"}]));
+        assert_eq!(users_read_by(&h, BOB).await, json!([]));
+    })
+    .unwrap();
+}
+
+/// A patch cannot make active a stored version whose policy is not the one the
+/// collection's other versions carry: that would change who may read the
+/// retained history, as it does through `SetActiveCollectionVersion`.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_patch_cannot_activate_a_stored_version_without_the_policy_the_collection_is_bound_to() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        let mut bound = users.clone();
+        bound.version_id = "stored-users-with-policy".to_owned();
+        bound.is_active = false;
+        bound.policy = Some(schema::PolicyDescription::new(&policy_id, "note"));
+        bound.policy_cid = None;
+        store_inactive(&h, &bound).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        h.db.set_active_collection_version_as(&acting(ALICE), &bound.version_id)
+            .await
+            .unwrap();
+        let mut open = users.clone();
+        open.version_id = "stored-users-without-policy".to_owned();
+        open.is_active = false;
+        store_inactive(&h, &open).await;
+
+        let patch = json!([
+            {"op": "replace", "path": "/Users/IsActive", "value": false},
+            {"op": "add", "path": "/Users/Fields/-", "value": {"Name": "note", "Kind": 11}},
+            {"op": "replace", "path": "/stored-users-without-policy/IsActive", "value": true},
+        ])
+        .to_string();
+        let refused =
+            h.db.patch_collection(&acting(ALICE), &patch, None)
+                .await
+                .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("collection policy cannot be mutated"),
+            "{refused}"
+        );
+        assert_eq!(users_read_by(&h, BOB).await, json!([]));
+    })
+    .unwrap();
+}
+
+/// A version that is made active again keeps the collection under one name
+/// through the patches that follow: when another added version retires it, no
+/// pointer left on it serves it after a reload, and the added version's
+/// name serves the collection.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_retired_version_serves_no_name_after_it_was_made_active_again() {
+    workers::block_on(async {
+        let h = harness().await;
+        let users =
+            h.db.add_collection(&acting(OWNER), "type Users { name: String }")
+                .await
+                .unwrap()
+                .remove(0);
+        h.grant_node(ALICE, NodePermission::CollectionPatch).await;
+        let mut blocks = Vec::new();
+        for height in [2, 3] {
+            let block = schema::generate_collection_block_full(
+                None,
+                &[],
+                height,
+                &[users.version_id.parse().unwrap()],
+            )
+            .unwrap();
+            let txn = h.db.new_txn(false).await.unwrap();
+            txn.blockstore()
+                .unwrap()
+                .set(&block.cid.to_bytes(), &block.bytes)
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+            blocks.push(block.cid.to_string());
+        }
+        let adds = |id: &str, name: &str, retire: bool| {
+            let mut ops = vec![
+                json!({"op": "copy", "from": format!("/{}", users.version_id), "path": "/Added"}),
+                json!({"op": "replace", "path": "/Added/VersionID", "value": id}),
+                json!({"op": "replace", "path": "/Added/Name", "value": name}),
+            ];
+            if retire {
+                ops.push(json!({
+                    "op": "replace",
+                    "path": format!("/{}/IsActive", users.version_id),
+                    "value": false
+                }));
+                ops.push(json!({
+                    "op": "add",
+                    "path": format!("/{}/Fields/-", users.version_id),
+                    "value": {"Name": "note", "Kind": 11}
+                }));
+            }
+            serde_json::Value::Array(ops).to_string()
+        };
+        h.db.patch_collection(&acting(ALICE), &adds(&blocks[0], "Members", true), None)
+            .await
+            .unwrap();
+        // The first version serves again, under the name the collection
+        // already had.
+        h.db.set_active_collection_version_as(&acting(ALICE), &users.version_id)
+            .await
+            .unwrap();
+        // The next version it is retired by names the collection anew.
+        h.db.patch_collection(&acting(ALICE), &adds(&blocks[1], "Staff", true), None)
+            .await
+            .unwrap();
+
+        for reloaded in [false, true] {
+            if reloaded {
+                h.db.load_collections().await.unwrap();
+            }
+            let served = h.db.get_collection("Staff").unwrap().unwrap();
+            assert_eq!(served.version_id(), blocks[1], "reloaded: {reloaded}");
+            for gone in ["Users", "Members"] {
+                assert!(
+                    h.db.get_collection(gone).unwrap().is_none(),
+                    "{gone} serves no version (reloaded: {reloaded})"
+                );
+            }
+        }
+    })
+    .unwrap();
+}
+
+/// A binding is durable when its transaction commits and reaches the readers'
+/// collection cache when the commit publishes. A document created in between
+/// is registered under the binding's policy, and its history stays with its
+/// creator after the publication: a reader the policy never granted reads
+/// neither the retained document nor the new one, in the window or after it.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_document_created_while_a_binding_waits_to_publish_is_protected() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        let patch = json!([{
+            "op": "add",
+            "path": "/Users/Policy",
+            "value": {"ID": policy_id, "ResourceName": "note"},
+        }])
+        .to_string();
+
+        let entered = Arc::new(regolith::sync::Event::new());
+        let release = Arc::new(regolith::sync::Event::new());
+        let earlier = h.db.new_txn(false).await.unwrap();
+        earlier
+            .systemstore()
+            .unwrap()
+            .set(b"earlier", b"commit")
+            .await
+            .unwrap();
+        let (hook_entered, hook_release) = (Arc::clone(&entered), Arc::clone(&release));
+        earlier
+            .on_commit(storage::corekv::OnCommit::OrderedAsync(Box::new(
+                move || {
+                    Box::pin(async move {
+                        hook_entered.set();
+                        hook_release.wait().await;
+                        Ok(())
+                    })
+                },
+            )))
+            .unwrap();
+
+        let window = async {
+            entered.wait().await;
+            let alice = acting(ALICE);
+            let binding = h.db.patch_collection(&alice, &patch, None);
+            futures::pin_mut!(binding);
+            loop {
+                assert!(futures::poll!(&mut binding).is_pending());
+                let reader = h.db.new_txn(true).await.unwrap();
+                let named = reader
+                    .systemstore()
+                    .unwrap()
+                    .get(&storage::keys::systemstore::CollectionNameKey::new("Users").bytes())
+                    .await
+                    .unwrap();
+                if named.is_some_and(|id| id != users.version_id.as_bytes()) {
+                    break;
+                }
+                futures_lite::future::yield_now().await;
+            }
+            assert!(
+                h.db.get_collection("Users")
+                    .unwrap()
+                    .unwrap()
+                    .schema()
+                    .policy
+                    .is_none(),
+                "the cache still holds the version before the binding"
+            );
+
+            // A reader the policy never granted reads nothing in the window.
+            assert_eq!(users_read_by(&h, BOB).await, json!([]));
+            assert_eq!(users_read_by(&h, OWNER).await, json!([{"name": "secret"}]));
+            // The owner's write meets the window: it either waits for the
+            // publication or is refused, and a document it does create is
+            // registered under the policy.
+            let owner = acting(OWNER).with_creator(Some(OWNER.to_owned()));
+            let mutator = db::AutoCommitMutator::new(h.db.clone());
+            let mut doc = document::Document::new(Arc::new(users.clone()));
+            doc.set("name", "window").unwrap();
+            let create = query::mutator::DocMutator::create_as(&mutator, &owner, "Users", doc);
+            futures::pin_mut!(create);
+            let mut created = None;
+            for _ in 0..50 {
+                if let std::task::Poll::Ready(result) = futures::poll!(&mut create) {
+                    created = Some(result);
+                    break;
+                }
+                futures_lite::future::yield_now().await;
+            }
+            release.set();
+            let (bound, created) = match created {
+                Some(created) => (binding.await, created),
+                None => futures::join!(binding, create),
+            };
+            bound.unwrap();
+            created.is_ok()
+        };
+        let (committed, created) = futures::join!(earlier.commit(), window);
+        committed.unwrap();
+
+        assert_eq!(users_read_by(&h, BOB).await, json!([]));
+        let mut owner = users_read_by(&h, OWNER).await.as_array().unwrap().clone();
+        owner.sort_by_key(|doc| doc["name"].as_str().unwrap().to_owned());
+        let mut expected = vec![json!({"name": "secret"})];
+        if created {
+            expected.push(json!({"name": "window"}));
+        }
+        assert_eq!(owner, expected);
+    })
+    .unwrap();
+}
+
+/// A stored version whose retained documents are already registered under its
+/// policy, as a restore leaves them, activates: their registration stands.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn activating_a_stored_version_keeps_the_registration_of_documents_already_registered() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, doc_id) = users_holding_a_secret(&h).await;
+        let mut stored = users.clone();
+        stored.version_id = "stored-users-with-policy".to_owned();
+        stored.is_active = false;
+        stored.policy = Some(schema::PolicyDescription::new(&policy_id, "note"));
+        stored.policy_cid = None;
+        store_inactive(&h, &stored).await;
+        let registered: Arc<dyn acp::DocumentACP> =
+            Arc::new(acp::ZanzibarDocumentACP::new(h.policy_store.clone()));
+        // A registration that is not the NAC owner's, so reading it proves
+        // the activation kept it and did not register the caller instead.
+        registered
+            .register_doc_object(&did(CHARLIE), &policy_id, "note", &doc_id, &[])
+            .await
+            .unwrap();
+        h.grant_node(CHARLIE, NodePermission::CollectionGet).await;
+        h.grant_node(ALICE, NodePermission::CollectionGet).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+
+        h.db.set_active_collection_version_as(&acting(ALICE), &stored.version_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            users_read_by(&h, CHARLIE).await,
+            json!([{"name": "secret"}])
+        );
+        assert_eq!(users_read_by(&h, BOB).await, json!([]));
+        assert_eq!(users_read_by(&h, ALICE).await, json!([]));
+    })
+    .unwrap();
+}
+
+/// What decides whether a version binds is read in the transaction that
+/// commits it: a policy-bearing version stored after the activation began
+/// conflicts the activation, which would otherwise commit past it.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_version_stored_during_an_activation_conflicts_it() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        let mut stored = users.clone();
+        stored.version_id = "stored-users-policy-less".to_owned();
+        stored.is_active = false;
+        store_inactive(&h, &stored).await;
+
+        let tx = h.begin_txn(ALICE, false).await;
+        h.registry
+            .set_collection_active_in_txn_as(&acting(ALICE), tx.as_str(), &stored.version_id, true)
+            .await
+            .unwrap();
+        let mut concurrent = users.clone();
+        concurrent.version_id = "stored-users-with-policy".to_owned();
+        concurrent.is_active = false;
+        concurrent.policy = Some(schema::PolicyDescription::new(&policy_id, "note"));
+        concurrent.policy_cid = None;
+        store_inactive(&h, &concurrent).await;
+
+        assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &tx).await);
+    })
+    .unwrap();
+}
+
+/// A second policy the node holds, so two transactions can bind different
+/// ones to the same collection.
+const OTHER_POLICY_YAML: &str = r#"
+name: policy_author_other
+resources:
+  - name: note
+    relations:
+      - name: reader
+    permissions:
+      - name: read
+        expr: reader
+      - name: update
+      - name: delete
+"#;
+
+/// Two transactions each bind a policy to the same collection. Nothing a
+/// transaction has not committed reaches a reader, whichever commits first:
+/// the first commit's policy governs the collection, the second conflicts and
+/// leaves it as the first left it.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn concurrent_bindings_publish_only_the_commit_that_lands() {
+    workers::block_on(async {
+        for first_commit in [0usize, 1] {
+            let h = harness().await;
+            let (first_policy, users, _) = users_holding_a_secret(&h).await;
+            let second_policy =
+                h.db.add_dac_policy_as(&acting(OWNER), OTHER_POLICY_YAML)
+                    .await
+                    .unwrap();
+            h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+            let policies = [first_policy, second_policy];
+            let mut txns = Vec::new();
+            for policy in &policies {
+                let tx = h.begin_txn(ALICE, false).await;
+                let patch = json!([{
+                    "op": "add",
+                    "path": "/Users/Policy",
+                    "value": {"ID": policy, "ResourceName": "note"},
+                }])
+                .to_string();
+                h.registry
+                    .patch_collection_in_txn_as(&acting(ALICE), tx.as_str(), &patch, None)
+                    .await
+                    .unwrap();
+                txns.push(tx);
+            }
+            assert_eq!(
+                h.db.effective_policy_for_version(&users).unwrap(),
+                None,
+                "no staged binding reaches a reader"
+            );
+
+            let (winner, loser) = (first_commit, 1 - first_commit);
+            h.registry
+                .commit_as(&acting(ALICE), &txns[winner])
+                .await
+                .unwrap();
+            let held = |h: &ScopedHarness| {
+                h.db.effective_policy_for_version(&users)
+                    .unwrap()
+                    .map(|policy| policy.id)
+            };
+            assert_eq!(held(&h), Some(policies[winner].clone()));
+            assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &txns[loser]).await);
+            assert_eq!(
+                held(&h),
+                Some(policies[winner].clone()),
+                "the loser leaves the winner's binding"
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// The author a binding is read against is held to the commit: a change to
+/// it after the patch is staged aborts the commit rather than binding on the
+/// author the patch saw.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn a_change_to_the_policy_author_aborts_the_binding_commit() {
+    workers::block_on(async {
+        let h = harness().await;
+        h.db.add_collection(
+            &acting(OWNER),
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        h.grant_node(ALICE, NodePermission::CollectionPatch).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        let policy_id =
+            h.db.add_dac_policy_as(&acting(ALICE), POLICY_YAML)
+                .await
+                .unwrap();
+        h.revoke_node(ALICE, NodePermission::DacPolicyAdd).await;
+
+        let tx = h.begin_txn(ALICE, false).await;
+        let patch = format!(
+            r#"[{{"op":"add","path":"/Users/Policy","value":{{"ID":"{policy_id}","ResourceName":"note"}}}}]"#
+        );
+        h.registry
+            .patch_collection_in_txn_as(&acting(ALICE), tx.as_str(), &patch, None)
+            .await
+            .unwrap();
+        let mut held = h
+            .policy_store
+            .get_policy(&policy_id)
+            .await
+            .unwrap()
+            .unwrap();
+        held.author = Some(OWNER.to_owned());
+        assert!(h.policy_store.replace_policy(&held).await.unwrap());
+        assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &tx).await);
+        assert!(h
+            .db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .policy
+            .is_none());
+    })
+    .unwrap();
+}
+
+/// A policy the node holds with no recorded author, as one added before
+/// authors were recorded, is attached only by a caller holding
+/// `add-dac-policy`.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn a_policy_with_no_recorded_author_needs_the_attachment_grant() {
+    workers::block_on(async {
+        let h = harness().await;
+        let policy_id =
+            h.db.add_dac_policy_as(&acting(OWNER), POLICY_YAML)
+                .await
+                .unwrap();
+        let mut held = h
+            .policy_store
+            .get_policy(&policy_id)
+            .await
+            .unwrap()
+            .unwrap();
+        held.author = None;
+        assert!(h.policy_store.replace_policy(&held).await.unwrap());
+        h.grant_node(ALICE, NodePermission::CollectionCreate).await;
+
+        let sdl = format!(
+            r#"type Orphaned @policy(id: "{policy_id}", resource: "note") {{ title: String }}"#
+        );
+        let refused = h.db.add_collection(&acting(ALICE), &sdl).await.unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .starts_with("not authorized to attach policy"),
+            "{refused}"
+        );
+
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        h.db.add_collection(&acting(ALICE), &sdl).await.unwrap();
+        assert!(h.db.get_collection("Orphaned").unwrap().is_some());
+    })
+    .unwrap();
+}
+
+/// The same rule for a view with `@policy` committed in an explicit
+/// transaction.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn an_explicit_view_rechecks_the_policy_attachment_grant_in_its_transaction() {
+    workers::block_on(async {
+        let h = harness().await;
+        let policy_id = h
+            .db
+            .add_dac_policy_as(&acting(OWNER), POLICY_YAML)
+            .await
+            .unwrap();
+        h.db.add_collection(&acting(OWNER), "type Users { name: String }")
+            .await
+            .unwrap();
+        h.grant_node(ALICE, NodePermission::ViewAdd).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+
+        let tx = h.begin_txn(ALICE, false).await;
+        let context = acting(ALICE).with_txn(Some(tx.as_str().parse().unwrap()));
+        let sdl = format!(
+            r#"type UserView @policy(id: "{policy_id}", resource: "note") @materialized(if: false) {{ name: String }}"#
+        );
+        h.registry
+            .add_view(&context, "Users { name }", &sdl, None, Default::default())
+            .await
+            .unwrap();
+        h.revoke_node(ALICE, NodePermission::DacPolicyAdd).await;
+        assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &tx).await);
+        assert!(
+            h.db.get_collection("UserView").unwrap().is_none(),
+            "the conflicted view was not created"
+        );
+    })
+    .unwrap();
+}
+
+/// A policy's recorded author attaches it after its `add-dac-policy` grant is
+/// revoked: the author path needs no grant in the committing transaction.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn the_recorded_policy_author_attaches_after_its_grant_is_revoked() {
+    workers::block_on(async {
+        let h = harness().await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        h.grant_node(ALICE, NodePermission::CollectionCreate).await;
+        let policy_id =
+            h.db.add_dac_policy_as(&acting(ALICE), POLICY_YAML)
+                .await
+                .unwrap();
+        h.revoke_node(ALICE, NodePermission::DacPolicyAdd).await;
+
+        let sdl = format!(
+            r#"type Authored @policy(id: "{policy_id}", resource: "note") {{ title: String }}"#
+        );
+        h.db.add_collection(&acting(ALICE), &sdl).await.unwrap();
+        assert!(
+            h.db.get_collection("Authored").unwrap().is_some(),
+            "the recorded author attaches without the revoked grant"
+        );
     })
     .unwrap();
 }

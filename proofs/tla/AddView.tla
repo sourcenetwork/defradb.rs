@@ -12,7 +12,8 @@
 \*   4. cid        a lens CID, when one is given, is not blank;
 \*   5. chunk      no view field is a chunk;
 \*   6. policy     every @policy names a policy and resource the node holds,
-\*                 on a node with document ACP;
+\*                 and the caller added that policy or holds the node
+\*                 add-dac-policy grant, on a node with document ACP;
 \*   7. identity   the acting identity, when there is one, is a DID;
 \*   8. downsample every downsample view's definition is valid in that transaction.
 \* Only when all pass does it create the view collections, in one
@@ -32,6 +33,8 @@
 \* Code it models:
 \*   crates/database/db/src/view/client/mod.rs DbTransactionRegistry::add_view
 \*     the whole sequence, and view_source (checks one, cid and trim)
+\*   the policy check calls DB::validate_policy_attachment (the policy's author
+\*     or a node add-dac-policy holder) and DB::validate_resource_interface
 \*   crates/database/db/src/collection/ops/create.rs DB::stage_new_collections
 \*     the all-or-nothing create; crates/database/db/src/txn/registry/views.rs
 \*     DbTransactionRegistry::add_view_collections for both transaction modes

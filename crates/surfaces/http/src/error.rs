@@ -511,6 +511,7 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
     let message = err.to_string();
 
     match err {
+        error if error.is_policy_attachment_refusal() => HttpError::Unauthorized(message),
         DbError::Transaction(source) | DbError::QueryBoundary(source) => {
             http_error_from_query_error(source)
         }
@@ -1245,6 +1246,29 @@ mod storage_failure_tests {
                     "code": "UNSUPPORTED_FIELD_TYPE",
                 })
             );
+        })
+        .unwrap();
+    }
+
+    /// The refusal is classified by its type: a policy ID whose text reads
+    /// like another class of error does not move its status.
+    #[test]
+    fn a_policy_attachment_refusal_is_unauthorized_whatever_the_policy_id_says() {
+        workers::block_on(async {
+            let policy_id = "policy not found, already exists".to_owned();
+            let refusal = || db::DacPolicyError::NotPolicyAuthor {
+                policy_id: policy_id.clone(),
+            };
+            for error in [
+                DbError::from(refusal()),
+                DbError::AddCollection(db::AddCollectionError::NotPolicyAuthor(
+                    refusal().to_string(),
+                )),
+                DbError::from(db::ViewError::DacPolicy(refusal())),
+            ] {
+                let response = HttpError::from(error).into_response();
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            }
         })
         .unwrap();
     }

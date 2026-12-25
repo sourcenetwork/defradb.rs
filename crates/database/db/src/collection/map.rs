@@ -97,6 +97,13 @@ impl CollectionMap {
         Some(entry)
     }
 
+    /// Drop every name of `collection_id` but `keep`: the names the durable
+    /// store no longer holds for it. Its entry stays.
+    pub(crate) fn release_other_names(&mut self, collection_id: &str, keep: &str) {
+        self.id_by_name
+            .retain(|name, owner| owner != collection_id || name == keep);
+    }
+
     /// The collection holding `name`.
     pub fn get(&self, name: &str) -> Option<&Collection> {
         self.by_id.get(self.id_by_name.get(name)?)

@@ -21,6 +21,7 @@ mod version;
 #[path = "../../../tests/definition/patch_publication.rs"]
 mod patch_publication;
 
+pub(crate) use self::store::BindingSource;
 use self::store::VersionWriteOptions;
 use crate::collection::Collection;
 use crate::error::{Error, Result};
@@ -175,6 +176,7 @@ impl crate::database::DB {
         lens_store: std::sync::Arc<dyn lens::TransformStore>,
         inputs: Option<(&PreparedInputMemo, std::ops::Range<u64>)>,
     ) -> Result<Patched> {
+        let memo = inputs.as_ref().map(|(memo, _)| *memo);
         let old_versions = self.get_all_collection_versions_with_txn(txn).await?;
         let versions: RapidHashMap<String, CollectionVersion> = old_versions
             .iter()
@@ -324,9 +326,31 @@ impl crate::database::DB {
         schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
             .map_err(Error::InvalidSchemaPatch)?;
         for version in &added {
+            if version.is_active {
+                refuse_unheld_policy(version)?;
+            }
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;
             validate_index_fields(version)?;
+            // A version under a new ID is stored as given, so it binds its
+            // policy as a changed version does. Only a policy the collection's
+            // active version does not already carry is a new attachment.
+            if binds_new_policy(&old_versions, version) {
+                if active_version(&old_versions, &version.collection_id).is_none() {
+                    return Err(Error::InvalidPatch(format!(
+                        "adding an access control policy to collection '{}' requires its current version to be active",
+                        version.name
+                    )));
+                }
+                if !version.is_active {
+                    return Err(Error::InvalidPatch(format!(
+                        "adding an access control policy to collection '{}' cannot create an inactive version, so retained documents are not left unprotected",
+                        version.name
+                    )));
+                }
+                self.validate_policy_binding(txn, context, memo, version)
+                    .await?;
+            }
         }
         for patched in &changed {
             if patched.old_schema.is_generated()
@@ -340,7 +364,28 @@ impl crate::database::DB {
                     "the active chunk embedding generation can only change through a chunk embedding switch".into(),
                 ));
             }
-            self.validate_changed(txn, patched).await?;
+            self.validate_changed(txn, context, memo, patched).await?;
+            if patched.new_schema.is_active {
+                refuse_unheld_policy(&patched.new_schema)?;
+            }
+            if activates_stored_version(patched) {
+                // Moving to a version with another policy would silently
+                // change who may read the collection's retained history.
+                if old_versions.iter().any(|other| {
+                    other.collection_id == patched.new_schema.collection_id
+                        && other.version_id != patched.new_schema.version_id
+                        && other.policy.is_some()
+                        && other.policy != patched.new_schema.policy
+                }) {
+                    return Err(Error::InvalidPatch(
+                        crate::collection::acp::POLICY_IMMUTABLE.to_string(),
+                    ));
+                }
+                if binds_new_policy(&old_versions, &patched.new_schema) {
+                    self.validate_policy_binding(txn, context, memo, &patched.new_schema)
+                        .await?;
+                }
+            }
         }
         if migration.is_some()
             && changed.iter().any(|p| {
@@ -394,6 +439,22 @@ impl crate::database::DB {
                         .await?,
                 );
                 continue;
+            }
+            if activates_stored_version(&patched)
+                && binds_new_policy(&old_versions, &patched.new_schema)
+            {
+                // A stored version that becomes active with a policy the
+                // collection's current version does not carry binds it,
+                // however the version came to be stored.
+                let current = active_version(&old_versions, &patched.new_schema.collection_id);
+                self.register_binding(
+                    txn,
+                    context,
+                    current,
+                    &patched.new_schema,
+                    BindingSource::Activation,
+                )
+                .await?;
             }
             if self.update_version_in_place(txn, &patched).await? {
                 continue;
@@ -457,13 +518,58 @@ impl crate::database::DB {
                     forbidden.remove(&id);
                 })))?;
             }
+            if binds_new_policy(&old_versions, &version) {
+                let current = active_version(&old_versions, &version.collection_id);
+                self.register_binding(txn, context, current, &version, BindingSource::Patch)
+                    .await?;
+            }
             self.store_added_version(txn, version).await?;
         }
         Ok(Patched { stored })
     }
 
+    /// Whether `version` may bind the policy it names: its caller is the
+    /// policy's author or holds `add-dac-policy`, read in `txn`, and the
+    /// policy's resource can guard a collection. A version without a policy,
+    /// or a node without DAC policies, binds nothing to check.
+    pub(crate) async fn validate_policy_binding(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        inputs: Option<&PreparedInputMemo>,
+        version: &CollectionVersion,
+    ) -> Result<()> {
+        let (Some(_), Some(policy)) = (self.dac_policies(), version.policy.as_ref()) else {
+            return Ok(());
+        };
+        self.validate_policy_attachment_in_txn(context, txn.acpstore()?, &policy.id)
+            .await?;
+        self.validate_resource_interface_in_txn(
+            txn.acpstore()?,
+            inputs,
+            &policy.id,
+            &policy.resource_name,
+        )
+        .await
+        .map_err(|error| match error {
+            // The request asks for the policy outside the transaction and
+            // runs again; it is not a refusal.
+            Error::Query(QueryError::NeedsInput(_)) => error,
+            error => Error::InvalidPatch(format!(
+                "invalid access control policy binding for collection '{}': {error}",
+                version.name
+            )),
+        })
+    }
+
     /// The checks on a changed version that need the database, read in `txn`.
-    async fn validate_changed(&self, txn: &DbTxn, patched: &PendingPatch) -> Result<()> {
+    async fn validate_changed(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        inputs: Option<&PreparedInputMemo>,
+        patched: &PendingPatch,
+    ) -> Result<()> {
         let PendingPatch {
             old_schema,
             new_schema,
@@ -487,16 +593,8 @@ impl crate::database::DB {
                     new_schema.name
                 )));
             }
-            if let (Some(_), Some(policy)) = (self.dac_policies(), new_schema.policy.as_ref()) {
-                self.validate_resource_interface(&policy.id, &policy.resource_name)
-                    .await
-                    .map_err(|error| {
-                        Error::InvalidPatch(format!(
-                            "invalid access control policy binding for collection '{}': {error}",
-                            new_schema.name
-                        ))
-                    })?;
-            }
+            self.validate_policy_binding(txn, context, inputs, new_schema)
+                .await?;
         }
         Collection::validate_default_values(new_schema)?;
         // Matches Go's validateDematerializedViewHasNoData.
@@ -512,6 +610,47 @@ impl crate::database::DB {
         validate_index_fields(new_schema)?;
         Ok(())
     }
+}
+
+/// An active version binds its policy by the definition it carries. One that
+/// names a policy only by CID, a synced definition for a policy this node does
+/// not hold, would serve the collection with no policy, as
+/// `SetActiveCollectionVersion` refuses.
+fn refuse_unheld_policy(version: &CollectionVersion) -> Result<()> {
+    match (&version.policy, &version.policy_cid) {
+        (None, Some(policy_cid)) => Err(Error::CollectionVersionPolicyNotHeld {
+            version_id: version.version_id.clone(),
+            policy_cid: policy_cid.clone(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `patched` makes a stored inactive version active as it is, policy
+/// included: the activation of a version that was stored with its policy.
+fn activates_stored_version(patched: &PendingPatch) -> bool {
+    !patched.old_schema.is_active
+        && patched.new_schema.is_active
+        && patched.old_schema.policy == patched.new_schema.policy
+}
+
+/// The stored version of `collection_id` that is active, if it has one.
+fn active_version<'a>(
+    versions: &'a [CollectionVersion],
+    collection_id: &str,
+) -> Option<&'a CollectionVersion> {
+    versions
+        .iter()
+        .find(|version| version.collection_id == collection_id && version.is_active)
+}
+
+/// Whether adding `version` binds a policy its collection's active version
+/// does not already carry: the attachment to authorize, and the retained
+/// documents to register.
+fn binds_new_policy(old_versions: &[CollectionVersion], version: &CollectionVersion) -> bool {
+    version.policy.is_some()
+        && active_version(old_versions, &version.collection_id)
+            .is_none_or(|old| old.policy != version.policy)
 }
 
 /// Reject indexes that name fields absent from their own collection version.

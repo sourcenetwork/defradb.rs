@@ -165,7 +165,7 @@ impl DbTransactionRegistry {
                     schema::IfExists::KeepSame => schema::KeptCollections::of(&existing),
                 };
                 let collections = db
-                    .prepare_new_collections(&sdl, known_collections, kept)
+                    .prepare_new_collections(&request, &sdl, known_collections, kept)
                     .await
                     .map_err(to_error)?;
                 let mut sorted = crate::collection::ops::add::existing::Sorted::new(
@@ -180,6 +180,8 @@ impl DbTransactionRegistry {
                     &existing,
                 )
                 .map_err(Error::SchemaValidation)?;
+                db.check_policy_attachments_in_txn(txn, &request, &collections)
+                    .await?;
 
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
