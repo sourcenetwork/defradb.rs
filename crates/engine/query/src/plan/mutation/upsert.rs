@@ -438,7 +438,12 @@ impl UpsertNode {
 
         // Map each field from the document
         for (field_name, field_value) in document.values() {
-            if let Some(index) = self.document_mapping.first_index_of_name(field_name) {
+            // Each alias of a field has an index of its own.
+            for &index in self
+                .document_mapping
+                .indexes_of_name(field_name)
+                .unwrap_or_default()
+            {
                 let json_value = normal_value_to_json(field_value.value())?;
                 doc.set(index, json_value);
             }
