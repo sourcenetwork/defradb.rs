@@ -96,6 +96,8 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 `#print axioms` status checked with Lean 4.18:
 
+- `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
+
 View ACP cleanup and action recovery:
 
 - `ViewAcpAbort.commit_keeps`, `abort_cleans_unused`, `abort_keeps_twin`: *(no axioms)*. Transaction aborts undo only registrations no committed view uses; commits retain their registrations.
