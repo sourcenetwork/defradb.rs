@@ -211,6 +211,9 @@ pub struct ProtocolRecvStream {
     /// half, it tells the pump to stop with [`RESET_CANCELLED`] even while
     /// it waits on the peer.
     stop: Option<oneshot::Sender<u64>>,
+    /// What an opener's pump still held when its deadline stopped it, to be
+    /// read after the queue; `None` on a handler's, and once taken.
+    tail: Option<oneshot::Receiver<Vec<u8>>>,
     /// How an opener's stream ended at its deadline; `None` on a handler's.
     end: Option<Arc<OpenerEnd>>,
 }
@@ -219,14 +222,11 @@ impl ProtocolRecvStream {
     /// Reads into `buf`: how many bytes, or `None` once the stream ended.
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>> {
         if self.read == self.pending.len() {
-            match self.chunks.recv().await {
-                Some(Ok(chunk)) => {
-                    self.pending = chunk;
-                    self.read = 0;
-                }
-                Some(Err(error)) => return Err(error),
-                None => return self.ended().map(|()| None),
-            }
+            let Some(chunk) = self.next_chunk().await? else {
+                return Ok(None);
+            };
+            self.pending = chunk;
+            self.read = 0;
         }
         let n = buf.len().min(self.pending.len() - self.read);
         buf[..n].copy_from_slice(&self.pending[self.read..self.read + n]);
@@ -264,11 +264,25 @@ impl ProtocolRecvStream {
             self.read = 0;
             return Ok(Some(rest));
         }
-        match self.chunks.recv().await {
-            Some(Ok(chunk)) => Ok(Some(chunk)),
-            Some(Err(error)) => Err(error),
-            None => self.ended().map(|()| None),
+        self.next_chunk().await
+    }
+
+    /// The next chunk from the pump: the queue first, then what the pump
+    /// still held at an opener's deadline, then how the stream ended.
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        if let Some(chunk) = self.chunks.recv().await {
+            return chunk.map(Some);
         }
+        if let Some(tail) = &mut self.tail {
+            let held = tail.await;
+            self.tail = None;
+            if let Ok(held) = held {
+                if !held.is_empty() {
+                    return Ok(Some(held));
+                }
+            }
+        }
+        self.ended().map(|()| None)
     }
 
     /// Reads to the end of the stream, refusing more than `limit` bytes.
@@ -449,6 +463,7 @@ where
     let (send_half, pump_end) = send_half_with_end(send_ahead, end.clone());
     let (chunks_tx, chunks) = mpsc::channel(RECV_QUEUE);
     let (stop, stop_rx) = oneshot::channel();
+    let (tail_tx, tail) = end.is_some().then(oneshot::channel).unzip();
     let (cancel_send, cancel_send_rx) = oneshot::channel();
     let (cancel_recv, cancel_recv_rx) = oneshot::channel();
     // The send pump resets only once the receive pump has stopped its half
@@ -461,10 +476,18 @@ where
             pending: Vec::new(),
             read: 0,
             stop: Some(stop),
+            tail,
             end: end.clone(),
         },
         pump_send(send, pump_end, cancel_send_rx, stopped_rx),
-        pump_recv(recv, chunks_tx, stop_rx, cancel_recv_rx, stopped, end),
+        pump_recv(
+            recv,
+            chunks_tx,
+            stop_rx,
+            cancel_recv_rx,
+            stopped,
+            end.zip(tail_tx),
+        ),
         StreamCancel {
             send: cancel_send,
             recv: cancel_recv,
@@ -558,13 +581,16 @@ fn finish_outcome(finished: pinc::Result<()>) -> Result<()> {
     }
 }
 
+/// Hand on what the stream receives until it ends, its half is dropped or
+/// the stream is cancelled. An opener's reader still gets what had arrived by
+/// then through its `opener` tail, without the pump waiting for it to read.
 async fn pump_recv<H>(
     mut recv: RecvStream<H>,
     chunks: mpsc::Sender<Result<Vec<u8>>>,
     stop: oneshot::Receiver<u64>,
     cancel: oneshot::Receiver<()>,
     stopped: oneshot::Sender<()>,
-    end: Option<Arc<OpenerEnd>>,
+    opener: Option<(Arc<OpenerEnd>, oneshot::Sender<Vec<u8>>)>,
 ) where
     H: Hosted,
 {
@@ -576,6 +602,7 @@ async fn pump_recv<H>(
             futures::future::Either::Right(_) => RESET_CANCELLED,
         })
         .fuse();
+    let mut unsent = Vec::new();
     let code = loop {
         let mut chunk = Vec::new();
         let read = futures::select_biased! {
@@ -588,41 +615,44 @@ async fn pump_recv<H>(
                 gather(&mut recv, &mut chunk);
                 // A full queue under a handler stuck in synchronous code must
                 // not hold off a cancel.
-                let stopped = futures::select_biased! {
-                    code = stop => Some(code),
-                    sent = chunks.send(Ok(chunk)).fuse() => match sent {
-                        Ok(()) => None,
-                        // The half went, its stop code sent or dropped with it.
-                        Err(_) => Some((&mut stop).await),
-                    },
+                let room = futures::select_biased! {
+                    code = stop => Err(code),
+                    room = chunks.reserve().fuse() => Ok(room),
                 };
-                if let Some(code) = stopped {
-                    break code;
+                match room {
+                    Ok(Ok(slot)) => slot.send(Ok(chunk)),
+                    // The half went, its stop code sent or dropped with it.
+                    Ok(Err(_)) => break (&mut stop).await,
+                    Err(code) => {
+                        unsent = chunk;
+                        break code;
+                    }
                 }
             }
             Ok(Ok(None)) => {
-                if let Some(end) = &end {
+                if let Some((end, _)) = &opener {
                     end.reply_ended();
                 }
                 return;
             }
             Ok(Err(error)) => {
-                let code = reset_code(&error);
+                // Recorded before the reader has it, so a deadline that fires
+                // later cannot claim the stream for the writes.
+                if let (Some((end, _)), Some(code)) = (&opener, reset_code(&error)) {
+                    end.peer_reset(code);
+                }
                 futures::select_biased! {
-                    _ = stop => {
-                        if let (Some(end), Some(code)) = (&end, code) {
-                            end.peer_reset(code);
-                        }
-                    }
+                    _ = stop => {}
                     _ = chunks.send(Err(stream_error(error))).fuse() => {}
                 }
                 return;
             }
         }
     };
-    if let Some(end) = &end {
-        if let Some(reset) = arrived_reset(&mut recv) {
-            end.peer_reset(reset);
+    if let Some((end, tail)) = opener {
+        let ended = take_held(&mut recv, &mut unsent, &end, !tail.is_closed());
+        let _ = tail.send(unsent);
+        if ended {
             let _ = stopped.send(());
             return;
         }
@@ -631,17 +661,36 @@ async fn pump_recv<H>(
     let _ = stopped.send(());
 }
 
-/// The code of a peer reset the stream already holds, found without waiting:
-/// data still ahead of it is dropped, as the stream is ending anyway.
-fn arrived_reset<H>(recv: &mut RecvStream<H>) -> Option<u64>
+/// Adds to `held` what the stream already holds, without waiting, and marks
+/// `end` with the peer's end met behind it: whether there was one. At most the
+/// stream's receive window is held; with `keep` false it is dropped unread.
+fn take_held<H>(recv: &mut RecvStream<H>, held: &mut Vec<u8>, end: &OpenerEnd, keep: bool) -> bool
 where
     H: Hosted,
 {
     loop {
-        match recv.read_with(|bytes| bytes.len()).now_or_never()? {
-            Ok(Some(n)) if n > 0 => continue,
-            Ok(_) => return None,
-            Err(error) => return reset_code(&error),
+        let read = recv
+            .read_with(|bytes| {
+                if keep {
+                    held.extend_from_slice(bytes);
+                }
+                bytes.len()
+            })
+            .now_or_never();
+        match read {
+            Some(Ok(Some(n))) if n > 0 => {}
+            Some(Ok(None)) => {
+                end.reply_ended();
+                return true;
+            }
+            Some(Err(error)) => {
+                let reset = reset_code(&error);
+                if let Some(code) = reset {
+                    end.peer_reset(code);
+                }
+                return reset.is_some();
+            }
+            _ => return false,
         }
     }
 }
@@ -756,6 +805,7 @@ mod tests {
                 pending: Vec::new(),
                 read: 0,
                 stop: None,
+                tail: None,
                 end: None,
             };
             let mut exact = [0; 7];
@@ -770,6 +820,7 @@ mod tests {
                 pending: Vec::new(),
                 read: 0,
                 stop: None,
+                tail: None,
                 end: None,
             };
             let error = recv.read_exact(&mut [0; 5]).await.unwrap_err();
@@ -794,6 +845,7 @@ mod tests {
                 pending: Vec::new(),
                 read: 0,
                 stop: None,
+                tail: None,
                 end: None,
             };
             let error = recv.read_exact(&mut [0; 5]).await.unwrap_err();
@@ -827,6 +879,7 @@ mod tests {
                     pending: Vec::new(),
                     read: 0,
                     stop: None,
+                    tail: None,
                     end: Some(Arc::clone(&end)),
                 };
                 assert_eq!(recv.read_chunk().await.unwrap(), Some(vec![1, 2]));
