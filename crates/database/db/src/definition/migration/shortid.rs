@@ -766,7 +766,7 @@ mod tests {
     use super::*;
     use crate::database::DB;
     use crate::index::vector::engine::diskann::codec;
-    use crate::index::vector::store::{KvNodeStore, VectorNodeStore};
+    use crate::index::vector::store::{KvNodeStore, Node, NodeId, VectorNodeStore};
 
     #[test]
     fn rebuild_indexes_seeds_a_clean_diskann_counter() {
@@ -787,6 +787,24 @@ mod tests {
                 .find(|index| index.is_vector())
                 .unwrap()
                 .id;
+            {
+                let txn = db.new_txn(false).await.unwrap();
+                let mut datastore = txn.datastore().unwrap();
+                let mut kv = KvNodeStore::new(&mut datastore, short_id, index_id, 0);
+                kv.put_node(Node::new(NodeId(5), vec![1.0; 4], 0))
+                    .await
+                    .unwrap();
+                kv.put_aux(
+                    codec::UNTRAINED_LIVE,
+                    b"",
+                    &codec::encode_untrained_live(7),
+                )
+                .await
+                .unwrap();
+                drop(kv);
+                drop(datastore);
+                txn.commit().await.unwrap();
+            }
             let txn = db.new_txn(false).await.unwrap();
             {
                 let datastore = txn.datastore().unwrap();
@@ -804,7 +822,15 @@ mod tests {
                 .await
                 .unwrap()
                 .map(|bytes| codec::decode_untrained_live(&bytes).unwrap());
-            assert_eq!(stored, Some(0), "rebuild must seed the DiskANN counter");
+            assert_eq!(
+                stored,
+                Some(0),
+                "rebuild must reset a pre-existing counter to zero"
+            );
+            assert!(
+                kv.get_node(NodeId(5)).await.unwrap().is_none(),
+                "rebuild must sweep the old node keys"
+            );
             drop(kv);
             drop(datastore);
             read.discard().unwrap();
