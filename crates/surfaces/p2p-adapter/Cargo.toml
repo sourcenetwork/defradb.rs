@@ -86,6 +86,7 @@ pinc = [
     "dep:chrono",
     "dep:cid",
     "dep:db",
+    "db/car-backup",
     "db/p2p",
     "dep:defra-pinc",
     "dep:document",

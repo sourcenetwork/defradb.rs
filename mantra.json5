@@ -83,6 +83,11 @@
             { path: "crates/database/pg-compat/", source: "content", pattern: "*.rs" },
             { path: "crates/database/pinc/", source: "content", pattern: "*.rs" },
             { path: "crates/surfaces/p2p-adapter/", source: "content", pattern: "*.rs" },
+            // The upload cap and the export request, shared by the HTTP and P2P
+            // servers: the core's unit tests prove each answer.
+            { path: "crates/database/db/src/client/serve/", source: "content", pattern: "*/backup.rs" },
+            // An abort that overtakes queued chunks is decided inside the import.
+            { path: "crates/database/db/src/backup/car_import/", source: "content", pattern: "*/upload.rs" },
             // A Vera device that switches the active role, a takeover and a
             // backup's refusal are set up by an embedding host, which no
             // testo client can configure: the provider, its embedded

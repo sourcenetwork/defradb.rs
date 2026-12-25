@@ -6,9 +6,9 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
 use db::backup::ListedStoreBackup;
+use db::client::serve;
 use serde::Deserialize;
 
-use crate::error::HttpError;
 use crate::handlers::txn_header::txn_id_from_headers;
 use crate::identity_extractor::ExtractIdentity;
 use crate::router::AppState;
@@ -30,7 +30,9 @@ pub(crate) async fn create(
 ) -> crate::Result<Json<ListedStoreBackup>> {
     outside_a_transaction(&headers)?;
     let client = state.require_backup()?;
-    Ok(Json(client.create_store_backup(&identity.context()).await?))
+    Ok(Json(
+        serve::create_store_backup(client.as_ref(), &identity.context()).await?,
+    ))
 }
 
 /// GET /api/v0/storage/backups: every backup, oldest first.
@@ -41,7 +43,9 @@ pub(crate) async fn list(
 ) -> crate::Result<Json<Vec<ListedStoreBackup>>> {
     outside_a_transaction(&headers)?;
     let client = state.require_backup()?;
-    Ok(Json(client.list_store_backups(&identity.context()).await?))
+    Ok(Json(
+        serve::list_store_backups(client.as_ref(), &identity.context()).await?,
+    ))
 }
 
 /// POST /api/v0/storage/backups/purge: deletes every backup but the `keep`
@@ -54,17 +58,11 @@ pub(crate) async fn purge(
 ) -> crate::Result<()> {
     outside_a_transaction(&headers)?;
     let client = state.require_backup()?;
-    Ok(client
-        .purge_store_backups(&identity.context(), request.keep)
-        .await?)
+    Ok(serve::purge_store_backups(client.as_ref(), &identity.context(), request.keep).await?)
 }
 
 /// A store backup is of the whole store, never of a transaction's view.
 fn outside_a_transaction(headers: &HeaderMap) -> crate::Result<()> {
-    match txn_id_from_headers(headers)? {
-        Some(_) => Err(HttpError::BadRequest(
-            "store backups do not run in a transaction".into(),
-        )),
-        None => Ok(()),
-    }
+    let txn = txn_id_from_headers(headers)?;
+    Ok(serve::outside_a_transaction(txn)?)
 }

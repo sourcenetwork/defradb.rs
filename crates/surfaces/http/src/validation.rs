@@ -33,16 +33,6 @@ pub fn validate_identifier(name: &str) -> crate::Result<()> {
     Ok(())
 }
 
-/// Validate a collection name.
-pub fn validate_collection_name(name: &str) -> crate::Result<()> {
-    validate_identifier(name).map_err(|_| {
-        HttpError::BadRequest(format!(
-            "invalid collection name '{}': must match [A-Za-z_][A-Za-z0-9_]*",
-            name
-        ))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,19 +93,5 @@ mod tests {
         // Very long identifier should still be valid if it meets the pattern
         let long_name = "a".repeat(1000);
         assert!(validate_identifier(&long_name).is_ok());
-    }
-
-    #[test]
-    fn test_validate_collection_name_valid() {
-        assert!(validate_collection_name("Users").is_ok());
-        assert!(validate_collection_name("_private").is_ok());
-        assert!(validate_collection_name("Collection123").is_ok());
-    }
-
-    #[test]
-    fn test_validate_collection_name_invalid() {
-        assert!(validate_collection_name("").is_err());
-        assert!(validate_collection_name("123Collection").is_err());
-        assert!(validate_collection_name("User-Name").is_err());
     }
 }

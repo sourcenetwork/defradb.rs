@@ -5,7 +5,7 @@ use defra_p2p_adapter::rpc::access::Access;
 use defra_p2p_adapter::rpc::frame::{Call, Failure, Operation, Reply, Truncation};
 use defra_p2p_adapter::rpc::network::NetworkOperation;
 use defra_p2p_adapter::rpc::node::NodeOperation;
-use defra_p2p_adapter::rpc::{CallError, RpcClient};
+use defra_p2p_adapter::rpc::{CallError, RpcClient, StoreBackupOperation};
 use defra_pinc::DefraProtocol;
 
 const NOT_SERVED: &str = "the node API is not served over P2P while node access control is off: \
@@ -361,6 +361,9 @@ pub(super) fn operations() -> Vec<Operation> {
             get_inactive: None,
         },
         Operation::GcDownsampleHistories { names: None },
+        Operation::StoreBackup(StoreBackupOperation::Create),
+        Operation::StoreBackup(StoreBackupOperation::List),
+        Operation::StoreBackup(StoreBackupOperation::Purge { keep: 1 }),
     ];
     listed.extend(access_operations().into_iter().map(Operation::Access));
     listed.extend(network_operations().into_iter().map(Operation::Network));
@@ -370,6 +373,7 @@ pub(super) fn operations() -> Vec<Operation> {
             Operation::Access(_)
             | Operation::Network(_)
             | Operation::Node(_)
+            | Operation::StoreBackup(_)
             | Operation::Graphql { .. }
             | Operation::BeginTransaction { .. }
             | Operation::CommitTransaction

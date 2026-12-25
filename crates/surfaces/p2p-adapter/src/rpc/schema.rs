@@ -231,6 +231,7 @@ impl RpcService {
             Operation::Access(_)
             | Operation::Network(_)
             | Operation::Node(_)
+            | Operation::StoreBackup(_)
             | Operation::Graphql { .. }
             | Operation::BeginTransaction { .. }
             | Operation::CommitTransaction

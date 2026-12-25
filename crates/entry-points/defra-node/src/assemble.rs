@@ -62,6 +62,10 @@ pub(crate) struct Extras {
     /// The HTTP server's request timeout, on a node that has one.
     #[cfg(feature = "p2p")]
     pub http_timeout: Option<std::time::Duration>,
+    /// What bounds a backup a peer uploads: the HTTP server's limits on a node
+    /// that has one.
+    #[cfg(feature = "p2p")]
+    pub backup_limits: db::client::serve::BackupLimits,
     #[cfg(feature = "otel")]
     pub telemetry: Option<TelemetryHandle>,
 }
@@ -741,6 +745,7 @@ where
                 // As the node's own HTTP server is given: no options.
                 node_options: None,
                 node_identity_did: node_identity_did.clone(),
+                backup_limits: extras.backup_limits,
                 purge: {
                     #[cfg(not(target_arch = "wasm32"))]
                     let gate: Option<

@@ -17,17 +17,17 @@ use crate::{ExportGate, ExportStep, GateWait, HttpConfig, Node, NodeConfig};
 /// the caller is gone, counts the passes by step, and hears when its task
 /// ends.
 #[derive(Default)]
-struct Watch {
+pub(crate) struct Watch {
     hold: usize,
     documents: AtomicUsize,
     pages: AtomicUsize,
-    held: Event,
-    ended: Event,
+    pub(crate) held: Event,
+    pub(crate) ended: Event,
 }
 
 impl Watch {
     /// A watch that holds the export at its `hold`th pass.
-    fn holding(hold: usize) -> Arc<Self> {
+    pub(crate) fn holding(hold: usize) -> Arc<Self> {
         Arc::new(Self {
             hold,
             ..Default::default()
@@ -92,7 +92,7 @@ async fn users_of(sdl: &str, count: usize, watch: &Arc<Watch>, http: Option<Http
 /// The task ended without going past the step it was held at: it passed the
 /// gate `documents` times before a document and `pages` times before a page
 /// of a collection history.
-async fn stopped_where_held(watch: &Watch, documents: usize, pages: usize) {
+pub(crate) async fn stopped_where_held(watch: &Watch, documents: usize, pages: usize) {
     edge::testing::edge()
         .timeout(Duration::from_secs(10), watch.ended.wait())
         .await

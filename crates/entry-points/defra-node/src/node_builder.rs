@@ -957,6 +957,18 @@ impl NodeBuilder {
             }),
             #[cfg(all(feature = "p2p", not(feature = "http")))]
             http_timeout: None,
+            #[cfg(all(feature = "p2p", feature = "http"))]
+            backup_limits: self.http_config.as_ref().map_or_else(
+                backup_limits_without_http,
+                |http| {
+                    db::client::serve::BackupLimits::of_settings(
+                        http.max_backup_size,
+                        crate::timeout_secs(http.request_timeout),
+                    )
+                },
+            ),
+            #[cfg(all(feature = "p2p", not(feature = "http")))]
+            backup_limits: backup_limits_without_http(),
             #[cfg(feature = "otel")]
             telemetry: self.telemetry_handle.take(),
         };
@@ -1156,6 +1168,16 @@ impl NodeBuilder {
             .map_err(Error::MemoryStoreOpen)?
         };
         Ok(Arc::new(store))
+    }
+}
+
+/// What bounds a backup a peer uploads on a node with no HTTP server: no
+/// size cap, and the wait for each piece a call has.
+#[cfg(feature = "p2p")]
+fn backup_limits_without_http() -> db::client::serve::BackupLimits {
+    db::client::serve::BackupLimits {
+        size: None,
+        idle: Some(defra_p2p_adapter::rpc::DEFAULT_CALL_DEADLINE),
     }
 }
 

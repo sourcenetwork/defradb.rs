@@ -83,30 +83,32 @@ impl CallPeer {
     /// `error` as the action's failure: the peer's message, once the rest of
     /// its refusal is as expected.
     fn refused(&self, error: CallError) -> Failure {
-        if !self.expected_refusal.is_null() {
-            let got = match &error {
-                CallError::Refused(refusal) => json!({
-                    "status": refusal.status,
-                    "code": refusal.code,
-                    "outcome": refusal.outcome,
-                }),
-                other => json!(other.to_string()),
-            };
-            let expected = self.expected_refusal.as_object();
-            if !expected.is_some_and(|fields| {
-                fields.iter().all(|(key, value)| match value.as_array() {
-                    Some(either) => either.contains(&got[key]),
-                    None => got[key] == *value,
-                })
-            }) {
-                return Failure::Contradicted(format!(
-                    "refused with {got}, not {}",
-                    self.expected_refusal
-                ));
-            }
-        }
-        failed(error)
+        refusal(&self.expected_refusal, error)
     }
+}
+
+/// `error` as an action's failure: the peer's message, once the rest of its
+/// refusal is as `expected` says (nothing is checked when it is null).
+pub(super) fn refusal(expected: &Value, error: CallError) -> Failure {
+    if !expected.is_null() {
+        let got = match &error {
+            CallError::Refused(refusal) => json!({
+                "status": refusal.status,
+                "code": refusal.code,
+                "outcome": refusal.outcome,
+            }),
+            other => json!(other.to_string()),
+        };
+        if !expected.as_object().is_some_and(|fields| {
+            fields.iter().all(|(key, value)| match value.as_array() {
+                Some(either) => either.contains(&got[key]),
+                None => got[key] == *value,
+            })
+        }) {
+            return Failure::Contradicted(format!("refused with {got}, not {expected}"));
+        }
+    }
+    failed(error)
 }
 
 fn address(state: &State, node: &str) -> crate::Result<String> {

@@ -37,6 +37,14 @@ pub enum CallError {
     /// sent.
     #[error("{0}")]
     Unapproved(String),
+    /// The pieces of an upload could not be read from their source. The stream
+    /// was dropped, which stops what the peer did with the pieces it had; for
+    /// an import, `outcome` says whether any reached it.
+    #[error("the upload's source failed: {reason}")]
+    Source {
+        reason: String,
+        outcome: Option<WriteOutcome>,
+    },
     /// The peer ran nothing.
     #[error("peer {peer} is busy: too many open requests")]
     Busy { peer: String },
@@ -216,7 +224,19 @@ impl RpcClient {
     }
 
     pub(super) fn lost(&self, error: FrameError, may_write: bool) -> CallError {
-        if matches!(&error, FrameError::Stream(error) if is_reset(error, RESET_BUSY)) {
+        self.lost_after(error, may_write, false)
+    }
+
+    /// [`Self::lost`] for a stream the peer already sent a frame on: a reset
+    /// with `RESET_BUSY` says the peer had no place for the stream, which it
+    /// cannot say after a frame, so it is a stream lost like any other.
+    pub(super) fn lost_after(
+        &self,
+        error: FrameError,
+        may_write: bool,
+        started: bool,
+    ) -> CallError {
+        if !started && matches!(&error, FrameError::Stream(error) if is_reset(error, RESET_BUSY)) {
             return self.busy();
         }
         let code = match &error {
