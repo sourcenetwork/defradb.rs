@@ -312,3 +312,6 @@ testo view::query_arguments::view_group_window_is_applied_once
 testo net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized
 # Rust canonicalizes arithmetic NaN bits; Go's default Wasmtime engine retains the input payload.
 testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_a_registered_lens
+# Go also lists a parent as an orphan when its child's foreign key is indexed only
+# as the first field of a composite index, so John comes back twice; Rust once.
+testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans

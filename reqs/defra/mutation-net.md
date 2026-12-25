@@ -255,11 +255,13 @@ The hubless topic peer list contains connected peers, not confirmed subscribers.
 
 - **Parents:** ["defra.net.peers.sticky_disconnect"]
 - **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_cannot_connect_back", "net::pinc_sticky_disconnect::a_peer_that_dialed_in_cannot_connect_back_after_being_disconnected"]
-- **Scope:** "The admission-response-before-close window is forced by the crate regression a_close_while_the_connected_event_waits_does_not_fail_the_admitted_dial. Testo cannot hold the endpoint's event queue full to force that window."
+- **Scope:** "The admission-response-before-close window is forced by the crate regression a_close_while_the_connected_event_waits_does_not_fail_the_admitted_dial. Testo cannot hold the endpoint's event queue full to force that window. The adapter returns early if it sees a connected peer, but a link can appear between that check and the dial. The crate tests a_refused_probe_on_a_held_link_closes_it and a_failed_probe_on_a_held_link_keeps_it cover that re-probe."
 
 Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A failed `ConnectPeers` reports `failed to connect:` followed by its actual cause. A known remote `DENIED` close is an authorization error naming `dial: peer refused the connection`; a transport that reports only a handshake close keeps that cause rather than inventing a denial reason. A's active peers do not list B meanwhile. An explicit new dial is reported connected only after the remote application answers; elapsed time without a refusal is not admission.
 
 Once the remote application has answered with a valid admission response, a later close is a disconnect, not a failed `ConnectPeers`. Waiting for room to deliver the connected event does not change the admitted dial's result.
+
+When an explicit dial reaches pinc and finds an existing link, it probes that link again. A remote `DENIED` close ends the link and fails the dial with the same authorization error. Any other probe failure reports its cause and leaves the link up, unless the peer closed it. A peer leaves the active peer list only when its last link ends.
 
 # `defra.net.peers.sticky_disconnect.pinc_lift`: Over pinc, an explicit connect or a replicator lifts the disconnect
 
@@ -888,6 +890,47 @@ The native scenario fills one and then two root slots using ordinary documents t
 - **Scenarios:** ["net::simple::replicator::with_offline_push::a_push_to_a_stopped_peer_is_parked_until_it_restarts"]
 
 A replicator pushes a document to a stopped target without treating the offline target as a failed job: before the target starts again, the source's `push_backlog.failed_total` is no more than zero and `push_backlog.parked_total` is at least one. When the target restarts with its data, it receives the document.
+
+# `defra.net.governed`: A node with a merge validator judges every collection that declares a governance root
+
+- **Parents:** ["defra"]
+
+A collection whose definition carries `@governed(root: "<identifier>")` is judged by the merge validator of every node that embeds one: a document replicated into it there merges only once the validator has accepted it. The node names no collection for this, so a collection defined after the node started is judged from its first document. A node with no merge validator handles such a collection exactly as before: it merges replicated documents into it unless it named the collection, in which case it merges none of them. A collection that declares no governance root replicates as it always did, and a node's own writes are not judged here. A collection whose local definition also carries `@policy` is left to access control: its declared root does not make it judged, and a node judges it only if it named the collection. A version that holds only the policy's CID, not the policy itself, is not policied and stays judged by the validator until a local definition holds the policy, because access control does nothing without it. Because a policy belongs to a collection version and not to the collection ID, validating nodes are guaranteed to agree only when their definitions agree on `@policy`; differing policy versions can take different merge paths.
+
+# `defra.net.governed.no_validator`: A node with no merge validator replicates a governed collection as before
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["net::governed::a_node_with_no_merge_validator_merges_a_governed_collection_as_before"]
+
+Two nodes with no merge validator hold `type Ledger @governed(root: "root-a") { entry: String }`, and the first replicates it to the second. A `Ledger` document written on the first appears in `query { Ledger { entry } }` on the second.
+
+# `defra.net.governed.judged`: A merge validator judges a governed collection it was never told of
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["net::governed::a_merge_validator_judges_a_governed_collection_defined_after_it_started"]
+
+A node that embeds a merge validator and claims no collection by name is given `type Ledger @governed(root: "root-a") { entry: String }` after it started. Of the `Ledger` documents replicated to it, one the validator rejects is never merged, even once its blocks are held there, and one it accepts is.
+
+# `defra.net.governed.agreement`: Validating nodes that agree on a governed definition take the same path
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["net::governed::validating_nodes_agree_when_one_claims_a_governed_collection_and_the_other_does_not"]
+
+Two validating nodes hold the same `type Ledger @governed(root: "root-a") { entry: String }` definition. One claims `Ledger` by name and the other claims nothing. A rejected document is held by neither node, and an accepted document appears on both.
+
+# `defra.net.governed.policy_left_to_acp`: A rooted collection that carries `@policy` is left to access control unless claimed
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["db::merge::governance::rooted::a_rooted_collection_with_a_policy_is_not_judged_unless_claimed", "db::merge::governance::rooted::a_claimed_collection_with_a_policy_is_judged_as_before"]
+
+A validating node that claims no collection by name is given `type Ledger @governed(root: "root-a") @policy(id: "policy-1", resource: "ledger") { entry: String }`. A replicated `Ledger` document merges without asking the validator. When the node claims `Ledger` by name, its validator judges the document instead.
+
+# `defra.net.governed.policy_cid_judged`: A rooted collection that holds only its policy CID stays judged
+
+- **Parents:** ["defra.net.governed"]
+- **Scenarios:** ["db::merge::governance::rooted::a_rooted_collection_with_only_a_policy_cid_is_judged", "db::merge::governance::rooted::a_local_policy_cid_patch_keeps_a_rooted_collection_judged", "db::merge::governance::rooted::a_peer_policy_cid_patch_keeps_a_rooted_collection_judged"]
+
+A validating node that claims no collection by name holds a rooted `Ledger` version whose definition carries a policy CID but no held policy, whether from a local definition patch or a peer's definition patch. A replicated `Ledger` document is then asked of the validator and held when it is rejected, rather than merging as an access-controlled collection.
 
 # `defra.net.upsert_counter_merge`: A peer receives the sums of upserted counters
 
