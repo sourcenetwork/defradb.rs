@@ -68,7 +68,7 @@ impl Kind for DeferredVector {
     }
 
     /// Every deferred vector index, labelled with its collection's name.
-    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>> {
+    async fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>> {
         let mut indexes = Vec::new();
         for name in db.list_collections()? {
             let Some(collection) = db.get_collection(&name)? else {

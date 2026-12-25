@@ -11,11 +11,15 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use regolith::sync::{OwnedSemaphorePermit, Semaphore};
+use regolith::sync::{Event, OwnedSemaphorePermit, Semaphore};
 
 /// What the job task and its rounds share: the stop flag and the one pass.
+#[derive(Debug)]
 pub(super) struct Rounds {
     stopping: AtomicBool,
+    /// Set once the stop begins, so a round a gate holds can let go: a test that holds a round
+    /// tells it to run only here, never on its own.
+    stop_begun: Event,
     pass: Arc<Semaphore>,
 }
 
@@ -23,6 +27,7 @@ impl Rounds {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             stopping: AtomicBool::new(false),
+            stop_begun: Event::new(),
             pass: Arc::new(Semaphore::new(1)),
         })
     }
@@ -33,6 +38,16 @@ impl Rounds {
 
     fn stop(&self) {
         self.stopping.store(true, Ordering::Release);
+    }
+
+    /// Called by the stop once it begins waiting for the round. A gate holds a round on this, so it
+    /// ends exactly when that wait starts, never on a stop that does not wait.
+    pub(super) fn stop_begun(&self) -> impl std::future::Future<Output = ()> + '_ {
+        self.stop_begun.wait()
+    }
+
+    fn begin_waiting(&self) {
+        self.stop_begun.set();
     }
 
     pub(super) fn running(&self) -> bool {
@@ -64,6 +79,9 @@ impl JobTask {
     /// Completes once the task ended and no round holds the store open.
     pub async fn ended(self) -> crate::Result<()> {
         let outcome = self.task.await;
+        // The wait starts here, so this is where a gated round may let go: before it, the stop has
+        // not asked for the round to end.
+        self.rounds.begin_waiting();
         drop(self.rounds.pass().await);
         outcome
     }

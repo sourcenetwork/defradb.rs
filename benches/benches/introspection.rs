@@ -7,8 +7,8 @@
 //! Sequential `__type` queries through the query runner, one row per cache
 //! mode:
 //!
-//! - `off`: every query pays a full async_graphql dynamic schema build over
-//!   every collection.
+//! - `off`: every query pays a full introspection schema build over every
+//!   collection.
 //! - `on`: the provider proves its epoch, so a hit costs an atomic epoch
 //!   load, a mutex-guarded slot read and an `Arc` clone; no collection is
 //!   materialized at all.

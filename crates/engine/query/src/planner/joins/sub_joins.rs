@@ -344,7 +344,8 @@ impl Planner {
         }
 
         // Insert ACP permission filter for the child collection (if ACP-protected).
-        let (gated_plan, reads_gated) = self.wrap_reporting_gate(child_plan, &target_collection);
+        let (gated_plan, reads_gated) =
+            self.wrap_reporting_gate(child_plan, &target_collection, None);
         child_plan = gated_plan;
 
         let mut child_scope_path = scope_path.to_vec();

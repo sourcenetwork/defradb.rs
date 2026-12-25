@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # Always one package: `-p defra-node`, `-p cli`, `-p db`, `-p ffi`,
-# `-p defra-http`, `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
+# `-p defra-http`, `-p vera-delegation`, `-p defra-pinc` or `-p defra-wasm`. Workspace trees are forbidden.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 assert_present() {
@@ -117,14 +117,15 @@ assert_absent ffi ring
 # Native full-text uses build-time stop words without bm25/default_tokenizer -> cached.
 assert_absent defra-node cached
 assert_absent cli cached
-# async-graphql stays on dynamic-schema only (no graphiql/handlebars/email-validator).
+# Native GraphQL introspection replaced async-graphql (#4511).
+assert_absent defra-node async-graphql
 assert_absent defra-node handlebars
 assert_absent defra-node fast_chemail
+assert_absent cli async-graphql
 assert_absent cli handlebars
 assert_absent cli fast_chemail
 # default cli uses tracing-subscriber's Targets filter without env-filter -> matchers
-# (`release-full` still pulls matchers transitively via vera -> commonware-runtime,
-# and regex-automata stays until async-graphql drops regex in #4525).
+# (`release-full` still pulls matchers transitively via vera -> commonware-runtime).
 assert_absent cli matchers
 # The library never pulls the process allocator (only binaries/benches do).
 assert_absent defra-node mimalloc
@@ -224,6 +225,13 @@ for target in all x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
     vera-modules vera-identity alloy-sol-types alloy-primitives sourcenetwork-acp
   assert_graph_free_of vera-delegation "$target" --features policy-cmd -- \
     "${VERA_DELEGATION_FORBIDDEN[@]}"
+done
+
+# The shipped browser keeps fetch; only the explicit lean build omits it.
+assert_present defra-wasm reqwest --target wasm32-unknown-unknown
+assert_present defra-wasm reqwest --target wasm32-unknown-unknown --no-default-features --features embedding-http
+for pkg in reqwest url idna; do
+  assert_absent defra-wasm "$pkg" --target wasm32-unknown-unknown --no-default-features
 done
 
 # Default cli uses vera-delegation only for caller_delegation / DelegationSigner;

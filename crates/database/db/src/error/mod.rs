@@ -40,6 +40,8 @@ pub enum Error {
     #[error(transparent)]
     AddCollection(#[from] crate::AddCollectionError),
     #[error(transparent)]
+    SyncQuery(crate::sync_query::Error),
+    #[error(transparent)]
     Backup(#[from] crate::backup::BackupError),
     #[error(transparent)]
     Block(#[from] crate::block::BlockError),
@@ -387,6 +389,10 @@ pub enum Error {
         source: chunk_split::Error,
     },
 
+    /// A `@chunk` cutter returned a chunk whose hash is not its text's.
+    #[error("@chunk cutter for {field} returned a chunk whose hash {hash} is not its text's")]
+    CutterMisreportedHash { field: String, hash: String },
+
     /// A view names a lens transform CID with no committed lens config.
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),
@@ -434,6 +440,25 @@ impl From<crate::DacPolicyError> for Error {
         match error {
             crate::DacPolicyError::Db(source) => source,
             source => Self::DacPolicy(Box::new(source)),
+        }
+    }
+}
+
+/// A storage failure a sync query reports is the database's own storage
+/// failure, so the classifiers that read `Storage` and `Datastore` (conflict,
+/// retry, full disk, may-have-committed) see it.
+impl From<crate::sync_query::Error> for Error {
+    fn from(error: crate::sync_query::Error) -> Self {
+        match error {
+            crate::sync_query::Error::Storage(source) => Self::Storage(source),
+            crate::sync_query::Error::Datastore(source) => Self::from(source),
+            crate::sync_query::Error::Owed(crate::owed::Error::Storage(source)) => {
+                Self::Storage(source)
+            }
+            crate::sync_query::Error::Owed(crate::owed::Error::Datastore(source)) => {
+                Self::from(source)
+            }
+            source => Self::SyncQuery(source),
         }
     }
 }
