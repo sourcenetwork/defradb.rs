@@ -1428,7 +1428,7 @@ fn select_index_plan(
 
     if let Some(ref filter) = select.filter {
         if let Some(best_index) =
-            prefer_ordered_sibling(select, collection, &IndexEstimates::default())
+            prefer_ordered_sibling(select, filter, collection, &IndexEstimates::default())
         {
             if let Some(params) = filter_to_index_scan(
                 filter,
