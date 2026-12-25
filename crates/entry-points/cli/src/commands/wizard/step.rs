@@ -254,6 +254,7 @@ pub(crate) struct Labels {
 pub(crate) struct BackendOverride {
     /// The variable's value, as set.
     pub value: String,
-    /// The keyring it names, or `None` for one the wizard does not set up.
+    /// The keyring the wizard sets up for operational keys, or `None` for one
+    /// it cannot set up.
     pub storage: Option<Storage>,
 }

@@ -3,7 +3,6 @@
 use async_trait::async_trait;
 
 use identity::Did;
-use zanzibar::store::ZanzibarStore;
 use zanzibar::types::{Relationship, Subject};
 
 use super::{ZanzibarDocumentACP, OWNER_RELATION};
@@ -22,10 +21,7 @@ fn actor_subject(actor: &Did) -> Subject {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocumentACP for ZanzibarDocumentACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl DocumentACP for ZanzibarDocumentACP {
     #[allow(clippy::too_many_arguments)]
     async fn change_node_admin_relationship(
         &self,
@@ -536,6 +532,7 @@ where
             .get_policy(policy_id)
             .await?
             .ok_or_else(|| Error::InvalidPolicy(format!("policy '{}' not found", policy_id)))?;
+        self.check_link(requestor, &policy, &rel).await?;
         if policy.get_relation(collection_id, relation).is_some() {
             rel.validate(&policy)?;
         }

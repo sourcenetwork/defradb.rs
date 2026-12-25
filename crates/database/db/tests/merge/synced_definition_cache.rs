@@ -22,7 +22,7 @@ use storage::RegolithStore;
 /// Go's `IntToFieldKind` numeric kind for a nillable string.
 const STRING_KIND: u8 = 11;
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 fn policy() -> PolicyDescription {
     PolicyDescription {
@@ -396,6 +396,79 @@ fn a_patched_definition_does_not_unmake_a_view() {
         assert!(
             !patched.schema().is_materialized,
             "and it must still be a view"
+        );
+    })
+    .unwrap()
+}
+
+/// Materialization is local state no definition block carries, so a synced
+/// patch of a view this node materialized arrives non-materialized.
+#[test]
+fn a_patched_synced_view_arrives_non_materialized() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Users { name: String }",
+        )
+        .await
+        .unwrap();
+        let mut view = query::parse_sdl("type Tally { name: String }")
+            .unwrap()
+            .remove(0);
+        let select = query::parse_query_with_limits(
+            "query { Users { name } }",
+            None,
+            query::QueryLimits::default(),
+        )
+        .unwrap()
+        .remove(0);
+        view.query = Some(schema::QuerySource::new(query::select_to_go_json(&select)));
+        db.create_view_collections_as(
+            &defra_core::RequestContext::ambient(),
+            vec![view],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let blockstore = Arc::new(DefraBlockstore::new(store, false));
+        let handler = DbMergeHandler::new(db.clone(), blockstore.clone());
+
+        let held = db.get_collection("Tally").unwrap().unwrap();
+        assert!(held.schema().is_materialized && held.schema().query.is_some());
+        let previous: Cid = held.schema().version_id.parse().expect("a CID version id");
+
+        let patch = Block::new(
+            CrdtDelta::CollectionDefinition(Box::new(CollectionDefinitionDeltaPayload::new(2))),
+            vec![previous],
+            vec![],
+        );
+        let patch_cid = patch.generate_cid().unwrap();
+        let patch_bytes = patch.to_dag_cbor().unwrap();
+        blockstore.put(&patch_cid, &patch_bytes).await.unwrap();
+        handler
+            .handle_block(
+                &patch_cid,
+                &patch_bytes,
+                BlockMetadata::normal("", "", "peer-did", Some("peer"), false),
+            )
+            .await
+            .unwrap();
+
+        let patched = db
+            .get_collection_by_version_id(&patch_cid.to_string())
+            .unwrap()
+            .expect("the synced version is held");
+        let patched = patched.schema();
+        assert!(
+            patched.query.is_some(),
+            "the patch inherits the view's query"
+        );
+        assert!(
+            !patched.is_materialized,
+            "a received view version must be non-materialized"
         );
     })
     .unwrap()

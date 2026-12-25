@@ -16,7 +16,6 @@ use crate::error::{QueryError, Result};
 use crate::mapper::{FullTextSearch, Requestable, Select};
 use crate::plan::{compare_json_values, resolve_nested_field, ReadGate};
 use crate::planner::Planner;
-use crate::txn::TransactionRegistry;
 
 use super::super::super::fetcher::DocFetcher;
 use super::super::QueryRunner;
@@ -47,11 +46,7 @@ impl From<QueryError> for PathError {
     }
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     pub(crate) async fn precompute_fulltext_scores(
         &self,
         select: &Select,

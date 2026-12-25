@@ -139,10 +139,7 @@ fn trace_admit(
     );
 }
 
-impl<B> SyncManager<B>
-where
-    B: Blockstore + 'static,
-{
+impl SyncManager {
     /// The handler holds its lane slot and the CID guard, so it never waits
     /// for room in the merge loop's channel: a full channel drops the report.
     fn emit_sync_error(&self, cid: &Cid, error: &Error) -> Result<()> {
@@ -505,8 +502,12 @@ where
             self.emit_sync_error(cid, &e)?;
             return Err(e);
         }
-        let walk =
-            find_all_missing_links(self.blockstore.as_ref(), &msg.block, &self.diagnostics).await;
+        let walk = find_all_missing_links(
+            self.blockstore.inner().as_ref(),
+            &msg.block,
+            &self.diagnostics,
+        )
+        .await;
         // A failed walk says nothing about the whole frontier: the root stays
         // eligible for a link it could not enumerate.
         let omitted_links = walk.is_err();
@@ -976,6 +977,7 @@ where
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -999,6 +1001,13 @@ pub(super) mod tests {
     pub(crate) struct BlockingPendingDagStore {
         inner: PendingDagStore,
         refused: Option<Cid>,
+        /// When true, the refused root's first registration fails and the
+        /// next passes through, modeling a transient storage failure.
+        fail_once: bool,
+        failed: AtomicBool,
+        /// When true, every registration waits for `register_release`,
+        /// whatever root it names.
+        block_all: bool,
         pub(crate) register_entered: Notify,
         pub(crate) register_release: Notify,
     }
@@ -1008,14 +1017,36 @@ pub(super) mod tests {
             Self {
                 inner: PendingDagStore::new(store),
                 refused: None,
+                fail_once: false,
+                failed: AtomicBool::new(false),
+                block_all: false,
                 register_entered: Notify::new(),
                 register_release: Notify::new(),
+            }
+        }
+
+        /// Holds every registration until the test releases it, so a caller
+        /// can prove it returned without waiting for replay storage.
+        pub(crate) fn blocking_all(store: Arc<RegolithStore>) -> Self {
+            Self {
+                block_all: true,
+                ..Self::new(store)
             }
         }
 
         fn refusing(store: Arc<RegolithStore>, root: Cid) -> Self {
             Self {
                 refused: Some(root),
+                ..Self::new(store)
+            }
+        }
+
+        /// Holds and refuses the root's first registration, then lets later
+        /// registrations through.
+        pub(crate) fn refusing_once(store: Arc<RegolithStore>, root: Cid) -> Self {
+            Self {
+                refused: Some(root),
+                fail_once: true,
                 ..Self::new(store)
             }
         }
@@ -1029,12 +1060,21 @@ pub(super) mod tests {
             registration: Registration<'_>,
             view: &Arc<PersistedView>,
         ) -> Result<Admission> {
-            if self.refused.is_some_and(|root| root != registration.root) {
+            if self.refused.is_some_and(|root| root == registration.root)
+                && self.fail_once
+                && self.failed.load(Ordering::SeqCst)
+            {
+                return self.inner.register(registration, view).await;
+            }
+            if !self.block_all && self.refused.is_some_and(|root| root != registration.root) {
                 return self.inner.register(registration, view).await;
             }
             self.register_entered.notify_one();
             self.register_release.notified().await;
             if self.refused.is_some() {
+                if self.fail_once {
+                    self.failed.store(true, Ordering::SeqCst);
+                }
                 return Err(Error::Storage("registration refused".to_string()));
             }
             self.inner.register(registration, view).await

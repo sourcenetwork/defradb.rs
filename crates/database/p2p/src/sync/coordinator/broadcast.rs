@@ -5,7 +5,6 @@
 //! sends. Admission happens before any task is spawned or payload captured,
 //! so outbound resident state stays bounded under sustained writes (#1099).
 
-use blockstore::Blockstore;
 use bytes::Bytes;
 use cid::Cid;
 use serde_json::Value as JsonValue;
@@ -32,11 +31,7 @@ struct PendingPush {
     decided_in: String,
 }
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     async fn list_replicators_for_push(&self) -> Result<Vec<crate::replicator::ReplicatorInfo>> {
         if self.runtime.shutdown.is_shutting_down() {
             return Err(crate::error::Error::DurableHeadMarker(
@@ -126,6 +121,32 @@ where
             .await
     }
 
+    /// Rate-limit broadcast failure summary logs independently per coordinator
+    /// and per severity (expected transport/topic failures vs unexpected
+    /// internal errors), returning `Some(suppressed)` when a summary should
+    /// be emitted.
+    pub fn admit_broadcast_failure_log(
+        &self,
+        expected: bool,
+        window: std::time::Duration,
+    ) -> Option<u64> {
+        self.runtime.broadcast_failure_gates.admit(expected, window)
+    }
+
+    async fn has_connected_peers(&self) -> Result<bool> {
+        if self.access.peer_state.has_connected_peers() {
+            return Ok(true);
+        }
+        let peers = self
+            .network()
+            .timeout(
+                self.runtime.broadcast_wait_deadline,
+                self.runtime.transport.connected_peers(),
+            )
+            .await??;
+        Ok(!peers.is_empty())
+    }
+
     /// Broadcast a local update with an optional creator override.
     ///
     /// When `creator_override` is Some, the PushLog Creator field uses the
@@ -139,9 +160,12 @@ where
         collection_id: &str,
         creator_override: Option<&str>,
     ) -> Result<BroadcastResult> {
+        if !self.has_connected_peers().await? {
+            return Ok(BroadcastResult::NoSubscribers);
+        }
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
         let mut broadcast =
-            Broadcaster::<T>::create_broadcast(cid, block, doc_id, collection_id, creator);
+            Broadcaster::create_broadcast(cid, block, doc_id, collection_id, creator);
         // Carry and sign the publisher so a receiver authenticates the DAG
         // owner however the hint reached it: a receiver connected to the
         // owner recovers from it, and one that is not rejects the hint.
@@ -151,6 +175,7 @@ where
         let origin_bytes = broadcast.origin_signing_bytes()?;
         broadcast.origin_signature = Some(self.runtime.transport.sign(&origin_bytes)?);
         let broadcaster = self.runtime.broadcaster.clone();
+        let publish_document_topics = self.runtime.publish_document_topics;
         // Go announces a write once, when it commits, to the peers subscribed
         // to its topics then (internal/db/p2p/p2p.go SendUpdate). With no
         // subscriber there is no one to coalesce for, and holding the write
@@ -158,29 +183,44 @@ where
         // which Go never does (#2841). A connected peer is not yet a
         // subscriber: its subscription lands 90 to 130 ms later.
         let peers = &self.access.peer_state;
-        if !peers.has_subscriber(collection_id) && !peers.has_subscriber(doc_id) {
+        let has_subscriber = peers.has_subscriber(collection_id)
+            || (publish_document_topics && !doc_id.is_empty() && peers.has_subscriber(doc_id));
+        if !has_subscriber {
             let Some(_slot) = self.publish_slot().await else {
                 return Err(crate::error::Error::TopicPublish(
                     crate::error::BROADCAST_SLOT_ELAPSED.to_string(),
                 ));
             };
-            return broadcaster.broadcast_update(&broadcast).await;
+            return broadcaster
+                .broadcast_update_with_policy(&broadcast, publish_document_topics)
+                .await;
         }
         // The slot is taken after the coalescing window, only for the publish:
         // held across the window, 32 slots capped gossip near 128/s (#2489).
         self.runtime
             .broadcast_coalescer
             .run(broadcast, move |latest| async move {
+                if !self
+                    .has_connected_peers()
+                    .await
+                    .map_err(crate::sync::broadcast_coalescer::CoalescedError::from)?
+                {
+                    return Ok(BroadcastResult::NoSubscribers);
+                }
                 let Some(_slot) = self.publish_slot().await else {
-                    return Err(crate::error::BROADCAST_SLOT_ELAPSED.to_string());
+                    return Err(
+                        crate::sync::broadcast_coalescer::CoalescedError::TopicPublish(
+                            crate::error::BROADCAST_SLOT_ELAPSED.to_string(),
+                        ),
+                    );
                 };
                 broadcaster
-                    .broadcast_update(&latest)
+                    .broadcast_update_with_policy(&latest, publish_document_topics)
                     .await
-                    .map_err(|error| error.to_string())
+                    .map_err(Into::into)
             })
             .await
-            .map_err(crate::error::Error::TopicPublish)
+            .map_err(Into::into)
     }
 
     /// Announce one current head block to replicator peers. The receiver pulls

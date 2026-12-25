@@ -7,16 +7,11 @@ use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::mapper::{Field, Filter, Mutation, Requestable, Select};
 use crate::plan::{AddInput, UpdateInput, UpsertInput};
-use crate::txn::TransactionRegistry;
 use identity::Did;
 
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Return the document IDs matching a filter, capped to `limit` results.
     pub async fn matching_doc_ids(
         &self,
@@ -27,6 +22,7 @@ where
     ) -> Result<Vec<String>> {
         self.selected_doc_ids(
             collection_name,
+            None,
             filter,
             Some(limit),
             show_deleted,
@@ -36,11 +32,13 @@ where
         .await
     }
 
-    /// The document IDs a full select with `filter` returns through
-    /// `fetcher` for `caller_identity`, joins included.
+    /// The document IDs a full select of `doc_ids`, or of every document, with
+    /// `filter` returns through `fetcher` for `caller_identity`, joins included.
+    #[allow(clippy::too_many_arguments)]
     async fn selected_doc_ids(
         &self,
         collection_name: &str,
+        doc_ids: Option<Vec<String>>,
         filter: Filter,
         limit: Option<usize>,
         show_deleted: bool,
@@ -57,6 +55,7 @@ where
         if let Some(limit) = limit {
             select = select.with_limit(limit as u64);
         }
+        select.doc_ids = doc_ids;
         select.document_mapping = mapping;
         select.show_deleted = show_deleted;
 
@@ -107,29 +106,38 @@ where
     /// Resolve a filter to document IDs by querying the collection.
     ///
     /// This is used for filter-based mutations where we need to first
-    /// find matching documents, then perform the mutation on them.
+    /// find matching documents, then perform the mutation on them. Named
+    /// documents are narrowed to those the filter matches.
     pub(crate) async fn resolve_filter_to_doc_ids(
         &self,
         mutation: &Mutation,
         caller_identity: Option<Did>,
         fetcher: &dyn crate::fetcher::DocFetcher,
     ) -> Result<Option<Vec<String>>> {
-        // Only resolve if there's a filter but no explicit doc_ids
-        let filter = match (&mutation.filter, &mutation.doc_ids) {
-            (Some(filter), None) => filter,
-            _ => return Ok(None),
+        let Some(filter) = &mutation.filter else {
+            return Ok(None);
         };
+        let selects = filter.has_relation_filters() || filter.has_alias_filter();
+        // An update checks a named document's own fields when it writes it; a
+        // delete checks nothing once its documents are chosen.
+        if mutation.doc_ids.is_some()
+            && !selects
+            && mutation.mutation_type != crate::mapper::MutationType::Delete
+        {
+            return Ok(None);
+        }
 
         // A condition on a related document needs the join a select runs;
         // the stored document alone cannot satisfy it. The select reads as the
         // caller, so it sees only the related documents the caller may read.
-        if filter.has_relation_filters() || filter.has_alias_filter() {
+        if selects || mutation.doc_ids.is_some() {
             // The write decides on every document these scans read, related
             // ones included, so a concurrent change to any of them aborts it.
             fetcher.set_scans_validated(true);
             let found = self
                 .selected_doc_ids(
                     &mutation.collection_name,
+                    mutation.doc_ids.clone(),
                     filter.clone(),
                     None,
                     false,

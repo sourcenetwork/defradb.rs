@@ -3,8 +3,8 @@
 use clap::{Parser, Subcommand};
 
 use crate::commands::{
-    ClientArgs, HubArgs, IdentityArgs, KeyringArgs, SdlArgs, ServerDumpArgs, StartCommand,
-    StorageArgs, VersionArgs, WizardArgs,
+    BackupFileArgs, ClientArgs, HubArgs, IdentityArgs, KeyringArgs, SdlArgs, ServerDumpArgs,
+    StartCommand, StorageArgs, VersionArgs, WizardArgs,
 };
 use crate::config::Config;
 use crate::error::Result;
@@ -59,7 +59,7 @@ pub struct Cli {
     #[arg(long, global = true, env = "DEFRA_NO_LOG_COLOR", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = bool_value_parser())]
     pub no_log_color: Option<bool>,
 
-    /// URL of HTTP endpoint to listen on or connect to
+    /// Endpoint URL or socket address for client commands; socket address for every other command
     #[arg(long, global = true, env = "DEFRA_API_ADDRESS")]
     pub url: Option<String>,
 
@@ -67,7 +67,7 @@ pub struct Cli {
     #[arg(long, global = true, env = "DEFRA_KEYRING_NAMESPACE")]
     pub keyring_namespace: Option<String>,
 
-    /// Keyring backend to use. Options are file or system
+    /// Keyring backend to use (file, system, systemd-creds, or yubikey)
     #[arg(long, global = true, env = "DEFRA_KEYRING_BACKEND")]
     pub keyring_backend: Option<String>,
 
@@ -204,6 +204,10 @@ pub enum Command {
     /// Interact with a DefraDB node
     Client(ClientArgs),
 
+    /// Verify or inspect block backup files, or import one into the store on
+    /// this machine, without a node
+    Backup(BackupFileArgs),
+
     /// Manage identities
     Identity(IdentityArgs),
 
@@ -229,6 +233,14 @@ impl Cli {
             Command::Version(args) => args.execute(),
             Command::Keyring(args) => args.execute(config),
             Command::Client(args) => args.execute(config, self.url, edge).await,
+            Command::Backup(args) => args.execute(&config, &edge).await,
+            Command::Identity(args)
+                if config.keyring.backend == crate::config::KeyringBackend::YubiKey =>
+            {
+                edge.spawn_blocking(move || args.execute(config))
+                    .await
+                    .map_err(|error| crate::error::Error::Keyring(error.to_string()))?
+            }
             Command::Identity(args) => args.execute(config),
             Command::Sdl(args) => args.execute(),
             Command::ServerDump(args) => args.execute(&config).await,

@@ -2,9 +2,10 @@
 
 use std::path::PathBuf;
 
+mod backup;
 pub mod client;
 mod hub;
-mod identity;
+pub mod identity;
 mod keyring_cmd;
 mod sdl;
 mod server_dump;
@@ -13,7 +14,9 @@ mod storage;
 mod stored_identity;
 mod version;
 pub(crate) mod wizard;
+pub mod yubikey;
 
+pub use backup::BackupFileArgs;
 pub use client::ClientArgs;
 pub use hub::HubArgs;
 pub use identity::IdentityArgs;
@@ -28,12 +31,22 @@ pub use wizard::WizardArgs;
 use crate::config::Config;
 use crate::error::{Error, Result};
 
+/// Node-owned keys stay in the file keyring when a YubiKey owns NAC.
+pub(crate) fn node_keyring_config(config: &Config) -> Config {
+    let mut config = config.clone();
+    if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+        config.keyring.backend = crate::config::KeyringBackend::File;
+    }
+    config
+}
+
 /// The keyring backend [`open_keyring`] opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenedBackend {
     File,
     System,
     SystemdCreds,
+    YubiKey,
 }
 
 /// Which backend `config` opens: the configured one, except that on Linux
@@ -47,6 +60,7 @@ fn opened_backend(config: &Config) -> Result<OpenedBackend> {
     }
 
     match config.keyring.backend {
+        KeyringBackend::YubiKey => Ok(OpenedBackend::YubiKey),
         KeyringBackend::File => Ok(OpenedBackend::File),
         KeyringBackend::System => {
             #[cfg(target_os = "linux")]
@@ -101,7 +115,7 @@ impl<CallbackImplementation> SystemdCredsProbe for CallbackImplementation where
 pub(crate) fn keyring_on_disk(config: &Config) -> Option<PathBuf> {
     match opened_backend(config) {
         Ok(OpenedBackend::File | OpenedBackend::SystemdCreds) => Some(config.keyring_path()),
-        Ok(OpenedBackend::System) | Err(_) => None,
+        Ok(OpenedBackend::System | OpenedBackend::YubiKey) | Err(_) => None,
     }
 }
 
@@ -111,6 +125,7 @@ pub(crate) fn keyring_on_disk(config: &Config) -> Option<PathBuf> {
 /// when no D-Bus session is available.
 pub(crate) fn open_keyring(config: &Config) -> Result<Box<dyn keyring::Keyring>> {
     match opened_backend(config)? {
+        OpenedBackend::YubiKey => yubikey::open(),
         OpenedBackend::File => {
             let path = resolve_keyring_path(config)?;
             let secret =

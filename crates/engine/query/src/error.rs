@@ -212,6 +212,9 @@ pub enum QueryError {
     #[error("the compiled query tracks fewer documents than this index scan returns")]
     IndexScanOutgrown,
 
+    #[error("query result memory limit exceeded")]
+    ResultMemoryExceeded,
+
     #[error(transparent)]
     Documents(#[from] crate::documents::Error),
 
@@ -360,6 +363,14 @@ pub enum QueryError {
     #[error("fulltext index for field '{field}' is not ready on collection '{collection}'")]
     FullTextIndexNotReady { field: String, collection: String },
 
+    /// A materialized view's cached row could not be decoded.
+    #[error("materialized view '{view}' cache row {position} could not be decoded: {message}")]
+    CorruptViewCacheRow {
+        view: String,
+        position: u64,
+        message: String,
+    },
+
     #[cfg(target_arch = "wasm32")]
     #[error("fulltext search error: {0}")]
     FullTextAnalyzerUnavailable(storage::corekv::Error),
@@ -491,6 +502,7 @@ impl QueryError {
             | Self::Deadline(_)
             | Self::VectorRouting(_)
             | Self::IndexScanOutgrown
+            | Self::ResultMemoryExceeded
             | Self::Documents(_)
             | Self::Document(_)
             | Self::FragmentNesting(_)
@@ -515,7 +527,8 @@ impl QueryError {
             | Self::AcpRegistrationFailed { .. }
             | Self::AcpCheckFailed { .. }
             | Self::CommitAccessCheckFailed(_)
-            | Self::AcpRegistrationCheckFailed { .. } => false,
+            | Self::AcpRegistrationCheckFailed { .. }
+            | Self::CorruptViewCacheRow { .. } => false,
         }
     }
 
@@ -528,6 +541,7 @@ impl QueryError {
             }
             Self::DocumentDeleted(_) => Some(crate::executor::DOCUMENT_DELETED_ERROR_CODE),
             Self::VectorPendingLimit(_) => Some(crate::executor::VECTOR_PENDING_LIMIT_ERROR_CODE),
+            Self::ResultMemoryExceeded => Some(crate::limits::RESULT_MEMORY_EXCEEDED),
             _ => None,
         }
     }

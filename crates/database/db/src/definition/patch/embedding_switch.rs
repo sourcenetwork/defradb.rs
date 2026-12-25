@@ -70,7 +70,6 @@ impl crate::database::DB {
                 &old_schema,
                 context,
                 super::store::VersionWriteOptions {
-                    is_active_explicitly_set: false,
                     policy_bound: false,
                     lens_store,
                 },
@@ -413,6 +412,7 @@ impl crate::database::DB {
             collection.crdts(),
         )
         .map_err(|error| Error::InvalidPatch(error.to_string()))?
+        .over_collection(&collection)
         .with_vector_caches(txn.vector_codes())
         .with_drains(txn.owed_requests());
         let replacement = ChunkCollection::new(

@@ -26,6 +26,14 @@ testo txn::patch_collection::txn_failed_patch_rolls_back_only_its_own_changes
 # Go accepts removing this indexed field; Rust refuses it. Go's indexed-field
 # patch behavior is tracked at https://github.com/sourcenetwork/defradb/issues/4722.
 testo index::remove_indexed_field::removing_an_indexed_field_names_the_index_and_keeps_the_collection_usable
+# Go accepts a patch adding a `Blob` field with no piece settings, and its `Blob` is
+# the nillable blob, kind 13; Rust refuses it with "@pieces is required on a Blob field",
+# since every `Blob` field states how it is cut.
+testo collection_version::updates::add::field::kind::blob::collection_version_updates_add_field_kind_blob
+# Same refusal, by the kind's numeric ID with a document added to the collection afterwards.
+testo collection_version::updates::add::field::kind::blob::collection_version_updates_add_field_kind_blob_with_add
+# Same refusal, with the kind by name and a document added to the collection afterwards.
+testo collection_version::updates::add::field::kind::blob::collection_version_updates_add_field_kind_blob_substitution_with_add
 # Rust names the missing path ("path /Foo/Fields does not exist"); Go reports "add operation does not apply: doc is missing path".
 testo collection_version::updates::add::simple::collection_version_updates_add_simple_errors_adding_unsupported_collection_prop
 # Rust names the missing path ("path /Foo does not exist"); Go reports "add operation does not apply: doc is missing path".
@@ -35,6 +43,9 @@ testo collection_version::updates::add::simple::collection_version_updates_add_s
 testo view::simple::with_multiple_sources::add_view_with_two_source_selections_fails_and_creates_no_view
 # When the source collection is removed, Go reports "collection not found" and clears the previous cached rows.
 testo view::simple::refresh_atomic::failed_refresh_preserves_previous_rows
+# Rust filters a view's rows with comparison operators on its fields; Go's view filter input has no `_gte` on the
+# view's Int field and refuses the query ("In field \"_gte\": Unknown field").
+testo view::simple::streaming_cache::materialized_view_filters_orders_and_limits_a_large_cache
 # Rust stamps a migrated document only when every transition on its path ran a transform; Go stamps a partial read, so the
 # field a later lens sets comes back null (sourcenetwork/defradb#4736).
 testo issues::t_3044::indexed_collection_query_after_two_lenses_returns_migrated_fields
@@ -190,6 +201,16 @@ testo explain::execute::vector_index_fetches::ivfflat_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
+# Go clears the previous cache on a failed refresh. Rust restores it.
+testo txn::view_materialization::failed_autocommit_refresh_keeps_the_previous_cache
+# Go clears the previous cache outside the explicit transaction and can conflict at commit. Rust restores the statement savepoint.
+testo txn::view_materialization::failed_refresh_in_txn_keeps_the_cache_and_earlier_writes
+# Go rejects the missing source during query validation before starting a refresh.
+# Rust reaches the build, rolls back the view and records the failed refresh action.
+testo txn::view_materialization::failed_autocommit_add_view_leaves_a_visible_action
+# Go's autocommit refresh waits on the collection lock the open transaction holds, so the request times out after 30s.
+# Rust refreshes from committed state at once, and the transaction's commit then conflicts and keeps the newer cache.
+testo txn::view_materialization::explicit_refresh_conflict_preserves_the_newer_cache
 # Go's HNSW misses the only matching vector inserted after 100 identical vectors.
 testo query::simple::with_similarity_hnsw_repeated_vectors::hnsw_finds_a_distinct_match_beyond_the_search_breadth
 
@@ -255,6 +276,15 @@ testo chunk::embed_input_limit::an_explicit_limit_cuts_the_text_before_it_is_sen
 testo chunk::embed_input_limit::an_ollama_refusal_is_cut_to_the_reported_limit
 # Go has no `create_` mutation, only `add_`; Rust still takes `create_` and answers under the name it was asked by.
 testo mutation::add::simple::a_create_mutation_answers_under_its_own_name
+# Rust records `@branchable` in a collection's definition, so a `@branchable`
+# schema's IDs differ from Go's, whose definition block has no such entry (#4291);
+# a peer that syncs only the block could not otherwise tell a branchable
+# collection from a flat one.
+testo collection_version::updates::add::branchable::branchable_collection_add_new_field_should_update_collection_definition
+testo collection_version::updates::replace::branchable::col_version_update_replace_is_branchable_updating_from_true_to_false_errors
+testo net::sync::collection_version::branchable_definition::a_peer_that_only_syncs_a_branchable_definition_holds_it_branchable
+testo query::commits::branchables::simple::query_commits_branchables_with_all_fields
+testo query::commits::branchables::field_id::query_commits_branchables_with_field_name_filter
 # Rust's indexed filter update decides on the documents its whole filter matches; Go reports a transaction conflict for a concurrent write of a document the index names and the filter rejects.
 testo index::update_filter_candidates::two_indexed_filter_updates_of_different_documents_both_commit
 testo index::update_filter_candidates::indexed_filter_updates_of_different_documents_all_commit
@@ -271,3 +301,15 @@ testo query::commits::with_status::branchable_collection_commits_have_no_status
 testo query::commits::with_status::commit_status_introspects_as_an_enum
 # Go v1.2.0 has no JSON CRDT type (`@crdt(type: json)` is refused as an invalid CRDTType), so it cannot create the schema; Rust merges JSON per path.
 testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch
+# Go ignores `order` on a nested `links`/`heads` selection in `_version` (ASC and DESC come back in the same
+# order); Rust honours it.
+testo query::simple::with_version_nested::version_orders_a_nested_selection_and_names_its_type
+# Go names a commit signature's `__typename` "signature", not its schema type `Signature`; Rust returns the type name.
+testo query::simple::with_version_nested::version_renders_the_commit_signature
+# Go's viewNode.Value copies each child with convertBetweenMaps, dropping the Hidden flag groupNode.Next sets, so a view over a GROUP window returns the rows outside it; Rust returns only the window.
+testo view::query_arguments::view_group_window_is_applied_once
+# Go reports a peer's synced patch of a materialized view as materialized (IsMaterialized true), though the peer holds no cached rows for it; Rust marks every synced view version non-materialized, because materialization is local state and is not carried in the block.
+testo net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized
+# Go also lists a parent as an orphan when its child's foreign key is indexed only
+# as the first field of a composite index, so John comes back twice; Rust once.
+testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans

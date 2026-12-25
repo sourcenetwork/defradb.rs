@@ -16,6 +16,7 @@
 use std::sync::Arc;
 
 use identity::Did;
+use rapidhash::RapidHashSet;
 use storage::corekv::{Reader, Store, Writer};
 
 use super::settle::MAX_FAILED_SUBMISSIONS;
@@ -25,6 +26,116 @@ use crate::error::{Error, Result};
 use crate::outbox::{OwedAuthority, OwedState};
 use crate::pending::PendingRegistration;
 use crate::recovery::RecoveryFact;
+
+pub(super) enum RegistrationMode<'request> {
+    Legacy,
+    View,
+    Bound(
+        &'request [crate::ViewRegistrationAttempt],
+        &'request dyn crate::ViewRegistrationDispatch,
+    ),
+}
+
+impl ExternalDocumentAcp {
+    pub(super) async fn register_batch_with_recovery(
+        &self,
+        identity: &Did,
+        objects: &[crate::AcpObject<'_>],
+        mode: RegistrationMode<'_>,
+    ) -> (
+        crate::ViewRegistrationAnswer,
+        Vec<crate::ViewRegistrationHandoff>,
+    ) {
+        let owner = self.provider.canonical_actor(identity);
+        let facts: Vec<RecoveryFact> = objects
+            .iter()
+            .map(|object| {
+                RecoveryFact::registered(
+                    object.policy_id,
+                    object.resource,
+                    object.object_id,
+                    owner.clone(),
+                )
+            })
+            .collect();
+        if let Err(error) = self.recovery_prepare(&facts).await {
+            return (
+                crate::ViewRegistrationAnswer {
+                    result: Err(crate::RegistrationFailure::new(0, error).into()),
+                    created: Vec::new(),
+                    unattributed: Vec::new(),
+                    receipts: Vec::new(),
+                },
+                Vec::new(),
+            );
+        }
+        let view = !matches!(mode, RegistrationMode::Legacy);
+        let (sent, handoffs) = match mode {
+            RegistrationMode::Bound(attempts, dispatch) => {
+                self.provider
+                    .register_bound_view_objects(identity, objects, attempts, dispatch)
+                    .await
+            }
+            RegistrationMode::View => (
+                self.provider.register_view_objects(identity, objects).await,
+                Vec::new(),
+            ),
+            RegistrationMode::Legacy => (
+                crate::ViewRegistrationAnswer {
+                    result: self.provider.register_objects(identity, objects).await,
+                    created: Vec::new(),
+                    unattributed: Vec::new(),
+                    receipts: Vec::new(),
+                },
+                Vec::new(),
+            ),
+        };
+        if view {
+            let created: RapidHashSet<_> = sent.created.iter().copied().collect();
+            let unattributed: RapidHashSet<_> = sent.unattributed.iter().copied().collect();
+            let answers: Vec<_> = facts
+                .iter()
+                .enumerate()
+                .filter_map(|(index, fact)| {
+                    if sent.result.is_ok() {
+                        // Every object is usable, even when the call did not create it.
+                        Some((fact, true))
+                    } else if unattributed.contains(&index) {
+                        None
+                    } else {
+                        Some((fact, created.contains(&index)))
+                    }
+                })
+                .collect();
+            self.recovery_answered(&answers).await;
+            return (sent, handoffs);
+        }
+        // The objects before a failure are registered. After a refusal the
+        // rest are not: the one refused, and the ones after it that were not
+        // tried. A provider that could not be reached may have taken the
+        // one it stopped at and every one after it, so their intents stay.
+        let (registered, answered) = match &sent.result {
+            Ok(()) => (facts.len(), facts.len()),
+            Err(Error::Registration(failure)) => {
+                let answered = if matches!(failure.error, Error::ProviderUnavailable(_)) {
+                    failure.index
+                } else {
+                    facts.len()
+                };
+                (failure.index, answered)
+            }
+            Err(Error::ProviderUnavailable(_)) => (0, 0),
+            Err(_) => (0, facts.len()),
+        };
+        let answers: Vec<(&RecoveryFact, bool)> = facts[..answered.min(facts.len())]
+            .iter()
+            .enumerate()
+            .map(|(index, fact)| (fact, index < registered))
+            .collect();
+        self.recovery_answered(&answers).await;
+        (sent, handoffs)
+    }
+}
 
 pub(super) trait RegistrationChange: FnOnce(&mut PendingRegistration) {}
 
@@ -53,12 +164,19 @@ pub(super) enum SettleError {
     /// marker is never parked for a lookup. A `Refused` record is staged
     /// again first, so a later staged-only pass retries it.
     Lookup(Error),
+    /// What the registration follows is not settled yet (`held.rs`):
+    /// nothing was submitted. `sendable` when another pass may settle that;
+    /// otherwise what settles it wakes the drainer.
+    Held { error: Error, sendable: bool },
 }
 
 impl SettleError {
     pub(super) fn into_error(self) -> Error {
         match self {
-            Self::Provider(error) | Self::Cleanup(error) | Self::Lookup(error) => error,
+            Self::Provider(error)
+            | Self::Cleanup(error)
+            | Self::Lookup(error)
+            | Self::Held { error, .. } => error,
         }
     }
 }
@@ -92,26 +210,68 @@ impl ExternalDocumentAcp {
         owed: &PendingRegistration,
         also: Option<&str>,
     ) -> std::result::Result<(), SettleError> {
-        if let Some(held) = self.pending_cleanup_held(owed) {
-            return self.finish_accepted_cleanup(owed, held).await;
-        }
-        if owed.create_refused() {
-            return self.parked_create_outcome(owed).await;
-        }
-        self.register_and_clear(owed, also).await
+        self.settle_counted(owed, also, &mut 0).await
     }
 
-    async fn register_and_clear(
+    /// [`Self::settle_outcome`], adding to `settled` every registration it
+    /// settled: `owed`, and those it follows, also when `owed` then fails.
+    pub(super) async fn settle_counted(
+        &self,
+        owed: &PendingRegistration,
+        also: Option<&str>,
+        settled: &mut u64,
+    ) -> std::result::Result<(), SettleError> {
+        if let Some(outcome) = self.settled_already(owed).await {
+            *settled += u64::from(outcome.is_ok());
+            return outcome;
+        }
+        let registered = self.held_by_provider(owed).await?;
+        if !registered {
+            self.settle_awaited(owed, settled).await?;
+        }
+        self.send_and_clear(owed, also, registered).await?;
+        *settled += 1;
+        Ok(())
+    }
+
+    /// [`Self::settle_outcome`] of a registration that follows nothing owed
+    /// any more.
+    pub(super) async fn settle_ready(
         &self,
         owed: &PendingRegistration,
         also: Option<&str>,
     ) -> std::result::Result<(), SettleError> {
-        let registered = match self
+        if let Some(outcome) = self.settled_already(owed).await {
+            return outcome;
+        }
+        let registered = self.held_by_provider(owed).await?;
+        self.send_and_clear(owed, also, registered).await
+    }
+
+    /// What `owed` comes to when it is not sent any more.
+    async fn settled_already(
+        &self,
+        owed: &PendingRegistration,
+    ) -> Option<std::result::Result<(), SettleError>> {
+        if let Some(held) = self.pending_cleanup_held(owed) {
+            return Some(self.finish_accepted_cleanup(owed, held).await);
+        }
+        if owed.create_refused() {
+            return Some(self.parked_create_outcome(owed).await);
+        }
+        None
+    }
+
+    async fn held_by_provider(
+        &self,
+        owed: &PendingRegistration,
+    ) -> std::result::Result<bool, SettleError> {
+        match self
             .provider
             .is_doc_registered(&owed.policy_id, &owed.resource_name, &owed.doc_id)
             .await
         {
-            Ok(registered) => registered,
+            Ok(registered) => Ok(registered),
             Err(error)
                 if !matches!(error, Error::ProviderUnavailable(_))
                     && is_error_retryable_for_registration(&error) =>
@@ -119,15 +279,23 @@ impl ExternalDocumentAcp {
                 self.restage_refused(owed)
                     .await
                     .map_err(SettleError::Lookup)?;
-                return Err(SettleError::Lookup(error));
+                Err(SettleError::Lookup(error))
             }
             Err(error) => {
                 self.note_failure(owed, &error)
                     .await
                     .map_err(SettleError::Provider)?;
-                return Err(SettleError::Provider(error));
+                Err(SettleError::Provider(error))
             }
-        };
+        }
+    }
+
+    async fn send_and_clear(
+        &self,
+        owed: &PendingRegistration,
+        also: Option<&str>,
+        registered: bool,
+    ) -> std::result::Result<(), SettleError> {
         let submitted = async {
             let held = registered
                 || match owed.submit(self.registrar(owed, also)?.as_ref()).await {
@@ -251,6 +419,10 @@ impl ExternalDocumentAcp {
         let ours = !held || self.owned_by_creator(owed).await?;
         self.clear(owed, ours).await?;
         self.object_changed(&owed.policy_id, &owed.resource_name, &owed.doc_id);
+        // No pass was going to come back for what follows a parked one.
+        if owed.state != OwedState::Staged {
+            self.wake.wake_now();
+        }
         Ok(())
     }
 

@@ -6,14 +6,12 @@
 use acp::{DocumentACP as _, DocumentPermission, Identity};
 use defra_node::{Node, QueryRequest};
 
-use super::switching::{
-    certify, eventually, listing, pair, paired_devices, until_settled, vera, PICKED,
-};
+use super::switching::{certify, eventually, pair, paired_devices, until_settled, vera};
 use super::STRANGER;
 
 /// A book's author is an `author` the creator must be allowed to publish
 /// for, and a reader of that author reads the book.
-const LIBRARY: &str = "\
+pub(super) const LIBRARY: &str = "\
 name: library
 resources:
   - name: author
@@ -52,7 +50,7 @@ resources:
       create: author->publish
 ";
 
-fn library(policy: &str) -> String {
+pub(super) fn library(policy: &str) -> String {
     format!(
         r#"
         type Author @policy(id: "{policy}", resource: "author") {{
@@ -66,14 +64,14 @@ fn library(policy: &str) -> String {
     )
 }
 
-fn add(collection: &str, input: &str, creator: &identity::Did) -> QueryRequest {
+pub(super) fn add(collection: &str, input: &str, creator: &identity::Did) -> QueryRequest {
     QueryRequest::new(format!(
         "mutation {{ add_{collection}(input: {{{input}}}) {{ _docID }} }}"
     ))
     .with_identity(Some(creator.clone()))
 }
 
-fn created(response: defra_node::QueryResponse, collection: &str) -> String {
+pub(super) fn created(response: defra_node::QueryResponse, collection: &str) -> String {
     assert!(!response.has_errors(), "{:?}", response.errors);
     response.data.expect("data")[format!("add_{collection}")][0]["_docID"]
         .as_str()
@@ -120,9 +118,10 @@ fn a_gated_create_on_a_backup_settles_with_its_relationships_after_a_take_over()
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let mut pairing = pair();
-        let deployment = listing(&[&pairing[0].key, &pairing[1].key])
-            .deal(PICKED)
-            .expect("deployment");
+        let deployment = super::home::deal(&[
+            (&pairing[0].key, directories[0].path()),
+            (&pairing[1].key, directories[1].path()),
+        ]);
         let [laptop, phone] = paired_devices(
             [directories[0].path(), directories[1].path()],
             &mut pairing,
@@ -210,7 +209,7 @@ fn a_gated_create_on_a_backup_settles_with_its_relationships_after_a_take_over()
         drop(laptop);
         let change = until_settled(|| vera(&phone).takeover_change()).await;
         phone
-            .take_over_embedded_vera(deployment.keys().clone(), certify(change))
+            .take_over_embedded_vera(certify(change))
             .await
             .expect("take-over");
         eventually("the phone settles the book", || async {

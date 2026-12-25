@@ -21,7 +21,7 @@ where
         let mut count = 0u64;
         match self
             .store()
-            .iterate_nodes(|_| {
+            .iterate_nodes(&mut |_| {
                 count += 1;
                 if count < wanted {
                     Ok(())
@@ -50,7 +50,7 @@ where
         let sample_bytes = self.params.sample_bytes as usize;
         let seed = self.seed;
         self.store()
-            .iterate_nodes(|node| {
+            .iterate_nodes(&mut |node| {
                 let sample = reservoir.get_or_insert_with(|| {
                     dimensions = node.vector.len();
                     Reservoir::new(dimensions, sample_bytes, seed)
@@ -103,6 +103,12 @@ where
             };
             self.graph_insert(&trained, &mut graph, &mut sizes, id, &node.vector)
                 .await?;
+            // The node's vector is the document's from here on, so the copy
+            // the untrained scan needed is dropped now that the graph ranks
+            // by codes and re-ranks from the document.
+            if self.nodes_hold_no_vector() && !node.vector.is_empty() {
+                self.write_node(id, Vec::new()).await?;
+            }
         }
         self.put_graph_state(&graph).await?;
         // Written last: an insert reads this to decide the index is trained.
@@ -124,7 +130,7 @@ where
         }
         let mut best: Option<(f64, NodeId)> = None;
         self.store()
-            .iterate_nodes(|node| {
+            .iterate_nodes(&mut |node| {
                 let distance = squared_euclidean(&mean, &node.vector);
                 if best.is_none_or(|(nearest, _)| distance < nearest) {
                     best = Some((distance, node.id));

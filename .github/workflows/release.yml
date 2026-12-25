@@ -18,21 +18,34 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             platform: linux_amd64
+            goos: linux
+            goarch: amd64
             runner: '["ubuntu-latest"]'
           - target: aarch64-unknown-linux-gnu
             platform: linux_arm64
+            goos: linux
+            goarch: arm64
             runner: '["self-hosted", "Linux", "ARM64"]'
           - target: x86_64-apple-darwin
             platform: darwin_amd64
+            goos: darwin
+            goarch: amd64
             runner: '["self-hosted", "macOS", "ARM64", "studio"]'
           - target: aarch64-apple-darwin
             platform: darwin_arm64
+            goos: darwin
+            goarch: arm64
             runner: '["self-hosted", "macOS", "ARM64", "studio"]'
     steps:
       - uses: actions/checkout@v7
 
       # rust-toolchain.toml pins the toolchain cargo runs here; add the target to that one.
       - run: rustup target add ${{ matrix.target }}
+
+      - uses: actions/setup-go@v7
+        with:
+          # tools/go-convert declares the pin's own `go 1.26.10`.
+          go-version: '1.26.10'
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -83,12 +96,23 @@ jobs:
           cargo build --release -p cli --target ${{ matrix.target }}
           --no-default-features --features release-full
 
+      - name: Build Go converter
+        working-directory: tools/go-convert
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          go build -trimpath \
+            -o "$GITHUB_WORKSPACE/target/${{ matrix.target }}/release/defradb-convert" \
+            ./cmd/defradb-convert
+
       - name: Package
         shell: bash
         run: |
           TAG="${GITHUB_REF_NAME}"
           ARCHIVE="defradb_${TAG}_${{ matrix.platform }}.tar.gz"
-          tar czf "${ARCHIVE}" -C "target/${{ matrix.target }}/release" defradb
+          tar czf "${ARCHIVE}" -C "target/${{ matrix.target }}/release" defradb defradb-convert
           echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v7
@@ -130,7 +154,10 @@ jobs:
         run: cargo install wasm-pack
 
       - name: Build WASM
-        run: CARGO_PROFILE_RELEASE_OPT_LEVEL=z wasm-pack build crates/surfaces/wasm --release --target web --out-dir ../../../pkg/wasm
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: --cfg getrandom_backend="wasm_js" -C target-feature=+simd128 -C opt-level=z
+        run: wasm-pack build crates/surfaces/wasm --release --target web --out-dir ../../../pkg/wasm
 
       - name: Package
         run: |

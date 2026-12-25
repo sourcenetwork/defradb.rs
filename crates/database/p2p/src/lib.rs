@@ -16,6 +16,7 @@
 
 pub mod access;
 pub mod ack_scope;
+mod dyn_transport;
 pub mod error;
 mod explicit_replay;
 #[cfg(feature = "kms")]
@@ -70,6 +71,7 @@ pub use signing::sign_with_transport;
 pub use topics::{DefraTopic, DOC_SYNC_TOPIC, ENCRYPTION_TOPIC, SYNC_BRANCHABLE_TOPIC};
 
 // Re-export transport types
+pub use dyn_transport::{DynResponseToken, DynTransport};
 pub use transport::{
     InboundClassSnapshot, P2PTransport, PeerConnectionInfo, PeerFetchStats, TransportEvent,
 };

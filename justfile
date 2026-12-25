@@ -428,6 +428,22 @@ setup-go-defradb:
     "$bin" version --format json
     echo "go defradb: $bin"
 
+# The Go converter's test fixtures: a Go node at the pinned baseline is started,
+# filled, stopped cleanly and archived with its keys, and the converter is run
+# over each archive. Writes tools/go-convert/fixtures, which is committed; run it
+# after changing the converter's output and commit the result.
+[doc("Regenerate tools/go-convert/fixtures from the pinned Go node.")]
+[group('setup')]
+convert-fixtures:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="{{ go_root }}/bin:$PATH"
+    DEFRA_GO_BINARY="${DEFRA_GO_BINARY:-{{ go_defradb_dir }}/defradb}"
+    export DEFRA_GO_BINARY
+    [ -x "$DEFRA_GO_BINARY" ] \
+        || { echo "error: no Go defradb at $DEFRA_GO_BINARY; run 'just setup-go-defradb'" >&2; exit 1; }
+    tools/go-convert/fixtures.sh "$@"
+
 [doc("Build the Go fixture for action-listing scenarios at the pinned baseline.")]
 [group('setup')]
 setup-go-action-gate:
@@ -552,15 +568,17 @@ build-release:
 build-fast:
     cargo build --profile release-fast -p cli
 
-# Browser client, via wasm-pack, into pkg/wasm. The opt-level override
-# matches CI's `Build WASM` step; without it the local artifact differs.
+# Browser client, via wasm-pack, into pkg/wasm. Matches CI's `Build WASM` step.
 #
-# The wasm rustflags (simd128, and getrandom's browser backend) come from
-# .cargo/config.toml. Setting RUSTFLAGS here would replace that table, not add
-# to it, and the build would fail on getrandom.
+# The base wasm32 rustflags (getrandom's browser backend and simd128) live in
+# .cargo/config.toml for `cargo test`. Setting
+# CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS here replaces that table, so it
+# carries both base flags plus `-C opt-level=z` so every wasm32 unit builds at
+# `z` despite the native `[profile.release.package.*]` overrides in Cargo.toml.
 [group('build')]
 build-wasm:
     CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='--cfg getrandom_backend="wasm_js" -C target-feature=+simd128 -C opt-level=z' \
         wasm-pack build crates/surfaces/wasm --release --target web --out-dir ../../../pkg/wasm
 
 [doc("Build the browser client and serve the local playground.")]
@@ -661,7 +679,7 @@ test-crate crate *args:
 test-features:
     cargo nextest run -p telemetry --cargo-profile {{ profile }} --features otlp
     cargo nextest run -p cli --cargo-profile {{ profile }} --features otel --test telemetry_dedup
-    cargo nextest run -p defra-node --cargo-profile {{ profile }} --features p2p
+    cargo nextest run -p defra-node --cargo-profile {{ profile }} --features p2p,pinc-hub
 
 # The WASM lens modules in tools/lenses that integration tests load. The
 # target dir is pinned because the tests read tools/lenses/target whatever
@@ -787,7 +805,7 @@ lint-code-shape mode='native':
 [group('check')]
 lint: lint-all-targets
     cargo clippy -p integration-test --features generator --bin gen_scenarios --tests -- -D warnings
-    CLIPPY_CONF_DIR=.github/clippy/data-path cargo clippy --lib --no-deps -p storage -p datastore -p blockstore -p crdt -p defra-core -p query -p db -p acp -p zanzibar -p lens -p kms -p events -- -A clippy::all -D clippy::disallowed_methods
+    CLIPPY_CONF_DIR=.github/clippy/data-path cargo clippy --lib --no-deps --features db/p2p -p storage -p datastore -p blockstore -p crdt -p defra-core -p query -p db -p acp -p zanzibar -p lens -p kms -p events -- -A clippy::all -D clippy::disallowed_methods
     CLIPPY_CONF_DIR=.github/clippy/edge cargo clippy --lib --no-deps --workspace --exclude edge -- -A clippy::all -D clippy::disallowed_methods
     cargo clippy -p cli --no-default-features --features release-full --all-targets -- -D warnings
     cargo clippy -p cli --no-default-features --all-targets -- -D warnings
@@ -802,6 +820,7 @@ lint: lint-all-targets
     cargo clippy -p cli --features model-trace --all-targets -- -D warnings
     cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings
     cargo clippy -p defra-node --no-default-features --features native,p2p --all-targets -- -D warnings
+    cargo clippy -p defra-pinc --lib -- -D warnings
     cargo clippy -p ffi --no-default-features --features native,p2p --all-targets -- -D warnings
     cargo clippy -p ffi --no-default-features --features native --all-targets -- -D warnings
     cargo test -p ffi --no-default-features --features native --lib
@@ -831,10 +850,8 @@ lint-wasm:
     cargo clippy -p defra-wasm --target wasm32-unknown-unknown --no-default-features --all-targets -- -D warnings
 
 # Docs must build without warnings; a broken intra-doc link fails CI.
-# rustdoc's own landing page (--enable-index-page) is nightly-only, so the
-# recipe writes target/doc/index.html itself, one link per workspace crate,
-# from cargo metadata so dependency pages an earlier plain `cargo doc` left in
-# target/doc stay out of it.
+# rustdoc's own landing page is nightly-only, so the recipe writes
+# target/doc/index.html with rustdoc's generated stylesheet and layout.
 [doc("Build docs with warnings denied (broken links fail CI), plus an index.")]
 [group('check')]
 doc:
@@ -842,9 +859,38 @@ doc:
     set -euo pipefail
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --keep-going
     dir="${CARGO_TARGET_DIR:-{{ root }}/target}/doc"
+    stylesheet() {
+        sed -nE "s|.*href=\"\.\./static\.files/($1-[[:alnum:]_-]+\.css)\".*|\1|p" "$dir/defra_core/index.html"
+    }
+    normalize=$(stylesheet normalize)
+    rustdoc=$(stylesheet rustdoc)
+    noscript=$(stylesheet noscript)
+    for stylesheet in "$normalize" "$rustdoc" "$noscript"; do
+        if [ -z "$stylesheet" ] || [ ! -f "$dir/static.files/$stylesheet" ]; then
+            echo "error: required rustdoc stylesheets not found under $dir/static.files" >&2
+            exit 1
+        fi
+    done
     {
-        echo '<!doctype html><meta charset="utf-8"><title>defradb.rs crates</title>'
-        echo '<h1>defradb.rs crates</h1><ul>'
+        echo '<!DOCTYPE html>'
+        echo '<html lang="en"><head><meta charset="utf-8">'
+        echo '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
+        echo '<meta name="generator" content="rustdoc">'
+        echo '<title>DefraDB crates - Rust</title>'
+        echo "<link rel=\"stylesheet\" href=\"static.files/$normalize\">"
+        echo "<link rel=\"stylesheet\" href=\"static.files/$rustdoc\">"
+        echo "<link rel=\"stylesheet\" href=\"static.files/$noscript\">"
+        echo '</head><body class="rustdoc mod crate">'
+        echo '<a class="skip-main-content" href="#main-content">Skip to main content</a>'
+        echo '<rustdoc-topbar><h2><a href="#">DefraDB crates</a></h2></rustdoc-topbar>'
+        echo '<nav class="sidebar"><div class="sidebar-crate"><h2><a href="#">DefraDB</a>'
+        echo '<span class="version">workspace</span></h2></div>'
+        echo '<div class="sidebar-elems"><ul class="block"><li><a href="index.html">Crates</a></li></ul></div></nav>'
+        echo '<div class="sidebar-resizer" title="Drag to resize sidebar"></div>'
+        echo '<main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1">'
+        echo '<div class="main-heading"><h1>DefraDB crates</h1></div>'
+        echo '<p>API documentation for the DefraDB Rust workspace.</p>'
+        echo '<h2 class="section-header">Workspace crates</h2><ul class="all-items">'
         cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[].targets[] | select(.kind | any(. != "test" and . != "bench" and . != "example" and . != "custom-build")) | .name | gsub("-"; "_")' \
             | sort -u \
@@ -853,7 +899,7 @@ doc:
                     echo "<li><a href=\"$name/index.html\">$name</a></li>"
                 fi
             done
-        echo '</ul>'
+        echo '</ul></section></div></main></body></html>'
     } > "$dir/index.html"
     echo "docs: $dir/index.html"
 

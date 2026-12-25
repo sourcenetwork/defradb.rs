@@ -127,6 +127,11 @@ where
     where
         F: InvalidateCallback<K>,
     {
+        self.invalidate_dyn(&matches)
+    }
+
+    #[inline(never)]
+    fn invalidate_dyn(&self, matches: &dyn InvalidateCallback<K>) -> usize {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let stale: Vec<K> = self.entries.keys().filter(|key| matches(key)).collect();
         stale

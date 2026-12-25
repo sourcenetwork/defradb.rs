@@ -11,7 +11,9 @@ pub type Result<Value, Error = ProviderError> = std::result::Result<Value, Error
 
 pub use acp::PolicyNonce;
 pub use dac::VeraDocumentACP;
-pub use foreign::{ForeignHome, ForeignPolicies, ForeignPolicyClaims};
+#[cfg(not(target_arch = "wasm32"))]
+pub use foreign::ForeignHome;
+pub use foreign::{ForeignPolicies, ForeignPolicyClaims};
 pub use provider::{
     owed_request_digest, AcpLightClientStatus, ActorRelationshipQuery, AssignmentPosition,
     AssignmentQuery, CertifiedAssignments, ObjectRegistration, OwedCall, OwedRequestOutcome,
