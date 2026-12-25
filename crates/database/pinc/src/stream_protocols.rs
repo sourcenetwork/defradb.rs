@@ -142,7 +142,7 @@ impl StreamProtocol {
                 pinc::MAX_TAG
             ));
         }
-        if self.tag.starts_with(RESERVED_TAG_PREFIX) || services::lookup(self.tag).is_some() {
+        if self.is_taken_tag() {
             return refuse(format!(
                 "is in Defra's reserved {} namespace",
                 String::from_utf8_lossy(RESERVED_TAG_PREFIX)
@@ -167,6 +167,15 @@ impl StreamProtocol {
             ));
         }
         Ok(())
+    }
+
+    /// A tag Defra owns: its own service tags, another tag in the reserved
+    /// namespace, or a reserved tag it serves as an embedder protocol.
+    fn is_taken_tag(&self) -> bool {
+        if !self.tag.starts_with(RESERVED_TAG_PREFIX) {
+            return services::lookup(self.tag).is_some();
+        }
+        self.tag != services::STREAM_PIECES
     }
 
     fn service(&self) -> Service {

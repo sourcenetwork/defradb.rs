@@ -40,6 +40,8 @@ pub const STREAM_SE_QUERY: &[u8] = b"/defra-pinc/se-query/0.1";
 pub const STREAM_CAR: &[u8] = b"/defra-pinc/car/0.1";
 /// A topic message carried directly between two peers with no hub.
 pub const STREAM_GOSSIP: &[u8] = b"/defra-pinc/gossip/0.1";
+/// A peer asks for part of the pieces of a large Blob value.
+pub const STREAM_PIECES: &[u8] = b"/defra-pinc/pieces/0.1";
 
 /// The general message limit, as on the other transports.
 pub const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;

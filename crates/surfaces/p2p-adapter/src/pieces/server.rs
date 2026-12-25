@@ -1,0 +1,200 @@
+//! The answer side of the pinc pieces stream protocol.
+
+use std::sync::Arc;
+
+use acp::Identity;
+use defra_core::{BlobValue, Block, CrdtDelta, ListRoot};
+use p2p::access::{
+    BlockAcpMeta, BlockClass, BlockClassifier, LateBoundServeAcp, ReplicatorRegistry,
+};
+use p2p::transport::PeerId;
+use regolith::sync::OnceCell;
+use storage::stores::piece_layout::CAP;
+use storage::stores::piece_range::{RangeError, ValueRange};
+use storage::stores::piece_store::PieceError;
+
+use super::message::{PieceReply, PieceRequest, Want};
+
+pub struct PieceServer {
+    db: Arc<db::DB>,
+    classifier: Arc<dyn BlockClassifier>,
+    serve: Arc<LateBoundServeAcp>,
+    replicators: Arc<OnceCell<Arc<ReplicatorRegistry>>>,
+}
+
+impl PieceServer {
+    pub fn new(
+        db: Arc<db::DB>,
+        classifier: Arc<dyn BlockClassifier>,
+        serve: Arc<LateBoundServeAcp>,
+        replicators: Arc<OnceCell<Arc<ReplicatorRegistry>>>,
+    ) -> Self {
+        Self {
+            db,
+            classifier,
+            serve,
+            replicators,
+        }
+    }
+
+    pub async fn answer(&self, peer: &PeerId, request: PieceRequest) -> PieceReply {
+        let PieceRequest {
+            doc_id,
+            block,
+            want,
+        } = request;
+        let pool_db = Arc::clone(&self.db);
+        let classifier = Arc::clone(&self.classifier);
+        let loaded = workers::run_on(
+            self.db.pool(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                let txn = pool_db.new_txn(true).await.ok()?;
+                let data = match txn.blockstore() {
+                    Ok(blockstore) => blockstore.get(&block.to_bytes()).await.ok().flatten(),
+                    Err(_) => None,
+                };
+                let _ = txn.discard();
+                let data = data?;
+                let BlockClass::Data(meta) = classifier.classify(&block, &data).await else {
+                    return None;
+                };
+                Some((meta, data.to_vec()))
+            },
+        )
+        .await;
+        let Ok(Some((meta, data))) = loaded else {
+            return refused(&doc_id);
+        };
+        if !meta.doc_ids.contains(&doc_id) {
+            return refused(&doc_id);
+        }
+        let Some(registry) = self.replicators.get() else {
+            return refused(&doc_id);
+        };
+        let Some(serve) = self.serve.get() else {
+            return refused(&doc_id);
+        };
+        let full_replicator = registry.is_replicator(&meta.collection_id, peer.as_str())
+            && !registry.is_filtered_replicator(&meta.collection_id, peer.as_str());
+        let allowed = if full_replicator {
+            true
+        } else {
+            let identity = match serve.resolver.resolve(peer).await {
+                Some(did) => Identity::Authenticated(did),
+                None => Identity::Anonymous,
+            };
+            // The gate allows a block readable through any of its documents.
+            let narrowed = BlockAcpMeta {
+                doc_ids: vec![doc_id.clone()],
+                ..meta
+            };
+            serve.gate.may_read(&identity, &narrowed).await
+        };
+        if !allowed {
+            return refused(&doc_id);
+        }
+        let pool_db = Arc::clone(&self.db);
+        let served = workers::run_on(
+            self.db.pool(),
+            workers::Target::LeastLoaded,
+            move || async move { answer_stored(&pool_db, &doc_id, &data, want).await },
+        )
+        .await;
+        match served {
+            Ok(reply) => reply,
+            Err(error) => {
+                tracing::warn!(%error, "pieces storage work did not finish");
+                PieceReply::Missing
+            }
+        }
+    }
+}
+
+/// Every refusal before the value is reached carries the same text.
+fn refused(doc_id: &str) -> PieceReply {
+    PieceReply::Refused(format!("document not found or not authorized: {doc_id}"))
+}
+
+fn pieces_root(data: &[u8]) -> Option<ListRoot> {
+    let block = Block::from_dag_cbor(data).ok()?;
+    let CrdtDelta::Lww(delta) = block.delta else {
+        return None;
+    };
+    BlobValue::from_cbor(&delta.data).ok()?.pieces_root()
+}
+
+async fn answer_stored(db: &Arc<db::DB>, doc_id: &str, data: &[u8], want: Want) -> PieceReply {
+    let Some(root) = pieces_root(data) else {
+        return PieceReply::Missing;
+    };
+    let txn = match db.new_txn(true).await {
+        Ok(txn) => txn,
+        Err(error) => {
+            tracing::warn!(%error, "pieces ownership read did not open");
+            return PieceReply::Missing;
+        }
+    };
+    let owned = match txn.systemstore() {
+        Ok(systemstore) => match db::docid::map::owns_pieces(&systemstore, &root, doc_id).await {
+            Ok(owned) => owned,
+            Err(error) => {
+                tracing::warn!(%error, "pieces ownership read failed");
+                false
+            }
+        },
+        Err(error) => {
+            tracing::warn!(%error, "pieces ownership view did not open");
+            false
+        }
+    };
+    let _ = txn.discard();
+    if !owned {
+        return PieceReply::Missing;
+    }
+    let store = db.piece_store().clone();
+    let list = match store.get_list(root).await {
+        Ok(Some(list)) => list,
+        Ok(None) => return PieceReply::Missing,
+        Err(error) => return storage_failure(error),
+    };
+    match want {
+        Want::List => PieceReply::Bytes(list.encode()),
+        Want::Stored { start, end } => {
+            let size = list.total_len();
+            let Some(len) = end.checked_sub(start) else {
+                return PieceReply::BadRange { size };
+            };
+            if len == 0 || end > size || len > CAP as u64 {
+                return PieceReply::BadRange { size };
+            }
+            match ValueRange::new(store, list).read(start, len).await {
+                Ok(bytes) => PieceReply::Bytes(bytes),
+                Err(error) => storage_failure(error),
+            }
+        }
+    }
+}
+
+/// A missing piece or list is the peer's answer; any other storage failure is
+/// logged and still answers nothing is held.
+fn storage_failure(error: storage::Error) -> PieceReply {
+    if is_missing(&error) {
+        return PieceReply::Missing;
+    }
+    tracing::warn!(%error, "pieces storage read failed");
+    PieceReply::Missing
+}
+
+fn is_missing(error: &storage::Error) -> bool {
+    match error {
+        storage::Error::Piece(cause) => matches!(
+            cause.cause(),
+            PieceError::MissingList { .. } | PieceError::MissingPart { .. }
+        ),
+        storage::Error::Range(cause) => {
+            matches!(cause.cause(), RangeError::MissingPiece { .. })
+        }
+        _ => false,
+    }
+}

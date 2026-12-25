@@ -1,0 +1,486 @@
+use std::sync::Arc;
+
+use acp::Identity;
+use async_trait::async_trait;
+use db::{AutoCommitMutator, DB};
+use defra_core::{BlobValue, CrdtDelta, ListRoot, RequestContext};
+use document::{Document, NormalValue};
+use p2p::access::{BlockAcpMeta, BlockReadGate, LateBoundServeAcp, ReplicatorRegistry, ServeAcp};
+use p2p::peer_identity::PeerIdentityResolver;
+use p2p::transport::PeerId;
+use p2p::{ReplicationFilter, ReplicationFilters, ReplicatorInfo};
+use query::mutator::DocMutator;
+use regolith::sync::{Mutex, OnceCell};
+use storage::keys::PieceOwnerKey;
+use storage::stores::piece_layout::CAP;
+use storage::RegolithStore;
+
+use super::{PieceReply, PieceRequest, PieceServer, Want};
+use crate::read_gate::DbBlockClassifier;
+
+const SDL: &str = "type Recording { title: String audio: Blob }";
+const LARGE: usize = 200 * 1024;
+const OWNER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+const PEER: &str = "peer-a";
+const RANGE: u64 = 64 * 1024;
+
+fn peer() -> PeerId {
+    PeerId::new(PEER.to_string())
+}
+
+fn bytes(len: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    (0..len)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as u8
+        })
+        .collect()
+}
+
+fn parsed(sdl: &str) -> schema::CollectionVersion {
+    query::parse_sdl(sdl).unwrap().remove(0)
+}
+
+async fn node() -> Arc<DB> {
+    let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+    db.add_collection(&RequestContext::ambient(), SDL)
+        .await
+        .unwrap();
+    db
+}
+
+struct Created {
+    doc_id: String,
+    audio_block: cid::Cid,
+}
+
+async fn create_recording(db: &Arc<DB>, title: &str, audio: &[u8]) -> Created {
+    let mut doc = Document::new(parsed(SDL));
+    doc.set("title", NormalValue::String(title.to_owned()))
+        .unwrap();
+    doc.set(
+        "audio",
+        NormalValue::Blob(BlobValue::inline(audio.to_vec())),
+    )
+    .unwrap();
+    let created = AutoCommitMutator::new(Arc::clone(db))
+        .create("Recording", doc)
+        .await
+        .unwrap();
+    let commit =
+        defra_core::Block::from_dag_cbor(created.commit_block.as_deref().unwrap()).unwrap();
+    let audio_block = commit
+        .links
+        .unwrap()
+        .into_iter()
+        .find(|link| link.name == "audio")
+        .expect("the composite links its audio field block")
+        .link;
+    Created {
+        doc_id: created.doc_id.to_string(),
+        audio_block,
+    }
+}
+
+async fn stored_block(db: &Arc<DB>, cid: &cid::Cid) -> Vec<u8> {
+    let txn = db.new_txn(true).await.unwrap();
+    let data = txn
+        .blockstore()
+        .unwrap()
+        .get(&cid.to_bytes())
+        .await
+        .unwrap()
+        .unwrap()
+        .to_vec();
+    let _ = txn.discard();
+    data
+}
+
+fn pieces_root_of(block: &[u8]) -> Option<ListRoot> {
+    let block = defra_core::Block::from_dag_cbor(block).ok()?;
+    let CrdtDelta::Lww(delta) = block.delta else {
+        return None;
+    };
+    BlobValue::from_cbor(&delta.data).ok()?.pieces_root()
+}
+
+/// A gate that allows the documents it was told to, and records every question.
+#[derive(Default)]
+struct RecordingGate {
+    readable: Mutex<Vec<String>>,
+    asked: Mutex<Vec<Vec<String>>>,
+}
+
+impl RecordingGate {
+    async fn allow(&self, doc_id: &str) {
+        self.readable.lock().await.push(doc_id.to_string());
+    }
+
+    async fn revoke_all(&self) {
+        self.readable.lock().await.clear();
+    }
+
+    async fn asked(&self) -> Vec<Vec<String>> {
+        self.asked.lock().await.clone()
+    }
+}
+
+#[async_trait]
+impl BlockReadGate for RecordingGate {
+    async fn may_read(&self, _identity: &Identity, meta: &BlockAcpMeta) -> bool {
+        self.asked.lock().await.push(meta.doc_ids.clone());
+        let readable = self.readable.lock().await;
+        meta.doc_ids.iter().any(|id| readable.contains(id))
+    }
+}
+
+struct FixedResolver {
+    did: Option<String>,
+}
+
+#[async_trait]
+impl PeerIdentityResolver for FixedResolver {
+    async fn resolve(&self, _peer: &PeerId) -> Option<identity::Did> {
+        self.did
+            .as_deref()
+            .and_then(|did| identity::Did::new(did).ok())
+    }
+}
+
+struct Harness {
+    db: Arc<DB>,
+    gate: Arc<RecordingGate>,
+    server: PieceServer,
+}
+
+async fn harness(resolver: Option<&str>, replicator: Option<ReplicatorInfo>) -> Harness {
+    let db = node().await;
+    let classifier = DbBlockClassifier::new_arc(Arc::clone(&db));
+    let gate = Arc::new(RecordingGate::default());
+    let serve = Arc::new(LateBoundServeAcp::new());
+    serve.set(ServeAcp {
+        resolver: Arc::new(FixedResolver {
+            did: resolver.map(str::to_owned),
+        }),
+        gate: gate.clone(),
+    });
+    let registry = Arc::new(ReplicatorRegistry::new());
+    if let Some(info) = replicator {
+        registry.set_replicator_info(info);
+    }
+    let replicators = Arc::new(OnceCell::new());
+    assert!(replicators.set(registry).is_ok());
+    let server = PieceServer::new(db.clone(), classifier, serve, replicators);
+    Harness { db, gate, server }
+}
+
+async fn reader_harness() -> Harness {
+    harness(Some(OWNER), None).await
+}
+
+fn refused_text(doc_id: &str) -> PieceReply {
+    PieceReply::Refused(format!("document not found or not authorized: {doc_id}"))
+}
+
+fn request(doc_id: &str, block: cid::Cid, want: Want) -> PieceRequest {
+    PieceRequest::new(doc_id, block, want)
+}
+
+async fn collection_id(db: &Arc<DB>) -> String {
+    db.get_collection("Recording")
+        .unwrap()
+        .unwrap()
+        .collection_id()
+        .to_string()
+}
+
+#[nuclei::test]
+async fn a_reader_gets_the_list_and_every_range_joins_to_the_value() {
+    let h = reader_harness().await;
+    let data = bytes(LARGE);
+    let created = create_recording(&h.db, "talk", &data).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .await;
+    let PieceReply::Bytes(list_bytes) = reply else {
+        panic!("the reader is served the list, got {reply:?}");
+    };
+    let block = stored_block(&h.db, &created.audio_block).await;
+    let root = pieces_root_of(&block).expect("the value names its list");
+    let list = h.db.piece_store().get_list(root).await.unwrap().unwrap();
+    assert_eq!(list_bytes, list.encode());
+
+    let mut joined = Vec::new();
+    let mut start = 0u64;
+    while start < LARGE as u64 {
+        let end = (start + RANGE).min(LARGE as u64);
+        let reply = h
+            .server
+            .answer(
+                &peer(),
+                request(doc_id, created.audio_block, Want::Stored { start, end }),
+            )
+            .await;
+        let PieceReply::Bytes(chunk) = reply else {
+            panic!("the range {start}..{end} is served, got {reply:?}");
+        };
+        assert_eq!(chunk.len() as u64, end - start);
+        joined.extend_from_slice(&chunk);
+        start = end;
+    }
+    assert_eq!(joined, data);
+}
+
+#[nuclei::test]
+async fn a_peer_without_access_is_refused_with_the_same_text() {
+    let h = reader_harness().await;
+    let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
+    let other = create_recording(&h.db, "other", &bytes(LARGE + 7)).await;
+    let doc_id = created.doc_id.as_str();
+    let peer = peer();
+
+    let denied = h
+        .server
+        .answer(&peer, request(doc_id, created.audio_block, Want::List))
+        .await;
+    assert_eq!(denied, refused_text(doc_id));
+
+    let unknown_doc = h
+        .server
+        .answer(
+            &peer,
+            request("no-such-doc", created.audio_block, Want::List),
+        )
+        .await;
+    assert_eq!(unknown_doc, refused_text("no-such-doc"));
+
+    let missing_block = defra_core::block::generate_cid_from_bytes(b"not a stored block").unwrap();
+    let unknown_block = h
+        .server
+        .answer(&peer, request(doc_id, missing_block, Want::List))
+        .await;
+    assert_eq!(unknown_block, refused_text(doc_id));
+
+    h.gate.allow(doc_id).await;
+    let foreign_block = h
+        .server
+        .answer(&peer, request(doc_id, other.audio_block, Want::List))
+        .await;
+    assert_eq!(foreign_block, refused_text(doc_id));
+}
+
+#[nuclei::test]
+async fn a_shared_block_asks_the_gate_about_the_named_document_only() {
+    let h = reader_harness().await;
+    let data = bytes(LARGE);
+    let first = create_recording(&h.db, "first", &data).await;
+    let second = create_recording(&h.db, "second", &data).await;
+    assert_eq!(first.audio_block, second.audio_block);
+    h.gate.allow(&first.doc_id).await;
+    let peer = peer();
+
+    let other = h
+        .server
+        .answer(
+            &peer,
+            request(&second.doc_id, first.audio_block, Want::List),
+        )
+        .await;
+    assert_eq!(other, refused_text(&second.doc_id));
+    assert_eq!(
+        h.gate.asked().await,
+        vec![vec![second.doc_id.clone()]],
+        "the gate is asked about the named document alone"
+    );
+
+    let mine = h
+        .server
+        .answer(&peer, request(&first.doc_id, first.audio_block, Want::List))
+        .await;
+    assert!(matches!(mine, PieceReply::Bytes(_)), "got {mine:?}");
+    assert_eq!(
+        h.gate.asked().await.last().unwrap(),
+        &vec![first.doc_id.clone()]
+    );
+}
+
+#[nuclei::test]
+async fn access_revoked_between_two_requests_refuses_the_second() {
+    let h = reader_harness().await;
+    let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+    let peer = peer();
+    let want = Want::Stored {
+        start: 0,
+        end: RANGE,
+    };
+
+    let first = h
+        .server
+        .answer(&peer, request(doc_id, created.audio_block, want))
+        .await;
+    assert!(matches!(first, PieceReply::Bytes(_)), "got {first:?}");
+
+    h.gate.revoke_all().await;
+    let second = h
+        .server
+        .answer(&peer, request(doc_id, created.audio_block, want))
+        .await;
+    assert_eq!(second, refused_text(doc_id));
+}
+
+#[nuclei::test]
+async fn an_allowed_document_without_an_ownership_record_is_missing() {
+    let h = reader_harness().await;
+    let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+    let block = stored_block(&h.db, &created.audio_block).await;
+    let root = pieces_root_of(&block).expect("the value names its list");
+
+    let txn = h.db.new_txn(false).await.unwrap();
+    txn.systemstore()
+        .unwrap()
+        .delete(&PieceOwnerKey::bytes_for(
+            &root.to_cid().to_string(),
+            doc_id,
+        ))
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .await;
+    assert_eq!(reply, PieceReply::Missing);
+}
+
+#[nuclei::test]
+async fn a_full_replicator_is_served_without_an_identity_and_a_filtered_one_is_not() {
+    let probe = node().await;
+    let collection = collection_id(&probe).await;
+    let data = bytes(LARGE);
+
+    let full = harness(
+        None,
+        Some(ReplicatorInfo::new(PEER, vec![collection.clone()]).unwrap()),
+    )
+    .await;
+    let created = create_recording(&full.db, "talk", &data).await;
+    let doc_id = created.doc_id.as_str();
+    let reply = full
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .await;
+    assert!(matches!(reply, PieceReply::Bytes(_)), "got {reply:?}");
+    assert!(
+        full.gate.asked().await.is_empty(),
+        "a full replicator needs no gate"
+    );
+
+    let mut filters = ReplicationFilters::new();
+    filters.insert(
+        collection.clone(),
+        ReplicationFilter::Acp {
+            relation: "reader".to_string(),
+        },
+    );
+    let filtered = harness(
+        Some(OWNER),
+        Some(ReplicatorInfo::new_with_filters(PEER, vec![collection], filters).unwrap()),
+    )
+    .await;
+    let created = create_recording(&filtered.db, "talk", &data).await;
+    let doc_id = created.doc_id.as_str();
+    let denied = filtered
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .await;
+    assert_eq!(denied, refused_text(doc_id));
+    assert_eq!(filtered.gate.asked().await.len(), 1);
+
+    filtered.gate.allow(doc_id).await;
+    let allowed = filtered
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .await;
+    assert!(matches!(allowed, PieceReply::Bytes(_)), "got {allowed:?}");
+}
+
+#[nuclei::test]
+async fn an_inline_value_is_missing_and_bad_ranges_are_refused() {
+    let h = reader_harness().await;
+    let inline = create_recording(&h.db, "short", &bytes(1024)).await;
+    h.gate.allow(&inline.doc_id).await;
+    let peer = peer();
+    let reply = h
+        .server
+        .answer(
+            &peer,
+            request(&inline.doc_id, inline.audio_block, Want::List),
+        )
+        .await;
+    assert_eq!(reply, PieceReply::Missing);
+
+    let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+    let size = LARGE as u64;
+    let bad = [
+        (1000u64, 1000u64),
+        (5000, 1000),
+        (0, size + 1),
+        (0, CAP as u64 + 1),
+        (size, size + 1),
+    ];
+    for (start, end) in bad {
+        let reply = h
+            .server
+            .answer(
+                &peer,
+                request(doc_id, created.audio_block, Want::Stored { start, end }),
+            )
+            .await;
+        assert_eq!(
+            reply,
+            PieceReply::BadRange { size },
+            "the range {start}..{end} is refused"
+        );
+    }
+}
+
+#[test]
+fn each_message_survives_a_round_trip_and_garbage_is_refused() {
+    let block = defra_core::block::generate_cid_from_bytes(b"block").unwrap();
+    for want in [
+        Want::List,
+        Want::Stored {
+            start: 7,
+            end: 4096,
+        },
+    ] {
+        let request = PieceRequest::new("doc-1", block, want);
+        let bytes = request.encode().unwrap();
+        assert_eq!(PieceRequest::decode(&bytes).unwrap(), request);
+        assert!(PieceRequest::decode(&[0xff; 8]).is_err());
+    }
+    for reply in [
+        PieceReply::Bytes(vec![0, 1, 2, 250]),
+        PieceReply::Refused("document not found or not authorized: doc-1".to_string()),
+        PieceReply::Missing,
+        PieceReply::BadRange { size: 200 * 1024 },
+    ] {
+        let bytes = reply.encode().unwrap();
+        assert_eq!(PieceReply::decode(&bytes).unwrap(), reply);
+        assert!(PieceReply::decode(&[0xff; 8]).is_err());
+    }
+}
