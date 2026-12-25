@@ -541,3 +541,40 @@ fn a_parent_that_is_not_held_or_not_a_collection_block_is_skipped() {
     })
     .unwrap()
 }
+
+/// Truncating a branchable collection deletes its collection history, so the
+/// same collection block merges again on the handler that merged it before.
+#[test]
+#[mantra_macros::req_test("defra.net.sync.purged_again")]
+fn a_truncated_collections_block_merges_again() {
+    workers::block_on(async {
+        for batch in [false, true] {
+            let (db, handler, store) = node().await;
+            let (doc, blocks) = document("first");
+            let (cid, bytes) = collection_block(&[doc]);
+            let deliver = || async {
+                for (block, data) in &blocks {
+                    store.put(block, data).await.unwrap();
+                }
+                store.put(&cid, &bytes).await.unwrap();
+                if batch {
+                    merge_batch(&handler, &cid, &bytes).await
+                } else {
+                    merge(&handler, &cid, &bytes).await
+                }
+            };
+            assert_eq!(deliver().await, MergeOutcome::Merged);
+
+            db.truncate_collection_as(&defra_core::RequestContext::ambient(), "Ledger", None)
+                .await
+                .unwrap();
+            assert!(collection_heads(&db).await.is_empty());
+            assert!(!document_is_stored(&db, &doc).await);
+
+            assert_eq!(deliver().await, MergeOutcome::Merged);
+            assert_eq!(collection_heads(&db).await, vec![cid.to_string()]);
+            assert!(document_is_stored(&db, &doc).await);
+        }
+    })
+    .unwrap()
+}

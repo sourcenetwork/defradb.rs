@@ -30,6 +30,7 @@ use datastore::NamespaceView;
 use rapidhash::HashMapExt;
 use schema::CollectionVersion;
 use storage::corekv::{IterOptions, Key};
+use storage::keys::crdt::CRDTValueKey;
 use storage::keys::systemstore::{
     CollectionKey, CollectionNameKey, CollectionVersionKey, IndexIDSequenceKey,
 };
@@ -46,6 +47,43 @@ pub use truncate::TruncateError;
 /// commits reruns the sweep instead of being missed between pages: the rerun
 /// reads the new key and deletes it with the rest (AGENTS.md, "a set that
 /// decides").
+/// The schema versions of a collection a merge may have kept field registers
+/// under.
+pub(super) async fn register_versions(
+    systemstore: &NamespaceView,
+    collection_id: &str,
+) -> Result<Vec<String>> {
+    let versions =
+        crate::definition::loader::get_collections_by_collection_id(systemstore, collection_id)
+            .await?;
+    Ok(versions
+        .into_iter()
+        .map(|version| version.version_id)
+        .collect())
+}
+
+/// Delete the field registers merges kept for a document. One left behind
+/// would outrank the document's own history when a peer offers it again.
+pub(super) async fn delete_registers<I>(
+    datastore: &NamespaceView,
+    versions: &[String],
+    doc_ids: I,
+) -> Result<()>
+where
+    I: IntoIterator<Item = String>,
+{
+    for doc_id in doc_ids {
+        for version in versions {
+            delete_prefix(
+                datastore,
+                CRDTValueKey::document_prefix(version, doc_id.as_bytes()),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn delete_prefix(store: &NamespaceView, prefix: Vec<u8>) -> Result<()> {
     let opts = IterOptions::new()
         .with_prefix(prefix)
