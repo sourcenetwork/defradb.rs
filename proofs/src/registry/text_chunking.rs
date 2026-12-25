@@ -289,7 +289,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
-        name: "unframe_frame / decode_encode / encode_injective / different_parts_different_bytes / vector_does_not_change_the_id / different_generation_different_id / peer_gets_the_writers_id / id_with_vector_differs / without_generation_collides / unframed_glue_collides",
+        name: "unframe_frame / decode_encode / encode_injective / different_parts_different_bytes / vector_does_not_change_the_id / different_generation_different_id / peer_gets_the_writers_id / id_with_vector_differs / without_generation_collides / unframed_glue_collides: a chunk document's ID is framed from five parts, so the same chunk keeps one ID whatever its vector and a new generation is a new ID; this is the ID rule of the chunked fields that keep storing their text (an LWW register field under either store), while a Text CRDT field's chunks are named from the parent and their first character's item ID (`ChunkOnlyText (lake build)`)",
         axis: Lean,
         anchor: "crates/database/db/src/chunk/id.rs chunk_doc_id, of_document; crates/database/db/src/chunk/sync/write.rs ChunkWrites::create; crates/database/db/src/chunk/rebuild.rs doc_id_of; crates/database/db/src/merge/merge_handler/chunk_identity.rs genesis_doc_id, exact_collection_version; crates/database/db/src/merge/merge_handler/doc_identity.rs resolve_composite_doc_id, resolve_composite_doc_id_in_txn",
         model_ref: "ChunkDocId (lake build)",
