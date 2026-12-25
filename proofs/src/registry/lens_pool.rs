@@ -19,7 +19,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/foundation/lens/src/engine/pool/mod.rs PoolLeases::claim; crates/foundation/lens/src/engine/call/stream.rs start, CallStream::finish; crates/foundation/lens/src/engine/clock.rs EpochTick::tick",
         model_ref: "MC_LensPool_{Green,Red_Exclusive,Red_Retain,Red_Replay,Red_Stacks,Red_Allocator,Red_Table,Red_Ticks}.cfg",
         tiers: &[Behavioral, Boundary],
-        bound_by: "crates/foundation/lens/src/engine/pool/tests.rs private_pool_runs_nested_alloc_and_falls_back_while_busy, reentrant_allocators_and_growing_tables_stay_on_demand; tools/integration-test/tests/testo/collection_version/lens_pooling.rs compatible_lenses_migrate_documents, extra_memories_and_growing_tables_keep_working, a_long_streaming_pipeline_keeps_working",
+        bound_by: "crates/foundation/lens/src/engine/pool/tests.rs private_pool_runs_nested_alloc_and_falls_back_while_busy, reentrant_allocators_and_growing_tables_stay_on_demand; tools/integration-test/tests/testo/collection_version/lens_pooling.rs compatible_lenses_migrate_documents, extra_memories_keep_working, growing_tables_keep_working, a_long_streaming_pipeline_keeps_working",
     },
     Property {
         family: "Optional private lens pools",

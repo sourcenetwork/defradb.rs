@@ -122,7 +122,7 @@ fn compatible_lenses_migrate_documents() {
 
 #[test]
 #[mantra_macros::req_test("defra.lens.pooling")]
-fn extra_memories_and_growing_tables_keep_working() {
+fn extra_memories_keep_working() {
     scenario(
         integration_test::scenario_id!(),
         "(memory 1)",
@@ -130,6 +130,11 @@ fn extra_memories_and_growing_tables_keep_working() {
         1,
         true,
     );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.lens.pooling")]
+fn growing_tables_keep_working() {
     scenario(
         integration_test::scenario_id!(),
         "(table 1 funcref)",
