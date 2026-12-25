@@ -60,6 +60,7 @@ mod relation_field_args;
 mod relation_order_with_filter;
 mod schema_descriptions;
 mod subscription_introspection;
+mod unselected_fields;
 mod variable_positions;
 mod inline_array {
     mod simple;
@@ -321,9 +322,11 @@ mod simple {
     mod with_order_filter;
     mod with_restart;
     mod with_similarity;
+    mod with_similarity_flat_index_limits;
     mod with_similarity_hnsw_repeated_vectors;
     mod with_similarity_hnsw_small_index;
     mod with_similarity_or_alias;
+    mod with_similarity_stored_values;
     mod with_similarity_vector_index;
     mod with_sum;
     mod with_sum_filter;

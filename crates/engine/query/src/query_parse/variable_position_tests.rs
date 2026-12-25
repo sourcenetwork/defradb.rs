@@ -32,7 +32,7 @@ fn every_operation_is_checked_even_when_another_would_be_selected() {
     )
     .expect("document");
     assert_eq!(
-        check(&document, schema.registry())
+        check(&document, &schema)
             .expect_err("bad position")
             .to_string(),
         "Variable \"$id\" of type \"ID\" used in position expecting type \"[ID!]\"."
@@ -48,6 +48,6 @@ fn defaults_include_null_for_position_validation() {
         ))
         .expect("document")
         .into_static();
-        check(&document, schema.registry()).expect("a default permits the non-null position");
+        check(&document, &schema).expect("a default permits the non-null position");
     }
 }

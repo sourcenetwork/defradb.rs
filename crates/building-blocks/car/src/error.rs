@@ -57,6 +57,10 @@ pub enum Error {
     /// valid zstd stream.
     #[error("the file is not a DefraDB backup")]
     NotABackup,
+    /// A JSON backup, from an older version or from Go: its first non-whitespace
+    /// byte is `{` or `[`, which no backup frame starts with.
+    #[error("the file is a JSON backup, which this version no longer imports: convert a Go DefraDB node's store with `defradb-convert <go-root> -o <file.car>` and import the backup it writes")]
+    JsonBackup,
     /// A record's bytes do not decode.
     #[error("backup record is not valid DAG-CBOR: {0}")]
     Cbor(#[source] CborError),

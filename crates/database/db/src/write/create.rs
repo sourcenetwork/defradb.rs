@@ -290,6 +290,7 @@ pub(crate) async fn persist(
         stores.headstore,
         computed,
         context.batch_session(),
+        Some(&db.owed.requests),
     )
     .await
     .map_err(|error| {
@@ -298,8 +299,16 @@ pub(crate) async fn persist(
         ))
     })?;
     let block_result = &computed.block_result;
-    let gate =
-        gate::create_gate(db, collection, doc, &block_result.doc_id, context, inputs).await?;
+    let gate = gate::create_gate(
+        db,
+        stores.systemstore,
+        collection,
+        doc,
+        &block_result.doc_id,
+        context,
+        inputs,
+    )
+    .await?;
     let doc_id = register_created_doc(
         db.document_acp(),
         context,

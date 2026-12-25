@@ -68,6 +68,11 @@ pub enum Error {
     #[error("permission denied: {0}")]
     PermissionDenied(String),
 
+    /// A relationship that files a document under an object its actor may not
+    /// create it under (the policy resource's `collection.create`).
+    #[error("permission denied: {0}")]
+    LinkNotAuthorized(String),
+
     /// Document is not registered with ACP
     #[error("document not registered: {0}")]
     DocumentNotRegistered(String),
