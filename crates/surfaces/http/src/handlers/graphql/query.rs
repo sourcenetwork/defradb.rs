@@ -454,6 +454,22 @@ async fn graphql_sse(
         )
         .await
         .map_err(|error| http_error_from_backend_message(error.to_string()))?;
+    // Validate before opening the stream. The per-event path enforces the
+    // same rules, but by then the only place left to report a failure is
+    // the log -- the caller would hold a healthy stream that never fires.
+    let mut subscription_check = query::QueryRequest::new(request.query.clone());
+    if let Some(op_name) = request.operation_name.clone() {
+        subscription_check = subscription_check.with_operation_name(op_name);
+    }
+    if let Some(ref variables) = request.variables {
+        subscription_check = subscription_check.with_variables(variables.clone());
+    }
+    query::QueryExecutor::validate_subscription_request(
+        state.executor.as_ref(),
+        &subscription_check,
+    )
+    .await
+    .map_err(|error| HttpError::BadRequest(error.to_string()))?;
     let event_bus = state.event_bus.as_ref().ok_or_else(|| {
         HttpError::ServiceUnavailable("event bus is not available for subscriptions".to_string())
     })?;

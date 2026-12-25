@@ -29,6 +29,7 @@ fn target() -> ChunkTarget {
         field: "body_v".into(),
         vector: vec![1.0],
         metric: Metric::Cosine,
+        include_pending: true,
         app: None,
     }
 }

@@ -78,6 +78,16 @@ impl SweepWork {
     }
 }
 
+/// The shortest sweep: `workers::sleep` returns at once for a wait that rounds
+/// to no micros, and an empty sweep has no other suspension point, so a shorter
+/// interval would spin the worker inside one poll.
+pub const SWEEP_FLOOR: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// The period the sweep repeats on: `every`, raised to [`SWEEP_FLOOR`].
+fn sweep_period(every: std::time::Duration) -> std::time::Duration {
+    every.max(SWEEP_FLOOR)
+}
+
 impl DB {
     /// Starts the vector index rebuild job on the database's pool: a sweep
     /// now, then one every configured interval on its worker's deadline
@@ -105,8 +115,10 @@ impl DB {
                     tracing::warn!(error = %error, "Vector index rebuild sweep failed");
                 }
             };
+            // The open sweep catches up on what a restart left due; the
+            // period sleeps a whole interval, so it must run before the loop.
             sweep().await;
-            let Err(error) = workers::every(interval, sweep).await;
+            let Err(error) = workers::every(sweep_period(interval), sweep).await;
             tracing::error!(%error, "the vector rebuild job stopped: it runs only on a worker");
         })
         .into()
@@ -333,5 +345,32 @@ mod tests {
     #[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
     fn a_sweep_of_small_merges_stops_at_its_merge_limit() {
         assert_eq!(merges_in_a_sweep(1), SweepWork::MAX_MERGES);
+    }
+
+    use std::time::Duration;
+
+    use super::{sweep_period, DEFAULT_VECTOR_INDEX_SWEEP, SWEEP_FLOOR};
+
+    /// A zero or sub-microsecond interval would make `workers::sleep` return at
+    /// once every time, and an empty sweep never suspends, so the worker would
+    /// spin inside one poll and never run anything else.
+    #[test]
+    fn an_interval_that_rounds_to_no_wait_runs_at_the_floor() {
+        assert_eq!(sweep_period(Duration::ZERO), SWEEP_FLOOR);
+        assert_eq!(sweep_period(Duration::from_nanos(999)), SWEEP_FLOOR);
+        assert_eq!(sweep_period(SWEEP_FLOOR), SWEEP_FLOOR);
+    }
+
+    /// The default and anything above it is kept as configured.
+    #[test]
+    fn an_interval_above_the_floor_is_kept() {
+        assert_eq!(
+            sweep_period(DEFAULT_VECTOR_INDEX_SWEEP),
+            DEFAULT_VECTOR_INDEX_SWEEP
+        );
+        assert_eq!(
+            sweep_period(Duration::from_millis(24 * 60 * 60 * 1_000)),
+            Duration::from_millis(24 * 60 * 60 * 1_000)
+        );
     }
 }

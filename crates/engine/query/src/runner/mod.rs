@@ -93,8 +93,9 @@ use crate::fetcher::{CollectionProvider, StaticCollectionProvider};
 use crate::limits::QueryLimits;
 use crate::mutator::CollectionTruncator;
 use crate::mutator::DocMutator;
-use crate::planner::Doc;
+use crate::planner::{Doc, Planner};
 use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, TransactionRegistry};
+use fetcher::FetcherWrapper;
 
 // Re-export for backwards compatibility
 pub use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
@@ -652,6 +653,29 @@ impl QueryRunner {
         walked.backstop()
     }
 
+    /// A planner for `collections` reading through `fetcher`, configured with
+    /// this request's access settings and limits. Every planning path builds
+    /// its planner here, so that a plan is accepted or refused under the same
+    /// rules whether it is executed, predicted or only explained.
+    pub(crate) fn planner(
+        &self,
+        collections: Vec<CollectionVersion>,
+        identity: Option<Did>,
+        fetcher: &dyn DocFetcher,
+    ) -> Planner {
+        Planner::new(collections)
+            .with_query_limits(self.query_limits)
+            .with_fetcher(Arc::new(FetcherWrapper::new(fetcher)))
+            .with_acp(self.acp.clone(), identity)
+            .with_dac_bypass(self.context().dac_bypass())
+            .with_strict_access(self.context().strict_access_reads())
+            .with_acp_registration_projection(self.acp_registration_projection.clone())
+            .with_read_validator(self.read_validator.clone())
+            .with_retry_inputs(self.retry_inputs.clone())
+            .with_chunk_cut_cache(self.chunk_cuts.clone())
+            .with_cutters(self.cutters.clone())
+    }
+
     /// The fetcher this request's reads go through: this runner's own, or the
     /// same one behind the walk's backstop when the request has a decided set
     /// (see [`scoped_fetcher`]). With no backstop it is a plain share of the
@@ -767,6 +791,120 @@ impl QueryRunner {
             .get_collection(name)
             .await?
             .ok_or_else(|| QueryError::collection_not_found(name))
+    }
+
+    /// The vector indexes a graph-only similarity could be answered from,
+    /// including a `@chunk` field's indexes, without planning a query.
+    async fn similarity_indexes_for_graph_only(
+        &self,
+        select: &crate::mapper::Select,
+        collection: &CollectionVersion,
+    ) -> Result<Vec<schema::IndexDescription>> {
+        let mut indexes = collection.indexes.clone();
+        let mut chunk_collections: Option<Vec<Arc<CollectionVersion>>> = None;
+        for similarity in crate::planner::vector_routing::similarities(select) {
+            if chunk_collections.is_none() {
+                let mut chunks = Vec::new();
+                for name in collection.chunk_collection_names() {
+                    if let Some(chunk) = self.effective_provider().get_collection(&name).await? {
+                        chunks.push(chunk);
+                    }
+                }
+                chunk_collections = Some(chunks);
+            }
+            let chunks = chunk_collections.as_deref().unwrap_or_default();
+            let Some(chunk) = collection
+                .chunk_embedding(&similarity.target_field, chunks.iter().map(Arc::as_ref))
+            else {
+                continue;
+            };
+            indexes.extend(
+                chunk
+                    .indexes
+                    .iter()
+                    .filter(|index| {
+                        index.vector().is_some()
+                            && index
+                                .fields
+                                .first()
+                                .is_some_and(|field| field.name == similarity.target_field)
+                    })
+                    .cloned(),
+            );
+        }
+        Ok(indexes)
+    }
+
+    /// Refuses a graph-only similarity anywhere in `select`, nested relations
+    /// included, on a path that never plans the selection.
+    ///
+    /// A subscription and a CID query render their nested selections as they
+    /// walk the relation, so the planner's own per-select refusal never runs
+    /// there and the opt-out would be dropped silently.
+    pub(crate) async fn refuse_graph_only_through_relations(
+        &self,
+        select: &crate::mapper::Select,
+        collection: &CollectionVersion,
+    ) -> Result<()> {
+        let mut collections: Option<RapidHashMap<String, Arc<CollectionVersion>>> = None;
+        let mut worklist: Vec<(&crate::mapper::Select, Arc<CollectionVersion>)> =
+            vec![(select, Arc::new(collection.clone()))];
+        while let Some((select, collection)) = worklist.pop() {
+            let indexes = self
+                .similarity_indexes_for_graph_only(select, &collection)
+                .await?;
+            crate::planner::vector_routing::refuse_unrouted_graph_only(select, &indexes, false)?;
+            for field in &select.fields {
+                let crate::mapper::Requestable::Select(nested) = field else {
+                    continue;
+                };
+                // A `_join` names its collection outright, so it is no relation
+                // field of the parent and the relation lookup would skip it. A
+                // `GROUP` is no field at all: its members are the parent's own.
+                let target = match (nested.is_group(), nested.general_join.is_some()) {
+                    (true, _) => Some(collection.clone()),
+                    // Only an absent collection skips the branch; a provider failure propagates.
+                    (false, true) => {
+                        self.effective_provider()
+                            .get_collection(&nested.collection_name)
+                            .await?
+                    }
+                    (false, false) => {
+                        self.related_collection(&collection, &nested.field.name, &mut collections)
+                            .await?
+                    }
+                };
+                if let Some(target) = target {
+                    worklist.push((nested, target));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The collection `relation_field_name` on `parent` points at, resolved
+    /// through the relation metadata the way the planner does.
+    async fn related_collection(
+        &self,
+        parent: &CollectionVersion,
+        relation_field_name: &str,
+        collections: &mut Option<RapidHashMap<String, Arc<CollectionVersion>>>,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
+        let Some(relation_field) = parent.field_by_name(relation_field_name) else {
+            return Ok(None);
+        };
+        if !relation_field.kind.is_relation() {
+            return Ok(None);
+        }
+        if collections.is_none() {
+            *collections = Some(self.collections_map().await?);
+        }
+        let map = collections.as_ref().expect("filled above");
+        Ok(Self::resolve_relation_target_collection(
+            &Arc::new(parent.clone()),
+            relation_field,
+            map,
+        ))
     }
 
     /// Get all collections as a RapidHashMap for operations that need multiple collections.

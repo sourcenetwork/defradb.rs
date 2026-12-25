@@ -772,7 +772,7 @@ async fn note_body_scores(db: &Arc<DB>, term: &str) -> rapidhash::RapidHashMap<S
 async fn note_vector_hits(db: &Arc<DB>, index_id: u32) -> Vec<u64> {
     let txn = db.new_txn(false).await.unwrap();
     db::DbDocFetcher::new(txn)
-        .vector_search("Notes", index_id, &[1.0, 0.0, 0.0, 0.0], 1, None)
+        .vector_search("Notes", index_id, &[1.0, 0.0, 0.0, 0.0], 1, None, true)
         .await
         .unwrap()
         .short_ids

@@ -576,10 +576,18 @@ impl DocFetcher for ScopedFetcher {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
+        include_pending: bool,
     ) -> Result<VectorCandidates> {
         self.allowed(collection_name)?;
         self.inner
-            .vector_search(collection_name, index_id, query_vector, k, effort)
+            .vector_search(
+                collection_name,
+                index_id,
+                query_vector,
+                k,
+                effort,
+                include_pending,
+            )
             .await
     }
 

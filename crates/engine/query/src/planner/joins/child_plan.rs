@@ -254,6 +254,8 @@ impl Planner {
             && !nested_select.exhaustive
             && nested_select.group_by.is_none()
             && !target_collection.reads_are_gated()
+            // A child read validator sits above the scan, so routing would hide its check.
+            && !self.app_gates_reads(&target_collection)
             && select.group_by.is_none()
             && !select
                 .order_by
@@ -291,6 +293,11 @@ impl Planner {
         } else {
             None
         };
+        crate::planner::vector_routing::refuse_unrouted_graph_only(
+            nested_select,
+            &self.similarity_indexes(nested_select, &target_collection),
+            vector_route.is_some(),
+        )?;
 
         // A child limit/offset applies to each parent. Passing either into the
         // scan bounds the whole relation once and shortchanges later parents,

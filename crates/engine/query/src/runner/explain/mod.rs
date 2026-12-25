@@ -102,7 +102,9 @@ impl QueryRunner {
                     let is_top_level_aggregate = Self::is_top_level_aggregate(&select);
 
                     // Build the plan explanation for this select
-                    let select_node_content = self.explain_select(&select, explain_type).await?;
+                    let select_node_content = self
+                        .explain_select(&select, explain_type, caller_identity.clone(), fetcher)
+                        .await?;
 
                     if is_top_level_aggregate {
                         // Top-level aggregates use topLevelNode wrapper

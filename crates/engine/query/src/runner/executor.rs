@@ -322,6 +322,27 @@ pub(super) fn convert_variables(
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl QueryExecutor for QueryRunner {
+    async fn validate_subscription_request(&self, request: &QueryRequest) -> Result<()> {
+        let variables = convert_variables(&request.variables);
+        let crate::query_parse::ParsedOperation::Subscription { select } =
+            request.operation(variables.as_ref(), self.query_limits)?
+        else {
+            return Ok(());
+        };
+        let runner = self.for_query(request);
+        // A root this node holds no collection for, `_commits` among them, has no
+        // vector index to consult: the open check decides, as it did before.
+        let Some(collection) = runner
+            .effective_provider()
+            .get_collection(&select.collection_name)
+            .await?
+        else {
+            return Ok(());
+        };
+        runner
+            .refuse_graph_only_through_relations(&select, &collection)
+            .await
+    }
     async fn prepare_request(
         &self,
         request: &QueryRequest,

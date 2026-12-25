@@ -1,4 +1,6 @@
 use super::*;
+use std::sync::Arc;
+
 use acp::{DocumentACP, DocumentPermission, Identity};
 use async_trait::async_trait;
 use bm25::{Document as Bm25Document, SearchEngineBuilder};

@@ -16,7 +16,8 @@
 //! graph record and no shared state, so concurrent writers do not conflict. A
 //! delete tombstones the node, and walks still pass through
 //! any record it has until a merge consolidates it. Searches walk the graph,
-//! scan the pending codes, and re-rank both.
+//! scan the pending codes unless the query asks for graph-only results, and
+//! re-rank the candidates.
 //!
 //! [`merge`](DiskAnn::merge) is the paper's StreamingMerge, in its three
 //! phases: consolidate tombstones (Algorithm 4), insert pending vectors with
@@ -371,9 +372,33 @@ where
         effort: Option<usize>,
         admit: &dyn Admit,
     ) -> Result<Vec<Neighbor>> {
+        self.search_prepared_with_pending(query, k, effort, admit, true)
+            .await
+            .map(|(hits, _)| hits)
+    }
+
+    async fn search_prepared_with_pending(
+        &self,
+        query: &[f32],
+        k: usize,
+        effort: Option<usize>,
+        admit: &dyn Admit,
+        include_pending: bool,
+    ) -> Result<(Vec<Neighbor>, bool)> {
         match self.trained().await? {
-            None => self.staging.search_prepared(query, k, effort, admit).await,
-            Some(trained) => self.search_graph(&trained, query, k, effort, admit).await,
+            // Before training every vector is in the exact staging set and
+            // nothing is pending, so a graph-only search reads it too.
+            None => Ok((
+                self.staging
+                    .search_prepared(query, k, effort, admit)
+                    .await?,
+                false,
+            )),
+            Some(trained) => Ok((
+                self.search_graph(&trained, query, k, effort, admit, include_pending)
+                    .await?,
+                !include_pending,
+            )),
         }
     }
 }

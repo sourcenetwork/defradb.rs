@@ -60,6 +60,8 @@ impl QueryRunner {
 
         // Collection schema: scopes the fetch below, then builds the mapping.
         let collection = self.get_collection(&select.collection_name).await?;
+        self.refuse_graph_only_through_relations(select, &collection)
+            .await?;
 
         // Fetch document(s) at the specified CIDs.
         // For collection-level CIDs (branchable), this returns multiple documents.
@@ -395,9 +397,14 @@ impl QueryRunner {
         // Views always need the planner (they execute queries, not storage reads)
         let is_view = collection.query.is_some();
 
+        // A similarity is scored by the plan, which also refuses a graph-only one that
+        // cannot be answered from the index.
+        let has_similarity = !crate::planner::vector_routing::similarities(select).is_empty();
+
         // Execute the query for document data (without _version)
         let result = if is_view
             || has_nested
+            || has_similarity
             || filter_has_relations
             || order_has_relations
             || collection.chunk_of.is_some()

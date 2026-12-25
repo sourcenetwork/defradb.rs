@@ -457,6 +457,7 @@ impl Op for NewNode {
         self.check_own_process(state.client_type())?;
         self.check_process()?;
         self.check_refuse_reads(state.client_type())?;
+        self.check_sweep_settings(state.client_type())?;
         let client = state.client_type();
         if self.accept_truncate.is_some() && client != ClientType::InProcess {
             return Err(Failure::unsupported(format!(
@@ -466,20 +467,6 @@ impl Op for NewNode {
         }
         let embedding_url = self.embedding_url(client)?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
-        if self.deferred_index_sweep_ms.is_some()
-            && (self.own_process || state.client_type() == ClientType::GoHttp)
-        {
-            return Err(Failure::unsupported(
-                "deferredIndexSweepMs requires a Rust node hosted by the test harness",
-            ));
-        }
-        if self.vector_index_sweep_ms.is_some()
-            && (self.own_process || state.client_type() == ClientType::GoHttp)
-        {
-            return Err(Failure::unsupported(
-                "vectorIndexSweepMs requires a Rust node hosted by the test harness",
-            ));
-        }
         if self.orphan_sweep.is_some()
             && (self.own_process || state.client_type() == ClientType::GoHttp)
         {
@@ -1274,6 +1261,33 @@ impl NewNode {
         Ok(())
     }
 
+    /// Neither sweep interval exists in Go's harness, and a process node is
+    /// given neither, so each one set needs a Rust node the harness hosts.
+    fn check_sweep_settings(&self, client: ClientType) -> Result<(), Failure> {
+        let supplied: Vec<&str> = [
+            (
+                "deferredIndexSweepMs",
+                self.deferred_index_sweep_ms.is_some(),
+            ),
+            ("vectorIndexSweepMs", self.vector_index_sweep_ms.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, supplied)| supplied.then_some(name))
+        .collect();
+        if supplied.is_empty() || !(self.own_process || client == ClientType::GoHttp) {
+            return Ok(());
+        }
+        let needs = match supplied.len() {
+            1 => "it needs",
+            _ => "they need",
+        };
+        Err(Failure::unsupported(format!(
+            "{} argument {} under {client:?}: {needs} a Rust node hosted by the test harness",
+            Self::name(),
+            supplied.join(" and "),
+        )))
+    }
+
     /// How many times the node re-runs a transaction that lost a race. Go's
     /// harness has no such option, so a Go node cannot take it.
     fn max_txn_retries(&self, client: ClientType) -> Result<Option<u32>, Failure> {
@@ -1399,6 +1413,49 @@ mod tests {
             ..Default::default()
         };
         assert!(NewNode::check_own_process_node(ClientType::GoHttp, &go).is_ok());
+    }
+
+    /// Only the sweep options the scenario set are named, so a scenario that
+    /// sets just the vector index sweep is not told about the deferred one.
+    #[test]
+    fn the_sweep_refusal_names_the_option_the_scenario_set() {
+        let refuses = |node: NewNode, client: ClientType| {
+            node.check_sweep_settings(client).unwrap_err().to_string()
+        };
+        let index = NewNode {
+            vector_index_sweep_ms: Some(1),
+            ..Default::default()
+        };
+        let message = refuses(index.clone(), ClientType::GoHttp);
+        assert!(message.contains("vectorIndexSweepMs"), "{message}");
+        assert!(!message.contains("deferredIndexSweepMs"), "{message}");
+
+        let deferred = NewNode {
+            deferred_index_sweep_ms: Some(1),
+            ..Default::default()
+        };
+        let message = refuses(deferred, ClientType::GoHttp);
+        assert!(message.contains("deferredIndexSweepMs"), "{message}");
+
+        let both = NewNode {
+            deferred_index_sweep_ms: Some(1),
+            ..index
+        };
+        let message = refuses(both, ClientType::GoHttp);
+        assert!(message.contains("deferredIndexSweepMs"), "{message}");
+        assert!(message.contains("vectorIndexSweepMs"), "{message}");
+    }
+
+    /// A Rust node the harness hosts takes either sweep interval.
+    #[test]
+    fn a_hosted_rust_node_takes_a_sweep_interval() {
+        let node = NewNode {
+            deferred_index_sweep_ms: Some(1),
+            vector_index_sweep_ms: Some(1),
+            ..Default::default()
+        };
+        assert!(node.check_sweep_settings(ClientType::InProcess).is_ok());
+        assert!(node.check_sweep_settings(ClientType::RustHttp).is_ok());
     }
 
     /// A CLI-configured node keeps a port its flags name, `defradb start`'s

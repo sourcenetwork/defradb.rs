@@ -390,17 +390,18 @@ where
         Ok(Some(added))
     }
 
-    /// Walks the graph and scans the pending codes, then re-ranks with full
-    /// vectors the best `L` admitted candidates of both, or `2 * L` while
-    /// anything is pending.
+    /// Walks the graph and, unless the query opted out, scans the pending
+    /// codes, then re-ranks with full vectors the best `L` admitted candidates
+    /// of both, or `2 * L` while anything is pending.
     ///
     /// A pending node is ranked by its latest pending code. One both in the
     /// graph and pending (an update not merged yet) is ranked once, by the
     /// nearer of that and its graph code; re-ranking reads its current vector.
     ///
-    /// Falls back to the exact scan when fewer than `k` survive: a selective
-    /// filter, or a corpus smaller than `k`. That scan is bounded by the
-    /// corpus, which is what the unrouted query would have read anyway.
+    /// Falls back to the exact scan when pending writes are included and fewer
+    /// than `k` survive: a selective filter, or a corpus smaller than `k`. A
+    /// graph-only query stops at the graph instead. That scan is bounded by
+    /// the corpus, which is what the unrouted query would have read anyway.
     pub(super) async fn search_graph(
         &self,
         trained: &Trained,
@@ -408,6 +409,7 @@ where
         k: usize,
         effort: Option<usize>,
         admit: &dyn Admit,
+        include_pending: bool,
     ) -> Result<Vec<Neighbor>> {
         if k == 0 {
             return Ok(Vec::new());
@@ -441,20 +443,24 @@ where
         if let Some(activity) = activity {
             activity.finish(reads.refused);
         }
-        let walked = candidates.len();
-        self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
-            .await?;
-        // The walk and the pending codes share one pool ranked by coarse code
-        // distance. While anything is pending, re-rank twice `LSearch` live
-        // admitted candidates rather than `LSearch`: a coarse ranking over a
-        // large pending set puts true neighbours past the first `LSearch` codes,
-        // so the deeper re-rank holds recall near the merged figure at the cost
-        // of up to `LSearch` extra successful re-ranks of live admitted
-        // candidates per query. Refused, duplicate and deleted candidates may
-        // be read and then skipped without filling a slot, so the bound is on
-        // successful re-ranks, not all vector reads. A merged index pays none.
-        let depth = if candidates.len() > walked {
-            l.saturating_mul(2)
+        let depth = if include_pending {
+            let walked = candidates.len();
+            self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
+                .await?;
+            // The walk and the pending codes share one pool ranked by coarse code
+            // distance. While anything is pending, re-rank twice `LSearch` live
+            // admitted candidates rather than `LSearch`: a coarse ranking over a
+            // large pending set puts true neighbours past the first `LSearch` codes,
+            // so the deeper re-rank holds recall near the merged figure at the cost
+            // of up to `LSearch` extra successful re-ranks of live admitted
+            // candidates per query. Refused, duplicate and deleted candidates may
+            // be read and then skipped without filling a slot, so the bound is on
+            // successful re-ranks, not all vector reads. A merged index pays none.
+            if candidates.len() > walked {
+                l.saturating_mul(2)
+            } else {
+                l
+            }
         } else {
             l
         };
@@ -484,7 +490,7 @@ where
                 distance: self.metric.distance_stored(prepared, &node.vector),
             });
         }
-        if ranked.len() < k {
+        if include_pending && ranked.len() < k {
             return flat::search_prepared(self.staging.store(), self.metric, prepared, k, admit)
                 .await;
         }

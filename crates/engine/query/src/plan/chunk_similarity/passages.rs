@@ -225,12 +225,13 @@ impl PlanNode for ChunkPassageScanNode {
             index_id: self.route.index_id,
             vector: &self.route.query_vector,
             k: self.route.k,
+            include_pending: self.route.include_pending,
         }
         .run(&mut passages)
         .await?;
         let rows = match searched.gave_up {
-            Some(_) => passages.every_chunk().await?,
-            None => passages.best.into_rows(),
+            Some(_) if !searched.left_out_pending => passages.every_chunk().await?,
+            _ => passages.best.into_rows(),
         };
         let reads = passages.reads;
         self.rows = rows.into();

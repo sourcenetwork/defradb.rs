@@ -154,10 +154,12 @@ impl DocFetcher for ProjectionFetcher {
         _query_vector: &[f64],
         k: usize,
         _effort: Option<usize>,
+        _include_pending: bool,
     ) -> Result<VectorCandidates> {
         Ok(VectorCandidates {
             short_ids: (1..=self.indexed.min(k as u64)).collect(),
             index_reads: k as u64,
+            left_out_pending: false,
         })
     }
 }
@@ -260,6 +262,7 @@ fn a_vector_routed_scan_reads_only_the_plans_fields_on_every_stream() {
                 // Wider than the index holds, so the scan widens, then falls
                 // back to reading the collection.
                 k: 20,
+                include_pending: true,
             });
         drain(&mut node).await;
         let (projected, opened) = fetcher.counts();
