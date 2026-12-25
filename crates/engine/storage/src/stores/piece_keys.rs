@@ -21,6 +21,9 @@ const PART: &[u8] = b"fp";
 /// The bytes every piece list key starts with.
 const LIST: u8 = b'l';
 
+/// The byte every seal key starts with, no namespace's own.
+const SEAL: u8 = b'k';
+
 /// The key a piece's bytes are stored under, `cid_bytes` their CID.
 pub fn piece_key(cid_bytes: &[u8]) -> Vec<u8> {
     let mut key = Vec::with_capacity(1 + cid_bytes.len());
@@ -46,9 +49,17 @@ pub fn list_key(cid_bytes: &[u8]) -> Vec<u8> {
     key
 }
 
+/// The key a sealed value's piece key is stored under, `cid_bytes` its root's CID.
+pub fn seal_key(cid_bytes: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(1 + cid_bytes.len());
+    key.push(SEAL);
+    key.extend_from_slice(cid_bytes);
+    key
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{list_key, piece_key, piece_part_key};
+    use super::{list_key, piece_key, piece_part_key, seal_key};
     use crate::namespace::Namespace;
 
     const CID: &[u8] = b"\x01\x55\x1e\x20\x00\x01\x02\x03";
@@ -66,6 +77,7 @@ mod tests {
         }
         assert_ne!(piece_part_key(CID, 1), piece_key(CID));
         assert_eq!(list_key(CID), [b"l".as_slice(), CID].concat());
+        assert_eq!(seal_key(CID), [b"k".as_slice(), CID].concat());
     }
 
     /// A piece and a part key sit in no namespace, so no namespace-scoped pass
@@ -82,7 +94,12 @@ mod tests {
             Namespace::Encstore,
             Namespace::Acpstore,
         ];
-        for key in [piece_key(CID), piece_part_key(CID, 1), list_key(CID)] {
+        for key in [
+            piece_key(CID),
+            piece_part_key(CID, 1),
+            list_key(CID),
+            seal_key(CID),
+        ] {
             for namespace in namespaces {
                 assert_ne!(
                     key.first(),

@@ -154,7 +154,10 @@ impl AutoCommitMutator {
                 .await?;
         let canonical_doc_id = canonical.to_string();
         doc.set_id(canonical);
-        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc).await?;
+        let sealed =
+            crate::write::blob_cut::sealed_on_stored_update(&self.db, &collection, &doc, context)
+                .await?;
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;
 
         let attempt = UpdateRetryAttempt {
             db: Arc::clone(&self.db),

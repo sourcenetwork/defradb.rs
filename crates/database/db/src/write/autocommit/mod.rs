@@ -421,7 +421,8 @@ impl DocMutator for AutoCommitMutator {
                 .await?;
             let collection = self.collection_for(context, collection_name).await?;
             for doc in &mut docs {
-                crate::write::blob_cut::cut_blobs(&self.db, &collection, doc).await?;
+                let sealed = crate::write::blob_cut::sealed_on_create(&collection, doc, context);
+                crate::write::blob_cut::cut_blobs(&self.db, &collection, doc, &sealed).await?;
             }
             let mut results: Vec<CreateResult> = self
                 .in_batch(
@@ -462,7 +463,8 @@ impl DocMutator for AutoCommitMutator {
                 .await?;
             let collection = self.collection_for(context, collection_name).await?;
             for doc in &mut docs {
-                crate::write::blob_cut::cut_blobs(&self.db, &collection, doc).await?;
+                let sealed = crate::write::blob_cut::sealed_on_create(&collection, doc, context);
+                crate::write::blob_cut::cut_blobs(&self.db, &collection, doc, &sealed).await?;
             }
             return self
                 .in_batch(
@@ -503,7 +505,14 @@ impl DocMutator for AutoCommitMutator {
     ) -> query::error::Result<UpdateResult> {
         if let one_op::Route::Batch = self.chunk_route(collection_name)? {
             let collection = self.collection_for(context, collection_name).await?;
-            crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc).await?;
+            let sealed = crate::write::blob_cut::sealed_on_stored_update(
+                &self.db,
+                &collection,
+                &doc,
+                context,
+            )
+            .await?;
+            crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;
             return self
                 .in_batch(
                     context,
@@ -549,7 +558,14 @@ impl DocMutator for AutoCommitMutator {
     ) -> query::error::Result<UpdateResult> {
         if let one_op::Route::Batch = self.chunk_route(collection_name)? {
             let collection = self.collection_for(context, collection_name).await?;
-            crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc).await?;
+            let sealed = crate::write::blob_cut::sealed_on_stored_update(
+                &self.db,
+                &collection,
+                &doc,
+                context,
+            )
+            .await?;
+            crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;
             return self
                 .in_batch(
                     context,
@@ -604,7 +620,14 @@ impl DocMutator for AutoCommitMutator {
     ) -> query::error::Result<UpdateResult> {
         if let one_op::Route::Batch = self.chunk_route(collection_name)? {
             let collection = self.collection_for(context, collection_name).await?;
-            crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc).await?;
+            let sealed = crate::write::blob_cut::sealed_on_stored_update(
+                &self.db,
+                &collection,
+                &doc,
+                context,
+            )
+            .await?;
+            crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;
             return self
                 .in_batch(
                     context,

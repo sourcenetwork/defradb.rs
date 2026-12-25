@@ -12,6 +12,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use defra_core::PieceKey;
 use pieces::{ListRoot, PieceHash, PieceList};
 use thiserror::Error;
 
@@ -20,7 +21,7 @@ use crate::corekv::{
     RetryTxn, Store, Txn,
 };
 use crate::dyn_store::DynStore;
-use crate::stores::piece_keys::{list_key, piece_key, piece_part_key};
+use crate::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, decode_whole, encode_whole, place, LayoutError, Placement, CAP,
     MAX_PIECE_LEN, TAG_LEN,
@@ -105,6 +106,14 @@ pub enum PieceError {
         expected: ListRoot,
         /// The root the stored bytes have.
         actual: ListRoot,
+    },
+    /// The bytes stored under a seal key are not a 32-byte key.
+    #[error("seal key of root {root} holds {found} bytes, not 32")]
+    SealShape {
+        /// The root the key was read as.
+        root: ListRoot,
+        /// The bytes stored under the key.
+        found: usize,
     },
 }
 
@@ -202,6 +211,38 @@ impl PieceStore {
             .into());
         }
         Ok(Some(list))
+    }
+
+    /// Stores the key a sealed value's pieces are sealed with, under its root.
+    ///
+    /// Like a piece's put, a root the store already holds a key for is skipped:
+    /// a root pins its sealed bytes, and a sealed value's key never changes.
+    pub async fn put_seal(&self, root: ListRoot, key: &PieceKey) -> crate::Result<()> {
+        let attempt = Box::new(PutSeal {
+            key: seal_key(&root.to_cid().to_bytes()),
+            bytes: key.as_bytes().to_vec(),
+        });
+        transact::<_, ()>(&self.store, self.retry, None, attempt)
+            .await
+            .map_err(|error| PieceError::Store(error.into_storage()).into())
+    }
+
+    /// The key the sealed value behind `root` was sealed with, or `None` when
+    /// no key is stored for it.
+    pub async fn seal(&self, root: ListRoot) -> crate::Result<Option<PieceKey>> {
+        let key = seal_key(&root.to_cid().to_bytes());
+        let txn = self.store.new_txn(true).await?;
+        let stored = txn.get(&key).await;
+        txn.discard();
+        let Some(bytes) = stored? else {
+            return Ok(None);
+        };
+        let found = bytes.len();
+        let slice: &[u8] = &bytes;
+        let bytes: [u8; 32] = slice
+            .try_into()
+            .map_err(|_| PieceError::SealShape { root, found })?;
+        Ok(Some(PieceKey::new(bytes)))
     }
 
     /// The storage failure for a `pieces` root CID that names no piece list.
@@ -406,6 +447,23 @@ struct PutList {
 }
 
 impl RetryAttemptFn for PutList {
+    fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+        Box::pin(async move {
+            if !txn.has(&self.key).await? {
+                txn.set(&self.key, &self.bytes).await?;
+            }
+            Ok(Box::new(()) as RetryAttemptValue)
+        })
+    }
+}
+
+/// One attempt at writing a sealed value's key under its root.
+struct PutSeal {
+    key: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+impl RetryAttemptFn for PutSeal {
     fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             if !txn.has(&self.key).await? {

@@ -10,6 +10,7 @@ mod blob_filter;
 mod blob_pieces_read;
 mod blob_read;
 mod blob_round_trip;
+mod blob_sealed;
 mod collision_code;
 mod conflict_reasons;
 mod counter_merges;

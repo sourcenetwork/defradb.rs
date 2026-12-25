@@ -377,6 +377,7 @@ fn held_bytes(
             &read.label,
         ));
     }
+    // A sealed value carries `sealed`, never `pieces`: no branch answers it.
     Err(in_pieces())
 }
 

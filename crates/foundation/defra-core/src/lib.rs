@@ -45,7 +45,7 @@ pub mod vector;
 pub mod wasm_task_local;
 
 pub use action::{Action, ActionExecution, ActionStatus};
-pub use blob::{BlobBody, BlobValue, BlobValueError};
+pub use blob::{BlobBody, BlobValue, BlobValueError, PieceKey, SealedPieces};
 pub use block::{
     is_default_cutter, is_default_splitter_version, Block, ChunkOfDelta, ChunkedFieldDelta,
     CollectionDefinitionDeltaPayload, CollectionDeltaPayload, CollectionSetDeltaPayload,
