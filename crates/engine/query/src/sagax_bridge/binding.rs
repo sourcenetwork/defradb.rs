@@ -15,7 +15,7 @@ use sagax::{
 };
 use schema::CollectionVersion;
 
-use super::dialect::scalar_kind_to_sagax;
+use super::dialect::{returned_only, scalar_kind_to_sagax};
 
 /// One collection version registered with the shared engine.
 pub(crate) struct CollectionBinding {
@@ -50,11 +50,25 @@ impl CollectionBinding {
         }
     }
 
-    /// Look up field id and data type by field name.
+    /// Look up field id and data type by field name, for a field a plan returns.
     pub(crate) fn field(&self, name: &str) -> Option<(FieldId, DataType)> {
         let fid = *self.field_ids.get(name)?;
         let dt = self.fields.get(fid.0 as usize)?.1.clone();
         Some((fid, dt))
+    }
+
+    /// [`Self::field`] for a field a plan filters, sorts, groups or aggregates on: `None` for
+    /// one it may only return.
+    pub(crate) fn compared_field(&self, name: &str) -> Option<(FieldId, DataType)> {
+        let only_returned = self
+            .collection
+            .fields
+            .iter()
+            .any(|field| field.name == name && returned_only(&field.kind));
+        if only_returned {
+            return None;
+        }
+        self.field(name)
     }
 
     fn schema(&self) -> CollectionSchema {

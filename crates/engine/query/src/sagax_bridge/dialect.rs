@@ -130,14 +130,22 @@ pub(crate) fn scalar_kind_to_sagax(kind: &FieldKind) -> Option<DataType> {
         | ScalarKind::NillableFloat32 => Some(DataType::Float64),
         ScalarKind::String | ScalarKind::NillableString => Some(DataType::String),
         ScalarKind::Blob | ScalarKind::NillableBlob => Some(DataType::Bytes),
-        ScalarKind::None
-        | ScalarKind::DocID
-        | ScalarKind::DateTime
-        | ScalarKind::NillableDateTime
-        | ScalarKind::Json
-        | ScalarKind::NillableJson
-        | _ => None,
+        // Stored as text, and only ever returned: see [`returned_only`].
+        ScalarKind::DateTime | ScalarKind::NillableDateTime => Some(DataType::String),
+        ScalarKind::None | ScalarKind::DocID | ScalarKind::Json | ScalarKind::NillableJson | _ => {
+            None
+        }
     }
+}
+
+/// Whether a plan may return a field of this kind but not filter, sort, group or aggregate on
+/// it. A `DateTime` is stored as the text it was written with, and a filter matches the moment
+/// it names, which bytewise comparison gets wrong once offsets or fractions differ.
+pub(crate) fn returned_only(kind: &FieldKind) -> bool {
+    matches!(
+        kind,
+        FieldKind::Scalar(ScalarKind::DateTime | ScalarKind::NillableDateTime)
+    )
 }
 
 /// Convert a [`NormalValue`] to a [`ScalarValue`].
