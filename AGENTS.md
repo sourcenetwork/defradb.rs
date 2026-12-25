@@ -795,7 +795,13 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   format check`. `ci:unit-test` runs the Linux unit tests alone; `ci:macos` runs
   the macOS unit tests. `cache:kache` compiles the PR's Linux jobs through kache
   instead of sccache (the `COMPILER_CACHE` repository variable switches every
-  run); it adds no jobs, so it leaves a single PR single.
+  run); it adds no jobs, so it leaves a single PR single. Every run, the merge
+  queue's included, compiles its Linux Rust jobs with rustc's next trait solver
+  (`-Znext-solver=globally`, on the pinned stable toolchain through
+  `RUSTC_BOOTSTRAP=1`, set on the host target's rustflags only, so clippy gets it
+  too and wasm builds do not). `Feature checks (release)`, `WASM Build Check` and
+  `Go converter` keep the default solver, as do rustdoc and the jobs on hosted
+  runners, so code the default solver rejects still fails CI.
 - **Only the top of a stack and its bottom (based on main) run CI.** A middle PR
   of a stack, one based on the branch below it, runs as a single PR whatever its
   labels, on every push and label event: the single PR's own checks, no suite,

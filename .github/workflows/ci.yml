@@ -452,6 +452,7 @@ jobs:
       io_variants: ${{ steps.decide.outputs.io_variants }}
       run: ${{ steps.decide.outputs.run }}
       compiler_cache: ${{ steps.decide.outputs.compiler_cache }}
+      next_solver: ${{ steps.decide.outputs.next_solver }}
       kache_pr: ${{ steps.decide.outputs.kache_pr }}
       mirror: ${{ steps.decide.outputs.mirror }}
     steps:
@@ -615,6 +616,13 @@ jobs:
             // The `cache:kache` label runs this pull request's builds through kache
             // instead of sccache; the COMPILER_CACHE variable switches every run.
             core.setOutput('compiler_cache', labels.includes('cache:kache') ? 'kache' : (process.env.COMPILER_CACHE || 'sccache'));
+            // Every run, the merge queue's included, compiles its Linux Rust jobs with
+            // rustc's next trait solver (-Znext-solver=globally), which type-checks db
+            // several times faster. The jobs that keep the default one: Feature checks
+            // (release), so code the default solver rejects still fails, and the two
+            // wasm32 jobs (WASM Build Check, Go converter), where the flag does not
+            // reach the wasm32 crates. This output is the one switch for every job.
+            core.setOutput('next_solver', 'true');
             core.setOutput('heavy', heavy ? 'true' : 'false');
             // Every pull request, including one in the middle of its stack, checks
             // the CAR backup sample on a hosted runner, so a stale sample fails the
@@ -732,7 +740,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts ./.github/scripts/cancel-pr-ci.test.ts ./.github/scripts/cargo-deps-prune.test.ts ./.github/scripts/path-labels.test.ts ./.github/scripts/cargo-closure.test.ts
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts ./.github/scripts/cancel-pr-ci.test.ts ./.github/scripts/cargo-deps-prune.test.ts ./.github/scripts/path-labels.test.ts ./.github/scripts/cargo-closure.test.ts ./.github/scripts/next-solver.test.ts
       - run: python3 .github/scripts/test-ci-timings.py
       - run: python3 .github/scripts/test-kache-promote.py
       - run: cargo fmt --all -- --check
@@ -759,6 +767,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -859,11 +868,16 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          # Feature checks (release) keeps the default solver: it clippy-checks the
+          # whole cli dependency graph, so code the default solver rejects fails
+          # here. rust-cache keys the two solvers apart, so release saves the
+          # default-solver target directory and minimal the next-solver one.
+          next-solver: ${{ matrix.group != 'release' && needs.ci-scope.outputs.next_solver || 'false' }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: feature
-          save-if: ${{ env.SAVE_CACHE == 'true' && matrix.group == 'release' }}
+          save-if: ${{ env.SAVE_CACHE == 'true' && (matrix.group == 'release' || matrix.group == 'minimal') }}
       - uses: ./.github/actions/cargo-deps
       - name: Run feature checks
         run: ${{ matrix.commands }}
@@ -898,6 +912,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1038,6 +1053,7 @@ jobs:
     with:
       os: linux
       compiler-cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+      next-solver: ${{ needs.ci-scope.outputs.next_solver }}
 
   # The go-compat suite and the go-http testo client both run this binary, so a
   # run builds it at most once.
@@ -1137,6 +1153,8 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: ./.github/actions/cargo-deps
+      # Builds only for wasm32, where the next-solver flag does not reach: the job
+      # keeps the default solver and RUSTC_BOOTSTRAP unset.
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
@@ -1185,6 +1203,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1263,6 +1282,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1317,6 +1337,9 @@ jobs:
           targets: wasm32-unknown-unknown
           components: clippy
       - run: .github/scripts/install-linux-ci-deps.sh
+      # Builds for wasm32 and installs wasm-pack and wasm-bindgen-cli from source,
+      # which the next-solver flag would reach, so the job keeps the default solver
+      # and RUSTC_BOOTSTRAP unset.
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
@@ -1510,6 +1533,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1586,6 +1610,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1635,6 +1660,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1757,6 +1783,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:

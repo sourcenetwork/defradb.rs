@@ -357,6 +357,16 @@ test("a ci:<job> label runs that job alone, with only the builds it needs", asyn
   }
 });
 
+test("every run builds with the next solver, the merge queue's and a middle stack member's included", async () => {
+  const runs = [
+    await scope("pull_request", []),
+    await scope("pull_request", [], { labels: ["ci:full"] }),
+    await scope("pull_request", [], { labels: ["ci:full"], prStack: { number: 9, position: 2, size: 3 }, base: "release/1.0" }),
+    ...(await Promise.all(["merge_group", "schedule", "workflow_dispatch"].map((eventName) => scope(eventName as "merge_group")))),
+  ];
+  for (const outputs of runs) expect(outputs.next_solver).toBe("true");
+});
+
 test("the nightly and a manual run still run the whole suite", async () => {
   for (const eventName of ["schedule", "workflow_dispatch"]) {
     const outputs = await scope(eventName as "pull_request");
