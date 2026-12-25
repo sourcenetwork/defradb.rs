@@ -34,7 +34,7 @@ async fn coordinator() -> Coordinator {
 }
 
 /// Every publish slot, held until the returned permits are dropped.
-fn take_every_slot(coordinator: &Coordinator) -> Vec<regolith::sync::OwnedSemaphorePermit> {
+fn take_every_slot(coordinator: &SyncCoordinator) -> Vec<regolith::sync::OwnedSemaphorePermit> {
     (0..NON_AUTHORITATIVE_BROADCAST_TASK_LIMIT)
         .map(|_| {
             coordinator
@@ -78,7 +78,6 @@ async fn spawn_or_run_runs_inline_when_the_pool_is_full() {
             .spawn_non_authoritative_broadcast_task("filler", 0, async move {
                 hold.notified().await;
             })
-            .await
             .unwrap();
     }
     let ran = Arc::new(AtomicBool::new(false));
@@ -125,45 +124,58 @@ async fn full_room(
         .spawn_non_authoritative_broadcast_task("filler", ROOM, async move {
             let _ = held.recv_async().await;
         })
-        .await
         .unwrap();
     (coordinator, hold)
 }
 
 #[test]
-fn a_committed_writes_gossip_waits_for_room_instead_of_being_shed() {
+fn a_write_waits_for_room_until_gossip_frees_some() {
     let edge = edge::testing::edge();
     edge.block_on(async {
         let (coordinator, hold) = full_room(&edge, Duration::from_secs(30)).await;
-        let (ran, done) = regolith::sync::unbounded::<()>();
-        let network = coordinator.network();
-        let (waited, ()) = futures::join!(
-            coordinator.spawn_non_authoritative_broadcast_task("late", 10, async move {
-                let _ = ran.try_send(());
-            }),
-            async {
-                network.sleep(Duration::from_millis(20)).await;
-                drop(hold);
-            }
+        let mut waiting = Box::pin(coordinator.room_to_announce());
+        assert!(
+            futures::poll!(waiting.as_mut()).is_pending(),
+            "a full budget holds the write back"
         );
-        assert!(waited.is_ok(), "freed room takes the waiting broadcast");
+        drop(hold);
+        waiting.await;
+        assert_eq!(coordinator.runtime.broadcast_room.in_use(), 0);
+    })
+    .unwrap();
+}
+
+/// #4804: the wait came after the save, so a client gave up on a write that
+/// was on disk.
+#[test]
+fn a_saved_writes_gossip_runs_at_once_even_over_a_full_budget() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (coordinator, _hold) = full_room(&edge, Duration::from_secs(30)).await;
+        let (ran, done) = regolith::sync::unbounded::<()>();
+        coordinator
+            .spawn_non_authoritative_broadcast_task("saved", 10, async move {
+                let _ = ran.try_send(());
+            })
+            .expect("a saved write's gossip is kept while publishing works");
         done.recv_async().await.unwrap();
     })
     .unwrap();
 }
 
 #[test]
-fn past_the_wait_deadline_the_gossip_is_dropped_counted_and_returned() {
+#[mantra_macros::req_test("defra.p2p.announce_backlog")]
+fn a_full_budget_drops_and_counts_gossip_only_while_publishing_is_stuck() {
     let edge = edge::testing::edge();
     edge.block_on(async {
         let (coordinator, _hold) = full_room(&edge, Duration::from_millis(20)).await;
-        let late = coordinator
-            .spawn_non_authoritative_broadcast_task("late", 10, async {
-                panic!("a dropped broadcast must not run");
-            })
-            .await;
+        // Nothing is published, so the wait ends and the write is saved.
+        coordinator.room_to_announce().await;
+        let dropped = coordinator.spawn_non_authoritative_broadcast_task("late", 10, async {
+            panic!("a dropped broadcast must not run");
+        });
         assert!(matches!(
-            late,
+            dropped,
             Err(crate::Error::Elapsed(crate::network::Elapsed))
         ));
         assert_eq!(
@@ -174,6 +186,66 @@ fn past_the_wait_deadline_the_gossip_is_dropped_counted_and_returned() {
                 .2,
             1
         );
+
+        coordinator.runtime.broadcast_room.progressed();
+        coordinator
+            .spawn_non_authoritative_broadcast_task("after", 10, async {})
+            .expect("a finished publish ends the stuck state");
+    })
+    .unwrap();
+}
+
+/// #4804: an announcement was dropped for its place in a long queue although
+/// publishes kept finishing ahead of it.
+#[test]
+#[mantra_macros::req_test("defra.p2p.announce_backlog")]
+fn a_publish_slot_wait_outlasts_its_deadline_while_publishes_finish() {
+    const DEADLINE: Duration = Duration::from_millis(200);
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (coordinator, _hold) = full_room(&edge, DEADLINE).await;
+        let slots = take_every_slot(&coordinator);
+        let network = coordinator.network();
+        let (slot, ()) = futures::join!(coordinator.publish_slot(), async {
+            let started = std::time::Instant::now();
+            while started.elapsed() < DEADLINE * 4 {
+                coordinator.runtime.broadcast_room.progressed();
+                network.sleep(Duration::from_millis(5)).await;
+            }
+            drop(slots);
+        });
+        assert!(slot.is_some(), "the wait keeps its place in the queue");
+    })
+    .unwrap();
+}
+
+/// #4804: signing before the slot let one lane sign a whole backlog while it
+/// published almost none of it.
+#[test]
+fn an_announcement_is_signed_only_once_it_holds_a_publish_slot() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let transport = super::broadcast::tests::TestTransport::new(Vec::new());
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let (coordinator, _events) = SyncCoordinator::new(
+            transport.clone(),
+            Arc::new(DefraBlockstore::new(store, true)),
+            Network::on(edge.clone()),
+            SyncConfig::default(),
+        )
+        .await
+        .unwrap();
+        let coordinator = Arc::new(coordinator);
+        coordinator.access.peer_state.peer_connected("peer");
+        let slots = take_every_slot(&coordinator);
+        let (cid, block) = head_block();
+        let mut announced =
+            Box::pin(coordinator.broadcast_local_update(&cid, &block, "doc", "collection"));
+        assert!(futures::poll!(announced.as_mut()).is_pending());
+        assert_eq!(transport.sign_count(), 0, "it holds no slot yet");
+        drop(slots);
+        let _ = announced.await;
+        assert_eq!(transport.sign_count(), 1);
     })
     .unwrap();
 }
@@ -235,7 +307,6 @@ fn waiting_gossip_retains_one_task_handle_however_many_writes_wait() {
                     let _ = held.recv_async().await;
                     let _ = finished.try_send(());
                 })
-                .await
                 .unwrap();
         }
         coordinator.network().sleep(Duration::from_millis(20)).await;
@@ -273,81 +344,97 @@ fn head_block() -> (cid::Cid, Vec<u8>) {
     (cid, bytes)
 }
 
-/// A write committed while no peer is connected is announced at once, to no
-/// one, as Go's `SendUpdate` does. It is not held in the coalescing window for
-/// a peer that connects and subscribes during it (#2841).
-#[nuclei::test]
-async fn a_write_with_no_peer_connected_is_not_held_for_a_peer_that_joins() {
+/// A coordinator whose coalescing window far outlasts the test, on a network
+/// with no subscriber.
+async fn slow_window(edge: &edge::Edge) -> (SyncCoordinator, NoopTransport) {
     let transport = NoopTransport::new();
     transport.set_publish_open(false);
     let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let blockstore = Arc::new(DefraBlockstore::new(store, true));
-    let (coordinator, _events) = SyncCoordinator::new(
+    let (mut coordinator, _events) = SyncCoordinator::new(
         transport.clone(),
-        blockstore,
-        crate::network::Network::on(edge::testing::edge()),
+        Arc::new(DefraBlockstore::new(store, true)),
+        Network::on(edge.clone()),
         SyncConfig::default(),
     )
     .await
     .unwrap();
+    coordinator.runtime.broadcast_coalescer = Arc::new(
+        crate::sync::broadcast_coalescer::BroadcastCoalescer::with_window(Duration::from_secs(600)),
+    );
+    (coordinator, transport)
+}
+
+async fn assert_announced_at_once(coordinator: &SyncCoordinator) {
     let (cid, block) = head_block();
-
-    // The write's announcement is polled first; then, before the window
-    // would close, a peer connects and subscribes.
-    let (announced, ()) = futures::join!(
-        coordinator.broadcast_local_update(&cid, &block, "doc", "collection"),
-        async {
-            coordinator.access.peer_state.peer_connected("joiner");
-            transport.set_publish_open(true);
-        },
-    );
-
+    let announced = coordinator
+        .network()
+        .timeout(
+            Duration::from_secs(30),
+            coordinator.broadcast_local_update(&cid, &block, "doc", "collection"),
+        )
+        .await;
     assert!(
-        matches!(announced, Ok(BroadcastResult::NoSubscribers)),
-        "the write was announced to the peer that joined after it: {announced:?}"
+        matches!(announced, Ok(Ok(BroadcastResult::NoSubscribers))),
+        "the write was held for a peer that may subscribe: {announced:?}"
     );
-    assert!(transport.published().is_empty());
+}
+
+/// A write committed while no peer is connected is announced at once, to no
+/// one, as Go's `SendUpdate` does. It is not held in the coalescing window for
+/// a peer that connects and subscribes during it (#2841).
+#[test]
+fn a_write_with_no_peer_connected_is_not_held_for_a_peer_that_joins() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (coordinator, transport) = slow_window(&edge).await;
+        assert_announced_at_once(&coordinator).await;
+        assert!(transport.published().is_empty());
+    })
+    .unwrap();
 }
 
 /// A write committed while a peer is connected but not yet subscribed is
 /// announced at once, to no one, as Go's `SendUpdate`: a connected peer
 /// subscribes 90 to 130 ms later, inside the coalescing window, and holding
 /// the write for the window would hand it to that peer (#2841).
-#[nuclei::test]
-async fn a_write_with_no_peer_subscribed_is_not_held_for_a_peer_that_subscribes() {
-    let transport = NoopTransport::new();
-    transport.set_publish_open(false);
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let blockstore = Arc::new(DefraBlockstore::new(store, true));
-    let (coordinator, _events) = SyncCoordinator::new(
-        transport.clone(),
-        blockstore,
-        crate::network::Network::on(edge::testing::edge()),
-        SyncConfig::default(),
-    )
-    .await
+#[test]
+fn a_write_with_no_peer_subscribed_is_not_held_for_a_peer_that_subscribes() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (coordinator, transport) = slow_window(&edge).await;
+        coordinator.access.peer_state.peer_connected("joiner");
+        assert_announced_at_once(&coordinator).await;
+        assert!(transport.published().is_empty());
+    })
     .unwrap();
-    coordinator.access.peer_state.peer_connected("joiner");
-    let (cid, block) = head_block();
+}
 
-    // The write's announcement is polled first; then, before the window
-    // would close, the connected peer subscribes to the collection.
-    let (announced, ()) = futures::join!(
-        coordinator.broadcast_local_update(&cid, &block, "doc", "collection"),
-        async {
-            coordinator
-                .access
-                .peer_state
-                .peer_subscribed("joiner", "collection".to_string());
-            transport.set_publish_open(true);
-        },
-    );
-
-    assert!(
-        matches!(announced, Ok(BroadcastResult::NoSubscribers)),
-        "the write was announced to the peer that subscribed after it: {announced:?}"
-    );
-    assert!(transport.published().is_empty());
+/// A node that only publishes to a topic learns of its subscribers from its
+/// first publish there. The rest of that burst, announced before it knew,
+/// still goes out.
+#[test]
+fn a_burst_is_published_to_a_subscriber_seen_after_it_was_announced() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (coordinator, transport) = slow_window(&edge).await;
+        let peers = &coordinator.access.peer_state;
+        peers.peer_connected("joiner");
+        let slots = take_every_slot(&coordinator);
+        let (cid, block) = head_block();
+        let mut announced =
+            Box::pin(coordinator.broadcast_local_update(&cid, &block, "doc", "collection"));
+        assert!(futures::poll!(announced.as_mut()).is_pending());
+        peers.peer_subscribed("joiner", "collection".to_string());
+        transport.set_publish_open(true);
+        drop(slots);
+        let announced = announced.await;
+        assert!(
+            matches!(announced, Ok(BroadcastResult::Success)),
+            "{announced:?}"
+        );
+        assert!(!transport.published().is_empty());
+    })
+    .unwrap();
 }
 
 /// A collection block has an empty `doc_id`: `broadcast_update_with_policy`

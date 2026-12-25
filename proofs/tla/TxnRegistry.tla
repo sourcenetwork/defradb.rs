@@ -28,18 +28,29 @@
 \* live txn. Because the oracle is the real idle gap (not "the sweep decided it was stale"),
 \* a sweep that agrees with itself cannot pass vacuously: the buggy sweep DOES remove a txn
 \* whose oracle-idle gap is 0, and TLC catches it.
+\*
+\* A WAITING COMMIT. A commit may wait on its caller's side before it reaches the transaction
+\* (for room to announce its writes, #4804). No request touches the transaction meanwhile, so by
+\* its idle clock alone it looks unused, and the sweep would end it under the caller that is
+\* waiting to commit it. The commit therefore holds the transaction for as long as it waits, and
+\* the sweep leaves a held one alone. A caller that stops waiting lets go, and the idle rule
+\* applies again. Code: txn/registry/lifecycle.rs `gated_unless_kept` takes the hold
+\* (txn/owner/table.rs `Table::hold`, `Hold`), and txn/owner/actor.rs `own` checks it on
+\* `Message::Expire`.
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
   Txns,        \* finite set of transaction ids in the registry
   MaxIdle,     \* Nat: max_idle_age threshold (a txn is stale iff idle > MaxIdle)
   MaxTime,     \* Nat: clock bound (keeps the state space finite)
-  Recheck      \* "WriteLocked" (real code) | "None" (buggy naive sweep)
+  Recheck,     \* "WriteLocked" (real code) | "None" (buggy naive sweep)
+  SeesHolds    \* TRUE (real code) | FALSE: the sweep takes a transaction a commit waits for
 
 ASSUME Txns # {}
 ASSUME MaxIdle \in Nat
 ASSUME MaxTime \in Nat /\ MaxTime > MaxIdle
 ASSUME Recheck \in {"WriteLocked", "None"}
+ASSUME SeesHolds \in BOOLEAN
 
 VARIABLES
   clock,        \* Nat: logical time. Touch/sweep actions advance it.
@@ -49,9 +60,10 @@ VARIABLES
   wlock,        \* {} or {t}: the single write-lock holder (sweep removing candidate t)
   candidates,   \* SUBSET Txns: phase-1 collected stale candidates not yet processed
   collectAt,    \* [Txns -> Nat]  lastSeen snapshot captured at phase-1 collect time
+  held,         \* SUBSET Txns: transactions whose commit is waiting on its caller's side
   removedLive   \* BOOLEAN: latch set TRUE if the sweep ever removed a live txn (oracle hit)
 
-vars == <<clock, lastSeen, present, rlock, wlock, candidates, collectAt, removedLive>>
+vars == <<clock, lastSeen, present, rlock, wlock, candidates, collectAt, held, removedLive>>
 
 \* idle_for(now) = now - last_request_seen   (txn/context.rs:89-91)
 IdleFor(t, now) == now - lastSeen[t]
@@ -71,6 +83,7 @@ TypeOK ==
   /\ wlock \subseteq Txns /\ Cardinality(wlock) <= 1
   /\ candidates \subseteq Txns
   /\ collectAt \in [Txns -> 0..MaxTime]
+  /\ held \subseteq Txns
   /\ removedLive \in BOOLEAN
 
 Init ==
@@ -81,6 +94,7 @@ Init ==
   /\ wlock = {}
   /\ candidates = {}
   /\ collectAt = [t \in Txns |-> 0]
+  /\ held = {}            \* no commit is waiting yet
   /\ removedLive = FALSE
 
 \* ---- Time ----
@@ -90,7 +104,7 @@ Tick ==
   /\ clock < MaxTime
   /\ NoReadLock /\ NoWriteLock
   /\ clock' = clock + 1
-  /\ UNCHANGED <<lastSeen, present, rlock, wlock, candidates, collectAt, removedLive>>
+  /\ UNCHANGED <<lastSeen, present, rlock, wlock, candidates, collectAt, held, removedLive>>
 
 \* ---- get / get_ctx touch (txn/registry/mod.rs:157-172, txn/registry/lifecycle.rs:282-290) ----
 \* Acquire the read lock, refresh last_request_seen to now, release. Only present txns can
@@ -99,13 +113,37 @@ TouchAcquire(t) ==
   /\ present[t]
   /\ NoWriteLock
   /\ rlock' = rlock \cup {t}
-  /\ UNCHANGED <<clock, lastSeen, present, wlock, candidates, collectAt, removedLive>>
+  /\ UNCHANGED <<clock, lastSeen, present, wlock, candidates, collectAt, held, removedLive>>
 
 TouchRelease(t) ==
   /\ t \in rlock
   /\ lastSeen' = [lastSeen EXCEPT ![t] = clock]   \* ctx.touch(): *last_request_seen = now
   /\ rlock' = rlock \ {t}
-  /\ UNCHANGED <<clock, present, wlock, candidates, collectAt, removedLive>>
+  /\ UNCHANGED <<clock, present, wlock, candidates, collectAt, held, removedLive>>
+
+\* ---- A commit that waits before it reaches the transaction (registry/lifecycle.rs) ----
+\* The caller asks to commit. The transaction must still be there, and is held from now on.
+CommitWaits(t) ==
+  /\ present[t]                 \* a commit of a transaction that is gone is refused
+  /\ t \notin held              \* one waiting commit per transaction is enough to show the race
+  /\ NoWriteLock                \* it does not cut into a removal
+  /\ held' = held \cup {t}
+  /\ UNCHANGED <<clock, lastSeen, present, rlock, wlock, candidates, collectAt, removedLive>>
+
+\* The wait is over and the commit ends the transaction itself.
+CommitEnds(t) ==
+  /\ t \in held
+  /\ present[t]                 \* it can only commit what the sweep left alone
+  /\ NoReadLock /\ NoWriteLock  \* it runs after the request that is using the transaction
+  /\ held' = held \ {t}
+  /\ present' = [present EXCEPT ![t] = FALSE]
+  /\ UNCHANGED <<clock, lastSeen, rlock, wlock, candidates, collectAt, removedLive>>
+
+\* The caller stops waiting: nothing was committed, and the hold is gone.
+CallerLeaves(t) ==
+  /\ t \in held
+  /\ held' = held \ {t}
+  /\ UNCHANGED <<clock, lastSeen, present, rlock, wlock, candidates, collectAt, removedLive>>
 
 \* ---- Sweep phase 1: collect stale candidates under the read lock (txn/registry/cleanup.rs:30-40)
 \* Snapshot lastSeen at collect time into collectAt for each candidate.
@@ -116,7 +154,7 @@ Collect ==
        /\ stale # {}
        /\ candidates' = stale
        /\ collectAt' = [t \in Txns |-> IF t \in stale THEN lastSeen[t] ELSE collectAt[t]]
-  /\ UNCHANGED <<clock, lastSeen, present, rlock, wlock, removedLive>>
+  /\ UNCHANGED <<clock, lastSeen, present, rlock, wlock, held, removedLive>>
 
 \* ---- Sweep phase 2: per-candidate remove under the WRITE lock (txn/registry/cleanup.rs:55-72) ----
 \* Recheck == "WriteLocked": real code. Remove only if still present AND still idle by the
@@ -125,8 +163,9 @@ Collect ==
 \* The oracle (removedLive) is set from the TRUE idle gap at removal time, independent of
 \* whichever predicate the sweep used.
 RemoveDecision(t) ==
-  CASE Recheck = "WriteLocked" -> IsStale(t, clock)   \* re-evaluate idle_for now, write-locked
-    [] Recheck = "None"        -> TRUE                \* trust phase-1; remove unconditionally
+  /\ SeesHolds => t \notin held                         \* leave one whose commit is waiting
+  /\ CASE Recheck = "WriteLocked" -> IsStale(t, clock) \* re-evaluate idle_for now, write-locked
+       [] Recheck = "None"        -> TRUE              \* trust phase-1; remove unconditionally
 
 ProcessCandidate(t) ==
   /\ t \in candidates
@@ -136,16 +175,20 @@ ProcessCandidate(t) ==
   /\ IF present[t] /\ RemoveDecision(t)
        THEN \* remove t from the registry map
          /\ present' = [present EXCEPT ![t] = FALSE]
-         \* ORACLE: was t actually live (recently touched) at this removal instant?
-         /\ removedLive' = (removedLive \/ ~IsStale(t, clock))
+         \* ORACLE: was t actually live (recently touched, or a commit waiting for it) at
+         \* this removal instant?
+         /\ removedLive' = (removedLive \/ ~IsStale(t, clock) \/ t \in held)
        ELSE
          /\ UNCHANGED <<present, removedLive>>
-  /\ UNCHANGED <<clock, lastSeen, rlock, wlock, collectAt>>
+  /\ UNCHANGED <<clock, lastSeen, rlock, wlock, collectAt, held>>
 
 Next ==
   \/ Tick
   \/ \E t \in Txns : TouchAcquire(t)
   \/ \E t \in Txns : TouchRelease(t)
+  \/ \E t \in Txns : CommitWaits(t)
+  \/ \E t \in Txns : CommitEnds(t)
+  \/ \E t \in Txns : CallerLeaves(t)
   \/ Collect
   \/ \E t \in Txns : ProcessCandidate(t)
 
@@ -158,7 +201,7 @@ INV_TypeOK == TypeOK
 
 \* HEADLINE (independent oracle): the sweep never evicts a still-live transaction.
 \* A txn is "live at removal" iff its TRUE idle gap (clock - lastSeen) was <= MaxIdle at the
-\* instant of removal. removedLive latches if that ever happened. Ground truth, not the
+\* instant of removal, or a commit was waiting for it. removedLive latches if that ever happened. Ground truth, not the
 \* sweep's verdict.
 INV_NoLiveEvicted == ~removedLive
 

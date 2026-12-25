@@ -1030,6 +1030,14 @@ impl DB {
             .and_then(std::sync::Weak::upgrade)
     }
 
+    /// Waits until a new write's announcement finds room, if replication is
+    /// active. Called before the write's transaction, never inside one.
+    pub(crate) async fn room_to_announce(&self) {
+        if let Some(broadcaster) = self.txn_broadcaster() {
+            broadcaster.room_to_announce().await;
+        }
+    }
+
     /// Get the NAC manager, if one has been installed.
     pub fn nac_manager(&self) -> Option<std::sync::Arc<dyn NacManagerApi>> {
         self.nac_manager.get().cloned()

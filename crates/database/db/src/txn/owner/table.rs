@@ -9,7 +9,7 @@
 //! here relies on a mailbox closing: the end of a transaction is always a
 //! message.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use defra_core::thread_bounds::MaybeSend;
@@ -33,6 +33,18 @@ where
     /// An end began and kept it: only another end (a commit or a discard)
     /// finds it, never a request.
     pub(super) ending: bool,
+    /// The holds on the transaction: while there is one the idle sweep
+    /// leaves it alone.
+    pub(super) holds: Arc<AtomicUsize>,
+}
+
+/// Keeps a transaction from the idle sweep until dropped.
+pub(crate) struct Hold(Arc<AtomicUsize>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl<T, K> Clone for Entry<T, K>
@@ -46,6 +58,7 @@ where
             idle: Arc::clone(&self.idle),
             key: self.key.clone(),
             ending: self.ending,
+            holds: Arc::clone(&self.holds),
         }
     }
 }
@@ -93,6 +106,15 @@ where
         self.entries
             .get(&id.key())
             .is_some_and(|entry| entry.key == *key)
+    }
+
+    /// Holds transaction `id` for its owner `key`; none if it is not here.
+    pub(super) fn hold(&self, id: TxnId, key: &K) -> Option<Hold> {
+        let entry = self.entries.get(&id.key())?;
+        (entry.key == *key).then(|| {
+            entry.holds.fetch_add(1, Ordering::SeqCst);
+            Hold(Arc::clone(&entry.holds))
+        })
     }
 
     /// Queues the request `message` for transaction `id`, owned by `key`;
@@ -179,6 +201,7 @@ mod admission_tests {
                 idle: Arc::new(ArrayQueue::new(1)),
                 key: "owner",
                 ending,
+                holds: Arc::default(),
             },
             inbox,
         )

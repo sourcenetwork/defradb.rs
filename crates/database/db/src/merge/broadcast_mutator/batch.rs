@@ -234,11 +234,10 @@ impl BroadcastBatchMutator {
         super::heads::joined(register_committed_heads(sync, heads).await)
     }
 
-    /// Gossip a committed batch's heads, waiting for room in the pending-gossip
-    /// budget rather than shedding them; past the wait deadline each head is
-    /// reported. The heads coalesce and publish together, not one after
-    /// another: one at a time, each waited out its own coalescing window.
-    async fn spawn_batch_gossip(&self, pending_broadcasts: Vec<PendingBroadcast>) {
+    /// Gossip a committed batch's heads, without waiting. The heads coalesce
+    /// and publish together, not one after another: one at a time, each
+    /// waited out its own coalescing window.
+    fn spawn_batch_gossip(&self, pending_broadcasts: Vec<PendingBroadcast>) {
         let roots = pending_broadcasts
             .iter()
             .flat_map(|pending| {
@@ -276,8 +275,7 @@ impl BroadcastBatchMutator {
                 }))
                 .await;
             },
-        )
-        .await;
+        );
     }
 
     async fn broadcast_pending_static(
@@ -719,6 +717,8 @@ impl MutationBatchController for BroadcastBatchMutator {
                 })
             });
 
+        // Before the batch's transaction, so its attempts hold nothing open.
+        self.sync.room_to_announce().await;
         let result = self
             .inner_controller
             .run(wrapped_operation, mutator, fetcher)
@@ -726,7 +726,7 @@ impl MutationBatchController for BroadcastBatchMutator {
         let pending_broadcasts = committed.pop().unwrap_or_default();
         if !pending_broadcasts.is_empty() {
             let marker_error = Self::register_pending(&self.sync, &pending_broadcasts).await;
-            self.spawn_batch_gossip(pending_broadcasts).await;
+            self.spawn_batch_gossip(pending_broadcasts);
             if let Some(error) = marker_error {
                 return Err(query::error::QueryError::execution(format!(
                     "committed batch has undurable P2P head markers: {error}"
@@ -741,6 +741,7 @@ impl MutationBatchController for BroadcastBatchMutator {
     /// callers must not interpret it as a rolled-back mutation and retry the
     /// logical write blindly.
     async fn commit(&self) -> query::error::Result<()> {
+        self.sync.room_to_announce().await;
         if let Err(err) = self.inner_controller.commit().await {
             self.drain_pending_broadcasts();
             return Err(err);
@@ -749,7 +750,7 @@ impl MutationBatchController for BroadcastBatchMutator {
         let pending_broadcasts = self.drain_pending_broadcasts();
         if !pending_broadcasts.is_empty() {
             let marker_error = Self::register_pending(&self.sync, &pending_broadcasts).await;
-            self.spawn_batch_gossip(pending_broadcasts).await;
+            self.spawn_batch_gossip(pending_broadcasts);
             if let Some(error) = marker_error {
                 return Err(query::error::QueryError::execution(format!(
                     "committed batch has undurable P2P head markers: {error}"

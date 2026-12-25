@@ -52,6 +52,13 @@ pub trait TxnBroadcaster: defra_core::thread_bounds::MaybeSendSync {
     /// write's durable delivery markers are written, or once it is given up:
     /// the committing transaction returns only then.
     fn submit_update(&self, event: TxnBroadcastEvent, done: BroadcastDone);
+
+    /// Waits until a new write's announcement finds room. A transaction waits
+    /// here before it commits, never after, so a client that stops waiting is
+    /// right that nothing was saved.
+    fn room_to_announce(&self) -> defra_core::thread_bounds::MaybeBoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// Tells a committing transaction that its broadcast was handled; set on drop.

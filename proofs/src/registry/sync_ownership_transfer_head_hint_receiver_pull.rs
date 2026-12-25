@@ -625,16 +625,18 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
-        // A committed write's gossip waits for room in a byte-bounded pending
-        // set instead of being shed; only replicators hold a durable marker,
-        // so a shed announcement never reaches a gossip-only peer. Its
-        // coalescing window holds no publish slot. Past a wait deadline it is
-        // dropped and reported.
+        // A write waits for room in a byte-bounded pending set before it is
+        // saved, so a client told of a failure has an unsaved write. Once
+        // saved, its gossip is dropped, and reported, only when its publish
+        // fails or nothing gets published for a whole deadline: only replicators hold a durable
+        // marker, so a dropped announcement never reaches a gossip-only peer.
+        // Its coalescing window holds no publish slot, and it is signed once
+        // it holds one.
         family: "Sync ownership transfer (head hint / receiver pull)",
-        name: "INV_CommittedIsOwnedOrReported / INV_PendingBounded / INV_WindowHoldsNoSlot / INV_TasksBounded / LIVE_AllSettled: a committed write's gossip is published, or reported past a wait deadline or on publish failure, on one lane task",
+        name: "INV_FailedMeansUnsaved / INV_CommittedIsOwnedOrReported / INV_DropMeansStuck / INV_PendingBounded / INV_SignedIsPublishable / INV_WindowHoldsNoSlot / INV_TasksBounded / LIVE_AllSettled: a write waits for room before it is saved, and its gossip is published, or reported once publishing is stuck or its publish fails, on one lane task",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/coordinator/mod.rs spawn_non_authoritative_broadcast_task, spawn_non_authoritative_broadcast_task_boxed, publish_slot, acquire_non_authoritative_broadcast_slot; crates/database/p2p/src/sync/coordinator/broadcast_room.rs BroadcastRoom::reserve, BroadcastRoom::run, Work, lane; crates/database/p2p/src/sync/coordinator/broadcast.rs broadcast_local_update_with_creator; crates/database/db/src/merge/broadcast_mutator/broadcast.rs spawn_gossip_or_report, broadcast_with_creator",
-        model_ref: "MC_SenderBroadcast_{Green,Red_Shed,Red_SilentExpiry,Red_SilentPublishFailure,Red_SlotAcrossWindow,Red_UnboundedPending,Red_TaskPerWrite}.cfg",
+        anchor: "crates/database/p2p/src/sync/coordinator/mod.rs room_to_announce, spawn_non_authoritative_broadcast_task, spawn_non_authoritative_broadcast_task_boxed, publish_slot, acquire_non_authoritative_broadcast_slot; crates/database/p2p/src/sync/coordinator/broadcast_room.rs BroadcastRoom::wait_for_room, BroadcastRoom::take, BroadcastRoom::progressed, BroadcastRoom::stuck_since, BroadcastRoom::run, Work, lane; crates/database/p2p/src/sync/coordinator/broadcast.rs broadcast_local_update_with_creator, publish_signed; crates/database/db/src/merge/broadcast_mutator/broadcast.rs spawn_gossip_or_report, broadcast_with_creator; crates/database/db/src/txn/registry/lifecycle.rs gated_unless_kept",
+        model_ref: "MC_SenderBroadcast_{Green,Red_WaitAfterSave,Red_DropByAge,Red_SignBeforeSlot,Red_Shed,Red_SilentExpiry,Red_SilentPublishFailure,Red_SlotAcrossWindow,Red_UnboundedPending,Red_TaskPerWrite}.cfg",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/net/bounded_broadcast.rs broadcast_failure_emits_p2p_broadcast_dropped; crates/database/db/tests/merge/broadcast_mutator_broadcast.rs a_failed_broadcast_emits_p2p_broadcast_dropped, a_write_whose_gossip_is_not_admitted_is_counted_as_failed",
     },

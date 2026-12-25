@@ -1,10 +1,12 @@
-//! The byte budget for committed writes' gossip waiting to be published
-//! (#2489): blocks in the coalescing window or waiting for a publish slot.
-//! Work with room runs on one lane task, so however many writes wait, the
-//! coordinator retains a fixed number of task handles (#1099).
+//! The byte budget for saved writes' gossip waiting to be published (#2489):
+//! blocks in the coalescing window or waiting for a publish slot. A write
+//! waits for room before it is saved, never after (#4804). Work with room
+//! runs on one lane task, so however many writes wait, the coordinator
+//! retains a fixed number of task handles (#1099).
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -13,17 +15,17 @@ use defra_core::thread_bounds::MaybeBoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use futures::FutureExt;
 use kovan_queue::seg_queue::SegQueue;
-use regolith::sync::{OwnedSemaphorePermit, Semaphore, UnboundedReceiver, UnboundedSender};
+use regolith::sync::{Notify, UnboundedReceiver, UnboundedSender};
 
 use super::SyncShutdownHandle;
 use crate::network::Network;
 
-/// One committed write's gossip, holding its room until it finishes. A named
+/// One saved write's gossip, holding its room until it finishes. A named
 /// type, so the channel's `T: 'static` bound holds under the lane's `Send`
 /// check, which a bare boxed `dyn Future` does not prove.
 struct Work {
     future: MaybeBoxFuture<'static, ()>,
-    _room: OwnedSemaphorePermit,
+    _room: Held,
 }
 
 impl Future for Work {
@@ -34,9 +36,41 @@ impl Future for Work {
     }
 }
 
-pub(crate) struct BroadcastRoom {
+/// The bytes the pending gossip holds, and whether any of it gets published.
+struct Budget {
     bytes: usize,
-    room: Arc<Semaphore>,
+    in_use: AtomicUsize,
+    /// Publishes that finished, whatever their result.
+    finished: AtomicU64,
+    /// No publish finished for a whole wait deadline, and none has since.
+    stuck: AtomicBool,
+    /// Room freed, or publishing found stuck.
+    changed: Notify,
+}
+
+impl Budget {
+    fn full(&self) -> bool {
+        self.in_use.load(Ordering::SeqCst) >= self.bytes
+    }
+}
+
+/// Room one write's gossip holds; freed on drop.
+pub(crate) struct Held {
+    budget: Arc<Budget>,
+    bytes: usize,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let before = self.budget.in_use.fetch_sub(self.bytes, Ordering::SeqCst);
+        if before >= self.budget.bytes && before - self.bytes < self.budget.bytes {
+            self.budget.changed.notify_waiters();
+        }
+    }
+}
+
+pub(crate) struct BroadcastRoom {
+    budget: Arc<Budget>,
     /// Work with room, for the lane.
     work: UnboundedSender<Work>,
     /// The lane's end of `work` until the lane starts.
@@ -46,35 +80,80 @@ pub(crate) struct BroadcastRoom {
 impl BroadcastRoom {
     /// A budget of `bytes`, at least one.
     pub(crate) fn new(bytes: usize) -> Self {
-        let bytes = bytes.clamp(1, Semaphore::MAX_PERMITS);
         let (work, lane) = regolith::sync::unbounded();
         let idle = SegQueue::new();
         idle.push(lane);
         Self {
-            bytes,
-            room: Arc::new(Semaphore::new(bytes)),
+            budget: Arc::new(Budget {
+                bytes: bytes.max(1),
+                in_use: AtomicUsize::new(0),
+                finished: AtomicU64::new(0),
+                stuck: AtomicBool::new(false),
+                changed: Notify::new(),
+            }),
             work,
             idle,
         }
     }
 
-    /// Room for `bytes`, waiting while the budget is full; `None` once
-    /// `deadline` passes first. Work larger than the whole budget takes all
-    /// of it, so it still runs alone.
-    pub(crate) async fn reserve(
-        &self,
-        network: &Network,
-        bytes: usize,
-        deadline: Duration,
-    ) -> Option<OwnedSemaphorePermit> {
-        let bytes = bytes.clamp(1, self.bytes);
-        if let Some(permit) = self.room.acquire_owned(bytes).now_or_never() {
-            return Some(permit);
+    /// Returns once the budget has room, or once nothing was published for a
+    /// whole `deadline`: a write must not wait on a stuck network.
+    pub(crate) async fn wait_for_room(&self, network: &Network, deadline: Duration) {
+        loop {
+            // Taken before the checks, so a change after them wakes it.
+            let changed = self.budget.changed.notified();
+            if !self.budget.full() || self.budget.stuck.load(Ordering::SeqCst) {
+                return;
+            }
+            let seen = self.finished();
+            if network.timeout(deadline, changed).await.is_err() {
+                self.stuck_since(seen);
+            }
         }
-        network
-            .timeout(deadline, self.room.acquire_owned(bytes))
-            .await
-            .ok()
+    }
+
+    /// Room for a saved write's `bytes`, without waiting: the writes that
+    /// found room together may pass the budget by what they hold. `None` only
+    /// when the budget is full and publishing is stuck.
+    pub(crate) fn take(&self, bytes: usize) -> Option<Held> {
+        // Full first: a stuck state read before could have ended by the time
+        // the budget filled.
+        if self.budget.full() && self.budget.stuck.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.budget.in_use.fetch_add(bytes, Ordering::SeqCst);
+        Some(Held {
+            budget: Arc::clone(&self.budget),
+            bytes,
+        })
+    }
+
+    /// How many publishes finished so far.
+    pub(crate) fn finished(&self) -> u64 {
+        self.budget.finished.load(Ordering::SeqCst)
+    }
+
+    /// A publish finished, so publishing is not stuck.
+    pub(crate) fn progressed(&self) {
+        self.budget.finished.fetch_add(1, Ordering::SeqCst);
+        self.budget.stuck.store(false, Ordering::SeqCst);
+    }
+
+    /// Called a whole deadline after `finished` was `seen`: whether no publish
+    /// finished since. If so publishing is stuck, and waiting writes go on.
+    pub(crate) fn stuck_since(&self, seen: u64) -> bool {
+        if self.finished() != seen {
+            return false;
+        }
+        self.budget.stuck.store(true, Ordering::SeqCst);
+        // A publish that finished in between may have cleared the flag before
+        // it was set.
+        if self.finished() != seen {
+            self.budget.stuck.store(false, Ordering::SeqCst);
+            return false;
+        }
+        self.budget.changed.notify_waiters();
+        true
     }
 
     /// Starts the lane, once; later calls change nothing.
@@ -91,7 +170,7 @@ impl BroadcastRoom {
         &self,
         shutdown: &SyncShutdownHandle,
         work: MaybeBoxFuture<'static, ()>,
-        room: OwnedSemaphorePermit,
+        room: Held,
     ) {
         self.start(shutdown);
         let _ = self.work.try_send(Work {
@@ -100,9 +179,9 @@ impl BroadcastRoom {
         });
     }
 
-    /// Bytes reserved right now.
+    /// Bytes held right now.
     pub(crate) fn in_use(&self) -> usize {
-        self.bytes - self.room.available_permits()
+        self.budget.in_use.load(Ordering::SeqCst)
     }
 }
 

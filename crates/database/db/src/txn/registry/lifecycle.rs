@@ -39,21 +39,40 @@ where
 type OutcomeKept<T> = fn(&T) -> bool;
 
 impl DbTransactionRegistry {
-    /// Runs `commit` once the database's commit gate, if it has one, lets it
-    /// through, and tells the gate when it has its outcome.
-    async fn gated<F>(&self, commit: F) -> F::Output
+    /// Runs `commit` once its announcements have room and the database's
+    /// commit gate, if it has one, lets it through, and tells the gate when it
+    /// has its outcome.
+    async fn gated<F>(&self, context: &RequestContext, id: TxnId, commit: F) -> F::Output
     where
         F: std::future::Future,
     {
-        self.gated_unless_kept(commit, |_| false).await
+        self.gated_unless_kept(context, id, commit, |_| false).await
     }
 
     /// As [`Self::gated`], but an outcome `kept` names left the transaction
     /// open and uncommitted, so the gate is not told it ended.
-    async fn gated_unless_kept<F>(&self, commit: F, kept: OutcomeKept<F::Output>) -> F::Output
+    async fn gated_unless_kept<F>(
+        &self,
+        context: &RequestContext,
+        id: TxnId,
+        commit: F,
+        kept: OutcomeKept<F::Output>,
+    ) -> F::Output
     where
         F: std::future::Future,
     {
+        // The waits below are not idleness: the sweep leaves the transaction
+        // until the commit has its outcome or its caller leaves.
+        let _hold = self
+            .owners()
+            .ok()
+            .and_then(|owners| owners.hold(id, &self.caller(context)));
+        // On the caller's side: the owner finishes a commit it began even
+        // when its caller left, and a caller that leaves here has committed
+        // nothing (#4804).
+        if let Some(broadcaster) = &self.broadcaster {
+            broadcaster.room_to_announce().await;
+        }
         let Some(gate) = self.db.options().commit_gate.clone() else {
             return commit.await;
         };
@@ -338,7 +357,7 @@ impl TransactionRegistry for DbTransactionRegistry {
         })?;
         let label = handle.to_string();
         let queued = Instant::now();
-        self.gated(async {
+        self.gated(context, id, async {
             let outcome = self
                 .owners()
                 .map_err(|error| unavailable(error, handle))?
@@ -379,7 +398,7 @@ impl TransactionRegistry for DbTransactionRegistry {
         })?;
         let label = handle.to_string();
         let queued = Instant::now();
-        self.gated(async {
+        self.gated(context, id, async {
             let outcome = self
                 .owners()
                 .map_err(|error| unavailable(error, handle))?
@@ -421,6 +440,8 @@ impl TransactionRegistry for DbTransactionRegistry {
         let label = handle.to_string();
         let queued = Instant::now();
         self.gated_unless_kept(
+            context,
+            id,
             async {
                 let outcome = self
                     .owners()
@@ -476,7 +497,7 @@ impl TransactionRegistry for DbTransactionRegistry {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
         let label = handle.to_string();
-        self.gated(async {
+        self.gated(context, id, async {
             let outcome = self
                 .owners()
                 .map_err(|error| unavailable(error, handle))?

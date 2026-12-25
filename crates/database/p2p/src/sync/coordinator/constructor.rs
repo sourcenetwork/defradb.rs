@@ -271,6 +271,11 @@ impl SyncCoordinator {
         let broadcast_room = Arc::new(super::broadcast_room::BroadcastRoom::new(
             config.broadcast_pending_bytes,
         ));
+        #[cfg(not(target_arch = "wasm32"))]
+        let signers = network.edge().threads().saturating_sub(1).max(1);
+        #[cfg(target_arch = "wasm32")]
+        let signers = 1;
+        let origin_signers = Arc::new(regolith::sync::Semaphore::new(signers));
         let parked_hints = super::parked_hints::ParkedHeadHints::new(
             config.gossip_hint_max_per_origin,
             config.gossip_hint_max_total,
@@ -339,6 +344,7 @@ impl SyncCoordinator {
                     max_doc_sync_request_doc_ids,
                     broadcast_wait_deadline,
                     broadcast_room,
+                    origin_signers,
                     shutdown,
                     dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::new(
                         max_car_serves,

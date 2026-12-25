@@ -444,6 +444,8 @@ impl DbMergeHandler {
                         {
                             break Err(MergeError::MergeFailed(error.to_string()));
                         }
+                        // A late chunk's replacement is announced.
+                        self.db.room_to_announce().await;
                     }
                     Ok(error) => break Err(error),
                     Err(error) => {

@@ -62,11 +62,18 @@
 \*     path. With a subscriber there at commit the write is held, and a
 \*     second peer subscribing during the window also gets it; that is the
 \*     coalescing window's accepted cost, and this model has no second peer.
+\*   * Signing is left out. A write is signed on another thread, once it
+\*     holds a publish slot (broadcast.rs publish_signed), between the look
+\*     for subscribers and the publish. Usually that is about a millisecond;
+\*     behind a backlog it is longer. A peer that subscribes in it gets the
+\*     write. Looking again after signing would be worse: a node that only
+\*     publishes learns of its subscribers from its first publish, so the
+\*     rest of a burst would be dropped.
 \*   * Unsubscribing and disconnecting are left out of this model: they only
 \*     shrink who receives, so they cannot break INV_GoAudience. For
 \*     INV_NoPeerlessPublish, Rust also re-checks `has_connected_peers` inside
 \*     the coalescer leader's send closure before calling
-\*     `broadcast_update_with_policy`, so disconnecting the last peer during
+\*     `publish_signed`, so disconnecting the last peer during
 \*     the coalescing window still skips publishing.
 \*   * How a publish result is classified is left out: the model has one
 \*     topic and no per-topic outcome. `Broadcaster::broadcast_update_with_policy`

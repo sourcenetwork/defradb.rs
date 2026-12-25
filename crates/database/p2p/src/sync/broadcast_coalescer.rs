@@ -194,7 +194,7 @@ impl Default for BroadcastCoalescer {
 
 impl BroadcastCoalescer {
     #[cfg(test)]
-    fn with_window(window: Duration) -> Self {
+    pub(crate) fn with_window(window: Duration) -> Self {
         Self::with_limits(window, window * 4)
     }
 

@@ -103,6 +103,8 @@ impl crate::database::DB {
         };
         let inputs = PreparedInputMemo::default();
         let mut roots = 0..0;
+        // A patch may rewrite chunks, and those are announced.
+        self.room_to_announce().await;
         loop {
             let db = Arc::clone(self);
             let context_for_attempt = context.clone();

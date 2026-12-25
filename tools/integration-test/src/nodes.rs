@@ -51,6 +51,8 @@ pub struct NodeSpec {
     pub development: Option<bool>,
     /// The node's admission limits, if not the defaults.
     pub admission: Option<crate::actions::AdmissionSpec>,
+    /// The bounds on the node's waiting announcements, if not the defaults.
+    pub announce_backlog: Option<crate::actions::AnnounceBacklog>,
     /// The node's initial-replay pacing, if not the default.
     pub replay_pacing: Option<crate::actions::ReplayPacing>,
     /// The collection whose reads the node's app read validator refuses; the
@@ -318,7 +320,7 @@ impl NodeSpec {
             && (client_type != ClientType::GoHttp || self.needs_rust_node())
     }
 
-    /// Admission limits, a replicator gate, replay pacing, a loaded Go
+    /// Admission limits, announcement bounds, a replicator gate, replay pacing, a loaded Go
     /// config, a refused-reads hook, a write validator, a replication
     /// filter, a Badger datastore, a relaying hub, a pinc bind, bootstrap
     /// peers and an inbound allowlist are a Rust node's options: under
@@ -326,6 +328,7 @@ impl NodeSpec {
     /// does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
+            || self.announce_backlog.is_some()
             || self.replicator_gate.is_some()
             || self.replay_pacing.is_some()
             || self.go_config
@@ -992,6 +995,10 @@ fn pinc_transport(
         if let Some(max) = limits.max_doc_sync_request_doc_ids {
             config.sync.max_doc_sync_request_doc_ids = max;
         }
+    }
+    if let Some(backlog) = &spec.announce_backlog {
+        config.sync.broadcast_pending_bytes = backlog.pending_bytes;
+        config.sync.broadcast_wait_deadline = Duration::from_millis(backlog.wait_deadline_millis);
     }
     if let Some(gate) = &spec.replicator_gate {
         config.replicator_change_gate = Some(defra_node::ReplicatorChangeGateHandle(gate.clone()));
