@@ -5795,19 +5795,21 @@ async fn declare_set_items(handler: &DbMergeHandler, declaration: &str, active: 
         .db()
         .add_collection(
             &ambient,
-            &format!("type Items {{ keep: Int {declaration} }}"),
+            &format!("type Items {{ amount: Int {declaration} }}"),
         )
         .await
         .unwrap();
     let first = handler.db().get_collection("Items").unwrap().unwrap();
-    let mut patch = Vec::new();
+    // Only the last field can be removed, and one patch cannot add it again,
+    // so `amount` sorts before `floats` and each change is its own version.
+    let mut patches = Vec::new();
     if declaration == active {
-        patch.push(serde_json::json!({
+        patches.push(serde_json::json!([{
             "op": "add", "path": "/Items/Fields/-", "value": {"Name": "extra", "Kind": "Int"},
-        }));
+        }]));
     } else {
         if declaration != ABSENT {
-            patch.push(serde_json::json!({"op": "remove", "path": "/Items/Fields/floats"}));
+            patches.push(serde_json::json!([{"op": "remove", "path": "/Items/Fields/floats"}]));
         }
         let field = match active {
             SAME => Some(("[Float64!]", "set")),
@@ -5816,18 +5818,19 @@ async fn declare_set_items(handler: &DbMergeHandler, declaration: &str, active: 
             _ => None,
         };
         if let Some((kind, crdt)) = field {
-            patch.push(serde_json::json!({
+            patches.push(serde_json::json!([{
                 "op": "add", "path": "/Items/Fields/-",
                 "value": {"Name": "floats", "Kind": kind, "Typ": crdt},
-            }));
+            }]));
         }
     }
-    let patch = serde_json::to_string(&patch).unwrap();
-    handler
-        .db()
-        .patch_collection(&ambient, &patch, None)
-        .await
-        .unwrap_or_else(|error| panic!("{declaration:?} -> {active:?}: {error}"));
+    for patch in patches {
+        handler
+            .db()
+            .patch_collection(&ambient, &patch.to_string(), None)
+            .await
+            .unwrap_or_else(|error| panic!("{declaration:?} -> {active:?}: {error}"));
+    }
     let second = handler.db().get_collection("Items").unwrap().unwrap();
     assert_ne!(second.version_id(), first.version_id());
     first.version_id().to_string()
@@ -5888,7 +5891,7 @@ fn a_set_block_is_judged_by_its_own_version_and_lands_in_the_active_one() {
                 let named = if version == "inactive" {
                     declare_set_items(&handler, exact, active).await
                 } else {
-                    let sdl = format!("type Items {{ keep: Int {active} }}");
+                    let sdl = format!("type Items {{ amount: Int {active} }}");
                     handler
                         .db()
                         .add_collection(&defra_core::RequestContext::ambient(), &sdl)
@@ -5902,7 +5905,7 @@ fn a_set_block_is_judged_by_its_own_version_and_lands_in_the_active_one() {
                 };
                 let collection = handler.db().get_collection("Items").unwrap().unwrap();
                 let mut doc = Document::new(collection.schema_arc());
-                doc.set("keep", NormalValue::Int(1)).unwrap();
+                doc.set("amount", NormalValue::Int(1)).unwrap();
                 doc.set_collection_version_id(collection.version_id());
                 let (doc_id, _short_id, created) =
                     create_doc_locally(&handler, &collection, &mut doc).await;
@@ -5920,7 +5923,7 @@ fn a_set_block_is_judged_by_its_own_version_and_lands_in_the_active_one() {
                     .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
                     .await
                 {
-                    Ok(MergeOutcome::Merged { .. }) => Apply,
+                    Ok(MergeOutcome::Merged) => Apply,
                     Ok(outcome) => panic!("{version} {exact:?} {active:?}: {outcome:?}"),
                     Err(error) => {
                         let error = MergeError::from(error);
