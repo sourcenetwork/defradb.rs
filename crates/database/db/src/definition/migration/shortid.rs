@@ -791,7 +791,7 @@ mod tests {
             {
                 let datastore = txn.datastore().unwrap();
                 let systemstore = txn.systemstore().unwrap();
-                rebuild_indexes(&datastore, &systemstore, &[collection.clone()])
+                rebuild_indexes(&datastore, &systemstore, std::slice::from_ref(&collection))
                     .await
                     .unwrap();
             }
