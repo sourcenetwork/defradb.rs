@@ -1,3 +1,5 @@
+mod warnings;
+
 use async_trait::async_trait;
 use document::{DocID, Document, NormalValue};
 use schema::{
@@ -372,6 +374,64 @@ fn planner() -> Planner {
 fn planner_over(fetcher: Arc<IndexedSideFetcher>) -> Planner {
     let fetcher: Arc<dyn DocFetcher> = fetcher;
     Planner::new(vec![people(), books(), publishers()]).with_fetcher(fetcher)
+}
+
+#[test]
+fn a_unidirectional_author_join_needs_no_target_foreign_key() {
+    workers::block_on(async {
+        let mut authors = people();
+        authors.fields.retain(|field| field.name != "authoredBooks");
+        let books = books();
+        let author = books.field_by_name("author").unwrap();
+        let target = crate::plan::JoinSide::target(authors.clone(), None, author, 0).unwrap();
+        assert!(!target.relation_field().is_primary);
+        assert_eq!(target.relation_id_field_index(), None);
+
+        let planner = Planner::new(vec![authors, books, publishers()])
+            .with_fetcher(Arc::new(IndexedSideFetcher::new()));
+        let select = Select::new("Book")
+            .with_field(Field::new("title"))
+            .with_select(Select::new("author").with_field(Field::new("name")))
+            .with_filter(author_named("David"));
+        let (rows, _) = run(planner.plan(&select).unwrap()).await;
+        assert_eq!(
+            rows,
+            vec![json!({"title": "David", "author": {"name": "David"}})]
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_foreign_key_is_exact_only_when_it_fills_the_index() {
+    use crate::plan::fk_lookup::FkLookup;
+
+    let mut collection = books_with_parent_fk_index();
+    let name = "Book__authorID_ASC";
+    let id = NormalValue::String(doc_id("David"));
+    let simple = FkLookup::for_index(&collection, name);
+    assert!(matches!(
+        simple.scan(vec![id.clone()]),
+        IndexScanType::ExactMatch { .. }
+    ));
+    assert!(matches!(
+        simple.scan(vec![id.clone(), NormalValue::String(doc_id("Alice"))]),
+        IndexScanType::InScan { .. }
+    ));
+    collection
+        .indexes
+        .iter_mut()
+        .find(|index| index.name == name)
+        .unwrap()
+        .fields
+        .push(IndexedFieldDescription {
+            name: "title".to_string(),
+            descending: false,
+        });
+    let composite = FkLookup::for_index(&collection, name);
+    assert!(
+        matches!(composite.scan(vec![id]), IndexScanType::InScan { values, suffix_values } if values.len() == 1 && suffix_values.is_empty())
+    );
 }
 
 /// With no index on the parent FK, the Books are read once, in their own

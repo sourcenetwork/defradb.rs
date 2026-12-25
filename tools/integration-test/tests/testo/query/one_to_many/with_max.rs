@@ -169,3 +169,138 @@ fn query_one_to_many_with_max_alias_filter_should_match_one() {
     }
     .execute();
 }
+
+#[test]
+#[mantra_macros::req_test("go.query.one_to_many.aggregate.alias")]
+fn query_one_to_many_with_max_alias_in_filter_matches_number_and_skips_empty_relation() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: r#"
+                    type Book {
+                        name: String
+                        rating: Float
+                        author: Author
+                    }
+
+                    type Author {
+                        name: String
+                        published: [Book]
+                    }
+                "#
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Author(filter: {_alias: {maxRating: {_in: 5}}}) { maxRating: MAX(published: {field: rating}) } }".into(),
+                expected_error: Some("_in requires array".into()),
+                ..Default::default()
+            }.into(),
+            Request {
+                request: "query { Author(filter: {_alias: {maxRating: {_and: []}}}) { maxRating: MAX(published: {field: rating}) } }".into(),
+                expected_error: Some("logical operator not allowed in aggregate alias condition".into()),
+                ..Default::default()
+            }.into(),
+            AddDoc {
+                collection: "Author".into(),
+                doc_map: Some(json!({ "name": "Match" })),
+                common: Common {
+                    capture: captures([("author_match", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Author".into(),
+                doc_map: Some(json!({ "name": "Nonmatch" })),
+                common: Common {
+                    capture: captures([("author_nonmatch", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Author".into(),
+                doc_map: Some(json!({ "name": "Empty" })),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Book".into(),
+                doc_map: Some(json!({ "_authorID": m::r("author_match"), "rating": 4.9 })),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Book".into(),
+                doc_map: Some(json!({ "_authorID": m::r("author_nonmatch"), "rating": 4.8 })),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"
+                    query {
+                        Author(filter: {_alias: {maxRating: {_in: [4.9, 5.0]}}}) {
+                            name
+                            maxRating: MAX(published: {field: rating})
+                        }
+                    }
+                "#
+                .into(),
+                expected_data: json!({
+                    "Author": [{ "maxRating": 4.9, "name": "Match" }],
+                }),
+                common: Common {
+                    compare: Some(true),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Author(filter: {_alias: {maxRating: {_nin: [4.8]}}}, order: {name: ASC}) { name maxRating: MAX(published: {field: rating}) } }".into(),
+                expected_data: json!({"Author": [
+                    {"name": "Empty", "maxRating": null},
+                    {"name": "Match", "maxRating": 4.9}
+                ]}),
+                ..Default::default()
+            }.into(),
+            Request {
+                request: "query { Author(filter: {_alias: {maxRating: {_in: 4.9}}}) { name maxRating: MAX(published: {field: rating}) } }".into(),
+                expected_error: Some("_in requires array".into()),
+                ..Default::default()
+            }.into(),
+            Request {
+                request: "query { Author(filter: {_alias: {maxRating: {_nin: 4.9}}}) { name maxRating: MAX(published: {field: rating}) } }".into(),
+                expected_error: Some("_nin requires array".into()),
+                ..Default::default()
+            }.into(),
+            Request {
+                request: r#"query { Author(filter: {_alias: {maxRating: {_gt: "high"}}}) { name maxRating: MAX(published: {field: rating}) } }"#.into(),
+                expected_error: Some("unexpected type. Property: condition".into()),
+                ..Default::default()
+            }.into(),
+            Request {
+                request: "query { Author(filter: {_alias: {maxRating: {_in: [null]}}}) { name maxRating: MAX(published: {field: rating}) } }".into(),
+                expected_data: json!({"Author": [{"name": "Empty", "maxRating": null}]}),
+                ..Default::default()
+            }.into(),
+            AddDoc {
+                collection: "Book".into(),
+                doc_map: Some(json!({"_authorID": m::r("author_nonmatch"), "rating": 5.0})),
+                ..Default::default()
+            }.into(),
+            Request {
+                request: "query { Author(filter: {_alias: {maxRating: {_in: [5]}}}) { name maxRating: MAX(published: {field: rating}) } }".into(),
+                expected_data: json!({"Author": [{"name": "Nonmatch", "maxRating": 5.0}]}),
+                ..Default::default()
+            }.into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}

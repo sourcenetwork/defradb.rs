@@ -22,6 +22,7 @@ mod get_collection_version;
 mod group;
 mod if_missing;
 mod input_type;
+mod lens_pooling;
 mod migrations {
     mod add_lens;
     mod identity_settlement;
@@ -40,6 +41,7 @@ mod migrations {
         mod with_p2p_no_write_back;
         mod with_restart;
         mod with_set_default;
+        mod with_several_collections;
         mod with_txn;
         mod with_txn_concurrent_read;
         mod with_unique_index;
@@ -177,6 +179,7 @@ mod updates {
         }
         mod name;
     }
+    mod inactive_branch;
     mod replacement_patch;
     mod transaction_branch_ids;
     mod with_version_branch;

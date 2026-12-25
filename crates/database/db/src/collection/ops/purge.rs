@@ -162,6 +162,7 @@ impl crate::database::DB {
         if targets.is_empty() {
             return Ok(0);
         }
+        self.invalidate_merged_composites_on_commit(txn)?;
 
         let se_prefix = DatastoreSE::collection_prefix(collection.collection_id());
         let mut se_iter = datastore
@@ -285,6 +286,17 @@ impl crate::database::DB {
                 .await?;
             }
         }
+        // The drain finds the purged documents through the query's member
+        // index, since the purge drops their short-ID mappings.
+        let note = crate::sync_query::NoteTo {
+            collection_root_id: collection.resolved_root_id(),
+            requests: txn.owed_requests(),
+        };
+        let purged: Vec<u64> = targets
+            .iter()
+            .map(|(doc_short_id, ..)| *doc_short_id)
+            .collect();
+        crate::sync_query::note_many(&headstore, note, &purged).await?;
         Ok(targets.len())
     }
 }

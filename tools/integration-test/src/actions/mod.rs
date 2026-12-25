@@ -214,6 +214,7 @@ client_actions! {
         VerifyBlockSignature,
     ],
     shared: [
+        StageDocSync,
         ParkedChunkReplay,
         ReceiveCollectionVersion,
         LensFile,
@@ -259,6 +260,8 @@ client_actions! {
         GraphqlGet,
         Benchmark,
         BlsBearer,
+        PivBearer,
+        PivSlot,
         ClientSigningSession,
         Close,
         DamageBackup,

@@ -136,7 +136,7 @@ impl Planner {
             };
             // The filter may match only the related documents a selection of
             // the relation would show the reader.
-            let child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection);
+            let child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection, None);
 
             // Get field indices
             let relation_field_index =
@@ -169,11 +169,10 @@ impl Planner {
                 relation_field_index,
             )?;
 
-            let child_side = JoinSide::new(
+            let child_side = JoinSide::target(
                 (*target_collection).clone(),
-                target_relation_field
-                    .cloned()
-                    .unwrap_or_else(|| relation_field.clone()),
+                target_relation_field,
+                relation_field,
                 child_relation_index,
             )?;
 

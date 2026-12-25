@@ -6,13 +6,14 @@
 //! by the caller's task: the lens never runs ahead of a source the caller
 //! cannot lend it, and the caller never reads ahead of what the lens needs.
 
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use futures::{Stream, StreamExt};
-use regolith::sync::ArrayQueue;
+use regolith::sync::{AcquireOwned, ArrayQueue, Semaphore};
 
 use crate::{Error, LensDoc, LensDocResultStream, Result, TransformId, TransformStore};
 
@@ -41,26 +42,44 @@ struct Slot {
     wanted: AtomicBool,
     /// The source has ended.
     closed: AtomicBool,
+    /// Wake the input child, which a large join need not poll with its parent.
+    ready: Arc<Semaphore>,
 }
 
 /// The input stream the lens reads: the slot, until the source ends.
-struct SlotStream(Arc<Slot>);
+struct SlotStream {
+    slot: Arc<Slot>,
+    waiting: AcquireOwned,
+    ended: bool,
+}
+
+impl SlotStream {
+    fn new(slot: Arc<Slot>) -> Self {
+        let waiting = slot.ready.acquire_owned(1);
+        Self {
+            slot,
+            waiting,
+            ended: false,
+        }
+    }
+}
 
 impl Stream for SlotStream {
     type Item = LensDoc;
 
-    fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<LensDoc>> {
-        let slot = &self.0;
-        if let Some(document) = slot.document.pop() {
-            return Poll::Ready(Some(document));
-        }
-        if slot.closed.load(Ordering::Acquire) {
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<LensDoc>> {
+        if self.ended {
             return Poll::Ready(None);
         }
-        // No waker: the feed checks `wanted` right after every poll of the
-        // lens, within the same poll of its task.
-        slot.wanted.store(true, Ordering::Release);
-        Poll::Pending
+        let Poll::Ready(permit) = Pin::new(&mut self.waiting).poll(cx) else {
+            self.slot.wanted.store(true, Ordering::Release);
+            return Poll::Pending;
+        };
+        permit.forget();
+        self.waiting = self.slot.ready.acquire_owned(1);
+        let document = self.slot.document.pop();
+        self.ended = document.is_none();
+        Poll::Ready(document)
     }
 }
 
@@ -81,8 +100,9 @@ impl LensFeed {
             document: ArrayQueue::new(1),
             wanted: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            ready: Arc::new(Semaphore::new(0)),
         });
-        let output = store.transform(id, Box::pin(SlotStream(Arc::clone(&slot))))?;
+        let output = store.transform(id, Box::pin(SlotStream::new(Arc::clone(&slot))))?;
         Ok(Self {
             slot,
             output: OnlyMut(output),
@@ -109,11 +129,17 @@ impl LensFeed {
     /// source (`None`).
     pub fn push(&mut self, document: Option<LensDoc>) -> Result<()> {
         match document {
-            Some(document) => self.slot.document.push(document).map_err(|_| {
-                Error::Pipeline("a lens was fed a document while one still waited".to_string())
-            }),
+            Some(document) => {
+                self.slot.document.push(document).map_err(|_| {
+                    Error::Pipeline("a lens was fed a document while one still waited".to_string())
+                })?;
+                self.slot.ready.add_permits(1);
+                Ok(())
+            }
             None => {
-                self.slot.closed.store(true, Ordering::Release);
+                if !self.slot.closed.swap(true, Ordering::AcqRel) {
+                    self.slot.ready.add_permits(1);
+                }
                 Ok(())
             }
         }
@@ -190,5 +216,38 @@ pub(crate) mod tests {
             LensFeed::transform(&store, &TransformId::new("missing")),
             Err(Error::TransformNotFound(_))
         ));
+    }
+
+    #[test]
+    fn a_source_push_wakes_the_waiting_child() {
+        use futures::task::{waker, ArcWake};
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Default)]
+        struct Wakes(AtomicUsize);
+        impl ArcWake for Wakes {
+            fn wake_by_ref(this: &Arc<Self>) {
+                this.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let mut feed = feed();
+        let mut source = SlotStream::new(Arc::clone(&feed.slot));
+        let wakes = Arc::new(Wakes::default());
+        let task = waker(Arc::clone(&wakes));
+        let mut cx = Context::from_waker(&task);
+        assert!(Pin::new(&mut source).poll_next(&mut cx).is_pending());
+        feed.push(Some(doc(1))).unwrap();
+        assert!(wakes.0.load(Ordering::Relaxed) > 0);
+        assert_eq!(
+            Pin::new(&mut source).poll_next(&mut cx),
+            Poll::Ready(Some(doc(1)))
+        );
+        assert!(Pin::new(&mut source).poll_next(&mut cx).is_pending());
+        let before = wakes.0.load(Ordering::Relaxed);
+        feed.push(None).unwrap();
+        assert!(wakes.0.load(Ordering::Relaxed) > before);
+        assert_eq!(Pin::new(&mut source).poll_next(&mut cx), Poll::Ready(None));
+        assert_eq!(Pin::new(&mut source).poll_next(&mut cx), Poll::Ready(None));
     }
 }

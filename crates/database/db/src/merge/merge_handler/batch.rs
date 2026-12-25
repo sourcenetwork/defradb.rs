@@ -141,6 +141,7 @@ impl BatchMergeRetryAttempt {
         // this attempt object after failing its callbacks: its wake keys
         // describe merges that never committed.
         self.handler.clear_wakes();
+        let merged_composite_generation = self.handler.db.merged_composite_generation();
 
         let io = retry
             .begin_attempt_io()
@@ -258,9 +259,10 @@ impl BatchMergeRetryAttempt {
         field_cids.sort_unstable();
         field_cids.dedup();
         let after_commit = async move {
-            handler
-                .merged_composites
-                .extend(merged_composites.iter().map(|cid| (*cid, ())));
+            handler.record_merged_composites(
+                merged_composite_generation,
+                merged_composites.iter().copied(),
+            );
             handler
                 .merged_collections
                 .extend(merged_collections.iter().map(|cid| (*cid, ())));

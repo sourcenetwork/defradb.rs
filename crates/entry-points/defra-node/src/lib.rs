@@ -8,7 +8,8 @@
 //!
 //! ## Cargo features
 //!
-//! - `native` — native host (event channel). Default-on.
+//! - `native` — native host (event channel and provider-backed embeddings).
+//!   Default-on.
 //! - `vera` — on-chain document ACP. Default-on. Omit for local-only ACP.
 //! - `wasmtime-runtime` — Lens WASM execution. Default-on. Without it,
 //!   [`Node::set_migration`] returns an explicit error.
@@ -860,6 +861,13 @@ impl Node {
     /// `peer` is a peer ID or any address `connect_peer` takes. The stream
     /// rides the connection the two nodes share; with none open, this dials
     /// one just as `connect_peer` does, which then serves both nodes' streams.
+    /// The protocol's deadline bounds the opener as well as the handler,
+    /// counted from the stream's opening (after any dial) within a small
+    /// scheduling margin: when it passes, the stream is reset with
+    /// `defra_pinc::RESET_CANCELLED`, and once what already arrived is read,
+    /// reads and writes fail with the peer's reset if one arrived first, and
+    /// with `defra_pinc::Error::StreamDeadline` otherwise. A reply that ended
+    /// before the deadline still reads whole after it.
     #[cfg(feature = "p2p")]
     pub async fn open_p2p_stream(
         &self,

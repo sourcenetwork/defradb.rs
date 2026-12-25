@@ -120,10 +120,12 @@ def workflow_group(workflow, event, jobs, single_pr_ci, branch="", car_on_pr=Tru
     if not single_pr_ci:
         return "CI / lean PR" if "Testo (in-process)" in jobs else "CI / stack"
     # With no lane named, a single pull request starts the in-process lane only
-    # as a labelled run, and runs the fast checks only for ci:fast. With neither,
-    # it is the single-PR group: no testo lane, and only the hosted checks
-    # (Format and scripts, C API compatibility, CAR format check).
-    if "Testo (in-process)" in jobs or "Lint (default)" in jobs:
+    # as a labelled run, runs the fast checks only for ci:fast, and the unit
+    # tests only for ci:unit-test. Unit tests ran on every pull request before
+    # the rollout, so they say nothing about a label until here. With none of
+    # these, it is the single-PR group: no testo lane, and only the hosted
+    # checks (Format and scripts, C API compatibility, CAR format check).
+    if "Testo (in-process)" in jobs or "Lint (default)" in jobs or any(name.startswith("Unit tests") for name in jobs):
         return "CI / labelled PR"
     return "CI / single PR"
 

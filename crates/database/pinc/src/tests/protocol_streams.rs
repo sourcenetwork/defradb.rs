@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
@@ -35,7 +35,7 @@ fn protocol(tag: &'static [u8], deadline: Duration) -> StreamProtocol {
 fn the_named_connection_stream_limit_is_the_one_applied() {
     assert_eq!(MAX_STREAMS_PER_CONNECTION, 100);
     assert_eq!(
-        crate::endpoint::limits(1).streams,
+        crate::endpoint::limits(1, crate::PincEndpointConfig::MAX_TOPICS).streams,
         MAX_STREAMS_PER_CONNECTION
     );
 }
@@ -575,6 +575,247 @@ fn a_finish_after_the_handler_returned_holds() {
         send.finish()
             .await
             .expect("a finish after the handler returned holds");
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
+/// Waits for the opener to stop its upload and reports the reset it saw.
+struct ObserveStop {
+    stopped: mpsc::Sender<crate::Error>,
+}
+
+#[async_trait]
+impl StreamHandler for ObserveStop {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        let error = stream
+            .recv
+            .read(&mut [0; 1])
+            .await
+            .expect_err("the handler's receive half ended cleanly");
+        let _ = self.stopped.send(error).await;
+    }
+}
+
+/// Replies in full and finishes, then waits for the opener's upload to end
+/// and reports how it did.
+struct ReplyThenObserveStop {
+    reply: Vec<u8>,
+    stopped: mpsc::Sender<crate::Error>,
+}
+
+#[async_trait]
+impl StreamHandler for ReplyThenObserveStop {
+    async fn handle(&self, stream: &mut InboundStream) {
+        if stream.send.write_all(&self.reply).await.is_err() || stream.send.finish().await.is_err()
+        {
+            return;
+        }
+        let error = stream
+            .recv
+            .read(&mut [0; 1])
+            .await
+            .expect_err("the handler's receive half ended cleanly");
+        let _ = self.stopped.send(error).await;
+    }
+}
+
+/// An opener that never finished its own half reads a whole reply after the
+/// deadline: the peer ended it first. Only its writes fail.
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.opener")]
+fn a_reply_that_ended_before_the_deadline_reads_whole_after_it() {
+    assert_a_reply_reads_whole_after_the_deadline(b"/test/replied/1", b"whole".to_vec());
+}
+
+/// The same reply, longer than the receive queue holds, to an opener that
+/// reads nothing until its deadline passed: the part still waiting for the
+/// queue and the end behind it are read too.
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.opener")]
+fn a_reply_longer_than_the_queue_reads_whole_after_the_deadline() {
+    let reply = (0..RECV_GATHER * 16)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    assert_a_reply_reads_whole_after_the_deadline(b"/test/long-reply/1", reply);
+}
+
+fn assert_a_reply_reads_whole_after_the_deadline(tag: &'static [u8], reply: Vec<u8>) {
+    run(async move {
+        let (stopped, mut observed) = mpsc::channel(1);
+        let server = serving(
+            protocol(tag, Duration::from_secs(5)),
+            Arc::new(ReplyThenObserveStop {
+                reply: reply.clone(),
+                stopped,
+            }) as Arc<dyn StreamHandler>,
+        )
+        .await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let (mut send, mut recv) = opener
+            .transport
+            .open_stream(
+                &server.id,
+                addrs,
+                &protocol(tag, Duration::from_millis(500)),
+                b"go".to_vec(),
+            )
+            .await
+            .unwrap();
+        p2p::rt::time::timeout(IO_TIMEOUT, observed.recv())
+            .await
+            .expect("the opener's deadline never cut its upload")
+            .expect("the handler stopped before reporting");
+        let read = recv
+            .read_to_end(reply.len())
+            .await
+            .expect("a whole reply failed after the deadline");
+        assert!(
+            read == reply,
+            "read {} of {} bytes",
+            read.len(),
+            reply.len()
+        );
+        let write = send
+            .write_all(b"more")
+            .await
+            .expect_err("a write after the deadline succeeded");
+        assert!(matches!(write, crate::Error::StreamDeadline), "{write:?}");
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
+/// The serving node cuts its handler before the opener's deadline, and the
+/// reset is already queued for a reader that has not read yet. The deadline
+/// passing after that does not take the stream over: writes and every read
+/// report the peer's reset.
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.opener")]
+fn a_reset_queued_before_the_deadline_is_what_writes_and_reads_report_after_it() {
+    run(async {
+        let cut_tag: &'static [u8] = b"/test/cut-early/1";
+        let later_tag: &'static [u8] = b"/test/later/1";
+        let deadline = Duration::from_millis(500);
+        let (cut, mut was_cut) = mpsc::channel(4);
+        let (stopped, mut observed) = mpsc::channel(1);
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        config.max_connections = 8;
+        config.stream_protocols = vec![
+            (
+                protocol(cut_tag, Duration::from_millis(50)),
+                Arc::new(Stall { cut }) as Arc<dyn StreamHandler>,
+            ),
+            (
+                protocol(later_tag, Duration::from_secs(5)),
+                Arc::new(ObserveStop { stopped }) as Arc<dyn StreamHandler>,
+            ),
+        ];
+        let server = TestNode::with_config(config).await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let (mut send, mut recv) = opener
+            .transport
+            .open_stream(
+                &server.id,
+                addrs.clone(),
+                &protocol(cut_tag, deadline),
+                b"go".to_vec(),
+            )
+            .await
+            .unwrap();
+        p2p::rt::time::timeout(IO_TIMEOUT, was_cut.recv())
+            .await
+            .expect("the handler outlived its deadline");
+        // Opened later with the same deadline: once the peer hears this one
+        // was cut, the first one's deadline has passed too.
+        let _later = opener
+            .transport
+            .open_stream(
+                &server.id,
+                addrs,
+                &protocol(later_tag, deadline),
+                b"go".to_vec(),
+            )
+            .await
+            .unwrap();
+        p2p::rt::time::timeout(IO_TIMEOUT, observed.recv())
+            .await
+            .expect("the opener's deadline never passed")
+            .expect("the handler stopped before reporting");
+        let write = send.write_all(b"more").await;
+        let first = recv.read(&mut [0; 1]).await.map(|_| ());
+        let second = recv.read(&mut [0; 1]).await.map(|_| ());
+        for (what, ended) in [("write", write), ("read", first), ("next read", second)] {
+            assert!(
+                matches!(
+                    ended,
+                    Err(crate::Error::StreamReset {
+                        code: RESET_CANCELLED,
+                        ..
+                    })
+                ),
+                "the {what} reported {ended:?}"
+            );
+        }
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
+/// The opener's own protocol deadline bounds a read from a peer that never
+/// answers and a write to it, and the serving handler sees the reset.
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.opener")]
+fn an_opener_read_and_write_fail_at_the_protocol_deadline() {
+    run(async {
+        let tag: &'static [u8] = b"/test/silent/1";
+        let (stopped, mut observed) = mpsc::channel(1);
+        let server = serving(
+            protocol(tag, Duration::from_secs(5)),
+            Arc::new(ObserveStop { stopped }) as Arc<dyn StreamHandler>,
+        )
+        .await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let start = Instant::now();
+        let (mut send, mut recv) = opener
+            .transport
+            .open_stream(
+                &server.id,
+                addrs,
+                &protocol(tag, Duration::from_millis(200)),
+                b"go".to_vec(),
+            )
+            .await
+            .unwrap();
+        let error = p2p::rt::time::timeout(IO_TIMEOUT, recv.read(&mut [0; 1]))
+            .await
+            .expect("the opener outlived its protocol deadline")
+            .expect_err("a silent peer read as a clean end");
+        assert!(matches!(error, crate::Error::StreamDeadline), "{error:?}");
+        assert!(start.elapsed() < Duration::from_secs(2));
+        let write = send
+            .write_all(b"more")
+            .await
+            .expect_err("a write after the deadline succeeded");
+        assert!(matches!(write, crate::Error::StreamDeadline), "{write:?}");
+        let observed = p2p::rt::time::timeout(IO_TIMEOUT, observed.recv())
+            .await
+            .expect("the handler did not observe the opener's reset")
+            .expect("the handler stopped before reporting");
+        assert!(
+            matches!(
+                observed,
+                crate::Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    ..
+                }
+            ),
+            "{observed:?}"
+        );
         opener.shutdown().await;
         server.shutdown().await;
     });

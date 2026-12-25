@@ -235,7 +235,7 @@ impl DbMergeHandler {
         // hit here is the common case. Skip identity resolution and the
         // per-document guard for an already-merged block; the guarded re-check
         // below still covers the concurrent-first-delivery race.
-        if self.merged_composites.contains_key(cid) {
+        if self.has_merged_composite(cid) {
             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
         }
 
@@ -267,7 +267,9 @@ impl DbMergeHandler {
     }
 
     pub(crate) fn has_merged_composite(&self, cid: &Cid) -> bool {
-        self.merged_composites.contains_key(cid)
+        self.merged_composites
+            .get(cid)
+            .is_some_and(|merged| merged == self.db.merged_composite_generation())
     }
 
     fn has_batch_merged_composite(batch_merged: &CidSet, cid: &Cid) -> bool {
@@ -669,6 +671,7 @@ impl DbMergeHandler {
         collection_lookup: Option<Collection>,
         replica: ReplicaStep,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        let merged_composite_generation = self.db.merged_composite_generation();
         let txn = self.db.new_txn(false).await?;
         {
             let systemstore = txn.systemstore()?;
@@ -774,8 +777,10 @@ impl DbMergeHandler {
                             drain_post_commit_actions(&txn, &pending_post_commit_actions)?;
                         txn.commit().await.map_err(MergeError::Database)?;
                         let merged_cids: Vec<_> = batch_merged.keys().collect();
-                        self.merged_composites
-                            .extend(merged_cids.iter().map(|merged| (*merged, ())));
+                        self.record_merged_composites(
+                            merged_composite_generation,
+                            merged_cids.iter().copied(),
+                        );
                         for merged in &merged_cids {
                             self.release_merged_composite(merged, None).await;
                         }
@@ -998,7 +1003,7 @@ impl DbMergeHandler {
                 self.best_effort_finalize_linked_field_blocks(&state.linked_field_cids)
                     .await;
 
-                self.merged_composites.insert(*cid, ());
+                self.record_merged_composites(merged_composite_generation, [*cid]);
                 self.release_merged_composite(cid, Some(block)).await;
 
                 tracing::info!(

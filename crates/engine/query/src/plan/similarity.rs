@@ -123,40 +123,37 @@ impl PlanNode for SimilarityNode {
             return Ok(false);
         }
 
-        let doc = self.source.value();
-        // A vector only this node reads is dead once scored. Cloning (and then
-        // sorting and cloning again) a 768-element JSON array per row dominated
-        // an unindexed similarity scan.
-        let mut new_doc = if self.document_mapping.is_scoring_only(self.field_index) {
-            doc.clone_without_field(self.field_index)
+        let mut new_doc = self.source.take_value();
+
+        // A vector only this node reads is dead once scored: take it out so it
+        // is dropped rather than kept in the row.
+        let scoring_only = self.document_mapping.is_scoring_only(self.field_index);
+        let field_value = if scoring_only {
+            new_doc.take_field(self.field_index)
         } else {
-            doc.deep_clone()
+            None
         };
 
-        // Get the document's vector field
-        if let Some(field_value) = doc.get(self.field_index) {
-            if let Some(mut doc_vector) = Self::extract_vector(field_value) {
+        // A field that is missing or not a numeric array scores null.
+        let score = field_value
+            .as_ref()
+            .or_else(|| new_doc.get(self.field_index))
+            .and_then(Self::extract_vector)
+            .map(|mut doc_vector| {
                 if self.stored_as_f32 {
                     for element in &mut doc_vector {
                         *element = f64::from(*element as f32);
                     }
                 }
-                let result = score_vectors(self.metric, &doc_vector, &self.vector)?;
-
-                // Store as Float (f64)
-                let json_result = serde_json::Number::from_f64(result)
-                    .map(JsonValue::Number)
-                    .unwrap_or(JsonValue::Null);
-
-                new_doc.set(self.similarity_index, json_result);
-            } else {
-                // Field value is not a numeric array
-                new_doc.set(self.similarity_index, JsonValue::Null);
-            }
-        } else {
-            // Field not present in document
-            new_doc.set(self.similarity_index, JsonValue::Null);
-        }
+                score_vectors(self.metric, &doc_vector, &self.vector)
+            })
+            .transpose()?;
+        drop(field_value);
+        let json_result = score
+            .and_then(serde_json::Number::from_f64)
+            .map(JsonValue::Number)
+            .unwrap_or(JsonValue::Null);
+        new_doc.set(self.similarity_index, json_result);
 
         self.current_doc = new_doc;
         Ok(true)
@@ -164,6 +161,10 @@ impl PlanNode for SimilarityNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

@@ -85,7 +85,7 @@ impl Planner {
         let mut child_plan: Box<dyn PlanNode> = Box::new(child_scan);
 
         // Insert ACP permission filter for the child collection (if ACP-protected).
-        child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection);
+        child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection, None);
 
         // Find the other side of the relation
         let target_relation_field = if let Some(rel_name) = &relation_field.relation_name {
@@ -114,11 +114,10 @@ impl Planner {
             relation_field_index,
         )?;
 
-        let child_side = JoinSide::new(
+        let child_side = JoinSide::target(
             (*target_collection).clone(),
-            target_relation_field
-                .cloned()
-                .unwrap_or_else(|| relation_field.clone()),
+            target_relation_field,
+            relation_field,
             child_relation_index,
         )?;
 

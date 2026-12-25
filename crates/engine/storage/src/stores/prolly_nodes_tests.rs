@@ -3,7 +3,8 @@ use std::sync::Arc;
 use prolly::{diff, tree::DEFAULT_TARGET, Cached, Hash, Item, MemStore, Tree};
 
 use super::{
-    read_roots, LiveRoots, LiveRootsFuture, Marks, ProllyNodes, ReclaimPage, NODES_PER_SWEEP,
+    all_roots, roots_key, LiveRoots, LiveRootsFuture, Marks, ProllyNodes, ReclaimPage,
+    NODES_PER_SWEEP,
 };
 use crate::backends::RegolithStore;
 use crate::corekv::engine_retry_options;
@@ -11,6 +12,9 @@ use crate::corekv::Dropable as _;
 
 /// The cache's budget: far below the tree's size.
 const BUDGET: usize = 64 * 1024;
+
+/// The tree the tests publish unless they name another.
+pub(super) const TREE: &[u8] = b"tree";
 
 pub(super) fn entry(n: u32) -> (Vec<u8>, Vec<u8>) {
     (n.to_be_bytes().to_vec(), format!("heads-{n}").into_bytes())
@@ -48,8 +52,21 @@ pub(super) async fn node_keys(store: &RegolithStore) -> Vec<Vec<u8>> {
     keys
 }
 
+/// Publishes `roots` as the live roots of the tree [`TREE`].
 pub(super) async fn publish(nodes: &mut ProllyNodes, roots: &[Hash]) {
-    nodes.publish(roots).await.unwrap();
+    publish_tree(nodes, TREE, roots).await;
+}
+
+pub(super) async fn publish_tree(nodes: &mut ProllyNodes, tree: &[u8], roots: &[Hash]) {
+    nodes.publish(tree, roots).await.unwrap();
+}
+
+/// The stored roots of the tree `tree` names.
+pub(super) async fn tree_roots(store: &RegolithStore, tree: &[u8]) -> Option<Vec<u8>> {
+    let txn = crate::corekv::Store::new_txn(store, true).await.unwrap();
+    let value = txn.get(&roots_key(tree)).await.unwrap();
+    txn.discard();
+    value.map(|bytes| bytes.to_vec())
 }
 
 /// A sweep's mark, from a snapshot of the live roots.

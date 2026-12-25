@@ -1,22 +1,22 @@
-//! One wasmtime engine with its sandbox, its linker, its call permits and its
-//! epoch ticks, shared by its clones.
+//! An on-demand Wasmtime engine with optional private pools, one sandbox,
+//! call permits and epoch source, shared by its clones.
 
 use std::sync::Arc;
 
 use futures::Stream;
-use regolith::sync::{OwnedSemaphorePermit, Semaphore};
+use regolith::sync::{Atom, OwnedSemaphorePermit, Semaphore};
 use serde::Serialize;
 use wasmtime::{Config, Engine, InstancePre, Linker, Module};
 
 use super::call::{self, CallData, CallStream, Pipeline};
 use super::clock::{EpochTick, TickSource, Ticking};
+use super::pool::{PoolManager, PoolModule};
 use super::sandbox::WasmSandboxConfig;
 use crate::{Error, Result};
 
-/// A wasmtime engine, the sandbox its calls run under, the one linker every
-/// module links against, the permits that bound calls run to completion, and
-/// the ticks that advance its epoch. Clones share all of them; the ticks stop
-/// when the last clone is dropped.
+/// A primary Wasmtime engine and optional private pooled backends. Each backend
+/// links its modules at registration, never per call. Clones share the sandbox,
+/// call permits and one epoch source; ticks stop when the last clone is dropped.
 ///
 /// The engine is built with fuel and epoch interruption as the sandbox asks,
 /// and with wasmtime's `async` support, so a call runs on a fiber its caller
@@ -30,6 +30,7 @@ pub(crate) struct LensEngine {
     calls: Option<Calls>,
     /// The ticks run while any clone holds them.
     ticks: Option<Arc<dyn Ticking>>,
+    pools: Option<PoolManager>,
 }
 
 /// The permits of calls run to completion, and how many there are.
@@ -55,24 +56,31 @@ pub(super) fn base_config() -> Config {
     config
 }
 
+pub(super) fn engine_config(sandbox: Option<&WasmSandboxConfig>) -> Config {
+    let mut config = base_config();
+    if let Some(sb) = sandbox {
+        config.consume_fuel(sb.fuel_budget.is_some());
+        config.epoch_interruption(sb.epoch_deadline_ticks.is_some());
+    }
+    config
+}
+
 impl LensEngine {
     /// Build an engine whose epoch `ticks` advances. Without a sandbox, calls
     /// run without limits and nothing ticks.
     pub(crate) fn new(sandbox: Option<WasmSandboxConfig>, ticks: &dyn TickSource) -> Result<Self> {
-        let mut config = base_config();
         if let Some(ref sb) = sandbox {
             sb.validate()?;
-            if sb.fuel_budget.is_some() {
-                config.consume_fuel(true);
-            }
-            if sb.epoch_deadline_ticks.is_some() {
-                config.epoch_interruption(true);
-            }
         }
+        let config = engine_config(sandbox.as_ref());
         let engine = Engine::new(&config)
             .map_err(|e| Error::WasmLoad(format!("failed to create WASM engine: {}", e)))?;
+        let clocks = Arc::new(Atom::new(Vec::new()));
+        let pools = PoolManager::new(sandbox.as_ref(), Arc::clone(&clocks));
         let ticks = match sandbox.as_ref().and_then(WasmSandboxConfig::tick_period) {
-            Some(period) => Some(Arc::from(ticks.start(EpochTick(engine.clone()), period)?)),
+            Some(period) => Some(Arc::from(
+                ticks.start(EpochTick::new(engine.clone(), clocks), period)?,
+            )),
             None => None,
         };
         let calls = sandbox
@@ -90,6 +98,7 @@ impl LensEngine {
             linker,
             calls,
             ticks,
+            pools,
         })
     }
 
@@ -109,6 +118,13 @@ impl LensEngine {
         self.linker
             .instantiate_pre(module)
             .map_err(|e| Error::WasmLoad(format!("failed to link WASM module: {}", e)))
+    }
+
+    pub(crate) fn prepare_pooled(
+        &self,
+        lenses: &[crate::LensModule],
+    ) -> Option<Vec<Arc<PoolModule>>> {
+        self.pools.as_ref()?.prepare(lenses)
     }
 
     /// Waits for the permits of a call run to completion over a pipeline of
@@ -151,5 +167,64 @@ impl LensEngine {
     #[cfg(test)]
     pub(crate) fn ticks_handle(&self) -> Option<std::sync::Weak<dyn Ticking>> {
         self.ticks.as_ref().map(Arc::downgrade)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::{LensEngine, ThreadTicks, WasmSandboxConfig};
+
+    #[test]
+    fn a_sandbox_keeps_the_primary_allocator_compatible() {
+        let engine = LensEngine::new(Some(WasmSandboxConfig::restrictive()), &ThreadTicks).unwrap();
+        assert!(engine.engine().pooling_allocator_metrics().is_none());
+        assert!(engine.pools.is_some());
+    }
+
+    #[test]
+    #[ignore = "manual instance allocation measurement"]
+    fn measure_instance_cost() {
+        use std::time::Instant;
+        use wasmtime::{
+            Engine, InstanceAllocationStrategy, Linker, Module, PoolingAllocationConfig, Store,
+        };
+
+        const ITERATIONS: usize = 10_000;
+        // `(module (table 1 funcref) (memory 1))`: an instance with the state
+        // every lens module carries, rather than an empty module.
+        const MODULE: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
+            0x05, 0x03, 0x01, 0x00, 0x01,
+        ];
+
+        for pooled in [false, true] {
+            let mut config = super::base_config();
+            if pooled {
+                let mut pool = PoolingAllocationConfig::default();
+                pool.total_core_instances(32)
+                    .total_memories(32)
+                    .total_tables(32)
+                    .total_stacks(32)
+                    .max_memory_size(64 * 1024 * 1024);
+                config.allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
+            }
+            let engine = Engine::new(&config).unwrap();
+            let module = Module::new(&engine, MODULE).unwrap();
+            let pre = Linker::new(&engine).instantiate_pre(&module).unwrap();
+            for _ in 0..100 {
+                let mut store = Store::new(&engine, ());
+                pre.instantiate(&mut store).unwrap();
+            }
+            let started = Instant::now();
+            for _ in 0..ITERATIONS {
+                let mut store = Store::new(&engine, ());
+                pre.instantiate(&mut store).unwrap();
+            }
+            println!(
+                "{}: {:.3} us/instance",
+                if pooled { "pooled" } else { "on-demand" },
+                started.elapsed().as_secs_f64() * 1_000_000.0 / ITERATIONS as f64
+            );
+        }
     }
 }

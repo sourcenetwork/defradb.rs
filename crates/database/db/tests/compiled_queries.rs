@@ -274,6 +274,7 @@ fn compiled_queries_start_registers_and_recovers() {
 /// A gate that is never released, so every round waits out its deadline.
 struct StuckGate {
     entered: Arc<AtomicUsize>,
+    ran: Arc<AtomicUsize>,
 }
 
 impl CompiledQueryGate for StuckGate {
@@ -284,6 +285,10 @@ impl CompiledQueryGate for StuckGate {
         self.entered.fetch_add(1, Ordering::SeqCst);
         // Never ready: the round can only run because its wait timed out.
         Box::pin(std::future::pending())
+    }
+
+    fn ran(&self) {
+        self.ran.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -351,6 +356,7 @@ fn a_timed_out_gate_leaves_the_job_loop_running(
     versions: &[CollectionVersion],
     handle: &CompiledQueries,
     entered: &AtomicUsize,
+    ran: &AtomicUsize,
 ) {
     workers::block_on(async {
         let runner = compiled(db, versions, handle.runtime());
@@ -359,6 +365,11 @@ fn a_timed_out_gate_leaves_the_job_loop_running(
     .unwrap();
     wait_until("the timed-out round to run a job", || {
         handle.runtime().metrics().jobs.jobs_run > 0
+    });
+    // A round runs every job queued before it ends, so a query sent while the first round still
+    // runs would be served without a second round reaching the gate.
+    wait_until("the timed-out round to end", || {
+        ran.load(Ordering::SeqCst) > 0
     });
     let first = handle.runtime().metrics().jobs.jobs_run;
     workers::block_on(async {
@@ -383,17 +394,19 @@ fn a_gate_that_times_out_does_not_end_the_job_loop() {
     let dir = tempfile::tempdir().unwrap();
     let (db, versions) = workers::block_on(seeded(20)).unwrap();
     let entered = Arc::new(AtomicUsize::new(0));
+    let ran = Arc::new(AtomicUsize::new(0));
     let handle = workers::block_on(CompiledQueries::start(
         &db,
         options(dir.path(), None)
             .with_query_gate(Arc::new(StuckGate {
                 entered: Arc::clone(&entered),
+                ran: Arc::clone(&ran),
             }))
             .with_query_gate_wait(Duration::from_millis(20)),
     ))
     .unwrap()
     .unwrap();
-    a_timed_out_gate_leaves_the_job_loop_running(&db, &versions, &handle, &entered);
+    a_timed_out_gate_leaves_the_job_loop_running(&db, &versions, &handle, &entered, &ran);
     release(handle);
 }
 
@@ -413,17 +426,19 @@ fn a_gate_that_times_out_does_not_end_the_job_loop_on_a_pool() {
     );
     let (db, versions) = workers::block_on(populate(db, 20)).unwrap();
     let entered = Arc::new(AtomicUsize::new(0));
+    let ran = Arc::new(AtomicUsize::new(0));
     let handle = workers::block_on(CompiledQueries::start(
         &db,
         options(dir.path(), None)
             .with_query_gate(Arc::new(StuckGate {
                 entered: Arc::clone(&entered),
+                ran: Arc::clone(&ran),
             }))
             .with_query_gate_wait(Duration::from_millis(20)),
     ))
     .unwrap()
     .unwrap();
-    a_timed_out_gate_leaves_the_job_loop_running(&db, &versions, &handle, &entered);
+    a_timed_out_gate_leaves_the_job_loop_running(&db, &versions, &handle, &entered, &ran);
     release(handle);
     workers::block_on(pool.stop())
         .expect("a thread runs the stop")
