@@ -30,7 +30,7 @@ fn on(node: &str) -> Common {
     }
 }
 
-/// A hub with one WebSocket listener, listing db0 and db1. Its UDP ticket is
+/// A hub with one WebSocket listener, listing db0, db1 and db2. Its UDP ticket is
 /// captured as `hub`, its carrier ticket as `hub_ws` and, with `ca`, its
 /// certificate path as `hub_ca`.
 fn start_hub(ca: bool) -> Actions {
@@ -49,7 +49,7 @@ fn start_hub(ca: bool) -> Actions {
     };
     StartCliHub {
         name: "hub".into(),
-        members: vec![1, 2],
+        members: vec![1, 2, 3],
         ws: true,
         ws_tls: ca,
         common: Common {
@@ -76,11 +76,11 @@ fn node(index: u8, ca: bool) -> Actions {
     .into()
 }
 
-/// db0 and db1 add and subscribe to `Users`, db0 creates John, and db1 ends
-/// with `expected`, which it is given until then to reach.
-fn replicate(expected: serde_json::Value) -> Vec<Actions> {
+/// db0 and `to` add and subscribe to `Users`, db0 creates John, and `to` gets
+/// him.
+fn replicate(to: &str) -> Vec<Actions> {
     let mut actions = Vec::new();
-    for db in ["db0", "db1"] {
+    for db in ["db0", to] {
         actions.push(
             AddCollection {
                 sdl: "type Users { name: String }".into(),
@@ -108,13 +108,13 @@ fn replicate(expected: serde_json::Value) -> Vec<Actions> {
         .into(),
         Request {
             request: "query { Users { name } }".into(),
-            expected_data: expected,
+            expected_data: json!({ "Users": [{ "name": "John" }] }),
             common: Common {
                 eventually: Some(Eventually {
                     timeout_millis: Some(REPLICATION_TIMEOUT_MS),
                     ..Default::default()
                 }),
-                ..on("db1")
+                ..on(to)
             },
             ..Default::default()
         }
@@ -123,12 +123,14 @@ fn replicate(expected: serde_json::Value) -> Vec<Actions> {
     actions
 }
 
-/// db1 reaches db0 by peer id alone: the hub's relay finds it.
-fn by_peer_id() -> Actions {
+/// `from` dials db0 by peer id alone, which only the hub's relay can find;
+/// with `expected_error` the dial fails.
+fn by_peer_id(from: &str, expected_error: Option<&str>) -> Actions {
     ConnectPeers {
         target: "db0".into(),
         by_id: true,
-        common: on("db1"),
+        expected_error: expected_error.map(Into::into),
+        common: on(from),
         ..Default::default()
     }
     .into()
@@ -139,8 +141,8 @@ fn by_peer_id() -> Actions {
 #[mantra_macros::req_test("defra.cli.pinc.hub_carriers")]
 fn a_hub_with_ws_serves_its_carrier_and_its_members_replicate_through_it() {
     let mut actions: Vec<Actions> = vec![start_hub(false), node(0, false), node(1, false)];
-    actions.push(by_peer_id());
-    actions.extend(replicate(json!({ "Users": [{ "name": "John" }] })));
+    actions.push(by_peer_id("db1", None));
+    actions.extend(replicate("db1"));
     // The hub served the streams itself: a document that arrived over UDP
     // alone would leave this at zero.
     actions.push(
@@ -153,22 +155,18 @@ fn a_hub_with_ws_serves_its_carrier_and_its_members_replicate_through_it() {
     TestCase::from_actions(actions).execute();
 }
 
-/// The control: a node naming the hub at a carrier address nothing listens
-/// on never joins, so it never starts. The failure is the carrier's doing: it
-/// is the node's only route to the hub.
+/// The control: db1 names the hub at a carrier address nothing listens on, its
+/// only route to the hub. It starts, but no hub confirms its topic join and it
+/// cannot dial db0, while db2, naming the live carrier, gets the document. So
+/// when db1 is queried the hub has already carried the document once, and
+/// db1's missing copy is not one still on its way.
 #[test]
 #[mantra_macros::req_test("defra.cli.hub.ws")]
 fn a_dead_carrier_ticket_carries_no_document() {
-    // `NewNode` starts the KMS, which joins its topic at start and fails
-    // without a hub confirming it, naming the node by peer id.
-    let refused = format!(
-        "no pinc hub confirmed the join of encryption within 12s: the hubs may be unreachable, \
-         or a closed hub may not list this node (peer id {}); if so, ask its operator to list \
-         it with --member, or run the hub with --open",
-        integration_test::scenario::identity::peer_id(2)
-    );
-    TestCase::from_actions(vec![
+    let mut actions = vec![
         start_hub(false),
+        node(0, false),
+        node(2, false),
         NewNode {
             network: true,
             pinc_hubs: vec![Text::concat([
@@ -176,21 +174,47 @@ fn a_dead_carrier_ticket_carries_no_document() {
                 Text::from("@ws://127.0.0.1:1"),
             ])],
             peer_key_seed: Some(2),
-            expected_error: Some(refused),
             common: on("db1"),
             ..Default::default()
         }
         .into(),
-    ])
-    .execute();
+    ];
+    actions.extend([
+        by_peer_id("db1", Some("failed to connect")),
+        AddCollection {
+            sdl: "type Users { name: String }".into(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddCollectionSubscription {
+            collections: vec!["Users".into()],
+            expected_error: Some("no pinc hub confirmed".into()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        by_peer_id("db2", None),
+    ]);
+    actions.extend(replicate("db2"));
+    actions.push(
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [] }),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase::from_actions(actions).execute();
 }
 
 #[test]
 #[mantra_macros::req_test("defra.cli.hub.ws.tls")]
 fn a_wss_hub_with_its_certificate_trusted_replicates_a_document() {
     let mut actions: Vec<Actions> = vec![start_hub(true), node(0, true), node(1, true)];
-    actions.push(by_peer_id());
-    actions.extend(replicate(json!({ "Users": [{ "name": "John" }] })));
+    actions.push(by_peer_id("db1", None));
+    actions.extend(replicate("db1"));
     actions.push(
         WaitForCliHubCarriers {
             name: "hub".into(),
