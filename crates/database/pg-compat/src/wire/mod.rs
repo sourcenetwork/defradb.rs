@@ -9,7 +9,7 @@
 mod connection;
 mod process;
 
-pub use process::serve;
+pub use process::{serve, serve_with_tls};
 
 #[cfg(test)]
 pub(crate) use connection::Connection;

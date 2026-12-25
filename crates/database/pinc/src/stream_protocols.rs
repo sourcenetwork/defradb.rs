@@ -59,6 +59,16 @@ pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
 /// while one that meets [`RESET_CANCELLED`] fails, so data a handler cut at
 /// its deadline never took does not read as delivered.
 ///
+/// Codes below [`APP_CODE_MIN`] belong to the node: 2 (`RESET_UNKNOWN_SERVICE`),
+/// 3 (`RESET_MESSAGE_TOO_LARGE`), 4 (`RESET_BUSY`), 5 (`RESET_STALLED`), 7
+/// (`RESET_CANCELLED` and dropped replies) and 8 (`STOP_HANDLED`). A handler
+/// ends a half of its stream with its own code: [`ProtocolSendStream::reset`]
+/// the reply, [`ProtocolRecvStream::stop`] the upload. Codes from
+/// [`APP_CODE_MIN`] to [`APP_CODE_MAX`] reach the other side unchanged.
+/// pinc itself refuses a stream with 66 ([`pinc::BUSY`]) when the session's
+/// queue of streams waiting to be accepted is full, so a protocol whose opener
+/// must tell the two apart leaves 66 out of its own codes.
+///
 /// A peer may hold at most [`max_streams_per_peer`](Self::max_streams_per_peer)
 /// streams of one protocol open at once; a stream past that is reset with
 /// [`RESET_BUSY`] before its handler runs. The node does not budget reply
@@ -71,6 +81,8 @@ pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
 /// [`RESET_STALLED`]: crate::RESET_STALLED
 /// [`RESET_CANCELLED`]: crate::RESET_CANCELLED
 /// [`STOP_HANDLED`]: crate::STOP_HANDLED
+/// [`APP_CODE_MIN`]: crate::APP_CODE_MIN
+/// [`APP_CODE_MAX`]: crate::APP_CODE_MAX
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamProtocol {
     /// Names the protocol in a stream's first frame: 1 to 64 bytes, not
