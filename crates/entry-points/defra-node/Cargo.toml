@@ -125,7 +125,7 @@ edge = { path = "../../foundation/edge", features = ["testing"] }
 storage = { path = "../../engine/storage", features = ["testing"] }
 axum.workspace = true
 # The mock embedding server binds its listener through the HTTP crate.
-defra-http = { path = "../../surfaces/http" }
+defra-http = { path = "../../surfaces/http", features = ["test-utils"] }
 defra-p2p-adapter = { path = "../../surfaces/p2p-adapter", default-features = false }
 futures.workspace = true
 mantra-macros = "0.9"

@@ -72,7 +72,7 @@ impl ReplicationFilter {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ExplicitReplayCapabilityInput {
     #[serde(rename = "CollectionID")]
     pub collection_id: String,

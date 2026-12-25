@@ -33,6 +33,8 @@ pub struct RpcService {
     pub executor: Arc<dyn QueryExecutor>,
     /// Recognizes the delegations the node's document access control takes.
     pub client: Arc<dyn db::Client>,
+    /// The node's P2P operations, bound to each caller before they run.
+    pub p2p: Arc<dyn crate::P2POperations>,
     /// The one audience a token must name.
     pub local_peer_id: String,
     /// The node is in Vera mode, where every block is signed and the document
@@ -234,6 +236,12 @@ impl RpcService {
                     Err(error) => return Err(failed(error)),
                 };
                 Ok(json(&serde_json::json!({ "outcome": outcome }))?.into())
+            }
+            // On the network edge, where the network's own work belongs.
+            Operation::Network(operation) => {
+                live(context)?;
+                super::schema::outside_txn(&txn, "this P2P network operation")?;
+                Ok(self.run_network(context, operation).await?.into())
             }
             // On a worker, where one that started runs to its end: a caller
             // that leaves does not stop it between its commit and what follows.

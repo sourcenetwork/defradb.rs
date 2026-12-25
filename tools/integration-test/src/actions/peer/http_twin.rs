@@ -49,7 +49,7 @@ impl Twin {
 }
 
 /// The request `operation` is, or `None` for one that is not a call of the
-/// collection, index, lens, view and access control API.
+/// collection, index, lens, view, access control and P2P network API.
 fn twin(operation: &Operation) -> Option<Twin> {
     use http::Method as M;
     let selector = |twin: Twin,
@@ -65,6 +65,7 @@ fn twin(operation: &Operation) -> Option<Twin> {
     };
     Some(match operation {
         Operation::Access(access) => super::http_twin_access::twin(access),
+        Operation::Network(network) => super::http_twin_network::twin(network),
         Operation::AddCollection { sdl, if_missing } => {
             let twin = Twin::new(M::POST, "collections").text(sdl.clone());
             twin.query("if-missing", if_missing.then(|| "true".to_owned()))

@@ -34,9 +34,10 @@
 \*   crates/surfaces/p2p-adapter/src/rpc/dispatch.rs RpcService: its context
 \*     (Resolve: the identity is the token's or no one's, with no signer) and
 \*     its run (Decide to Commit);
-\*   crates/surfaces/p2p-adapter/src/rpc/schema.rs run_schema and access.rs
-\*     run_access (the same run for the collection, index, lens, view and
-\*     access control operations: each calls the function
+\*   crates/surfaces/p2p-adapter/src/rpc/schema.rs run_schema, access.rs
+\*     run_access and rpc/network.rs run_network (the same run for the
+\*     collection, index, lens, view, access control and P2P network
+\*     operations: each calls the function
 \*     HTTP calls, which asks its permission in the transaction or read snapshot
 \*     of its own work, so the check does not rest on the serving rule alone);
 \*   crates/building-blocks/identity/src/auth/authenticate.rs

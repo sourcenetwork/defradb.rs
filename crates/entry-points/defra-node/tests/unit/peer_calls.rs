@@ -3,6 +3,7 @@
 use super::*;
 use defra_p2p_adapter::rpc::access::Access;
 use defra_p2p_adapter::rpc::frame::{Call, Failure, Operation, Reply, Truncation};
+use defra_p2p_adapter::rpc::network::NetworkOperation;
 use defra_p2p_adapter::rpc::{CallError, RpcClient};
 use defra_pinc::DefraProtocol;
 
@@ -127,6 +128,86 @@ fn access_operations() -> Vec<Access> {
     listed
 }
 
+/// Every operation on the P2P network, with arguments that pass the checks made
+/// before the core is reached; a new one does not compile until it is listed.
+fn network_operations() -> Vec<NetworkOperation> {
+    let peer = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    let addresses = || vec![format!("{peer}@127.0.0.1:1")];
+    let users = || vec!["Users".to_owned()];
+    let documents = || vec![NO_DOCUMENT.to_owned()];
+    let listed = vec![
+        NetworkOperation::PeerInfo,
+        NetworkOperation::ShareableAddress,
+        NetworkOperation::ActivePeers,
+        NetworkOperation::SyncStatus,
+        NetworkOperation::PeerDetails {
+            peer_id: peer.into(),
+        },
+        NetworkOperation::Connect {
+            addresses: addresses(),
+        },
+        NetworkOperation::Disconnect {
+            addresses: addresses(),
+        },
+        NetworkOperation::ListReplicators,
+        NetworkOperation::AddReplicator {
+            addresses: addresses(),
+            collections: users(),
+            filters: Default::default(),
+            explicit_replay_capabilities: Vec::new(),
+        },
+        NetworkOperation::DeleteReplicator {
+            id: peer.into(),
+            collections: Vec::new(),
+        },
+        NetworkOperation::ListP2pCollections,
+        NetworkOperation::AddP2pCollections { names: users() },
+        NetworkOperation::DeleteP2pCollections { names: users() },
+        NetworkOperation::SyncBranchableCollection {
+            collection_id: "none".into(),
+        },
+        NetworkOperation::SyncCollectionVersions {
+            version_ids: vec!["none".into()],
+        },
+        NetworkOperation::ListP2pDocuments,
+        NetworkOperation::AddP2pDocuments {
+            doc_ids: documents(),
+        },
+        NetworkOperation::DeleteP2pDocuments {
+            doc_ids: documents(),
+        },
+        NetworkOperation::SyncDocuments {
+            collection: "None".into(),
+            doc_ids: documents(),
+            timeout: Some("1ms".into()),
+        },
+    ];
+    for operation in &listed {
+        match operation {
+            NetworkOperation::PeerInfo
+            | NetworkOperation::ShareableAddress
+            | NetworkOperation::ActivePeers
+            | NetworkOperation::SyncStatus
+            | NetworkOperation::PeerDetails { .. }
+            | NetworkOperation::Connect { .. }
+            | NetworkOperation::Disconnect { .. }
+            | NetworkOperation::ListReplicators
+            | NetworkOperation::AddReplicator { .. }
+            | NetworkOperation::DeleteReplicator { .. }
+            | NetworkOperation::ListP2pCollections
+            | NetworkOperation::AddP2pCollections { .. }
+            | NetworkOperation::DeleteP2pCollections { .. }
+            | NetworkOperation::SyncBranchableCollection { .. }
+            | NetworkOperation::SyncCollectionVersions { .. }
+            | NetworkOperation::ListP2pDocuments
+            | NetworkOperation::AddP2pDocuments { .. }
+            | NetworkOperation::DeleteP2pDocuments { .. }
+            | NetworkOperation::SyncDocuments { .. } => {}
+        }
+    }
+    listed
+}
+
 /// Every operation, with arguments that pass the checks made before the core
 /// is reached; a new one does not compile until it is listed.
 pub(super) fn operations() -> Vec<Operation> {
@@ -229,9 +310,11 @@ pub(super) fn operations() -> Vec<Operation> {
         Operation::GcDownsampleHistories { names: None },
     ];
     listed.extend(access_operations().into_iter().map(Operation::Access));
+    listed.extend(network_operations().into_iter().map(Operation::Network));
     for operation in &listed {
         match operation {
             Operation::Access(_)
+            | Operation::Network(_)
             | Operation::Graphql { .. }
             | Operation::BeginTransaction { .. }
             | Operation::CommitTransaction

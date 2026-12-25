@@ -234,6 +234,7 @@ impl RpcService {
                 json(&serde_json::json!({}))
             }
             Operation::Access(_)
+            | Operation::Network(_)
             | Operation::Graphql { .. }
             | Operation::BeginTransaction { .. }
             | Operation::CommitTransaction

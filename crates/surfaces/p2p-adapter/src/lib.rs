@@ -9,6 +9,7 @@ mod key_arrival;
 #[cfg(feature = "kms")]
 pub use key_arrival::key_arrival_promoter;
 
+pub mod answer;
 mod captured_cause;
 mod error;
 pub use captured_cause::CapturedCause;
@@ -66,6 +67,7 @@ mod retry;
 pub mod rpc;
 #[cfg(feature = "pinc")]
 mod schema_history;
+mod timeout;
 #[cfg(feature = "pinc")]
 mod transport_doc_pusher;
 #[cfg(feature = "pinc")]
@@ -128,6 +130,7 @@ pub use operations::{
     TransportPeerId, MANAGE_UNAUTHORIZED,
 };
 pub use operations::{P2PError as Error, P2PResult as Result};
+pub use timeout::parse_timeout;
 
 /// Resolve replicator-delete collection arguments from names to CIDs.
 ///
