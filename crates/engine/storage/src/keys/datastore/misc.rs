@@ -43,6 +43,11 @@ impl DatastoreSE {
         let collection_id = collection_id.into();
         format!("/se/{}/", collection_id).into_bytes()
     }
+
+    /// All tags and documents for exactly one encrypted index.
+    pub fn index_prefix(collection_id: &str, index_id: &str) -> Vec<u8> {
+        format!("/se/{collection_id}/{index_id}/").into_bytes()
+    }
 }
 
 impl Key for DatastoreSE {

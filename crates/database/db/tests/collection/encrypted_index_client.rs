@@ -7,6 +7,8 @@ use std::sync::Arc;
 use db::{DbTransactionRegistry, EncryptedIndexError, DB};
 use defra_core::{RequestContext, TxnId};
 use query::txn::TransactionRegistry;
+use storage::corekv::Key;
+use storage::keys::DatastoreSE;
 use storage::RegolithStore;
 
 async fn registry_with(sdl: &str) -> (Arc<DB>, DbTransactionRegistry) {
@@ -100,6 +102,68 @@ fn encrypted_index_changes_outside_a_transaction_keep_each_other() {
             .await
             .unwrap();
         assert_eq!(listed, ["age"]);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.searchable_encryption.index.lifecycle")]
+fn encrypted_index_sweeps_only_its_own_records_in_the_callers_transaction() {
+    workers::block_on(async {
+        let (db, _) = registry_with(
+            "type User { name: String @encryptedIndex nameLong: String @encryptedIndex }",
+        )
+        .await;
+        let user = db.get_collection("User").unwrap().unwrap();
+        let id = user.collection_id();
+        let first = DatastoreSE::new(id, "name", vec![1], "doc1").bytes();
+        let second = DatastoreSE::new(id, "name", vec![2], "doc2").bytes();
+        let sibling = DatastoreSE::new(id, "nameLong", vec![1], "doc1").bytes();
+        let other = DatastoreSE::new("other", "name", vec![1], "doc1").bytes();
+        let txn = db.new_txn(false).await.unwrap();
+        for key in [&first, &second, &sibling, &other] {
+            txn.datastore().unwrap().set(key, &[]).await.unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        let txn = db.new_txn(false).await.unwrap();
+        db.delete_encrypted_index_in(&txn, "User", "name")
+            .await
+            .unwrap();
+        let store = txn.datastore().unwrap();
+        assert!(store.get(&first).await.unwrap().is_none());
+        assert!(store.get(&second).await.unwrap().is_none());
+        assert!(store.get(&sibling).await.unwrap().is_some());
+        assert!(store.get(&other).await.unwrap().is_some());
+        drop(store);
+        txn.discard().unwrap();
+
+        let txn = db.new_txn(true).await.unwrap();
+        assert!(txn
+            .datastore()
+            .unwrap()
+            .get(&first)
+            .await
+            .unwrap()
+            .is_some());
+        txn.discard().unwrap();
+
+        db.delete_encrypted_index("User", "name").await.unwrap();
+        // A replicator can receive a delayed record without holding its document.
+        let late = DatastoreSE::new(id, "name", vec![3], "doc3").bytes();
+        let txn = db.new_txn(false).await.unwrap();
+        let store = txn.datastore().unwrap();
+        assert!(store.get(&first).await.unwrap().is_none());
+        store.set(&late, &[]).await.unwrap();
+        drop(store);
+        txn.commit().await.unwrap();
+
+        db.add_encrypted_index("User", "name").await.unwrap();
+        let txn = db.new_txn(true).await.unwrap();
+        let store = txn.datastore().unwrap();
+        assert!(store.get(&late).await.unwrap().is_none());
+        assert!(store.get(&sibling).await.unwrap().is_some());
+        assert!(store.get(&other).await.unwrap().is_some());
     })
     .unwrap();
 }
