@@ -452,6 +452,7 @@ jobs:
       io_variants: ${{ steps.decide.outputs.io_variants }}
       run: ${{ steps.decide.outputs.run }}
       compiler_cache: ${{ steps.decide.outputs.compiler_cache }}
+      next_solver: ${{ steps.decide.outputs.next_solver }}
       kache_pr: ${{ steps.decide.outputs.kache_pr }}
       mirror: ${{ steps.decide.outputs.mirror }}
     steps:
@@ -615,6 +616,14 @@ jobs:
             // The `cache:kache` label runs this pull request's builds through kache
             // instead of sccache; the COMPILER_CACHE variable switches every run.
             core.setOutput('compiler_cache', labels.includes('cache:kache') ? 'kache' : (process.env.COMPILER_CACHE || 'sccache'));
+            // The `ci:next-solver` label compiles the PR's Linux Rust jobs with rustc's
+            // next trait solver (-Znext-solver=globally), except the jobs that keep the
+            // default one: Feature checks (release), and the two that build only for
+            // wasm32, where the flag does not reach (WASM Build Check, Go converter). A
+            // prototype for a PR only: the queue reads no labels, so it always builds
+            // with the default solver, and Merge gate stamps no tree a labelled run
+            // tested for the queue to reuse.
+            core.setOutput('next_solver', labels.includes('ci:next-solver') ? 'true' : 'false');
             core.setOutput('heavy', heavy ? 'true' : 'false');
             // Every pull request, including one in the middle of its stack, checks
             // the CAR backup sample on a hosted runner, so a stale sample fails the
@@ -732,7 +741,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts ./.github/scripts/cancel-pr-ci.test.ts ./.github/scripts/cargo-deps-prune.test.ts ./.github/scripts/path-labels.test.ts ./.github/scripts/cargo-closure.test.ts
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts ./.github/scripts/cancel-pr-ci.test.ts ./.github/scripts/cargo-deps-prune.test.ts ./.github/scripts/path-labels.test.ts ./.github/scripts/cargo-closure.test.ts ./.github/scripts/next-solver.test.ts
       - run: python3 .github/scripts/test-ci-timings.py
       - run: python3 .github/scripts/test-kache-promote.py
       - run: cargo fmt --all -- --check
@@ -759,6 +768,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -859,6 +869,10 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          # Feature checks (release) keeps the default solver: it clippy-checks the
+          # whole cli dependency graph, so code the default solver rejects fails
+          # here, in a labelled run too.
+          next-solver: ${{ matrix.group != 'release' && needs.ci-scope.outputs.next_solver || 'false' }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -898,6 +912,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1038,6 +1053,7 @@ jobs:
     with:
       os: linux
       compiler-cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+      next-solver: ${{ needs.ci-scope.outputs.next_solver }}
 
   # The go-compat suite and the go-http testo client both run this binary, so a
   # run builds it at most once.
@@ -1137,6 +1153,8 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: ./.github/actions/cargo-deps
+      # Builds only for wasm32, where the next-solver flag does not reach: the job
+      # keeps the default solver and RUSTC_BOOTSTRAP unset.
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
@@ -1185,6 +1203,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1263,6 +1282,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1317,6 +1337,9 @@ jobs:
           targets: wasm32-unknown-unknown
           components: clippy
       - run: .github/scripts/install-linux-ci-deps.sh
+      # Builds for wasm32 and installs wasm-pack and wasm-bindgen-cli from source,
+      # which the next-solver flag would reach, so the job keeps the default solver
+      # and RUSTC_BOOTSTRAP unset.
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
@@ -1510,6 +1533,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1586,6 +1610,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1635,6 +1660,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1757,6 +1783,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          next-solver: ${{ needs.ci-scope.outputs.next_solver }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -2202,6 +2229,7 @@ jobs:
           CHANGES_REQUESTED: ${{ steps.reviews.outputs.changes_requested }}
           MIRROR: ${{ needs.ci-scope.outputs.mirror }}
           MIRRORED: ${{ steps.mirror.outcome }}
+          NEXT_SOLVER: ${{ needs.ci-scope.outputs.next_solver }}
           RUN_UNIT_TESTS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').unit_tests }}
           RUN_FEATURE_CHECKS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_checks }}
           RUN_FEATURE_TESTS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_tests }}
@@ -2289,7 +2317,11 @@ jobs:
             echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to the top of its stack, to its bottom when based on main, or here when it is in none, to run it"
           fi
           # The notice names the tree this run tested; a queue entry with that tree skips the heavy suite.
-          if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ]; then
+          # A run built with the next solver tested another compiler than the queue's, so it names none.
+          if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ] && [ "$NEXT_SOLVER" = true ]; then
+            echo "::notice title=Next solver::this run built with the next trait solver, so its tree is not marked as tested for the merge queue, which builds with the default one"
+          fi
+          if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ] && [ "$NEXT_SOLVER" = false ]; then
             echo "::notice title=Heavy suite passed::tree $TREE"
             if [ "$CODE_SHAPE" = success ]; then
               echo "::notice title=Code shape passed::tree $TREE"
