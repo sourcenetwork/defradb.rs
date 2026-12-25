@@ -171,14 +171,25 @@ fn a_chunk_delete_block_is_unsigned_too() {
     workers::block_on(async {
         let (db, created, _) = author().await;
         sign_writes();
-        let deleted = AutoCommitMutator::new(Arc::clone(&db))
-            .delete("Article", &created.doc_id)
+        let blocks = DefraBlockstore::new(db.store().clone(), false);
+        // An edit that drops a chunk still writes its delete block, and that
+        // block is unsigned so every node writes the same one.
+        let mut doc = Document::new(db.get_collection("Article").unwrap().unwrap().schema_arc());
+        doc.set_id(created.doc_id.clone());
+        doc.set("body", NormalValue::String("First paragraph.".into()))
+            .unwrap();
+        let updated = AutoCommitMutator::new(Arc::clone(&db))
+            .update("Article", doc, ["body".to_string()].into_iter().collect())
             .await
             .unwrap();
         set_signing_config(None);
-        let blocks = DefraBlockstore::new(db.store().clone(), false);
-        assert!(!deleted.derived.is_empty());
-        for chunk in &deleted.derived {
+        let deletes: Vec<_> = updated
+            .derived
+            .iter()
+            .filter(|write| write.document.is_none())
+            .collect();
+        assert!(!deletes.is_empty());
+        for chunk in deletes {
             let bytes = blocks.get(&chunk.commit_cid).await.unwrap().unwrap();
             let block = defra_core::Block::from_dag_cbor(&bytes).unwrap();
             assert!(block.signature.is_none());

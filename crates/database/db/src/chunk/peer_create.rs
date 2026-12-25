@@ -4,12 +4,28 @@ use datastore::NamespaceView;
 use document::{Document, NormalValue};
 use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD};
 
-use crate::chunk::peer_delete::{parent_state, ParentState};
+use crate::chunk::peer_delete::{parent_presence, parent_state, ParentPresence, ParentState};
 use crate::chunk::sync::ChunkCollection;
 use crate::collection::Collection;
 use crate::database::DB;
 use crate::error::{Error, Result};
 use crate::index::IndexManager;
+
+/// Whether the parent of `chunk` is deleted here, so the chunk shows nothing
+/// and is never made a document (`defra.chunk.replicate.delete.late_chunk`).
+pub(crate) async fn parent_deleted(
+    db: &DB,
+    datastore: &NamespaceView,
+    systemstore: &NamespaceView,
+    chunks_col: &Collection,
+    chunk: &Document,
+) -> Result<bool> {
+    let Some(NormalValue::String(parent_id)) = chunk.get(CHUNK_SOURCE_ID_FIELD) else {
+        return Ok(false);
+    };
+    let presence = parent_presence(db, datastore, systemstore, chunks_col, parent_id).await?;
+    Ok(presence == ParentPresence::Deleted)
+}
 
 /// Why a peer's new, unencrypted chunk is dropped, or `None` when it is stored.
 // A merge makes any dropped chunk a later text needs, so dropping loses nothing.

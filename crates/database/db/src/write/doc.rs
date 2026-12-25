@@ -16,7 +16,10 @@ use crate::collection::loader::{
 };
 use crate::collection::Collection;
 use crate::database::DB;
-use crate::event::emission::{register_update_event_callback, FollowedParent};
+use crate::event::emission::{
+    register_purged_chunk_notices, register_update_event_callback, FollowedParent,
+    PurgedChunkNotice,
+};
 use crate::txn::held::Held;
 use crate::txn::{DbTxn, LentTxn};
 use crate::write::autocommit::helpers::write_branchable_collection_block;
@@ -826,7 +829,7 @@ impl DocMutator for DbDocMutator {
             collection.collection_id().to_string(),
             canonical_doc_id.to_string(),
             doc_cid,
-            doc_block,
+            doc_block.clone(),
             pre_delete_document_json.clone(),
             col_block_data,
             context,
@@ -834,13 +837,33 @@ impl DocMutator for DbDocMutator {
         .await?;
         {
             let txn = self.shared_txn()?;
-            self.chunk_writes(&txn, context)
+            let purged = self
+                .chunk_writes(&txn, context)
                 .following(FollowedParent {
                     collection_id: collection.collection_id().to_string(),
                     document: pre_delete_document_json.map(Arc::new),
                 })
                 .delete_all(collection.schema(), &canonical_doc_id.to_string())
                 .await?;
+            register_purged_chunk_notices(
+                &txn,
+                self.db.event_bus(),
+                purged
+                    .iter()
+                    .map(|chunk| {
+                        PurgedChunkNotice::local(&chunk.collection, chunk.doc_id.to_string())
+                    })
+                    .collect(),
+                doc_cid,
+                doc_block,
+                context.origin().map(str::to_owned),
+            )
+            .map_err(|e| {
+                query::error::QueryError::execution(format!(
+                    "failed to register chunk update callbacks: {}",
+                    e
+                ))
+            })?;
         }
 
         Ok(DeleteResult::new(canonical_doc_id, existed))

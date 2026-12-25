@@ -133,15 +133,24 @@ impl DbMergeHandler {
             }
             self.handle_deletion(datastore, context, collection).await?;
             if !collection.schema().chunked_fields.is_empty() {
-                let removed = crate::chunk::rebuild::remove_all(
-                    &self.db,
-                    datastore,
-                    systemstore,
-                    collection,
-                    context.doc_id_str,
-                )
-                .await?;
-                state.rebuilt_chunks.extend(removed);
+                let block = context.block.to_dag_cbor().map_err(|error| {
+                    MergeError::BlockDecode(format!(
+                        "Failed to encode merged delete block for chunk notices: {}",
+                        error
+                    ))
+                })?;
+                state.rebuilt_chunks.extend(
+                    crate::chunk::rebuild::remove_all(
+                        &self.db,
+                        datastore,
+                        systemstore,
+                        collection,
+                        context.doc_id_str,
+                        *context.cid,
+                        block.into(),
+                    )
+                    .await?,
+                );
             }
             return Ok(None);
         }
@@ -231,6 +240,22 @@ impl DbMergeHandler {
             if old_doc.is_none() || first_block {
                 self.check_chunk_signer(datastore, systemstore, context, collection, &doc)
                     .await?;
+            }
+            // A late chunk of a deleted parent is stored as a block and shown
+            // nowhere (`defra.chunk.replicate.delete.late_chunk`).
+            if crate::chunk::peer_create::parent_deleted(
+                &self.db,
+                datastore,
+                systemstore,
+                collection,
+                &doc,
+            )
+            .await
+            .map_err(MergeError::Database)?
+            {
+                return Err(MergeError::DroppedChunk(
+                    "the chunk's parent is deleted".into(),
+                ));
             }
             // Encrypted and embedded chunks only come from their writer, so they are kept.
             if old_doc.is_none() && !encrypted && collection.schema().vector_embeddings.is_empty() {
