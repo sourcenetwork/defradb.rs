@@ -13,6 +13,17 @@ use vera_modules::vera::devices::{DeviceVoterEnrollment, DeviceVoterKey};
 use super::{HostError, HostedNode};
 
 impl HostedNode {
+    /// The next operator sequence and voter enrollment from one finalized
+    /// snapshot. A removal conditional on non-enrollment must use this sequence.
+    pub async fn device_voter_status(&self, device: &[u8; 32]) -> crate::Result<(u64, bool)> {
+        let slot = self.held.read().await;
+        slot.node
+            .as_ref()
+            .ok_or(HostError::NotRunning)?
+            .device_voter_status(device)
+            .map_err(|error| HostError::DeviceList(error).into())
+    }
+
     /// The finalized voter enrollment for the current device admission.
     /// A newly enrolled key can still be waiting for its activation epoch.
     pub async fn device_voter(&self, device: &[u8; 32]) -> crate::Result<Option<DeviceVoterKey>> {

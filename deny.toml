@@ -68,14 +68,6 @@ ignore = [
     "RUSTSEC-2026-0346",
     "RUSTSEC-2026-0349",
 
-    # zstd 0.13 and zstd-safe 7 — pulled only by commonware-storage from the
-    # sourcenetwork/commonware fork, through vera.rs and backbone's
-    # acp-light-client (pinned revs). It calls bulk::Decompressor (one-shot
-    # DCtx::decompress) and CCtx, never stream::raw with_context (0391) or
-    # DCtx::decompress_stream (0403). zstd-sys is already on the patched 2.1.2.
-    # Remove when the fork moves to zstd 0.14.3 and vera.rs and backbone repin (#2298).
-    { id = "RUSTSEC-2026-0391", reason = "commonware-storage fork still on zstd 0.13; unreachable call; #2298" },
-    { id = "RUSTSEC-2026-0403", reason = "commonware-storage fork still on zstd-safe 7; no decompress_stream; #2298" },
     { id = "RUSTSEC-2026-0543", reason = "chrono 0.4 is unmaintained and pulled by the current schema/date ecosystem; migration tracked separately" },
 ]
 
@@ -108,10 +100,7 @@ multiple-versions = "warn"
 allow = []
 # dashmap is banned in this codebase: the concurrent map is
 # regolith::sync::HopscotchMap (kovan's), plain maps are rapidhash's. No
-# workspace crate names it. The copy in the graph comes in only through
-# third-party crates, each allowed behind its own wrapper and removable only
-# upstream: governor and commonware-parallel, pulled by commonware through
-# vera.rs and backbone's acp-light-client (pinned revs).
+# workspace crate names it. Only commonware-parallel brings it in through Vera.
 # No crate of ours depends on tokio: nuclei runs our tasks, timers and
 # sockets, and a library that needs a tokio runtime is reached through
 # `edge::compat` (async-compat and the runtime it enters, `edge`'s alone). tokio stays in the graph only
@@ -122,7 +111,7 @@ allow = []
 # Regenerate the third-party list with
 #   cargo tree -i tokio -e normal,build --depth 1 --workspace --target all
 deny = [
-    { name = "dashmap", wrappers = ["commonware-parallel", "governor"] },
+    { name = "dashmap", wrappers = ["commonware-parallel"] },
     { name = "async-compat", wrappers = ["edge"] },
     # pinc is the only P2P transport; neither stack may come back.
     { name = "libp2p" },
@@ -176,13 +165,13 @@ skip = [
     { crate = "reqwest@0.12.28", reason = "vera-client and vera-light-client at their pinned revs; defra-harness" },
 
     # rand / getrandom — every major has third-party dependents that
-    # pin it: ring on getrandom 0.2 and rand 0.8, opentelemetry_sdk and
-    # governor on rand 0.9. The workspace is on rand 0.10, with commonware
+    # pin it: ring on getrandom 0.2 and rand 0.8, opentelemetry_sdk
+    # on rand 0.9. The workspace is on rand 0.10, with commonware
     # and pgwire.
     { crate = "rand@0.8.8", reason = "ark-std 0.4, soketto, portpicker, and vera.rs's vera-client, vera-config and vera-harness" },
-    { crate = "rand@0.9.5", reason = "governor, opentelemetry_sdk, tungstenite 0.26" },
+    { crate = "rand@0.9.5", reason = "opentelemetry_sdk, tungstenite 0.26" },
     { crate = "getrandom@0.2.17", reason = "ring, rand_core 0.6, commonware" },
-    { crate = "getrandom@0.3.4", reason = "rand_core 0.9 under ahash, governor" },
+    { crate = "getrandom@0.3.4", reason = "ahash, rand_core 0.9" },
 
     # sysinfo 0.33 — defra-perf (the benches and defra-wasm) keeps 0.33
     # while commonware-runtime, under vera, is on 0.39.
