@@ -87,6 +87,8 @@ pub enum Handler {
     /// Releases its request, writes `started`, finishes and returns without
     /// reading past its request.
     Returns,
+    /// Releases its request and resets the stream with an application code.
+    Reject,
     /// Releases its request, writes more than one receive-gather chunk and
     /// finishes.
     Chunks,
@@ -301,6 +303,10 @@ impl StreamHandler for TestHandler {
                 if stream.send.write_all(STARTED).await.is_ok() {
                     let _ = stream.send.finish().await;
                 }
+            }
+            Handler::Reject => {
+                stream.request.release();
+                let _ = stream.send.reset(defra_pinc::APP_CODE_MIN + 1).await;
             }
             Handler::Chunks => {
                 stream.request.release();

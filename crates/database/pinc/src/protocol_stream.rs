@@ -12,6 +12,8 @@
 //! the handler: a handler blocked in synchronous code cannot drop its halves.
 //! The receive pump stops the upload half before the send pump resets the
 //! reply half, so an opener that sees the reset has seen the stop.
+//! A handler's own [`ProtocolSendStream::reset`] or
+//! [`ProtocolRecvStream::stop`] ends only the half it is called on.
 //!
 //! A handler that returns stops the stream's receive half with
 //! [`STOP_HANDLED`], and only that stop lets the opener's finish hold: a
@@ -37,6 +39,15 @@ pub const RESET_CANCELLED: u64 = 7;
 /// opener's finish that meets this stop holds; a write after it fails with
 /// [`Error::StreamReset`] and this code.
 pub const STOP_HANDLED: u64 = 8;
+
+/// The first stream code applications may use. Codes below it belong to Defra
+/// and pinc, so an application code cannot be mistaken for a node refusal,
+/// cancellation or handler return.
+pub const APP_CODE_MIN: u64 = 16;
+
+/// The largest stream code applications may use: pinc encodes a code as a
+/// varint below 2^63 and cannot put a larger one on the wire.
+pub const APP_CODE_MAX: u64 = (1 << 63) - 1;
 
 /// Ops a send half may have waiting for its pump, and so the most whose
 /// answer it may leave unread: the pump never waits to hand back an answer.
@@ -64,6 +75,8 @@ pub(crate) struct SendPumpEnd {
     pub(crate) ops: mpsc::Receiver<SendOp>,
     pub(crate) done: mpsc::Sender<Result<()>>,
     pub(crate) dropped: oneshot::Receiver<()>,
+    pub(crate) reset: oneshot::Receiver<u64>,
+    pub(crate) reset_done: oneshot::Sender<()>,
 }
 
 /// A send half that may leave up to `send_ahead` bytes of writes
@@ -72,6 +85,8 @@ pub(crate) fn send_half(send_ahead: usize) -> (ProtocolSendStream, SendPumpEnd) 
     let (ops, ops_rx) = mpsc::channel(SEND_QUEUE);
     let (done_tx, done) = mpsc::channel(SEND_QUEUE);
     let (dropped, dropped_rx) = oneshot::channel();
+    let (reset, reset_rx) = oneshot::channel();
+    let (reset_done, reset_done_rx) = oneshot::channel();
     (
         ProtocolSendStream {
             ops: Some(ops),
@@ -79,12 +94,17 @@ pub(crate) fn send_half(send_ahead: usize) -> (ProtocolSendStream, SendPumpEnd) 
             unanswered: std::collections::VecDeque::with_capacity(SEND_QUEUE),
             ahead: 0,
             ahead_limit: send_ahead,
+            reset: Some(reset),
+            reset_done: Some(reset_done_rx),
+            was_reset: false,
             _dropped: dropped,
         },
         SendPumpEnd {
             ops: ops_rx,
             done: done_tx,
             dropped: dropped_rx,
+            reset: reset_rx,
+            reset_done,
         },
     )
 }
@@ -103,6 +123,12 @@ pub struct ProtocolSendStream {
     ahead: usize,
     /// The most `ahead` may stay at once a write returns.
     ahead_limit: usize,
+    /// Sends an application reset code to the pump.
+    reset: Option<oneshot::Sender<u64>>,
+    /// Resolves once the pump has put the reset on the wire.
+    reset_done: Option<oneshot::Receiver<()>>,
+    /// Whether an application reset went out.
+    was_reset: bool,
     /// Dropped with this half, which tells its pump to reset the stream
     /// even while it waits on the peer.
     _dropped: oneshot::Sender<()>,
@@ -129,6 +155,40 @@ impl ProtocolSendStream {
         let finished = self.finish_ops().await;
         self.ops = None;
         finished
+    }
+
+    /// Resets the reply half with an application code, abandoning any write
+    /// or finish still in flight, and returns once the connection has taken
+    /// the reset; one closing at that moment may still lose it.
+    /// Nothing more can be written afterwards. It ends only this half: the
+    /// upload stays open until [`ProtocolRecvStream::stop`] or the handler
+    /// returns, which stops it with [`STOP_HANDLED`].
+    ///
+    /// Codes below [`APP_CODE_MIN`] are reserved for the node and codes above
+    /// [`APP_CODE_MAX`] cannot be encoded; both are refused with nothing sent,
+    /// and the half stays usable. A valid call after one that succeeded does
+    /// nothing and returns `Ok`. A call after the stream already ended
+    /// reports the failure of a queued write, or
+    /// [`Error::ConnectionClosed`].
+    pub async fn reset(&mut self, code: u64) -> Result<()> {
+        validate_app_code(code)?;
+        if self.was_reset {
+            return Ok(());
+        }
+        let (Some(reset), Some(done)) = (self.reset.take(), self.reset_done.take()) else {
+            return Err(Error::ConnectionClosed { source: None });
+        };
+        // The pump may already have polled reset before it checks the queue.
+        // Keep the queue open until it acknowledges the requested code.
+        let sent = reset.send(code).is_ok() && done.await.is_ok();
+        self.ops = None;
+        if !sent {
+            // The pump ended first: a write queued before says why.
+            self.flush().await?;
+            return Err(Error::ConnectionClosed { source: None });
+        }
+        self.was_reset = true;
+        Ok(())
     }
 
     async fn finish_ops(&mut self) -> Result<()> {
@@ -194,6 +254,10 @@ pub struct ProtocolRecvStream {
     /// half, it tells the pump to stop with [`RESET_CANCELLED`] even while
     /// it waits on the peer.
     stop: Option<oneshot::Sender<u64>>,
+    /// Resolves once the pump has put the stop on the wire.
+    stop_done: Option<oneshot::Receiver<()>>,
+    /// Whether an application stop went out.
+    was_stopped: bool,
 }
 
 impl ProtocolRecvStream {
@@ -283,6 +347,37 @@ impl ProtocolRecvStream {
         while self.chunks.recv().await.is_some() {}
     }
 
+    /// Stops the upload half with an application code and returns once the
+    /// connection has taken the stop; one closing at that moment may still
+    /// lose it. It ends only this half: the reply stays open.
+    ///
+    /// Bytes already queued for this half stay readable; any other bytes that
+    /// arrived before the stop may be discarded. After them a read returns
+    /// `None`, as at the end of an upload the opener finished: a handler that
+    /// stopped must not read what it got as the whole upload.
+    ///
+    /// Codes below [`APP_CODE_MIN`] are reserved for the node and codes above
+    /// [`APP_CODE_MAX`] cannot be encoded; both are refused with nothing sent,
+    /// and the half stays usable. A valid call after one that succeeded does
+    /// nothing and returns `Ok`. A call after this half received the upload's
+    /// end returns [`Error::ConnectionClosed`]. A stop that overtakes an end
+    /// still on its way to this half returns `Ok`, though an opener that
+    /// already finished may not see the code.
+    pub async fn stop(&mut self, code: u64) -> Result<()> {
+        validate_app_code(code)?;
+        if self.was_stopped {
+            return Ok(());
+        }
+        let (Some(stop), Some(done)) = (self.stop.take(), self.stop_done.take()) else {
+            return Err(Error::ConnectionClosed { source: None });
+        };
+        if stop.send(code).is_err() || done.await.is_err() {
+            return Err(Error::ConnectionClosed { source: None });
+        }
+        self.was_stopped = true;
+        Ok(())
+    }
+
     /// Drops this half as a handler that returned: the stream stops with
     /// [`STOP_HANDLED`] rather than [`RESET_CANCELLED`].
     pub(super) fn handled(mut self) {
@@ -338,6 +433,7 @@ where
     let (send_half, pump_end) = send_half(send_ahead);
     let (chunks_tx, chunks) = mpsc::channel(RECV_QUEUE);
     let (stop, stop_rx) = oneshot::channel();
+    let (stop_done, stop_done_rx) = oneshot::channel();
     let (cancel_send, cancel_send_rx) = oneshot::channel();
     let (cancel_recv, cancel_recv_rx) = oneshot::channel();
     // The send pump resets only once the receive pump has stopped its half
@@ -350,9 +446,11 @@ where
             pending: Vec::new(),
             read: 0,
             stop: Some(stop),
+            stop_done: Some(stop_done_rx),
+            was_stopped: false,
         },
         pump_send(send, pump_end, cancel_send_rx, stopped_rx),
-        pump_recv(recv, chunks_tx, stop_rx, cancel_recv_rx, stopped),
+        pump_recv(recv, chunks_tx, stop_rx, stop_done, cancel_recv_rx, stopped),
         StreamCancel {
             send: cancel_send,
             recv: cancel_recv,
@@ -362,7 +460,8 @@ where
 
 /// Run the send half's writes and its finish until it is done. A half
 /// dropped unfinished, between two writes or in the middle of one, or a
-/// cancel, resets the stream: the write in flight is abandoned with it. On a
+/// cancel, resets the stream: the write in flight is abandoned with it. An
+/// application reset abandons a write or finish in flight the same way. On a
 /// cancel it waits for the receive pump's stop to go out before resetting.
 async fn pump_send<H>(
     mut send: SendStream<H>,
@@ -376,6 +475,8 @@ async fn pump_send<H>(
         mut ops,
         done,
         dropped,
+        reset,
+        reset_done,
     } = end;
     let cancelled = fired(cancel);
     futures::pin_mut!(cancelled);
@@ -385,44 +486,78 @@ async fn pump_send<H>(
             futures::future::Either::Right(_) => false,
         })
         .fuse();
+    let reset = async move {
+        match reset.await {
+            Ok(code) => code,
+            Err(_) => std::future::pending::<u64>().await,
+        }
+    };
+    futures::pin_mut!(reset);
     let mut was_cancelled = false;
     loop {
-        let op = futures::select_biased! {
-            cancelled = ended => {
-                was_cancelled = cancelled;
-                None
-            }
-            op = ops.recv().fuse() => op,
+        let action = futures::select_biased! {
+            code = reset.as_mut().fuse() => PumpAction::Reset(code),
+            cancelled = ended => PumpAction::End(cancelled),
+            op = ops.recv().fuse() => PumpAction::Op(op),
         };
-        match op {
-            Some(SendOp::Write(bytes)) => {
-                let written = futures::select_biased! {
-                    cancelled = ended => {
-                        was_cancelled = cancelled;
-                        None
-                    }
-                    written = send.write_all(&bytes).fuse() => Some(written.map_err(stream_error)),
-                };
-                let Some(written) = written else { break };
-                let failed = written.is_err();
-                let _ = done.send(written).await;
-                if failed {
-                    return;
-                }
-            }
-            Some(SendOp::Finish) => {
-                let finished = futures::select_biased! {
-                    cancelled = ended => {
-                        was_cancelled = cancelled;
-                        None
-                    }
-                    finished = send.finish().fuse() => Some(finished),
-                };
-                let Some(finished) = finished else { break };
-                let _ = done.send(finish_outcome(finished)).await;
+        match action {
+            PumpAction::Reset(code) => {
+                send.reset(code).await;
+                let _ = reset_done.send(());
                 return;
             }
-            None => break,
+            PumpAction::End(cancelled) => {
+                was_cancelled = cancelled;
+                break;
+            }
+            PumpAction::Op(op) => match op {
+                Some(SendOp::Write(bytes)) => {
+                    let written = futures::select_biased! {
+                        code = reset.as_mut().fuse() => InFlight::Reset(code),
+                        cancelled = ended => InFlight::Ended(cancelled),
+                        written = send.write_all(&bytes).fuse() => InFlight::Done(written.map_err(stream_error)),
+                    };
+                    let written = match written {
+                        InFlight::Done(written) => written,
+                        InFlight::Reset(code) => {
+                            send.reset(code).await;
+                            let _ = reset_done.send(());
+                            return;
+                        }
+                        InFlight::Ended(cancelled) => {
+                            was_cancelled = cancelled;
+                            break;
+                        }
+                    };
+                    let failed = written.is_err();
+                    let _ = done.send(written).await;
+                    if failed {
+                        return;
+                    }
+                }
+                Some(SendOp::Finish) => {
+                    let finished = futures::select_biased! {
+                        code = reset.as_mut().fuse() => InFlight::Reset(code),
+                        cancelled = ended => InFlight::Ended(cancelled),
+                        finished = send.finish().fuse() => InFlight::Done(finished),
+                    };
+                    let finished = match finished {
+                        InFlight::Done(finished) => finished,
+                        InFlight::Reset(code) => {
+                            send.reset(code).await;
+                            let _ = reset_done.send(());
+                            return;
+                        }
+                        InFlight::Ended(cancelled) => {
+                            was_cancelled = cancelled;
+                            break;
+                        }
+                    };
+                    let _ = done.send(finish_outcome(finished)).await;
+                    return;
+                }
+                None => break,
+            },
         }
     }
     if was_cancelled {
@@ -431,6 +566,20 @@ async fn pump_send<H>(
         let _ = stopped.await;
     }
     send.reset(RESET_CANCELLED).await;
+}
+
+/// How a write or finish in flight ended: an application reset abandons it,
+/// as a dropped half or a cancel does.
+enum InFlight<T> {
+    Reset(u64),
+    Ended(bool),
+    Done(T),
+}
+
+enum PumpAction {
+    Reset(u64),
+    End(bool),
+    Op(Option<SendOp>),
 }
 
 /// What a finish that ended with `finished` tells the caller. A peer whose
@@ -446,24 +595,32 @@ fn finish_outcome(finished: pinc::Result<()>) -> Result<()> {
     }
 }
 
+async fn requested_stop(
+    stop: oneshot::Receiver<u64>,
+    cancel: oneshot::Receiver<()>,
+    done: oneshot::Sender<()>,
+) -> Option<(u64, oneshot::Sender<()>)> {
+    let cancelled = fired(cancel);
+    futures::pin_mut!(cancelled);
+    match futures::future::select(stop, cancelled).await {
+        futures::future::Either::Left((Ok(code), _)) => Some((code, done)),
+        _ => None,
+    }
+}
+
 async fn pump_recv<H>(
     mut recv: RecvStream<H>,
     chunks: mpsc::Sender<Result<Vec<u8>>>,
     stop: oneshot::Receiver<u64>,
+    stop_done: oneshot::Sender<()>,
     cancel: oneshot::Receiver<()>,
     stopped: oneshot::Sender<()>,
 ) where
     H: Hosted,
 {
-    let cancelled = fired(cancel);
-    futures::pin_mut!(cancelled);
-    let mut stop = futures::future::select(stop, cancelled)
-        .map(|either| match either {
-            futures::future::Either::Left((code, _)) => code.unwrap_or(RESET_CANCELLED),
-            futures::future::Either::Right(_) => RESET_CANCELLED,
-        })
-        .fuse();
-    let code = loop {
+    let stop = requested_stop(stop, cancel, stop_done).fuse();
+    futures::pin_mut!(stop);
+    let request = loop {
         let mut chunk = Vec::new();
         let read = futures::select_biased! {
             code = stop => Err(code),
@@ -480,7 +637,7 @@ async fn pump_recv<H>(
                     sent = chunks.send(Ok(chunk)).fuse() => match sent {
                         Ok(()) => None,
                         // The half went, its stop code sent or dropped with it.
-                        Err(_) => Some((&mut stop).await),
+                        Err(_) => Some(stop.as_mut().await),
                     },
                 };
                 if let Some(code) = stopped {
@@ -497,8 +654,28 @@ async fn pump_recv<H>(
             }
         }
     };
-    recv.stop(code).await;
+    recv.stop(request.as_ref().map_or(RESET_CANCELLED, |(code, _)| *code))
+        .await;
     let _ = stopped.send(());
+    if let Some((_, done)) = request {
+        let _ = done.send(());
+    }
+}
+
+fn validate_app_code(code: u64) -> Result<()> {
+    if code < APP_CODE_MIN {
+        return Err(Error::ReservedStreamCode {
+            code,
+            min: APP_CODE_MIN,
+        });
+    }
+    if code > APP_CODE_MAX {
+        return Err(Error::StreamCodeTooLarge {
+            code,
+            max: APP_CODE_MAX,
+        });
+    }
+    Ok(())
 }
 
 /// Adds to `chunk` what `recv` already holds, up to [`RECV_GATHER`] bytes,
@@ -549,6 +726,37 @@ mod tests {
     }
 
     #[test]
+    fn reset_keeps_the_queue_open_until_confirmed() {
+        futures::executor::block_on(async {
+            let (mut send, mut pump) = send_half(1024);
+            assert!(futures::poll!(&mut pump.reset).is_pending());
+            let reset = send.reset(APP_CODE_MIN);
+            futures::pin_mut!(reset);
+            assert!(futures::poll!(&mut reset).is_pending());
+            assert!(pump.ops.recv().now_or_never().is_none());
+            assert_eq!(pump.reset.await.unwrap(), APP_CODE_MIN);
+            pump.reset_done.send(()).unwrap();
+            reset.await.unwrap();
+            assert!(pump.ops.recv().await.is_none());
+        });
+    }
+
+    #[test]
+    fn cancellation_does_not_confirm_a_stop() {
+        futures::executor::block_on(async {
+            let (_sender, stop) = oneshot::channel();
+            let (cancel, cancelled) = oneshot::channel();
+            let (done, ack) = oneshot::channel();
+            let request = requested_stop(stop, cancelled, done);
+            futures::pin_mut!(request);
+            assert!(futures::poll!(&mut request).is_pending());
+            cancel.send(()).unwrap();
+            assert!(request.await.is_none());
+            assert!(ack.await.is_err());
+        });
+    }
+
+    #[test]
     fn a_gather_never_exceeds_its_cap_and_keeps_the_bytes_in_order() {
         let bytes: Vec<u8> = (0..RECV_GATHER + 16 * 1024)
             .map(|index| (index % 251) as u8)
@@ -593,6 +801,20 @@ mod tests {
     }
 
     #[test]
+    fn application_codes_cannot_use_the_nodes_range() {
+        assert!(matches!(
+            validate_app_code(APP_CODE_MIN - 1),
+            Err(Error::ReservedStreamCode { .. })
+        ));
+        assert!(validate_app_code(APP_CODE_MIN).is_ok());
+        assert!(validate_app_code(APP_CODE_MAX).is_ok());
+        assert!(matches!(
+            validate_app_code(APP_CODE_MAX + 1),
+            Err(Error::StreamCodeTooLarge { .. })
+        ));
+    }
+
+    #[test]
     #[mantra_macros::req_test("defra.stream_protocols.read_exact")]
     fn read_exact_fills_across_chunks_and_reports_a_short_stream() {
         futures::executor::block_on(async {
@@ -604,6 +826,8 @@ mod tests {
                 pending: Vec::new(),
                 read: 0,
                 stop: None,
+                stop_done: None,
+                was_stopped: false,
             };
             let mut exact = [0; 7];
             recv.read_exact(&mut exact).await.unwrap();
@@ -617,6 +841,8 @@ mod tests {
                 pending: Vec::new(),
                 read: 0,
                 stop: None,
+                stop_done: None,
+                was_stopped: false,
             };
             let error = recv.read_exact(&mut [0; 5]).await.unwrap_err();
             assert!(matches!(
@@ -640,6 +866,8 @@ mod tests {
                 pending: Vec::new(),
                 read: 0,
                 stop: None,
+                stop_done: None,
+                was_stopped: false,
             };
             let error = recv.read_exact(&mut [0; 5]).await.unwrap_err();
             assert!(matches!(

@@ -159,7 +159,11 @@ impl ClientArgs {
         url_override: Option<String>,
         edge: edge::Edge,
     ) -> Result<()> {
-        let url = get_url(&config, url_override);
+        let endpoint = http_client::client_endpoint(
+            &get_url(&config, url_override),
+            self.identity.is_some() || self.identity_name.is_some(),
+        )?;
+        let url = endpoint.as_str().trim_end_matches('/').to_owned();
 
         let yubikey_name = self.identity_name.as_deref().filter(|_| {
             self.identity.is_none()
@@ -357,11 +361,37 @@ pub(crate) fn mint_auth_token(
 ///
 /// Uses HTTPS if TLS is configured (both pubkey_path and privkey_path are set).
 pub fn get_url(config: &Config, url_override: Option<String>) -> String {
-    let address = url_override.unwrap_or_else(|| config.api.address.clone());
+    let endpoint = url_override.unwrap_or_else(|| config.api.address.clone());
+    if endpoint.contains("://") || has_url_scheme(&endpoint) {
+        // `http://` and `http:///` name no host: refuse them as they were typed.
+        let trimmed = endpoint.trim_end_matches('/');
+        return if trimmed.ends_with(':') {
+            endpoint
+        } else {
+            trimmed.to_string()
+        };
+    }
+    let endpoint = endpoint.trim_end_matches('/');
+
     let scheme = if config.api.tls_enabled() {
         "https"
     } else {
         "http"
     };
-    format!("{}://{}", scheme, address)
+    format!("{}://{}", scheme, endpoint)
+}
+
+fn has_url_scheme(endpoint: &str) -> bool {
+    let Some((scheme, rest)) = endpoint.split_once(':') else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    if !bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+    {
+        return false;
+    }
+    // A numeric port belongs to a bare host, not a URL scheme.
+    let port = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit())
 }

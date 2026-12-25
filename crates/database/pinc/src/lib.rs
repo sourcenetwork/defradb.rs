@@ -117,7 +117,10 @@ pub use error::{Error, Result};
 pub use identity::peer_id_from_seed;
 pub use inbound_budget::peer_share_bytes;
 pub use p2p::transport::PeerId;
-pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};
+pub use protocol_stream::{
+    ProtocolRecvStream, ProtocolSendStream, APP_CODE_MAX, APP_CODE_MIN, RESET_CANCELLED,
+    STOP_HANDLED,
+};
 pub use services::{Priority, ALPN_MUX};
 pub use stream_protocols::{
     InboundStream, ProtocolRequest, StreamHandler, StreamProtocol, StreamRegistration,
