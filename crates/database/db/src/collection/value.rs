@@ -351,14 +351,8 @@ impl Collection {
             }
         }
         let mut previous = if !creating && self.def.proof_history {
-            // A proof-history write without a fresh winner CID carries the
-            // stored field state, so every part may be needed.
-            datastore
-                .get_parts(&self.doc_key(doc_short_id), &[])
-                .await
-                .map_err(Error::from)?
-                .as_deref()
-                .and_then(StoredDocument::decode)
+            self.proof_parts(datastore, doc_short_id, &ids, priorities)
+                .await?
         } else if !carried.is_empty() || has_tagged {
             // A concurrent write to a register we carry must invalidate the put.
             carried.sort_unstable();
@@ -466,6 +460,46 @@ impl Collection {
             custom,
             indexed,
         })
+    }
+
+    /// The stored parts of a `@proofHistory` document, under this version's
+    /// part IDs. A field without a fresh winner CID keeps its stored part, so
+    /// a concurrent write to one of those must invalidate the put. A document
+    /// stored at another version has that version's part IDs; its parts are
+    /// matched by field name.
+    async fn proof_parts(
+        &self,
+        datastore: &NamespaceView,
+        doc_short_id: u64,
+        ids: &super::parts::PartIds,
+        priorities: Option<&Priorities>,
+    ) -> Result<Option<StoredDocument>> {
+        let key = self.doc_key(doc_short_id);
+        let version = self.load_version(datastore, doc_short_id).await?;
+        let bytes = if version.as_deref() == Some(self.version_id()) {
+            let mut carried: Vec<u32> = self
+                .def
+                .fields
+                .iter()
+                .filter(|field| priorities.is_none_or(|orders| !orders.contains_key(&field.name)))
+                .filter_map(|field| ids.get(&field.name).copied())
+                .collect();
+            carried.sort_unstable();
+            datastore.get_parts(&key, &carried).await
+        } else {
+            datastore.get(&key).await
+        }
+        .map_err(Error::from)?;
+        Ok(bytes
+            .as_deref()
+            .and_then(StoredDocument::decode)
+            .map(|mut stored| {
+                stored.fields = std::mem::take(&mut stored.fields)
+                    .into_values()
+                    .filter_map(|part| Some((*ids.get(&part.name)?, part)))
+                    .collect();
+                stored
+            }))
     }
 
     pub(super) async fn store_prepared_value(

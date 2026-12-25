@@ -1,7 +1,7 @@
--- In snapshot.rs recover_staged_lww, a fetched head belongs to the restore
+-- In block/compaction/snapshot.rs recover_staged_lww, a fetched head belongs to the restore
 -- transaction. A refusal or rollback cannot publish it or remove an old head.
 namespace CheckpointFetch
--- snapshot.rs staged_lww_restore_heads requires registration and read permission.
+-- block/compaction/snapshot.rs staged_lww_restore_heads requires registration and read permission.
 def fetch (live readable : Bool) : Bool := live && readable
 -- A missing registration or denied read prevents a head request.
 theorem fetchAccess (live readable : Bool) : fetch live readable = true ↔ live = true ∧ readable = true := by
@@ -17,7 +17,7 @@ theorem aborted (prior allowed : Bool) : present prior allowed false = prior := 
 -- A successful restore retains the verified head.
 theorem installed (prior : Bool) : present prior true true = true := by
   simp [present] -- The committed head is present regardless of its prior state.
--- snapshot.rs install journals only a committed advance of a live document.
+-- block/compaction/snapshot.rs install journals only a committed advance of a live document.
 def update (advance deleted committed : Bool) : Bool := advance && !deleted && committed
 -- Creates and replays do not report an update.
 theorem noAdvance (deleted committed : Bool) : update false deleted committed = false := by

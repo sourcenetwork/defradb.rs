@@ -3,7 +3,7 @@
 \* Fresh replicas may start at any cut; older cuts only add witnesses.
 \* Merges need retained history, and a retirement fence prevents stale rows.
 \* Rust: checkpoint.rs restore_staged_checkpoint_with_profile, plan_pruning;
-\* snapshot.rs LwwCheckpointSnapshot::install;
+\* block/compaction/snapshot.rs LwwCheckpointSnapshot::install;
 \* dag_fetcher.rs recover_checkpoint, poll_fetch_blocks_rotating;
 \* watermark.rs install_collection_watermark. Paths are in the registry.
 EXTENDS Naturals, FiniteSets, Sequences, TLC

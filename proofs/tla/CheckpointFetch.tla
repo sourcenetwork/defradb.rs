@@ -1,5 +1,5 @@
 ---- MODULE CheckpointFetch ----
-\* snapshot.rs recover_staged_lww fetches a head. A refused or failed
+\* block/compaction/snapshot.rs recover_staged_lww fetches a head. A refused or failed
 \* restore must leave the blockstore as it was, even after a successful fetch.
 CONSTANT EarlyWrite \* The broken helper commits bytes before authorization.
 CONSTANT SkipAccess \* The broken receiver requests heads without a read check.

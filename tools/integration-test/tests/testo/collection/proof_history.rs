@@ -1,4 +1,4 @@
-use integration_test::actions::{AddCollection, Request};
+use integration_test::actions::{AddCollection, PatchCollection, Request};
 use integration_test::{m, test_case::TestCase};
 use serde_json::json;
 
@@ -39,6 +39,53 @@ fn a_proof_history_collection_writes_blake2s_commits() {
         Request {
             request: "{ Entry { title note } }".into(),
             expected_data: json!({"Entry": [{"title": "final", "note": "keep"}]}),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+/// The document is stored at the first schema version when each update reaches
+/// it, and the field an update leaves out keeps its value.
+#[test]
+#[mantra_macros::req_test("defra.retention.checkpoint")]
+fn a_proof_history_document_takes_partial_updates_after_a_schema_patch() {
+    TestCase::from_actions(vec![
+        AddCollection {
+            sdl: "type Entry @proofHistory { title: String note: String }".into(),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"mutation { add_Entry(input: [{title: "one", note: "keep one"}, {title: "two", note: "keep two"}]) { title } }"#.into(),
+            expected_data: json!({"add_Entry": [{"title": "one"}, {"title": "two"}]}),
+            ..Default::default()
+        }
+        .into(),
+        PatchCollection {
+            patch: r#"[{"op":"add","path":"/Entry/Fields/-","value":{"Name":"extra","Kind":"String"}}]"#.into(),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"mutation { update_Entry(filter: {title: {_eq: "one"}}, input: {title: "first"}) { title note } }"#.into(),
+            expected_data: json!({"update_Entry": [{"title": "first", "note": "keep one"}]}),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"mutation { update_Entry(filter: {title: {_eq: "two"}}, input: {extra: "new"}) { title note extra } }"#.into(),
+            expected_data: json!({"update_Entry": [{"title": "two", "note": "keep two", "extra": "new"}]}),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "{ Entry(order: {title: ASC}) { title note extra } }".into(),
+            expected_data: json!({"Entry": [
+                {"title": "first", "note": "keep one", "extra": null},
+                {"title": "two", "note": "keep two", "extra": "new"},
+            ]}),
             ..Default::default()
         }
         .into(),

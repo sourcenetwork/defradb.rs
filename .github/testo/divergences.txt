@@ -280,6 +280,8 @@ testo mutation::add::simple::a_create_mutation_answers_under_its_own_name
 testo collection::proof_history::a_proof_history_collection_writes_blake2s_commits
 # Go does not validate the combination of proof history and retention directives.
 testo collection::proof_history::a_proof_history_collection_refuses_automatic_retention
+# Go does not know `@proofHistory`, so it refuses the schema.
+testo collection::proof_history::a_proof_history_document_takes_partial_updates_after_a_schema_patch
 # Rust records `@branchable` in a collection's definition, so a `@branchable`
 # schema's IDs differ from Go's, whose definition block has no such entry (#4291);
 # a peer that syncs only the block could not otherwise tell a branchable

@@ -74,6 +74,7 @@ pub(crate) async fn prepare_local_update(
         prepared_inputs,
     )
     .await?;
+    name_lensed_proof_fields(datastore, collection, doc, doc_short_id, modified_fields).await?;
     let generated = crate::search::embedding::set_embedding_from_inputs(
         &collection.schema().vector_embeddings,
         doc,
@@ -562,6 +563,60 @@ async fn prepare_tagged_writes(
         doc.edit(field.name.clone(), prepared)
             .map_err(|e| execution(&e))?;
     }
+    Ok(())
+}
+
+/// Name the registers of a `@proofHistory` document that its lens changed.
+///
+/// A document stored at an older version was read through its lens, and this
+/// write moves it to the current one. A proof register only changes through a
+/// block whose CID proves it, so a lens change to a field the write does not
+/// name goes into this write's block; such a field joins `modified_fields`.
+async fn name_lensed_proof_fields(
+    datastore: &NamespaceView,
+    collection: &Collection,
+    doc: &Document,
+    doc_short_id: u64,
+    modified_fields: &mut rapidhash::RapidHashSet<String>,
+) -> query::error::Result<()> {
+    if !collection.schema().proof_history {
+        return Ok(());
+    }
+    let execution =
+        |error: &dyn std::fmt::Display| query::error::QueryError::execution(error.to_string());
+    let unnamed: rapidhash::RapidHashSet<String> = collection
+        .schema()
+        .fields
+        .iter()
+        .filter(|field| field.crdt_type == schema::CType::LwwRegister)
+        .filter(|field| !modified_fields.contains(&field.name) && doc.get(&field.name).is_some())
+        .map(|field| field.name.clone())
+        .collect();
+    if unnamed.is_empty()
+        || collection
+            .load_version(datastore, doc_short_id)
+            .await
+            .map_err(|e| execution(&e))?
+            .as_deref()
+            == Some(collection.version_id())
+    {
+        return Ok(());
+    }
+    let doc_id = doc
+        .id()
+        .ok_or_else(|| query::error::QueryError::execution("update without a DocID"))?;
+    let Some(stored) = collection
+        .get_with_datastore_fields(datastore, doc_short_id, doc_id, &unnamed)
+        .await
+        .map_err(|e| execution(&e))?
+    else {
+        return Ok(());
+    };
+    modified_fields.extend(
+        unnamed
+            .into_iter()
+            .filter(|name| !crate::collection::value::same_register_field(&stored, doc, name)),
+    );
     Ok(())
 }
 
