@@ -36,6 +36,7 @@ mod commits {
     mod with_filter_neq;
     mod with_height_filter;
     mod with_link_delta;
+    mod with_nested_depth;
     mod with_nested_links;
     mod with_null_input;
     mod with_status;

@@ -1,17 +1,18 @@
-//! Block-to-document conversion and nested link/head building.
+//! Block-to-document conversion, with the nested commits a query reads.
 
 use rapidhash::{HashMapExt, RapidHashMap};
 
 use base64::Engine;
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta, Signature};
+use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSend};
 use document::CommitRow;
 use serde_json::{json, Value as JsonValue};
 
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
 
-use super::CommitsFetcher;
+use super::{CommitShape, CommitsFetcher};
 
 impl CommitsFetcher {
     /// Load a block from blockstore by CID
@@ -54,11 +55,13 @@ impl CommitsFetcher {
     }
 
     /// A block's commit documents, keeping only those for `field_filter` when
-    /// one is given.
+    /// one is given, each carrying what `shape` reads below it. Every nested
+    /// block loaded spends one unit of `budget`.
     ///
     /// An Immutable block is one commit per field it carries, each with that
     /// field's value: readers of a field's commits see it as the LWW block it
     /// replaces.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn block_to_commit_docs(
         &self,
         txn: &DbTxn,
@@ -66,6 +69,8 @@ impl CommitsFetcher {
         block: &Block,
         doc_id: Option<&str>,
         field_filter: Option<&str>,
+        shape: &CommitShape,
+        budget: &mut workers::Budget,
     ) -> Result<Vec<CommitRow>> {
         let views = match &block.delta {
             CrdtDelta::Immutable(payload) => payload
@@ -81,7 +86,7 @@ impl CommitsFetcher {
                 continue;
             }
             docs.push(
-                self.block_to_commit_doc(txn, cid, block, doc_id, field_name, data)
+                self.block_to_commit_doc(txn, cid, block, doc_id, field_name, data, shape, budget)
                     .await?,
             );
         }
@@ -102,10 +107,9 @@ impl CommitsFetcher {
         Some(base64::engine::general_purpose::STANDARD.encode(data))
     }
 
-    /// Convert a block to a commit document.
-    ///
-    /// Loads linked blocks and head blocks to populate the `height` field
-    /// in nested link/head objects, matching Go DefraDB behavior.
+    /// Convert a block to a commit document, with the `links`, `heads` and
+    /// `signature` that `shape` reads and nothing else below it.
+    #[allow(clippy::too_many_arguments)]
     async fn block_to_commit_doc(
         &self,
         txn: &DbTxn,
@@ -114,6 +118,8 @@ impl CommitsFetcher {
         doc_id: Option<&str>,
         field_name: Option<String>,
         delta_data: Option<Vec<u8>>,
+        shape: &CommitShape,
+        budget: &mut workers::Budget,
     ) -> Result<CommitRow> {
         tracing::debug!(
             cid = %cid,
@@ -154,172 +160,135 @@ impl CommitsFetcher {
         );
         map.insert("status".to_string(), json!(self.get_status(&block.delta)));
 
-        // links
-        let mut links: Vec<JsonValue> = Vec::new();
-        if let Some(block_links) = &block.links {
-            for link in block_links {
-                match self.load_block(txn, &link.link).await {
-                    Ok(linked_block) => {
-                        let height = linked_block.delta.priority() as i64;
-                        let fn_from_delta = self.get_field_name(&linked_block.delta);
-                        let field_name = if link.name.is_empty() {
-                            fn_from_delta.clone().unwrap_or_default()
-                        } else {
-                            link.name.clone()
-                        };
-                        let nested_links = self.build_simple_links(txn, &linked_block).await;
-                        let nested_heads = self.build_simple_heads(txn, &linked_block).await;
-
-                        let delta = self.encoded_delta(&linked_block.delta, Some(&field_name));
-                        links.push(json!({
-                            "cid": link.link.to_string(),
-                            "fieldName": field_name,
-                            "height": height,
-                            "delta": delta,
-                            "collectionVersionId": self.get_collection_version_id(&linked_block.delta),
-                            "status": self.get_status(&linked_block.delta),
-                            "docID": doc_id,
-                            "links": nested_links,
-                            "heads": nested_heads,
-                        }));
-                    }
-                    Err(_) => {
-                        links.push(json!({
-                            "cid": link.link.to_string(),
-                            "fieldName": link.name,
-                            "height": JsonValue::Null,
-                        }));
-                    }
-                };
-            }
+        for (name, value) in self.below(txn, cid, block, doc_id, shape, budget).await {
+            map.insert(name.to_string(), value);
         }
-        map.insert("links".to_string(), json!(links));
-
-        // heads
-        let mut heads: Vec<JsonValue> = Vec::new();
-        if let Some(block_heads) = &block.heads {
-            for head_cid in block_heads {
-                match self.load_block(txn, head_cid).await {
-                    Ok(head_block) => {
-                        let height = head_block.delta.priority() as i64;
-                        let field_name = self.get_field_name(&head_block.delta);
-                        let nested_links = self.build_simple_links(txn, &head_block).await;
-                        let nested_heads = self.build_simple_heads(txn, &head_block).await;
-
-                        let delta = self.encoded_delta(&head_block.delta, field_name.as_deref());
-                        heads.push(json!({
-                            "cid": head_cid.to_string(),
-                            "height": height,
-                            "fieldName": field_name,
-                            "delta": delta,
-                            "collectionVersionId": self.get_collection_version_id(&head_block.delta),
-                            "status": self.get_status(&head_block.delta),
-                            "docID": doc_id,
-                            "links": nested_links,
-                            "heads": nested_heads,
-                        }));
-                    }
-                    Err(_) => {
-                        heads.push(json!({
-                            "cid": head_cid.to_string(),
-                            "height": JsonValue::Null,
-                        }));
-                    }
-                };
-            }
-        }
-        map.insert("heads".to_string(), json!(heads));
-
-        // signature
-        let sig_value = if let Some(sig_cid) = &block.signature {
-            tracing::debug!(sig_cid = %sig_cid, "Loading signature block");
-            match self.load_signature_block(txn, sig_cid).await {
-                Ok(sig) => {
-                    let sig_type = match sig.header.sig_type {
-                        defra_core::block::SignatureType::ES256K => "ES256K",
-                        defra_core::block::SignatureType::ES256 => "ES256",
-                        defra_core::block::SignatureType::EdDSA => "EdDSA",
-                        defra_core::block::SignatureType::BLSAugV1 => "BLS_AUG_V1",
-                        defra_core::block::SignatureType::MlDsa65 => "ML-DSA-65",
-                    };
-                    let sig_json = json!({
-                        "type": sig_type,
-                        "identity": String::from_utf8_lossy(&sig.header.identity).to_string(),
-                        "value": base64::engine::general_purpose::STANDARD.encode(&sig.value),
-                    });
-                    tracing::debug!(sig_type, "Signature loaded successfully");
-                    sig_json
-                }
-                Err(e) => {
-                    tracing::debug!(sig_cid = %sig_cid, error = %e, "Failed to load signature block");
-                    JsonValue::Null
-                }
-            }
-        } else {
-            tracing::debug!(cid = %cid, "Block has no signature CID");
-            JsonValue::Null
-        };
-        map.insert("signature".to_string(), sig_value);
 
         Ok(CommitRow::from_map(map)?)
     }
 
-    /// Build simple links array (without recursive nesting) for nested queries.
-    /// Returns array of {cid, fieldName, height, status} for each link.
-    pub(super) async fn build_simple_links(&self, txn: &DbTxn, block: &Block) -> Vec<JsonValue> {
-        let mut links = Vec::new();
-        if let Some(block_links) = &block.links {
-            for link in block_links {
-                let (height, field_name, status) = match self.load_block(txn, &link.link).await {
-                    Ok(linked_block) => {
-                        let h = linked_block.delta.priority() as i64;
-                        let fn_from_delta = self.get_field_name(&linked_block.delta);
-                        let fn_val = if link.name.is_empty() {
-                            fn_from_delta.unwrap_or_default()
-                        } else {
-                            link.name.clone()
-                        };
-                        (json!(h), fn_val, self.get_status(&linked_block.delta))
-                    }
-                    Err(_) => (JsonValue::Null, link.name.clone(), None),
-                };
-                links.push(json!({
-                    "cid": link.link.to_string(),
-                    "fieldName": field_name,
-                    "height": height,
-                    "status": status,
-                }));
-            }
+    /// What `shape` reads below the commit `cid`: its `links` and `heads`,
+    /// each commit in them carrying what the nested shape reads in turn, and
+    /// its `signature`.
+    async fn below(
+        &self,
+        txn: &DbTxn,
+        cid: &Cid,
+        block: &Block,
+        doc_id: Option<&str>,
+        shape: &CommitShape,
+        budget: &mut workers::Budget,
+    ) -> Vec<(&'static str, JsonValue)> {
+        let mut fields = Vec::new();
+        if let Some(links) = &shape.links {
+            let edges = block
+                .links
+                .iter()
+                .flatten()
+                .map(|link| (link.link, Some(link.name.as_str())));
+            fields.push((
+                "links",
+                self.nested_commits(txn, edges, doc_id, links, budget).await,
+            ));
         }
-        links
+        if let Some(heads) = &shape.heads {
+            let edges = block.heads.iter().flatten().map(|head| (*head, None));
+            fields.push((
+                "heads",
+                self.nested_commits(txn, edges, doc_id, heads, budget).await,
+            ));
+        }
+        if shape.signature {
+            fields.push(("signature", self.signature_json(txn, cid, block).await));
+        }
+        fields
     }
 
-    /// Build simple heads array (without recursive nesting) for nested queries.
-    /// Returns array of {cid, fieldName, height, status} for each head.
-    pub(super) async fn build_simple_heads(&self, txn: &DbTxn, block: &Block) -> Vec<JsonValue> {
-        let mut heads = Vec::new();
-        if let Some(block_heads) = &block.heads {
-            for head_cid in block_heads {
-                match self.load_block(txn, head_cid).await {
-                    Ok(head_block) => {
-                        let height = head_block.delta.priority() as i64;
-                        let field_name = self.get_field_name(&head_block.delta);
-                        heads.push(json!({
-                            "cid": head_cid.to_string(),
-                            "height": height,
-                            "fieldName": field_name,
-                            "status": self.get_status(&head_block.delta),
-                        }));
-                    }
-                    Err(_) => {
-                        heads.push(json!({
-                            "cid": head_cid.to_string(),
-                            "height": JsonValue::Null,
-                        }));
-                    }
+    /// A nested `links` or `heads` list: the commit each edge names, carrying
+    /// what `shape` reads below it. A link names its field, falling back to
+    /// its delta's when the name is empty; a head (no name) takes its delta's.
+    /// A commit whose block does not load is listed by its CID alone. Each
+    /// block loaded spends one unit of `budget`, so a wide or deep selection
+    /// yields to the other tasks on its core.
+    fn nested_commits<'a, I>(
+        &'a self,
+        txn: &'a DbTxn,
+        edges: I,
+        doc_id: Option<&'a str>,
+        shape: &'a CommitShape,
+        budget: &'a mut workers::Budget,
+    ) -> MaybeBoxFuture<'a, JsonValue>
+    where
+        I: Iterator<Item = (Cid, Option<&'a str>)> + MaybeSend + 'a,
+    {
+        Box::pin(async move {
+            let mut items = Vec::new();
+            for (cid, name) in edges {
+                budget.spend(1).await;
+                let Ok(block) = self.load_block(txn, &cid).await else {
+                    items.push(json!({
+                        "cid": cid.to_string(),
+                        "fieldName": name,
+                        "height": JsonValue::Null,
+                    }));
+                    continue;
                 };
+                let field_name = match name {
+                    Some(name) if !name.is_empty() => Some(name.to_string()),
+                    Some(_) => Some(self.get_field_name(&block.delta).unwrap_or_default()),
+                    None => self.get_field_name(&block.delta),
+                };
+                let mut item = serde_json::Map::new();
+                item.insert("cid".to_string(), json!(cid.to_string()));
+                item.insert("height".to_string(), json!(block.delta.priority() as i64));
+                item.insert(
+                    "delta".to_string(),
+                    json!(self.encoded_delta(&block.delta, field_name.as_deref())),
+                );
+                item.insert("fieldName".to_string(), json!(field_name));
+                item.insert(
+                    "collectionVersionId".to_string(),
+                    json!(self.get_collection_version_id(&block.delta)),
+                );
+                item.insert("status".to_string(), json!(self.get_status(&block.delta)));
+                item.insert("docID".to_string(), json!(doc_id));
+                for (name, value) in self.below(txn, &cid, &block, doc_id, shape, budget).await {
+                    item.insert(name.to_string(), value);
+                }
+                items.push(JsonValue::Object(item));
+            }
+            JsonValue::Array(items)
+        })
+    }
+
+    /// The commit `cid`'s signature as a commit shows it, or `null` when it
+    /// has none or its signature block does not load.
+    async fn signature_json(&self, txn: &DbTxn, cid: &Cid, block: &Block) -> JsonValue {
+        let Some(sig_cid) = &block.signature else {
+            tracing::debug!(cid = %cid, "Block has no signature CID");
+            return JsonValue::Null;
+        };
+        tracing::debug!(sig_cid = %sig_cid, "Loading signature block");
+        match self.load_signature_block(txn, sig_cid).await {
+            Ok(sig) => {
+                let sig_type = match sig.header.sig_type {
+                    defra_core::block::SignatureType::ES256K => "ES256K",
+                    defra_core::block::SignatureType::ES256 => "ES256",
+                    defra_core::block::SignatureType::EdDSA => "EdDSA",
+                    defra_core::block::SignatureType::BLSAugV1 => "BLS_AUG_V1",
+                    defra_core::block::SignatureType::MlDsa65 => "ML-DSA-65",
+                };
+                tracing::debug!(sig_type, "Signature loaded successfully");
+                json!({
+                    "type": sig_type,
+                    "identity": String::from_utf8_lossy(&sig.header.identity).to_string(),
+                    "value": base64::engine::general_purpose::STANDARD.encode(&sig.value),
+                })
+            }
+            Err(e) => {
+                tracing::debug!(sig_cid = %sig_cid, error = %e, "Failed to load signature block");
+                JsonValue::Null
             }
         }
-        heads
     }
 }

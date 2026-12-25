@@ -18,14 +18,13 @@ Rust owners (under `crates/engine/query/src/`):
 * `plan/groupby/node.rs`: `compare_field_values`;
 * `plan/type_join/type_join_many/compare.rs`: `compare_json_values`;
 * `runner/commits/grouping.rs`: `compare_json_values`;
-* `runner/commits/nested_filter.rs`: `numeric_order`, `check_filter_op` (inequalities only);
 * `runner/query/relation_aggregate.rs`: `order`, `same_value`, `matches_alias_condition`,
   `compute_relation_aggregates` (rendering an empty MAX, then comparing its alias).
 -/
 namespace QueryNumericComparison
 open AggregateExtremum
 
--- Direct/group/join/commit sorts and commit nested inequalities hand both numbers to the helper.
+-- Direct/group/join/commit sorts and filter inequalities (nested commit filters included) hand both numbers to the helper.
 theorem number_branch_exact (r : Rounding) (a b : Num) (ha : onGrid r a) (hb : onGrid r b) :
     cmpNum r a b = ord a.val b.val :=
   -- The helper already proves exactness for all stored numbers in this domain.

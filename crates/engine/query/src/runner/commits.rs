@@ -2,8 +2,7 @@
 //!
 //! Contains methods for executing _commits system collection queries:
 //! - `execute_commits_query()` - Main commits query handler
-//! - `render_commit()` / `render_document_fields()` / `fetch_version_data()`
-//! - `json_item_matches_filter()` / `check_filter_op()`
+//! - `render_commit()` / `render_nested()` / `render_document_fields()` / `fetch_version_data()`
 //! - `generate_commit_group_key()` / `json_value_to_key()` / `build_commits_mapping()`
 //! - `commit_to_fields()` / `compare_json_values()`
 
@@ -29,7 +28,6 @@ use super::commits_numeric::{
 
 mod aggregate;
 mod grouping;
-mod nested_filter;
 mod rendering;
 
 use aggregate::is_commit_aggregate_only_selection;
@@ -92,6 +90,7 @@ impl QueryRunner {
                 _ => None,
             },
             field_name: None,
+            shape: crate::fetcher::CommitShape::of(select),
         };
 
         // Fetch commits using the fetcher
@@ -425,157 +424,10 @@ impl QueryRunner {
                                 // Not grouped, _group is empty
                                 obj.insert(output_name.to_string(), JsonValue::Array(vec![]));
                             }
-                        } else if let Some(value) = commit.get(field_name) {
-                            // Handle nested selects (e.g., links { cid })
-                            if let Ok(json_val) = crate::json_convert::normal_value_to_json(value) {
-                                if let Some(arr) = json_val.as_array() {
-                                    // Handle array nested selects (e.g., links { cid }, heads { cid })
-                                    // Apply filter if present (e.g., links(filter: {fieldName: {_eq: "age"}}))
-                                    let nested_results: Vec<JsonValue> = arr
-                                        .iter()
-                                        .filter(|item| {
-                                            // Apply nested filter if present
-                                            if let Some(ref filter) = nested.filter {
-                                                Self::matches_json_filter(item, filter)
-                                            } else {
-                                                true
-                                            }
-                                        })
-                                        .map(|item: &JsonValue| {
-                                            let mut nested_obj = serde_json::Map::new();
-                                            for nested_field in &nested.fields {
-                                                if let Requestable::Field(nf) = nested_field {
-                                                    let nf_name = &nf.name;
-                                                    let nf_output = nf.output_name();
-                                                    if let Some(nv) = item.get(nf_name) {
-                                                        nested_obj.insert(
-                                                            nf_output.to_string(),
-                                                            nv.clone(),
-                                                        );
-                                                    } else {
-                                                        nested_obj.insert(
-                                                            nf_output.to_string(),
-                                                            JsonValue::Null,
-                                                        );
-                                                    }
-                                                } else if let Requestable::Select(inner_nested) =
-                                                    nested_field
-                                                {
-                                                    // Handle double-nested selects (e.g., heads { links { cid } })
-                                                    let inner_name = &inner_nested.field.name;
-                                                    let inner_output =
-                                                        inner_nested.field.output_name();
-                                                    if let Some(inner_val) = item.get(inner_name) {
-                                                        if let Some(inner_arr) = inner_val.as_array()
-                                                        {
-                                                            // Apply filter and extract requested fields
-                                                            let inner_results: Vec<JsonValue> =
-                                                                inner_arr
-                                                                    .iter()
-                                                                    .filter(|inner_item| {
-                                                                        if let Some(ref filter) =
-                                                                            inner_nested.filter
-                                                                        {
-                                                                            Self::matches_json_filter(
-                                                                                inner_item, filter,
-                                                                            )
-                                                                        } else {
-                                                                            true
-                                                                        }
-                                                                    })
-                                                                    .map(|inner_item| {
-                                                                        let mut inner_obj =
-                                                                            serde_json::Map::new();
-                                                                        for inner_field in
-                                                                            &inner_nested.fields
-                                                                        {
-                                                                            if let Requestable::Field(
-                                                                                inf,
-                                                                            ) = inner_field
-                                                                            {
-                                                                                let inf_name =
-                                                                                    &inf.name;
-                                                                                let inf_output =
-                                                                                    inf.output_name(
-                                                                                    );
-                                                                                if let Some(inv) =
-                                                                                    inner_item
-                                                                                        .get(inf_name)
-                                                                                {
-                                                                                    inner_obj.insert(
-                                                                                        inf_output
-                                                                                            .to_string(
-                                                                                            ),
-                                                                                        inv.clone(),
-                                                                                    );
-                                                                                } else {
-                                                                                    inner_obj.insert(
-                                                                                        inf_output
-                                                                                            .to_string(
-                                                                                            ),
-                                                                                        JsonValue::Null,
-                                                                                    );
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                        JsonValue::Object(inner_obj)
-                                                                    })
-                                                                    .collect();
-                                                            nested_obj.insert(
-                                                                inner_output.to_string(),
-                                                                JsonValue::Array(inner_results),
-                                                            );
-                                                        } else {
-                                                            nested_obj.insert(
-                                                                inner_output.to_string(),
-                                                                inner_val.clone(),
-                                                            );
-                                                        }
-                                                    } else {
-                                                        nested_obj.insert(
-                                                            inner_output.to_string(),
-                                                            rendering::missing_nested(inner_name),
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                            JsonValue::Object(nested_obj)
-                                        })
-                                        .collect();
-                                    obj.insert(
-                                        output_name.to_string(),
-                                        JsonValue::Array(nested_results),
-                                    );
-                                } else if json_val.is_object() {
-                                    // Handle object nested selects (e.g., signature { type identity value })
-                                    let mut nested_obj = serde_json::Map::new();
-                                    for nested_field in &nested.fields {
-                                        if let Requestable::Field(nf) = nested_field {
-                                            let nf_name = &nf.name;
-                                            let nf_output = nf.output_name();
-                                            if let Some(nv) = json_val.get(nf_name) {
-                                                nested_obj
-                                                    .insert(nf_output.to_string(), nv.clone());
-                                            } else {
-                                                nested_obj
-                                                    .insert(nf_output.to_string(), JsonValue::Null);
-                                            }
-                                        }
-                                    }
-                                    obj.insert(
-                                        output_name.to_string(),
-                                        JsonValue::Object(nested_obj),
-                                    );
-                                } else {
-                                    obj.insert(output_name.to_string(), JsonValue::Null);
-                                }
-                            } else {
-                                obj.insert(output_name.to_string(), JsonValue::Null);
-                            }
                         } else {
                             obj.insert(
                                 output_name.to_string(),
-                                rendering::missing_nested(field_name),
+                                self.render_commit_nested(commit, nested),
                             );
                         }
                     }
