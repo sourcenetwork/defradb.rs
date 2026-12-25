@@ -5,7 +5,7 @@
 # `defra.lens.nan_canonical`: Lens float results have one NaN representation
 
 - **Parents:** ["defra.lens"]
-- **Scenarios:** ["collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_a_registered_lens"]
+- **Scenarios:** ["collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_a_registered_lens", "collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_an_inverse_migration"]
 
 Every lens engine canonicalizes NaN results produced by WASM floating-point
 arithmetic in transforms and inverse transforms. A module that reinterprets

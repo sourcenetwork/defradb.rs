@@ -10,7 +10,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/foundation/lens/src/engine/shared.rs base_config, LensEngine::new",
         model_ref: "MC_LensNan_{Green,Red_Disabled,Red_Bypass}.cfg",
         tiers: &[Behavioral, Boundary],
-        bound_by: "tools/integration-test/tests/testo/collection_version/nan_canonical.rs arithmetic_nan_bits_are_canonical_through_a_registered_lens; crates/foundation/lens/src/engine/shared.rs arithmetic_nan_payloads_are_canonicalized",
+        bound_by: "tools/integration-test/tests/testo/collection_version/nan_canonical.rs arithmetic_nan_bits_are_canonical_through_a_registered_lens, arithmetic_nan_bits_are_canonical_through_an_inverse_migration; crates/foundation/lens/src/engine/shared.rs arithmetic_nan_payloads_are_canonicalized",
     },
     Property {
         family: "Lens arithmetic NaN",
