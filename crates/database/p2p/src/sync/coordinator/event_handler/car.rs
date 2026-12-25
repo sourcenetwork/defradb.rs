@@ -557,8 +557,16 @@ impl SyncCoordinator {
         {
             Ok(owners) => owners,
             Err(conflicting_cid) => {
-                self.manager
-                    .defer_pending_dag_for_storage(&root_cid, conflicting_cid);
+                let source_peer = peer_id.to_string();
+                self.manager.defer_pending_dag_for_storage(
+                    &root_cid,
+                    conflicting_cid,
+                    Some(source_peer.as_str()),
+                    // A block-sync CAR names its root, not its document; the
+                    // parked entry carries no scope key without a head
+                    // priority, so the empty doc id loses nothing.
+                    "",
+                );
                 self.manager.diagnostics.record_single_flight_suppressed();
                 let same_root = conflicting_cid == root_cid;
                 tracing::debug!(
