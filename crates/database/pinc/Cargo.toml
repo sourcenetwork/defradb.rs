@@ -1,5 +1,5 @@
 [package]
-# `defra-pinc`, not `pinc`: the library it builds on is the crates.io `pinc`.
+# `defra-pinc`, not `pinc`: the library it builds on is the `pinc` crate.
 name = "defra-pinc"
 version.workspace = true
 authors.workspace = true
@@ -79,13 +79,13 @@ if-addrs = "0.15"
 # `req_test` tags the requirements the core's tests check on either target.
 mantra-macros = "0.9"
 # Exercise the upstream signed-record encoder at its actual maximum size.
-pinc-connect = "0.1.0"
+pinc-connect = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 # What pinc reads a local link's address as.
-pinc-core = "0.1.0"
+pinc-core = { workspace = true }
 
 # The core's unit tests in a browser: the same tests the native suite runs.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

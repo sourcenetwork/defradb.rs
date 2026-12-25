@@ -820,7 +820,7 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   CI (macOS), the quick benchmark and the native consumer, which wait on it.
   A single PR whose only native-consumer-relevant changes are the consumer's
   own files and touches no path `Label queue jobs from paths` labels (anything
-  under `crates/`, `tools/`, `vendor/` or `proofs/`, `SURVEY.md`, the root
+  under `crates/`, `tools/` or `proofs/`, `SURVEY.md`, the root
   `Cargo.toml` and `Cargo.lock`, and the testo known-failure and divergence
   lists) waits on its own `ci-approval` deployment instead; any such path in
   the diff takes CI's single approval, which

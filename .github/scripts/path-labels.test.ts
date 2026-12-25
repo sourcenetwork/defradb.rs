@@ -155,7 +155,6 @@ const pinned: [string, string[]][] = [
   ["proofs/tla/Acp.tla", ["ci:conformance", "ci:lean"]],
   ["crates/foundation/keyring/src/lib.rs", ["ci:feature-checks", "ci:feature-tests"]],
   ["crates/database/replication-filter/src/lib.rs", ["ci:feature-checks", "ci:feature-tests"]],
-  ["vendor/pinc/src/lib.rs", ["ci:feature-checks", "ci:feature-tests"]],
   // pg-compat is a feature of cli (release-full), built by both feature jobs.
   ["crates/database/pg-compat/src/lib.rs", ["ci:feature-checks", "ci:feature-tests"]],
   // Sources the proofs crate parses or imports.
@@ -234,11 +233,11 @@ test("every crate the feature jobs build requests them, with the optional ones t
     expect(builds.length).toBeGreaterThan(5);
     const dirs = await closure(builds);
     // Each is reached only through a feature the job passes (release-full turns
-    // on postgres, embedded-vera the vera crates), a dependency of one of
-    // those, or the [patch] path vendor/pinc.
+    // on postgres, embedded-vera the vera crates) or a dependency of one of
+    // those.
     for (const dir of [
       "crates/database/pg-compat", "crates/engine/vera-delegation", "crates/foundation/keyring",
-      "crates/database/replication-filter", "vendor/pinc",
+      "crates/database/replication-filter",
     ]) {
       expect([job, dir, dirs.includes(dir)]).toEqual([job, dir, true]);
     }
@@ -627,7 +626,6 @@ test("a workspace path no rule names requests every job, and a path outside work
   for (const file of [
     "crates/foo/new-crate/src/lib.rs",
     "crates/foo/new-crate/Cargo.toml",
-    "vendor/new-crate/src/lib.rs",
     "tools/lens-host/src/main.rs",
     "tools/ffi-test/src/main.rs",
     "Cargo.toml",

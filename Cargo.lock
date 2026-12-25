@@ -7232,6 +7232,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 [[package]]
 name = "pinc"
 version = "0.1.0"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "hashbrown 0.17.1",
  "once_cell",
@@ -7251,8 +7252,7 @@ dependencies = [
 [[package]]
 name = "pinc-broadcast"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52346b893bf2243e1acab8eab502c87ee1135f30b6154c1d5013f690a0769a55"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "blake3",
  "pinc-crypto",
@@ -7264,8 +7264,7 @@ dependencies = [
 [[package]]
 name = "pinc-connect"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7ccbf33728a3862f9e0bab7a21951d28fd612a9d93514a0907899de32a95cf0"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "pinc-core",
  "pinc-crypto",
@@ -7277,8 +7276,7 @@ dependencies = [
 [[package]]
 name = "pinc-core"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "891a896b23d2cbe5aadbd03312f87b3a96c213d3242cc4e9e22f73f72a0dc3ef"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "pinc-crypto",
  "pinc-security",
@@ -7289,8 +7287,7 @@ dependencies = [
 [[package]]
 name = "pinc-crypto"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34eb33fd2a87b083d76adc43ae20c3a6597fd25c57768b1265563e89615dd5d5"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
@@ -7313,8 +7310,7 @@ dependencies = [
 [[package]]
 name = "pinc-dag"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a7e4f6d0d977ec04d8e94af90e162c030fd87ad9103a7b233eae371abf71937"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "blake3",
  "pinc-wire",
@@ -7324,8 +7320,7 @@ dependencies = [
 [[package]]
 name = "pinc-dtn"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc5de6bbe29d49ced0b5fe7fe267107bc2af1903ab2372baca0756f0eb5e2475"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "pinc-crypto",
  "pinc-dag",
@@ -7336,8 +7331,7 @@ dependencies = [
 [[package]]
 name = "pinc-keystore"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cef602d81d62ccfd61118ea694d81463524b883d3302514b5560febf8f6bd442"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "getrandom 0.4.3",
  "pinc-crypto",
@@ -7348,8 +7342,7 @@ dependencies = [
 [[package]]
 name = "pinc-membership"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a6d4428eeb0b3e422ba61636a802ecbd7dccb2b434adc8816c896be393939af"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "pinc-wire",
 ]
@@ -7357,8 +7350,7 @@ dependencies = [
 [[package]]
 name = "pinc-node"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c9a5417bd2c06b6ca738eb2d4a3808f2f7bc1f8580c662791471d41c6cd8e1b"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "blake3",
  "pinc-broadcast",
@@ -7379,14 +7371,12 @@ dependencies = [
 [[package]]
 name = "pinc-portmap"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f2b3e7b879631b2113a9a31e0a3e5c7f794751d2db23458fe7e0a417b2c39b0"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 
 [[package]]
 name = "pinc-reconcile"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7568f3d208531bc755670466116136c4ca63ed56469742e1ffa929348c7d0581"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "pinc-crypto",
  "pinc-wire",
@@ -7395,8 +7385,7 @@ dependencies = [
 [[package]]
 name = "pinc-security"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76ffea7c77a83d65b1e089eabd15f55cb161a3fa7575928a1fef1e4c3a8cbb0e"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "pinc-crypto",
  "pinc-wire",
@@ -7406,8 +7395,7 @@ dependencies = [
 [[package]]
 name = "pinc-transport"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40cef6d4f15c68e3dfe3dc4c1f3725712b1d96c9425d18f8b2d083c4050bd09d"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "pinc-crypto",
  "pinc-security",
@@ -7417,8 +7405,7 @@ dependencies = [
 [[package]]
 name = "pinc-values"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f926072d1ac6c295b96a75fbf9ee738235d98c48a6457f534dbc3a4bbbcc4f9d"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 dependencies = [
  "blake3",
  "pinc-dag",
@@ -7429,8 +7416,7 @@ dependencies = [
 [[package]]
 name = "pinc-wire"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9aee1c4cb7f42ff15511f94fb8a718bbb59a3439bbc9ecefd084c4294e2a01d"
+source = "git+https://github.com/sourcenetwork/pinc?tag=pinc-git-2026.12.24#e2ed227b4ec48fe9369a480ea1a5887324477d6a"
 
 [[package]]
 name = "piper"
