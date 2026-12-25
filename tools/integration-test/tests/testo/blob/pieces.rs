@@ -4,38 +4,13 @@
 //! `defra.blob.identity.stored`).
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use defra_core::BlobValue;
-use integration_test::actions::{
-    AddCollection, AddDoc, AddView, NewNode, Request, Restart, UpdateDoc,
-};
+use integration_test::actions::{AddCollection, AddDoc, AddView, NewNode, Restart, UpdateDoc};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::support::{add, recording};
-
-const LARGE: usize = 200 * 1024;
-
-fn bytes_of(len: usize) -> Vec<u8> {
-    (0..len).map(|i| (i % 251) as u8).collect()
-}
-
-fn blob_hash(bytes: &[u8]) -> String {
-    BlobValue::inline(bytes.to_vec()).id().to_cid().to_string()
-}
-
-fn reads(request: &str, expected: serde_json::Value) -> Request {
-    Request {
-        request: request.into(),
-        expected_data: expected,
-        common: Common {
-            compare: Some(true),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
+use super::support::{add, blob_hash, bytes_of, reads, recording, LARGE};
 
 #[test]
 #[mantra_macros::req_test("defra.blob.read.bytes")]
