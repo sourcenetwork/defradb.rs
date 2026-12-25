@@ -84,7 +84,7 @@ mod view;
 
 pub use acp::{AcpAddPolicyRequest, AcpAddPolicyResponse, AcpPolicy, NacRelationshipRequest};
 pub use encrypted_index::EncryptedIndexInfo;
-pub use index::{IndexFieldInfo, IndexInfo};
+pub use index::{GoIndexDescription, GoListedIndex, IndexFieldInfo, IndexInfo};
 pub use p2p::{
     mint_manage_token, ManageQueryResultResponse, P2pReplicatorInfo, P2pReplicatorRequest,
 };
@@ -399,6 +399,22 @@ impl HttpClient {
             .await
     }
 
+    /// Execute a request in transaction `txn` (when given), with retry logic
+    /// for transient failures. The `x-defradb-tx` header is sent on every
+    /// attempt.
+    async fn send_with_retry_txn(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        txn: Option<&str>,
+    ) -> Result<Answer> {
+        let is_write = Self::is_write_method(method);
+        let commits = is_write && txn.is_none();
+        self.send_with_retries_txn(method, url, body, MAX_RETRIES, is_write, commits, txn)
+            .await
+    }
+
     /// Execute a request, retrying a transient failure at most `max_retries`
     /// times. `is_write` sends it under the write resend rule; `commits` says
     /// whether it may commit, so that a failure after it was sent is
@@ -413,7 +429,24 @@ impl HttpClient {
         is_write: bool,
         commits: bool,
     ) -> Result<Answer> {
-        self.send_with_retries_on(
+        self.send_with_retries_txn(method, url, body, max_retries, is_write, commits, None)
+            .await
+    }
+
+    /// [`Self::send_with_retries`] carrying the transaction header `txn` when
+    /// given.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_retries_txn(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        max_retries: u32,
+        is_write: bool,
+        commits: bool,
+        txn: Option<&str>,
+    ) -> Result<Answer> {
+        self.send_with_retries_on_txn(
             &self.client,
             method,
             url,
@@ -421,6 +454,7 @@ impl HttpClient {
             max_retries,
             is_write,
             commits,
+            txn,
         )
         .await
     }
@@ -436,6 +470,32 @@ impl HttpClient {
         max_retries: u32,
         is_write: bool,
         commits: bool,
+    ) -> Result<Answer> {
+        self.send_with_retries_on_txn(
+            client,
+            method,
+            url,
+            body,
+            max_retries,
+            is_write,
+            commits,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::send_with_retries_on`] carrying transaction header `txn`.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_retries_on_txn(
+        &self,
+        client: &Client,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        max_retries: u32,
+        is_write: bool,
+        commits: bool,
+        txn: Option<&str>,
     ) -> Result<Answer> {
         let mut last_error = None;
         let mut backoff_ms = INITIAL_BACKOFF_MS;
@@ -493,6 +553,11 @@ impl HttpClient {
                         method
                     )))
                 }
+            };
+
+            let request = match txn {
+                Some(id) => request.header("x-defradb-tx", id),
+                None => request,
             };
 
             match request.send().await {
@@ -744,6 +809,25 @@ impl HttpClient {
         T: DeserializeOwned,
     {
         let response = self.send_with_retry(method, url, body).await?;
+        if !response.status().is_success() {
+            return Err(Self::extract_error(response).await);
+        }
+        response.json().await
+    }
+
+    /// Like [`Self::request_json`], carrying the transaction header `txn`
+    /// when given.
+    async fn request_json_with_txn<T>(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        txn: Option<&str>,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        let response = self.send_with_retry_txn(method, url, body, txn).await?;
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);
         }

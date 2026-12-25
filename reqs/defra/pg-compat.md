@@ -57,6 +57,15 @@ Rejections use SQLSTATE `42601` and these messages:
 | Modifier on a projected aggregate or on the left operand, including `DISTINCT`, `ALL`, `FILTER`, `OVER`, null treatment, ordering, or other function clauses | `unsupported SQL: HAVING aggregates do not support function modifiers` |
 | Unsupported argument form, including zero or multiple arguments, named arguments, a literal or expression instead of a column name, or `*` outside `COUNT(*)` | `unsupported SQL: HAVING aggregates require one column argument or COUNT(*)` |
 
+# `defra.pg_compat.predicate_depth`: SQL predicates have bounded nesting
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::predicate_depth::where_and_having_bound_boolean_depth", "bridge::tests::predicate_depth_follows_boolean_grouping"]
+
+SQL accepts up to 50 levels of `AND` and `OR` per expression. A flat chain of 51 comparisons joined by the same operator has depth 50. `AND` binds before `OR`, parentheses group branches, and `WHERE` and `HAVING` have independent limits. For this check the `AND` separating `BETWEEN` bounds counts as an `AND`. Operators in comments, quoted identifiers and string values do not count. SQL parentheses may nest up to 50 levels independently.
+
+Going over either limit fails before execution with SQLSTATE `42601` and `SQL parse error: expression exceeds maximum nesting depth of 50`. The same error applies to statement `Describe`.
+
 # `defra.pg_compat.having.compound_predicates`: HAVING respects Boolean precedence
 
 - **Parents:** ["defra"]

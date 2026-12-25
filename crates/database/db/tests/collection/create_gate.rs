@@ -76,6 +76,7 @@ fn a_bound_field_derives_its_relationship_and_a_gated_resource_gates() {
                 target_doc_id: AUTHOR_ID.into(),
             }],
             create: Some("author->publish".into()),
+            after: acp::CreateBasis::default(),
         }
     );
 }

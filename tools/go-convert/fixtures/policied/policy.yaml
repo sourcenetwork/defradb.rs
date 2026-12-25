@@ -1,0 +1,17 @@
+description: A Policy
+name: test
+resources:
+- name: article
+  permissions:
+  - expr: reader
+    name: read
+  - expr: writer
+    name: update
+  - name: delete
+  relations:
+  - name: reader
+    types:
+    - actor
+  - name: writer
+    types:
+    - actor
