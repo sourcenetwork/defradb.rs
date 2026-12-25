@@ -87,11 +87,14 @@ pub struct StreamProtocol {
     /// from the request's admission; once it passes the handler is dropped
     /// and both halves of the stream are reset. The opener applies the same
     /// deadline from opening the stream, with a small scheduling margin: once
-    /// it passes, its pumps stop the receive half and reset the send half with
-    /// [`crate::RESET_CANCELLED`]. Reads first return what had already arrived, then
-    /// fail with the peer's reset if one had already arrived, and with
-    /// [`crate::Error::StreamDeadline`] otherwise. Time spent dialing does
-    /// not count.
+    /// it passes, its pumps stop the receive half and reset an unfinished send
+    /// half with [`crate::RESET_CANCELLED`]. A reply that had arrived whole, its
+    /// end included, still reads whole. Otherwise reads first return what had
+    /// already arrived, then fail, as do an unfinished half's writes, with the
+    /// peer's reset if one had already arrived and with
+    /// [`crate::Error::StreamDeadline`] if not. A half already finished is not
+    /// reset, and a later write on it fails with
+    /// [`crate::Error::ConnectionClosed`]. Time spent dialing does not count.
     pub deadline: Duration,
     /// The most streams one peer may hold open for this protocol at once: at
     /// least one. A stream past the limit is reset with

@@ -473,7 +473,20 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 
 `averageRating: AVG(published: {field: rating})` (and MIN, MAX, SUM) returns the per-author aggregate (AVG 4.7 for 4.9 and 4.5; MIN 4.5; MAX 4.9; SUM 9.4), and the alias can filter authors (`filter: {_alias: {totalRating: {_gt: 5}}}`) or order them (`order: {_alias: {totalRating: DESC}}`).
 
-A flat `_alias` filter on a relation aggregate uses the general alias evaluator's operators. `_in` uses exact numeric equality; null matches null. `_nin` includes null when null is absent from its array. Non-array membership operands fail with `_in requires array` or `_nin requires array`. Logical operators (`_and`, `_or`, `_not`) fail with `logical operator not allowed in aggregate alias condition`. Both checks apply even when there are no rows. Comparing a numeric aggregate to a string through `_gt` fails with `unexpected type. Property: condition`.
+A flat `_alias` filter on a relation aggregate uses the general alias evaluator's operators. `_in` uses exact numeric equality; null matches null. `_nin` includes null when null is absent from its array. Comparing a numeric aggregate to a string through `_gt` fails with `unexpected type. Property: condition` when a parent has an aggregate to compare.
+
+# `defra.query.one_to_many.aggregate.alias-checks`: A malformed alias filter is refused with and without rows
+
+- **Parents:** ["go.query.one_to_many.aggregate.alias"]
+- **Scenarios:** ["query::one_to_many::with_max::a_malformed_max_alias_filter_is_refused_with_and_without_rows"]
+- **Scope:** "Go checks an alias filter per row, so it accepts a malformed one when there are no rows, and words some of the errors differently"
+
+A flat `_alias` filter that names a relation aggregate is checked before any row is read, for every alias in it and not only the aggregates:
+
+- a non-array membership operand fails with `_in requires array` or `_nin requires array`;
+- a logical operator (`_and`, `_or`, `_not`), in an alias's condition or beside the aliases, fails with `logical operator not allowed in aggregate alias condition`;
+- a condition that is not an object fails with `alias field condition must be object`;
+- an operator that does not exist fails with `unknown operator. Operator: <name>`.
 
 # `go.query.one_to_many.aggregate.sum-ordered-paging`: SUM with order, limit, offset and parent filters
 
@@ -496,7 +509,6 @@ A flat `_alias` filter on a relation aggregate uses the general alias evaluator'
 - **Scenarios:** ["query::one_to_many::with_limited_selection_aggregates::aggregates_after_count_ignore_a_limited_selection", "query::one_to_many::with_limited_selection_aggregates::aggregates_after_count_ignore_an_offset_selection", "query::one_to_many::with_limited_selection_aggregates::aggregates_after_count_ignore_an_ordered_limited_selection", "query::one_to_many::with_limited_selection_aggregates::aggregates_without_count_ignore_a_limited_selection", "query::one_to_many::with_limited_selection_aggregates::aggregates_with_different_filters_read_their_own_rows", "query::one_to_many::with_limited_selection_aggregates::aggregates_with_different_filters_and_no_selection_read_their_own_rows", "query::one_to_many::with_limited_selection_aggregates::unfiltered_aggregates_ignore_a_filtered_selection"]
 
 `COUNT`, `SUM`, `AVG`, `MIN` and `MAX` over a relation aggregate every child their own `filter` matches, whatever `limit`, `offset` or `order` a rendered selection of the same relation uses and in whatever order or combination the aggregates are requested. With books of 80, 120, 150 and 330 pages, `authoredBooks(filter: {pages: {_gt: 100}}, limit: 1)` renders one book while `COUNT` gives 3, `SUM` 600, `AVG` 200, `MIN` 120 and `MAX` 330 over `{pages: {_gt: 100}}`; aggregates with different filters in one query (`COUNT` over `_gt: 100` is 3, `SUM` over `_gt: 140` is 480, an unfiltered `MIN` is 80) each read their own children. A selection's filter never narrows an unfiltered aggregate either: beside `authoredBooks(filter: {pages: {_gt: 100}})`, `SUM(authoredBooks: {field: pages})` is 680 and `MIN` 80. An aggregate's filter never narrows a selection: `authoredBooks(order: {pages: ASC}, limit: 1)` beside `COUNT(authoredBooks: {filter: {pages: {_gt: 100}}})` still renders the 80-page book.
-
 
 # `go.query.one_to_one.join`: Resolving the relation in both directions
 
