@@ -3,7 +3,8 @@
 //! document it already holds does not keep it waiting.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, ConnectPeers, NewNode, PurgeDocs, Request, SyncDocs, Truncate,
+    Actions, AddCollection, AddDoc, ConnectPeers, NewNode, PurgeDocs, Request,
+    SyncBranchableCollection, SyncDocs, Truncate,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -28,6 +29,10 @@ fn doc_ref(i: usize) -> String {
 /// The receiver and sender on pinc, whose document sync waits on merge
 /// reports, connected but not subscribed, so only the sync brings documents.
 fn connected_peers() -> Vec<Actions> {
+    connected_peers_with("type Users { name: String }")
+}
+
+fn connected_peers_with(sdl: &str) -> Vec<Actions> {
     let mut actions: Vec<Actions> = Vec::new();
     for node in [RECEIVER, SENDER] {
         actions.push(
@@ -40,7 +45,7 @@ fn connected_peers() -> Vec<Actions> {
         );
         actions.push(
             AddCollection {
-                sdl: "type Users { name: String }".into(),
+                sdl: sdl.into(),
                 common: on(node),
                 ..Default::default()
             }
@@ -226,6 +231,47 @@ fn a_truncated_document_can_be_synced_again() {
 
     let mut case = TestCase::from_actions(actions);
     case.without_db = true;
-    case.client_types = rust_clients();
+    case.execute();
+}
+
+/// Truncating a branchable collection deletes its collection history too, so
+/// the node merges the same collection blocks when the peer offers them again.
+#[test]
+#[mantra_macros::req_test("defra.net.sync.purged_again")]
+fn a_truncated_branchable_collection_can_be_synced_again() {
+    let sync_collection = || -> Actions {
+        SyncBranchableCollection {
+            collections: vec!["Users".into()],
+            common: on(RECEIVER),
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut actions = connected_peers_with("type Users @branchable { name: String }");
+    actions.push(
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Alice" })),
+            common: on(SENDER),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(sync_collection());
+    actions.push(receiver_users(json!([{ "name": "Alice" }])));
+    actions.push(
+        Truncate {
+            collection: "Users".into(),
+            common: on(RECEIVER),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(receiver_users(json!([])));
+    actions.push(sync_collection());
+    actions.push(receiver_users(json!([{ "name": "Alice" }])));
+
+    let mut case = TestCase::from_actions(actions);
+    case.without_db = true;
     case.execute();
 }
