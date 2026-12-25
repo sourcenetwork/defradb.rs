@@ -66,6 +66,7 @@ impl QueryRunner {
             select.fields.as_slice(),
             [Requestable::Aggregate(agg)]
                 if matches!(agg.aggregate_type, crate::mapper::AggregateType::Count)
+                    && agg.filter.is_none()
                     && agg.targets.as_slice().iter().all(|target| {
                         target.filter.is_none()
                             && target.limit.is_none()
@@ -74,6 +75,7 @@ impl QueryRunner {
                     })
         ) && select.filter.is_none()
             && select.limit.is_none()
+            && select.group_by.is_none()
             && select.doc_ids.is_none()
             && select.cid.is_none()
             && !select.show_deleted

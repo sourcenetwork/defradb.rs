@@ -208,10 +208,13 @@ impl DocFetcher for FetcherWrapper {
             .count_all_live(collection_name)
             .await
             .map_err(|e| {
-                QueryError::execution(format!(
-                    "fetcher error during planner execution for collection '{}' (count_all_live): {}",
-                    collection_name, e
-                ))
+                planner_read_error(
+                    format!(
+                        "fetcher error during planner execution for collection '{collection_name}' \
+                         (count_all_live)"
+                    ),
+                    e,
+                )
             })
     }
 

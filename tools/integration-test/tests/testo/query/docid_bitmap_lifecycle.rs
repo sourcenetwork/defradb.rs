@@ -149,6 +149,8 @@ fn a_collection_added_again_gives_every_version_its_flag() {
                 add_field("User", "size"),
                 DeleteCollection {
                     names: vec!["User".into()],
+                    // The older versions stay, and with them the root.
+                    active_only: true,
                     ..Default::default()
                 }
                 .into(),

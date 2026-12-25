@@ -63,11 +63,12 @@ so the count reads the bitmap on a default node as on one with compiled queries
 off, and the two answer the same.
 
 Deleting a collection's last version deletes its bitmap value and built marker
-in the delete's transaction. A collection added again under the same name keeps
-the same root, so it starts without the deleted collection's bitmap, and its
-count scans until an open rebuilds one for it. A collection with documents
-cannot be deleted, so an operation that removed all rows before the delete is
-what leaves the reused root empty.
+in the delete's transaction and gives up its root. A collection added again under
+the same name gets a new root, so with the directive it starts from an empty
+built bitmap and its count reads that bitmap at once. A delete that leaves
+another version of the collection keeps the root, and a collection added again
+on it scans until the next open, as described above. A collection with documents
+cannot be deleted.
 
 A whole-version replacement that changes `DocIDBitmap` has the same effect as
 a leaf patch: the flag propagates to every version of the root, and disabling
@@ -77,10 +78,12 @@ after writes while disabled cannot reuse an obsolete built marker.
 ## `defra.docid_bitmap.sync`: Synced definitions keep the flag node-local
 
 - **Parents:** ["defra.docid_bitmap"]
-- **Scenarios:** ["net::sync::collection_version::docid_bitmap::a_synced_patch_keeps_the_local_docid_bitmap", "net::sync::collection_version::docid_bitmap::a_synced_new_root_starts_without_the_docid_bitmap"]
+- **Scenarios:** ["net::sync::collection_version::docid_bitmap::a_synced_patch_keeps_the_local_docid_bitmap", "net::sync::collection_version::docid_bitmap::a_synced_new_root_starts_without_the_docid_bitmap", "db::merge::synced_docid_bitmap::a_flag_cleared_during_a_definition_merge_holds_for_the_synced_version"]
 
 A synced patch that supersedes a local version of a root carrying
-`@docIDBitmap` keeps this node's flag on the successor version. A collection
+`@docIDBitmap` keeps this node's flag on the successor version. When a local
+patch changes the flag while the definition is being merged, the synced version
+takes the patched flag, so later patches of the collection are still accepted. A collection
 root learned only from a synced definition starts with `@docIDBitmap` off, even
 when the sender had it on.
 
