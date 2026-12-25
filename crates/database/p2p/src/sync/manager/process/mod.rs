@@ -119,9 +119,6 @@ pub struct SyncManager {
 
     /// Lifetime of an unacknowledged `pending_dags` entry.
     pub(super) pending_dag_ttl: std::time::Duration,
-    /// Byte budgets for deferred gossip heads, per source peer and in all.
-    pub(super) gossip_deferral_peer_bytes: u64,
-    pub(super) gossip_deferral_total_bytes: u64,
 
     /// Durable backing for push-originated pending registrations (#1099).
     /// Empty until the embedding layer installs a store; process-local
@@ -246,10 +243,11 @@ impl SyncManager {
             pending_dag_ttl: config
                 .pending_dag_ttl
                 .max(std::time::Duration::from_secs(1)),
-            gossip_deferral_peer_bytes: config.gossip_deferral_peer_bytes,
-            gossip_deferral_total_bytes: config.gossip_deferral_total_bytes,
             pending_store: regolith::sync::OnceCell::new(),
-            persisted: Arc::new(PersistedView::default()),
+            persisted: Arc::new(PersistedView::with_byte_limits(
+                config.gossip_deferral_peer_bytes,
+                config.gossip_deferral_total_bytes,
+            )),
             pending_resync_in_flight: std::sync::atomic::AtomicBool::new(false),
             pending_resync_tick: std::sync::atomic::AtomicUsize::new(0),
             pending_resync_cursor: kovan::Atom::new(None),

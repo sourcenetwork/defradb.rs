@@ -61,12 +61,42 @@ pub(super) fn quarantine_meta(value: &[u8]) -> Option<QuarantineMeta> {
     })
 }
 
+/// Read the provider without copying the payload or a quarantine reason.
+pub(super) fn record_source(value: &[u8], evidence: bool) -> Option<&str> {
+    let mut reader = Reader {
+        bytes: value,
+        at: 0,
+    };
+    if evidence {
+        reader.field(b"record")?;
+    }
+    reader.field(b"source_peer")?;
+    std::str::from_utf8(reader.text()?).ok()
+}
+
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
 }
 
 impl<'a> Reader<'a> {
+    /// Leave the cursor on the requested map value.
+    fn field(&mut self, name: &[u8]) -> Option<()> {
+        let (major, entries) = self.head()?;
+        if major != MAP {
+            return None;
+        }
+        let mut read = 0;
+        while entries.is_none_or(|len| read < len) {
+            if self.text()? == name {
+                return Some(());
+            }
+            self.skip(DEPTH)?;
+            read += 1;
+        }
+        None
+    }
+
     fn byte(&mut self) -> Option<u8> {
         let byte = *self.bytes.get(self.at)?;
         self.at += 1;

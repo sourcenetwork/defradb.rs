@@ -62,6 +62,8 @@ pub enum Error {
     Kms(#[source] kms::Error),
     #[error("{0}")]
     GossipPayload(#[source] postcard::Error),
+    #[error("PushLog identifier exceeds {0} bytes")]
+    PushLogIdentifierTooLong(usize),
     #[cfg(feature = "kms")]
     #[error(transparent)]
     Envelope(#[from] crate::pubsub_rpc::envelope::EnvelopeError),
