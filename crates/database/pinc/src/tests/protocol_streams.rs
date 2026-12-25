@@ -688,6 +688,71 @@ fn assert_a_reply_reads_whole_after_the_deadline(tag: &'static [u8], reply: Vec<
     });
 }
 
+/// Reads the opener's upload to its end, reports how it ended, then answers
+/// nothing.
+struct ObserveEndThenHold {
+    ended: mpsc::Sender<crate::Result<Option<usize>>>,
+}
+
+#[async_trait]
+impl StreamHandler for ObserveEndThenHold {
+    async fn handle(&self, stream: &mut InboundStream) {
+        let end = stream.recv.read(&mut [0; 1]).await;
+        let _ = self.ended.send(end).await;
+        std::future::pending::<()>().await;
+    }
+}
+
+/// An opener that finished its send half before the deadline keeps that clean
+/// end: the handler read it, and a write after the deadline fails as after any
+/// finish, while the unanswered read fails at the deadline.
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.opener")]
+fn a_send_half_finished_before_the_deadline_is_not_reset_by_it() {
+    run(async {
+        let tag: &'static [u8] = b"/test/finished/1";
+        let (ended, mut observed) = mpsc::channel(1);
+        let server = serving(
+            protocol(tag, Duration::from_secs(5)),
+            Arc::new(ObserveEndThenHold { ended }),
+        )
+        .await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let (mut send, mut recv) = opener
+            .transport
+            .open_stream(
+                &server.id,
+                addrs,
+                &protocol(tag, Duration::from_millis(500)),
+                b"go".to_vec(),
+            )
+            .await
+            .unwrap();
+        send.finish().await.unwrap();
+        let end = p2p::rt::time::timeout(IO_TIMEOUT, observed.recv())
+            .await
+            .expect("the handler never saw the upload end")
+            .expect("the handler stopped before reporting");
+        assert!(matches!(end, Ok(None)), "{end:?}");
+        let read = p2p::rt::time::timeout(IO_TIMEOUT, recv.read(&mut [0; 1]))
+            .await
+            .expect("the opener outlived its protocol deadline")
+            .expect_err("a read from a silent handler succeeded");
+        assert!(matches!(read, crate::Error::StreamDeadline), "{read:?}");
+        let write = send
+            .write_all(b"more")
+            .await
+            .expect_err("a write after the finish succeeded");
+        assert!(
+            matches!(write, crate::Error::ConnectionClosed { source: None }),
+            "{write:?}"
+        );
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
 /// The serving node cuts its handler before the opener's deadline, and the
 /// reset is already queued for a reader that has not read yet. The deadline
 /// passing after that does not take the stream over: writes and every read
