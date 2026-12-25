@@ -7,8 +7,10 @@
 //!   one task per key at a time. While that worker is stuck, the key's jobs
 //!   go to one fallback on the same node, the same one for every job of the
 //!   key.
-//! - [`Target::LeastLoaded`]: the less loaded of two random workers, from the
-//!   caller's own node when it has workers there.
+//! - [`Target::LeastLoaded`]: the worker the calling thread was routed to last,
+//!   while it is free: it is likely still awake, and waking a parked one costs
+//!   more than a short query. Otherwise the less loaded of two random workers,
+//!   from the caller's own node when it has workers there.
 //! - [`Target::Node`]: the same, among one node's workers.
 //!
 //! Stuck workers are skipped for everything but the owner.
@@ -28,9 +30,10 @@ pub enum Target {
     Worker(usize),
     /// The worker a hash of this key picks, one task per key at a time.
     Key(u64),
-    /// Whichever worker is less loaded, preferring the caller's node.
+    /// The worker the caller was last sent to while it is free, else the less
+    /// loaded of two, preferring the caller's node.
     LeastLoaded,
-    /// The least loaded worker on this NUMA node.
+    /// The same, among the workers on this NUMA node.
     Node(usize),
 }
 
@@ -118,8 +121,27 @@ impl PoolShared {
             .unwrap_or(home)
     }
 
+    /// The caller's last worker while it is free, else the less loaded of two
+    /// random candidates.
+    pub(super) fn least_loaded(&self, candidates: &[usize]) -> &Arc<WorkerShared> {
+        thread_local! {
+            /// The worker this thread was last sent to: its pool's address and
+            /// its index there. Only ever compared, so a pool that took a
+            /// dropped one's address costs a warm worker and nothing else.
+            static LAST: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+        }
+        let pool = std::ptr::from_ref(self).addr();
+        let (of, last) = LAST.get();
+        if of == pool && candidates.contains(&last) && self.workers[last].free() {
+            return &self.workers[last];
+        }
+        let worker = self.lighter_of_two(candidates);
+        LAST.set((pool, worker.id.index));
+        worker
+    }
+
     /// The less loaded of two random candidates, skipping stuck workers.
-    fn least_loaded(&self, candidates: &[usize]) -> &Arc<WorkerShared> {
+    pub(super) fn lighter_of_two(&self, candidates: &[usize]) -> &Arc<WorkerShared> {
         let pick = || &self.workers[candidates[spread(random(), candidates.len())]];
         let (a, b) = (pick(), pick());
         match (stuck(a), stuck(b)) {

@@ -102,7 +102,9 @@ where
 }
 
 /// `future`'s output, or why its deadline ended it first. The off-worker
-/// timer runs on `pool`; without one it uses the process default.
+/// timer runs on `pool`; without one it uses the process default. A future
+/// that is ready at once sets no timer; `limit` counts from the first poll
+/// that has to wait.
 pub async fn timeout_on<F>(
     pool: Option<&Pool>,
     limit: Duration,
@@ -111,13 +113,19 @@ pub async fn timeout_on<F>(
 where
     F: Future,
 {
-    let mut deadline = pin!(delay_on(pool, limit)?);
     let mut future = pin!(future);
+    let mut deadline = None;
     poll_fn(|cx| {
         if let Poll::Ready(output) = future.as_mut().poll(cx) {
             return Poll::Ready(Ok(output));
         }
-        match deadline.as_mut().poll(cx) {
+        // Set once the future has to wait: off a worker the timer is a job of
+        // its own, which wakes a worker and keeps it from the caller's next job.
+        let deadline = match &mut deadline {
+            Some(deadline) => deadline,
+            None => deadline.insert(delay_on(pool, limit)?),
+        };
+        match Pin::new(deadline).poll(cx) {
             Poll::Ready(Ok(())) => Poll::Ready(Err(Error::TimedOut)),
             // The timer's pool stopped before it fired: no deadline is left
             // to keep, and waiting on would hang, so the wait ends here.

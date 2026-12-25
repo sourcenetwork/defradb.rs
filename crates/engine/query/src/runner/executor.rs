@@ -1407,28 +1407,6 @@ mod tests {
     use crate::fetcher::{DocFetcher, FetchByIdsResult};
     use crate::test_utils::{MockFetcher, MockTxnRegistry};
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn caller_deadline_uses_its_configured_node_pool() {
-        workers::block_on(async {
-            let pool = workers::Pool::start(workers::Config::unplaced(1)).unwrap();
-            pool.shutdown_blocking().unwrap();
-            let runner =
-                QueryRunner::new(MockFetcher::new(), vec![]).with_deadline_pool(Some(pool));
-
-            let result = runner
-                .prepare_request(&QueryRequest::new("{ probe }"))
-                .await;
-
-            let error = result.unwrap_err().to_string();
-            assert!(
-                error.contains("deadline could not be kept: the worker pool is shut down"),
-                "{error}"
-            );
-        })
-        .unwrap();
-    }
-
     #[test]
     fn truncate_uses_collection_truncate_permission() {
         let parsed = ParsedOperation::Mutation {

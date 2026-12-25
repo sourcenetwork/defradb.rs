@@ -83,6 +83,12 @@ fn a_timeout_ends_a_wait_that_runs_past_it_and_passes_one_that_does_not() {
     pool.shutdown_blocking().unwrap();
 }
 
+/// An answer that comes at the second poll, so its deadline has a timer.
+async fn seven_after_a_wait() -> u32 {
+    crate::yield_now().await;
+    7
+}
+
 #[test]
 fn a_met_deadline_leaves_no_timer_behind() {
     let pool = pool(1);
@@ -91,7 +97,7 @@ fn a_met_deadline_leaves_no_timer_behind() {
             // The worker's own timers, such as its periodic recheck.
             let own = crate::worker::pending_timers();
             for _ in 0..1_000 {
-                assert_eq!(crate::timeout(DEADLINE, async { 7 }).await, Ok(7));
+                assert_eq!(crate::timeout(DEADLINE, seven_after_a_wait()).await, Ok(7));
             }
             // Yielding lets every timer task run: one that outlived its
             // deadline sets its timer then, one that ended does not.
@@ -112,7 +118,7 @@ fn met_deadlines_off_the_pool_never_fill_the_fallback_pool() {
     let started = Instant::now();
     for _ in 0..2 * Config::default().inbox_items + 1 {
         assert_eq!(
-            crate::block_on(crate::timeout(DEADLINE, async { 7 })).unwrap(),
+            crate::block_on(crate::timeout(DEADLINE, seven_after_a_wait())).unwrap(),
             Ok(7)
         );
     }

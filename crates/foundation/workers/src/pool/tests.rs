@@ -211,6 +211,73 @@ fn unknown_workers_and_nodes_are_errors() {
     assert!(shared.route(Target::Node(0)).is_ok());
 }
 
+/// Where `LeastLoaded` sends the calling thread now.
+fn routed(shared: &PoolShared) -> usize {
+    shared.route(Target::LeastLoaded).unwrap().id.index
+}
+
+#[test]
+fn a_caller_goes_back_to_its_last_worker_while_that_one_is_free() {
+    let shared = bare(4, Arc::new(ManualClock::default()));
+    let last = routed(&shared);
+    assert!((0..200).all(|_| routed(&shared) == last));
+
+    // An idle worker polls its I/O hook, so that alone does not make it busy.
+    shared.workers[last]
+        .heartbeat
+        .begin_hook(crate::worker::hook_word(7));
+    assert!((0..200).all(|_| routed(&shared) == last));
+}
+
+#[test]
+fn a_caller_leaves_its_last_worker_when_it_is_not_free() {
+    let shared = bare(4, Arc::new(ManualClock::default()));
+    let leaves = |shared: &PoolShared, last: usize| {
+        // Two draws can both name the worker it leaves, but not 200 times.
+        (0..200).any(|_| routed(shared) != last)
+    };
+
+    let last = routed(&shared);
+    let _queued = queue(&shared, last, Target::Worker(last));
+    assert!(leaves(&shared, last), "a job is queued there");
+
+    let last = routed(&shared);
+    shared.workers[last].heartbeat.begin(0, 5, "spawned");
+    assert!(
+        leaves(&shared, last),
+        "a task it spawned for itself runs there"
+    );
+
+    let last = routed(&shared);
+    shared.workers[last].mark_stuck(0);
+    let next = routed(&shared);
+    assert_ne!(next, last, "it is stuck");
+}
+
+#[test]
+fn a_last_worker_on_another_node_is_not_a_candidate() {
+    let shared = bare(4, Arc::new(ManualClock::default()));
+    let last = routed(&shared);
+    let others: Vec<usize> = (0..4).filter(|index| *index != last).collect();
+    assert!((0..200).all(|_| shared.least_loaded(&others).id.index != last));
+}
+
+#[test]
+fn a_caller_keeps_no_worker_from_another_pool() {
+    let wide = bare(4, Arc::new(ManualClock::default()));
+    let narrow = bare(1, Arc::new(ManualClock::default()));
+    let first: Vec<usize> = (0..200)
+        .map(|_| {
+            routed(&narrow);
+            routed(&wide)
+        })
+        .collect();
+    assert!(
+        first.iter().any(|index| *index != 0),
+        "the other pool's worker 0 is not this pool's last one"
+    );
+}
+
 #[test]
 fn the_least_loaded_of_two_choices_takes_the_lighter_worker() {
     let shared = bare(2, Arc::new(ManualClock::default()));
@@ -218,7 +285,7 @@ fn the_least_loaded_of_two_choices_takes_the_lighter_worker() {
         .map(|_| queue(&shared, 0, Target::LeastLoaded))
         .collect();
     let picks = (0..200)
-        .filter(|_| shared.route(Target::LeastLoaded).unwrap().id.index == 1)
+        .filter(|_| shared.lighter_of_two(&[0, 1]).id.index == 1)
         .count();
     assert!(
         picks > 120,
