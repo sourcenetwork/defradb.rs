@@ -1,5 +1,5 @@
 use super::*;
-use crate::merge::pooled::OwnedMetadata;
+use crate::merge::owned_metadata::OwnedMetadata;
 
 #[cfg(test)]
 #[path = "../../../tests/merge/grant_input_contract.rs"]

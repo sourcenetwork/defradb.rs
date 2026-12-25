@@ -448,10 +448,10 @@ pub fn select_best_index_with_estimates<'a>(
 /// order. A cursor's seek key must stay on the index that issued it.
 pub(crate) fn prefer_ordered_sibling<'a>(
     select: &Select,
+    filter: &Filter,
     collection: &'a CollectionVersion,
     estimates: &IndexEstimates,
 ) -> Option<&'a IndexDescription> {
-    let filter = select.filter.as_ref()?;
     let best = select_best_index_with_estimates(filter, &collection.indexes, estimates)?;
     let Some(order) = &select.order_by else {
         return Some(best);
