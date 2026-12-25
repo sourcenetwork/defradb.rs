@@ -78,6 +78,11 @@ pub struct Document {
     /// document stores adds them to the ones it can see.
     #[serde(skip)]
     unread_fields: usize,
+
+    /// The Blob lists this write cut. A stored field proves no ownership: a
+    /// synced value has a root too, but its pieces may not be here.
+    #[serde(skip)]
+    cut_roots: Vec<defra_core::ListRoot>,
 }
 
 impl Document {
@@ -95,6 +100,18 @@ impl Document {
         self.write_preparation = None;
     }
 
+    /// Remember that this write cut the Blob value whose list has `root`.
+    pub fn record_cut(&mut self, root: defra_core::ListRoot) {
+        if !self.cut_roots.contains(&root) {
+            self.cut_roots.push(root);
+        }
+    }
+
+    /// The roots of every Blob list this write cut.
+    pub fn cut_roots(&self) -> &[defra_core::ListRoot] {
+        &self.cut_roots
+    }
+
     /// Create a new empty document for a collection.
     pub fn new(collection: impl Into<Arc<CollectionVersion>>) -> Self {
         Self {
@@ -108,6 +125,7 @@ impl Document {
             pending_ops: RapidHashMap::new(),
             write_preparation: None,
             unread_fields: 0,
+            cut_roots: Vec::new(),
         }
     }
 

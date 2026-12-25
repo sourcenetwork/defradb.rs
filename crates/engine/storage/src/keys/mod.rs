@@ -79,7 +79,7 @@ pub use peerstore::{
 pub use systemstore::{
     CollectionID, CollectionIDSequenceKey, CollectionKey, CollectionNameKey, CollectionVersionKey,
     FieldID, FieldIDSequenceKey, IndexIDSequenceKey, NodeACPKey, P2PCollectionKey, P2PDocumentKey,
-    P2PPendingDagKey, P2PQuarantinedDagKey, ParkedCrdtBlockKey, StoredCrdtTypeKey,
+    P2PPendingDagKey, P2PQuarantinedDagKey, ParkedCrdtBlockKey, PieceOwnerKey, StoredCrdtTypeKey,
     ViewAcpRegistrationKey,
 };
 pub use utils::{InstanceType, SEPARATOR};
