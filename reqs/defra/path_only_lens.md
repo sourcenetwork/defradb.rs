@@ -5,7 +5,7 @@
 # `defra.lens.pooling`: Sandboxed lenses reuse bounded allocator arenas
 
 - **Parents:** ["defra.lens"]
-- **Scenarios:** ["collection_version::lens_pooling::compatible_lenses_migrate_documents", "collection_version::lens_pooling::extra_memories_and_growing_tables_keep_working", "collection_version::lens_pooling::a_long_streaming_pipeline_keeps_working"]
+- **Scenarios:** ["collection_version::lens_pooling::compatible_lenses_migrate_documents", "collection_version::lens_pooling::extra_memories_keep_working", "collection_version::lens_pooling::growing_tables_keep_working", "collection_version::lens_pooling::a_long_streaming_pipeline_keeps_working"]
 
 Sandboxed, run-to-completion calls may reuse private Wasmtime pools. Each pool
 belongs to exactly one compiled module, admits one instance and two async stacks,

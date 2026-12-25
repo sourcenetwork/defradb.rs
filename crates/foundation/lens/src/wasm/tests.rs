@@ -226,3 +226,13 @@ fn test_validate_wasm_path_rejects_no_extension() {
     let result = WasmTransformStore::validate_wasm_path("/path/to/module");
     assert!(matches!(result, Err(Error::PathNotAllowed(_))));
 }
+
+#[test]
+fn an_empty_lens_registers_without_an_engine() {
+    let store = WasmTransformStore::with_sandbox(Some(WasmSandboxConfig::restrictive())).unwrap();
+    let mut config = identity_config();
+    config.lenses.clear();
+    block_on(store.add(config.clone())).unwrap();
+    block_on(store.add_with_id(TransformId::new("empty"), config)).unwrap();
+    assert!(!store.engine.is_built(), "an empty lens has nothing to run");
+}
