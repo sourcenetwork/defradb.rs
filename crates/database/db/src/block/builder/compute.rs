@@ -116,6 +116,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
         // Encrypt delta and create Encryption metadata block if configured
         let (value_bytes, encryption_cid) = if let Some(enc) = encryption_config {
             if enc.should_encrypt_field(field_name) {
+                guard_sealed_blob(field_name, field_value.value())?;
                 let key_field_name = if enc.should_encrypt_individual_field(field_name) {
                     Some(field_name.as_str())
                 } else {

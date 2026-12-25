@@ -510,6 +510,7 @@ impl DocMutator for AutoCommitMutator {
                 &collection,
                 &doc,
                 context,
+                &modified_fields,
             )
             .await?;
             crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;
@@ -563,6 +564,7 @@ impl DocMutator for AutoCommitMutator {
                 &collection,
                 &doc,
                 context,
+                &modified_fields,
             )
             .await?;
             crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;
@@ -625,6 +627,7 @@ impl DocMutator for AutoCommitMutator {
                 &collection,
                 &doc,
                 context,
+                &modified_fields,
             )
             .await?;
             crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;

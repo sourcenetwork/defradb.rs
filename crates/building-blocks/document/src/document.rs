@@ -112,6 +112,14 @@ impl Document {
         &self.cut_roots
     }
 
+    /// Keep only the cut roots `keep` accepts.
+    pub fn retain_cuts<F>(&mut self, keep: F)
+    where
+        F: Fn(&defra_core::ListRoot) -> bool,
+    {
+        self.cut_roots.retain(keep);
+    }
+
     /// Create a new empty document for a collection.
     pub fn new(collection: impl Into<Arc<CollectionVersion>>) -> Self {
         Self {

@@ -82,6 +82,18 @@ pub enum BuildError {
     NeedsInput(query::prepared::PreparedInputRequest),
 }
 
+/// A `Blob` field about to be encrypted must not hold pieces cut in the clear.
+fn guard_sealed_blob(field_name: &str, value: &NormalValue) -> Result<(), BuildError> {
+    if matches!(value, NormalValue::Blob(blob)
+        if matches!(blob.body(), defra_core::BlobBody::Pieces(_)))
+    {
+        return Err(BuildError::Message(format!(
+            "the pieces of field {field_name} are not encrypted"
+        )));
+    }
+    Ok(())
+}
+
 impl From<String> for BuildError {
     fn from(value: String) -> Self {
         Self::Message(value)

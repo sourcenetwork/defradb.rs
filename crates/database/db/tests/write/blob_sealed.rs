@@ -16,6 +16,7 @@ use rapidhash::RapidHashSet;
 use storage::corekv::{IterOptions, Iterator as _, Store as _};
 use storage::RegolithStore;
 
+use crate::common::race_store::RaceStore;
 use crate::common::schema::parsed;
 
 const SDL: &str = "type Recording { title: String audio: Blob }";
@@ -136,6 +137,19 @@ async fn joined_pieces(db: &Arc<DB>, root: ListRoot) -> Vec<u8> {
 /// The `audio` value of the document is sealed with a key stored under its
 /// seal, and that key opens its pieces back to `plain`.
 async fn assert_sealed(db: &Arc<DB>, doc_id: &DocID, plain: &[u8]) {
+    assert_opens(db, doc_id, plain).await;
+    let window = &plain[1000..1064];
+    for (name, value) in keys_with_prefix(db, b"f").await {
+        assert!(
+            !value.windows(window.len()).any(|part| part == window),
+            "a piece record holds plain bytes: {name:?}"
+        );
+    }
+}
+
+/// The `audio` value of the document is sealed with a key stored under its
+/// seal, and that key opens its pieces back to `plain`.
+async fn assert_opens(db: &Arc<DB>, doc_id: &DocID, plain: &[u8]) -> ListRoot {
     let seal = audio_blob(db, doc_id)
         .await
         .seal()
@@ -157,13 +171,7 @@ async fn assert_sealed(db: &Arc<DB>, doc_id: &DocID, plain: &[u8]) {
     let opened = crypto::encryption::aes::decrypt_aes(None, &sealed, key.as_bytes(), &[])
         .expect("the key opens the sealed bytes");
     assert_eq!(opened, plain, "the sealed bytes open to the plain value");
-    let window = &plain[1000..1064];
-    for (name, value) in keys_with_prefix(db, b"f").await {
-        assert!(
-            !value.windows(window.len()).any(|part| part == window),
-            "a piece record holds plain bytes: {name:?}"
-        );
-    }
+    root
 }
 
 /// The `audio` value of the document is cut in the clear.
@@ -482,6 +490,208 @@ fn a_batch_create_with_encryption_stores_a_sealed_value() {
         drop(fetcher);
         batch.commit().await.unwrap();
         assert_sealed(&db, &created.doc_id, &plain).await;
+    })
+    .unwrap();
+}
+
+fn audio_only() -> RapidHashSet<String> {
+    RapidHashSet::from_iter(["audio".to_string()])
+}
+
+/// The root `plain` has when it is cut in the clear.
+fn clear_root(plain: &[u8]) -> ListRoot {
+    let mut writer = PieceWriter::with_sizes(PieceSizes::DEFAULT, Vec::new()).unwrap();
+    writer.write(plain).unwrap();
+    writer.finish_with_sink().unwrap().2.root()
+}
+
+async fn stored(db: &Arc<DB>, doc_id: &DocID) -> Document {
+    AutoCommitMutator::new(Arc::clone(db))
+        .get_for_update("Recording", doc_id)
+        .await
+        .unwrap()
+        .expect("the document is stored")
+}
+
+async fn clear_recording(db: &Arc<DB>, plain: &[u8]) -> DocID {
+    let doc_id = AutoCommitMutator::new(Arc::clone(db))
+        .create("Recording", recording(SDL, "talk", plain))
+        .await
+        .unwrap()
+        .doc_id;
+    assert_clear(db, &doc_id, plain).await;
+    doc_id
+}
+
+#[test]
+fn a_value_is_sealed_when_another_update_encrypts_its_field_first() {
+    workers::block_on(async {
+        let store = RaceStore::new();
+        let control = store.control.clone();
+        let db = Arc::new(DB::new(store).unwrap());
+        db.add_collection(&RequestContext::ambient(), SDL)
+            .await
+            .unwrap();
+        let doc_id = clear_recording(&db, &bytes(LARGE)).await;
+
+        let next = bytes(LARGE + 1024);
+        let mut doc = stored(&db, &doc_id).await;
+        doc.set("audio", NormalValue::Blob(BlobValue::inline(next.clone())))
+            .unwrap();
+        let (rival_db, rival_id) = (Arc::clone(&db), doc_id.clone());
+        control.rival.push(Box::pin(async move {
+            let mut doc = stored(&rival_db, &rival_id).await;
+            let other = BlobValue::inline(bytes(LARGE + 2048));
+            doc.set("audio", NormalValue::Blob(other)).unwrap();
+            AutoCommitMutator::new(rival_db)
+                .update_as(
+                    &encrypted_fields(&["audio"]),
+                    "Recording",
+                    doc,
+                    audio_only(),
+                )
+                .await
+                .unwrap();
+        }));
+        AutoCommitMutator::new(Arc::clone(&db))
+            .update_as(&RequestContext::default(), "Recording", doc, audio_only())
+            .await
+            .unwrap();
+
+        assert!(control.rival.pop().is_none(), "the rival update ran");
+        let root = assert_opens(&db, &doc_id, &next).await;
+        assert!(owns(&db, &root, &doc_id).await);
+        assert!(
+            !owns(&db, &clear_root(&next), &doc_id).await,
+            "the replaced clear pieces have no owner"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_clear_value_is_sealed_when_an_update_encrypts_it() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let plain = bytes(LARGE);
+        let doc_id = clear_recording(&db, &plain).await;
+        let doc = stored(&db, &doc_id).await;
+        AutoCommitMutator::new(Arc::clone(&db))
+            .update_as(
+                &encrypted_fields(&["audio"]),
+                "Recording",
+                doc,
+                audio_only(),
+            )
+            .await
+            .unwrap();
+        let root = assert_opens(&db, &doc_id, &plain).await;
+        assert!(owns(&db, &root, &doc_id).await);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_clear_value_is_sealed_when_a_batch_update_encrypts_it() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let plain = bytes(LARGE);
+        let doc_id = clear_recording(&db, &plain).await;
+        let doc = stored(&db, &doc_id).await;
+        let (batch, fetcher) = AutoCommitMutator::new(Arc::clone(&db))
+            .new_batch_components()
+            .await
+            .unwrap();
+        batch
+            .update_as(
+                &encrypted_fields(&["audio"]),
+                "Recording",
+                doc,
+                audio_only(),
+            )
+            .await
+            .unwrap();
+        drop(fetcher);
+        batch.commit().await.unwrap();
+        let root = assert_opens(&db, &doc_id, &plain).await;
+        assert!(owns(&db, &root, &doc_id).await);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_clear_value_is_sealed_when_an_explicit_transaction_encrypts_it() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let plain = bytes(LARGE);
+        let doc_id = clear_recording(&db, &plain).await;
+        let doc = stored(&db, &doc_id).await;
+        let txn = db.new_txn(false).await.unwrap();
+        let mutator = DbDocMutator::new(Arc::clone(&db), txn);
+        mutator
+            .update_as(
+                &encrypted_fields(&["audio"]),
+                "Recording",
+                doc,
+                audio_only(),
+            )
+            .await
+            .unwrap();
+        mutator.take_txn().await.unwrap().commit().await.unwrap();
+        let root = assert_opens(&db, &doc_id, &plain).await;
+        assert!(owns(&db, &root, &doc_id).await);
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_encrypted_update_of_another_field_leaves_a_clear_value_clear() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let plain = bytes(LARGE);
+        let doc_id = clear_recording(&db, &plain).await;
+        let mut doc = stored(&db, &doc_id).await;
+        doc.set("title", NormalValue::String("renamed".to_owned()))
+            .unwrap();
+        AutoCommitMutator::new(Arc::clone(&db))
+            .update_as(
+                &encrypted_doc(),
+                "Recording",
+                doc,
+                RapidHashSet::from_iter(["title".to_string()]),
+            )
+            .await
+            .unwrap();
+        assert_clear(&db, &doc_id, &plain).await;
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_same_bytes_written_again_keep_the_sealed_value() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let plain = bytes(LARGE);
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+        let doc_id = mutator
+            .create_as(
+                &encrypted_doc(),
+                "Recording",
+                recording(SDL, "talk", &plain),
+            )
+            .await
+            .unwrap()
+            .doc_id;
+        let before = audio_blob(&db, &doc_id).await.seal();
+        let mut doc = stored(&db, &doc_id).await;
+        doc.set("audio", NormalValue::Blob(BlobValue::inline(plain.clone())))
+            .unwrap();
+        let updated = mutator
+            .update_as(&RequestContext::default(), "Recording", doc, audio_only())
+            .await
+            .unwrap();
+        assert_eq!(updated.fields_modified, 0);
+        assert_eq!(audio_blob(&db, &doc_id).await.seal(), before);
     })
     .unwrap();
 }

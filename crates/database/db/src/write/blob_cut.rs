@@ -10,6 +10,7 @@ use defra_core::blob::PieceKey;
 use defra_core::{BlobBody, BlobValue, RequestContext, SealRef};
 use document::{Document, NormalValue};
 use pieces::{PieceSizes, PieceWriter};
+use query::fetcher::BlobSource;
 use rapidhash::RapidHashSet;
 use schema::PieceSettings;
 
@@ -32,6 +33,7 @@ pub(crate) async fn cut_blobs(
     doc: &mut Document,
     sealed: &RapidHashSet<String>,
 ) -> query::error::Result<()> {
+    let mut replaced = false;
     for field in collection
         .schema()
         .fields
@@ -50,19 +52,27 @@ pub(crate) async fn cut_blobs(
             BlobBody::Inline(bytes) if !pieces::is_inline(bytes.len() as u64) => {
                 let settings = field.pieces.as_ref();
                 if sealed.contains(&field.name) {
-                    let key = fresh_key()?;
-                    let root = cut(db, settings, &seal(bytes, &key)?).await?;
-                    db.piece_store()
-                        .put_seal(root, &key)
-                        .await
-                        .map_err(|error| {
-                            crate::error::storage_query_error(error.into(), "write sealed key")
-                        })?;
-                    (BlobBody::sealed(root, key), Some(root))
+                    let (body, root) = seal_and_cut(db, settings, bytes).await?;
+                    (body, Some(root))
                 } else {
                     let root = cut(db, settings, bytes).await?;
                     (BlobBody::Pieces(root), Some(root))
                 }
+            }
+            BlobBody::Pieces(root) if sealed.contains(&field.name) => {
+                let bytes = query::fetcher::read_blob_bytes(
+                    db.piece_store(),
+                    BlobSource::Clear(*root),
+                    0,
+                    blob.size(),
+                )
+                .await
+                .map_err(|error| {
+                    crate::error::storage_query_error(error.into(), "read blob to seal")
+                })?;
+                replaced = true;
+                let (body, root) = seal_and_cut(db, field.pieces.as_ref(), &bytes).await?;
+                (body, Some(root))
             }
             _ => continue,
         };
@@ -73,7 +83,58 @@ pub(crate) async fn cut_blobs(
         }
         doc.set(field.name.clone(), NormalValue::Blob(value))?;
     }
+    if replaced {
+        let named: Vec<pieces::ListRoot> = collection
+            .schema()
+            .fields
+            .iter()
+            .filter(|field| field.kind.is_blob())
+            .filter_map(|field| match doc.get(&field.name) {
+                Some(NormalValue::Blob(blob)) => blob.pieces_root(),
+                _ => None,
+            })
+            .collect();
+        doc.retain_cuts(|root| named.contains(root));
+    }
     Ok(())
+}
+
+async fn seal_and_cut(
+    db: &DB,
+    settings: Option<&PieceSettings>,
+    bytes: &[u8],
+) -> query::error::Result<(BlobBody, pieces::ListRoot)> {
+    let key = fresh_key()?;
+    let root = cut(db, settings, &seal(bytes, &key)?).await?;
+    db.piece_store()
+        .put_seal(root, &key)
+        .await
+        .map_err(|error| crate::error::storage_query_error(error.into(), "write sealed key"))?;
+    Ok((BlobBody::sealed(root, key), root))
+}
+
+/// The large inline Blob fields of `doc`, and those in `modified` already cut
+/// in the clear: another update may encrypt the field after the cut.
+fn cut_or_large(
+    collection: &Collection,
+    doc: &Document,
+    modified: &RapidHashSet<String>,
+) -> Vec<String> {
+    collection
+        .schema()
+        .fields
+        .iter()
+        .filter(|field| field.kind.is_blob())
+        .filter(|field| match doc.get(&field.name) {
+            Some(NormalValue::Blob(blob)) => match blob.body() {
+                BlobBody::Pieces(_) => modified.contains(&field.name),
+                BlobBody::Inline(bytes) => !pieces::is_inline(bytes.len() as u64),
+                _ => false,
+            },
+            _ => false,
+        })
+        .map(|field| field.name.clone())
+        .collect()
 }
 
 /// The Blob fields of `doc` holding inline bytes over the inline limit.
@@ -116,8 +177,9 @@ pub(crate) async fn sealed_on_update(
     blockstore: &datastore::NamespaceView,
     headstore: &datastore::NamespaceView,
     identity: DocRef,
+    modified: &RapidHashSet<String>,
 ) -> query::error::Result<RapidHashSet<String>> {
-    let large = large_blobs(collection, doc);
+    let large = cut_or_large(collection, doc, modified);
     if large.is_empty() {
         return Ok(RapidHashSet::default());
     }
@@ -150,8 +212,9 @@ pub(crate) async fn sealed_on_stored_update(
     collection: &Collection,
     doc: &Document,
     context: &RequestContext,
+    modified: &RapidHashSet<String>,
 ) -> query::error::Result<RapidHashSet<String>> {
-    if large_blobs(collection, doc).is_empty() {
+    if cut_or_large(collection, doc, modified).is_empty() {
         return Ok(RapidHashSet::default());
     }
     let Some(doc_id) = doc.id().cloned() else {
@@ -169,12 +232,23 @@ pub(crate) async fn sealed_on_stored_update(
             Ok((doc_short_id, _)) => doc_short_id,
             // Sealing is always safe: the write itself reports the missing document.
             Err(crate::error::Error::DocumentNotFound(_)) => {
-                return Ok(large_blobs(collection, doc).into_iter().collect());
+                return Ok(cut_or_large(collection, doc, modified)
+                    .into_iter()
+                    .collect());
             }
             Err(error) => return Err(failed(&error)),
         };
         let identity = DocRef::new(collection.resolved_root_id(), doc_short_id);
-        sealed_on_update(collection, doc, context, &blockstore, &headstore, identity).await
+        sealed_on_update(
+            collection,
+            doc,
+            context,
+            &blockstore,
+            &headstore,
+            identity,
+            modified,
+        )
+        .await
     }
     .await;
     let discarded = txn.discard();

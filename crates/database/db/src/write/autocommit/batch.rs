@@ -717,6 +717,7 @@ impl DocMutator for BatchMutator {
             &blockstore,
             &headstore,
             DocRef::new(collection.resolved_root_id(), doc_short_id),
+            &modified_fields,
         )
         .await?;
         crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;

@@ -25,8 +25,13 @@ pub struct RaceControl {
     pub document_attempts: Arc<AtomicUsize>,
     /// The piece and list keys every attempt staged, repeats included.
     pub staged: Arc<SegQueue<Vec<u8>>>,
+    /// A write that lands just before the next retried transaction starts.
+    pub rival: Arc<SegQueue<Rival>>,
     target: Arc<OnceCell<Vec<u8>>>,
 }
+
+/// A write that lands just before the next retried transaction starts.
+pub type Rival = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 impl RaceStore {
     pub fn new() -> Self {
@@ -58,6 +63,10 @@ impl Store for RaceStore {
         options: RetryOptions,
         attempt: RetryAttempt,
     ) -> std::result::Result<RetryAttemptValue, RetryAttemptError> {
+        let rival = self.control.rival.pop();
+        if let Some(rival) = rival {
+            rival.await;
+        }
         let control = self.control.clone();
         let busy = Arc::new(AtomicBool::new(false));
         let attempt = {
