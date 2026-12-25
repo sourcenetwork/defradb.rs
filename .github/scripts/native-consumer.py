@@ -157,7 +157,7 @@ UNIT_NAMES = (
     "provider::foreign::tests::a_home_is_read_only_once_its_genesis_is_proven",
     "provider::foreign::home_tests::the_observer_keeps_an_unread_home_provable",
     "provider::foreign::home_tests::the_observer_keeps_the_anchor_a_read_recorded_while_it_proved",
-    "provider::foreign::home_tests::an_answer_in_another_term_is_asked_again_and_never_counts",
+    "provider::foreign::home_tests::an_answer_in_an_uncertified_term_is_refused_and_never_counts",
     "provider::foreign::home_tests::an_answer_at_another_historys_revision_never_counts",
     "provider::foreign::home_tests::a_home_that_changes_history_during_a_read_refuses_the_answer",
     "provider::foreign::home_tests::an_answer_at_a_stale_revision_is_unavailable",
