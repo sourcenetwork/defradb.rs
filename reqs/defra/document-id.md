@@ -37,9 +37,9 @@ A signed document replicated to a peer is stored there under the `_docID` the cr
 # `defra.document.id.signature_determinism`: Same key and content give the same ID
 
 - **Parents:** ["defra.document.id"]
-- **Scenarios:** ["signature::doc_id_determinism::the_same_key_and_content_give_the_same_doc_id_ed25519", "signature::doc_id_determinism::the_same_key_and_content_give_the_same_doc_id_secp256k1", "signature::doc_id_determinism::a_different_key_gives_a_different_doc_id"]
+- **Scenarios:** ["signature::doc_id_determinism::the_same_key_and_content_give_the_same_doc_id_ed25519", "signature::doc_id_determinism::the_same_key_and_content_give_the_same_doc_id_secp256k1", "signature::doc_id_determinism::the_same_key_and_content_give_the_same_doc_id_hybrid", "signature::doc_id_determinism::a_different_key_gives_a_different_doc_id", "signature::doc_id_determinism::a_different_hybrid_key_gives_a_different_doc_id"]
 
-Ed25519 and Secp256k1 (RFC 6979) signatures are deterministic: two nodes with the same signing key that create the same document in the same collection return the same `_docID`. A different key gives a different `_docID`, because the signature block names its public key. Secp256r1 signs only remotely or in the Secure Enclave, with randomized ECDSA, and BLS through Orbis is not tested; neither is covered here.
+Ed25519, Secp256k1 (RFC 6979) and Ed25519 + ML-DSA-65 signatures are deterministic: two nodes with the same signing key that create the same document in the same collection return the same `_docID`. A different key gives a different `_docID`, because the signature block names its public key. Secp256r1 signs only remotely or in the Secure Enclave, with randomized ECDSA, and BLS through Orbis is not tested; neither is covered here.
 
 # `defra.document.id.collision`: A create whose ID is stored is refused with Go's text
 

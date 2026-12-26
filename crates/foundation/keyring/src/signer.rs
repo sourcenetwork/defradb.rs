@@ -47,6 +47,9 @@ pub struct KeyHandle {
 /// Marker for an ML-DSA-65 seed stored with its key type.
 pub const ML_DSA_SEED_PREFIX: &str = "mldsa65:";
 
+/// Marker for an Ed25519 + ML-DSA-65 key's two seeds stored with its key type.
+pub const ED25519_ML_DSA_65_SEED_PREFIX: &str = "ed25519-mldsa65:";
+
 /// Key type for determining how to interpret key bytes
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -61,6 +64,8 @@ pub enum KeyType {
     Ed25519,
     /// ML-DSA-65 signing seed.
     MlDsa65,
+    /// Composite Ed25519 + ML-DSA-65 key (two 32-byte seeds).
+    Ed25519MlDsa65,
 }
 
 impl KeyType {
@@ -69,7 +74,10 @@ impl KeyType {
         match self {
             KeyType::Secp256k1 | KeyType::Secp256r1 => 32,
             KeyType::Ed25519 => 64,
+            // Length alone does not tell these apart from Secp256k1 and
+            // Ed25519 keys of the same size: the stored key type does.
             KeyType::MlDsa65 => 32,
+            KeyType::Ed25519MlDsa65 => 64,
         }
     }
 }
@@ -158,17 +166,24 @@ impl KeyHandle {
         self.keyring.sign(self.key_name.as_str(), message)
     }
 
-    /// Get the raw key bytes from the keyring, removing a stored ML-DSA-65 marker.
+    /// Get the raw key bytes from the keyring, removing a stored key-type marker.
     ///
     /// Returns an error if the key doesn't exist or can't be decrypted.
     /// The key is fetched fresh from the keyring on each call, wrapped in Zeroizing
     /// to ensure the key material is securely cleared on drop.
     pub fn get_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
         let key_bytes = self.keyring.get_private_key(self.key_name.as_str())?;
-        // A raw seed can itself begin with the marker bytes.
-        if self.key_type == KeyType::MlDsa65 && key_bytes.len() != self.key_type.expected_length() {
-            if let Some(seed) = key_bytes.strip_prefix(ML_DSA_SEED_PREFIX.as_bytes()) {
-                return Ok(Zeroizing::new(seed.to_vec()));
+        // A raw key can itself begin with the marker bytes.
+        let marker = match self.key_type {
+            KeyType::MlDsa65 => Some(ML_DSA_SEED_PREFIX.as_bytes()),
+            KeyType::Ed25519MlDsa65 => Some(ED25519_ML_DSA_65_SEED_PREFIX.as_bytes()),
+            _ => None,
+        };
+        if let Some(marker) = marker {
+            if key_bytes.len() != self.key_type.expected_length() {
+                if let Some(key) = key_bytes.strip_prefix(marker) {
+                    return Ok(Zeroizing::new(key.to_vec()));
+                }
             }
         }
         Ok(key_bytes)
@@ -180,12 +195,14 @@ fn private_key_lengths(key_type: KeyType) -> &'static [usize] {
     const SECP256R1: &[usize] = &[32];
     const ED25519: &[usize] = &[64];
     const ML_DSA65: &[usize] = &[32];
+    const ED25519_ML_DSA65: &[usize] = &[64];
 
     match key_type {
         KeyType::Secp256k1 => SECP256K1,
         KeyType::Secp256r1 => SECP256R1,
         KeyType::Ed25519 => ED25519,
         KeyType::MlDsa65 => ML_DSA65,
+        KeyType::Ed25519MlDsa65 => ED25519_ML_DSA65,
     }
 }
 

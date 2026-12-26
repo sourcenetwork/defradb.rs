@@ -226,6 +226,44 @@ fn test_roundtrip_secp256k1() {
 }
 
 #[test]
+fn hybrid_roundtrip_requires_both_signature_halves() {
+    let mut seeds = [0u8; 64];
+    seeds[..32].fill(31);
+    seeds[32..].fill(47);
+    let identity = RawIdentity::from_bytes(KeyType::Ed25519MlDsa65, &seeds).unwrap();
+    let original_did = identity.did().unwrap();
+
+    let token = new_token(
+        &identity,
+        Duration::from_secs(3600),
+        Some("roundtrip-test".to_string()),
+        None,
+    )
+    .unwrap();
+    let token_identity = from_token(&token).unwrap();
+
+    assert_eq!(token_identity.did().unwrap(), original_did);
+    assert_eq!(token_identity.key_type(), IdentityKeyType::Ed25519MlDsa65);
+    assert_eq!(token_identity.claims().key_type, "ed25519-mldsa65");
+    let caller = verify_bearer(std::str::from_utf8(&token).unwrap(), &["roundtrip-test"]).unwrap();
+    assert_eq!(caller.did, original_did);
+
+    let token_str = String::from_utf8(token).unwrap();
+    let (input, signature) = token_str.rsplit_once('.').unwrap();
+    let signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+    assert_eq!(signature.len(), 64 + 3309);
+    for at in [0, 64] {
+        let mut tampered = signature.clone();
+        tampered[at] ^= 0xff;
+        let token = format!("{input}.{}", URL_SAFE_NO_PAD.encode(tampered));
+        assert!(
+            from_token(token.as_bytes()).is_err(),
+            "byte {at} was accepted"
+        );
+    }
+}
+
+#[test]
 fn test_invalid_token_format() {
     let result = from_token(b"not-a-valid-jwt");
     assert!(result.is_err());

@@ -14,7 +14,12 @@
 \* and a merge of a new document n whose field value matches one of the
 \* purged documents' field blocks, so it adopts the block it finds already
 \* stored by writing only an owner edge. The sync and the merge act at most
-\* MaxActs times between them.
+\* MaxActs times between them. After the purge, a sync of a purged document
+\* whose peer still holds its unchanged history restores the blocks and
+\* re-merges the document only when the purge advanced the document
+\* generation that merged-composite cache entries record. A purge that keeps
+\* the history of a @branchable collection keeps its blocks marked as merged
+\* too, so there a later sync skips them and the document stays absent.
 \*
 \* What must never happen:
 \*   - a block another document needs is deleted, including one a merge
@@ -31,7 +36,11 @@
 \*   - the count is wrong: a DocID named twice, or one that names nothing,
 \*     is counted, or an attempt that did not commit is counted;
 \*   - a block stored again by a sync makes the purge fail instead of
-\*     running again.
+\*     running again;
+\*   - outside a @branchable collection, a purged document synced again from
+\*     a peer that still holds its history stays absent because an in-memory
+\*     merged-composite cache entry from before the purge is still treated as
+\*     current.
 \*
 \* Code it models (crates/database/db/src/collection/ops/purge.rs):
 \*   crates/database/db/src/collection/ops/purge.rs DB::purge_by_doc_ids_as
@@ -55,7 +64,8 @@ CONSTANTS
   IndexMode,    \* "Delete": index entries go with the document | "Keep": they stay behind
   CountMode,    \* "Distinct": count distinct found documents at commit | "Requests": every DocID named | "Attempt": every attempt
   RetryMode,    \* "Retry": a conflicted attempt runs again | "Fail": it fails the purge
-  ScanMode      \* "Validated": the owner scan that decides a delete is validated | "Plain": it is not
+  ScanMode,     \* "Validated": the owner scan that decides a delete is validated | "Plain": it is not
+  CacheMode     \* "Generation": a committed purge advances merged-composite cache generations | "Stale": it does not
 
 \* Each switch takes one of its values.
 ASSUME Branchable \in BOOLEAN
@@ -67,6 +77,7 @@ ASSUME IndexMode \in {"Delete", "Keep"}
 ASSUME CountMode \in {"Distinct", "Requests", "Attempt"}
 ASSUME RetryMode \in {"Retry", "Fail"}
 ASSUME ScanMode \in {"Validated", "Plain"}
+ASSUME CacheMode \in {"Generation", "Stale"}
 
 \* Whether this purge deletes the history: always outside a branchable
 \* collection; inside one only with the "Always" switch, the planted bug.
@@ -119,10 +130,13 @@ VARIABLES
   touched,   \* blocks whose ownership records changed since the attempt began
   snap,      \* the ownership records as the running attempt's snapshot saw them
   adopted,   \* blocks the merged document n owns
-  acts       \* how many times a sync or a merge acted
+  acts,      \* how many times a sync or a merge acted
+  cachedMerged, \* whether the purged head's merged-composite cache entry is still treated as current
+  resynced   \* purged documents whose peer offered their unchanged history again
 
 \* Every variable, for UNCHANGED.
-vars == <<live, indexed, present, owners, count, phase, dirty, touched, snap, adopted, acts>>
+vars == <<live, indexed, present, owners, count, phase, dirty, touched, snap, adopted, acts,
+          cachedMerged, resynced>>
 
 \* The ownership records at the start: each block is owned by every
 \* document whose history reaches it.
@@ -141,6 +155,8 @@ Init ==
   /\ snap = Owned
   /\ adopted = {}
   /\ acts = 0
+  /\ cachedMerged = TRUE
+  /\ resynced = {}
 
 \* An attempt begins: it reads from a snapshot taken now.
 Begin ==
@@ -149,7 +165,7 @@ Begin ==
   /\ dirty' = {}
   /\ touched' = {}
   /\ snap' = owners
-  /\ UNCHANGED <<live, indexed, present, owners, count, adopted, acts>>
+  /\ UNCHANGED <<live, indexed, present, owners, count, adopted, acts, cachedMerged, resynced>>
 
 \* A sync stores a block again (a content-addressed put). The bytes come back
 \* and nothing about ownership changes; a running attempt has it as dirty.
@@ -159,7 +175,7 @@ Restore(blk) ==
   /\ present' = present \cup {blk}
   /\ dirty' = IF phase = "running" THEN dirty \cup {blk} ELSE dirty
   /\ acts' = acts + 1
-  /\ UNCHANGED <<live, indexed, owners, count, phase, touched, snap, adopted>>
+  /\ UNCHANGED <<live, indexed, owners, count, phase, touched, snap, adopted, cachedMerged, resynced>>
 
 \* A merge of the new document n finds a field block already stored and
 \* adopts it: it writes only the owner edge (a blind put), not the block.
@@ -171,7 +187,7 @@ Adopt(blk) ==
   /\ adopted' = adopted \cup {blk}
   /\ touched' = IF phase = "running" THEN touched \cup {blk} ELSE touched
   /\ acts' = acts + 1
-  /\ UNCHANGED <<live, indexed, present, count, phase, dirty, snap>>
+  /\ UNCHANGED <<live, indexed, present, count, phase, dirty, snap, cachedMerged, resynced>>
 
 \* The documents this attempt finds: those the request names that exist.
 Found == Named \cap live
@@ -214,16 +230,37 @@ Commit ==
         /\ present' = present \ Doomed
         /\ owners' = NewOwners
         /\ count' = count + Counted
+        /\ cachedMerged' = IF CacheMode = "Generation" THEN FALSE ELSE cachedMerged
         /\ phase' = "done"
      \/ \* The commit conflicts: nothing applies. The attempt runs again, or,
         \* with the Fail switch, the purge fails.
         /\ ScanBroken \/ DeleteRaced
         /\ phase' = IF RetryMode = "Retry" THEN "idle" ELSE "failed"
         /\ count' = IF CountMode = "Attempt" THEN count + Counted ELSE count
-        /\ UNCHANGED <<live, indexed, present, owners>>
+        /\ UNCHANGED <<live, indexed, present, owners, cachedMerged>>
   /\ dirty' = {}
   /\ touched' = {}
-  /\ UNCHANGED <<snap, adopted, acts>>
+  /\ UNCHANGED <<snap, adopted, acts, resynced>>
+
+\* Whether a purged document's blocks still count as merged when they come
+\* back: the cache entry left by their first merge is current, or the purge
+\* kept the blocks and with them the state that says they merged.
+StillMerged == cachedMerged \/ ~Prune
+
+\* A sync offers a purged document's unchanged history again. The blocks come
+\* back; the merge restores the document only if they no longer count as merged.
+Resync(d) ==
+  /\ phase = "done"
+  /\ d \in Named \cap Docs
+  /\ d \notin resynced
+  /\ present' = present \cup DocReach({d})
+  /\ live' = IF StillMerged THEN live ELSE live \cup {d}
+  /\ indexed' = IF StillMerged \/ IndexMode # "Delete" THEN indexed ELSE indexed \cup {d}
+  /\ owners' = IF StillMerged
+       THEN owners
+       ELSE [blk \in Blocks |-> owners[blk] \cup (IF blk \in DocReach({d}) THEN {d} ELSE {})]
+  /\ resynced' = resynced \cup {d}
+  /\ UNCHANGED <<count, phase, dirty, touched, snap, adopted, acts, cachedMerged>>
 
 \* Any actor may move next.
 Next ==
@@ -231,6 +268,7 @@ Next ==
   \/ Commit
   \/ \E blk \in Blocks : Restore(blk)
   \/ \E blk \in Fields : Adopt(blk)
+  \/ \E d \in Named \cap Docs : Resync(d)
 
 \* The run, with the purge given its turn whenever it can take it.
 Spec == Init /\ [][Next]_vars /\ WF_vars(Begin \/ Commit)
@@ -244,17 +282,25 @@ INV_OthersIntact == (DocReach(Docs \ Named) \cup adopted) \subseteq present
 \* stays whole and a peer syncing it finds them.
 INV_CollectionIntact == CollectionReach \subseteq present
 
-\* Invariant: a committed purge leaves no value, index entry or alias.
-INV_Gone == phase = "done" => (Named \cap (live \cup indexed)) = {}
+\* Invariant: a committed purge leaves no value, index entry or alias before
+\* any later sync brings the document back.
+INV_Gone == (phase = "done" /\ resynced = {}) => (Named \cap (live \cup indexed)) = {}
 
-\* Invariant: once committed, no block names a purged document as owner.
-INV_NoStaleOwner == phase = "done" => \A blk \in Blocks : owners[blk] \cap Named = {}
+\* Invariant: once committed, no block names a purged document as owner before
+\* a later sync brings it back.
+INV_NoStaleOwner ==
+  (phase = "done" /\ resynced = {}) => \A blk \in Blocks : owners[blk] \cap Named = {}
 
 \* Invariant: outside a @branchable collection, a committed purge leaves no
 \* block that only purged documents reached.
 INV_Pruned ==
-  (phase = "done" /\ ~Branchable) =>
+  (phase = "done" /\ ~Branchable /\ resynced = {}) =>
     (DocReach(Named \cap Docs) \ (DocReach(Docs \ Named) \cup adopted)) \cap present = {}
+
+\* Invariant: outside a @branchable collection, every purged document whose
+\* unchanged peer history was synced again is visible once more; a stale
+\* merged-composite cache entry must not keep it absent.
+INV_Resyncable == ~Branchable => resynced \subseteq live
 
 \* Invariant: the count is the number of distinct stored documents named,
 \* and nothing is counted before the purge commits.

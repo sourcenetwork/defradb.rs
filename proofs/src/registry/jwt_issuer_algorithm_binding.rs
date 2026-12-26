@@ -14,7 +14,7 @@ Property {
     name: "INV_TokenBindsGenuineDid — alg/iss/sig bound to did(pubkey)",
     axis: Tla,
     anchor: "crates/building-blocks/identity/src/token/mod.rs::from_token",
-    model_ref: "MC_Jwt_{Green,Red_NoAlgBinding,Red_NoIssBinding,Red_NoSig}.cfg",
+    model_ref: "MC_Jwt_{Green,Red_NoAlgBinding,Red_NoIssBinding,Red_NoSig,Red_NoHybridEd,Red_NoHybridMlDsa}.cfg",
     tiers: &[Boundary],
     bound_by: "",
 },
@@ -26,5 +26,14 @@ Property {
     model_ref: "MC_Jwt_Green.cfg",
     tiers: &[Contract],
     bound_by: "tools/integration-test/tests/testo/signature/ml_dsa.rs ml_dsa_bearer_authenticates_over_http",
+},
+Property {
+    family: "JWT issuer / algorithm binding",
+    name: "INV_HybridAccepted / INV_HybridBadEdRejected / INV_HybridBadMlDsaRejected — both hybrid halves authenticate and either invalid half is refused",
+    axis: Tla,
+    anchor: "crates/building-blocks/identity/src/token/mod.rs::from_token; crates/foundation/crypto/src/keys/hybrid.rs Ed25519MlDsa65PublicKey",
+    model_ref: "MC_Jwt_{Green,Red_NoHybridEd,Red_NoHybridMlDsa}.cfg",
+    tiers: &[Contract],
+    bound_by: "tools/integration-test/tests/testo/signature/hybrid.rs hybrid_bearer_authenticates_over_http; crates/building-blocks/identity/tests/integration/token_tests.rs hybrid_roundtrip_requires_both_signature_halves",
 },
 ];

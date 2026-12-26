@@ -2,7 +2,8 @@
 //!
 //! This module provides functions for creating and parsing JWT bearer tokens
 //! for identity authentication. Tokens are signed using the identity's private key
-//! with EdDSA (Ed25519), ES256K (secp256k1), ES256 (secp256r1), or ML-DSA-65.
+//! with EdDSA (Ed25519), ES256K (secp256k1), ES256 (secp256r1), ML-DSA-65, or
+//! EdDSA-MLDSA65 (Ed25519 + ML-DSA-65).
 //!
 //! These algorithms are handled here since the jsonwebtoken crate requires
 //! specific key formats (PKCS#8 DER) that differ from our crypto library's raw format.
@@ -40,7 +41,7 @@ use decoding::{
 };
 use encoding::{
     encode_raw, encode_raw_key_reference, encode_secp256k1, encode_secp256r1, BLS_AUG_V1_ALG,
-    EDDSA_ALG, ES256K_ALG, ES256_ALG, ML_DSA_65_ALG,
+    ED25519_ML_DSA_65_ALG, EDDSA_ALG, ES256K_ALG, ES256_ALG, ML_DSA_65_ALG,
 };
 pub use identity::TokenIdentity;
 
@@ -215,6 +216,7 @@ where
             )?
         }
         KeyType::MlDsa65 => encode_raw(ML_DSA_65_ALG, claims, identity)?,
+        KeyType::Ed25519MlDsa65 => encode_raw(ED25519_ML_DSA_65_ALG, claims, identity)?,
         KeyType::Secp256k1 => encode_secp256k1(claims, identity)?,
         KeyType::Secp256r1 => encode_secp256r1(claims, identity)?,
         KeyType::Bls12381 => return Err(Error::UnsupportedKeyType(key_type)),
@@ -235,6 +237,7 @@ where
     let token = match key_type {
         KeyType::Ed25519 => encode_raw(EDDSA_ALG, claims, identity)?,
         KeyType::MlDsa65 => encode_raw(ML_DSA_65_ALG, claims, identity)?,
+        KeyType::Ed25519MlDsa65 => encode_raw(ED25519_ML_DSA_65_ALG, claims, identity)?,
         KeyType::Secp256k1 => encode_secp256k1(claims, identity)?,
         KeyType::Secp256r1 => encode_secp256r1(claims, identity)?,
         _ => return Err(Error::UnsupportedKeyType(key_type)),
@@ -279,6 +282,7 @@ where
     let verification_key_type = match header_alg.as_str() {
         EDDSA_ALG => KeyType::Ed25519,
         ML_DSA_65_ALG => KeyType::MlDsa65,
+        ED25519_ML_DSA_65_ALG => KeyType::Ed25519MlDsa65,
         ES256K_ALG => KeyType::Secp256k1,
         ES256_ALG => KeyType::Secp256r1,
         BLS_AUG_V1_ALG => KeyType::Bls12381,
@@ -299,6 +303,7 @@ where
         IdentityKeyType::Secp256r1 => ES256_ALG,
         IdentityKeyType::Bls12381 => BLS_AUG_V1_ALG,
         IdentityKeyType::MlDsa65 => ML_DSA_65_ALG,
+        IdentityKeyType::Ed25519MlDsa65 => ED25519_ML_DSA_65_ALG,
     };
     if header_alg != expected_alg {
         return Err(Error::TokenDecoding(format!(

@@ -36,6 +36,8 @@ Rust owners:
 * crates/foundation/crypto/src/keys/ml_dsa.rs `MlDsa65PrivateKey::sign`
   uses FIPS 204 deterministic signing with an empty context and verifies the
   produced signature against its public key before returning it.
+* crates/foundation/crypto/src/keys/hybrid.rs `Ed25519MlDsa65PrivateKey::sign`
+  deterministically signs the same domain-separated input with both halves.
 * crates/database/db/src/block/builder/mod.rs `derive_doc_id`
   (the ID is `DocID::new_v0` of the genesis CID).
 * crates/database/db/src/block/builder/verified_client_create.rs
@@ -282,7 +284,7 @@ def nodeCommitted (w : World) (k : Key) (n : Nonce) (version : Nat)
 
 -- Promise: a node attempt commits the prepared ID when it reuses the prepared
 -- blocks, or when it recomputes against the same schema with a signer that
--- ignores its nonce (Ed25519, Secp256k1, ML-DSA-65). A recomputation after a schema
+-- ignores its nonce (Ed25519, Secp256k1, ML-DSA-65, Ed25519 + ML-DSA-65). A recomputation after a schema
 -- change is not covered: it commits the ID of the blocks the current schema
 -- gives, which `node_recompute_after_schema_change_moves_id` shows can differ.
 theorem node_commits_precomputed (w : World) (k : Key) (n : Nonce) (version : Nat)

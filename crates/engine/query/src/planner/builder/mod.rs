@@ -498,7 +498,7 @@ impl Planner {
         } else if let Some(ref fetcher) = self.fetcher {
             // Only use index if fetcher supports index queries
             if fetcher.supports_index_queries() {
-                self.try_select_index(select, &collection)
+                self.index_for_filter(select, &collection, filter_for_plan.as_ref())
                     .map(|(p, o)| (Some(p), o))
                     .unwrap_or((None, false))
             } else {
@@ -512,7 +512,7 @@ impl Planner {
                 (None, false)
             }
         } else {
-            self.try_select_index(select, &collection)
+            self.index_for_filter(select, &collection, filter_for_plan.as_ref())
                 .map(|(p, o)| (Some(p), o))
                 .unwrap_or((None, false))
         };

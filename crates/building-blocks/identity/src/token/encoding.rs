@@ -9,6 +9,7 @@ use crate::{Result, SigningIdentity};
 use super::der;
 
 pub(crate) const ML_DSA_65_ALG: &str = "ML-DSA-65";
+pub(crate) const ED25519_ML_DSA_65_ALG: &str = "EdDSA-MLDSA65";
 pub(crate) const EDDSA_ALG: &str = "EdDSA";
 pub(crate) const ES256K_ALG: &str = "ES256K";
 pub(crate) const ES256_ALG: &str = "ES256";

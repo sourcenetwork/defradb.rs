@@ -103,14 +103,23 @@ impl WasmTransformStore {
 
     /// Compiles and links every module of a lens, once, at registration.
     fn compile_modules(&self, lenses: &[LensModule]) -> Result<Pipeline> {
-        lenses
+        // An empty lens runs nothing, so it must not start the engine.
+        if lenses.is_empty() {
+            return Ok(Pipeline::from(Vec::new()));
+        }
+        let mut modules = lenses
             .iter()
             .map(|lens| {
                 let pre = self.engine.get()?.prepare(&self.load_module(lens)?)?;
                 Ok(CompiledModule::new(pre, params(lens)?, lens.inverse))
             })
-            .collect::<Result<Vec<_>>>()
-            .map(Pipeline::from)
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(pools) = self.engine.get()?.prepare_pooled(lenses) {
+            for (module, pool) in modules.iter_mut().zip(pools) {
+                module.set_pool(pool);
+            }
+        }
+        Ok(Pipeline::from(modules))
     }
 
     /// The compiled modules of lens `id`, held for one call.

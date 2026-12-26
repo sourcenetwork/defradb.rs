@@ -213,6 +213,7 @@ pub enum SigningKey {
     Secp256r1(Vec<u8>),
     Ed25519(Vec<u8>),
     MlDsa65(Vec<u8>),
+    Ed25519MlDsa65(Vec<u8>),
 }
 
 /// The P2P transport a node runs.

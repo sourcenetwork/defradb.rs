@@ -8,6 +8,7 @@ use defra_core::signing::{SignFailure, SigningKeyType};
 pub(super) fn max_remote_signature_len(key_type: SigningKeyType) -> usize {
     match key_type {
         SigningKeyType::MlDsa65 => 3309,
+        SigningKeyType::Ed25519MlDsa65 => crypto::types::ED25519_ML_DSA_65_SIGNATURE_SIZE,
         _ => 512,
     }
 }
@@ -31,7 +32,9 @@ pub const DEFRA_SIGN_RETRYABLE: c_int = 2;
 ///   the handle leaves such a node calling into freed memory.
 /// - `did` is the registered signing DID for this key.
 /// - `key_type` is the registered Defra key type, for example `secp256r1`.
-/// - `payload_ptr` / `payload_len` describe the exact message bytes to sign.
+/// - `payload_ptr` / `payload_len` describe the unmodified payload. For a
+///   hybrid key the host applies the prefix below exactly once, either via
+///   the composite signer or before calling the two primitives, not both.
 /// - The callback must write the signature bytes into `out_signature_ptr`,
 ///   set `out_signature_len`, and return `0` on success.
 ///
@@ -44,6 +47,11 @@ pub const DEFRA_SIGN_RETRYABLE: c_int = 2;
 /// - For ECDSA keys (`secp256r1`, `secp256k1`), Defra expects an ASN.1 DER /
 ///   X9.62 ECDSA signature, not raw `r || s`.
 /// - For ML-DSA-65 (`mldsa65`), use the 3309-byte FIPS 204 signature.
+/// - For Ed25519 + ML-DSA-65 (`ed25519-mldsa65`), sign the preimage
+///   `b"DefraDB Ed25519+ML-DSA-65 composite signature v1\0"` (the trailing
+///   NUL included) followed by the payload, once with each key, the ML-DSA-65
+///   half with an empty context. Return the 64-byte Ed25519 signature
+///   followed by the 3309-byte FIPS 204 signature.
 /// - For Secure Enclave P-256 keys on Apple platforms, use
 ///   `SecKeyCreateSignature(..., .ecdsaSignatureMessageX962SHA256, ...)`.
 pub type DefraRemoteSignCallback = unsafe extern "C" fn(
@@ -64,7 +72,8 @@ pub type DefraRemoteSignCallback = unsafe extern "C" fn(
 ///   [`DefraRemoteSignCallback`], and so is how long `signer_handle` and the
 ///   callback must stay valid: until every node using the DID is closed or
 ///   given another identity, not just until the handle is freed.
-/// - `payload_ptr` / `payload_len` are the exact message bytes to sign. They,
+/// - `payload_ptr` / `payload_len` are the unmodified payload, with the same
+///   hybrid prefix rule as [`DefraRemoteSignCallback`]. They,
 ///   `did` and `key_type` are valid only until the callback returns: copy the
 ///   payload if the signature is made later.
 /// - `completion` names this one request. Return `0` once the signature is

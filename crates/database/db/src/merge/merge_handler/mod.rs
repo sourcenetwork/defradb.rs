@@ -34,6 +34,7 @@ mod field_state;
 mod field_tagged;
 mod frame_source;
 pub mod genesis_access;
+mod grant_input;
 mod history;
 pub mod hook;
 mod merge_keys;
@@ -43,6 +44,7 @@ mod policy_redrives;
 mod protected_update;
 mod recovery;
 mod replica_plan;
+mod replicator_grant;
 #[cfg(test)]
 #[path = "../../../tests/merge/retry_wakes.rs"]
 mod retry_wakes;
@@ -98,6 +100,11 @@ pub const DEFAULT_MAX_MERGE_DEPTH: usize = 8192;
 /// A lock-free set of block CIDs.
 pub type CidSet = HopscotchMap<Cid, (), RandomState>;
 
+/// CIDs already merged into a particular generation of the stored state. A
+/// purge or truncate advances the generation, so an entry from before it no
+/// longer counts as merged.
+pub type MergedCids = HopscotchMap<Cid, u64, RandomState>;
+
 /// Decryption keys fetched outside the engine-owned attempts of one merge,
 /// shared by those attempts without a lock.
 pub(crate) type RetryDecryptionKeys = Arc<HopscotchMap<Cid, Zeroizing<[u8; 32]>, RandomState>>;
@@ -120,6 +127,18 @@ pub fn cid_set() -> CidSet {
     CidSet::with_hasher(RandomState::default())
 }
 
+fn record_merged<I>(merged: &MergedCids, generation: u64, cids: I)
+where
+    I: IntoIterator<Item = Cid>,
+{
+    for cid in cids {
+        // An older merge can finish its post-commit work after re-sync.
+        merged.compute(cid, |cached| {
+            Some(generation.max(cached.copied().unwrap_or_default()))
+        });
+    }
+}
+
 /// Database merge handler that processes incoming P2P blocks.
 ///
 /// This handler decodes IPLD blocks, extracts CRDT deltas, and applies
@@ -135,13 +154,17 @@ pub struct DbMergeHandler {
     single_history_turn: bool,
     /// Optional merge hook for policy-specific behavior around composite merges.
     composite_merge_hook: Arc<regolith::sync::OnceCell<Arc<dyn CompositeMergeHook>>>,
-    /// Tracks composite CIDs that have already been merged, preventing
-    /// duplicate processing from concurrent dual-broadcast paths (doc topic
-    /// + collection topic). Matches Go's `loadComposites` dedup guard.
-    pub(crate) merged_composites: Arc<CidSet>,
+    /// Tracks composite CIDs that have already been merged at a document
+    /// generation, preventing duplicate processing from concurrent
+    /// dual-broadcast paths (doc topic + collection topic). Matches Go's
+    /// `loadComposites` dedup guard while a purge or truncate can make the
+    /// same CID mergeable again.
+    pub(crate) merged_composites: Arc<MergedCids>,
     /// Tracks collection CIDs that have already been merged, preventing
     /// replayed collection blocks from re-adding obsolete collection heads.
-    pub(crate) merged_collections: Arc<CidSet>,
+    /// An unfiltered truncate deletes the history, so it advances the
+    /// generation these entries record.
+    pub(crate) merged_collections: Arc<MergedCids>,
     /// Optional SE encryption key for generating search artifacts on replicated documents.
     /// When set, the merge handler generates SE artifacts after merging documents
     /// that belong to collections with encrypted indexes.
@@ -162,6 +185,7 @@ pub struct DbMergeHandler {
     /// Request-scoped prepared external inputs (e.g. replacement embeddings for
     /// late old-generation chunks), resolved outside regolith retry attempts.
     retry_inputs: Option<Arc<query::prepared::PreparedInputMemo>>,
+    grant_inputs: Option<grant_input::GrantInputs>,
     /// Keys fetched before this merge's own transaction (see
     /// `merge_keys`): consulted before any request to the KMS.
     prepared_keys: Option<merge_keys::PreparedMergeKeys>,
@@ -223,6 +247,7 @@ impl Clone for DbMergeHandler {
             retry_decryption_keys: self.retry_decryption_keys.clone(),
             retry_prefetch_requested: self.retry_prefetch_requested.clone(),
             retry_inputs: self.retry_inputs.clone(),
+            grant_inputs: self.grant_inputs.clone(),
             prepared_keys: self.prepared_keys.clone(),
             local_keys_only: self.local_keys_only,
             prefetched_dek_cids: Arc::clone(&self.prefetched_dek_cids),
@@ -401,8 +426,22 @@ impl DbMergeHandler {
     }
 
     /// Collection-definition blocks already merged in this process.
-    pub fn merged_collections(&self) -> &CidSet {
+    pub fn merged_collections(&self) -> &MergedCids {
         &self.merged_collections
+    }
+
+    pub(crate) fn record_merged_composites<I>(&self, generation: u64, cids: I)
+    where
+        I: IntoIterator<Item = Cid>,
+    {
+        record_merged(&self.merged_composites, generation, cids);
+    }
+
+    pub(crate) fn record_merged_collections<I>(&self, generation: u64, cids: I)
+    where
+        I: IntoIterator<Item = Cid>,
+    {
+        record_merged(&self.merged_collections, generation, cids);
     }
 
     /// DEK block CIDs whose prefetch has already been spawned.
@@ -447,13 +486,14 @@ impl DbMergeHandler {
             history_mode: false,
             single_history_turn: false,
             composite_merge_hook: Arc::new(regolith::sync::OnceCell::new()),
-            merged_composites: Arc::new(cid_set()),
-            merged_collections: Arc::new(cid_set()),
+            merged_composites: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
+            merged_collections: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             se_enc_key: Arc::new(regolith::sync::OnceCell::new()),
             #[cfg(not(target_arch = "wasm32"))]
             se_repusher: Arc::new(regolith::sync::OnceCell::new()),
             kms: Arc::new(regolith::sync::OnceCell::new()),
             retry_decryption_keys: None,
+            grant_inputs: None,
             retry_prefetch_requested: None,
             retry_inputs: None,
             prepared_keys: None,

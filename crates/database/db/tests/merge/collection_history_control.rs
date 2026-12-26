@@ -8,6 +8,93 @@ use storage::RegolithStore;
 
 const USERS_SDL: &str = "type Users { name: String }";
 
+#[test]
+fn late_merge_cannot_displace_a_resynced_composite() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let handler = DbMergeHandler::new(db.clone(), Arc::new(DefraBlockstore::new(store, true)));
+        let cid = Cid::default();
+        let old = db.merged_composite_generation();
+        let txn = db.new_txn(false).await.unwrap();
+        db.invalidate_merged_composites_on_commit(&txn).unwrap();
+        txn.force_commit().await.unwrap();
+
+        let current = db.merged_composite_generation();
+        assert!(current > old);
+        handler.record_merged_composites(current, [cid]);
+        assert!(handler.has_merged_composite(&cid));
+        // The original merge resumes its post-commit work after re-sync.
+        handler.clone().record_merged_composites(old, [cid]);
+        assert!(handler.has_merged_composite(&cid));
+    })
+    .unwrap();
+}
+
+/// A purge or truncate returns only once its generation is final, however
+/// long an earlier commit holds back the ordered callbacks: the re-sync the
+/// caller starts next records at that generation.
+#[test]
+fn invalidation_commit_waits_for_its_ordered_generation_bump() {
+    use regolith::sync::Event;
+    use storage::corekv::OnCommit;
+
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store).unwrap());
+        let (entered, release) = (Arc::new(Event::new()), Arc::new(Event::new()));
+        let earlier = db.new_txn(false).await.unwrap();
+        earlier
+            .systemstore()
+            .unwrap()
+            .set(b"earlier", b"commit")
+            .await
+            .unwrap();
+        let (hook_entered, hook_release) = (Arc::clone(&entered), Arc::clone(&release));
+        earlier
+            .on_commit(OnCommit::OrderedAsync(Box::new(move || {
+                Box::pin(async move {
+                    hook_entered.set();
+                    hook_release.wait().await;
+                    Ok(())
+                })
+            })))
+            .unwrap();
+
+        let purge = async {
+            entered.wait().await;
+            let txn = db.new_txn(false).await.unwrap();
+            txn.systemstore()
+                .unwrap()
+                .set(b"purge", b"commit")
+                .await
+                .unwrap();
+            db.invalidate_merged_composites_on_commit(&txn).unwrap();
+            db.invalidate_merged_collections_on_commit(&txn).unwrap();
+            let begun = (
+                db.merged_composite_generation(),
+                db.merged_collection_generation(),
+            );
+            let commit = txn.force_commit();
+            futures::pin_mut!(commit);
+            for _ in 0..64 {
+                assert!(
+                    futures::poll!(commit.as_mut()).is_pending(),
+                    "the commit returned before its generation bump"
+                );
+                workers::yield_now().await;
+            }
+            release.set();
+            commit.await.unwrap();
+            assert_eq!(db.merged_composite_generation(), begun.0 + 1);
+            assert_eq!(db.merged_collection_generation(), begun.1 + 1);
+        };
+        let (committed, ()) = futures::join!(earlier.force_commit(), purge);
+        committed.unwrap();
+    })
+    .unwrap();
+}
+
 fn users_collection() -> schema::CollectionVersion {
     query::parse_sdl(USERS_SDL).unwrap().remove(0)
 }
@@ -1298,7 +1385,9 @@ fn an_unreadable_field_requires_an_applied_composite() {
             .await
             .unwrap();
         // Replacement can mark an old CID handled without publishing it.
-        handler.merged_composites.insert(cid, ());
+        handler
+            .merged_composites
+            .insert(cid, handler.db.merged_composite_generation());
         let batch = super::super::cid_set();
         batch.insert(cid, ());
         let collections = super::super::cid_set();

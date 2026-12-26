@@ -12,8 +12,10 @@ local commits (`broadcast_mutator`) and pushes existing docs to replicators
 
 ## State machines
 - **Composite DAG merge** (`merge_handler/composite*.rs`): recursive ancestry walk
-  bounded by `MAX_MERGE_DEPTH`, with `merged_composites`/`merged_collections` dedup
-  sets and a blockstore merged-set for CRDT idempotency. Heads advanced in
+  bounded by `MAX_MERGE_DEPTH`, with a generation-tagged `merged_composites` cache,
+  a `merged_collections` dedup set and a blockstore merged-set for CRDT idempotency.
+  Purge and truncate advance the document generation so re-fetched history merges
+  again. Heads advanced in
   `composite_heads.rs` (delete parent heads, set new head + priority index).
 - **Signature gate** (`signature.rs`): verify-before-merge; `Err` ⇒ reject block.
 - **ACP register-on-merge** (`acp_merge_handler.rs`): post-commit replicated-doc

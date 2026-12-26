@@ -7,7 +7,8 @@ use web_time::Instant;
 use crate::document::{documents_to_plan_docs, DocumentMapping};
 use crate::error::Result;
 use crate::mapper::{GroupBy, OrderDirection};
-use crate::planner::{Doc, IndexScanParams, IndexScanType};
+use crate::plan::fk_lookup::FkLookup;
+use crate::planner::{Doc, IndexScanParams};
 use document::NormalValue;
 
 use super::super::RelationFilter;
@@ -185,16 +186,11 @@ impl TypeJoinMany {
         let mut parent_ids: Vec<String> = parent_scope.iter().cloned().collect();
         parent_ids.sort();
 
-        let scan_type = if parent_ids.len() == 1 {
-            IndexScanType::ExactMatch {
-                values: vec![NormalValue::String(parent_ids[0].clone())],
-            }
-        } else {
-            IndexScanType::InScan {
-                values: parent_ids.into_iter().map(NormalValue::String).collect(),
-                suffix_values: Vec::new(),
-            }
-        };
+        let scan_type = FkLookup::for_index(
+            self.child_side.collection(),
+            &indexed_child_fetch.index_name,
+        )
+        .scan(parent_ids.into_iter().map(NormalValue::String).collect());
 
         let scan_result = indexed_child_fetch
             .fetcher

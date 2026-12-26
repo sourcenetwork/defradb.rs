@@ -1639,8 +1639,8 @@ mod tests {
         );
     }
 
-    /// A Go process signs only with the key types Go's keyring holds; an
-    /// ML-DSA key is refused by name before the child starts.
+    /// A Go process signs only with the key types Go's keyring holds; a
+    /// post-quantum key is refused by name before the child starts.
     #[test]
     fn a_go_process_refuses_a_key_type_go_cannot_hold() {
         let go = |key_type| NewNode {
@@ -1657,6 +1657,18 @@ mod tests {
         };
         assert_eq!(failure.kind, crate::scenario::FailureKind::Unsupported);
         assert!(failure.message.contains("MlDsa65"), "{}", failure.message);
+
+        let crate::scenario::ScenarioError::Operation(failure) =
+            go(KeyType::Ed25519MlDsa65).check_process().unwrap_err()
+        else {
+            panic!("check_process fails with an operation failure");
+        };
+        assert_eq!(failure.kind, crate::scenario::FailureKind::Unsupported);
+        assert!(
+            failure.message.contains("Ed25519MlDsa65"),
+            "{}",
+            failure.message
+        );
     }
 
     /// A Go process's `goConfig` reaches the child as its `config.yaml`, and

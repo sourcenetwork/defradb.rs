@@ -9,6 +9,9 @@ pub(crate) mod testing {
     pub(crate) use super::NoopTransport;
 }
 
+#[path = "../../../tests/unit/replicator_ingress_grant.rs"]
+mod replicator_ingress_grant;
+
 #[path = "../../../tests/unit/arrival_refusal.rs"]
 mod arrival_refusal;
 

@@ -473,6 +473,21 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 
 `averageRating: AVG(published: {field: rating})` (and MIN, MAX, SUM) returns the per-author aggregate (AVG 4.7 for 4.9 and 4.5; MIN 4.5; MAX 4.9; SUM 9.4), and the alias can filter authors (`filter: {_alias: {totalRating: {_gt: 5}}}`) or order them (`order: {_alias: {totalRating: DESC}}`).
 
+A flat `_alias` filter on a relation aggregate uses the general alias evaluator's operators. `_in` uses exact numeric equality; null matches null. `_nin` includes null when null is absent from its array. Comparing a numeric aggregate to a string through `_gt` fails with `unexpected type. Property: condition` when a parent has an aggregate to compare.
+
+# `defra.query.one_to_many.aggregate.alias-checks`: A malformed alias filter is refused with and without rows
+
+- **Parents:** ["go.query.one_to_many.aggregate.alias"]
+- **Scenarios:** ["query::one_to_many::with_max::a_malformed_max_alias_filter_is_refused_with_and_without_rows"]
+- **Scope:** "Go checks an alias filter per row, so it accepts a malformed one when there are no rows, and words some of the errors differently"
+
+A flat `_alias` filter that names a relation aggregate is checked before any row is read, for every alias in it and not only the aggregates:
+
+- a non-array membership operand fails with `_in requires array` or `_nin requires array`;
+- a logical operator (`_and`, `_or`, `_not`), in an alias's condition or beside the aliases, fails with `logical operator not allowed in aggregate alias condition`;
+- a condition that is not an object fails with `alias field condition must be object`;
+- an operator that does not exist fails with `unknown operator. Operator: <name>`.
+
 # `go.query.one_to_many.aggregate.sum-ordered-paging`: SUM with order, limit, offset and parent filters
 
 - **Parents:** ["go.query.one_to_many.aggregate"]

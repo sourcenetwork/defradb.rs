@@ -113,11 +113,10 @@ impl Planner {
             relation_field_index,
         )?;
 
-        let child_side = JoinSide::new(
+        let child_side = JoinSide::target(
             target_collection.as_ref().clone(),
-            target_relation_field
-                .cloned()
-                .unwrap_or_else(|| relation_field.clone()),
+            target_relation_field,
+            relation_field,
             child_relation_index,
         )?;
 
@@ -262,7 +261,8 @@ impl Planner {
                         child_fk_index_name,
                         child_fk_field_name,
                         mapping.clone(),
-                    );
+                    )
+                    .with_child_index(target_collection);
                     let direction = parent_order_for_child
                         .as_ref()
                         .and_then(|o| o.conditions.first())

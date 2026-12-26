@@ -2,6 +2,38 @@
 
 - **Parents:** ["defra"]
 
+# `defra.lens.pooling`: Sandboxed lenses reuse bounded allocator arenas
+
+- **Parents:** ["defra.lens"]
+- **Scenarios:** ["collection_version::lens_pooling::compatible_lenses_migrate_documents", "collection_version::lens_pooling::extra_memories_keep_working", "collection_version::lens_pooling::growing_tables_keep_working", "collection_version::lens_pooling::a_long_streaming_pipeline_keeps_working"]
+
+Sandboxed, run-to-completion calls may reuse private Wasmtime pools. Each pool
+belongs to exactly one compiled module, admits one instance and two async stacks,
+and has a non-waiting exclusive lease. A busy pool never delays a call: the whole
+pipeline selects on-demand allocation before instantiation or reading its input.
+The selection never changes after execution starts, including after an error.
+Streaming calls and pipelines longer than their call permit use on-demand allocation.
+
+There are at most `min(max_concurrent_calls, 64)` private pools per logical lens
+engine. Pooling requires a positive memory cap no larger than 64 MiB. A pool
+reserves that cap plus a 64 KiB guard, one memory, one table with at most 20,000
+elements, and two stacks. A module with an unbounded or larger table is eligible
+only if it contains no table-growth instruction. Memory64, extra memories or
+tables, start functions and stack switching use on-demand allocation.
+The allocator's reachable call graph must prove that it cannot call a host
+function, including through indirect calls. Analysis has fixed size and work
+bounds; an inconclusive analysis chooses on-demand. The optimization only uses
+bytes known to be the bytes compiled, never a second read of a mutable path.
+
+Unsupported shapes, exhausted registration capacity, pool construction or
+compatibility failures keep the valid on-demand registration and behavior.
+The shared epoch source advances every live backend; module removal cannot
+destroy a pool until its executing call releases it. No worker waits on another
+call's allocator mutex, and no storage transaction coordination is added.
+Supplying a source document or the end of input wakes the actual waiting source
+pump, including when a long pipeline's join polls only children that were woken.
+The source still holds at most one document and one terminal readiness signal.
+
 # `defra.lens.prepared_path_bytes`: Path-only lenses execute their prepared bytes
 
 - **Parents:** ["defra.lens"]

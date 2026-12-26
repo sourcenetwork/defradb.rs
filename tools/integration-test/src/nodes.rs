@@ -1041,12 +1041,21 @@ fn signing_key(spec: &NodeSpec) -> defra_node::SigningKey {
     match spec.signing.unwrap_or_default() {
         KeyType::Secp256k1 => defra_node::SigningKey::Secp256k1(key),
         KeyType::MlDsa65 => defra_node::SigningKey::MlDsa65(key),
+        KeyType::Ed25519MlDsa65 => defra_node::SigningKey::Ed25519MlDsa65(hybrid_seeds(&key)),
         // An Ed25519 key is stored as its seed and its public key.
         KeyType::Ed25519 => defra_node::SigningKey::Ed25519(
             crypto::keys::ed25519::ed25519_key_from_seed(&key)
                 .expect("any 32 bytes are an Ed25519 seed"),
         ),
     }
+}
+
+/// The two 32-byte seeds of the test harness's deterministic hybrid key.
+fn hybrid_seeds(seed: &[u8]) -> Vec<u8> {
+    let mut seeds = Vec::with_capacity(64);
+    seeds.extend_from_slice(seed);
+    seeds.extend(seed.iter().map(|byte| byte ^ 0xa5));
+    seeds
 }
 
 /// Registers the key a node started as `spec` signs with in the process's
@@ -1060,12 +1069,18 @@ fn register_node_identity(spec: &NodeSpec) -> Result<String, String> {
         KeyType::Secp256k1 => (::identity::KeyType::Secp256k1, SigningKeyType::Secp256k1),
         KeyType::Ed25519 => (::identity::KeyType::Ed25519, SigningKeyType::Ed25519),
         KeyType::MlDsa65 => (::identity::KeyType::MlDsa65, SigningKeyType::MlDsa65),
+        KeyType::Ed25519MlDsa65 => (
+            ::identity::KeyType::Ed25519MlDsa65,
+            SigningKeyType::Ed25519MlDsa65,
+        ),
     };
-    let raw = ::identity::RawIdentity::from_bytes(
-        key_type,
-        &crate::scenario::identity::node_private_key(seed),
-    )
-    .map_err(|error| error.to_string())?;
+    let key_bytes = if matches!(spec.signing.unwrap_or_default(), KeyType::Ed25519MlDsa65) {
+        hybrid_seeds(&crate::scenario::identity::node_private_key(seed))
+    } else {
+        crate::scenario::identity::node_private_key(seed).to_vec()
+    };
+    let raw = ::identity::RawIdentity::from_bytes(key_type, &key_bytes)
+        .map_err(|error| error.to_string())?;
     let did = ::identity::Identity::did(&raw)
         .map_err(|error| error.to_string())?
         .to_string();
@@ -1095,7 +1110,7 @@ fn go_node_key(spec: &NodeSpec) -> Option<crate::process::NodeKey> {
         defra_node::SigningKey::Secp256k1(key) => ("secp256k1", key),
         // Go's Ed25519 private key is the seed, then the public key.
         defra_node::SigningKey::Ed25519(pair) => ("ed25519", pair),
-        _ => unreachable!("a test node signs with secp256k1 or Ed25519"),
+        _ => unreachable!("a Go node signs with secp256k1 or Ed25519"),
     };
     Some(crate::process::NodeKey { key_type, raw })
 }
@@ -1115,7 +1130,12 @@ pub fn signer_public_key(spec: &NodeSpec) -> Option<(String, KeyType)> {
         // The seed, then the public key.
         defra_node::SigningKey::Ed25519(pair) => pair[32..].to_vec(),
         defra_node::SigningKey::MlDsa65(seed) => public(::identity::KeyType::MlDsa65, seed),
-        _ => unreachable!("a test node signs with secp256k1 or Ed25519"),
+        defra_node::SigningKey::Ed25519MlDsa65(seeds) => {
+            public(::identity::KeyType::Ed25519MlDsa65, seeds)
+        }
+        _ => unreachable!(
+            "a test node signs with secp256k1, Ed25519, ML-DSA-65 or Ed25519 + ML-DSA-65"
+        ),
     };
     Some((hex::encode(public), spec.signing.unwrap_or_default()))
 }

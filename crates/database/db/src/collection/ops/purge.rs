@@ -162,6 +162,7 @@ impl crate::database::DB {
         if targets.is_empty() {
             return Ok(0);
         }
+        self.invalidate_merged_composites_on_commit(txn)?;
 
         let se_prefix = DatastoreSE::collection_prefix(collection.collection_id());
         let mut se_iter = datastore
@@ -181,6 +182,7 @@ impl crate::database::DB {
             datastore.delete(&key).await.map_err(Error::from)?;
         }
 
+        let versions = register_versions(&systemstore, collection.collection_id()).await?;
         for (doc_short_id, canonical_doc_id, aliases) in &targets {
             let doc_short_id = *doc_short_id;
             // Index entries are keyed by the field values, so they go before
@@ -221,6 +223,8 @@ impl crate::database::DB {
                 )
                 .await?;
             }
+
+            delete_registers(&datastore, &versions, aliases.iter().cloned()).await?;
 
             crate::document_projection::project_document(
                 &(datastore),

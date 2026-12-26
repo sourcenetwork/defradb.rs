@@ -19,12 +19,13 @@ use crate::error::{crypto_error, unsupported_key_type};
 use crate::keys::bls::BlsPublicKey;
 use crate::keys::{
     ed25519::{Ed25519PrivateKey, Ed25519PublicKey},
+    hybrid::{Ed25519MlDsa65PrivateKey, Ed25519MlDsa65PublicKey},
     ml_dsa::{MlDsa65PrivateKey, MlDsa65PublicKey},
     secp256k1::{Secp256k1PrivateKey, Secp256k1PublicKey},
     secp256r1::{Secp256r1PrivateKey, Secp256r1PublicKey},
     PrivateKey,
 };
-use crate::types::{KeyType, AES_KEY_SIZE};
+use crate::types::{KeyType, AES_KEY_SIZE, ED25519_ML_DSA_65_PRIVATE_KEY_SIZE};
 
 /// Generate a new private key of the specified type
 ///
@@ -47,6 +48,15 @@ pub fn generate_key(key_type: KeyType) -> Result<Box<dyn PrivateKey>> {
                 .try_fill_bytes(seed.as_mut())
                 .map_err(|error| crypto_error(format!("key generation failed: {error}")))?;
             Ok(Box::new(MlDsa65PrivateKey::from_bytes(seed.as_ref())?))
+        }
+        KeyType::Ed25519MlDsa65 => {
+            let mut seeds = Zeroizing::new([0u8; ED25519_ML_DSA_65_PRIVATE_KEY_SIZE]);
+            SysRng
+                .try_fill_bytes(seeds.as_mut())
+                .map_err(|error| crypto_error(format!("key generation failed: {error}")))?;
+            Ok(Box::new(Ed25519MlDsa65PrivateKey::from_bytes(
+                seeds.as_ref(),
+            )?))
         }
         KeyType::Secp256k1 => {
             let key = generate_secp256k1()?;
@@ -191,6 +201,7 @@ pub fn private_key_from_bytes(key_type: KeyType, bytes: &[u8]) -> Result<Box<dyn
             Ok(Box::new(key))
         }
         KeyType::MlDsa65 => Ok(Box::new(MlDsa65PrivateKey::from_bytes(bytes)?)),
+        KeyType::Ed25519MlDsa65 => Ok(Box::new(Ed25519MlDsa65PrivateKey::from_bytes(bytes)?)),
         KeyType::Ed25519 => {
             let key = Ed25519PrivateKey::from_bytes(bytes)?;
             Ok(Box::new(key))
@@ -242,6 +253,7 @@ pub fn public_key_from_bytes(
             Ok(Box::new(key))
         }
         KeyType::MlDsa65 => Ok(Box::new(MlDsa65PublicKey::from_bytes(bytes)?)),
+        KeyType::Ed25519MlDsa65 => Ok(Box::new(Ed25519MlDsa65PublicKey::from_bytes(bytes)?)),
         #[cfg(not(target_arch = "wasm32"))]
         KeyType::Bls12381 => {
             let key = BlsPublicKey::from_bytes(bytes)?;

@@ -18,7 +18,7 @@ use db::AutoCommitMutator;
 use defra_core::block::{
     Block, CompositeDeltaPayload, CrdtDelta, Signature, SignatureHeader, SignatureType,
 };
-use defra_core::merge::{BlockMetadata, MergeHandler, MergeOutcome};
+use defra_core::merge::{BlockMetadata, MergeBlock, MergeHandler, MergeOutcome};
 use defra_core::signing::{set_signing_config, SigningConfig, SigningKeyType};
 use document::{DocID, Document, NormalValue};
 use identity::{Did, Identity as _};
@@ -658,6 +658,36 @@ impl Receiver {
                 BlockMetadata::normal(doc_id, &self.collection_id, creator, Some("peer"), false),
             )
             .await
+    }
+
+    /// Copies `documents` and everything they reach from `from`, then merges
+    /// them as one batch.
+    pub(crate) async fn receive_batch(
+        &self,
+        from: &Source,
+        documents: &[(String, Composite)],
+    ) -> Vec<MergeOutcome> {
+        let mut blocks = Vec::with_capacity(documents.len());
+        for (doc_id, composite) in documents {
+            self.copy_blocks(from, composite).await;
+            blocks.push(MergeBlock {
+                cid: composite.0,
+                block_data: composite.1.clone(),
+                doc_id: doc_id.clone(),
+                collection_id: self.collection_id.clone(),
+                creator: "did:key:z6MkCarrier".into(),
+                sender_peer: Some("peer".into()),
+                is_explicit_replicator: false,
+                explicit_replay_authorization: None,
+                verified_creator: None,
+            });
+        }
+        self.handler
+            .handle_block_batch(&blocks)
+            .await
+            .into_iter()
+            .map(|outcome| outcome.unwrap())
+            .collect()
     }
 
     async fn copy_blocks(&self, from: &Source, composite: &Composite) {

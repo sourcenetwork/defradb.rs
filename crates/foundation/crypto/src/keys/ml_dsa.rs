@@ -29,6 +29,11 @@ impl MlDsa65PrivateKey {
         };
         Ok(Self { key, public })
     }
+
+    /// The matching ML-DSA-65 public key.
+    pub fn to_public_key(&self) -> MlDsa65PublicKey {
+        self.public.clone()
+    }
 }
 
 impl Key for MlDsa65PrivateKey {
@@ -73,6 +78,7 @@ fn verified_signature_bytes(
 }
 
 /// A verifying key serialized as the 1952-byte FIPS 204 public key.
+#[derive(Clone)]
 pub struct MlDsa65PublicKey {
     key: VerifyingKey<MlDsa65>,
     bytes: EncodedVerifyingKey<MlDsa65>,

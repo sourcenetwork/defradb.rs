@@ -44,6 +44,8 @@ The model proves:
 | `word64Add_comm`, `word64Add_assoc` | Int64 counter accumulation is order-independent under wrapping addition. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `word64Add_not_idempotent` | Raw counter merge is not idempotent. Duplicate suppression is not local to `CounterField::merge`. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `appliedSet_merge_*` | The durable merged-CID/applied set is the idempotent layer used for duplicate suppression. | `crates/database/db/src/merge/merge_handler/field_ops.rs` |
+| `MergedCompositeGeneration.recorded_at_current_is_merged`, `late_record_preserves_hit`, `older_generation_is_stale`, `stale_entry_does_not_count`, `unrelated_entry_survives` | A merged-composite cache entry counts only at the document generation in which it was recorded; purge or truncate advancing the generation makes the old entry stale while a late older record keeps a newer entry and unrelated entries stay unchanged. The collection-block cache follows the same rules. | `crates/database/db/src/database/mod.rs`, `crates/database/db/src/merge/merge_handler/{collection,composite,mod}.rs` |
+| `PurgedRegister.resync_after_delete_takes_the_offer`, `surviving_register_wins`, `own_registers_are_covered`, `other_documents_are_untouched` | A purge deletes every field register of its document and none of another's, so the history a peer offers next decides the value; a register left behind would win over it. | `crates/engine/storage/src/keys/crdt.rs`, `crates/database/db/src/collection/ops/{mod,purge}.rs`, `crates/database/db/src/collection/ops/truncate/all.rs` |
 | `composite_merge_*` | Composite local state merges componentwise from the LWW and applied-set components. | `crates/building-blocks/crdt/src/stored.rs` |
 | `CrdtField.swap` / `two_converge` / `three_converge` | Generic reusable core (`DefraConvergence/CrdtField.lean`): for ANY commutative-associative merge, the fold is order-independent (replicas applying the same multiset converge). | — (field-agnostic) |
 | `CrdtField.dup_absorb` / `nonidem_has_dup_witness` | Idempotence is the dedup dividing line: idempotent ⇒ re-delivery-safe (no dedup); ¬idempotent ⇒ a duplicate changes the result (must dedup). | — |
@@ -96,6 +98,11 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 `#print axioms` status checked with Lean 4.18:
 
 - `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
+
+Ed25519 + ML-DSA-65 signatures (`HybridSignature`) and ML-DSA key surfaces (`MlDsaKeySurfaces`):
+
+- `HybridSignature.signing_input_is_domain_separated`, `hybrid_encodings_fit`: *(no axioms)*; `valid_hybrid_accepted`, `invalid_ed25519_half_refused`, `invalid_ml_dsa_65_half_refused`, `accepted_requires_both_halves`: `[propext]`. `lean_hybrid_signature_matches_rust` checks both halves of a Rust signature against Lean's signing input for a binary payload, checks the wire lengths and replays all four acceptance cases against the Rust verifier. This is a conformance test, not a proof of the primitives or of the Rust implementation for every input.
+- `mlDsaMarkerRoundTrip`, `mlDsaStoredLength`, `ed25519MlDsaMarkerRoundTrip`, `ed25519MlDsaStoredLength`, `mlDsaRemoteBounds`, `ed25519MlDsaRemoteBounds`: `[propext]`; `mlDsaRemoteOversized`, `ed25519MlDsaRemoteOversized`: *(no axioms)*. Keyring markers round-trip and remote signer limits fit the key and signature sizes.
 
 View ACP cleanup and action recovery:
 

@@ -17,11 +17,14 @@ fn go_verifiable_types_match_gos_verifier() {
 }
 
 /// Rust-only types. `BLSAugV1` is the Orbis ring extension;
-/// `ES256` covers secp256r1, including Secure Enclave keys.
+/// `ES256` covers secp256r1, including Secure Enclave keys. Go has no ML-DSA-65
+/// or Ed25519 + ML-DSA-65 keys.
 #[test]
 fn rust_only_types_are_not_go_verifiable() {
     assert!(!SignatureType::BLSAugV1.is_go_verifiable());
     assert!(!SignatureType::ES256.is_go_verifiable());
+    assert!(!SignatureType::MlDsa65.is_go_verifiable());
+    assert!(!SignatureType::Ed25519MlDsa65.is_go_verifiable());
 }
 
 /// Every variant is classified. A new signature type cannot be added without
@@ -34,6 +37,8 @@ fn every_signature_type_is_classified() {
         SignatureType::EdDSA,
         SignatureType::ES256,
         SignatureType::BLSAugV1,
+        SignatureType::MlDsa65,
+        SignatureType::Ed25519MlDsa65,
     ];
     let go_verifiable = all.iter().filter(|kind| kind.is_go_verifiable()).count();
 
@@ -41,7 +46,7 @@ fn every_signature_type_is_classified() {
         go_verifiable, 2,
         "exactly the two types Go maps to a key type are wire compatible"
     );
-    assert_eq!(all.len(), 4, "a new variant needs a decision in this test");
+    assert_eq!(all.len(), 6, "a new variant needs a decision in this test");
 }
 
 #[test]

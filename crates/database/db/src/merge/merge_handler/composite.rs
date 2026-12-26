@@ -4,6 +4,7 @@ use super::batch::{
 };
 use super::frame_source::FrameSource;
 use super::protected_update::Refusal;
+use super::replicator_grant::ReplicatorDecision;
 use super::*;
 use crate::merge::governance::{Deferral, GovernedFrame, Judgement, WaitKey};
 use crate::merge::replica::ReplicaStep;
@@ -194,13 +195,19 @@ impl DbMergeHandler {
         }
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
+        let grant_inputs = super::grant_input::inputs();
         let context = defra_core::RequestContext::default();
         loop {
-            let handler = self.with_retry_inputs(Arc::clone(&retry_inputs));
+            let handler = self
+                .with_retry_inputs(Arc::clone(&retry_inputs))
+                .with_grant_inputs(Arc::clone(&grant_inputs));
             match handler
                 .process_composite_fast(cid, block, payload, metadata, from_collection, depth)
                 .await
             {
+                Err(MergeError::NeedsGrantInput(request)) => {
+                    self.answer_grant_input(&grant_inputs, *request).await?;
+                }
                 Err(MergeError::NeedsInput(request)) => {
                     retry_inputs
                         .answer_wave(&request, |wave| {
@@ -228,7 +235,7 @@ impl DbMergeHandler {
         // hit here is the common case. Skip identity resolution and the
         // per-document guard for an already-merged block; the guarded re-check
         // below still covers the concurrent-first-delivery race.
-        if self.merged_composites.contains_key(cid) {
+        if self.has_merged_composite(cid) {
             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
         }
 
@@ -260,7 +267,9 @@ impl DbMergeHandler {
     }
 
     pub(crate) fn has_merged_composite(&self, cid: &Cid) -> bool {
-        self.merged_composites.contains_key(cid)
+        self.merged_composites
+            .get(cid)
+            .is_some_and(|merged| merged == self.db.merged_composite_generation())
     }
 
     fn has_batch_merged_composite(batch_merged: &CidSet, cid: &Cid) -> bool {
@@ -385,11 +394,33 @@ impl DbMergeHandler {
                         .await?;
                     let gated =
                         matches!(replica_step, ReplicaStep::Gate | ReplicaStep::Adopt { .. });
-                    if let Some(hook) = self.composite_merge_hook().filter(|_| gated) {
-                        if let Some(outcome) = hook
-                            .on_protected_composite(doc_id, collection.schema(), metadata, no_owner)
+                    if let Some(hook) = self.composite_merge_hook().filter(|hook| {
+                        gated && (!hook.supports_transactions() || !hook.uses_replicator_bypass())
+                    }) {
+                        let outcome = if hook.uses_replicator_bypass() {
+                            if collection.schema().policy.is_none()
+                                || metadata.allows_explicit_replay_for(collection.collection_id())
+                            {
+                                None
+                            } else {
+                                self.prepare_grant_fallback(
+                                    collection.schema(),
+                                    doc_id,
+                                    metadata,
+                                    no_owner,
+                                )
+                                .await?
+                            }
+                        } else {
+                            hook.on_protected_composite(
+                                doc_id,
+                                collection.schema(),
+                                metadata,
+                                no_owner,
+                            )
                             .await?
-                        {
+                        };
+                        if let Some(outcome) = outcome {
                             return Ok(CompositeMergePreparation::Complete(outcome));
                         }
                     }
@@ -642,7 +673,29 @@ impl DbMergeHandler {
         collection_lookup: Option<Collection>,
         replica: ReplicaStep,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        let mut checked = metadata.clone();
+        let metadata = &mut checked;
+        let merged_composite_generation = self.db.merged_composite_generation();
         let txn = self.db.new_txn(false).await?;
+        {
+            let systemstore = txn.systemstore()?;
+            if let Some(outcome) = self
+                .check_replicator_grant(
+                    &systemstore,
+                    ReplicatorDecision::new(
+                        collection_lookup.as_ref(),
+                        metadata,
+                        doc_id_str,
+                        block.states_no_owner(),
+                        &replica,
+                    ),
+                )
+                .await?
+            {
+                let _ = txn.force_discard();
+                return Ok(outcome);
+            }
+        }
         if let Some(collection) = collection_lookup.as_ref() {
             txn.validate_collection_schema_for_write(collection)
                 .await
@@ -728,8 +781,10 @@ impl DbMergeHandler {
                             drain_post_commit_actions(&txn, &pending_post_commit_actions)?;
                         txn.commit().await.map_err(MergeError::Database)?;
                         let merged_cids: Vec<_> = batch_merged.keys().collect();
-                        self.merged_composites
-                            .extend(merged_cids.iter().map(|merged| (*merged, ())));
+                        self.record_merged_composites(
+                            merged_composite_generation,
+                            merged_cids.iter().copied(),
+                        );
                         for merged in &merged_cids {
                             self.release_merged_composite(merged, None).await;
                         }
@@ -952,7 +1007,7 @@ impl DbMergeHandler {
                 self.best_effort_finalize_linked_field_blocks(&state.linked_field_cids)
                     .await;
 
-                self.merged_composites.insert(*cid, ());
+                self.record_merged_composites(merged_composite_generation, [*cid]);
                 self.release_merged_composite(cid, Some(block)).await;
 
                 tracing::info!(
@@ -1291,6 +1346,23 @@ impl DbMergeHandler {
         replica: ReplicaStep,
         reads: &mut super::block_reads::BlockReads,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        let mut checked = metadata.clone();
+        let metadata = &mut checked;
+        if let Some(outcome) = self
+            .check_replicator_grant(
+                systemstore,
+                ReplicatorDecision::new(
+                    collection_lookup.as_ref(),
+                    metadata,
+                    doc_id_str,
+                    block.states_no_owner(),
+                    &replica,
+                ),
+            )
+            .await?
+        {
+            return Ok(outcome);
+        }
         if let Some(collection) = collection_lookup.as_ref() {
             if collection.schema().chunk_of.is_some()
                 && payload.collection_version_id != collection.version_id()

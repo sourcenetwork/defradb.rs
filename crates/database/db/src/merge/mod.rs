@@ -8,6 +8,7 @@ mod gate_conformance_tests;
 pub mod governance;
 pub mod head_provider;
 pub mod merge_handler;
+mod owned_metadata;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pooled;
 #[cfg(feature = "p2p")]

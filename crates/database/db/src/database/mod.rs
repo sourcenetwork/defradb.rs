@@ -484,6 +484,13 @@ pub struct DB {
     /// `?Send`, so wrapping it in an `Arc` would be an `Arc` over a value that
     /// is neither `Send` nor `Sync`.
     merge_governance: regolith::sync::OnceCell<crate::merge::governance::MergeGovernance>,
+    /// Generation of the durable document state that the merge handler's
+    /// in-memory `merged_composites` cache describes. Purge and truncate
+    /// advance it when their deletion commits, so re-fetched blocks merge
+    /// again instead of matching a cache entry from before the deletion.
+    merged_composite_generation: Arc<AtomicU64>,
+    /// Advanced when a truncate deletes a collection's history.
+    merged_collection_generation: Arc<AtomicU64>,
     /// Which replicated documents this node registers with a remote ACP
     /// provider. Set once, before replication starts.
     replica_registration: regolith::sync::OnceCell<Arc<crate::merge::ReplicaRegistration>>,
@@ -686,6 +693,8 @@ impl DB {
             node_access_writes: regolith::sync::OnceCell::new(),
             dac_policies: regolith::sync::OnceCell::new(),
             merge_governance: regolith::sync::OnceCell::new(),
+            merged_composite_generation: Arc::new(AtomicU64::new(0)),
+            merged_collection_generation: Arc::new(AtomicU64::new(0)),
             replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),
@@ -1000,6 +1009,46 @@ impl DB {
         &self,
     ) -> Option<&Arc<dyn crate::merge::governance::LocalCommitRelease>> {
         self.local_commit_release.get()
+    }
+
+    /// The generation of document state that a merged-composite cache entry
+    /// describes.
+    pub(crate) fn merged_composite_generation(&self) -> u64 {
+        self.merged_composite_generation.load(Ordering::Acquire)
+    }
+
+    /// Make cached document composites from before a purge or truncate stale
+    /// immediately, and again once the deletion commits so a delayed
+    /// post-merge callback cannot reinsert an entry that predates it.
+    pub(crate) fn invalidate_merged_composites_on_commit(&self, txn: &DbTxn) -> Result<()> {
+        Self::advance_on_commit(txn, &self.merged_composite_generation)
+    }
+
+    /// The generation of collection history that a merged-collection cache
+    /// entry describes.
+    pub(crate) fn merged_collection_generation(&self) -> u64 {
+        self.merged_collection_generation.load(Ordering::Acquire)
+    }
+
+    /// Make cached collection blocks from before an unfiltered truncate
+    /// stale: it deletes the collection's history, so a peer may offer the
+    /// same blocks again.
+    pub(crate) fn invalidate_merged_collections_on_commit(&self, txn: &DbTxn) -> Result<()> {
+        Self::advance_on_commit(txn, &self.merged_collection_generation)
+    }
+
+    /// Advance `generation` now and again when `txn` commits. The commit
+    /// returns only after the second step, so the caller's next sync records
+    /// at the final generation.
+    fn advance_on_commit(txn: &DbTxn, generation: &Arc<AtomicU64>) -> Result<()> {
+        generation.fetch_add(1, Ordering::AcqRel);
+        let generation = Arc::clone(generation);
+        txn.on_commit(storage::corekv::OnCommit::OrderedAndWait(Box::new(
+            move || {
+                generation.fetch_add(1, Ordering::AcqRel);
+            },
+        )))?;
+        Ok(())
     }
 
     /// Install the replication broadcaster weakly so schema-driven derived
