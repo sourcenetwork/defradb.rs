@@ -77,6 +77,10 @@ pub enum Error {
     },
     #[error("stream deadline exceeded")]
     StreamDeadline,
+    #[error("stream code {code} is reserved; application codes start at {min}")]
+    ReservedStreamCode { code: u64, min: u64 },
+    #[error("stream code {code} is too large; application codes end at {max}")]
+    StreamCodeTooLarge { code: u64, max: u64 },
     #[error("connection closed")]
     ConnectionClosed {
         #[source]
