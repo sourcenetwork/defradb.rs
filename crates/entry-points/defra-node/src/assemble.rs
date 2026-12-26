@@ -56,6 +56,9 @@ pub(crate) struct Extras {
     pub stream_protocols: Vec<defra_pinc::StreamRegistration>,
     #[cfg(feature = "p2p")]
     pub local_links: Option<defra_pinc::LinkConfig>,
+    /// The HTTP server's request timeout, on a node that has one.
+    #[cfg(feature = "p2p")]
+    pub http_timeout: Option<std::time::Duration>,
     #[cfg(feature = "otel")]
     pub telemetry: Option<TelemetryHandle>,
 }
@@ -395,6 +398,7 @@ where
                 network.sibling(),
                 extras.stream_protocols,
                 extras.local_links,
+                extras.http_timeout,
                 persistence == crate::Persistence::Persistent,
             )
             .await
@@ -425,12 +429,6 @@ where
                 correlator: setup.manage_correlator.clone(),
                 query_correlator: setup.manage_query_correlator.clone(),
             });
-        // Only now, with NAC wired, does the node dial its bootstrap peers. A
-        // bootstrap peer that cannot be reached does not stop the node, as in
-        // Go: the node starts and the peer can be connected later.
-        if let Some(connect) = setup.connect_bootstrap.take() {
-            connect();
-        }
     }
 
     // Choose mutator: BroadcastMutator if P2P, AutoCommitMutator otherwise
@@ -716,6 +714,30 @@ where
 
     #[cfg(feature = "p2p")]
     let mut application_topics = None;
+    #[cfg(feature = "p2p")]
+    if let Some(setup) = p2p_setup.as_mut() {
+        setup
+            .rpc
+            .open(defra_p2p_adapter::rpc::RpcService {
+                database: database.clone(),
+                executor: runner.clone(),
+                client: Arc::new(db::DbClient::new(
+                    registry.clone(),
+                    document_acp.clone(),
+                    query_limits,
+                )),
+                local_peer_id: setup.local_peer_id.clone(),
+                signed_writes_only: remote_acp,
+            })
+            .await;
+        // Only now, with NAC wired and the node able to serve them, does the
+        // node dial its bootstrap peers. A bootstrap peer that cannot be
+        // reached does not stop the node, as in Go: the node starts and the
+        // peer can be connected later.
+        if let Some(connect) = setup.connect_bootstrap.take() {
+            connect();
+        }
+    }
     #[cfg(feature = "p2p")]
     let p2p = p2p_setup.map(|setup| {
         application_topics = setup.application_topics;

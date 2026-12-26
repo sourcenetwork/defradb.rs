@@ -14,7 +14,7 @@ car-backup = ["db/car-backup"]
 http2 = ["defra-http?/http2", "net/http2"]
 # The managed P2P system (transport kind, push options, KMS) without a transport:
 # what FFI needs on a node with no network. Every transport feature implies it.
-managed-p2p = ["dep:defra-p2p-adapter", "dep:kms", "dep:blockstore"]
+managed-p2p = ["dep:futures", "dep:defra-p2p-adapter", "dep:kms", "dep:blockstore"]
 # P2P replication over pinc. Implies native.
 p2p = [
     "native",

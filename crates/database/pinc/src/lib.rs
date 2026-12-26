@@ -122,9 +122,9 @@ pub use protocol_stream::{
 };
 pub use services::{Priority, ALPN_MUX};
 pub use stream_protocols::{
-    InboundStream, ProtocolRequest, StreamHandler, StreamProtocol, StreamRegistration,
-    DEFAULT_MAX_STREAMS_PER_PEER, MAX_STREAMS_PER_CONNECTION, MAX_STREAM_DEADLINE,
-    RESERVED_TAG_PREFIX,
+    DefraProtocol, DefraRegistration, InboundStream, ProtocolRequest, StreamHandler,
+    StreamProtocol, StreamRegistration, DEFAULT_MAX_STREAMS_PER_PEER, MAX_STREAMS_PER_CONNECTION,
+    MAX_STREAM_DEADLINE, RESERVED_TAG_PREFIXES, RPC_MAX_MESSAGE,
 };
 pub use token::PincResponseToken;
 

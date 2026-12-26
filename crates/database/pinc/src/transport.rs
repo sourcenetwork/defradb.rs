@@ -35,7 +35,7 @@ use super::fetch_stats::FetchStats;
 use super::identity::PincIdentity;
 use super::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
 use super::services;
-use super::stream_protocols::StreamProtocol;
+use super::stream_protocols::{DefraProtocol, StreamProtocol, MAX_STREAM_DEADLINE};
 use super::token::PincResponseToken;
 use super::topics::{PublishCounters, PublishStats};
 use super::wire;
@@ -128,10 +128,33 @@ impl PincTransport {
         protocol: &StreamProtocol,
         request: Vec<u8>,
     ) -> PincResult<(ProtocolSendStream, ProtocolRecvStream)> {
+        protocol.validate()?;
+        self.open(peer_id, addrs, *protocol, request).await
+    }
+
+    /// [`open_stream`](Self::open_stream) for a protocol of Defra's own.
+    pub async fn open_defra_stream(
+        &self,
+        peer_id: &PeerId,
+        addrs: Vec<PeerAddr>,
+        protocol: DefraProtocol,
+        request: Vec<u8>,
+    ) -> PincResult<(ProtocolSendStream, ProtocolRecvStream)> {
+        let protocol = protocol.protocol(MAX_STREAM_DEADLINE);
+        self.open(peer_id, addrs, protocol, request).await
+    }
+
+    async fn open(
+        &self,
+        peer_id: &PeerId,
+        addrs: Vec<PeerAddr>,
+        protocol: StreamProtocol,
+        request: Vec<u8>,
+    ) -> PincResult<(ProtocolSendStream, ProtocolRecvStream)> {
         self.send_command(|reply| Command::OpenStream {
             peer_id: peer_id.clone(),
             addrs,
-            protocol: *protocol,
+            protocol,
             request,
             reply,
         })

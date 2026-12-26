@@ -943,6 +943,13 @@ impl NodeBuilder {
             stream_protocols: std::mem::take(&mut self.stream_protocols),
             #[cfg(feature = "p2p")]
             local_links: self.local_links.take(),
+            #[cfg(all(feature = "p2p", feature = "http"))]
+            // In whole seconds, as the HTTP server takes it.
+            http_timeout: self.http_config.as_ref().map(|http| {
+                std::time::Duration::from_secs(crate::timeout_secs(http.request_timeout))
+            }),
+            #[cfg(all(feature = "p2p", not(feature = "http")))]
+            http_timeout: None,
             #[cfg(feature = "otel")]
             telemetry: self.telemetry_handle.take(),
         };

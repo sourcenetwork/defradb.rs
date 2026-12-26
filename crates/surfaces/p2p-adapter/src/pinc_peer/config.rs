@@ -43,6 +43,8 @@ pub struct PincPeerConfig {
     /// How often the governance sweep judges again what nothing else
     /// released.
     pub governance_sweep_interval: std::time::Duration,
+    /// How long a call to the node API a peer sends may last.
+    pub rpc_deadline: std::time::Duration,
 }
 
 impl PincPeerConfig {
@@ -67,6 +69,7 @@ impl PincPeerConfig {
             replicator_push_options: None,
             replicator_change_gate: None,
             governance_sweep_interval: db::merge::governance::SWEEP_INTERVAL,
+            rpc_deadline: crate::rpc::DEFAULT_CALL_DEADLINE,
         }
     }
 }

@@ -59,6 +59,13 @@ impl Edge {
         permit
     }
 
+    /// Counts work that runs elsewhere as admitted through this handle until
+    /// the guard drops, so a drain waits for it. `None` once this handle
+    /// stopped accepting.
+    pub fn hold(&self) -> Option<Held> {
+        self.admit().map(|permit| Held { _permit: permit })
+    }
+
     /// Runs `future` as a network task. A panic in it fails only its own
     /// completion.
     pub fn spawn<F>(&self, future: F) -> Task<F::Output>
@@ -278,6 +285,11 @@ impl fmt::Debug for Edge {
             .field("stats", &self.stats())
             .finish()
     }
+}
+
+/// Work [`Edge::hold`] admitted, in flight until this drops.
+pub struct Held {
+    _permit: Permit,
 }
 
 /// One component's share of the runtime: its work is admitted through its

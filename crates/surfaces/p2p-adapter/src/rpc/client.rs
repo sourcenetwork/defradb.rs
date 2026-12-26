@@ -1,0 +1,404 @@
+//! Runs operations of the node API on a peer.
+#![cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "a call to a peer fails as `CallError` says, which its caller matches on; the crate's own `Result` carries the errors of its P2P operations"
+    )
+)]
+
+use std::time::Duration;
+
+use defra_core::TxnId;
+use defra_pinc::{
+    DefraProtocol, PincTransport, RESET_BUSY, RESET_MESSAGE_TOO_LARGE, RESET_STALLED,
+    RESET_UNKNOWN_SERVICE,
+};
+use p2p::transport::{PeerAddr, PeerId};
+use query::executor::{QueryRequest, QueryResponse};
+use query::txn::WriteOutcome;
+use serde::Deserialize;
+
+use super::frame::{self, Call, Failure, FrameError, Operation, Reply, VERSION};
+
+/// How long a peer that sent its whole answer has to end the stream.
+const LAST_READ: Duration = Duration::from_secs(1);
+
+/// Why an operation on a peer gave no result.
+#[derive(Debug, thiserror::Error)]
+pub enum CallError {
+    /// The peer answered with a failure.
+    #[error(transparent)]
+    Refused(Failure),
+    /// The call was not sent.
+    #[error(transparent)]
+    NotSent(FrameError),
+    /// The peer ran nothing.
+    #[error("peer {peer} is busy: too many open requests")]
+    Busy { peer: String },
+    /// No answer came. For a write, `outcome` says whether the peer may have
+    /// run it: `aborted` when the call never reached what runs it.
+    #[error("no answer from peer {peer}: {reason}")]
+    NoAnswer {
+        peer: String,
+        reason: String,
+        outcome: Option<WriteOutcome>,
+    },
+}
+
+#[derive(Deserialize)]
+struct Begun {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct Outcome {
+    outcome: String,
+}
+
+/// A client of the node API of one peer, acting as the identity in its token.
+/// It never sends an operation twice.
+#[derive(Clone)]
+pub struct RpcClient {
+    transport: PincTransport,
+    peer: PeerId,
+    addrs: Vec<PeerAddr>,
+    token: Option<String>,
+}
+
+impl RpcClient {
+    /// `addrs` are dialed when the nodes share no connection. `token` names
+    /// the peer's ID as its audience; without one the calls are anonymous.
+    pub fn new(
+        transport: PincTransport,
+        peer: PeerId,
+        addrs: Vec<PeerAddr>,
+        token: Option<String>,
+    ) -> Self {
+        Self {
+            transport,
+            peer,
+            addrs,
+            token,
+        }
+    }
+
+    /// Runs `request` on the peer, in the peer's transaction `txn` when it
+    /// names one. A GraphQL error is in the response, as over HTTP.
+    pub async fn execute(
+        &self,
+        request: QueryRequest,
+        txn: Option<TxnId>,
+    ) -> Result<QueryResponse, CallError> {
+        let enable_signing = request.context.signing_override();
+        let operation = Operation::Graphql {
+            query: request.query,
+            operation_name: request.operation_name,
+            variables: request.variables,
+            enable_signing,
+        };
+        self.json(txn, operation).await
+    }
+
+    pub async fn begin_transaction(&self, read_only: bool) -> Result<TxnId, CallError> {
+        let begun: Begun = self
+            .json(None, Operation::BeginTransaction { read_only })
+            .await?;
+        begun
+            .id
+            .to_string()
+            .parse()
+            .map_err(|_| self.no_answer("the transaction id is invalid", None))
+    }
+
+    pub async fn commit_transaction(&self, txn: TxnId) -> Result<(), CallError> {
+        self.call(Some(txn), Operation::CommitTransaction)
+            .await
+            .map(drop)
+    }
+
+    pub async fn discard_transaction(&self, txn: TxnId) -> Result<(), CallError> {
+        self.call(Some(txn), Operation::DiscardTransaction)
+            .await
+            .map(drop)
+    }
+
+    /// What became of transaction `txn`, as the HTTP API names it.
+    pub async fn transaction_outcome(&self, txn: TxnId) -> Result<String, CallError> {
+        let outcome: Outcome = self.json(Some(txn), Operation::TransactionOutcome).await?;
+        Ok(outcome.outcome)
+    }
+
+    async fn json<T>(&self, txn: Option<TxnId>, operation: Operation) -> Result<T, CallError>
+    where
+        T: serde::de::DeserializeOwned,
+    {
+        let may_write = operation.may_write();
+        let body = self.call(txn, operation).await?;
+        serde_json::from_slice(&body).map_err(|error| self.no_answer(error, undecided(may_write)))
+    }
+
+    /// Sends one operation and reads its whole answer, or the reason there is
+    /// none.
+    pub async fn call(
+        &self,
+        txn: Option<TxnId>,
+        operation: Operation,
+    ) -> Result<Vec<u8>, CallError> {
+        let may_write = operation.may_write();
+        let call = Call {
+            version: VERSION,
+            token: self.token.clone(),
+            txn: txn.map(|txn| txn.to_string()),
+            operation,
+        };
+        let body = call.encode().map_err(CallError::NotSent)?;
+        let addrs = self.addrs.clone();
+        let (mut send, mut recv) = self
+            .transport
+            .open_defra_stream(&self.peer, addrs, DefraProtocol::Rpc, body)
+            .await
+            .map_err(|error| match error {
+                error if is_reset(&error, RESET_BUSY) => self.busy(),
+                // Lost with the connection, which may have carried the call.
+                error @ (defra_pinc::Error::ConnectionClosed { .. }
+                | defra_pinc::Error::P2p(p2p::Error::ChannelReceive)) => {
+                    self.no_answer(error, undecided(may_write))
+                }
+                // The whole call was never handed over, so nothing ran it.
+                error => self.no_answer(error, may_write.then_some(WriteOutcome::Aborted)),
+            })?;
+        // A peer that already stopped the stream still sent its answer.
+        let ended = send.finish().await;
+        let mut result = Vec::new();
+        let mut chunked = false;
+        let answer = loop {
+            let reply = frame::read(&mut recv)
+                .await
+                .map_err(|error| match (&ended, error) {
+                    (Err(error), _) if is_reset(error, RESET_BUSY) => self.busy(),
+                    (_, error) => self.lost(error, may_write),
+                })?;
+            match reply {
+                Reply::Ok(body) if !chunked => break Ok(body.into_vec()),
+                Reply::Chunk(chunk) => {
+                    chunked = true;
+                    result.extend_from_slice(&chunk);
+                }
+                Reply::End if chunked => break Ok(result),
+                Reply::Error(failure) if !chunked => break Err(CallError::Refused(failure)),
+                Reply::Ok(_) | Reply::End | Reply::Error(_) => {
+                    return Err(self.no_answer("a malformed result", undecided(may_write)))
+                }
+            }
+        };
+        // Leaving before the end would tell the peer its answer was not taken.
+        // One that never ends the stream does not hold the answer back.
+        let _ = p2p::rt::time::timeout(LAST_READ, recv.read_to_end(0)).await;
+        answer
+    }
+
+    fn lost(&self, error: FrameError, may_write: bool) -> CallError {
+        if matches!(&error, FrameError::Stream(error) if is_reset(error, RESET_BUSY)) {
+            return self.busy();
+        }
+        let code = match &error {
+            FrameError::Stream(defra_pinc::Error::StreamReset { code, .. }) => Some(*code),
+            _ => None,
+        };
+        let outcome = lost_outcome(code, may_write);
+        self.no_answer(error, outcome)
+    }
+
+    fn busy(&self) -> CallError {
+        CallError::Busy {
+            peer: self.peer.to_string(),
+        }
+    }
+
+    fn no_answer(
+        &self,
+        reason: impl std::fmt::Display,
+        outcome: Option<WriteOutcome>,
+    ) -> CallError {
+        CallError::NoAnswer {
+            peer: self.peer.to_string(),
+            reason: reason.to_string(),
+            outcome,
+        }
+    }
+}
+
+fn is_reset(error: &defra_pinc::Error, reset: u64) -> bool {
+    matches!(error, defra_pinc::Error::StreamReset { code, .. } if *code == reset)
+}
+
+/// What is known of an operation whose stream ended without an answer, reset
+/// with `code` when the peer did that.
+fn lost_outcome(code: Option<u64>, may_write: bool) -> Option<WriteOutcome> {
+    match code {
+        // The peer resets with these before it runs anything.
+        Some(RESET_UNKNOWN_SERVICE | RESET_MESSAGE_TOO_LARGE | RESET_STALLED) => {
+            may_write.then_some(WriteOutcome::Aborted)
+        }
+        _ => undecided(may_write),
+    }
+}
+
+/// What is known of an operation that may have run.
+fn undecided(may_write: bool) -> Option<WriteOutcome> {
+    may_write.then_some(WriteOutcome::Indeterminate)
+}
+
+#[cfg(test)]
+mod tests {
+    use p2p::P2PTransport;
+
+    use super::*;
+
+    /// Only a reset the peer sends before it runs anything rules a write out;
+    /// one that cut a running call leaves it undecided.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.lost_answer")]
+    fn a_cut_stream_rules_a_write_out_only_when_nothing_ran() {
+        for (code, outcome) in [
+            (Some(RESET_UNKNOWN_SERVICE), WriteOutcome::Aborted),
+            (Some(RESET_MESSAGE_TOO_LARGE), WriteOutcome::Aborted),
+            (Some(RESET_STALLED), WriteOutcome::Aborted),
+            (
+                Some(defra_pinc::RESET_CANCELLED),
+                WriteOutcome::Indeterminate,
+            ),
+            (None, WriteOutcome::Indeterminate),
+        ] {
+            assert_eq!(lost_outcome(code, true), Some(outcome), "{code:?}");
+            assert_eq!(lost_outcome(code, false), None);
+        }
+    }
+
+    /// Takes every call, says so, and gives no answer: it leaves at once, or
+    /// stays until its deadline.
+    struct NoAnswers {
+        stays: bool,
+        taken: nuclei::sync::mpsc::Sender<Vec<u8>>,
+    }
+
+    #[async_trait::async_trait]
+    impl defra_pinc::StreamHandler for NoAnswers {
+        async fn handle(&self, stream: &mut defra_pinc::InboundStream) {
+            self.taken.try_send(stream.request.to_vec()).unwrap();
+            if self.stays {
+                std::future::pending().await
+            }
+        }
+    }
+
+    async fn endpoint(defra_protocols: Vec<defra_pinc::DefraRegistration>) -> PincTransport {
+        let config = defra_pinc::PincEndpointConfig {
+            defra_protocols,
+            ..defra_pinc::PincEndpointConfig::new(
+                defra_pinc::generate_seed().unwrap(),
+                (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+            )
+        };
+        let edge = edge::testing::edge();
+        defra_pinc::spawn_endpoint(config, edge).await.unwrap().0
+    }
+
+    /// A client of a node that takes calls and answers none of them, and what
+    /// that node took.
+    async fn unanswered(
+        stays: bool,
+        deadline: Duration,
+    ) -> (RpcClient, nuclei::sync::mpsc::Receiver<Vec<u8>>) {
+        let (taken, calls) = nuclei::sync::mpsc::channel(64);
+        let target = endpoint(vec![defra_pinc::DefraRegistration {
+            protocol: DefraProtocol::Rpc,
+            deadline,
+            handler: std::sync::Arc::new(NoAnswers { stays, taken }),
+        }])
+        .await;
+        let addrs = target.listen_addresses().await.unwrap();
+        let peer = target.local_peer_id().clone();
+        (
+            RpcClient::new(endpoint(Vec::new()).await, peer, addrs, None),
+            calls,
+        )
+    }
+
+    async fn took(calls: &mut nuclei::sync::mpsc::Receiver<Vec<u8>>) {
+        p2p::rt::time::timeout(LONG / 3, calls.recv())
+            .await
+            .expect("the peer takes the call in time")
+            .expect("the peer took the call");
+    }
+
+    const ADD: &str = "mutation { add_Users(input: []) { _docID } }";
+    const LONG: Duration = Duration::from_secs(30);
+
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.lost_answer")]
+    fn a_write_the_peer_took_and_did_not_answer_is_sent_once() {
+        let run = edge::testing::edge().block_on(async {
+            let (client, mut calls) = unanswered(false, LONG).await;
+            let error = client.execute(QueryRequest::new(ADD), None).await;
+            assert!(
+                matches!(
+                    &error,
+                    Err(CallError::NoAnswer {
+                        outcome: Some(WriteOutcome::Indeterminate),
+                        ..
+                    })
+                ),
+                "{error:?}"
+            );
+            took(&mut calls).await;
+            assert!(calls.try_recv().is_err(), "the write was sent again");
+        });
+        run.unwrap();
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.limits")]
+    fn a_call_past_a_peers_places_is_told_the_peer_is_busy() {
+        let run = edge::testing::edge().block_on(async {
+            let (client, mut calls) = unanswered(true, LONG).await;
+            let mut held = Vec::new();
+            for _ in 0..32 {
+                let client = client.clone();
+                held.push(edge::testing::edge().spawn(async move {
+                    let _ = client.execute(QueryRequest::new(ADD), None).await;
+                }));
+                took(&mut calls).await;
+            }
+            let error = client.execute(QueryRequest::new(ADD), None).await;
+            let error = error.unwrap_err().to_string();
+            assert!(
+                error.ends_with(" is busy: too many open requests"),
+                "{error}"
+            );
+            assert!(calls.try_recv().is_err(), "a refused call runs nothing");
+            assert_eq!(telemetry::p2p_rpc_streams_refused_count(), 1);
+            held.iter().for_each(edge::Task::abort);
+        });
+        run.unwrap();
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.limits")]
+    fn a_call_ends_at_its_deadline() {
+        let run = edge::testing::edge().block_on(async {
+            let (client, mut calls) = unanswered(true, Duration::from_millis(50)).await;
+            let call = client.execute(QueryRequest::new(ADD), None);
+            let error = p2p::rt::time::timeout(LONG / 3, call)
+                .await
+                .expect("the peer ends the call");
+            assert!(
+                matches!(error, Err(CallError::NoAnswer { .. })),
+                "{error:?}"
+            );
+            took(&mut calls).await;
+        });
+        run.unwrap();
+    }
+}

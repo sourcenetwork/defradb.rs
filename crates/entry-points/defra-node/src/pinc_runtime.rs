@@ -22,6 +22,7 @@ pub(crate) async fn setup_pinc<S>(
     scope: edge::Scope,
     stream_protocols: Vec<defra_pinc::StreamRegistration>,
     local_links: Option<defra_pinc::LinkConfig>,
+    http_timeout: Option<std::time::Duration>,
     persistent: bool,
 ) -> Result<P2PSetup>
 where
@@ -61,6 +62,7 @@ where
     endpoint.stream_protocols = stream_protocols;
     endpoint.links = local_links;
     let mut peer_config = PincPeerConfig::new(endpoint, document_acp, scope.edge().clone());
+    peer_config.rpc_deadline = defra_p2p_adapter::rpc::call_deadline(http_timeout);
     peer_config.strict_replicated_doc_access = strict_replicated_doc_access;
     peer_config.sync = config.sync.sync_config();
     peer_config.governance_sweep_interval = config.sync.governance_sweep_interval;
@@ -157,6 +159,7 @@ where
         manage_controller: Arc::clone(&peer.ops),
         manage_correlator: peer.manage.correlator.clone(),
         manage_query_correlator: peer.manage.query_correlator.clone(),
+        rpc: peer.rpc.clone(),
         connect_bootstrap: Some(connect_bootstrap),
         application_topics,
     })

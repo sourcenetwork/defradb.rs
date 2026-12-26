@@ -245,7 +245,10 @@ async fn run(
     fetch_stats: Arc<FetchStats>,
 ) {
     let built = async {
-        let stream_protocols = StreamProtocols::new(config.stream_protocols.clone())?;
+        let stream_protocols = StreamProtocols::new(
+            config.stream_protocols.clone(),
+            config.defra_protocols.clone(),
+        )?;
         let socket = nuclei::Handle::<std::net::UdpSocket>::bind(config.bind)
             .await
             .map_err(|source| PincError::Bind {

@@ -17,12 +17,13 @@ use p2p::transport::PeerId;
 
 use super::inbound_budget::{peer_share_bytes, InboundLease};
 use super::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
-use super::services::{self, Priority, Service};
+use super::services::{Priority, Service};
 use super::Result;
 
-/// Every Defra stream tag starts with this, so a tag Defra adds later cannot
-/// take an embedder's.
-pub const RESERVED_TAG_PREFIX: &[u8] = b"/defra-pinc/";
+/// Every Defra stream tag starts with one of these, so a tag Defra adds later
+/// cannot take an embedder's.
+pub const RESERVED_TAG_PREFIXES: [&[u8]; 3] =
+    [b"/defra-pinc/", b"/defra/rpc/", b"/defra/rpc-stream/"];
 
 /// The longest [`StreamProtocol::deadline`] accepted. A stream served for
 /// longer than a day has, for every purpose, no deadline.
@@ -30,6 +31,45 @@ pub const MAX_STREAM_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The default for [`StreamProtocol::max_streams_per_peer`].
 pub const DEFAULT_MAX_STREAMS_PER_PEER: usize = 16;
+
+/// The largest message of the P2P RPC, in bytes.
+pub const RPC_MAX_MESSAGE: usize = 16 * 1024 * 1024;
+
+/// A stream protocol of Defra's own that a crate above this one serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefraProtocol {
+    /// Operations of the node API with one answer.
+    Rpc,
+}
+
+impl DefraProtocol {
+    /// The most streams all peers together may hold open at once.
+    const fn max_streams(self) -> usize {
+        match self {
+            Self::Rpc => 1024,
+        }
+    }
+
+    /// The protocol as it is served and opened. An opener's deadline is not
+    /// sent.
+    pub(super) const fn protocol(self, deadline: Duration) -> StreamProtocol {
+        match self {
+            Self::Rpc => {
+                StreamProtocol::new(b"/defra/rpc/0.1", Priority::Sync, RPC_MAX_MESSAGE, deadline)
+                    .with_max_streams_per_peer(32)
+            }
+        }
+    }
+}
+
+/// A protocol of Defra's own and what serves it here.
+#[derive(Clone)]
+pub struct DefraRegistration {
+    pub protocol: DefraProtocol,
+    /// See [`StreamProtocol::deadline`].
+    pub deadline: Duration,
+    pub handler: Arc<dyn StreamHandler>,
+}
 
 /// The most peer-opened streams one connection may have open at once,
 /// Defra's own included. The endpoint applies this as its pinc session stream
@@ -86,7 +126,7 @@ pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamProtocol {
     /// Names the protocol in a stream's first frame: 1 to 64 bytes, not
-    /// starting with [`RESERVED_TAG_PREFIX`].
+    /// starting with one of [`RESERVED_TAG_PREFIXES`].
     pub tag: &'static [u8],
     /// The inbound budget the request is admitted under, and the priority
     /// the stream is sent at both ways.
@@ -131,26 +171,39 @@ impl StreamProtocol {
 
     /// Refuses a protocol no node could serve as declared.
     pub fn validate(&self) -> Result<()> {
+        self.validate_tag()?;
+        self.validate_limits()
+    }
+
+    fn refuse(&self, reason: String) -> Result<()> {
         let tag = String::from_utf8_lossy(self.tag);
-        let refuse = |reason: String| {
-            Err(p2p::Error::InvalidConfig(format!("stream protocol {tag:?} {reason}")).into())
-        };
+        Err(p2p::Error::InvalidConfig(format!("stream protocol {tag:?} {reason}")).into())
+    }
+
+    fn validate_tag(&self) -> Result<()> {
         if self.tag.is_empty() || self.tag.len() > pinc::MAX_TAG {
-            return refuse(format!(
+            return self.refuse(format!(
                 "has a tag of {} bytes; a tag is 1 to {} bytes",
                 self.tag.len(),
                 pinc::MAX_TAG
             ));
         }
-        if self.tag.starts_with(RESERVED_TAG_PREFIX) || services::lookup(self.tag).is_some() {
-            return refuse(format!(
+        if let Some(prefix) = RESERVED_TAG_PREFIXES
+            .iter()
+            .find(|prefix| self.tag.starts_with(prefix))
+        {
+            return self.refuse(format!(
                 "is in Defra's reserved {} namespace",
-                String::from_utf8_lossy(RESERVED_TAG_PREFIX)
+                String::from_utf8_lossy(prefix)
             ));
         }
+        Ok(())
+    }
+
+    fn validate_limits(&self) -> Result<()> {
         let share = peer_share_bytes(self.priority);
         if self.max_message > share {
-            return refuse(format!(
+            return self.refuse(format!(
                 "accepts requests of up to {} bytes, but one peer may hold at most {share} bytes at \
                  {} priority",
                 self.max_message,
@@ -158,10 +211,11 @@ impl StreamProtocol {
             ));
         }
         if self.max_streams_per_peer == 0 {
-            return refuse("allows no concurrent streams per peer; the limit is at least 1".into());
+            return self
+                .refuse("allows no concurrent streams per peer; the limit is at least 1".into());
         }
         if self.deadline.is_zero() || self.deadline > MAX_STREAM_DEADLINE {
-            return refuse(format!(
+            return self.refuse(format!(
                 "has a deadline of {:?}; a deadline is more than zero and at most {:?}",
                 self.deadline, MAX_STREAM_DEADLINE
             ));
@@ -280,12 +334,33 @@ pub(super) struct Registered {
     pub(super) service: Service,
     pub(super) handler: Arc<dyn StreamHandler>,
     streams: ProtocolStreams,
+    /// Counts the streams of every peer together; only Defra's own protocols
+    /// bound them.
+    total: Option<(Arc<StreamCount>, usize)>,
 }
 
 impl Registered {
+    /// A place for one more stream of `peer`: in the peer's count, then in the
+    /// count of all peers. A refused place gives the first one back.
     pub(super) fn acquire_stream(&self, peer: &PeerId) -> Option<ProtocolStreamLease> {
-        self.streams
-            .acquire(peer, self.protocol.max_streams_per_peer)
+        let peer = self
+            .streams
+            .count(peer)
+            .take(self.protocol.max_streams_per_peer)?;
+        let total = match &self.total {
+            Some((count, limit)) => Some(Arc::clone(count).take(*limit)?),
+            None => None,
+        };
+        Some(ProtocolStreamLease {
+            _peer: peer,
+            _total: total,
+        })
+    }
+
+    /// Whether the protocol is one of [`DefraProtocol`]'s.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn is_defra(&self) -> bool {
+        self.total.is_some()
     }
 }
 
@@ -304,37 +379,33 @@ impl StreamCount {
             active: AtomicUsize::new(0),
         }
     }
+
+    fn take(self: Arc<Self>, limit: usize) -> Option<StreamPlace> {
+        self.active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+                (active < limit).then_some(active + 1)
+            })
+            .ok()?;
+        Some(StreamPlace(self))
+    }
+}
+
+/// One stream's place in a count, given back when dropped.
+struct StreamPlace(Arc<StreamCount>);
+
+impl Drop for StreamPlace {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// A stream slot held for one peer and protocol until its handler returns.
 pub(super) struct ProtocolStreamLease {
-    count: Arc<StreamCount>,
-}
-
-impl Drop for ProtocolStreamLease {
-    fn drop(&mut self) {
-        self.count.active.fetch_sub(1, Ordering::AcqRel);
-    }
+    _peer: StreamPlace,
+    _total: Option<StreamPlace>,
 }
 
 impl ProtocolStreams {
-    fn acquire(&self, peer: &PeerId, limit: usize) -> Option<ProtocolStreamLease> {
-        let count = self.count(peer);
-        loop {
-            let active = count.active.load(Ordering::Acquire);
-            if active >= limit {
-                return None;
-            }
-            if count
-                .active
-                .compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Some(ProtocolStreamLease { count });
-            }
-        }
-    }
-
     fn count(&self, peer: &PeerId) -> Arc<StreamCount> {
         let mut fresh = None;
         loop {
@@ -363,24 +434,52 @@ impl ProtocolStreams {
 #[derive(Clone, Default)]
 pub(super) struct StreamProtocols(Arc<[Registered]>);
 
+fn refuse_a_second(registered: &[Registered], tag: &[u8]) -> Result<()> {
+    if registered.iter().any(|r| r.protocol.tag == tag) {
+        return Err(p2p::Error::InvalidConfig(format!(
+            "stream protocol {:?} is registered twice",
+            String::from_utf8_lossy(tag)
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 impl StreamProtocols {
-    /// Refuses an invalid protocol and a tag registered twice.
-    pub(super) fn new(protocols: Vec<StreamRegistration>) -> Result<Self> {
-        let mut registered: Vec<Registered> = Vec::with_capacity(protocols.len());
+    /// The embedder's `protocols` beside `defra`, Defra's own. Refuses an
+    /// invalid protocol and a tag registered twice.
+    pub(super) fn new(
+        protocols: Vec<StreamRegistration>,
+        defra: Vec<DefraRegistration>,
+    ) -> Result<Self> {
+        let mut registered: Vec<Registered> = Vec::with_capacity(protocols.len() + defra.len());
         for (protocol, handler) in protocols {
             protocol.validate()?;
-            if registered.iter().any(|r| r.protocol.tag == protocol.tag) {
-                return Err(p2p::Error::InvalidConfig(format!(
-                    "stream protocol {:?} is registered twice",
-                    String::from_utf8_lossy(protocol.tag)
-                ))
-                .into());
-            }
+            refuse_a_second(&registered, protocol.tag)?;
             registered.push(Registered {
                 service: protocol.service(),
                 protocol,
                 handler,
                 streams: ProtocolStreams::default(),
+                total: None,
+            });
+        }
+        // No embedder's tag can be one of these: theirs are never reserved.
+        for DefraRegistration {
+            protocol: defra,
+            deadline,
+            handler,
+        } in defra
+        {
+            let protocol = defra.protocol(deadline);
+            protocol.validate_limits()?;
+            refuse_a_second(&registered, protocol.tag)?;
+            registered.push(Registered {
+                service: protocol.service(),
+                protocol,
+                handler,
+                streams: ProtocolStreams::default(),
+                total: Some((Arc::new(StreamCount::new()), defra.max_streams())),
             });
         }
         Ok(Self(registered.into()))
@@ -419,17 +518,75 @@ mod tests {
                 .iter()
                 .map(|p| (*p, Arc::new(Nothing) as Arc<dyn StreamHandler>))
                 .collect(),
+            Vec::new(),
         )
     }
 
     #[test]
     #[mantra_macros::req_test("defra.stream_protocols.registration")]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.protocol")]
     fn defra_tags_and_the_reserved_prefix_are_refused() {
         for service in SERVICES {
             assert!(protocol(service.tag).validate().is_err());
         }
         assert!(protocol(b"/defra-pinc/new/1").validate().is_err());
         assert!(protocol(b"/defra-pinc").validate().is_ok());
+        assert!(protocol(b"/defra/rpcs/1").validate().is_ok());
+        for (tag, prefix) in [
+            (&b"/defra/rpc/0.1"[..], "/defra/rpc/"),
+            (b"/defra/rpc-stream/9", "/defra/rpc-stream/"),
+        ] {
+            assert_eq!(
+                protocol(tag).validate().unwrap_err().to_string(),
+                format!(
+                    "invalid configuration: stream protocol {:?} is in Defra's reserved {prefix} \
+                     namespace",
+                    String::from_utf8_lossy(tag)
+                )
+            );
+        }
+    }
+
+    fn rpc() -> StreamProtocols {
+        StreamProtocols::new(
+            Vec::new(),
+            vec![DefraRegistration {
+                protocol: DefraProtocol::Rpc,
+                deadline: Duration::from_secs(1),
+                handler: Arc::new(Nothing),
+            }],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.limits")]
+    fn calls_are_bounded_per_peer_and_in_all_and_a_place_comes_back() {
+        let table = rpc();
+        let calls = table.get(b"/defra/rpc/0.1").unwrap();
+        let peer = |n: usize| PeerId::new(format!("peer{n}"));
+        let mut alone: Vec<_> = (0..32)
+            .map(|_| calls.acquire_stream(&peer(0)).unwrap())
+            .collect();
+        assert!(calls.acquire_stream(&peer(0)).is_none());
+        alone.pop();
+        alone.push(calls.acquire_stream(&peer(0)).unwrap());
+        drop(alone);
+        let mut held: Vec<_> = (0..1024)
+            .map(|n| calls.acquire_stream(&peer(n / 32)).unwrap())
+            .collect();
+        assert!(calls.acquire_stream(&peer(0)).is_none());
+        // Refused by the total, a stream keeps no place in its peer's count.
+        for _ in 0..64 {
+            assert!(calls.acquire_stream(&peer(99)).is_none());
+        }
+        held.truncate(1024 - 32);
+        let again: Vec<_> = (0..32)
+            .map(|_| calls.acquire_stream(&peer(99)).unwrap())
+            .collect();
+        assert!(calls.acquire_stream(&peer(99)).is_none());
+        drop(again);
+        assert!(calls.acquire_stream(&peer(99)).is_some());
     }
 
     #[test]

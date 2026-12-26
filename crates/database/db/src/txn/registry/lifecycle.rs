@@ -1146,9 +1146,9 @@ fn commit_error(handle: &str, error: crate::error::Error) -> query::QueryError {
     let error = match error {
         crate::Error::QueryBoundary(source) | crate::Error::Transaction(source) => return source,
         // The refusal in its own words, as every other request gets it.
-        error @ crate::Error::DevelopmentModeRequired(
-            crate::DevelopmentOperation::P2pManagement,
-        ) => return TransactionError::commit_refused(error.to_string()).into(),
+        error @ crate::Error::DevelopmentModeRequired(operation) if operation.is_remote() => {
+            return TransactionError::commit_refused(error.to_string()).into()
+        }
         error => error,
     };
     let message = format!("commit error for transaction '{handle}': {error}");
@@ -1231,9 +1231,9 @@ fn nac_txn_error(error: crate::Error) -> query::QueryError {
 fn operation_error(error: crate::error::Error) -> query::QueryError {
     match error {
         crate::Error::QueryBoundary(source) | crate::Error::Transaction(source) => return source,
-        error @ crate::Error::DevelopmentModeRequired(
-            crate::DevelopmentOperation::P2pManagement,
-        ) => return crate::error::node_acp_refusal(error),
+        error @ crate::Error::DevelopmentModeRequired(operation) if operation.is_remote() => {
+            return crate::error::node_acp_refusal(error)
+        }
         crate::error::Error::TransactionNotFound(message) => TransactionError::not_found(message),
         crate::error::Error::AddCollection(crate::AddCollectionError::UnsupportedFieldType(
             refusals,
@@ -1247,7 +1247,7 @@ fn operation_error(error: crate::error::Error) -> query::QueryError {
 mod commit_error_tests {
     use defra_core::CommitOutcome;
 
-    use super::commit_error;
+    use super::{commit_error, TransactionError};
     use crate::txn::owner::Outcome;
 
     /// Every commit failure that is not indeterminate was refused before
@@ -1295,5 +1295,32 @@ mod commit_error_tests {
             assert_eq!(error.commit_outcome(), Some(outcome), "{label}");
             assert_eq!(Outcome::of(&Err::<(), _>(error)), retained, "{label}");
         }
+    }
+
+    /// A commit another node asked for, refused as node access control is off,
+    /// keeps the refusal's own words and says that nothing was committed; no
+    /// other operation's refusal is taken for one.
+    #[test]
+    fn a_peers_commit_is_refused_in_the_words_of_the_refusal() {
+        use crate::DevelopmentOperation::{Dump, P2pApi, P2pManagement};
+        let refusal =
+            |operation| commit_error("1", crate::error::Error::DevelopmentModeRequired(operation));
+        for operation in [P2pApi, P2pManagement] {
+            let error = refusal(operation);
+            assert!(
+                matches!(
+                    &error,
+                    query::QueryError::Transaction(TransactionError::CommitRefused(message))
+                        if message == operation.refusal()
+                ),
+                "{error:?}"
+            );
+            assert_eq!(error.commit_outcome(), Some(CommitOutcome::NotCommitted));
+        }
+        assert!(!matches!(
+            refusal(Dump),
+            query::QueryError::Transaction(TransactionError::CommitRefused(message))
+                if message == Dump.refusal()
+        ));
     }
 }

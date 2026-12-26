@@ -27,12 +27,14 @@
 \* Streams, budgets and deadlines are EmbedderStream's, InboundAdmission's and
 \* P2pRpcStreamCaps's; transactions are P2pRpcTransactions's.
 \*
-\* The RPC is specified before its code (#3703; built in #3705, #3706). It
-\* builds on, and this models the use of:
-\*   crates/database/pinc/src/stream_protocols.rs StreamProtocol, StreamHandler
-\*     (Decide to Reply happen in the handler of one stream);
-\*   crates/building-blocks/identity/src/auth/verify.rs
-\*     verify_bearer_signing_key_only (Resolve: the rules of a bare token; the
+\* The forwarding node's check is specified before its code (#3706). The rest is:
+\*   crates/surfaces/p2p-adapter/src/rpc/serve.rs RpcSlot and the handler of one
+\*     stream (Resolve to Reply, so an answer has only that stream to go to);
+\*   crates/surfaces/p2p-adapter/src/rpc/dispatch.rs RpcService: its context
+\*     (Resolve: the identity is the token's or no one's, with no signer) and
+\*     its run (Decide to Commit);
+\*   crates/building-blocks/identity/src/auth/authenticate.rs
+\*     authenticate_signing_key_only (Resolve: the rules of a bare token; the
 \*     HTTP check, authenticate, also takes BLS12-381 tokens, which the RPC refuses);
 \*   crates/database/db/src/access/nac.rs DB::check_node_permissions_as (Decide
 \*     outside a transaction), DB::check_node_permissions_in_txn (Decide and

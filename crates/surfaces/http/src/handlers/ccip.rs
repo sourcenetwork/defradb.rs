@@ -76,11 +76,7 @@ async fn execute(
     }
 
     check_encrypted_fields(&state, &request.query)?;
-    let is_write = graphql_is_write(
-        &request.query,
-        request.operation_name.as_deref(),
-        state.query_limits,
-    );
+    let is_write = graphql_is_write(&request.query, request.operation_name.as_deref());
 
     let mut response = execute_with_context(
         &state,

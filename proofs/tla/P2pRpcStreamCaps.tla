@@ -12,9 +12,11 @@
 \* kind than allowed; a place stays taken after its stream ended; long streams
 \* keep a peer from making a short call.
 \*
-\* Specified before its code (#3703; built in #3705). It builds on
-\*   crates/database/pinc/src/stream_protocols.rs StreamProtocol
-\*     (max_streams_per_peer exists; the total per protocol is new);
+\* It models
+\*   crates/database/pinc/src/stream_protocols.rs Registered::acquire_stream (the
+\*     peer's place, then the total's) and StreamPlace (given back when dropped),
+\*     with DefraProtocol's bounds. The long streams' own are specified before
+\*     their code (#3705);
 \*   crates/database/pinc/src/serve.rs Node::serve_stream (Ask, Answer: a stream past a
 \*     bound is reset with RESET_BUSY before its handler runs).
 EXTENDS Naturals

@@ -713,7 +713,7 @@ fn explaining_a_subject_refuses_what_its_own_snapshot_sees_is_off() {
         for manager in [node.nac(), &separate] {
             let caller = NacCaller {
                 identity: Some(did(OWNER)),
-                requires_enabled: true,
+                refused_while_off: Some(db::DevelopmentOperation::P2pManagement),
                 ..Default::default()
             };
             let (owner, stranger) = (did(OWNER), did(STRANGER));

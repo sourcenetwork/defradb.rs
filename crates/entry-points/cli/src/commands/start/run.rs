@@ -162,6 +162,14 @@ impl Node {
             }
         };
 
+        if let Some(tasks) = &self.p2p_tasks {
+            tasks.peer.stop_serving();
+        }
+        // Peers' calls have the time HTTP requests have, not more after them.
+        let peer_calls = self.p2p_tasks.as_ref().map(|tasks| {
+            let peer = tasks.peer.clone();
+            self.edge.spawn(async move { peer.drain_calls().await })
+        });
         if http_crashed {
             info!("Initiating shutdown due to HTTP server failure...");
             #[cfg(feature = "postgres")]
@@ -233,6 +241,10 @@ impl Node {
                     );
                 }
             }
+        }
+
+        if let Some(drained) = peer_calls {
+            let _ = drained.await;
         }
 
         if let Some(sharing) = self.compiled_query_sharing.take() {

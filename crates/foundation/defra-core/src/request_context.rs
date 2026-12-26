@@ -26,6 +26,13 @@ use crate::txn_id::TxnId;
 pub const P2P_MANAGEMENT_REFUSED: &str = "P2P management refused: the managed node must have node \
                                           access control enabled, or run in development mode";
 
+/// What an operation of the node API asked for by a peer
+/// ([`RequestContext::with_remote_peer`]) is told while node access control is
+/// off.
+pub const P2P_API_REFUSED: &str = "the node API is not served over P2P while node access control \
+                                   is off: enable node access control on this node or start it in \
+                                   development mode";
+
 /// What one request carries: who acts, with which privileges and bearer
 /// token, and how its writes are encrypted and signed.
 ///
@@ -167,6 +174,16 @@ impl RequestContext {
     /// ([`with_node_acp_required`](Self::with_node_acp_required)).
     pub fn node_acp_required(&self) -> bool {
         self.0.require_node_acp
+    }
+
+    /// What this request is told when it requires node access control and it is
+    /// off: the node API's words for one a peer sent, the management channel's
+    /// for any other.
+    pub fn node_acp_refusal(&self) -> &'static str {
+        match self.remote_peer() {
+            Some(_) => P2P_API_REFUSED,
+            None => P2P_MANAGEMENT_REFUSED,
+        }
     }
 
     /// This context sent by the peer `peer`, whose ID the connection proved,

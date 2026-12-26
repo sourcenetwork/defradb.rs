@@ -30,6 +30,8 @@ pub struct State {
     pub txns: Txns,
     /// The patch an `async` action started and the test has not awaited yet.
     pub pending_patch: PendingPatch,
+    /// The P2P address each node a `CallPeer` named was last known by.
+    pub peer_addresses: RapidHashMap<String, String>,
     /// The subscriptions the test opened, by name, until it reads them.
     pub subscriptions: crate::actions::Subscriptions,
     /// Stream-protocol streams the test keeps open across actions.

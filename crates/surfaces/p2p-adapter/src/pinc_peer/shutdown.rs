@@ -19,6 +19,7 @@ pub struct PincPeerShutdown {
     /// The sweeps over the peer's database, each stopped and awaited at
     /// shutdown: one still in a transaction would hold the store's close.
     sweeps: Arc<SegQueue<db::Background>>,
+    rpc: crate::rpc::RpcSlot,
 }
 
 struct Parts {
@@ -34,10 +35,12 @@ struct Parts {
 }
 
 /// The tasks that only consume what the transport and the coordinator
-/// produce, and the merges they handed to the database's pool.
+/// produce, the merges they handed to the database's pool, and what serves
+/// peers' calls.
 pub(super) struct Consumers {
     pub(super) services: Vec<edge::Service>,
     pub(super) merges: workers::StopGroup,
+    pub(super) rpc: crate::rpc::RpcSlot,
 }
 
 impl PincPeerShutdown {
@@ -53,6 +56,7 @@ impl PincPeerShutdown {
         let Consumers {
             services: tasks,
             merges,
+            rpc,
         } = consumers;
         let parts = SegQueue::new();
         parts.push(Parts {
@@ -68,7 +72,20 @@ impl PincPeerShutdown {
         Self {
             parts: Arc::new(parts),
             sweeps: Arc::new(SegQueue::new()),
+            rpc,
         }
+    }
+
+    /// Serves no further call of a peer. Those running go on until
+    /// [`shutdown`](Self::shutdown).
+    pub fn stop_serving(&self) {
+        self.rpc.close();
+    }
+
+    /// Serves no further call of a peer, and waits up to 30 seconds for those
+    /// running, for a caller that must stop what they use before the peer.
+    pub async fn drain_calls(&self) {
+        self.rpc.drain().await;
     }
 
     /// Holds a sweep started beside the peer, so [`shutdown`](Self::shutdown)
@@ -77,8 +94,8 @@ impl PincPeerShutdown {
         self.sweeps.push(sweep);
     }
 
-    /// No new retries, sweeps or merges on the pool, then the coordinator's
-    /// own work, then the endpoint, then the tasks that only consumed what
+    /// Peers' calls first, then no new retries, sweeps or merges on the pool, then the
+    /// coordinator's own work, then the endpoint, then the tasks that only consumed what
     /// those produced, then the wait for the stopped merges to end, so none
     /// runs on into the database's close.
     pub async fn shutdown(&self) {
@@ -96,6 +113,7 @@ impl PincPeerShutdown {
             return;
         };
 
+        self.drain_calls().await;
         stop_task(&edge, retry_loop_task, crate::RetryTask::abort).await;
         while let Some(sweep) = self.sweeps.pop() {
             stop_task(&edge, sweep, db::Background::abort).await;

@@ -164,6 +164,8 @@ pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
 pub use db::{ActionStartGate, ActionStartWait};
 pub use db::{CommitGate, CommitWait, TxnOwnership};
 #[cfg(feature = "p2p")]
+pub use defra_p2p_adapter::rpc::{CallError as PeerCallError, RpcClient as PeerClient};
+#[cfg(feature = "p2p")]
 pub use defra_p2p_adapter::{
     ApplicationTopicMessage as P2pTopicMessage,
     ApplicationTopicSubscription as P2pTopicSubscription, TopicPublishers as P2pTopicPublishers,
@@ -883,6 +885,34 @@ impl Node {
             .await?)
     }
 
+    /// A client of the node API of the peer `peer`, which it runs as the
+    /// identity in `token`: a bearer token whose audience is the peer's ID.
+    /// Without one its calls are anonymous. The peer serves them while its
+    /// node access control is on, or in development mode.
+    ///
+    /// `peer` is what [`open_p2p_stream`](Self::open_p2p_stream) takes. Calls
+    /// ride the connection the two nodes share, or dial one.
+    #[cfg(feature = "p2p")]
+    pub fn peer_client(
+        &self,
+        peer: &str,
+        token: Option<String>,
+    ) -> Result<defra_p2p_adapter::rpc::RpcClient> {
+        let transport = self
+            .p2p
+            .as_ref()
+            .ok_or(Error::P2pDisabled)?
+            .pinc_transport()
+            .ok_or(Error::P2pDisabled)?;
+        let (peer_id, addrs) = defra_pinc::parse_public_peer_addr(peer)?;
+        Ok(defra_p2p_adapter::rpc::RpcClient::new(
+            transport.clone(),
+            peer_id,
+            addrs,
+            token,
+        ))
+    }
+
     /// Gracefully stop background services owned by this node.
     ///
     /// **The node should not be used after this call.** When the `otel`
@@ -916,15 +946,31 @@ impl Node {
     async fn teardown(&self) -> Result<()> {
         tracing::info!("node shutdown: begin");
 
+        // No peer opens a transaction once the task that ends theirs stops.
+        #[cfg(feature = "managed-p2p")]
+        if let Some(p2p) = &self.p2p {
+            p2p.stop_serving();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.background_tasks.shutdown().await;
 
         // Requests first: no new signed query, in-process query, transaction
         // commit or HTTP request is admitted, and those in flight finish while
-        // P2P still records their writes' durable head markers.
-        if let Some(network) = &self.network {
-            network.drain_requests().await;
-        }
+        // P2P still records their writes' durable head markers. Peers' calls
+        // have the same time, not more after it.
+        let requests = async {
+            if let Some(network) = &self.network {
+                network.drain_requests().await;
+            }
+        };
+        #[cfg(feature = "managed-p2p")]
+        futures::join!(requests, async {
+            if let Some(p2p) = &self.p2p {
+                p2p.drain_calls().await;
+            }
+        });
+        #[cfg(not(feature = "managed-p2p"))]
+        requests.await;
 
         // The transport and the tasks around it stop next and are awaited, so
         // none still reaches storage when the drain and the close come.

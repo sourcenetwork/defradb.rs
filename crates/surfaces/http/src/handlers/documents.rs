@@ -262,9 +262,17 @@ pub async fn update_documents_with_filter(
 #[cfg(test)]
 mod tests {
     use super::{signing_choice, HttpError};
-    use crate::error::{document_refused as refused, write_refused};
     use defra_core::CommitOutcome;
     use query::documents;
+    use query::error::ErrorAnswer;
+
+    fn refused(error: &documents::Error) -> HttpError {
+        ErrorAnswer::from(error).into()
+    }
+
+    fn write_refused(error: &documents::Error) -> HttpError {
+        ErrorAnswer::of_write(error).into()
+    }
 
     #[test]
     fn a_document_write_a_unique_index_refused_is_a_unique_violation() {
