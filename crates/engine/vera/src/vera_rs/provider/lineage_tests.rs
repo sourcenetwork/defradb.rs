@@ -93,6 +93,37 @@ impl Home {
         serde_json::to_value(proof).map_err(TransportError::other)
     }
 
+    fn newest(&self) -> &Block {
+        self.history().last().expect("a history holds a block")
+    }
+
+    /// The certified change of the history it serves: the first block of a
+    /// later term than its parent's renews the term at that parent.
+    fn change(&self) -> Option<(&Block, u64)> {
+        self.history()
+            .windows(2)
+            .find(|pair| pair[1].term > pair[0].term)
+            .map(|pair| (&pair[0], pair[1].term))
+    }
+
+    fn term_history(&self, before: Option<u64>) -> Result<Value, TransportError> {
+        match self.change() {
+            Some((cut, term)) if before.is_some_and(|before| term < before) => {
+                serde_json::to_value(self.deployment.history_entry(cut, term))
+                    .map_err(TransportError::other)
+            }
+            _ => Ok(Value::Null),
+        }
+    }
+
+    fn term_certificate(&self) -> Result<Value, TransportError> {
+        match self.change() {
+            Some((cut, term)) => serde_json::to_value(self.deployment.renewal(cut, term))
+                .map_err(TransportError::other),
+            None => Ok(Value::Null),
+        }
+    }
+
     fn asked(&self) -> Vec<(u64, u64)> {
         iter::from_fn(|| self.asked.pop()).collect()
     }
@@ -122,6 +153,17 @@ impl AcpTransport for Home {
             .map_err(TransportError::other),
             // The home proves no committee after epoch 0.
             "vera_getMldsa65CommitteeEvidence" => Ok(Value::Null),
+            "vera_getTermHistory" => self.term_history(params[0].as_u64()),
+            "vera_getTermCertificate" => self.term_certificate(),
+            "vera_getHybridTermCertificate" => Ok(Value::Null),
+            "vera_getCurrentRecordProof" => {
+                serde_json::to_value(self.deployment.policy_at(self.newest()))
+                    .map_err(TransportError::other)
+            }
+            "vera_getCurrentPrefixProof" => {
+                serde_json::to_value(self.deployment.devices_at(self.newest()))
+                    .map_err(TransportError::other)
+            }
             _ => Err(TransportError::other(method)),
         };
         async move { answer }.boxed()
@@ -292,10 +334,16 @@ async fn a_proof_that_verifies_neither_genesis_is_retryable() {
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn an_anchor_a_later_term_voided_refuses_nothing() {
     let deployment = TestHome::new(7);
-    let before = deployment.chain(3, 0x11);
+    // A term is certified against the policy and devices its cut carries.
+    let root = deployment.state().root;
+    let mut before = vec![deployment.block(0, B256::ZERO, 0, root)];
+    for _ in 0..3 {
+        let next = deployment.child(&before[before.len() - 1], 0, root);
+        before.push(next);
+    }
     let mut after = before[..=2].to_vec();
     for _ in 0..2 {
-        let next = deployment.child(&after[after.len() - 1], 1, B256::repeat_byte(0x33));
+        let next = deployment.child(&after[after.len() - 1], 1, root);
         after.push(next);
     }
     let genesis = before[0].clone();
