@@ -305,6 +305,12 @@ pub struct NewNode {
     /// place of the process's shared hubs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinc_hubs: Vec<Text>,
+    /// A Rust node naming the process's dual-stack relaying hub at its address
+    /// on the IPv6 loopback (`true`) or the IPv4 one. The hub is made when the
+    /// node starts, after the test's skip checks, so a lane that skips never
+    /// needs the host to have both families.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dual_stack_relay: Option<bool>,
     /// A Rust node whose pinc endpoint tracks at most this many topics at
     /// once (`PincConfig::max_topics`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -439,6 +445,7 @@ impl Op for NewNode {
         probe.go_config = None;
         probe.go_datastore = false;
         probe.pinc_hubs = Vec::new();
+        probe.dual_stack_relay = None;
         probe.pinc_max_topics = None;
         probe.publish_document_topics = None;
         probe.pinc_hub_ca = None;
@@ -647,6 +654,7 @@ impl Op for NewNode {
                 .iter()
                 .map(|hub| hub.as_str().to_owned())
                 .collect(),
+            dual_stack_relay: self.dual_stack_relay,
             pinc_max_topics: self.pinc_max_topics,
             publish_document_topics: self.publish_document_topics,
             pinc_hub_ca: self.pinc_hub_ca.as_ref().map(|ca| ca.as_str().into()),

@@ -229,6 +229,8 @@ client_actions! {
         LinkOutOfRange,
         LinkReportedAgain,
         PeerPath,
+        ReachByPeerId,
+        ConnectionPath,
         CallPeer,
         SignOnPeer,
         ExportFromPeer,

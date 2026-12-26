@@ -112,6 +112,15 @@ pub(super) fn refusal(expected: &Value, error: CallError) -> Failure {
 }
 
 fn address(state: &State, node: &str) -> crate::Result<String> {
+    let found = address_of(state, node)?;
+    if state.peer_id_only.contains(node) {
+        let id = found.split_once('@').map_or(found.as_str(), |(id, _)| id);
+        return Ok(id.to_owned());
+    }
+    Ok(found)
+}
+
+fn address_of(state: &State, node: &str) -> crate::Result<String> {
     match addresses_of(state, &[node]) {
         Ok(addresses) => addresses.into_iter().next(),
         Err(error) => match state.peer_addresses.get(node) {
