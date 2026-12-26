@@ -414,15 +414,7 @@ impl crate::database::DB {
             )
         })?;
         let new_version_key = CollectionKey::new(&new_version_id);
-        let new_version_data = serde_json::to_vec(&new_schema).map_err(|e| {
-            Error::collection_schema_json(
-                format!(
-                    "failed to serialize new schema version '{}'",
-                    new_version_id
-                ),
-                e,
-            )
-        })?;
+        let new_version_data = crate::definition::stored_definition(&new_schema)?;
         let name_key = CollectionNameKey::new(actual_name);
         let version_index_key = CollectionVersionKey::new(collection_id, &new_version_id);
         let old_version_index_key = CollectionVersionKey::new(collection_id, old_version_id);
@@ -818,17 +810,13 @@ impl crate::database::DB {
                     acp::nac::NodePermission::CollectionPatch,
                 )
                 .await?;
-                // Store updated schema with new indexes
+                // Store updated schema with new indexes. The patch that makes
+                // it is refused as the others of its names are.
+                updated_schema
+                    .validate_names()
+                    .map_err(Error::InvalidSchemaPatch)?;
                 let key = CollectionKey::new(&updated_schema.version_id);
-                let data = serde_json::to_vec(&updated_schema).map_err(|e| {
-                    Error::collection_schema_json(
-                        format!(
-                            "failed to serialize updated schema '{}'",
-                            updated_schema.version_id
-                        ),
-                        e,
-                    )
-                })?;
+                let data = crate::definition::stored_definition(&updated_schema)?;
                 {
                     let systemstore = txn.systemstore()?;
                     systemstore

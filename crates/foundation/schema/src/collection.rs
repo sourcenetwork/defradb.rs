@@ -473,8 +473,35 @@ impl CollectionVersion {
         self.fields.iter().filter(|f| f.kind.is_relation())
     }
 
+    /// The names a definition holds are GraphQL names: its own, its fields'
+    /// and every one of its source queries'. They become query text, so no
+    /// definition that holds another is stored, whichever way it arrives. Only
+    /// the placeholder a migration makes, with no name and inactive, has no
+    /// name to check.
+    pub fn validate_names(&self) -> Result<()> {
+        let unnamed_placeholder = self.is_placeholder && !self.is_active && self.name.is_empty();
+        let own = (!unnamed_placeholder).then_some(self.name.as_str());
+        let fields = self.fields.iter().map(|field| field.name.as_str());
+        if let Some(name) = own
+            .into_iter()
+            .chain(fields)
+            .find(|name| !crate::is_name(name))
+        {
+            return Err(SchemaError::DefinitionValidation(crate::name_refusal(name)));
+        }
+        if let Some(refusal) = [&self.query, &self.downsample_source]
+            .into_iter()
+            .flatten()
+            .find_map(|source| crate::query_select_refusal(&source.query))
+        {
+            return Err(SchemaError::DefinitionValidation(refusal));
+        }
+        Ok(())
+    }
+
     /// Validate the collection schema
     pub fn validate(&self) -> Result<()> {
+        self.validate_names()?;
         self.validate_materialization()?;
         self.validate_no_duplicate_names()?;
         self.validate_no_duplicate_index_names()?;

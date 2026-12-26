@@ -24,16 +24,27 @@ fn cascade_action(
     Ok(cascade)
 }
 
+/// The definition is written as SDL, so a name that is not a GraphQL name
+/// would be read as more SDL.
+fn refuse_unless_name(name: &str) -> Result<(), PgCompatError> {
+    if schema::is_name(name) {
+        return Ok(());
+    }
+    Err(PgCompatError::UnsupportedSql(schema::name_refusal(name)))
+}
+
 pub(super) fn translate_create_table(
     ct: &sqlparser::ast::CreateTable,
 ) -> Result<SqlStatement, PgCompatError> {
     let table_name = object_name_to_string(&ct.name);
+    refuse_unless_name(&table_name)?;
 
     let mut fields = Vec::new();
     let mut pk_columns = Vec::new();
     let mut inline_fks = Vec::new();
 
     for col in &ct.columns {
+        refuse_unless_name(&col.name.value)?;
         if let Some(sdl_field) = column_to_sdl_field(col) {
             fields.push(sdl_field);
         }
