@@ -119,6 +119,8 @@ pub enum BlobFetched {
     Here,
     /// No reachable peer had them. `version` is the commit that names the value.
     Unavailable { version: Option<String> },
+    /// The bytes came but could not be stored, or the request was unreadable.
+    Failed(String),
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -228,6 +228,14 @@ impl PincPeer {
         });
         coordinator.set_document_acp(Arc::clone(&document_acp));
         let _ = piece_merges.set(Arc::clone(&replication.merge_handler_inner));
+        let (piece_supply, piece_fetches) = pieces::PieceSupply::new(
+            Arc::new(pieces::PincLink(transport.clone())),
+            &database,
+            &replication.merge_handler_inner,
+            std::time::Duration::from_secs(30),
+        );
+        database.set_blob_supply(piece_supply);
+        let piece_task = edge.spawn_service(piece_fetches);
         replication
             .merge_handler
             .set_strict_replicated_doc_access(strict_replicated_doc_access);
@@ -401,7 +409,7 @@ impl PincPeer {
             endpoint_task,
             retry_loop_task,
             Consumers {
-                services: vec![event_handler_task, replication_task],
+                services: vec![event_handler_task, replication_task, piece_task],
                 merges,
             },
             failure_recorder_task,

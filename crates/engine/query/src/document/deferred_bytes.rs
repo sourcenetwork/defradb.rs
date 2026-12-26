@@ -188,6 +188,10 @@ fn not_here(
         Ok(BlobFetched::Unavailable { version }) => refused(version),
         // Brought, and gone again before this attempt read it.
         Ok(BlobFetched::Here) => refused(None),
+        Ok(BlobFetched::Failed(reason)) => QueryError::BlobPieceRead {
+            field: deferred.field.clone(),
+            source: storage::Error::Other(reason),
+        },
         Err(error) => QueryError::execution(format!("invalid answer to a Blob fetch: {error}")),
     }
 }

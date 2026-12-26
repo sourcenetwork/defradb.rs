@@ -44,6 +44,12 @@ pub enum PieceReply {
 pub enum Error {
     #[error("pieces message: {0}")]
     Cbor(String),
+    #[error("pieces stream: {0}")]
+    Stream(#[source] defra_pinc::Error),
+    #[error("connected peers: {0}")]
+    Peers(#[source] p2p::Error),
+    #[error("a reply of {len} bytes, the limit is {limit}")]
+    TooLong { len: usize, limit: usize },
 }
 
 impl PieceRequest {
