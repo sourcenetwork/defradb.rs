@@ -8,14 +8,14 @@ A device that cannot hold a whole library keeps a value's `{hash, size}` and its
 # `defra.blob.partial.visible`: A version is visible once its hash and list are local
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::peers::a_synced_value_shows_its_hash_before_its_pieces"]
 
 A value whose hash and piece list are local reads back in GraphQL before any of its pieces are local: `query { Recording { audio { hash size local } } }` answers `{"hash": "<hash>", "size": 307200, "local": false}`, and the query asks no peer for a piece.
 
 # `defra.blob.partial.read`: A read fetches the pieces it is missing
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::peers::a_read_fetches_the_pieces_it_lacks", "blob::peers::a_range_read_fetches_only_its_pieces"]
 
 A range read of a value whose pieces are not local fetches the missing pieces and returns the range's bytes. A `Range: bytes=0-1023` request over a value whose list is local and whose pieces are not answers 206 with the value's first 1024 bytes, and the pieces it needed are local afterwards.
 
@@ -50,13 +50,13 @@ A node keeps all pieces of a value, or its list plus the pieces it has read, as 
 # `defra.blob.partial.offline`: A miss with no reachable holder is a typed offline error
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::peers::a_value_nobody_reachable_holds_is_an_offline_error"]
 
 A read of a range whose pieces are not local, with no peer that holds them reachable, fails before any byte of the answer is sent, with an error containing `not available offline. Field: Recording.audio, Version: <commit CID>`, rather than hanging or returning a short read. The HTTP answer is 503 with `{"error": "not available offline. Field: Recording.audio, Version: <commit CID>"}`, and `local` stays `false`. Once the response has begun, a piece that turns out to be unavailable cannot be answered this way, and the stream ends as `defra.blob.range.mid_stream` says.
 
 # `defra.blob.partial.local`: GraphQL reports whether the value is complete here
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::peers::an_uploaded_value_and_a_short_one_are_local", "blob::peers::a_synced_short_value_is_local"]
 
 A Blob field selected as `audio { hash size local }` reports `local: true` when every piece the value names is this document's on the node (`defra.piece.access.possession`) and `local: false` when some are not: after an upload to the node itself the query answers `{"hash": "<hash>", "size": 307200, "local": true}`, and on a node that synced only the document and its list it answers the same hash and size with `"local": false`. Bytes the node holds for another document do not make this document's value local, so a document whose value arrived without its pieces reports `local: false` even where the same bytes sit for another document, and a read of it fetches them (`defra.blob.partial.read`). A value short enough to be stored inline is always local where its block is: its bytes travel inside its field's block (`defra.blob.inline`), so a node that synced the document holds them and reports `local: true`, and there is nothing to fetch for it.
