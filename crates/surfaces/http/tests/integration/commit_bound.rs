@@ -40,7 +40,7 @@ impl HeldCommit {
 
 #[async_trait]
 impl QueryExecutor for HeldCommit {
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn execute(&self, _request: QueryRequest) -> QueryResponse {
         QueryResponse::success(serde_json::json!({}))

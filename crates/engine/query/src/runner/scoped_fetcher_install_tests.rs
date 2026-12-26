@@ -62,7 +62,7 @@ struct OwnerRegistry;
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl TransactionRegistry for OwnerRegistry {
-    fn abandon(&self, _handle: &TransactionHandle) {}
+    fn abandon(&self, _: &RequestContext, _handle: &TransactionHandle) {}
 
     async fn begin(&self, _readonly: bool) -> crate::Result<TransactionHandle> {
         Err(TransactionError::not_supported("transactions are not supported").into())

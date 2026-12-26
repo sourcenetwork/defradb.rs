@@ -1169,7 +1169,7 @@ struct FaultFetcherRegistry {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl query::txn::TransactionRegistry for FaultFetcherRegistry {
-    fn abandon(&self, _handle: &query::txn::TransactionHandle) {}
+    fn abandon(&self, _: &RequestContext, _handle: &query::txn::TransactionHandle) {}
 
     async fn begin(&self, _readonly: bool) -> QueryResult<query::txn::TransactionHandle> {
         Err(QueryError::Transaction(TransactionError::not_supported(

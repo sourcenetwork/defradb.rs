@@ -59,6 +59,8 @@ where
     /// The context it was begun in; `None` when begun in the ambient one,
     /// which each later call then reads afresh.
     context: Option<RequestContext>,
+    /// Who its drop abandons it as: the request that began it.
+    opener: RequestContext,
     pub(crate) handle: Option<TransactionHandle>,
 }
 
@@ -71,10 +73,12 @@ where
     ///
     /// Dropping the returned guard abandons the transaction.
     pub async fn begin(executor: &'a E, readonly: bool) -> crate::Result<Self> {
+        let opener = RequestContext::ambient();
         let handle = executor.begin_txn(readonly).await?;
         Ok(Self {
             executor,
             context: None,
+            opener,
             handle: Some(handle),
         })
     }
@@ -91,6 +95,7 @@ where
         let handle = executor.begin_txn_as(&context, readonly).await?;
         Ok(Self {
             executor,
+            opener: context.clone(),
             context: Some(context),
             handle: Some(handle),
         })
@@ -101,6 +106,7 @@ where
     pub fn adopt(executor: &'a E, context: RequestContext, handle: TransactionHandle) -> Self {
         Self {
             executor,
+            opener: context.clone(),
             context: Some(context),
             handle: Some(handle),
         }
@@ -174,7 +180,7 @@ where
 {
     fn drop(&mut self) {
         if let Some(handle) = &self.handle {
-            self.executor.abandon_txn(handle);
+            self.executor.abandon_txn(&self.opener, handle);
         }
     }
 }

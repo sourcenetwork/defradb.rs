@@ -268,7 +268,7 @@ impl QueryExecutor for Attempt {
         Err(no_handle())
     }
 
-    fn abandon_txn(&self, _: &TransactionHandle) {
+    fn abandon_txn(&self, _: &RequestContext, _: &TransactionHandle) {
         // No handle belongs to an attempt; only its batch may discard it.
     }
 

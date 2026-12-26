@@ -222,7 +222,7 @@ impl MockTxnRegistry {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl TransactionRegistry for MockTxnRegistry {
-    fn abandon(&self, handle: &TransactionHandle) {
+    fn abandon(&self, _: &defra_core::RequestContext, handle: &TransactionHandle) {
         self.transactions.remove(handle.as_str());
     }
 

@@ -66,6 +66,8 @@ struct Fields {
     /// The request came from a peer: a node access check refuses it while node
     /// access control is off.
     require_node_acp: bool,
+    /// The peer that sent the request, for one that came over P2P.
+    remote_peer: Option<Arc<str>>,
     /// The document a verified write creates or changes, where the request
     /// stages one.
     verified_document: Option<String>,
@@ -165,6 +167,25 @@ impl RequestContext {
     /// ([`with_node_acp_required`](Self::with_node_acp_required)).
     pub fn node_acp_required(&self) -> bool {
         self.0.require_node_acp
+    }
+
+    /// This context sent by the peer `peer`, whose ID the connection proved,
+    /// and so requiring node access control
+    /// ([`with_node_acp_required`](Self::with_node_acp_required)). An explicit
+    /// transaction it begins belongs to its identity, or to `peer` without
+    /// one, apart from those begun on the node itself, and counts against
+    /// `peer`. Set by the boundary that serves peers, never from the wire.
+    #[must_use]
+    pub fn with_remote_peer(mut self, peer: impl Into<Arc<str>>) -> Self {
+        Arc::make_mut(&mut self.0).remote_peer = Some(peer.into());
+        self.with_node_acp_required()
+    }
+
+    /// The peer that sent this request
+    /// ([`with_remote_peer`](Self::with_remote_peer)); `None` for a request
+    /// made on the node itself.
+    pub fn remote_peer(&self) -> Option<&Arc<str>> {
+        self.0.remote_peer.as_ref()
     }
 
     /// This context staging a verified write of the document `doc_id`: the
@@ -539,6 +560,7 @@ impl fmt::Debug for RequestContext {
             .field("identity", &self.0.identity)
             .field("dac_bypass", &self.0.dac_bypass)
             .field("strict_access_reads", &self.0.strict_access_reads)
+            .field("remote_peer", &self.0.remote_peer)
             .field("require_node_acp", &self.0.require_node_acp)
             .field("encryption", &self.0.encryption)
             .field(

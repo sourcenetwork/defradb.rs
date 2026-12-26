@@ -885,8 +885,8 @@ impl QueryExecutor for QueryRunner {
             .await
     }
 
-    fn abandon_txn(&self, handle: &TransactionHandle) {
-        self.registry.abandon(handle);
+    fn abandon_txn(&self, context: &RequestContext, handle: &TransactionHandle) {
+        self.registry.abandon(context, handle);
     }
 
     async fn schema(&self) -> Result<String> {

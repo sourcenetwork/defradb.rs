@@ -284,6 +284,11 @@ impl Node {
             let _ = timeout(std::time::Duration::from_secs(1), task).await;
         }
 
+        if let Some(task) = self.peer_txn_cleanup_task.take() {
+            task.abort();
+            let _ = timeout(std::time::Duration::from_secs(1), task).await;
+        }
+
         if let Some(task) = self.owed_drainer.take() {
             info!("Stopping ACP owed-change drainer...");
             task.abort();

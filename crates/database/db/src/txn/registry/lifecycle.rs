@@ -225,9 +225,9 @@ impl DbTransactionRegistry {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl TransactionRegistry for DbTransactionRegistry {
-    fn abandon(&self, handle: &TransactionHandle) {
+    fn abandon(&self, context: &RequestContext, handle: &TransactionHandle) {
         if let (Ok(owners), Some(id)) = (self.owners(), TxnId::parse(handle)) {
-            owners.abandon(id);
+            owners.abandon(id, &self.caller(context));
         }
     }
 
@@ -241,6 +241,10 @@ impl TransactionRegistry for DbTransactionRegistry {
         readonly: bool,
     ) -> query::Result<TransactionHandle> {
         self.require_node_acp(context).await?;
+        let lease = context
+            .remote_peer()
+            .map(|peer| self.peers.lease(peer))
+            .transpose()?;
         let queued = Instant::now();
         let db = self.db.clone();
         let broadcaster = self.broadcaster.clone();
@@ -255,7 +259,7 @@ impl TransactionRegistry for DbTransactionRegistry {
                 let mut txn = result?;
                 txn.make_explicit();
                 txn.name_handle(id.get());
-                OwnedTxn::new(id, txn, db, broadcaster)
+                Ok(OwnedTxn::new(id, txn, db, broadcaster)?.holding(lease))
             })
             .await
             .map_err(|error| TransactionError::execution(error.to_string()))?;

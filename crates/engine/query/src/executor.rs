@@ -1314,9 +1314,10 @@ pub trait QueryExecutor: MaybeSendSync {
     /// Remove an abandoned transaction without committing or spawning cleanup.
     ///
     /// Called by `TransactionGuard::drop`, including during runtime shutdown.
+    /// A no-op when the request `context` serves does not own it.
     /// Already-finalized handles are a no-op. Requests holding a context may
     /// finish, but must not make its uncommitted writes durable.
-    fn abandon_txn(&self, handle: &TransactionHandle);
+    fn abandon_txn(&self, context: &RequestContext, handle: &TransactionHandle);
 
     /// Get the GraphQL schema for introspection.
     async fn schema(&self) -> Result<String>;

@@ -94,7 +94,7 @@ impl QueryExecutor for Recorder {
         Ok(())
     }
 
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn schema(&self) -> Result<String> {
         self.call().await;
@@ -244,7 +244,7 @@ impl QueryExecutor for Gated {
         Ok(())
     }
 
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn schema(&self) -> Result<String> {
         Ok(String::new())
