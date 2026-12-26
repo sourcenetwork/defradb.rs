@@ -909,10 +909,10 @@ mod tests {
             .collect();
         entries.push(("key".into(), ciborium::Value::Bytes(vec![7u8; 32])));
         let stored = stored_map(entries);
-        assert_eq!(
+        assert!(matches!(
             BlobValue::from_value(&stored),
             Some(Err(crate::Error::Blob(BlobValueError::BadShape)))
-        );
+        ));
         let bytes = crate::cbor::to_vec(&stored).expect("encode");
         assert!(BlobValue::from_cbor(&bytes).is_err());
     }
@@ -923,10 +923,10 @@ mod tests {
         let mut entries = map_entries(&value);
         entries.push(("key".into(), ciborium::Value::Bytes(vec![7u8; 32])));
         let stored = stored_map(entries);
-        assert_eq!(
+        assert!(matches!(
             BlobValue::from_value(&stored),
             Some(Err(crate::Error::Blob(BlobValueError::BadShape)))
-        );
+        ));
         let bytes = crate::cbor::to_vec(&stored).expect("encode");
         assert!(BlobValue::from_cbor(&bytes).is_err());
     }
@@ -938,10 +938,10 @@ mod tests {
             let mut entries = map_entries(&value);
             entries[3].1 = ciborium::Value::Bytes(vec![7u8; key_len]);
             let stored = stored_map(entries);
-            assert_eq!(
+            assert!(matches!(
                 BlobValue::from_value(&stored),
                 Some(Err(crate::Error::Blob(BlobValueError::BadShape)))
-            );
+            ));
             let bytes = crate::cbor::to_vec(&stored).expect("encode");
             assert!(BlobValue::from_cbor(&bytes).is_err());
         }
