@@ -17,6 +17,33 @@ fn simple_select_all() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.predicate_depth")]
+fn predicate_depth_follows_boolean_grouping() {
+    use query::DEFAULT_MAX_FILTER_DEPTH as LIMIT;
+
+    let branch = "age > 0 aNd ".repeat(LIMIT - 1);
+    let sql = format!(
+        "SELECT name FROM users WHERE {branch}name = 'AND OR' \
+         or {branch}\"OR\" = 1 /* AND OR */"
+    );
+    // Each AND chain is a separate child of the OR at the depth limit.
+    assert_eq!(crate::encode::extract_select_columns(&sql), ["name"]);
+    let grouped = format!("SELECT name FROM users WHERE ({branch}age = 1 OR age = 2) AND age = 3");
+    let parentheses = format!("{}age = 1{}", "(".repeat(LIMIT + 1), ")".repeat(LIMIT + 1));
+    for rejected in [
+        format!("{sql} OR age = 3"),
+        grouped,
+        format!("SELECT name FROM users WHERE {parentheses}"),
+    ] {
+        assert!(matches!(
+            parse_statement(&rejected),
+            Err(PgCompatError::SqlParse(message))
+                if message == format!("expression exceeds maximum nesting depth of {LIMIT}")
+        ));
+    }
+}
+
+#[test]
 fn select_with_where() {
     let stmt = sql_to_graphql("SELECT name FROM User WHERE age > 25").unwrap();
     assert_eq!(
