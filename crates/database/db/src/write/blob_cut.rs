@@ -18,6 +18,36 @@ use crate::block::builder::DocRef;
 use crate::collection::Collection;
 use crate::database::DB;
 
+/// Whether `written` brings the bytes of a value `doc_id` has no pieces of its own
+/// for. Such a write is kept although the value is equal.
+pub(crate) async fn brings_bytes(
+    systemstore: &datastore::NamespaceView,
+    written: &Document,
+    stored: &Document,
+    field: &str,
+    doc_id: &str,
+) -> crate::error::Result<bool> {
+    let Some(NormalValue::Blob(stored_blob)) = stored.get(field) else {
+        return Ok(false);
+    };
+    let Some(stored_root) = stored_blob.pieces_root() else {
+        return Ok(false);
+    };
+    let Some(NormalValue::Blob(written_blob)) = written.get(field) else {
+        return Ok(false);
+    };
+    let brought = match written_blob.body() {
+        BlobBody::Inline(_) => true,
+        _ => written_blob
+            .pieces_root()
+            .is_some_and(|root| written.cut_roots().contains(&root)),
+    };
+    if !brought {
+        return Ok(false);
+    }
+    Ok(!crate::docid::map::owns_pieces(systemstore, &stored_root, doc_id).await?)
+}
+
 /// Cut every `Blob` field of `doc` whose value is too large to store inline.
 ///
 /// `sealed` names the fields whose block will be encrypted: their pieces and

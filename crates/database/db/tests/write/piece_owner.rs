@@ -341,3 +341,114 @@ fn a_retried_create_leaves_one_owner_record() {
     })
     .unwrap();
 }
+
+#[test]
+fn the_same_bytes_written_to_a_document_without_its_pieces_are_a_real_write() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let audio = bytes(LARGE);
+        let doc_id = create_recording(&db, SDL, "talk", &audio).await;
+        let root = audio_root(&db, &doc_id).await;
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+        let modified: RapidHashSet<String> = ["audio".to_string()].into_iter().collect();
+
+        let mut same = mutator
+            .get_for_update("Recording", &doc_id)
+            .await
+            .unwrap()
+            .unwrap();
+        same.set("audio", NormalValue::Blob(BlobValue::inline(audio.clone())))
+            .unwrap();
+        let skipped = mutator
+            .update("Recording", same.clone(), modified.clone())
+            .await
+            .unwrap();
+        assert_eq!(skipped.fields_modified, 0);
+
+        forget_owner(&db, &root, &doc_id).await;
+        let read_back = mutator
+            .get_for_update("Recording", &doc_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let skipped = mutator
+            .update("Recording", read_back, modified.clone())
+            .await
+            .unwrap();
+        assert_eq!(skipped.fields_modified, 0);
+        assert!(!owns(&db, &root, &doc_id).await);
+
+        let written = mutator.update("Recording", same, modified).await.unwrap();
+        assert_eq!(written.fields_modified, 1);
+        assert!(owns(&db, &audio_root(&db, &doc_id).await, &doc_id).await);
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_same_bytes_written_in_a_batch_to_a_document_without_its_pieces_are_a_real_write() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let audio = bytes(LARGE);
+        let doc_id = create_recording(&db, SDL, "talk", &audio).await;
+        let root = audio_root(&db, &doc_id).await;
+        forget_owner(&db, &root, &doc_id).await;
+
+        let txn = Arc::new(db.new_txn(false).await.unwrap());
+        let batch = BatchMutator::new(Arc::clone(&db), txn).await;
+        let mut doc = batch
+            .get_for_update("Recording", &doc_id)
+            .await
+            .unwrap()
+            .unwrap();
+        doc.set("audio", NormalValue::Blob(BlobValue::inline(audio.clone())))
+            .unwrap();
+        let written = batch
+            .update(
+                "Recording",
+                doc,
+                RapidHashSet::from_iter(["audio".to_string()]),
+            )
+            .await
+            .unwrap();
+        batch.take_txn().await.unwrap().commit().await.unwrap();
+
+        assert_eq!(written.fields_modified, 1);
+        assert!(owns(&db, &audio_root(&db, &doc_id).await, &doc_id).await);
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_same_bytes_written_in_a_transaction_to_a_document_without_its_pieces_are_a_real_write() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let audio = bytes(LARGE);
+        let doc_id = create_recording(&db, SDL, "talk", &audio).await;
+        let root = audio_root(&db, &doc_id).await;
+        forget_owner(&db, &root, &doc_id).await;
+
+        let txn = db.new_txn(false).await.unwrap();
+        let mutator = DbDocMutator::new(Arc::clone(&db), txn);
+        let mut doc = mutator
+            .get_for_update("Recording", &doc_id)
+            .await
+            .unwrap()
+            .unwrap();
+        doc.set("audio", NormalValue::Blob(BlobValue::inline(audio.clone())))
+            .unwrap();
+        let written = mutator
+            .update(
+                "Recording",
+                doc,
+                RapidHashSet::from_iter(["audio".to_string()]),
+            )
+            .await
+            .unwrap();
+        mutator.take_txn().await.unwrap().commit().await.unwrap();
+
+        assert_eq!(written.fields_modified, 1);
+        assert!(owns(&db, &audio_root(&db, &doc_id).await, &doc_id).await);
+    })
+    .unwrap();
+}

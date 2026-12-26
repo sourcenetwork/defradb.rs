@@ -683,6 +683,7 @@ impl DocMutator for BatchMutator {
             && collection
                 .retain_changed_fields(
                     &datastore,
+                    &systemstore,
                     doc_short_id,
                     &mut doc,
                     &mut modified_fields,
