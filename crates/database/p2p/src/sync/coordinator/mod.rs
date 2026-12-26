@@ -1349,6 +1349,29 @@ impl Clone for SyncCoordinator {
 }
 
 impl SyncCoordinator {
+    /// Install the database's collection visibility policy.
+    pub fn set_collection_replication_policy(
+        &self,
+        policy: super::collection_policy::SharedCollectionReplicationPolicy,
+    ) -> bool {
+        self.manager.collection_policy.set(policy).is_ok()
+    }
+
+    pub(super) async fn collection_is_local(
+        &self,
+        collection_id: &str,
+    ) -> crate::error::Result<bool> {
+        self.manager.collection_is_local(collection_id).await
+    }
+
+    pub(super) async fn collection_version_is_local(&self, version_id: &str) -> bool {
+        self.manager.collection_version_is_local(version_id).await
+    }
+
+    pub(super) async fn block_is_local_collection(&self, data: &[u8]) -> bool {
+        self.manager.block_is_local_collection(data).await
+    }
+
     /// Drain one transport event stream through the shared bounded scheduler.
     pub async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
         &self,

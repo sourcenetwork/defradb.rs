@@ -343,6 +343,13 @@ async fn push_existing_docs_owned(
                 }
             };
 
+            if collection.schema().is_local {
+                if selected {
+                    return Err(format!("collection is local-only. Name: {col_name}"));
+                }
+                continue;
+            }
+
             let doc_ids = selection::document_ids(
                 &collection,
                 &datastore,
@@ -1150,6 +1157,9 @@ async fn retry_doc_erased(
     let collection = db
         .find_collection_by_id(collection_id)?
         .ok_or_else(|| crate::Error::CollectionNotFound(collection_id.to_owned()))?;
+    if collection.schema().is_local {
+        return Ok(());
+    }
     let deciding = follow::Deciding::of(db, &collection)
         .map_err(|source| crate::Error::ReplicationRetryFilter(Box::new(source)))?;
     let decision = {
@@ -1420,6 +1430,9 @@ pub async fn retry_collection_commit(
     marker_generation: u64,
     car_authority: &p2p::sync::HeadHintCarAuthority,
 ) -> crate::Result<()> {
+    if db.is_local_collection(collection_id).await? {
+        return Ok(());
+    }
     let network = db.network()?;
     let creator = transport.local_peer_id().to_string();
     let txn = db.new_txn(true).await?;

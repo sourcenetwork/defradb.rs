@@ -124,7 +124,13 @@ pub(crate) async fn write_blocks(
             target.collection_name
         ))
     })?;
-    register_block_doc_id_mappings(stores.systemstore, &built.block_result, target.doc_id).await?;
+    register_block_doc_id_mappings(
+        stores.systemstore,
+        collection,
+        &built.block_result,
+        target.doc_id,
+    )
+    .await?;
     crate::event::updates::record(
         stores.systemstore,
         collection.resolved_root_id(),
@@ -135,13 +141,13 @@ pub(crate) async fn write_blocks(
     .await
     .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
     let collection_block = write_branchable_collection_block(
-        db,
+        stores.systemstore,
         target.collection_name,
         collection,
         stores.blockstore,
         stores.headstore,
         built.block_result.cid,
-        target.doc_short_id,
+        target.doc_id,
         context,
         inputs,
     )

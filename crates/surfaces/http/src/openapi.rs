@@ -93,6 +93,7 @@ pub fn document() -> Value {
     describe_backup_export(&mut doc);
     describe_backup_import(&mut doc);
     describe_bearer_scheme(&mut doc);
+    add_rust_collection_properties(&mut doc);
     add_missing_tags(&mut doc);
     doc
 }
@@ -213,6 +214,22 @@ fn add_rust_error_response(doc: &mut Value) {
             }
         }
     });
+}
+
+/// Collection fields this server serves that Go at the compatibility pin does
+/// not. They are merged into the served document, leaving the pinned Go
+/// snapshot byte-for-byte Go's.
+fn add_rust_collection_properties(doc: &mut Value) {
+    let Some(properties) = doc
+        .get_mut("components")
+        .and_then(|components| components.get_mut("schemas"))
+        .and_then(|schemas| schemas.get_mut("collection"))
+        .and_then(|collection| collection.get_mut("properties"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    properties.insert("IsLocal".to_string(), json!({ "type": "boolean" }));
 }
 
 /// Go's bearer scheme says authentication is optional unless DAC or NAC is

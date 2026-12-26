@@ -20,6 +20,8 @@ use crate::transport::{DynTransport, MessageId, P2PTransport};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BroadcastResult {
+    /// The collection is local-only, so no network announcement was attempted.
+    LocalOnly,
     /// Every attempted topic received the message (both topics in dual-topic
     /// mode, or the collection topic in collection-only mode).
     Success,

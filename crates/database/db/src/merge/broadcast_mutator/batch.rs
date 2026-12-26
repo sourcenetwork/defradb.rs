@@ -316,6 +316,7 @@ impl BroadcastBatchMutator {
             doc_id: doc_id.clone(),
             field_cids: vec![],
             encryption_cids: vec![],
+            signature_cids: vec![],
         };
         let broadcast_status = super::broadcast::broadcast_with_creator(
             sync,
@@ -336,6 +337,7 @@ impl BroadcastBatchMutator {
                 doc_id: String::new(),
                 field_cids: vec![],
                 encryption_cids: vec![],
+                signature_cids: vec![],
             };
             let collection_broadcast_status = super::broadcast::broadcast_with_creator(
                 sync,

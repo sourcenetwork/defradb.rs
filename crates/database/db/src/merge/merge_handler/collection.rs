@@ -507,6 +507,7 @@ impl DbMergeHandler {
                 .map_err(MergeError::Database)?;
         }
         let short_id = if let Ok(systemstore) = txn.systemstore() {
+            record_collection_signature_ownership(&systemstore, block, metadata).await?;
             crate::collection::require_persisted_collection_short_id(&systemstore, collection_id)
                 .await?
         } else {
@@ -864,6 +865,7 @@ impl DbMergeHandler {
         let short_id =
             crate::collection::require_persisted_collection_short_id(systemstore, collection_id)
                 .await?;
+        record_collection_signature_ownership(systemstore, block, metadata).await?;
 
         batch_merged_collections.insert(*cid, ());
 
@@ -877,6 +879,37 @@ impl DbMergeHandler {
             ))
         }
     }
+}
+
+async fn record_collection_signature_ownership(
+    systemstore: &NamespaceView,
+    block: &Block,
+    metadata: &BlockMetadata<'_>,
+) -> std::result::Result<(), MergeError> {
+    let Some(signature_cid) = block.signature else {
+        return Ok(());
+    };
+    let Some(version) = block.delta.collection_version_id() else {
+        return Ok(());
+    };
+    crate::block::attribution::record_collection_signature(systemstore, &signature_cid, version)
+        .await
+        .map_err(MergeError::Database)?;
+    if let Some(doc_id) = metadata.doc_id.filter(|doc_id| !doc_id.is_empty()) {
+        crate::docid::map::set_block_doc_id_mapping(
+            systemstore,
+            &signature_cid.to_string(),
+            doc_id,
+        )
+        .await
+        .map_err(MergeError::Database)?;
+    }
+    systemstore
+        .sibling(storage::namespace::Namespace::Blockstore)
+        .delete(&storage::keys::blockstore::ToMergeIndexKey::new(signature_cid).bytes())
+        .await
+        .map_err(|error| MergeError::Storage(error.to_string()))?;
+    Ok(())
 }
 
 /// Add a replicated collection block to its collection's head set, in the

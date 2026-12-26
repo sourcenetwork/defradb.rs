@@ -1754,8 +1754,8 @@ mod tests {
                 _doc_id: &str,
                 _head: &[u8],
                 _blocks: &dyn crate::sync::receive_gate::GateBlocks,
-            ) -> bool {
-                false
+            ) -> crate::error::Result<bool> {
+                Ok(false)
             }
         }
 

@@ -156,6 +156,15 @@ impl DeleteCollection {
             crate::database::action::retire_view_refresh(&systemstore, schema).await?;
         } else {
             version::retire_collection_root(&systemstore, collection_id).await?;
+            if schema.is_local {
+                super::local_history::clear_local_history(
+                    &txn.headstore(),
+                    &txn.blockstore(),
+                    &systemstore,
+                    schema,
+                )
+                .await?;
+            }
             if let Some(auth) = &self.auth {
                 auth.clear_relations_in_txn(txn.acpstore(), std::slice::from_ref(collection_id))
                     .await?;

@@ -100,6 +100,14 @@ impl DbHeadProvider {
         else {
             return Ok(Vec::new());
         };
+        if self
+            .db
+            .is_local_root(&systemstore, doc_ref.collection_short_id)
+            .await
+            .map_err(|e| HeadReadError::db("failed to load collection definition", e))?
+        {
+            return Ok(Vec::new());
+        }
         let doc_short_id = doc_ref.doc_short_id;
 
         // Query composite heads with prefix /d/{doc_short_id}/C/
@@ -277,6 +285,18 @@ impl DocumentHeadProvider for DbHeadProvider {
     }
 
     async fn get_collection_heads(&self, collection_id: &str) -> p2p::error::Result<Vec<Cid>> {
+        if self
+            .db
+            .is_local_collection(collection_id)
+            .await
+            .map_err(|e| {
+                p2p::error::Error::HeadProvider(format!(
+                    "failed to load collection definition: {e}"
+                ))
+            })?
+        {
+            return Ok(Vec::new());
+        }
         let txn = self.db.new_txn(true).await.map_err(|e| {
             p2p::error::Error::HeadProvider(format!("failed to create transaction: {}", e))
         })?;

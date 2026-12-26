@@ -32,22 +32,20 @@ pub struct BlockWithCid {
 /// whose history is verifiable when another's is not, is a different
 /// collection.
 ///
-/// Whether a collection's history is branchable decides how a peer that learns
-/// the collection from its definition block alone must replicate and store it,
-/// so it reaches the delta for every schema that carries it. The rest opt in by
-/// declaring a governance root: without one, nothing else here reaches the
-/// delta, and every other identity is byte-identical to what it was before any
-/// of this existed, whatever `@immutable` or `@policy(relation:)` the schema
-/// carries. Those are promises a local writer makes, and the gate is the root
-/// because identity is derived from the schema: an opt-in that lived in node
-/// configuration would let two nodes running the same schema disagree about
-/// what a collection is, which is the failure the commitment exists to rule out.
+/// `@local`, `@branchable` and chunk settings reach the delta independently
+/// of governance. A governance root also commits the policy and immutability.
+/// The governance gate is the root because identity is derived from the
+/// schema: an opt-in that lived in node configuration would let two nodes
+/// running the same schema disagree about what a collection is, which is the
+/// failure the commitment exists to rule out.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Commitments<'a> {
     /// The governance root claiming the collection, from `@governed`.
     pub governance_root: Option<&'a str>,
     /// Whether the collection's history is one verifiable entity.
     pub is_branchable: bool,
+    /// Whether the collection is local to this node.
+    pub is_local: bool,
     /// The collection's policy, as a CID over its reference.
     ///
     /// **Version ID only.** The collection ID derivation leaves this unset, so
@@ -129,6 +127,7 @@ impl<'a> Commitments<'a> {
         Self {
             governance_root: version.governance_root.as_deref(),
             is_branchable: version.is_branchable,
+            is_local: version.is_local,
             policy_cid: policy_commitment(version.policy.as_ref()),
             chunked_fields: &version.chunked_fields,
             chunk_of: version.chunk_of.as_ref(),
@@ -310,12 +309,8 @@ pub fn generate_collection_cid_full_with_query(
 
 /// Build the delta a collection's identity is a CID over.
 ///
-/// The root, the policy and the fields' immutability enter only when the schema
-/// declared a governance root; without one, those bytes are exactly what they
-/// were before governance existed. The branchable flag is the exception: it
-/// enters for every schema, because a peer that holds only this block cannot
-/// otherwise tell a branchable collection from a flat one (#4291). A
-/// collection nobody declared branchable still writes none of it.
+/// Governance commitments enter only when the schema declared a governance
+/// root. Local-only, branchable and chunk settings enter independently of it.
 fn build_collection_delta(
     name: Option<&str>,
     priority: u64,
@@ -338,6 +333,9 @@ fn build_collection_delta(
         if let Some(policy) = commitments.policy_cid {
             delta = delta.with_policy_cid(policy);
         }
+    }
+    if commitments.is_local {
+        delta = delta.with_local(true);
     }
     // Outside the gate: a peer that holds only this block cannot otherwise
     // tell a branchable collection from a flat one, and would replicate and

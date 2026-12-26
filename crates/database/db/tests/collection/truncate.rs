@@ -5,17 +5,20 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use cid::Cid;
+use crypto::{Key as _, PrivateKey};
 use db::{
     AutoCommitFetcher, AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry,
     LensedAutoCommitFetcher, DB,
 };
+use defra_core::signing::{SigningConfig, SigningKeyType};
 use defra_core::{RequestContext, TxnId};
 use document::{DocID, Document, NormalValue};
 use query::documents::Filter;
 use query::{DocFetcher, DocMutator, QueryExecutor, QueryRequest};
 use schema::CollectionVersion;
 use storage::corekv::{IterOptions, Key, RetryAttemptFuture};
-use storage::keys::{DatastoreSE, IndexDataStoreKey};
+use storage::keys::{BlockstoreKey, DatastoreSE, IndexDataStoreKey};
 use storage::namespace::Namespace;
 use storage::RegolithStore;
 
@@ -36,6 +39,36 @@ async fn create_user(mutator: &AutoCommitMutator, name: &str, age: i64) -> DocID
         .unwrap();
     doc.set("age", NormalValue::Int(age)).unwrap();
     mutator.create("Users", doc).await.unwrap().doc_id
+}
+
+fn signing() -> RequestContext {
+    let key = crypto::generate_ed25519().unwrap();
+    let public_key = key.public_key();
+    RequestContext::ambient().with_signing(Some(SigningConfig {
+        key_type: SigningKeyType::Ed25519,
+        private_key_bytes: key.raw_owned(),
+        public_key_bytes: public_key.raw_owned(),
+        public_key_hex: hex::encode(public_key.raw()),
+        remote_signer: None,
+        signing_authorization: None,
+    }))
+}
+
+async fn create_signed_user(
+    mutator: &AutoCommitMutator,
+    context: &RequestContext,
+    name: &str,
+    age: i64,
+) -> DocID {
+    let mut doc = Document::new(users_schema());
+    doc.set("name", NormalValue::String(name.to_owned()))
+        .unwrap();
+    doc.set("age", NormalValue::Int(age)).unwrap();
+    mutator
+        .create_as(context, "Users", doc)
+        .await
+        .unwrap()
+        .doc_id
 }
 
 async fn set_age(db: &Arc<DB>, doc_id: &DocID, age: i64) {
@@ -305,6 +338,261 @@ fn filtered_truncate_removes_only_the_matches_of_a_branchable_collection() {
                 .len(),
             2
         );
+    })
+    .unwrap()
+}
+
+async fn collection_blocks(db: &Arc<DB>) -> Vec<(Cid, Vec<String>)> {
+    let txn = db.new_txn(true).await.unwrap();
+    let blockstore = txn.blockstore().unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    let mut iter = blockstore.iterator(IterOptions::new()).await.unwrap();
+    let mut blocks = Vec::new();
+    while let Some(pair) = iter.next().await.unwrap() {
+        let Ok(key) = BlockstoreKey::from_bytes(&pair.key) else {
+            continue;
+        };
+        let Ok(block) = defra_core::Block::from_dag_cbor(&pair.value) else {
+            continue;
+        };
+        if !matches!(block.delta, defra_core::CrdtDelta::Collection(_)) {
+            continue;
+        }
+        let owners = db::docid::map::get_doc_ids_for_block(&systemstore, &key.cid.to_string())
+            .await
+            .unwrap();
+        blocks.push((key.cid, owners));
+    }
+    iter.close().await.unwrap();
+    drop(systemstore);
+    drop(blockstore);
+    let _ = txn.discard();
+    blocks.sort_by_key(|(cid, _)| cid.to_string());
+    blocks
+}
+
+async fn collection_signatures(db: &Arc<DB>) -> Vec<(Cid, Vec<String>)> {
+    let txn = db.new_txn(true).await.unwrap();
+    let blockstore = txn.blockstore().unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    let mut iter = blockstore.iterator(IterOptions::new()).await.unwrap();
+    let mut signatures = Vec::new();
+    while let Some(pair) = iter.next().await.unwrap() {
+        let Ok(block) = defra_core::Block::from_dag_cbor(&pair.value) else {
+            continue;
+        };
+        if !matches!(block.delta, defra_core::CrdtDelta::Collection(_)) {
+            continue;
+        }
+        if let Some(signature) = block.signature {
+            if blockstore
+                .get(&signature.to_bytes())
+                .await
+                .unwrap()
+                .is_none()
+            {
+                continue;
+            }
+            let owners =
+                db::docid::map::get_doc_ids_for_block(&systemstore, &signature.to_string())
+                    .await
+                    .unwrap();
+            signatures.push((signature, owners));
+        }
+    }
+    iter.close().await.unwrap();
+    drop(systemstore);
+    drop(blockstore);
+    let _ = txn.discard();
+    signatures.sort_by_key(|(cid, _)| cid.to_string());
+    signatures
+}
+
+async fn block_is_held(db: &Arc<DB>, cid: &Cid) -> bool {
+    let txn = db.new_txn(true).await.unwrap();
+    let held = txn
+        .blockstore()
+        .unwrap()
+        .get(&cid.to_bytes())
+        .await
+        .unwrap()
+        .is_some();
+    let _ = txn.discard();
+    held
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection.truncate.filter_branchable")]
+#[mantra_macros::req_test("defra.collection.truncate_ownership")]
+fn branchable_collection_blocks_have_no_document_owners_and_follow_truncate() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            r#"type Users @branchable { name: String @index(name: "users_name", unique: true) age: Int }"#,
+        )
+        .await
+        .unwrap();
+        let mutator = AutoCommitMutator::new(db.clone());
+        let alice = create_user(&mutator, "Alice", 30).await;
+        create_user(&mutator, "Bob", 40).await;
+        set_age(&db, &alice, 31).await;
+
+        let before = collection_blocks(&db).await;
+        assert!(!before.is_empty());
+        assert!(
+            before.iter().all(|(_, owners)| owners.is_empty()),
+            "collection blocks name document owners: {before:?}"
+        );
+        let before_cids: rapidhash::RapidHashSet<_> =
+            before.iter().map(|(cid, _)| *cid).collect();
+
+        db.truncate_collection_as(&RequestContext::ambient(), "Users", Some(&age_filter(31)))
+            .await
+            .unwrap();
+        let after_filtered = collection_blocks(&db).await;
+        let after_cids: rapidhash::RapidHashSet<_> =
+            after_filtered.iter().map(|(cid, _)| *cid).collect();
+        assert!(before_cids.is_subset(&after_cids));
+        assert!(
+            after_filtered.iter().all(|(_, owners)| owners.is_empty()),
+            "filtered truncate left a collection block owner: {after_filtered:?}"
+        );
+
+        db.truncate_collection_as(&RequestContext::ambient(), "Users", None)
+            .await
+            .unwrap();
+        assert!(
+            collection_blocks(&db).await.is_empty(),
+            "unfiltered truncate left collection blocks behind"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection.truncate.filter_branchable")]
+#[mantra_macros::req_test("defra.collection.truncate_ownership")]
+fn branchable_collection_signatures_lose_truncated_document_owners() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let context = signing();
+        db.add_collection(
+            &context,
+            r#"type Users @branchable { name: String @index(name: "users_name", unique: true) age: Int }"#,
+        )
+        .await
+        .unwrap();
+        let mutator = AutoCommitMutator::new(db.clone());
+        let alice = create_signed_user(&mutator, &context, "Alice", 30).await;
+        let bob = create_signed_user(&mutator, &context, "Bob", 40).await;
+
+        let before = collection_signatures(&db).await;
+        assert!(!before.is_empty(), "the collection blocks are signed");
+        assert!(
+            before
+                .iter()
+                .any(|(_, owners)| owners.contains(&alice.to_string())),
+            "Alice owns a collection signature before truncate: {before:?}"
+        );
+
+        db.truncate_collection_as(&context, "Users", Some(&age_filter(30)))
+            .await
+            .unwrap();
+
+        let after_filtered = collection_signatures(&db).await;
+        assert!(
+            after_filtered
+                .iter()
+                .all(|(_, owners)| !owners.contains(&alice.to_string())),
+            "filtered truncate left Alice on a collection signature: {after_filtered:?}"
+        );
+        assert!(
+            after_filtered
+                .iter()
+                .any(|(_, owners)| owners.contains(&bob.to_string())),
+            "Bob's collection signatures stay owned: {after_filtered:?}"
+        );
+        let txn = db.new_txn(true).await.unwrap();
+        for (signature, _) in &after_filtered {
+            assert!(db::block::attribution::collection_signature_version(&txn.systemstore().unwrap(), signature).await.unwrap().is_some(),
+                "kept collection signature {signature} has no collection attribution");
+        }
+        txn.discard().unwrap();
+
+        db.truncate_collection_as(&context, "Users", None)
+            .await
+            .unwrap();
+        assert!(
+            collection_signatures(&db).await.is_empty(),
+            "unfiltered truncate left collection signatures owned"
+        );
+        for (signature, _) in before {
+            assert!(
+                !block_is_held(&db, &signature).await,
+                "unfiltered truncate left signature {signature} stored"
+            );
+            let txn = db.new_txn(true).await.unwrap();
+            assert!(!db::block::attribution::is_denied(&txn.systemstore().unwrap(), &signature).await.unwrap(), "cleanup does not permanently blacklist shared signature CIDs");
+            assert!(db::docid::map::get_doc_ids_for_block(&txn.systemstore().unwrap(), &signature.to_string()).await.unwrap().is_empty(), "a denial marker grants no document ownership");
+            txn.discard().unwrap();
+        }
+    })
+    .unwrap()
+}
+
+/// Both truncates remove two documents in one pass, so a pass that dropped
+/// only its first document from the collection signatures would leave the
+/// other named.
+#[test]
+#[mantra_macros::req_test("defra.collection.truncate.filter_branchable")]
+#[mantra_macros::req_test("defra.collection.truncate_ownership")]
+fn a_truncate_of_two_documents_takes_both_off_the_collection_signatures() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let context = signing();
+        db.add_collection(
+            &context,
+            r#"type Users @branchable { name: String @index(name: "users_name", unique: true) age: Int }"#,
+        )
+        .await
+        .unwrap();
+        let mutator = AutoCommitMutator::new(db.clone());
+        let mut removed = Vec::new();
+        for name in ["Alice", "Carol"] {
+            removed.push(create_signed_user(&mutator, &context, name, 30).await.to_string());
+        }
+        let mut kept = Vec::new();
+        for name in ["Bob", "Dave"] {
+            kept.push(create_signed_user(&mutator, &context, name, 40).await.to_string());
+        }
+        let before = collection_signatures(&db).await;
+        let named = |signatures: &[(Cid, Vec<String>)], doc_id: &String| {
+            signatures.iter().any(|(_, owners)| owners.contains(doc_id))
+        };
+        assert!(removed.iter().chain(&kept).all(|id| named(&before, id)));
+
+        db.truncate_collection_as(&context, "Users", Some(&age_filter(30)))
+            .await
+            .unwrap();
+        let after = collection_signatures(&db).await;
+        assert!(!removed.iter().any(|id| named(&after, id)), "{after:?}");
+        assert!(kept.iter().all(|id| named(&after, id)), "{after:?}");
+
+        db.truncate_collection_as(&context, "Users", None)
+            .await
+            .unwrap();
+        let txn = db.new_txn(true).await.unwrap();
+        for (signature, _) in before {
+            let owners = db::docid::map::get_doc_ids_for_block(
+                &txn.systemstore().unwrap(),
+                &signature.to_string(),
+            )
+            .await
+            .unwrap();
+            assert!(owners.is_empty(), "{signature} still names {owners:?}");
+        }
+        txn.discard().unwrap();
     })
     .unwrap()
 }

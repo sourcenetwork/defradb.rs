@@ -652,12 +652,15 @@ impl crate::database::DB {
         {
             return Ok(Some(c));
         }
-        // Search all stored versions (including inactive)
-        let all_versions = self.get_all_collection_versions().await?;
-        Ok(all_versions
-            .into_iter()
-            .find(|v| v.version_id == version_id)
-            .map(|schema| Collection::new(schema, self.crdts().clone())))
+        // Inactive versions are stored under a key that names the version.
+        let txn = self.new_txn(true).await?;
+        let stored = {
+            let systemstore = txn.systemstore()?;
+            crate::definition::loader::get_collection_by_version_id(&systemstore, version_id)
+                .await?
+        };
+        let _ = txn.discard();
+        Ok(stored.map(|schema| Collection::new(schema, self.crdts().clone())))
     }
 
     /// Get the active collection versions, from the in-memory cache.
@@ -792,6 +795,7 @@ impl crate::database::DB {
             systemstore: txn.systemstore()?,
             datastore: txn.datastore()?,
             blockstore: txn.blockstore()?,
+            headstore: txn.headstore()?,
             acpstore: txn.acpstore()?,
             catalog: Some(txn),
         };
@@ -881,6 +885,7 @@ pub(super) struct DeleteTxn<'a> {
     pub(super) systemstore: NamespaceView,
     datastore: NamespaceView,
     blockstore: NamespaceView,
+    headstore: NamespaceView,
     acpstore: NamespaceView,
     catalog: Option<&'a dyn DeleteCatalog>,
 }
@@ -895,6 +900,7 @@ impl DeleteTxn<'_> {
             systemstore: txn.systemstore(),
             datastore,
             blockstore: txn.blockstore(),
+            headstore: txn.headstore(),
             acpstore: txn.acpstore(),
             catalog: None,
         }
@@ -1278,7 +1284,9 @@ impl DeleteVersions {
             let version = version_map[id];
             let collection_id = version.collection_id.as_str();
             let removal: &mut Removal = removals.entry(collection_id).or_default();
-            if !removal.checked && (version.is_active || retired_ids.contains(collection_id)) {
+            if !removal.checked
+                && (version.is_active || version.is_local || retired_ids.contains(collection_id))
+            {
                 ensure_collection_empty(&txn.datastore, version).await?;
                 removal.checked = true;
             }
@@ -1358,6 +1366,24 @@ impl DeleteVersions {
         }
         for id in &retired_ids {
             retire_collection_root(&txn.systemstore, id).await?;
+        }
+        // A local collection's history goes with its last version, whichever
+        // delete path removed it.
+        let mut cleared = rapidhash::RapidHashSet::new();
+        for &version_id in &version_ids {
+            let version = version_map[version_id];
+            if version.is_local
+                && retired_ids.contains(version.collection_id.as_str())
+                && cleared.insert(version.collection_id.as_str())
+            {
+                super::local_history::clear_local_history(
+                    &txn.headstore,
+                    &txn.blockstore,
+                    &txn.systemstore,
+                    version,
+                )
+                .await?;
+            }
         }
         if let Some(auth) = &self.auth {
             if !retired_ids.is_empty() {

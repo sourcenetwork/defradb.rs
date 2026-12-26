@@ -13,6 +13,7 @@ mod encrypted_index_concurrent;
 mod fulltext_index_status;
 mod if_missing;
 mod index_projection;
+mod local_only;
 mod map;
 mod name;
 mod part_ids;

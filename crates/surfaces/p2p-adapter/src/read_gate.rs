@@ -44,32 +44,50 @@ impl DbBlockClassifier {
     /// block→doc map, then the doc's registered collection. This is the same
     /// index the payload path consults for doc IDs, so a merged block yields
     /// the identical meta without reading or hashing its payload. A block
-    /// whose owners do not all belong to one collection cannot be attributed
-    /// to a single policy, so it stays unattributed; `None` in every
-    /// unattributable case, which callers fail closed on.
-    async fn indexed_meta(&self, cid: &Cid) -> Option<BlockAcpMeta> {
-        let txn = self.db.new_txn(true).await.ok()?;
-        let meta = self.indexed_meta_in(&txn, cid).await;
-        let _ = txn.discard();
-        meta
-    }
-
-    async fn indexed_meta_in(&self, txn: &db::DbTxn, cid: &Cid) -> Option<BlockAcpMeta> {
-        let attribution = match txn.systemstore() {
-            Ok(systemstore) => self.indexed_attribution(&systemstore, cid).await,
-            Err(_) => None,
+    /// with unresolved ownership uses the hard-denial class: open mode must
+    /// not turn a missing catalog entry into a publication.
+    async fn indexed_meta_in(&self, txn: &db::DbTxn, cid: &Cid) -> Option<BlockClass> {
+        let systemstore = match txn.systemstore() {
+            Ok(store) => store,
+            Err(_) => return Some(BlockClass::Local),
         };
-        let (doc_ids, collection_short_id) = attribution?;
-        for name in self.db.list_collections().ok()? {
+        let doc_ids =
+            match db::docid::map::get_doc_ids_for_block(&systemstore, &cid.to_string()).await {
+                Ok(owners) => owners,
+                Err(_) => return Some(BlockClass::Local),
+            };
+        if doc_ids.is_empty() {
+            return None;
+        }
+        let (doc_ids, collection_short_id) =
+            self.indexed_attribution(&systemstore, doc_ids).await?;
+        let names = match self.db.list_collections() {
+            Ok(names) => names,
+            Err(_) => return Some(BlockClass::Local),
+        };
+        for name in names {
             let Ok(Some(collection)) = self.db.get_collection(&name) else {
                 continue;
             };
             if collection.resolved_root_id() != collection_short_id {
                 continue;
             }
-            return self.attribute(txn, collection.schema(), doc_ids).await;
+            if collection.schema().is_local {
+                return Some(BlockClass::Local);
+            }
+            return self
+                .attribute(txn, collection.schema(), doc_ids)
+                .await
+                .map(|meta| {
+                    if meta.is_local {
+                        BlockClass::Local
+                    } else {
+                        BlockClass::Data(meta)
+                    }
+                });
         }
-        None
+        tracing::warn!(%cid, "owned block has no catalog entry; load its collection definition before serving");
+        Some(BlockClass::Local)
     }
 
     /// A chunk's blocks are checked as its parent's, so a missing parent denies.
@@ -82,6 +100,7 @@ impl DbBlockClassifier {
         let meta = |collection: &schema::CollectionVersion, doc_ids| BlockAcpMeta {
             collection_id: collection.collection_id.clone(),
             is_branchable: collection.is_branchable,
+            is_local: collection.is_local,
             policy: self
                 .db
                 .effective_policy_for_version(collection)
@@ -130,11 +149,8 @@ impl DbBlockClassifier {
     async fn indexed_attribution(
         &self,
         systemstore: &db::NamespaceView,
-        cid: &Cid,
+        doc_ids: Vec<String>,
     ) -> Option<(Vec<String>, u32)> {
-        let doc_ids = db::docid::map::get_doc_ids_for_block(systemstore, &cid.to_string())
-            .await
-            .ok()?;
         let mut collection_short_id: Option<u32> = None;
         for doc_id in &doc_ids {
             let doc_ref = db::docid::map::get_doc_ref(systemstore, doc_id)
@@ -148,6 +164,39 @@ impl DbBlockClassifier {
         }
         Some((doc_ids, collection_short_id?))
     }
+
+    async fn version_is_local(&self, version_id: &str) -> bool {
+        self.db
+            .get_collection_by_version_id_full(version_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|collection| collection.schema().is_local)
+    }
+
+    async fn unknown_class(&self, cid: &Cid) -> BlockClass {
+        let Ok(txn) = self.db.new_txn(true).await else {
+            return BlockClass::Local;
+        };
+        let Ok(systemstore) = txn.systemstore() else {
+            return BlockClass::Local;
+        };
+        let denied = db::block::attribution::is_denied(&systemstore, cid).await;
+        if !matches!(denied, Ok(false)) {
+            return BlockClass::Local;
+        }
+        let class = match db::docid::map::get_doc_ids_for_block(&systemstore, &cid.to_string())
+            .await
+        {
+            Ok(owners) if owners.is_empty() => BlockClass::Deny,
+            _ => {
+                tracing::warn!(%cid, "opaque block ownership is unresolved; load or repair its collection before serving");
+                BlockClass::Local
+            }
+        };
+        let _ = txn.discard();
+        class
+    }
 }
 
 #[async_trait]
@@ -158,18 +207,44 @@ impl BlockClassifier for DbBlockClassifier {
             _ => return BlockClass::Deny,
         }
 
+        let indexed = self.classify_indexed(cid).await;
+        if matches!(indexed, Some(BlockClass::Local)) {
+            return BlockClass::Local;
+        }
         if Signature::from_dag_cbor(data).is_ok() {
-            return BlockClass::Allow;
+            return match indexed {
+                Some(class) => class,
+                None => self.unknown_class(cid).await,
+            };
         }
 
         match DefraBlock::from_dag_cbor(data) {
             Ok(block) => {
+                if let defra_core::block::CrdtDelta::CollectionDefinition(payload) = &block.delta {
+                    let mut head_is_local = false;
+                    if let Some(heads) = &block.heads {
+                        for head in heads {
+                            if self.version_is_local(&head.to_string()).await {
+                                head_is_local = true;
+                                break;
+                            }
+                        }
+                    }
+                    return if payload.is_local || head_is_local {
+                        BlockClass::Local
+                    } else {
+                        BlockClass::Allow
+                    };
+                }
                 if block.delta.is_definition() {
                     return BlockClass::Allow;
                 }
 
                 let Some(collection_version_id) = block.delta.collection_version_id() else {
-                    return BlockClass::Deny;
+                    return match indexed {
+                        Some(class) => class,
+                        None => self.unknown_class(cid).await,
+                    };
                 };
                 let collection = match self
                     .db
@@ -177,20 +252,85 @@ impl BlockClassifier for DbBlockClassifier {
                     .await
                 {
                     Ok(Some(collection)) => collection,
-                    Ok(None) | Err(_) => return BlockClass::Deny,
+                    Ok(None) | Err(_) => return self.unknown_class(cid).await,
                 };
-                match self.attributed_meta(collection.schema(), cid, &block).await {
+                if collection.schema().is_local {
+                    return BlockClass::Local;
+                }
+                let meta = match indexed {
+                    Some(BlockClass::Data(meta))
+                        if meta.collection_id == collection.collection_id() =>
+                    {
+                        Some(meta)
+                    }
+                    _ => self.attributed_meta(collection.schema(), cid, &block).await,
+                };
+                match meta {
                     Some(meta) => BlockClass::Data(meta),
                     None => BlockClass::Deny,
                 }
             }
             Err(_) if is_lens_block(data) => BlockClass::Allow,
-            Err(_) => BlockClass::Deny,
+            Err(_) => match indexed {
+                Some(class) => class,
+                None => self.unknown_class(cid).await,
+            },
         }
     }
 
     async fn classify_indexed(&self, cid: &Cid) -> Option<BlockClass> {
-        self.indexed_meta(cid).await.map(BlockClass::Data)
+        let txn = match self.db.new_txn(true).await {
+            Ok(txn) => txn,
+            Err(_) => return Some(BlockClass::Local),
+        };
+        let systemstore = match txn.systemstore() {
+            Ok(store) => store,
+            Err(_) => return Some(BlockClass::Local),
+        };
+        match db::block::attribution::is_denied(&systemstore, cid).await {
+            Ok(false) => {}
+            Ok(true) | Err(_) => return Some(BlockClass::Local),
+        }
+        match db::block::attribution::collection_signature_version(&systemstore, cid).await {
+            Ok(Some(version)) => {
+                let collection = match self.db.get_collection_by_version_id_full(&version).await {
+                    Ok(Some(collection)) => collection,
+                    _ => {
+                        tracing::warn!(%cid, %version, "signature origin is unavailable; load its definition before serving");
+                        return Some(BlockClass::Local);
+                    }
+                };
+                if collection.schema().is_local {
+                    return Some(BlockClass::Local);
+                }
+                if let Some(class) = self.indexed_meta_in(&txn, cid).await {
+                    return Some(match class {
+                        BlockClass::Data(meta)
+                            if meta.collection_id != collection.collection_id() =>
+                        {
+                            BlockClass::Deny
+                        }
+                        class => class,
+                    });
+                }
+                if !db::docid::map::get_doc_ids_for_block(&systemstore, &cid.to_string())
+                    .await
+                    .ok()?
+                    .is_empty()
+                {
+                    return Some(BlockClass::Deny);
+                }
+                return self
+                    .attribute(&txn, collection.schema(), Vec::new())
+                    .await
+                    .map(BlockClass::Data);
+            }
+            Ok(None) => {}
+            Err(_) => return Some(BlockClass::Local),
+        }
+        let class = self.indexed_meta_in(&txn, cid).await;
+        let _ = txn.discard();
+        class
     }
 }
 
@@ -258,6 +398,10 @@ impl BlockReadGate for DbBlockReadGate {
 mod chunk_tests;
 
 #[cfg(test)]
+#[path = "../tests/unit/read_gate_auxiliary.rs"]
+mod auxiliary_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -312,6 +456,116 @@ mod tests {
         let bytes = block.to_dag_cbor().unwrap();
         let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
         (cid, bytes)
+    }
+
+    fn local_definition_block() -> (cid::Cid, Vec<u8>) {
+        let block = defra_core::Block::new(
+            defra_core::CrdtDelta::CollectionDefinition(Box::new(
+                defra_core::CollectionDefinitionDeltaPayload::new(1)
+                    .with_name("LocalOnly")
+                    .with_local(true),
+            )),
+            vec![],
+            vec![],
+        );
+        let bytes = block.to_dag_cbor().unwrap();
+        let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
+        (cid, bytes)
+    }
+
+    #[nuclei::test]
+    async fn classifier_denies_local_only_definition_blocks() {
+        let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let (cid, bytes) = local_definition_block();
+        assert_eq!(
+            DbBlockClassifier::new(db).classify(&cid, &bytes).await,
+            BlockClass::Local
+        );
+    }
+
+    #[nuclei::test]
+    async fn classifier_denies_definition_patches_for_local_only_collections() {
+        let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type LocalUser @local { name: String }",
+        )
+        .await
+        .unwrap();
+        let local = collection(&db, "LocalUser").await;
+        let block = defra_core::Block::new(
+            defra_core::CrdtDelta::CollectionDefinition(Box::new(
+                defra_core::CollectionDefinitionDeltaPayload::new(1),
+            )),
+            vec![cid::Cid::try_from(local.version_id.as_str()).unwrap()],
+            vec![],
+        );
+        let bytes = block.to_dag_cbor().unwrap();
+        let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
+        assert_eq!(
+            DbBlockClassifier::new(db).classify(&cid, &bytes).await,
+            BlockClass::Local
+        );
+    }
+
+    #[nuclei::test]
+    async fn classifier_denies_data_for_local_only_collections() {
+        let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type LocalUser @local { name: String }",
+        )
+        .await
+        .unwrap();
+        let local = collection(&db, "LocalUser").await;
+        let (cid, bytes) = data_block(&local.version_id);
+        assert_eq!(
+            DbBlockClassifier::new(db).classify(&cid, &bytes).await,
+            BlockClass::Local
+        );
+    }
+
+    #[nuclei::test]
+    async fn classifier_denies_signature_blocks_owned_by_a_local_only_collection() {
+        let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type LocalUser @local { name: String }",
+        )
+        .await
+        .unwrap();
+        let local = db.get_collection("LocalUser").unwrap().unwrap();
+        let signature = defra_core::Signature::new(
+            defra_core::SignatureHeader::new(
+                defra_core::SignatureType::EdDSA,
+                b"public-key".to_vec(),
+            ),
+            b"signature".to_vec(),
+        );
+        let bytes = signature.to_dag_cbor().unwrap();
+        let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
+
+        let txn = db.new_txn(false).await.unwrap();
+        {
+            let systemstore = txn.systemstore().unwrap();
+            db::docid::map::set_doc_id_mapping(
+                &systemstore,
+                local.resolved_root_id(),
+                1,
+                "local-doc",
+            )
+            .await
+            .unwrap();
+            db::docid::map::set_block_doc_id_mapping(&systemstore, &cid.to_string(), "local-doc")
+                .await
+                .unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        assert_eq!(
+            DbBlockClassifier::new(db).classify(&cid, &bytes).await,
+            BlockClass::Local
+        );
     }
 
     #[nuclei::test]
@@ -527,6 +781,7 @@ mod tests {
         let meta = BlockAcpMeta {
             collection_id: "collection1".to_string(),
             is_branchable: false,
+            is_local: false,
             policy: Some(("policy1".to_string(), "users".to_string())),
             doc_ids: vec!["doc1".to_string()],
         };

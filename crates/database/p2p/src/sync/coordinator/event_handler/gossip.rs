@@ -182,8 +182,21 @@ impl SyncCoordinator {
             return;
         }
         // A head the receive gate refuses is not stored, kept or counted.
-        if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
+        if self.arrival_refusal(&message).await.is_some() {
             return;
+        }
+        match self.gate_arrival(&message).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                tracing::debug!(
+                    peer_id = %propagation_source,
+                    doc_id = %message.doc_id,
+                    error = %error,
+                    "Refused gossip head was not kept"
+                );
+                return;
+            }
         }
         let kept = match authorization {
             GossipHintAuthorization::Ignore => Ok(()),
@@ -234,8 +247,21 @@ impl SyncCoordinator {
             return;
         }
         // A head the receive gate refuses was never owed, so it is no drop.
-        if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
+        if self.arrival_refusal(&message).await.is_some() {
             return;
+        }
+        match self.gate_arrival(&message).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                tracing::warn!(
+                    peer_id = %propagation_source,
+                    doc_id = %message.doc_id,
+                    %error,
+                    "Receive gate could not decide about a dropped gossip head"
+                );
+                return;
+            }
         }
         match authorization {
             GossipHintAuthorization::Ignore => {}
@@ -299,7 +325,7 @@ impl GossipContext {
         super::super::receive_gate::arrival_refusal(&self.manager, message).await
     }
 
-    async fn gate_arrival(&self, message: &PushLogBroadcast) -> bool {
+    async fn gate_arrival(&self, message: &PushLogBroadcast) -> Result<bool> {
         super::super::receive_gate::gate_arrival(&self.manager, message).await
     }
 
@@ -531,7 +557,7 @@ impl GossipContext {
         // configured relay must not confer its merge authorization on a
         // different origin principal carried by the envelope.
         // Gossip has no reply: a head refused for good is dropped and counted.
-        if self.arrival_refusal(message).await.is_some() || !self.gate_arrival(message).await {
+        if self.arrival_refusal(message).await.is_some() || !self.gate_arrival(message).await? {
             return Ok(GossipHintAttempt::Ignored);
         }
         let recovery_source = match authorization {
