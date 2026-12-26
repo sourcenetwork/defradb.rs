@@ -18,12 +18,14 @@ use defra_pinc::{ProtocolRecvStream, ProtocolSendStream};
 use p2p::transport::PeerId;
 use serde_bytes::ByteBuf;
 
-use super::backup_core::{of_db, of_import, Caller, ChainSink, Core, ImportSink};
+use super::backup_core::{of_db, of_import, Caller, ChainSink, Core, ImportSink, Placed};
 use super::backup_pump::{self, prefer, pump, Closing, Out, Pumped};
 use super::ending::ends;
 use super::writing::{finish, refuse, write, Dropped};
+use crate::rpc::admission::Admission;
 use crate::rpc::dispatch::RpcService;
 use crate::rpc::frame::{Call, Failure, Reply};
+use crate::rpc::places::Place;
 use futures::future::Either;
 
 /// What a block backup call asks for.
@@ -70,10 +72,14 @@ impl RpcService {
     }
 }
 
-/// Serves one block backup stream to its end.
+/// Serves one block backup stream to its end. It takes its place among the
+/// node's backups first, before anything reads the store, and keeps it until
+/// the work is over: the end or the refusal that is then written to a caller
+/// that may read nothing does not hold it.
 pub(super) async fn run(
     service: &RpcService,
     edge: &edge::Edge,
+    admission: &Admission,
     peer: &PeerId,
     call: Call<Backup>,
     send: &mut ProtocolSendStream,
@@ -86,6 +92,10 @@ pub(super) async fn run(
         ..
     } = call;
     let writes = matches!(operation, Backup::Import { .. });
+    let place = match admission.backup(peer, writes) {
+        Ok(place) => place,
+        Err(failure) => return refuse(edge, send, failure).await,
+    };
     // Listening comes before the first look at node access control.
     let watching = service.database.nac_watch();
     let first = watching.as_ref().map(db::nac::NacWatch::listener);
@@ -99,6 +109,9 @@ pub(super) async fn run(
                 true => of_import(failure, false),
                 false => failure,
             };
+            // A peer that reads nothing holds up the write of a refusal for
+            // as long as a write may take, so its place is free before it.
+            drop(place);
             return refuse(edge, send, failure).await;
         }
     };
@@ -107,10 +120,12 @@ pub(super) async fn run(
     let mut session = Session {
         service,
         edge,
+        admission,
         context: &context,
         send,
         recv,
         closing: Box::pin(closing),
+        place: Some(place),
     };
     match operation {
         Backup::Export(request) => session.export_full(request).await,
@@ -122,10 +137,14 @@ pub(super) async fn run(
 struct Session<'a> {
     service: &'a RpcService,
     edge: &'a edge::Edge,
+    admission: &'a Admission,
     context: &'a RequestContext,
     send: &'a mut ProtocolSendStream,
     recv: &'a mut ProtocolRecvStream,
     closing: Closing<'a>,
+    /// The place among the node's backups, until the work is over and a
+    /// writer or a refusal lets it go.
+    place: Option<Place>,
 }
 
 impl Session<'_> {
@@ -147,7 +166,11 @@ impl Session<'_> {
         }
         let limits = self.service.backup_limits;
         let client = self.service.client.clone();
-        let begun = ChainUpload::begin(client.as_ref(), self.context, limits);
+        let begun = ChainUpload::begin(
+            client.as_ref(),
+            self.context,
+            limits.size_or(self.admission.chain_spool_bytes()),
+        );
         let chain = match prefer(self.closing.as_mut(), begun).await {
             Either::Right(Ok(chain)) => chain,
             Either::Right(Err(refusal)) => return self.refuse(refusal.into()).await,
@@ -165,6 +188,16 @@ impl Session<'_> {
             Pumped::Gone => return Ok(()),
             Pumped::Ends(reason) => return self.ended(reason).await,
         };
+        // The request, the parents and the lists in their headers arrive inside
+        // the chain, so they are counted here.
+        let longest = request
+            .collections
+            .len()
+            .max(request.parents.len())
+            .max(sent.longest_list());
+        if let Err(failure) = self.admission.list(longest, false) {
+            return self.refuse(failure).await;
+        }
         let options = serve::export_options(request, Some(sent));
         match prefer(self.closing.as_mut(), options).await {
             Either::Right(Ok(options)) => self.export(options).await,
@@ -179,6 +212,7 @@ impl Session<'_> {
     async fn export(&mut self, options: ExportOptions) -> Result<(), Dropped> {
         let client = self.service.client.clone();
         let (edge, context) = (self.edge, self.context);
+        let place = self.place.take();
         let send = &mut *self.send;
         let recv = &mut *self.recv;
         let closing = &mut self.closing;
@@ -186,16 +220,20 @@ impl Session<'_> {
         let opening = client.export_backup(context, options);
         let stream = match prefer(closing.as_mut(), prefer(left.as_mut(), opening)).await {
             Either::Left(reason) => {
-                return backup_pump::ended(&mut Writer { edge, send }, reason).await
+                return backup_pump::ended(&mut Writer { edge, send, place }, reason).await
             }
             Either::Right(Either::Left(_)) => return Ok(()),
             Either::Right(Either::Right(Ok(stream))) => stream,
             Either::Right(Either::Right(Err(error))) => {
-                return refuse(edge, send, of_db(error)).await;
+                return Writer { edge, send, place }.refuse(of_db(error)).await;
             }
         };
-        let mut out = Writer { edge, send };
-        backup_pump::export(Core(stream), &mut out, closing, left).await
+        let mut out = Writer {
+            edge,
+            send,
+            place: None,
+        };
+        backup_pump::export(Placed::new(Core(stream), place), &mut out, closing, left).await
     }
 
     /// Restores the file as the caller sends it, and answers when it is
@@ -228,6 +266,7 @@ impl Session<'_> {
         };
         match pumped {
             Pumped::Whole(()) => {
+                self.place = None;
                 write(self.edge, self.send, &Reply::Ok(ByteBuf::new())).await?;
                 finish(self.edge, self.send).await
             }
@@ -241,10 +280,12 @@ impl Session<'_> {
         Writer {
             edge: self.edge,
             send: &mut *self.send,
+            place: self.place.take(),
         }
     }
 
     async fn refuse(&mut self, failure: Failure) -> Result<(), Dropped> {
+        self.place = None;
         refuse(self.edge, self.send, failure).await
     }
 
@@ -257,6 +298,8 @@ impl Session<'_> {
 struct Writer<'a> {
     edge: &'a edge::Edge,
     send: &'a mut ProtocolSendStream,
+    /// The export's place, given back before its end or its failure is written.
+    place: Option<Place>,
 }
 
 impl Out for Writer<'_> {
@@ -265,11 +308,13 @@ impl Out for Writer<'_> {
     }
 
     async fn end(&mut self) -> Result<(), Dropped> {
+        self.place = None;
         write(self.edge, self.send, &Reply::End).await?;
         finish(self.edge, self.send).await
     }
 
     async fn refuse(&mut self, failure: Failure) -> Result<(), Dropped> {
+        self.place = None;
         refuse(self.edge, self.send, failure).await
     }
 }
@@ -281,3 +326,7 @@ async fn may_export(service: &RpcService, context: &RequestContext) -> Result<()
     let permission = acp::nac::NodePermission::BackupExport;
     service.check_permission(context, permission).await
 }
+
+#[cfg(test)]
+#[path = "backup_serve_tests.rs"]
+mod tests;

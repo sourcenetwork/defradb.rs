@@ -79,11 +79,11 @@ impl StreamHandler for Target {
 /// it took.
 async fn scripted(script: Script) -> (RpcClient, nuclei::sync::mpsc::Receiver<()>) {
     let (taken, streams) = nuclei::sync::mpsc::channel(64);
-    let target = endpoint(vec![DefraRegistration {
-        protocol: DefraProtocol::RpcStream,
-        deadline: LONG,
-        handler: std::sync::Arc::new(Target { script, taken }),
-    }])
+    let target = endpoint(vec![DefraRegistration::new(
+        DefraProtocol::RpcStream,
+        LONG,
+        std::sync::Arc::new(Target { script, taken }),
+    )])
     .await;
     let addrs = target.listen_addresses().await.unwrap();
     let peer = target.local_peer_id().clone();

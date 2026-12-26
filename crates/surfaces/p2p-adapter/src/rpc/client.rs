@@ -19,6 +19,7 @@ use query::executor::{QueryRequest, QueryResponse};
 use query::txn::WriteOutcome;
 use serde::Deserialize;
 
+use super::assembly::{Pieces, TooLong, DEFAULT_MAX_ANSWER};
 use super::frame::{self, Call, Failure, FrameError, Operation, Reply, VERSION};
 
 /// How long a peer that sent its whole answer has to end the stream.
@@ -76,6 +77,8 @@ pub struct RpcClient {
     pub(super) peer: PeerId,
     pub(super) addrs: Vec<PeerAddr>,
     pub(super) token: Option<String>,
+    /// The most bytes of one answer sent in pieces this client holds.
+    pub(super) max_answer: usize,
 }
 
 impl RpcClient {
@@ -92,7 +95,17 @@ impl RpcClient {
             peer,
             addrs,
             token,
+            max_answer: DEFAULT_MAX_ANSWER,
         }
+    }
+
+    /// This client, holding at most `bytes` of one answer sent in pieces, in
+    /// place of the default: a call, a client-signing result or a subscription
+    /// item that goes past it is an error naming the bound, and nothing more is
+    /// read.
+    pub fn with_max_answer(mut self, bytes: usize) -> Self {
+        self.max_answer = bytes;
+        self
     }
 
     /// Runs `request` on the peer, in the peer's transaction `txn` when it
@@ -187,7 +200,7 @@ impl RpcClient {
         // A peer that already stopped the stream still sent its answer.
         let ended = send.finish().await;
         let mut replies = frame::Reader::new(recv);
-        let mut result = Vec::new();
+        let mut result = Pieces::new(self.max_answer);
         let mut chunked = false;
         let answer = loop {
             let reply = replies
@@ -198,12 +211,18 @@ impl RpcClient {
                     (_, error) => self.lost(error, may_write),
                 })?;
             match reply {
-                Reply::Ok(body) if !chunked => break Ok(body.into_vec()),
+                Reply::Ok(body) if !chunked => {
+                    TooLong::past(self.max_answer, body.len())
+                        .map_err(|error| self.no_answer(error, undecided(may_write)))?;
+                    break Ok(body.into_vec());
+                }
                 Reply::Chunk(chunk) => {
                     chunked = true;
-                    result.extend_from_slice(&chunk);
+                    result
+                        .push(&chunk)
+                        .map_err(|error| self.no_answer(error, undecided(may_write)))?;
                 }
-                Reply::End if chunked => break Ok(result),
+                Reply::End if chunked => break Ok(result.into_bytes()),
                 Reply::Error(failure) if !chunked => break Err(CallError::Refused(failure)),
                 Reply::Ok(_)
                 | Reply::End
@@ -351,11 +370,11 @@ pub(super) mod tests {
         deadline: Duration,
     ) -> (RpcClient, nuclei::sync::mpsc::Receiver<Vec<u8>>) {
         let (taken, calls) = nuclei::sync::mpsc::channel(64);
-        let target = endpoint(vec![defra_pinc::DefraRegistration {
-            protocol: DefraProtocol::Rpc,
+        let target = endpoint(vec![defra_pinc::DefraRegistration::new(
+            DefraProtocol::Rpc,
             deadline,
-            handler: std::sync::Arc::new(NoAnswers { stays, taken }),
-        }])
+            std::sync::Arc::new(NoAnswers { stays, taken }),
+        )])
         .await;
         let addrs = target.listen_addresses().await.unwrap();
         let peer = target.local_peer_id().clone();
@@ -437,6 +456,127 @@ pub(super) mod tests {
                 "{error:?}"
             );
             took(&mut calls).await;
+        });
+        run.unwrap();
+    }
+
+    /// Says each of `replies` and then goes quiet without ending the stream,
+    /// so a caller that waits for more is left waiting to the deadline.
+    pub(in crate::rpc) struct Says(pub Vec<Reply>);
+
+    #[async_trait::async_trait]
+    impl defra_pinc::StreamHandler for Says {
+        async fn handle(&self, stream: &mut defra_pinc::InboundStream) {
+            for reply in &self.0 {
+                frame::write(&mut stream.send, reply).await.unwrap();
+            }
+            std::future::pending().await
+        }
+    }
+
+    /// A client of a node that says `replies` to what it is asked on
+    /// `protocol`, holding at most `max_answer` bytes of an answer.
+    pub(in crate::rpc) async fn hearing(
+        protocol: DefraProtocol,
+        replies: Vec<Reply>,
+        max_answer: usize,
+    ) -> RpcClient {
+        let target = endpoint(vec![defra_pinc::DefraRegistration::new(
+            protocol,
+            LONG,
+            std::sync::Arc::new(Says(replies)),
+        )])
+        .await;
+        let addrs = target.listen_addresses().await.unwrap();
+        let peer = target.local_peer_id().clone();
+        RpcClient::new(endpoint(Vec::new()).await, peer, addrs, None).with_max_answer(max_answer)
+    }
+
+    pub(in crate::rpc) fn chunk(bytes: usize) -> Reply {
+        Reply::Chunk(serde_bytes::ByteBuf::from(vec![b'x'; bytes]))
+    }
+
+    /// An answer that goes past what the caller holds is not read to its end:
+    /// the call fails at the piece that passes the bound, naming it, while
+    /// the peer is still sending, and a write is left `indeterminate` since the
+    /// peer ran it.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.message_size.answer")]
+    fn an_answer_past_the_callers_bound_stops_the_read_and_says_so() {
+        let run = edge::testing::edge().block_on(async {
+            let client = hearing(DefraProtocol::Rpc, vec![chunk(40), chunk(40)], 64).await;
+            let write = client.execute(QueryRequest::new(ADD), None);
+            let error = p2p::rt::time::timeout(LONG / 3, write)
+                .await
+                .expect("the call ends at the piece that passes the bound");
+            match error {
+                Err(CallError::NoAnswer {
+                    reason,
+                    outcome: Some(WriteOutcome::Indeterminate),
+                    ..
+                }) => assert_eq!(reason, "answer is larger than max_answer: 64 bytes"),
+                other => panic!("{other:?}"),
+            }
+            let read = client.call(None, Operation::BeginTransaction { read_only: true });
+            match p2p::rt::time::timeout(LONG / 3, read)
+                .await
+                .expect("the call ends at the piece that passes the bound")
+            {
+                Err(CallError::NoAnswer { outcome: None, .. }) => {}
+                other => panic!("a read has no outcome: {other:?}"),
+            }
+        });
+        run.unwrap();
+    }
+
+    /// An answer within the bound, in pieces, arrives whole.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.message_size.answer")]
+    fn an_answer_within_the_callers_bound_arrives_whole() {
+        let run = edge::testing::edge().block_on(async {
+            let client = hearing(
+                DefraProtocol::Rpc,
+                vec![chunk(30), chunk(34), Reply::End],
+                64,
+            )
+            .await;
+            let call = client.call(None, Operation::BeginTransaction { read_only: true });
+            let answer = p2p::rt::time::timeout(LONG / 3, call)
+                .await
+                .expect("the answer arrives")
+                .expect("an answer at the bound is taken");
+            assert_eq!(answer.len(), 64);
+        });
+        run.unwrap();
+    }
+
+    /// An answer that comes whole in one frame is held to the bound as one in
+    /// pieces is.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.message_size.answer")]
+    fn an_answer_in_one_frame_is_held_to_the_callers_bound_too() {
+        let run = edge::testing::edge().block_on(async {
+            let whole = |bytes: usize| Reply::Ok(serde_bytes::ByteBuf::from(vec![b'x'; bytes]));
+            let call = |answer: Reply| async move {
+                let client = hearing(DefraProtocol::Rpc, vec![answer], 64).await;
+                let call = client.execute(QueryRequest::new(ADD), None);
+                p2p::rt::time::timeout(LONG / 3, call)
+                    .await
+                    .expect("the call ends with the answer")
+            };
+            match call(whole(65)).await {
+                Err(CallError::NoAnswer {
+                    reason,
+                    outcome: Some(WriteOutcome::Indeterminate),
+                    ..
+                }) => assert_eq!(reason, "answer is larger than max_answer: 64 bytes"),
+                other => panic!("{other:?}"),
+            }
+            // At the bound it is taken: what fails is the body, which is no result.
+            assert!(!matches!(
+                call(whole(64)).await,
+                Err(CallError::NoAnswer { ref reason, .. }) if reason.contains("max_answer")
+            ));
         });
         run.unwrap();
     }

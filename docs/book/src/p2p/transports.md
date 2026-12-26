@@ -74,6 +74,32 @@ when a dial completes, so racing dials can go past it, up to the table
 ([pinc#786](https://github.com/sourcenetwork/pinc/issues/786)). With P2P off the setting
 is not checked, like the other pinc settings.
 
+What one peer may use of a node's API over P2P (`/defra/rpc/0.1`) is bounded by six
+`net` settings, each at least 1; 0 is refused at start and does not mean no limit.
+Each has a `defradb start` flag and an environment variable of the same name in
+capitals, such as `DEFRA_P2P_RPC_MAX_CALLS_PER_PEER`:
+
+| Key | Flag | Default |
+| --- | --- | --- |
+| `p2p_rpc_max_calls_per_peer` | `--p2p-rpc-max-calls-per-peer` | 32 |
+| `p2p_rpc_max_streams_per_peer` | `--p2p-rpc-max-streams-per-peer` | 16 |
+| `p2p_rpc_max_transactions_per_peer` | `--p2p-rpc-max-transactions-per-peer` | 32 |
+| `p2p_rpc_max_signing_per_peer` | `--p2p-rpc-max-signing-per-peer` | 4 |
+| `p2p_rpc_max_backups_per_peer` | `--p2p-rpc-max-backups-per-peer` | 2 |
+| `p2p_rpc_max_list_items` | `--p2p-rpc-max-list-items` | 10000 |
+
+The totals over all peers are fixed: 1024 calls, 1024 streams, 1024 transactions, 32
+signing sessions and 8 backups. A per-peer value above its total stops the node from
+starting, and the error names both. A call that lists more than
+`p2p_rpc_max_list_items` items is refused with status 400 before anything runs. A
+backup is a block export, a block import or the creation of a store backup; one past
+its limit is refused with status 503. A peer's incremental block export spools its
+parent chain up to `api.max_backup_size`, or 16 GiB when that is not set; each running
+incremental export can use up to that, so 8 at once can need 8 times as much disk, and
+`api.max_backup_size` lowers it. A per-peer value equal to its total lets one peer take
+all of it. One connection carries at most 100 streams of every kind together, so a peer
+reaches more than that only over several connections.
+
 A block sync (a CAR fetch) waits `block_sync_timeout` (30 s by default; the FFI's
 `p2p_block_sync_timeout_ms`) for a provider's blocks.
 

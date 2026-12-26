@@ -230,6 +230,36 @@ pub fn p2p_rpc_streams_refused_count() -> u64 {
     P2P_RPC_STREAMS_REFUSED.load(Ordering::Relaxed)
 }
 
+static P2P_RPC_LISTS_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// Record a call of the node API a peer sent with a list past the operator's
+/// limit.
+pub fn record_p2p_rpc_list_refused() {
+    P2P_RPC_LISTS_REFUSED.fetch_add(1, Ordering::Relaxed);
+    emit_p2p_rpc_list_refused();
+}
+
+/// Calls of the node API refused to peers for a list that was too long, in
+/// this process.
+pub fn p2p_rpc_lists_refused_count() -> u64 {
+    P2P_RPC_LISTS_REFUSED.load(Ordering::Relaxed)
+}
+
+static P2P_RPC_SPOOLS_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// Record an incremental export a peer sent a parent chain for that was past
+/// the bound on what the node spools.
+pub fn record_p2p_rpc_spool_refused() {
+    P2P_RPC_SPOOLS_REFUSED.fetch_add(1, Ordering::Relaxed);
+    emit_p2p_rpc_spool_refused();
+}
+
+/// Incremental exports refused to peers for a parent chain past the spool
+/// bound, in this process.
+pub fn p2p_rpc_spools_refused_count() -> u64 {
+    P2P_RPC_SPOOLS_REFUSED.load(Ordering::Relaxed)
+}
+
 static P2P_RPC_UNGUARDED_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 /// Record a request served to a peer in development mode while node access
@@ -515,6 +545,22 @@ fn emit_p2p_rpc_stream_refused() {
 }
 
 #[cfg(not(feature = "otlp"))]
+fn emit_p2p_rpc_list_refused() {}
+
+#[cfg(feature = "otlp")]
+fn emit_p2p_rpc_list_refused() {
+    with_instruments(|metrics: &Instruments| metrics.p2p_rpc_refused_lists.add(1, &[]));
+}
+
+#[cfg(not(feature = "otlp"))]
+fn emit_p2p_rpc_spool_refused() {}
+
+#[cfg(feature = "otlp")]
+fn emit_p2p_rpc_spool_refused() {
+    with_instruments(|metrics: &Instruments| metrics.p2p_rpc_refused_spools.add(1, &[]));
+}
+
+#[cfg(not(feature = "otlp"))]
 fn emit_p2p_rpc_unguarded_request() {}
 
 #[cfg(feature = "otlp")]
@@ -530,6 +576,8 @@ struct Instruments {
     vector_merge_errors: Counter<u64>,
     p2p_rpc_refused_transactions: Counter<u64>,
     p2p_rpc_refused_streams: Counter<u64>,
+    p2p_rpc_refused_lists: Counter<u64>,
+    p2p_rpc_refused_spools: Counter<u64>,
     p2p_rpc_unguarded_requests: Counter<u64>,
     storage_events: Counter<u64>,
     storage_event_bytes: Counter<u64>,
@@ -611,6 +659,18 @@ pub(crate) fn install(provider: &opentelemetry_sdk::metrics::SdkMeterProvider) -
         p2p_rpc_refused_streams: meter
             .u64_counter("defradb.p2p_rpc.refused_streams")
             .with_description("Node API streams refused to peers holding as many as they may")
+            .build(),
+        p2p_rpc_refused_lists: meter
+            .u64_counter("defradb.p2p_rpc.refused_lists")
+            .with_description(
+                "Node API calls refused to peers for a list past the operator's limit",
+            )
+            .build(),
+        p2p_rpc_refused_spools: meter
+            .u64_counter("defradb.p2p_rpc.refused_spools")
+            .with_description(
+                "Incremental exports refused to peers for a parent chain past the spool bound",
+            )
             .build(),
         p2p_rpc_unguarded_requests: meter
             .u64_counter("defradb.p2p_rpc.unguarded_requests")

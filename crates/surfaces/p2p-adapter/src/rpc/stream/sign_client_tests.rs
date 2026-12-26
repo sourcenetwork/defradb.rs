@@ -93,6 +93,11 @@ enum Script {
     AnswersThenHolds,
     /// Holds the stream open and says nothing.
     Holds,
+    /// Asks for both blocks and takes their signatures, then sends a result
+    /// of two pieces of 40 bytes and holds the stream open.
+    TooLongResult,
+    /// The same, with the result of 65 bytes whole in one frame.
+    TooLongWhole,
 }
 
 /// What a target that leaves says on its way out.
@@ -151,6 +156,7 @@ impl StreamHandler for Target {
                 self.left.send(()).unwrap();
                 return;
             }
+            Script::TooLongResult | Script::TooLongWhole => (2, None),
             Script::Holds => std::future::pending().await,
         };
         let mut reader = Reader::new(&mut stream.recv);
@@ -168,6 +174,16 @@ impl StreamHandler for Target {
                 break;
             }
             heard += 1;
+        }
+        if matches!(self.script, Script::TooLongResult | Script::TooLongWhole) {
+            let said = match self.script {
+                Script::TooLongWhole => vec![Reply::Ok(ByteBuf::from(vec![b'x'; 65]))],
+                _ => vec![Reply::Chunk(ByteBuf::from(vec![b'x'; 40])); 2],
+            };
+            for reply in said {
+                frame::write(&mut stream.send, &reply).await.unwrap();
+            }
+            std::future::pending().await
         }
         if matches!(self.script, Script::AnswersEarly | Script::AnswersThenHolds) {
             let docs = match self.script {
@@ -198,16 +214,16 @@ async fn target(script: Script) -> Fixture {
     let (taken, calls) = mpsc::channel(64);
     let (heard, answers) = mpsc::channel(64);
     let (left, gate) = std::sync::mpsc::channel();
-    let target = endpoint(vec![DefraRegistration {
-        protocol: DefraProtocol::RpcStream,
-        deadline: LONG,
-        handler: Arc::new(Target {
+    let target = endpoint(vec![DefraRegistration::new(
+        DefraProtocol::RpcStream,
+        LONG,
+        Arc::new(Target {
             script,
             taken,
             heard,
             left,
         }),
-    }])
+    )])
     .await;
     let addrs = target.listen_addresses().await.unwrap();
     let peer = target.local_peer_id().clone();
@@ -245,12 +261,15 @@ where
 #[mantra_macros::req_test("defra.net.p2p_rpc.client_sign")]
 fn a_node_that_is_not_yet_serving_refuses_a_signing_call_as_one_that_did_not_run() {
     run(async {
-        let slot = crate::rpc::serve::RpcSlot::new(&edge::testing::edge());
-        let target = endpoint(vec![DefraRegistration {
-            protocol: DefraProtocol::RpcStream,
-            deadline: LONG,
-            handler: Arc::new(crate::rpc::stream::serve::Streams(slot)),
-        }])
+        let slot = crate::rpc::serve::RpcSlot::new(
+            &edge::testing::edge(),
+            &crate::rpc::RpcLimits::default(),
+        );
+        let target = endpoint(vec![DefraRegistration::new(
+            DefraProtocol::RpcStream,
+            LONG,
+            Arc::new(crate::rpc::stream::serve::Streams(slot)),
+        )])
         .await;
         let addrs = target.listen_addresses().await.unwrap();
         let peer = target.local_peer_id().clone();
@@ -364,6 +383,32 @@ fn a_stream_cut_with_a_wave_still_to_come_is_aborted_and_the_write_is_sent_once(
             fixture.taken.try_recv().is_err(),
             "the write was sent again"
         );
+    });
+}
+
+/// A result past what the caller holds is not read to its end: the call fails
+/// at the piece that passes the bound, naming it, while the target still
+/// holds the stream, and the write, which every block of was signed for, is
+/// indeterminate.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.message_size.answer")]
+fn a_signing_result_past_the_callers_bound_is_indeterminate_and_names_it() {
+    run(async {
+        for script in [Script::TooLongResult, Script::TooLongWhole] {
+            let mut fixture = target(script).await;
+            fixture.client = fixture.client.clone().with_max_answer(64);
+            let mut graph = Blocks::new(true);
+            let error = sign(&fixture, &mut graph).await;
+            match error {
+                Err(CallError::NoAnswer {
+                    reason,
+                    outcome: Some(WriteOutcome::Indeterminate),
+                    ..
+                }) => assert_eq!(reason, "answer is larger than max_answer: 64 bytes"),
+                other => panic!("{other:?}"),
+            }
+            assert!(graph.is_complete());
+        }
     });
 }
 

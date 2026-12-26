@@ -38,7 +38,6 @@ mod peer;
 mod serve;
 mod sign_client;
 mod sign_serve;
-mod sign_slots;
 mod sign_transport;
 mod writing;
 
@@ -50,7 +49,6 @@ pub use backup_client::RpcExport;
 pub use backup_wire::BackupExportRequest;
 pub use client::{Item, RpcSubscription};
 pub(super) use serve::Streams;
-pub(super) use sign_slots::SigningSlots;
 
 /// How long a reader may take nothing before the stream is dropped: a frame
 /// write that waits this long resets the stream.

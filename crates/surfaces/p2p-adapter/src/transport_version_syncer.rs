@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -17,6 +18,26 @@ pub trait TransportVersionSyncer: defra_core::thread_bounds::MaybeSendSync {
         version_ids: Vec<String>,
         connected_peers: Vec<PeerId>,
     ) -> P2PResult<()>;
+}
+
+/// Whether the caller of a sync is gone. The sync runs on a worker, which goes on
+/// after the future awaiting it is dropped, so it asks this before each version.
+#[derive(Clone, Default)]
+struct Left(Arc<AtomicBool>);
+
+impl Left {
+    fn has_left(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Says its caller left when the future that holds it is dropped, or done.
+struct Leaving(Left);
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        (self.0).0.store(true, Ordering::Release);
+    }
 }
 
 /// Database-backed version syncer that fetches schema blocks via transport.
@@ -77,6 +98,17 @@ impl DbTransportVersionSyncer {
     }
 }
 
+/// Waits a beat between two looks for a block. `false` once the network
+/// stopped: a sleep ends at once then, and a loop that went on would spin until
+/// its time was up.
+async fn pause(network: &p2p::network::Network) -> bool {
+    if network.is_closed() {
+        return false;
+    }
+    network.sleep(std::time::Duration::from_millis(100)).await;
+    true
+}
+
 async fn fetch_block(
     target_cid: cid::Cid,
     blockstore: &dyn Blockstore,
@@ -99,7 +131,9 @@ async fn fetch_block(
         if let Ok(Some(data)) = blockstore.get(&target_cid).await {
             return Ok(data);
         }
-        network.sleep(std::time::Duration::from_millis(100)).await;
+        if !pause(network).await {
+            break;
+        }
     }
 
     Err(P2PError::transport(format!(
@@ -228,8 +262,10 @@ impl TransportVersionSyncer for DbTransportVersionSyncer {
     ) -> P2PResult<()> {
         let syncer = self.clone();
         let target = workers::Target::LeastLoaded;
+        let left = Left::default();
+        let _leaving = Leaving(left.clone());
         workers::run_on(self.db.pool(), target, move || async move {
-            syncer.sync(version_ids, connected_peers).await
+            syncer.sync(version_ids, connected_peers, left).await
         })
         .await
         .map_err(|error| P2PError::internal(error.report("version sync")))?
@@ -237,12 +273,23 @@ impl TransportVersionSyncer for DbTransportVersionSyncer {
 }
 
 impl DbTransportVersionSyncer {
-    async fn sync(&self, version_ids: Vec<String>, connected_peers: Vec<PeerId>) -> P2PResult<()> {
+    /// Fetches each version in turn. A version that is started is finished, so
+    /// nothing is left half merged; once the caller `left`, no further one is.
+    async fn sync(
+        &self,
+        version_ids: Vec<String>,
+        connected_peers: Vec<PeerId>,
+        left: Left,
+    ) -> P2PResult<()> {
         let network = self
             .db
             .network()
             .map_err(|error| P2PError::internal(error.to_string()))?;
         for version_id_str in &version_ids {
+            if left.has_left() {
+                tracing::debug!("the caller of a version sync left: the versions not yet started are not fetched");
+                return Ok(());
+            }
             let version_cid = cid::Cid::try_from(version_id_str.as_str())
                 .map_err(|error| P2PError::invalid_input(format!("invalid cid: {error}")))?;
 
@@ -277,7 +324,11 @@ impl DbTransportVersionSyncer {
                         block_found = true;
                         break;
                     }
-                    Ok(false) => network.sleep(std::time::Duration::from_millis(100)).await,
+                    Ok(false) => {
+                        if !pause(&network).await {
+                            break;
+                        }
+                    }
                     Err(error) => {
                         tracing::warn!(error = %error, "blockstore check failed");
                         break;
@@ -346,7 +397,9 @@ impl DbTransportVersionSyncer {
                                 break;
                             }
                             Ok(None) => {
-                                network.sleep(std::time::Duration::from_millis(100)).await;
+                                if !pause(&network).await {
+                                    break;
+                                }
                             }
                             Err(error) => {
                                 tracing::warn!(cid = %link_cid, error = %error, "error waiting for link");
@@ -405,3 +458,7 @@ impl DbTransportVersionSyncer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "transport_version_syncer_tests.rs"]
+mod tests;

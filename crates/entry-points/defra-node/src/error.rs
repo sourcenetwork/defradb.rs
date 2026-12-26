@@ -377,6 +377,10 @@ pub enum Error {
     /// The replicator retry ladder is not valid.
     #[error("invalid replicator retry intervals: {0}")]
     InvalidRetrySchedule(#[source] storage::Error),
+    /// The limits on what a peer may use over P2P are not valid.
+    #[cfg(feature = "p2p")]
+    #[error("invalid P2P rpc limits: {0}")]
+    InvalidRpcLimits(#[source] defra_p2p_adapter::rpc::RpcLimitsError),
     /// A node signing key did not load.
     #[error("failed to load {curve} key: {source}")]
     KeyLoad {

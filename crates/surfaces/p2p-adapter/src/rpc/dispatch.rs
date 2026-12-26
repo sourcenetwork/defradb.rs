@@ -15,7 +15,10 @@ use query::txn::WriteOutcome;
 use query::write_outcome::{graphql_is_write, mark_write_error_outcome};
 use query::{QueryError, TransactionHandle};
 
+use super::admission::Admission;
 use super::frame::{Call, Failure, Operation};
+use super::places::Place;
+use super::store_backup::StoreBackupOperation;
 
 /// What a write that asks for the node's signature is told.
 pub const NODE_DOES_NOT_SIGN: &str =
@@ -119,18 +122,36 @@ impl Drop for Begun {
 impl RpcService {
     /// The result of the call `body` holds, sent by `peer`. A peer this node
     /// does not serve is told only that, whatever it sent. The operation reads
-    /// the same rule again in the transaction it runs in.
-    pub(crate) async fn answer(&self, peer: &PeerId, body: &[u8]) -> Result<Answer, Failure> {
+    /// the same rule again in the transaction it runs in. A call whose list is
+    /// past the limit is refused once decoded, and one that is a store backup
+    /// create with no place left for `peer` once its token is checked, in both
+    /// before anything reads the store.
+    pub(crate) async fn answer(
+        &self,
+        peer: &PeerId,
+        body: &[u8],
+        admission: &Admission,
+    ) -> Result<Answer, Failure> {
         self.database
             .require_node_acp(&RequestContext::default().with_remote_peer(peer.as_str()))
             .await
             .map_err(|error| refused(error.to_string()))?;
         let call = Call::<Operation>::decode(body)?;
+        let writes = call.operation.may_write();
+        admission.list(call.operation.longest_list(), writes)?;
         let context = self.context(peer, call.token.as_deref())?;
+        // After the token is checked, so a caller that is no one does not take a
+        // place from one that is, and before the store is read.
+        let place = match &call.operation {
+            Operation::StoreBackup(StoreBackupOperation::Create) => {
+                Some(admission.backup(peer, writes)?)
+            }
+            _ => None,
+        };
         if self.database.serves_unguarded(&context).await {
             telemetry::record_p2p_rpc_unguarded_request();
         }
-        self.run(&context, call.txn, call.operation).await
+        self.run(&context, call.txn, call.operation, place).await
     }
 
     /// The result of `operation` as the caller `context` names, without the
@@ -150,7 +171,7 @@ impl RpcService {
         txn: Option<String>,
         operation: Operation,
     ) -> Result<Vec<u8>, Failure> {
-        Ok(self.run(context, txn, operation).await?.body)
+        Ok(self.run(context, txn, operation, None).await?.body)
     }
 
     /// Who acts: the identity `token` proves, or no one. Marked as sent by
@@ -173,11 +194,14 @@ impl RpcService {
             .with_remote_peer(peer.as_str()))
     }
 
+    /// Runs `operation`; a `place` it holds is kept until the work on the
+    /// worker ends, even if the caller leaves before.
     async fn run(
         &self,
         context: &RequestContext,
         txn: Option<String>,
         operation: Operation,
+        place: Option<Place>,
     ) -> Result<Answer, Failure> {
         match operation {
             Operation::Graphql {
@@ -269,6 +293,7 @@ impl RpcService {
                     self.database.pool().filter(|_| !on_edge),
                     workers::Target::LeastLoaded,
                     move || async move {
+                        let _place = place;
                         match operation {
                             Operation::Access(operation) => {
                                 service.run_access(&context, txn, operation).await

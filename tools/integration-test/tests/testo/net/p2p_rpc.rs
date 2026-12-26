@@ -99,7 +99,7 @@ pub(super) fn ask(identity: Option<u64>, operation: PeerOperation) -> CallPeer {
     }
 }
 
-fn request(identity: Option<u64>, query: &str, data: Value) -> Actions {
+pub(super) fn request(identity: Option<u64>, query: &str, data: Value) -> Actions {
     CallPeer {
         expected_data: data,
         ..ask(identity, PeerOperation::Request(query.into()))
@@ -107,7 +107,7 @@ fn request(identity: Option<u64>, query: &str, data: Value) -> Actions {
     .into()
 }
 
-fn refused(call: CallPeer, error: &str) -> Actions {
+pub(super) fn refused(call: CallPeer, error: &str) -> Actions {
     CallPeer {
         expected_error: Some(error.into()),
         ..call
@@ -620,7 +620,7 @@ fn a_node_in_vera_mode_takes_no_unsigned_write_from_a_peer() {
 }
 
 /// Opens `stream` on the target as `identity`, kept as `name`.
-fn open(identity: Option<u64>, name: &str, stream: PeerStream) -> SubscribePeer {
+pub(super) fn open(identity: Option<u64>, name: &str, stream: PeerStream) -> SubscribePeer {
     SubscribePeer {
         target: "target".into(),
         name: name.into(),
@@ -710,7 +710,7 @@ fn the_event_stream_delivers_updates_and_nothing_a_filter_leaves_out() {
     ]);
 }
 
-fn refused_open(identity: Option<u64>, stream: PeerStream, error: &str) -> Actions {
+pub(super) fn refused_open(identity: Option<u64>, stream: PeerStream, error: &str) -> Actions {
     SubscribePeer {
         expected_error: Some(error.into()),
         ..open(identity, "refused", stream)

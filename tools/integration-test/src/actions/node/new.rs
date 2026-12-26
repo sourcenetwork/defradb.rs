@@ -47,6 +47,57 @@ pub struct AdmissionSpec {
     pub max_doc_sync_request_doc_ids: Option<usize>,
 }
 
+/// A Rust node's limits on what a peer may use of its API over P2P; a field left
+/// out keeps its default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RpcLimitsSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_per_peer: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streams_per_peer: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transactions_per_peer: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_per_peer: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backups_per_peer: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_list_items: Option<usize>,
+    /// The most bytes the parent chain of a peer's incremental export may spool
+    /// when the node has no `api.max_backup_size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_spool_bytes: Option<u64>,
+}
+
+impl RpcLimitsSpec {
+    /// Every limit of `limits` as a setting.
+    fn of(limits: defra_p2p_adapter::rpc::RpcLimits) -> Self {
+        Self {
+            calls_per_peer: Some(limits.calls_per_peer),
+            streams_per_peer: Some(limits.streams_per_peer),
+            transactions_per_peer: Some(limits.transactions_per_peer),
+            signing_per_peer: Some(limits.signing_per_peer),
+            backups_per_peer: Some(limits.backups_per_peer),
+            max_list_items: Some(limits.max_list_items),
+            chain_spool_bytes: Some(limits.chain_spool_bytes),
+        }
+    }
+
+    /// These settings over `loaded`: what the scenario sets itself wins.
+    fn over(&self, loaded: Self) -> Self {
+        Self {
+            calls_per_peer: self.calls_per_peer.or(loaded.calls_per_peer),
+            streams_per_peer: self.streams_per_peer.or(loaded.streams_per_peer),
+            transactions_per_peer: self.transactions_per_peer.or(loaded.transactions_per_peer),
+            signing_per_peer: self.signing_per_peer.or(loaded.signing_per_peer),
+            backups_per_peer: self.backups_per_peer.or(loaded.backups_per_peer),
+            max_list_items: self.max_list_items.or(loaded.max_list_items),
+            chain_spool_bytes: self.chain_spool_bytes.or(loaded.chain_spool_bytes),
+        }
+    }
+}
+
 /// How a Rust node paces the initial replay it sends a newly added
 /// replicator: a per-peer bucket of `burst` documents refilled at `rate` per
 /// second. Live pushes and what the node receives keep their own limits.
@@ -197,6 +248,9 @@ pub struct NewNode {
     /// A Rust node with the given admission limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<Box<AdmissionSpec>>,
+    /// A Rust node whose peers meet these limits on its API over P2P.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpc_limits: Option<Box<RpcLimitsSpec>>,
     /// A Rust node that paces its initial replays as given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_pacing: Option<ReplayPacing>,
@@ -371,6 +425,7 @@ impl Op for NewNode {
         probe.network = false;
         probe.database_dir = None;
         probe.admission = None;
+        probe.rpc_limits = None;
         probe.replay_pacing = None;
         probe.refuse_reads = None;
         probe.genesis_read_access = None;
@@ -601,6 +656,7 @@ impl Op for NewNode {
             without_hub: self.without_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.as_deref().cloned(),
+            rpc_limits: self.rpc_limits_with(start.rpc_limits.clone()),
             replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
             genesis_read_access: self.genesis_read_access.as_deref().cloned(),
@@ -724,6 +780,10 @@ struct CliStart {
     /// The level the node logs at (`log.level`, `--log-level`), as a
     /// tracing filter directive.
     log_level: &'static str,
+    /// What a peer may use of its API (`net.p2p_rpc_max_*`,
+    /// `--p2p-rpc-max-*`); `None` when the loader read none, or the harness's
+    /// node does not take them from it.
+    rpc_limits: Option<RpcLimitsSpec>,
 }
 
 /// Whether the harness's own build of the CLI cannot parse `start_args`: a
@@ -800,6 +860,7 @@ fn cli_config_start(
         pinc_bind: Some(bind),
         pinc_public_addrs: config.net.pinc_public_addrs.clone(),
         bootstrap_peers: config.net.peers.clone(),
+        rpc_limits: Some(RpcLimitsSpec::of(config.net.rpc_limits())),
         pinc_allowed_peers: config.net.pinc_allowed_peers,
         ignored_keys: config.ignored_keys,
         max_merge_depth: Some(config.datastore.max_merge_depth),
@@ -819,6 +880,19 @@ fn cli_config_start(
 }
 
 impl NewNode {
+    /// The limits an embedded node runs with: those its flags and config set,
+    /// when they are not the defaults, and over them what the scenario sets
+    /// itself. A process node's `defradb start` reads its own.
+    fn rpc_limits_with(&self, loaded: Option<RpcLimitsSpec>) -> Option<RpcLimitsSpec> {
+        let defaults = RpcLimitsSpec::of(defra_p2p_adapter::rpc::RpcLimits::default());
+        let loaded = loaded.filter(|loaded| self.process.is_none() && *loaded != defaults);
+        match (self.rpc_limits.as_deref(), loaded) {
+            (Some(own), Some(loaded)) => Some(own.over(loaded)),
+            (Some(own), None) => Some(own.clone()),
+            (None, loaded) => loaded,
+        }
+    }
+
     /// The node's place on the test's radio, made on the first node that
     /// asks, with the links `localLinks` describes.
     fn local_links(&self, state: &mut State) -> Result<Option<crate::nodes::NodeLinks>, Failure> {
@@ -1061,6 +1135,7 @@ impl NewNode {
             pinc_hubs_named: false,
             p2p_named: false,
             log_level: "info",
+            rpc_limits: None,
         }
     }
 

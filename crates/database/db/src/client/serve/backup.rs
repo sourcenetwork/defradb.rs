@@ -36,6 +36,15 @@ impl BackupLimits {
         }
     }
 
+    /// These limits, with `cap` as the most bytes where none is set: what a
+    /// surface that has no setting of its own bounds a spool by.
+    pub fn size_or(self, cap: u64) -> Self {
+        Self {
+            size: self.size.or(Some(cap)),
+            ..self
+        }
+    }
+
     /// Refuses an upload the cap cannot bound before it starts because it
     /// does not declare its length (411), or one declared over it (413).
     pub fn admit(self, declared: Option<u64>) -> Served<()> {
@@ -213,6 +222,17 @@ pub struct SentChain {
     spool: ChainSpool,
 }
 
+impl SentChain {
+    /// The longest list the caller's chain holds, counted before any parent is
+    /// read: the parents it names, and the parents and collections each of
+    /// their headers lists.
+    pub fn longest_list(&self) -> usize {
+        let headers = self.sent.parents.iter();
+        let inner = headers.map(|header| header.parents.len().max(header.collections.len()));
+        inner.fold(self.sent.parents.len(), usize::max)
+    }
+}
+
 impl ChainUpload {
     /// Asks whether the caller may export at all, before a byte of the body
     /// is spooled: with node access control a caller without `backup-export`,
@@ -303,6 +323,24 @@ mod tests {
         );
         assert!(cap.admit(Some(10)).is_ok());
         assert!(BackupLimits::default().admit(None).is_ok());
+    }
+
+    /// A cap the operator set stays; where none is set the fallback is the
+    /// bound, and the byte that passes it is refused as an upload over a cap is.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.backup.export")]
+    fn a_fallback_bounds_what_no_setting_bounds_and_never_replaces_a_setting() {
+        let none = BackupLimits::of_settings(0, 0);
+        assert_eq!(none.size_or(10).size, Some(10));
+        assert_eq!(BackupLimits::of_settings(4, 0).size_or(10).size, Some(4));
+        let mut count = UploadCount::new(none.size_or(10), None);
+        count.take(10).unwrap();
+        let over = count.take(1).unwrap_err();
+        assert_eq!(over.kind.status(), 413);
+        assert_eq!(
+            over.message,
+            "backup is larger than max_backup_size: 10 bytes"
+        );
     }
 
     #[test]

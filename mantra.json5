@@ -88,6 +88,9 @@
             { path: "crates/database/db/src/client/serve/", source: "content", pattern: "*/backup.rs" },
             // An abort that overtakes queued chunks is decided inside the import.
             { path: "crates/database/db/src/backup/car_import/", source: "content", pattern: "*/upload.rs" },
+            // The places a peer's transactions take: what a peer meets at a
+            // limit and at none is proved by the registry's own unit tests.
+            { path: "crates/database/db/src/txn/registry/", source: "content", pattern: "*/peers.rs" },
             // A Vera device that switches the active role, a takeover and a
             // backup's refusal are set up by an embedding host, which no
             // testo client can configure: the provider, its embedded

@@ -30,6 +30,7 @@ use super::ending::TOKEN_EXPIRED;
 use super::sign_transport::{inbound, sink, Seen};
 use super::writing::{refuse, Dropped};
 use crate::rpc::frame::{Failure, FrameError};
+use crate::rpc::places::Place;
 use crate::rpc::serve::SHUTTING_DOWN;
 
 /// A client-signing call that passed its checks.
@@ -67,6 +68,7 @@ pub(super) async fn run(
     send: &mut ProtocolSendStream,
     recv: &mut ProtocolRecvStream,
     session: SignSession,
+    place: Place,
 ) -> Result<(), Dropped> {
     let SignSession {
         context,
@@ -84,7 +86,7 @@ pub(super) async fn run(
                 }
             }
         };
-    drive(edge, send, recv, terms, execution).await
+    drive(edge, send, recv, terms, execution, Some(place)).await
 }
 
 /// Runs the core's session on the stream, with `execution` running its
@@ -95,6 +97,7 @@ pub(super) async fn drive<X, Run>(
     recv: &mut ProtocolRecvStream,
     terms: Terms,
     execution: X,
+    place: Option<Place>,
 ) -> Result<(), Dropped>
 where
     X: SignedExecution<Run>,
@@ -107,6 +110,7 @@ where
         limits,
     } = terms;
     let Some(lifetime) = current_lifetime(expiration) else {
+        drop(place);
         let failure = Failure {
             outcome: Some(WriteOutcome::Aborted),
             ..Failure::new(403, TOKEN_EXPIRED)
@@ -115,7 +119,8 @@ where
     };
     let seen = Seen::default();
     let ended = {
-        let mut transport = Duplex::new(sink(edge, send, &seen), inbound(recv, &seen, start));
+        let mut transport =
+            Duplex::new(sink(edge, send, &seen, place), inbound(recv, &seen, start));
         // The commit asks node access control again as the caller, so there is
         // nothing left to ask here.
         let admission = || std::future::ready(true);
@@ -137,6 +142,8 @@ where
             Either::Right((Either::Right(_), _)) => Ended::Time,
         }
     };
+    // The work is over: a refusal is written to a caller that may read
+    // nothing. The place went back with the session's frames.
     if matches!(ended, Ended::Session(SessionEnd::Reusable)) || seen.answered() {
         return Ok(());
     }
