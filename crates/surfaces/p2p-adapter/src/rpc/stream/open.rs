@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use db::stream::delivery::{self, event_filter, DocumentVisibility, SubscriptionRequest};
+use db::stream::signing::{check_start, SessionStart, StartRefusal};
 use defra_core::RequestContext;
 use futures::StreamExt;
 use p2p::transport::PeerId;
@@ -11,8 +12,9 @@ use query::executor::QueryResponse;
 
 use super::ending::TOKEN_EXPIRED;
 use super::peer::{NodeCollections, PeerEvents, PeerQueries};
+use super::sign_serve::{SignSession, Terms};
 use super::StreamOperation;
-use crate::rpc::dispatch::{failed, refused, RpcService};
+use crate::rpc::dispatch::{failed, refused, txn_id, RpcService};
 use crate::rpc::frame::{Call, Failure};
 
 /// A stream that passed its checks, with what it delivers.
@@ -28,6 +30,54 @@ pub(super) enum Opened {
     },
 }
 
+/// What a call that delivers items opens.
+pub(super) enum Watch {
+    Subscribe {
+        query: String,
+        operation_name: Option<String>,
+        variables: Option<serde_json::Value>,
+    },
+    Events {
+        event: Option<String>,
+    },
+}
+
+/// What a stream call asks for.
+pub(super) enum Entry {
+    Watch(Watch),
+    Sign(SessionStart),
+}
+
+impl From<StreamOperation> for Entry {
+    fn from(operation: StreamOperation) -> Self {
+        match operation {
+            StreamOperation::Subscribe {
+                query,
+                operation_name,
+                variables,
+            } => Self::Watch(Watch::Subscribe {
+                query,
+                // An empty name is no name, as over HTTP.
+                operation_name: operation_name.filter(|name| !name.is_empty()),
+                variables,
+            }),
+            StreamOperation::Events { event } => Self::Watch(Watch::Events { event }),
+            StreamOperation::ClientSign {
+                query,
+                operation_name,
+                variables,
+                public_key,
+            } => Self::Sign(SessionStart {
+                query,
+                operation_name: operation_name.filter(|name| !name.is_empty()),
+                variables,
+                txn_id: None,
+                public_key_hex: public_key,
+            }),
+        }
+    }
+}
+
 impl Opened {
     /// The context every query of the stream runs in.
     pub(super) fn context(&self) -> &RequestContext {
@@ -39,24 +89,41 @@ impl Opened {
 }
 
 impl RpcService {
-    /// Checks the call `body` holds, sent by `peer`, and subscribes. The
-    /// first `require_node_acp` looks at node access control before the bus
-    /// subscription exists, but the caller registered its listener before
-    /// calling, so a change after that is never missed, and `look` runs again
-    /// once the subscription exists.
-    pub(super) async fn open_stream(&self, peer: &PeerId, body: &[u8]) -> Result<Opened, Failure> {
+    /// Whether `peer` is served at all, which no call is read before.
+    async fn serves_peer(&self, peer: &PeerId) -> Result<(), Failure> {
         self.database
             .require_node_acp(&RequestContext::default().with_remote_peer(peer.as_str()))
             .await
-            .map_err(|error| refused(error.to_string()))?;
-        let call = Call::<StreamOperation>::decode(body)?;
+            .map_err(|error| refused(error.to_string()))
+    }
+
+    /// The call `body` holds, sent by `peer`, once the node serves `peer`.
+    pub(super) async fn begin_stream(
+        &self,
+        peer: &PeerId,
+        body: &[u8],
+    ) -> Result<Call<StreamOperation>, Failure> {
+        self.serves_peer(peer).await?;
+        Call::decode(body)
+    }
+
+    /// Checks `call`, sent by `peer`, and subscribes. The
+    /// serving rule is asked again first: the caller registered its listener
+    /// before calling, so a change after that is never missed, and `look`
+    /// runs once more when the subscription exists.
+    pub(super) async fn open_watch(
+        &self,
+        peer: &PeerId,
+        call: Call<Watch>,
+    ) -> Result<Opened, Failure> {
+        self.serves_peer(peer).await?;
         let in_txn = call.txn.is_some();
         let context = self.context(peer, call.token.as_deref())?;
         if self.database.serves_unguarded(&context).await {
             telemetry::record_p2p_rpc_unguarded_request();
         }
         match call.operation {
-            StreamOperation::Subscribe {
+            Watch::Subscribe {
                 query,
                 operation_name,
                 variables,
@@ -67,12 +134,10 @@ impl RpcService {
                         "a subscription cannot run in a transaction",
                     ));
                 }
-                // An empty name is no name, as over HTTP.
-                let operation_name = operation_name.filter(|name| !name.is_empty());
                 self.open_graphql(context, query, operation_name, variables)
                     .await
             }
-            StreamOperation::Events { event } => {
+            Watch::Events { event } => {
                 if in_txn {
                     return Err(Failure::new(
                         400,
@@ -82,6 +147,63 @@ impl RpcService {
                 self.open_events(context, event.as_deref()).await
             }
         }
+    }
+
+    /// The checks the HTTP surface makes before it upgrades a client-signing
+    /// socket, in its order, and then those of the session's start, so the
+    /// caller is told why a call is refused; the core takes the start again.
+    pub(super) async fn open_sign(
+        &self,
+        peer: &PeerId,
+        token: Option<&str>,
+        txn: Option<String>,
+        mut start: SessionStart,
+    ) -> Result<SignSession, Failure> {
+        let context = self.context(peer, token)?;
+        if self.database.serves_unguarded(&context).await {
+            telemetry::record_p2p_rpc_unguarded_request();
+        }
+        let caller = context
+            .identity()
+            .map(|did| identity::Did::new_unchecked(did.to_owned()))
+            .ok_or_else(|| Failure::new(401, "client signing requires an authenticated DID"))?;
+        let expiration = context.authorization_expiration().ok_or_else(|| {
+            Failure::new(401, "client signing requires a verified bearer lifetime")
+        })?;
+        self.look(&context).await?;
+        self.database
+            .check_node_access_as(&context, acp::nac::NodePermission::DocumentUpdate)
+            .await
+            .map_err(|error| refused(error.to_string()))?;
+        start.txn_id = txn
+            .map(|id| txn_id(&id).map(|id| id.to_string()))
+            .transpose()?;
+        // The key's text is the signer of every block and part of the document's
+        // ID, so the same key spelled in capitals is refused as an invalid one,
+        // in the order of the refusals: the mutation, the key, the caller.
+        let capitals = start
+            .public_key_hex
+            .bytes()
+            .any(|byte| byte.is_ascii_uppercase());
+        match check_start(&start, &caller, self.query_limits) {
+            Err(StartRefusal::Mutation) => {
+                return Err(Failure::new(400, StartRefusal::Mutation.to_string()))
+            }
+            _ if capitals => return Err(Failure::new(400, StartRefusal::InvalidKey.to_string())),
+            Err(refusal) => return Err(Failure::new(400, refusal.to_string())),
+            Ok(_) => {}
+        }
+        Ok(SignSession {
+            // The context names no signer, so the session's own is the only one.
+            context: context.with_signing_override(None),
+            executor: self.executor.clone(),
+            terms: Terms {
+                caller,
+                expiration,
+                start,
+                limits: self.query_limits,
+            },
+        })
     }
 
     async fn open_graphql(

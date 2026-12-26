@@ -323,7 +323,7 @@ impl RpcService {
         request.identity = context
             .identity()
             .map(|did| identity::Did::new_unchecked(did.to_owned()));
-        let mut response = match txn {
+        let response = match txn {
             Some(id) => {
                 let Ok(txn) = id.parse::<TxnId>() else {
                     let error = QueryResponseError::new(format!("Invalid transaction ID: {id}"));
@@ -338,26 +338,32 @@ impl RpcService {
             }
             None => query::autocommit::execute(self.executor.as_ref(), request).await,
         };
-        if let Some(error) = response
-            .errors
-            .iter()
-            .find(|error| error.message == P2P_API_REFUSED)
-        {
-            return Err(refused(error.message.clone()));
-        }
-        mark_write_error_outcome(&mut response, is_write);
-        if response
-            .errors
-            .iter()
-            .any(|error| error.code() == Some(SUBSCRIPTION_NEEDS_SSE_ERROR_CODE))
-        {
-            return Err(Failure::new(406, "invalid subscription transport"));
-        }
-        if response.is_transaction_conflict() {
-            telemetry::record_escaped_conflict("p2p-rpc");
-        }
-        json(&response)
+        answered(response, is_write)
     }
+}
+
+/// The body a GraphQL response is answered with: the JSON of the response, as
+/// over HTTP, or the refusal of a node that does not serve the caller.
+pub(super) fn answered(mut response: QueryResponse, is_write: bool) -> Result<Vec<u8>, Failure> {
+    if let Some(error) = response
+        .errors
+        .iter()
+        .find(|error| error.message == P2P_API_REFUSED)
+    {
+        return Err(refused(error.message.clone()));
+    }
+    mark_write_error_outcome(&mut response, is_write);
+    if response
+        .errors
+        .iter()
+        .any(|error| error.code() == Some(SUBSCRIPTION_NEEDS_SSE_ERROR_CODE))
+    {
+        return Err(Failure::new(406, "invalid subscription transport"));
+    }
+    if response.is_transaction_conflict() {
+        telemetry::record_escaped_conflict("p2p-rpc");
+    }
+    json(&response)
 }
 
 pub(super) fn failed(error: QueryError) -> Failure {
