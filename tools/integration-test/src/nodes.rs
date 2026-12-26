@@ -98,6 +98,9 @@ pub struct NodeSpec {
     pub relay_hub: bool,
     /// The node's pinc hubs, if overriding the process's shared ones.
     pub pinc_hubs: Vec<String>,
+    /// The node names the dual-stack relaying hub at its address on the IPv6
+    /// loopback (`true`) or the IPv4 one, made only when the node starts.
+    pub dual_stack_relay: Option<bool>,
     /// The most topics the node's pinc endpoint tracks at once; `None` keeps
     /// the default.
     pub pinc_max_topics: Option<usize>,
@@ -359,6 +362,7 @@ impl NodeSpec {
             || !self.pinc_allowed_peers.is_empty()
             || !self.bootstrap_peers.is_empty()
             || !self.pinc_hubs.is_empty()
+            || self.dual_stack_relay.is_some()
             || self.peer_key.is_some()
             || self.local_links.is_some()
     }
@@ -958,11 +962,17 @@ fn pinc_transport(
         false => held.or(configured),
     }
     .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
-    let hubs = match (spec.without_hub, spec.pinc_hubs.is_empty(), spec.relay_hub) {
-        (true, _, _) => Vec::new(),
-        (false, false, _) => spec.pinc_hubs.clone(),
-        (false, true, true) => vec![RELAY_HUB.clone()],
-        (false, true, false) => vec![PINC_HUB.clone()],
+    let hubs = match (
+        spec.without_hub,
+        spec.dual_stack_relay,
+        spec.pinc_hubs.is_empty(),
+        spec.relay_hub,
+    ) {
+        (true, ..) => Vec::new(),
+        (false, Some(ipv6), ..) => vec![dual_stack_relay_hub(ipv6)],
+        (false, None, false, _) => spec.pinc_hubs.clone(),
+        (false, None, true, true) => vec![RELAY_HUB.clone()],
+        (false, None, true, false) => vec![PINC_HUB.clone()],
     };
     let builder = match spec.peer_key {
         Some(seed) => {
@@ -1060,10 +1070,20 @@ static RELAY_HUB: regolith::sync::Lazy<String> =
 
 /// An open hub on loopback for the rest of the process, and its ticket.
 fn spawn_hub(seed: u8, relay: bool) -> String {
-    let edge = edge::testing::edge();
     let bind = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    spawn_hub_on(seed, relay, bind, Vec::new()).expect("the pinc hub binds")
+}
+
+fn spawn_hub_on(
+    seed: u8,
+    relay: bool,
+    bind: std::net::SocketAddr,
+    public_addrs: Vec<std::net::SocketAddr>,
+) -> Result<String, String> {
+    let edge = edge::testing::edge();
     let mut config = defra_node::PincHubConfig::new(defra_node::Zeroizing::new([seed; 32]), bind);
     config.relay = relay;
+    config.public_addrs = public_addrs;
     config.members = defra_node::defra_pinc::PincAllowlistConfig::AcceptAll;
     let (ticket, _, task) = workers::block_on(
         edge.clone()
@@ -1071,10 +1091,83 @@ fn spawn_hub(seed: u8, relay: bool) -> String {
     )
     .expect("the test thread waits")
     .expect("the hub task runs")
-    .expect("the pinc hub binds");
+    .map_err(|error| error.to_string())?;
     // ponytail: the hub lives as long as the process; nothing stops it.
     std::mem::forget(task);
-    ticket
+    Ok(ticket)
+}
+
+/// What the host must give the relay tests of nodes on two loopback families,
+/// or the first thing it lacks, in one sentence.
+fn dual_stack_loopback() -> Result<(), String> {
+    use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+    let lacks = |what: &str, error: std::io::Error| {
+        format!("the relay tests need {what}, and this host has none: {error}")
+    };
+    UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))
+        .map_err(|error| lacks("the IPv6 loopback (::1)", error))?;
+    let wildcard = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))
+        .map_err(|error| lacks("an IPv6 wildcard socket", error))?;
+    let port = wildcard
+        .local_addr()
+        .map_err(|error| lacks("an IPv6 wildcard socket", error))?
+        .port();
+    let takes_ipv4 = "an IPv6 wildcard socket that also takes IPv4 packets (IPV6_V6ONLY off)";
+    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|sender| sender.send_to(b"?", (Ipv4Addr::LOCALHOST, port)))
+        .and_then(|_| wildcard.set_read_timeout(Some(std::time::Duration::from_secs(2))))
+        .and_then(|()| wildcard.recv_from(&mut [0u8; 1]))
+        .map_err(|error| lacks(takes_ipv4, error))?;
+    Ok(())
+}
+
+/// The relaying hub whose members can be on the IPv4 loopback or on the IPv6
+/// one: its id and the port it serves both families on, or what the host lacks.
+static DUAL_STACK_RELAY_HUB: regolith::sync::Lazy<Result<(String, u16), String>> =
+    regolith::sync::Lazy::new(|| {
+        use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+        dual_stack_loopback()?;
+        // The hub names its own port as its public address, which is what
+        // lets it start on a host with no network, so the port has to be
+        // known before it binds: a port both families have free, picked
+        // again if another process takes it first.
+        let mut last = String::new();
+        for _ in 0..5 {
+            let port = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))
+                .and_then(|socket| socket.local_addr())
+                .map_err(|error| format!("the OS has no free UDP port: {error}"))?
+                .port();
+            let anywhere = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
+            let public = vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))];
+            match spawn_hub_on(0x53, true, anywhere, public) {
+                Ok(ticket) => {
+                    let (id, _) = ticket.split_once('@').expect("a ticket names an address");
+                    return Ok((id.to_owned(), port));
+                }
+                Err(error) => last = error,
+            }
+        }
+        Err(format!("the relay hub did not bind in 5 tries: {last}"))
+    });
+
+/// The ticket of the relaying hub of [`DUAL_STACK_RELAY_HUB`] at its address
+/// on the IPv6 loopback, or at its address on the IPv4 one. A node on the one
+/// and a node on the other both reach the hub and so each other through it,
+/// and neither has an address of the other it could send a packet to: no
+/// direct path exists between them, so what they say to each other is relayed.
+///
+/// # Panics
+/// With one sentence saying what the host lacks, when it cannot give both
+/// loopback families to one hub: the tests that need it never skip.
+pub fn dual_stack_relay_hub(ipv6: bool) -> String {
+    let (id, port) = match &*DUAL_STACK_RELAY_HUB {
+        Ok(hub) => hub,
+        Err(lacks) => panic!("{lacks}"),
+    };
+    match ipv6 {
+        true => format!("{id}@[::1]:{port}"),
+        false => format!("{id}@127.0.0.1:{port}"),
+    }
 }
 
 /// The key a node signs with: its node identity's, or, for a node that only

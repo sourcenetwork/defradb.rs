@@ -21,8 +21,8 @@ pub(super) const OWNER: u64 = 2;
 pub(super) const STRANGER: u64 = 3;
 /// The target's own identity.
 const NODE: u64 = NODE_IDENTITY_BASE + 1;
-const READ: &str = "query { Users { name } }";
-const WRITE: &str = r#"mutation { add_Users(input: [{ name: "Ada" }]) { name } }"#;
+pub(super) const READ: &str = "query { Users { name } }";
+pub(super) const WRITE: &str = r#"mutation { add_Users(input: [{ name: "Ada" }]) { name } }"#;
 
 pub(super) fn on(node: &str, identity: Option<u64>) -> Common {
     Common {
@@ -630,13 +630,13 @@ pub(super) fn open(identity: Option<u64>, name: &str, stream: PeerStream) -> Sub
     }
 }
 
-fn subscribe(identity: Option<u64>, name: &str) -> Actions {
+pub(super) fn subscribe(identity: Option<u64>, name: &str) -> Actions {
     let query = "subscription { Users { name } }".to_owned();
     open(identity, name, PeerStream::Subscription(query)).into()
 }
 
 /// Reads `items` of the stream `name`, in order.
-fn read(name: &str, items: Vec<Value>) -> Actions {
+pub(super) fn read(name: &str, items: Vec<Value>) -> Actions {
     ReadPeerStream {
         name: name.into(),
         count: items.len(),
@@ -657,7 +657,7 @@ fn write_user(name: &str) -> Actions {
     .into()
 }
 
-fn result(name: &str) -> Value {
+pub(super) fn result(name: &str) -> Value {
     json!({ "data": { "Users": [{ "name": name }] } })
 }
 
