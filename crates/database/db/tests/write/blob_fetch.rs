@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use db::read::blob::BlobSupply;
+use db::read::blob_version::VersionOnly;
 use db::{
     AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB,
 };
@@ -229,6 +230,55 @@ fn without_a_supply_the_error_names_no_version() {
             errors[0].ends_with("not available offline. Field: Recording.audio"),
             "{errors:?}"
         );
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_node_without_peers_names_the_version() {
+    workers::block_on(async {
+        let (db, executor) = node().await;
+        let id = add_recording(executor.as_ref(), "talk", &bytes(LARGE)).await;
+        assert_eq!(disown(&db, &id).await, 1);
+        db.set_blob_supply(VersionOnly::new(&db));
+
+        let (data, errors) =
+            run(executor.as_ref(), "{ Recording { title audio { bytes } } }").await;
+
+        let (commits, commit_errors) = run(
+            executor.as_ref(),
+            &format!(
+                r#"{{ _commits(docID: "{id}", filter: {{fieldName: {{_eq: "audio"}}}}) {{ cid }} }}"#
+            ),
+        )
+        .await;
+        assert!(commit_errors.is_empty(), "{commit_errors:?}");
+        let cid = commits["_commits"][0]["cid"].as_str().unwrap().to_string();
+
+        assert_eq!(data["Recording"][0]["title"], "talk");
+        assert!(data["Recording"][0]["audio"]["bytes"].is_null());
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].ends_with(&format!(
+                "not available offline. Field: Recording.audio, Version: {cid}"
+            )),
+            "{errors:?}"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_supply_does_not_keep_the_database_open() {
+    workers::block_on(async {
+        let (db, executor) = node().await;
+        let before = Arc::strong_count(&db);
+        db.set_blob_supply(VersionOnly::new(&db));
+        assert_eq!(Arc::strong_count(&db), before);
+        let weak = Arc::downgrade(&db);
+        drop(executor);
+        drop(db);
+        assert!(weak.upgrade().is_none());
     })
     .unwrap()
 }

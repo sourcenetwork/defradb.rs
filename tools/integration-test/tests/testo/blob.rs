@@ -13,6 +13,7 @@ mod max;
 mod min;
 mod negative;
 mod order;
+mod peers;
 mod pieces;
 mod read;
 mod support;

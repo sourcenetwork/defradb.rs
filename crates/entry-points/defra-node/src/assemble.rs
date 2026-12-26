@@ -433,6 +433,14 @@ where
         }
     }
 
+    // A node that asks no peer still names the commit of a Blob value it lacks.
+    #[cfg(feature = "p2p")]
+    if p2p_setup.is_none() {
+        database.set_blob_supply(db::read::blob_version::VersionOnly::new(&database));
+    }
+    #[cfg(not(feature = "p2p"))]
+    database.set_blob_supply(db::read::blob_version::VersionOnly::new(&database));
+
     // Choose mutator: BroadcastMutator if P2P, AutoCommitMutator otherwise
     #[cfg(feature = "p2p")]
     let mutator: Arc<dyn query::DocMutator> = match p2p_setup.as_ref() {

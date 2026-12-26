@@ -2,6 +2,7 @@
 
 pub mod autocommit;
 pub mod blob;
+pub mod blob_version;
 pub mod commits;
 mod deleted_cursor;
 pub mod doc;
