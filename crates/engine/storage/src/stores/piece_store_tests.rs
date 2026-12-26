@@ -5,12 +5,13 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use pieces::{ListRoot, PieceHash, PieceSizes, PieceWriter};
+use pieces::{ListRoot, PieceHash, PieceList, PieceSizes, PieceWriter};
 use regolith::{Statistics, Ticker};
 
 use super::{PieceError, PieceStore};
 use crate::backends::{RegolithStore, RegolithStoreOptions};
 use crate::corekv::{engine_retry_options, IterOptions, Store};
+use crate::keys::PieceHeldKey;
 use crate::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, encode_whole, place, Header, LayoutError, Placement, CAP,
@@ -64,6 +65,11 @@ fn next(state: &mut u64) -> u64 {
     *state ^= *state >> 7;
     *state ^= *state << 17;
     *state
+}
+
+/// The raw store key a systemstore record of `key` is written under.
+fn held(key: Vec<u8>) -> Vec<u8> {
+    crate::namespace::Namespace::Systemstore.prefix_key(&key)
 }
 
 async fn stored(store: &RegolithStore, hash: PieceHash) -> Vec<u8> {
@@ -903,6 +909,90 @@ fn a_missing_or_altered_list_is_refused() {
             txn.delete(&root_key).await.unwrap();
             txn.commit().await.unwrap();
         }
+    })
+    .unwrap();
+}
+
+/// A piece fetched for a document lands with the record of that document, and
+/// bytes that are not the piece they are offered as store neither.
+#[test]
+fn a_fetched_piece_and_its_record_are_stored_together() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let bytes = value(CAP + 17, 0x0102_0304);
+        let hash = PieceHash::of(&bytes);
+        let root = ListRoot::of(b"a list root");
+        let doc = "bae-doc";
+
+        pieces.put_piece_for(doc, root, hash, &bytes).await.unwrap();
+        assert_eq!(pieces.get(hash).await.unwrap().as_deref(), Some(&bytes[..]));
+        let key = held(PieceHeldKey::piece(
+            &root.to_cid().to_string(),
+            doc,
+            &hash.to_cid().to_string(),
+        ));
+        let txn = store.new_txn(true).await.unwrap();
+        let recorded = txn.get(&key).await.unwrap();
+        txn.discard();
+        assert_eq!(recorded.as_deref(), Some(&[][..]));
+
+        let other = value(CAP + 5, 0x0506_0708);
+        let offered = PieceHash::of(b"not these bytes");
+        let err = refusal(pieces.put_piece_for(doc, root, offered, &other).await);
+        assert!(matches!(cause(&err), PieceError::HashMismatch { .. }));
+        assert!(!pieces.has(offered).await.unwrap());
+        assert!(!pieces.has(PieceHash::of(&other)).await.unwrap());
+        let txn = store.new_txn(true).await.unwrap();
+        let recorded = txn
+            .get(&held(PieceHeldKey::piece(
+                &root.to_cid().to_string(),
+                doc,
+                &offered.to_cid().to_string(),
+            )))
+            .await
+            .unwrap();
+        txn.discard();
+        assert!(recorded.is_none());
+    })
+    .unwrap();
+}
+
+/// A piece that stands twice in a list is asked for once.
+#[test]
+fn unfetched_names_each_missing_piece_once() {
+    workers::block_on(async {
+        let pieces = pieces(store());
+        let twice = value(4096, 0x1111_2222);
+        let other = value(2048, 0x3333_4444);
+        let twice_hash = PieceHash::of(&twice);
+        let other_hash = PieceHash::of(&other);
+        let mut list = PieceList::with_spec(Default::default());
+        list.push(twice_hash, twice.len() as u32).unwrap();
+        list.push(twice_hash, twice.len() as u32).unwrap();
+        list.push(other_hash, other.len() as u32).unwrap();
+        let root = pieces.put_list(&list).await.unwrap();
+        let whole = 0..list.total_len();
+        let doc = "bae-doc";
+
+        assert_eq!(
+            pieces
+                .unfetched(doc, &list, std::slice::from_ref(&whole))
+                .await
+                .unwrap(),
+            vec![0, 2]
+        );
+        pieces
+            .put_piece_for(doc, root, twice_hash, &twice)
+            .await
+            .unwrap();
+        assert_eq!(
+            pieces
+                .unfetched(doc, &list, std::slice::from_ref(&whole))
+                .await
+                .unwrap(),
+            vec![2]
+        );
     })
     .unwrap();
 }

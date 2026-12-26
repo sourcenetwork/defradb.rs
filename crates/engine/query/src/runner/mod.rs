@@ -96,7 +96,8 @@ use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, Transaction
 
 // Re-export for backwards compatibility
 pub use crate::fetcher::{
-    BlobReadError, BlobRequest, BlobSource, DocFetcher, FetchByIdsResult, IndexScanResult,
+    BlobMissing, BlobReadError, BlobRequest, BlobSource, DocFetcher, FetchByIdsResult,
+    IndexScanResult,
 };
 
 struct NoOpDocumentAcp;

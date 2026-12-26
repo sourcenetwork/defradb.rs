@@ -394,6 +394,80 @@ async fn an_allowed_document_without_an_ownership_record_is_missing() {
 }
 
 #[nuclei::test]
+async fn a_value_held_in_part_is_served_in_part() {
+    let h = reader_harness().await;
+    let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+    let block = stored_block(&h.db, &created.audio_block).await;
+    let root = pieces_root_of(&block).expect("the value names its list");
+
+    let txn = h.db.new_txn(false).await.unwrap();
+    txn.systemstore()
+        .unwrap()
+        .delete(&PieceOwnerKey::bytes_for(
+            &root.to_cid().to_string(),
+            doc_id,
+        ))
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+
+    let store = h.db.piece_store();
+    let list = store.get_list(root).await.unwrap().unwrap();
+    store.put_list_for(doc_id, &list).await.unwrap();
+    let list_reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .await;
+    assert_eq!(list_reply, PieceReply::Bytes(list.encode()));
+    let head = Want::Stored { start: 0, end: 10 };
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, head))
+        .await;
+    assert_eq!(reply, PieceReply::Missing);
+
+    let first = list.entries()[0].hash();
+    let piece = store.get(first).await.unwrap().unwrap();
+    store
+        .put_piece_for(doc_id, root, first, &piece)
+        .await
+        .unwrap();
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, head))
+        .await;
+    let expected = storage::stores::piece_range::ValueRange::new(store.clone(), list.clone())
+        .read(0, 10)
+        .await
+        .unwrap();
+    assert_eq!(reply, PieceReply::Bytes(expected));
+    let last = list.total_len() - 1;
+    let tail = Want::Stored {
+        start: last,
+        end: last + 1,
+    };
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, tail))
+        .await;
+    assert_eq!(reply, PieceReply::Missing);
+
+    let empty = Want::Stored { start: 5, end: 5 };
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, empty))
+        .await;
+    assert_eq!(
+        reply,
+        PieceReply::BadRange {
+            size: list.total_len()
+        }
+    );
+}
+
+#[nuclei::test]
 async fn a_full_replicator_is_served_without_an_identity_and_a_filtered_one_is_not() {
     let probe = node(SDL).await.0;
     let collection = collection_id(&probe).await;

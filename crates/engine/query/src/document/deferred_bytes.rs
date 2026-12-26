@@ -174,7 +174,7 @@ async fn read_bytes(
         .blob_bytes(&request)
         .await
         .map_err(|error| match error {
-            BlobReadError::NotHere => QueryError::BlobNotLocal {
+            BlobReadError::NotHere(_) => QueryError::BlobNotLocal {
                 field: field.to_string(),
             },
             BlobReadError::Storage(source) => refused(source),

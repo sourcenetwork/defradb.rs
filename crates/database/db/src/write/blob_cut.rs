@@ -86,7 +86,7 @@ pub(crate) async fn cut_blobs(
                         None => crate::read::blob::committed_bytes(db, &request).await,
                     };
                     read.map_err(|error| match error {
-                        query::fetcher::BlobReadError::NotHere => {
+                        query::fetcher::BlobReadError::NotHere(_) => {
                             query::error::QueryError::BlobNotLocal {
                                 field: format!("{}.{}", collection.schema().name, field.name),
                             }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use defra_core::{PieceKey, SealRef};
 use pieces::{CutSpec, PieceCutter, PieceList, PieceSizes};
 
-use super::read_sealed;
+use super::{read_sealed, sealed_ranges};
 use crate::backends::RegolithStore;
 use crate::corekv::engine_retry_options;
 use crate::stores::piece_range::RangeError;
@@ -217,6 +217,49 @@ fn a_wrong_key_refuses_the_whole_read() {
             error.to_string().contains("does not open with its key"),
             "{error}"
         );
+    })
+    .unwrap();
+}
+
+/// A range read needs only the list, the seal and the pieces under the stored
+/// ranges `sealed_ranges` names, and answers the same bytes as the whole store.
+#[test]
+fn a_sealed_range_reads_only_the_stored_ranges_it_names() {
+    workers::block_on(async {
+        let (_, pieces) = open_store();
+        let seal_key = key(9);
+        let plain = value(200_000, 0x7777_8888_9999_aaaa);
+        let (seal, _) = stored_sealed(&pieces, &plain, &seal_key).await;
+        let list = pieces.require_list(seal.root).await.unwrap();
+        let stored = list.total_len();
+        let size = plain.len() as u64;
+
+        for (offset, len) in [(0, 10), (100_000, 500), (0, size), (size - 5, 100)] {
+            let (_, partial) = open_store();
+            partial.put_list(&list).await.unwrap();
+            partial.put_seal(seal.root, &seal_key).await.unwrap();
+            let mut places = Vec::new();
+            for range in sealed_ranges(offset, len, stored) {
+                let Some(region) = list.range(range.start, range.end - range.start) else {
+                    continue;
+                };
+                for place in region.from..=region.to {
+                    if !places.contains(&place) {
+                        places.push(place);
+                    }
+                }
+            }
+            for place in places {
+                let hash = list.entries()[place].hash();
+                let bytes = pieces.get(hash).await.unwrap().unwrap();
+                partial.put(&bytes).await.unwrap();
+            }
+
+            let expected = read_sealed(&pieces, seal, offset, len).await.unwrap();
+            let bytes = read_sealed(&partial, seal, offset, len).await.unwrap();
+
+            assert_eq!(bytes, expected, "range ({offset}, {len})");
+        }
     })
     .unwrap();
 }

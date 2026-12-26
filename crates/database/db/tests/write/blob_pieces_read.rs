@@ -7,6 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use db::{DbCollectionProvider, LensedAutoCommitFetcher, DB};
 use defra_core::RequestContext;
+use query::fetcher::{BlobMissing, BlobReadError, BlobRequest, BlobSource, DocFetcher};
 use query::{QueryExecutor, QueryLimits, QueryRequest};
 use serde_json::Value;
 use storage::corekv::{IterOptions, Iterator as _, Store};
@@ -547,6 +548,129 @@ fn a_json_object_shaped_like_a_placeholder_comes_back_unchanged() {
     .unwrap()
 }
 
+/// The list root of `doc_id`'s `audio` value, from its ownership record.
+async fn owned_root(db: &Arc<DB>, doc_id: &str) -> defra_core::ListRoot {
+    let prefix = b"s/blob/owner/".to_vec();
+    let txn = db.store().new_txn(false).await.unwrap();
+    let mut keys = Vec::new();
+    {
+        let mut iterator = txn
+            .iterator(IterOptions::new().with_prefix(prefix.clone()))
+            .await
+            .unwrap();
+        while let Some(pair) = iterator.next().await.unwrap() {
+            if pair.key.ends_with(doc_id.as_bytes()) {
+                keys.push(pair.key);
+            }
+        }
+    }
+    txn.discard();
+    assert_eq!(keys.len(), 1, "one ownership record for {doc_id}");
+    let rest = &keys[0][prefix.len()..];
+    let slash = rest
+        .iter()
+        .position(|&byte| byte == b'/')
+        .expect("the root is followed by the document");
+    let root = std::str::from_utf8(&rest[..slash]).unwrap();
+    let cid = cid::Cid::try_from(root).expect("the root is a CID");
+    defra_core::ListRoot::from_cid(&cid).expect("the root is a list root")
+}
+
+#[test]
+fn a_value_fetched_in_part_answers_the_ranges_it_has() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        let id = add_recording(executor.as_ref(), "talk", &audio).await;
+        let root = owned_root(&db, &id).await;
+        assert_eq!(disown(&db, &id).await, 1);
+        let store = db.piece_store();
+        let list = store.get_list(root).await.unwrap().unwrap();
+        assert!(list.len() > 1);
+        let ranged = "{ Recording { audio { bytes(offset: 10, length: 20) } } }";
+        let whole = "{ Recording { audio { bytes } } }";
+
+        store.put_list_for(&id, &list).await.unwrap();
+        let (_, errors) = run(executor.as_ref(), ranged).await;
+        assert!(
+            errors.iter().any(|e| e.contains("not available offline")),
+            "{errors:?}"
+        );
+
+        let first = list.entries()[0].hash();
+        let piece = store.get(first).await.unwrap().unwrap();
+        store.put_piece_for(&id, root, first, &piece).await.unwrap();
+        let (data, errors) = run(executor.as_ref(), ranged).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            decoded(&data["Recording"][0]["audio"]["bytes"]),
+            audio[10..30]
+        );
+        let (_, errors) = run(executor.as_ref(), whole).await;
+        assert!(
+            errors.iter().any(|e| e.contains("not available offline")),
+            "{errors:?}"
+        );
+
+        for entry in &list.entries()[1..] {
+            let piece = store.get(entry.hash()).await.unwrap().unwrap();
+            store
+                .put_piece_for(&id, root, entry.hash(), &piece)
+                .await
+                .unwrap();
+        }
+        let (data, errors) = run(executor.as_ref(), whole).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(decoded(&data["Recording"][0]["audio"]["bytes"]), audio);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_piece_fetched_for_one_document_is_not_anothers() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        let first = add_recording(executor.as_ref(), "first", &audio).await;
+        let second = add_recording(executor.as_ref(), "second", &audio).await;
+        let root = owned_root(&db, &first).await;
+        assert_eq!(disown(&db, &first).await, 1);
+        assert_eq!(disown(&db, &second).await, 1);
+        let store = db.piece_store();
+        let list = store.get_list(root).await.unwrap().unwrap();
+
+        store.put_list_for(&first, &list).await.unwrap();
+        for entry in list.entries() {
+            let piece = store.get(entry.hash()).await.unwrap().unwrap();
+            store
+                .put_piece_for(&first, root, entry.hash(), &piece)
+                .await
+                .unwrap();
+        }
+
+        let (data, errors) = run(
+            executor.as_ref(),
+            r#"{ Recording(filter: {title: {_eq: "first"}}) { audio { bytes } } }"#,
+        )
+        .await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(decoded(&data["Recording"][0]["audio"]["bytes"]), audio);
+
+        let (_, errors) = run(
+            executor.as_ref(),
+            r#"{ Recording(filter: {title: {_eq: "second"}}) { audio { bytes } } }"#,
+        )
+        .await;
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("not available offline. Field: Recording.audio")),
+            "{errors:?}"
+        );
+    })
+    .unwrap()
+}
+
 /// The ownership record of `doc_id`, for every root, is deleted.
 async fn disown(db: &Arc<DB>, doc_id: &str) -> usize {
     let mut txn = db.store().new_txn(false).await.unwrap();
@@ -616,6 +740,44 @@ fn a_missing_piece_is_not_available_offline() {
                 .iter()
                 .any(|e| e.contains("not available offline. Field: Recording.audio")),
             "{errors:?}"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn bytes_the_store_lost_are_named_so_they_can_be_fetched_again() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        let id = add_recording(executor.as_ref(), "talk", &audio).await;
+        let root = owned_root(&db, &id).await;
+        let store = db.piece_store();
+        let list = store.get_list(root).await.unwrap().unwrap();
+        let first = list.entries()[0].hash();
+        let piece = store.get(first).await.unwrap().unwrap();
+        let fetcher = LensedAutoCommitFetcher::new(db.clone());
+        let head = BlobRequest {
+            doc_id: id.clone(),
+            source: BlobSource::Clear(root),
+            offset: 10,
+            len: 20,
+        };
+
+        assert!(drop_keys(&db, b"f").await > 0);
+        let error = fetcher.blob_bytes(&head).await.unwrap_err();
+        assert!(
+            matches!(&error, BlobReadError::NotHere(BlobMissing::Pieces(places)) if places == &[0]),
+            "{error:?}"
+        );
+        store.put_piece_for(&id, root, first, &piece).await.unwrap();
+        assert_eq!(fetcher.blob_bytes(&head).await.unwrap(), audio[10..30]);
+
+        assert!(drop_keys(&db, b"l").await > 0);
+        let error = fetcher.blob_bytes(&head).await.unwrap_err();
+        assert!(
+            matches!(&error, BlobReadError::NotHere(BlobMissing::List)),
+            "{error:?}"
         );
     })
     .unwrap()

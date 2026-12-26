@@ -3,6 +3,8 @@
 //! Only a whole read can check the tag. A range trusts the pieces, which were
 //! checked against their hashes when stored.
 
+use std::ops::Range;
+
 use defra_core::SealRef;
 
 use crate::stores::piece_range::{RangeError, ValueRange};
@@ -10,6 +12,20 @@ use crate::stores::piece_store::{PieceError, PieceStore};
 
 /// The bytes a sealed value grows by: its 12-byte nonce and 16-byte tag.
 const OVERHEAD: u64 = 28;
+
+/// The stored bytes [`read_sealed`] reads for `len` plain bytes from `offset`, of a
+/// value of `stored` stored bytes.
+pub fn sealed_ranges(offset: u64, len: u64, stored: u64) -> Vec<Range<u64>> {
+    let size = stored.saturating_sub(OVERHEAD);
+    if offset >= size || len == 0 {
+        return Vec::new();
+    }
+    if offset == 0 && len >= size {
+        return std::iter::once(0..stored).collect();
+    }
+    let kept = len.min(size - offset);
+    vec![0..12, offset + 12..offset + 12 + kept]
+}
 
 /// `len` plain bytes of the sealed value `seal` names, from plain `offset`.
 pub async fn read_sealed(

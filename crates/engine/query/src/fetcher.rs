@@ -33,6 +33,22 @@ impl BlobSource {
             BlobSource::Sealed(seal) => seal.root,
         }
     }
+
+    /// The stored bytes read for `len` plain bytes from `offset`, of a value of
+    /// `stored` stored bytes.
+    pub fn stored_ranges(&self, offset: u64, len: u64, stored: u64) -> Vec<std::ops::Range<u64>> {
+        match self {
+            BlobSource::Clear(_) => {
+                if len == 0 || offset >= stored {
+                    return Vec::new();
+                }
+                std::iter::once(offset..offset.saturating_add(len).min(stored)).collect()
+            }
+            BlobSource::Sealed(_) => {
+                storage::stores::sealed_range::sealed_ranges(offset, len, stored)
+            }
+        }
+    }
 }
 
 /// Bytes of a Blob value one document holds.
@@ -44,11 +60,20 @@ pub struct BlobRequest {
     pub len: u64,
 }
 
+/// What a document lacks of a value on this node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobMissing {
+    /// The piece list, so the pieces are not known either.
+    List,
+    /// Places in the piece list, each piece once.
+    Pieces(Vec<usize>),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum BlobReadError {
     /// The document has no such pieces of its own on this node.
     #[error("the pieces are not on this node for this document")]
-    NotHere,
+    NotHere(BlobMissing),
     #[error(transparent)]
     Storage(#[from] storage::Error),
 }

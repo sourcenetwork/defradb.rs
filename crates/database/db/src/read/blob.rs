@@ -1,31 +1,111 @@
 //! Bytes of a Blob value read only through the document that owns its pieces.
 
-use query::fetcher::{BlobReadError, BlobRequest};
+use std::ops::Range;
 
-use crate::database::DB;
+use pieces::{ListRoot, PieceList};
+use query::fetcher::{BlobMissing, BlobReadError, BlobRequest};
+use storage::stores::piece_store::{places_under, PieceStore};
 
-/// `request`'s bytes if `request.doc_id` owns the pieces of the value's root.
+use crate::DB;
+
+/// Whether `doc_id` owns the pieces of `root` here.
+async fn owns(
+    systemstore: &datastore::NamespaceView,
+    root: ListRoot,
+    doc_id: &str,
+) -> Result<bool, BlobReadError> {
+    crate::docid::map::owns_pieces(systemstore, &root, doc_id)
+        .await
+        .map_err(|error| BlobReadError::Storage(storage::Error::Other(error.to_string())))
+}
+
+/// The piece list `root`, when `doc_id` has it and every piece under the ranges
+/// `wanted` names for a value of that many stored bytes.
+pub async fn held_list<F>(
+    systemstore: &datastore::NamespaceView,
+    pieces: &PieceStore,
+    root: ListRoot,
+    doc_id: &str,
+    wanted: F,
+) -> Result<PieceList, BlobReadError>
+where
+    F: FnOnce(u64) -> Vec<Range<u64>>,
+{
+    if owns(systemstore, root, doc_id).await? {
+        return pieces
+            .get_list(root)
+            .await?
+            .ok_or(BlobReadError::NotHere(BlobMissing::List));
+    }
+    fetched_list(pieces, root, doc_id, wanted).await
+}
+
+/// The piece list `root` fetched for `doc_id`, when every piece under the ranges
+/// `wanted` names for a value of that many stored bytes was fetched too.
+async fn fetched_list<F>(
+    pieces: &PieceStore,
+    root: ListRoot,
+    doc_id: &str,
+    wanted: F,
+) -> Result<PieceList, BlobReadError>
+where
+    F: FnOnce(u64) -> Vec<Range<u64>>,
+{
+    let missing_list = BlobReadError::NotHere(BlobMissing::List);
+    if !pieces.fetched_list(doc_id, root).await? {
+        return Err(missing_list);
+    }
+    let Some(list) = pieces.get_list(root).await? else {
+        return Err(missing_list);
+    };
+    let places = pieces
+        .unfetched(doc_id, &list, &wanted(list.total_len()))
+        .await?;
+    if places.is_empty() {
+        Ok(list)
+    } else {
+        Err(BlobReadError::NotHere(BlobMissing::Pieces(places)))
+    }
+}
+
+/// `request`'s bytes if `request.doc_id` owns the pieces of the value's root or
+/// fetched the pieces the range reads.
 pub(crate) async fn owned_bytes(
     systemstore: &datastore::NamespaceView,
-    pieces: &storage::stores::piece_store::PieceStore,
+    pieces: &PieceStore,
     request: &BlobRequest,
 ) -> Result<Vec<u8>, BlobReadError> {
     let root = request.source.root();
-    let owned = crate::docid::map::owns_pieces(systemstore, &root, &request.doc_id)
-        .await
-        .map_err(|error| BlobReadError::Storage(storage::Error::Other(error.to_string())))?;
-    if !owned {
-        return Err(BlobReadError::NotHere);
-    }
-    query::fetcher::read_blob_bytes(pieces, request.source, request.offset, request.len)
-        .await
-        .map_err(|error| {
-            if error.is_missing_piece() {
-                BlobReadError::NotHere
-            } else {
-                BlobReadError::Storage(error)
-            }
+    if !owns(systemstore, root, &request.doc_id).await? {
+        fetched_list(pieces, root, &request.doc_id, |stored| {
+            request
+                .source
+                .stored_ranges(request.offset, request.len, stored)
         })
+        .await?;
+    }
+    match query::fetcher::read_blob_bytes(pieces, request.source, request.offset, request.len).await
+    {
+        Ok(bytes) => Ok(bytes),
+        Err(error) if error.is_missing_piece() => Err(lost(pieces, request).await?),
+        Err(error) => Err(BlobReadError::Storage(error)),
+    }
+}
+
+/// What to fetch again when the records say the bytes are here and the store
+/// lost some of them.
+async fn lost(pieces: &PieceStore, request: &BlobRequest) -> Result<BlobReadError, BlobReadError> {
+    let missing = match pieces.get_list(request.source.root()).await? {
+        None => BlobMissing::List,
+        Some(list) => {
+            let ranges =
+                request
+                    .source
+                    .stored_ranges(request.offset, request.len, list.total_len());
+            BlobMissing::Pieces(places_under(&list, &ranges))
+        }
+    };
+    Ok(BlobReadError::NotHere(missing))
 }
 
 /// `request`'s bytes against what has committed, with no transaction of its own.
