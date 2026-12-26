@@ -46,6 +46,28 @@ pub fn values_equal(a: &JsonValue, b: &JsonValue) -> bool {
     }
 }
 
+/// Project a Blob's value to the `{hash, size}` identity a filter compares,
+/// and a list of them element by element. Anything else is unchanged: a JSON
+/// object with `hash` and `size` keys is still compared whole.
+pub fn blob_identity(value: &JsonValue) -> JsonValue {
+    match value {
+        JsonValue::Array(items) => JsonValue::Array(items.iter().map(blob_identity).collect()),
+        JsonValue::Object(object) => match (object.get("hash"), object.get("size")) {
+            (Some(hash), Some(size)) => {
+                let identity: serde_json::Map<String, JsonValue> = [
+                    ("hash".to_string(), hash.clone()),
+                    ("size".to_string(), size.clone()),
+                ]
+                .into_iter()
+                .collect();
+                JsonValue::Object(identity)
+            }
+            _ => value.clone(),
+        },
+        _ => value.clone(),
+    }
+}
+
 /// Try to compare two strings as datetime values.
 /// Returns true if both can be parsed as RFC 3339 datetime strings and represent the same time.
 pub fn datetimes_equal(a: &str, b: &str) -> bool {
@@ -387,7 +409,7 @@ pub fn like_pattern_match(text: &str, pattern: &str) -> bool {
 mod tests {
     use serde_json::json;
 
-    use super::{compare, eval_op, values_equal, FilterOp};
+    use super::{blob_identity, compare, eval_op, values_equal, FilterOp};
 
     const TWO_POW_53: i64 = 9_007_199_254_740_992;
 
@@ -410,6 +432,67 @@ mod tests {
             compare(&higher, &lower).unwrap().map(|o| o.is_gt()),
             Some(true)
         );
+    }
+
+    fn identity(hash: &str, size: i64) -> serde_json::Value {
+        json!({ "hash": hash, "size": size })
+    }
+
+    fn matches(actual: &serde_json::Value, op: FilterOp, expected: &serde_json::Value) -> bool {
+        let actual = blob_identity(actual);
+        eval_op(&actual, op, &blob_identity(expected)).unwrap()
+    }
+
+    #[test]
+    fn a_blob_equals_the_value_holding_its_hash_and_size() {
+        let stored = json!({ "hash": "bafy", "size": 307200, "bytes": "AAEC" });
+        assert!(matches(&stored, FilterOp::Eq, &identity("bafy", 307200)));
+    }
+
+    #[test]
+    fn a_blob_whose_hash_differs_is_not_equal() {
+        let stored = json!({ "hash": "bafy", "size": 307200 });
+        assert!(!matches(&stored, FilterOp::Eq, &identity("bafz", 307200)));
+    }
+
+    #[test]
+    fn a_blob_whose_size_differs_is_not_equal() {
+        let stored = json!({ "hash": "bafy", "size": 307200 });
+        assert!(!matches(&stored, FilterOp::Eq, &identity("bafy", 307201)));
+    }
+
+    #[test]
+    fn a_blob_is_in_a_list_holding_its_identity() {
+        let stored = json!({ "hash": "bafy", "size": 307200 });
+        let listed = json!([identity("bafz", 10), identity("bafy", 307200)]);
+        assert!(matches(&stored, FilterOp::In, &listed));
+        assert!(!matches(&stored, FilterOp::Nin, &listed));
+    }
+
+    #[test]
+    fn a_blob_is_not_in_a_list_holding_another_identity() {
+        let stored = json!({ "hash": "bafy", "size": 307200 });
+        let listed = json!([identity("bafy", 307201), identity("bafz", 307200)]);
+        assert!(!matches(&stored, FilterOp::In, &listed));
+        assert!(matches(&stored, FilterOp::Nin, &listed));
+    }
+
+    #[test]
+    fn a_null_blob_matches_no_identity() {
+        let stored = serde_json::Value::Null;
+        assert!(!matches(&stored, FilterOp::Eq, &identity("bafy", 307200)));
+        assert!(!matches(
+            &stored,
+            FilterOp::In,
+            &json!([identity("bafy", 307200)])
+        ));
+    }
+
+    #[test]
+    fn a_json_object_holding_hash_and_size_still_compares_whole() {
+        let stored = json!({ "hash": "bafy", "size": 307200, "note": "kept" });
+        assert!(!values_equal(&stored, &identity("bafy", 307200)));
+        assert!(values_equal(&stored, &stored));
     }
 
     #[test]

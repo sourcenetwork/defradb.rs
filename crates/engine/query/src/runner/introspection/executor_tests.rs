@@ -819,13 +819,28 @@ fn invisible_registered_scalars_work_for_variables_and_hide_from_introspection()
 
     let ok = execute_via_production_path(
         &schema,
-        r#"query Q($v: Blob = "abc") { __typename User(filter: { _alias: { tag: $v } }) { name } }"#,
+        r#"query Q($v: Float32 = 1.5) { __typename User(filter: { _alias: { tag: $v } }) { name } }"#,
     )
-    .expect("registered Blob scalar must be valid in variable declarations");
+    .expect("registered Float32 scalar must be valid in variable declarations");
     assert_eq!(ok, json!({ "__typename": "Query", "User": [] }));
 
-    let hidden = execute_against(&schema, r#"{ __type(name: "Blob") { name } }"#).unwrap();
+    let hidden = execute_against(&schema, r#"{ __type(name: "Float32") { name } }"#).unwrap();
     assert_eq!(hidden, json!({ "__type": null }));
+}
+
+#[test]
+fn a_blob_is_an_output_object_that_no_variable_can_have() {
+    let error = execute_via_production_path(
+        &user_schema(),
+        r#"query Q($v: Blob = "abc") { __typename User(filter: { _alias: { tag: $v } }) { name } }"#,
+    )
+    .expect_err("Blob is no input type");
+    assert!(
+        error
+            .to_string()
+            .contains(r#"Variable "v" cannot be of non-input type "Blob""#),
+        "{error}"
+    );
 }
 
 #[test]

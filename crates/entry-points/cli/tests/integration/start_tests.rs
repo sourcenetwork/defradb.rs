@@ -83,6 +83,7 @@ fn default_start_args() -> StartArgs {
         query_max_filter_depth: None,
         query_max_fragment_nesting: None,
         query_max_join_rows: None,
+        query_max_blob_response_bytes: None,
         #[cfg(feature = "postgres")]
         pg_address: None,
         #[cfg(feature = "postgres")]
@@ -316,6 +317,7 @@ fn test_apply_to_config_all_flags() {
         query_max_filter_depth: Some(24),
         query_max_fragment_nesting: Some(48),
         query_max_join_rows: Some(5000),
+        query_max_blob_response_bytes: Some(4096),
         #[cfg(feature = "postgres")]
         pg_address: Some("127.0.0.1:5433".to_string()),
         #[cfg(feature = "postgres")]
@@ -401,6 +403,7 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.query_max_filter_depth, 24);
     assert_eq!(config.api.query_max_fragment_nesting, 48);
     assert_eq!(config.api.query_max_join_rows, 5000);
+    assert_eq!(config.api.query_max_blob_response_bytes, 4096);
     #[cfg(feature = "postgres")]
     assert_eq!(config.api.pg_address, "127.0.0.1:5433");
     #[cfg(feature = "postgres")]
@@ -569,6 +572,7 @@ const QUERY_START_FLAGS: &[&str] = &[
     "no-compiled-queries",
     "no-compiled-query-sharing",
     "compiled-query-cache-bytes",
+    "query-max-blob-response-bytes",
 ];
 
 // Consumed by start/server_acp.rs provider construction.

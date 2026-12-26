@@ -574,7 +574,7 @@ impl QueryRunner {
         }
 
         // Build document mapping from requested fields
-        let mapping = self.build_mutation_mapping(mutation)?;
+        let mapping = self.build_mutation_mapping(mutation, &collection)?;
 
         // Resolve the filter to the doc_ids it matches, among the named ones if any
         let resolved_doc_ids = self
@@ -1455,20 +1455,21 @@ impl QueryRunner {
 
                         // The backstop's refusal is the whole request's, as
                         // the walk's would be: it aborts the batch instead of
-                        // dropping the fields.
-                        let query_result = match self
+                        // dropping the fields. A Blob read whose data is
+                        // answered beside its error keeps its data.
+                        let answered = self
                             .execute_query_internal(
                                 &query,
                                 fetcher.as_ref(),
                                 caller_identity.clone(),
                             )
-                            .await
+                            .await;
+                        if let Some(refusal) =
+                            answered.errors.iter().find(|e| e.is_access_refused())
                         {
-                            Ok(query_result) => Some(query_result),
-                            Err(error @ QueryError::AccessRefused(_)) => return Err(error),
-                            Err(_) => None,
-                        };
-                        if let Some(query_result) = query_result {
+                            return Err(QueryError::AccessRefused(refusal.message.clone()));
+                        }
+                        if let Some(query_result) = answered.data {
                             if let Some(docs) = query_result
                                 .get(&mutation.collection_name)
                                 .and_then(|v| v.as_array())

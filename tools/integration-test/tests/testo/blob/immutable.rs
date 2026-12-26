@@ -88,14 +88,28 @@ fn a_patch_may_add_a_blob_with_valid_sizes() {
         lists_pieces("Recording", "video", pieces(32, 64, 256)),
         AddDoc {
             collection: "Recording".into(),
-            doc_map: Some(json!({ "title": "take", "audio": "00AA", "video": "00FF" })),
+            doc_map: Some(json!({ "title": "take", "audio": "AKo=", "video": "AP8=" })),
             ..Default::default()
         }
         .into(),
         Request {
-            request: "query { Recording { title audio video } }".into(),
+            request:
+                "query { Recording { title audio { hash size bytes } video { hash size bytes } } }"
+                    .into(),
             expected_data: json!({
-                "Recording": [{ "title": "take", "audio": "00AA", "video": "00FF" }]
+                "Recording": [{
+                    "title": "take",
+                    "audio": {
+                        "hash": "bafkr4iacxpkuiwrcbunrwo6pj5u24eamqgsfimgb2j6km2komwsbzvyshe",
+                        "size": 2,
+                        "bytes": "AKo="
+                    },
+                    "video": {
+                        "hash": "bafkr4iaypdtwp4natrskty5xh76bv4ygjaqjont6hae3xsaagugswjk5ya",
+                        "size": 2,
+                        "bytes": "AP8="
+                    }
+                }]
             }),
             ..Default::default()
         }

@@ -13,10 +13,13 @@ pub(super) enum Ops {
     Comparison,
     /// `ID`, `Boolean`: equality and membership.
     Equality,
-    /// `String`, `Blob`: equality, membership, the pattern operators and, as
+    /// `String`: equality, membership, the pattern operators and, as
     /// a Rust extension Go's blocks lack, range (text compares
     /// lexicographically, RFC 3339 text as time).
     Text,
+    /// `Blob`: equality and membership by `{hash, size}`, a Rust extension
+    /// Go generates no block for.
+    Blob,
     /// An encrypted index's field, which `encrypted_<Collection>` filters by `_eq` only.
     EqOnly,
 }
@@ -44,6 +47,12 @@ impl Ops {
                     | "_nilike"
                     | "_nin"
                     | "_nlike"
+            ),
+            // The pattern operators are refused with a message naming the field, which
+            // only plan validation can write, so the block must not make them unknown.
+            Self::Blob => matches!(
+                key,
+                "_eq" | "_ilike" | "_in" | "_like" | "_neq" | "_nilike" | "_nin" | "_nlike"
             ),
             Self::EqOnly => key == "_eq",
         }
@@ -381,7 +390,8 @@ fn scalar_ops(kind: ScalarKind) -> Option<Ops> {
         | ScalarKind::NillableFloat64
         | ScalarKind::NillableFloat32
         | ScalarKind::NillableDateTime => Some(Ops::Comparison),
-        ScalarKind::NillableString | ScalarKind::NillableBlob => Some(Ops::Text),
+        ScalarKind::NillableString => Some(Ops::Text),
+        ScalarKind::NillableBlob => Some(Ops::Blob),
         _ => None,
     }
 }

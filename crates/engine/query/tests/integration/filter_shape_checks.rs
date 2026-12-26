@@ -367,6 +367,24 @@ fn an_encrypted_query_without_an_encrypted_index_leaves_a_non_object_variable_un
     .unwrap();
 }
 
+/// A Blob field's block takes `{hash, size}` and leaves the pattern operators
+/// to plan validation, which alone can name the field in its refusal.
+#[test]
+#[mantra_macros::req_test("defra.blob.filter.eq")]
+fn a_blob_field_filter_takes_an_identity_and_leaves_the_pattern_refusal_to_the_plan() {
+    let provider = provider_for("type Recording { title: String audio: Blob }");
+    for filter in [
+        r#"{_eq: {hash: "bafy", size: 1}}"#,
+        r#"{_neq: {hash: "bafy", size: 1}}"#,
+        r#"{_in: [{hash: "bafy", size: 1}]}"#,
+        r#"{_nin: [{hash: "bafy", size: 1}]}"#,
+        r#"{_like: "%FF99%"}"#,
+    ] {
+        let request = format!("{{ Recording(filter: {{audio: {filter}}}) {{ title }} }}");
+        check_with(&provider, &request, json!({})).expect("the block holds this operator");
+    }
+}
+
 /// A non-object variable where an operator block belongs fails with the
 /// block's name, as graphql-go's coercion names it.
 #[test]

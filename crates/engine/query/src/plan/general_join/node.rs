@@ -3,7 +3,7 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value as JsonValue;
 
 use crate::document::DocumentMapping;
-use crate::error::{QueryError, Result};
+use crate::error::{BlobRefusal, QueryError, Result};
 use crate::planner::{Doc, ExecInfo, PlanNode};
 
 /// The fields and page that define one general join.
@@ -134,15 +134,17 @@ impl GeneralJoinNode {
             .unwrap_or(usize::MAX);
         let children = children.iter().skip(offset).take(limit).collect::<Vec<_>>();
 
-        parent.set(
-            self.fields.output_index,
-            JsonValue::Array(
-                children
-                    .iter()
-                    .map(|child| self.child_mapping.render_doc_to_json(child))
-                    .collect(),
-            ),
-        );
+        let mut refusals: Vec<BlobRefusal> = Vec::new();
+        let children = children
+            .iter()
+            .map(|child| {
+                let (rendered, child_refusals) = self.child_mapping.render_child_to_json(child);
+                refusals.extend(child_refusals);
+                rendered
+            })
+            .collect();
+        parent.set(self.fields.output_index, JsonValue::Array(children));
+        parent.refuse(refusals);
     }
 }
 

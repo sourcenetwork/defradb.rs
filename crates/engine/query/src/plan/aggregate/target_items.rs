@@ -10,6 +10,16 @@ pub(crate) fn select_target_items<'a>(
     items: &'a [JsonValue],
     target: &AggregateTarget,
 ) -> Vec<&'a JsonValue> {
+    select_target_items_with_blobs(items, target, None)
+}
+
+/// Like [`select_target_items`]; `blobs` names the item fields that are
+/// Blobs, which a filter compares by identity.
+pub(crate) fn select_target_items_with_blobs<'a>(
+    items: &'a [JsonValue],
+    target: &AggregateTarget,
+    blobs: Option<&RapidHashSet<String>>,
+) -> Vec<&'a JsonValue> {
     let mut selected: Vec<&JsonValue> = if let Some(ref filter) = target.filter {
         let field_name = target.field_name.as_deref();
         let has_field_conditions = !filter.referenced_fields().is_empty();
@@ -17,7 +27,11 @@ pub(crate) fn select_target_items<'a>(
             .iter()
             .filter(|item| {
                 if has_field_conditions {
-                    filter.matches_json_object(item).unwrap_or(false)
+                    match blobs {
+                        Some(blobs) => filter.matches_json_object_with_blobs(item, blobs),
+                        None => filter.matches_json_object(item),
+                    }
+                    .unwrap_or(false)
                 } else {
                     let value = match field_name {
                         Some(field) => item

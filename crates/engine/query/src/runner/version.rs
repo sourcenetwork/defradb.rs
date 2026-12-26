@@ -332,6 +332,7 @@ impl QueryRunner {
         caller_identity: Option<Did>,
         version_selection: Option<&Select>,
         warnings: &mut Vec<GqlWarning>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         // Get collection schema
         let collection = self.get_collection(&select.collection_name).await?;
@@ -407,6 +408,7 @@ impl QueryRunner {
                 fetcher,
                 caller_identity,
                 warnings,
+                refusals,
             )
             .await?
         } else {
@@ -415,6 +417,7 @@ impl QueryRunner {
                 fetcher,
                 &collection,
                 caller_identity,
+                refusals,
             )
             .await?
         };

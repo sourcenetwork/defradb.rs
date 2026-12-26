@@ -33,9 +33,11 @@ pub(super) const PROPERTIES: &[Property] = &[
     Property {
         // #2802: a materialized view's cache selects every plain field the
         // view declares, fields only its lens produces included, and nothing
-        // the view does not declare.
+        // the view does not declare. A Blob field is selected with an inner
+        // list, `{ hash size }` when the source names none, so the bare Blob
+        // select is never asked for.
         family: "Add view with a lens transform",
-        name: "ViewCacheSelection.plain_field_selected / selected_is_declared",
+        name: "ViewCacheSelection.plain_field_selected / blob_field_selects_an_inner / selected_is_declared",
         axis: Lean,
         anchor: "crates/database/db/src/view/selection.rs cache_selection; crates/database/db/src/view/ops.rs DB::build_view_cache",
         model_ref: "ViewCacheSelection (lake build)",

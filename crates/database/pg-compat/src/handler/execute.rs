@@ -372,6 +372,10 @@ impl DefraQueryHandler {
             .returning_collection(&table_name, returning.as_deref())
             .await?
             .map(|(schema, _)| schema);
+        let blobs: Arc<[String]> = collection
+            .as_ref()
+            .map(|col| crate::blob::blob_fields(col).into())
+            .unwrap_or_default();
         if let Some(id) = txn_id {
             let outcome = Self::run_upsert_rows(
                 self.executor.as_ref(),
@@ -380,6 +384,7 @@ impl DefraQueryHandler {
                 Some(id),
                 caller.as_ref(),
                 returning.is_some(),
+                &blobs,
             )
             .await?;
             return Self::encode_mutation_result(
@@ -397,13 +402,13 @@ impl DefraQueryHandler {
         let reply = Arc::new(regolith::sync::ArrayQueue::new(1));
         let slot = reply.clone();
         let context = super::session_context(caller.as_ref());
-        let plan = Arc::new((table_name, rows, caller, collection, returning));
+        let plan = Arc::new((table_name, rows, caller, collection, returning, blobs));
         let operation: query::executor::AtomicOperation = Arc::new(move |executor| {
             let plan = plan.clone();
             let slot = slot.clone();
             Box::pin(async move {
                 drop(slot.pop());
-                let (table, rows, caller, schema, fields) = plan.as_ref();
+                let (table, rows, caller, schema, fields, blobs) = plan.as_ref();
                 let response = Self::run_upsert_rows(
                     executor.as_ref(),
                     table,
@@ -411,6 +416,7 @@ impl DefraQueryHandler {
                     None,
                     caller.as_ref(),
                     fields.is_some(),
+                    blobs,
                 )
                 .await
                 .and_then(|outcome| {
@@ -458,6 +464,7 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
         collect_docs: bool,
+        blobs: &[String],
     ) -> PgWireResult<UpsertOutcome> {
         let mut outcome = UpsertOutcome {
             docs: Vec::new(),
@@ -500,7 +507,8 @@ impl DefraQueryHandler {
                 }
             };
 
-            let mut response = Self::execute_on(executor, graphql, txn_id, caller).await?;
+            let query = crate::blob::select_bytes(graphql, blobs);
+            let mut response = Self::execute_on(executor, query.as_ref(), txn_id, caller).await?;
             if response.has_errors() {
                 return Err(upsert_error(&response.errors));
             }
@@ -512,6 +520,7 @@ impl DefraQueryHandler {
             {
                 outcome.row_count += docs.len();
                 if collect_docs {
+                    crate::blob::rows_to_bytea(docs, blobs);
                     if outcome.docs.is_empty() {
                         outcome.docs = std::mem::take(docs);
                     } else {

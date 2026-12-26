@@ -429,7 +429,7 @@ fn signed_blob_update_accepts_readable_legacy_heads() {
     check_tied_heads(
         FieldKind::blob(),
         [vec![0x41, 0x01], vec![0x81, 0x19, 0x01, 0x2c]],
-        &[(json!("replacement"), false)],
+        &[(json!("cmVwbGFjZW1lbnQ="), false)],
     );
 }
 

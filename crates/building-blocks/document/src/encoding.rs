@@ -200,9 +200,19 @@ pub fn json_to_normal_value_for_kind(
         ScalarKind::NillableFloat64 => value.as_f64().map(NormalValue::Float64),
         ScalarKind::NillableFloat32 => value.as_f64().map(|f| NormalValue::Float32(f as f32)),
         ScalarKind::NillableBool => value.as_bool().map(NormalValue::Bool),
-        ScalarKind::NillableString | ScalarKind::DocID | ScalarKind::NillableBlob => {
+        ScalarKind::NillableString | ScalarKind::DocID => {
             value.as_str().map(|s| NormalValue::String(s.to_string()))
         }
+        // A Blob's JSON view is `{hash, size, bytes?}`; a bare base64 text is
+        // still the mutation input form.
+        ScalarKind::NillableBlob => match value {
+            JsonValue::String(_) => value
+                .as_str()
+                .and_then(base64_decode)
+                .map(|bytes| NormalValue::Blob(defra_core::BlobValue::inline(bytes))),
+            JsonValue::Object(obj) => blob_from_json(obj).map(NormalValue::Blob),
+            _ => None,
+        },
         ScalarKind::NillableDateTime => match value {
             JsonValue::String(s) => crate::rfc3339::parse_rfc3339(s).map(NormalValue::Time),
             JsonValue::Number(n) => n.as_i64().and_then(|ts| {
@@ -679,6 +689,7 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<serde_json::Value> {
         NormalValue::Float32(f) => float64_to_json(widen_f32(*f)),
         NormalValue::String(s) => Ok(serde_json::Value::String(s.clone())),
         NormalValue::Bytes(b) => Ok(bytes_to_json(b)),
+        NormalValue::Blob(blob) => Ok(blob_to_json(blob)),
         NormalValue::Time(t) => Ok(serde_json::Value::String(format_time_rfc3339_nano(t))),
         NormalValue::Json(v) => Ok(v.clone()),
         NormalValue::UnrenderableJson(_) => Err(Error::StoredJsonTooDeep),
@@ -767,44 +778,76 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<serde_json::Value> {
     }
 }
 
-/// Env var for the #1294 e2e harness: store Blob inputs as hex-decoded
-/// [`NormalValue::Bytes`] so create/query response converters are exercised.
-///
-/// Production paths leave this unset; Blob fields remain hex **strings**.
-pub const TEST_BLOB_AS_BYTES_ENV: &str = "DEFRA_TEST_BLOB_AS_BYTES";
-
-/// True when [`TEST_BLOB_AS_BYTES_ENV`] is `1` or `true`.
-pub fn test_blob_as_bytes_enabled() -> bool {
-    matches!(
-        std::env::var(TEST_BLOB_AS_BYTES_ENV).as_deref(),
-        Ok("1") | Ok("true") | Ok("TRUE")
-    )
+/// Encode bytes as standard, padded base64: how a Blob value is written and
+/// read.
+pub fn base64_encode(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// Decode a hex string (mixed case, even length) to raw bytes.
-pub fn decode_hex_blob(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) {
+/// The bytes a standard, padded base64 text holds, or `None` when it is not
+/// one: a Blob input is refused rather than approximated.
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(text).ok()
+}
+
+/// JSON for a Blob value: its identity, the base64 of the bytes it holds inline
+/// or the root its pieces lie behind.
+pub fn blob_to_json(blob: &defra_core::BlobValue) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert(
+        "hash".to_string(),
+        serde_json::Value::String(blob.id().to_cid().to_string()),
+    );
+    obj.insert("size".to_string(), serde_json::Value::from(blob.size()));
+    if let Some(bytes) = blob.inline_bytes() {
+        obj.insert(
+            "bytes".to_string(),
+            serde_json::Value::String(base64_encode(bytes)),
+        );
+    }
+    if let Some(root) = blob.pieces_root() {
+        obj.insert(
+            "pieces".to_string(),
+            serde_json::Value::String(root.to_cid().to_string()),
+        );
+    }
+    serde_json::Value::Object(obj)
+}
+
+/// The Blob a JSON map `{hash, size, bytes?}` or `{hash, size, pieces?}` names,
+/// or `None` when the map is no Blob's: a hash that names no value, a size it
+/// does not match, a pieces CID that names no piece list, or members beyond the
+/// Blob's own.
+fn blob_from_json(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> Option<defra_core::BlobValue> {
+    let blob_keys = ["hash", "size", "bytes", "pieces"];
+    if !obj.keys().all(|key| blob_keys.contains(&key.as_str())) {
         return None;
     }
-    let mut out = Vec::with_capacity(s.len() / 2);
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let hi = from_hex_digit(bytes[i])?;
-        let lo = from_hex_digit(bytes[i + 1])?;
-        out.push((hi << 4) | lo);
-        i += 2;
+    let hash = obj.get("hash")?.as_str()?;
+    let size = obj.get("size")?.as_u64()?;
+    let bytes = match obj.get("bytes") {
+        Some(bytes) => Some(bytes.as_str().and_then(base64_decode)?),
+        None => None,
+    };
+    let pieces = match obj.get("pieces") {
+        Some(pieces) => Some(pieces.as_str()?),
+        None => None,
+    };
+    if bytes.is_some() && pieces.is_some() {
+        return None;
     }
-    Some(out)
-}
-
-fn from_hex_digit(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    let Some(pieces) = pieces else {
+        return defra_core::BlobValue::from_identity(hash, size, bytes);
+    };
+    // A pieces value keeps its root, so the bytes stay findable behind it.
+    let root = cid::Cid::try_from(pieces).ok()?;
+    let root = defra_core::PieceHash::from_cid(&root).ok()?;
+    let identity = defra_core::BlobValue::from_identity(hash, size, None)?;
+    defra_core::BlobValue::with_body(identity.id(), defra_core::BlobBody::Pieces(root)).ok()
 }
 
 const TWO_POW_63: u64 = 1_u64 << 63;

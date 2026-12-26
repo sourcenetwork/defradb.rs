@@ -21,7 +21,7 @@ use crate::mapper::{Filter, InputOp};
 use crate::mutator::{DocMutator, UpdateResult};
 use crate::planner::{Doc, PlanNode};
 
-use super::create_conversions::{json_to_normal_value_with_kind_and_time, normal_value_to_json};
+use super::create_conversions::{json_to_normal_value_for_field, normal_value_to_json};
 use super::update_ops;
 use chrono::{DateTime, FixedOffset};
 
@@ -84,15 +84,13 @@ impl UpdateInput {
         request_time: Option<DateTime<FixedOffset>>,
     ) -> Result<usize> {
         let mut modified_count = 0;
+        let owner = collection.map(|c| c.name.as_str()).unwrap_or_default();
 
         for (field_name, value) in &self.fields {
             let field_def =
                 collection.and_then(|c| c.fields.iter().find(|f| f.name == *field_name));
-            let normal_value = json_to_normal_value_with_kind_and_time(
-                value,
-                field_def.map(|f| &f.kind),
-                request_time,
-            )?;
+            let normal_value =
+                json_to_normal_value_for_field(value, owner, field_def, request_time)?;
             let op = update_ops::implicit_op(crdts, field_def, normal_value)?;
             update_ops::write_op(crdts, doc, field_name, field_def, op)?;
             modified_count += 1;
@@ -101,7 +99,7 @@ impl UpdateInput {
         for (field_name, op) in &self.ops {
             let field_def =
                 collection.and_then(|c| c.fields.iter().find(|f| f.name == *field_name));
-            let op = update_ops::named_op(crdts, field_name, field_def, op, request_time)?;
+            let op = update_ops::named_op(crdts, owner, field_name, field_def, op, request_time)?;
             update_ops::write_op(crdts, doc, field_name, field_def, op)?;
             modified_count += 1;
         }

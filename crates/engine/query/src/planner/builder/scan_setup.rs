@@ -181,7 +181,7 @@ impl Planner {
                 // Copy the render_key for this specific _group entry
                 for rk in &render_mapping.render_keys {
                     if rk.index == render_index {
-                        scan_mapping.add_render_key(scan_index, &rk.key);
+                        scan_mapping.add_render_key_copy(scan_index, rk);
                         break;
                     }
                 }
@@ -207,7 +207,7 @@ impl Planner {
                         // Using schema_idx would overwrite fields if a schema position
                         // is already occupied (e.g., _ownerID at schema pos 1 overwriting model).
                         let next_idx = scan_mapping.next_index();
-                        scan_mapping.add(next_idx, field_name);
+                        scan_mapping.add_schema_field_named(collection, next_idx, field_name);
                     }
                 }
             }
@@ -240,7 +240,8 @@ impl Planner {
                                 // Use next available index, not schema index,
                                 // to avoid conflicts with other allocated indices
                                 let new_index = scan_mapping.next_index();
-                                scan_mapping.add(new_index, field_name);
+                                scan_mapping
+                                    .add_schema_field_named(collection, new_index, field_name);
                             }
                         }
                     }
@@ -262,7 +263,8 @@ impl Planner {
                                     existing
                                 } else {
                                     let new_idx = scan_mapping.next_index();
-                                    scan_mapping.add(new_idx, host_name);
+                                    scan_mapping
+                                        .add_schema_field_named(collection, new_idx, host_name);
                                     new_idx
                                 };
                                 if !scan_mapping
@@ -301,7 +303,7 @@ impl Planner {
                     && collection.field_by_name(&sim.target_field).is_some()
                 {
                     let idx = scan_mapping.next_index();
-                    scan_mapping.add(idx, &sim.target_field);
+                    scan_mapping.add_schema_field_named(collection, idx, &sim.target_field);
                     // No selection, filter, ordering or aggregate asked for the
                     // field, so only the score reads it. A grouped query keeps
                     // the vector for its groups, and a second similarity on the
@@ -325,7 +327,7 @@ impl Planner {
                     let name = &target.chunked.field_name;
                     if scan_mapping.first_index_of_name(name).is_none() {
                         let idx = scan_mapping.next_index();
-                        scan_mapping.add(idx, name);
+                        scan_mapping.add_schema_field_named(collection, idx, name);
                     }
                 }
             }
@@ -350,7 +352,7 @@ impl Planner {
                         && collection.field_by_name(target_field).is_some()
                     {
                         let idx = scan_mapping.next_index();
-                        scan_mapping.add(idx, target_field);
+                        scan_mapping.add_schema_field_named(collection, idx, target_field);
                     }
                 }
             }
@@ -363,7 +365,7 @@ impl Planner {
                     && collection.field_by_name(name).is_some()
                 {
                     let idx = scan_mapping.next_index();
-                    scan_mapping.add(idx, name);
+                    scan_mapping.add_schema_field_named(collection, idx, name);
                 }
             }
         }

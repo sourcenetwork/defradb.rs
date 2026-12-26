@@ -21,6 +21,8 @@ pub enum PgCompatError {
     MissingRelation(String),
     #[error("set operation requires SELECT")]
     UnsupportedSetOperand,
+    #[error("{0}")]
+    OperatorDoesNotExist(String),
     #[error("query execution error: {0}")]
     QueryExecution(String),
     #[error("table not found: {0}")]

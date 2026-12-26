@@ -293,6 +293,10 @@ pub struct StartArgs {
     #[arg(long, env = "DEFRA_QUERY_MAX_JOIN_ROWS")]
     pub query_max_join_rows: Option<usize>,
 
+    /// Max bytes one Blob field's `bytes` carries in a response (0 = no cap, default: 1048576)
+    #[arg(long, env = "DEFRA_QUERY_MAX_BLOB_RESPONSE_BYTES")]
+    pub query_max_blob_response_bytes: Option<u64>,
+
     /// Per-peer rate limit burst capacity (max tokens). Default: 500.
     #[arg(long, env = "DEFRA_P2P_RATE_LIMIT_BURST")]
     pub p2p_rate_limit_burst: Option<u32>,
@@ -843,6 +847,9 @@ impl StartArgs {
         }
         if let Some(rows) = self.query_max_join_rows {
             config.api.query_max_join_rows = rows;
+        }
+        if let Some(bytes) = self.query_max_blob_response_bytes {
+            config.api.query_max_blob_response_bytes = bytes;
         }
         #[cfg(feature = "postgres")]
         if let Some(ref addr) = self.pg_address {

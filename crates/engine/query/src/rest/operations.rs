@@ -9,7 +9,7 @@ use identity::Did;
 use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, TransactionError};
-use crate::executor::{QueryExecutor, QueryRequest, TXN_CONFLICT_ERROR_CODE};
+use crate::executor::{QueryExecutor, QueryRequest, QueryResponse, TXN_CONFLICT_ERROR_CODE};
 use crate::fetcher::CollectionProvider;
 use crate::runner::QueryRunner;
 use crate::txn::TransactionHandle;
@@ -17,6 +17,24 @@ use crate::txn::TransactionHandle;
 use super::error::{RestError, RestResult};
 use super::gql;
 use super::trait_def::{CollectionDocIdsPage, CollectionDocIdsPagination, RestOperations};
+
+/// The data a response carries; a Blob read over the cap answers `hash` and
+/// `size` beside its error, so its data is used and the error only logged.
+fn answered_data(response: QueryResponse, when_missing: &str) -> RestResult<JsonValue> {
+    let Some(data) = response.data else {
+        return Err(RestError::internal(
+            response
+                .errors
+                .first()
+                .map(|error| error.message.clone())
+                .unwrap_or_else(|| when_missing.to_owned()),
+        ));
+    };
+    for error in &response.errors {
+        tracing::warn!(message = %error.message, "query answered with an error beside its data");
+    }
+    Ok(data)
+}
 
 /// Production implementation of REST operations using QueryRunner.
 ///
@@ -104,24 +122,21 @@ impl RestOperationsImpl {
                     handle,
                 )
                 .await;
-            if let Some(error) = response.errors.first() {
-                if error
+            if response.errors.iter().any(|error| {
+                error
                     .extensions
                     .as_ref()
                     .is_some_and(|extension| extension.code == TXN_CONFLICT_ERROR_CODE)
-                {
-                    return Err(RestError::TransactionConflict);
-                }
-                return Err(RestError::internal(error.message.clone()));
+            }) {
+                return Err(RestError::TransactionConflict);
             }
-            return response
-                .data
-                .ok_or_else(|| RestError::internal("transaction returned no data"));
+            return answered_data(response, "transaction returned no data");
         }
-        Ok(self
+        let answered = self
             .runner
             .execute_query_with_identity(query, identity.cloned())
-            .await?)
+            .await;
+        answered_data(answered, "query returned no data")
     }
 
     fn extract_doc_ids(&self, result: &JsonValue, collection: &str) -> RestResult<Vec<String>> {

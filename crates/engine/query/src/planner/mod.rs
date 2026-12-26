@@ -30,4 +30,5 @@ pub use index_selection::{
     can_use_index, extract_field_conditions, filter_to_index_scan, select_best_index,
     ConditionValue, FieldCondition, IndexScanParams, IndexScanType, ScanValueFilter,
 };
+pub(crate) use mapping::has_relation_blob_candidate;
 pub use traits::{ExecInfo, PlanNode};

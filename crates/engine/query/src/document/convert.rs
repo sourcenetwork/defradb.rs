@@ -167,7 +167,7 @@ pub(crate) fn filter_mapping(
     let mut mapping = DocumentMapping::new();
     for (index, field) in collection.fields.iter().enumerate() {
         if field.name == "_docID" || fields.contains(&field.name) {
-            mapping.add(index, &field.name);
+            mapping.add_schema_field(index, field);
         }
     }
     mapping

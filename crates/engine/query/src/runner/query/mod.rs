@@ -13,36 +13,62 @@ use rapidhash::RapidHashMap;
 use serde_json::{Map, Value as JsonValue};
 use tracing::instrument;
 
+use crate::error::QueryError;
 use crate::error::Result;
-use crate::executor::GqlWarning;
+use crate::executor::{GqlWarning, QueryResponse, QueryResponseError};
 use crate::mapper::Select;
 use crate::query_parse::parse_query_with_limits;
 
 use super::{DocFetcher, QueryRunner};
 
 impl QueryRunner {
-    /// Execute a GraphQL query and return JSON results.
-    pub async fn execute_query(&self, query: &str) -> Result<JsonValue> {
+    /// Execute a GraphQL query, answering its data with any refusals beside it.
+    pub async fn execute_query(&self, query: &str) -> QueryResponse {
         self.execute_query_with_identity_and_vars(query, None, None)
             .await
     }
 
-    /// Execute a GraphQL query with identity for ACP permission checks.
+    /// [`Self::execute_query`] as `caller_identity`, for ACP permission checks.
     pub async fn execute_query_with_identity(
         &self,
         query: &str,
         caller_identity: Option<Did>,
-    ) -> Result<JsonValue> {
+    ) -> QueryResponse {
         self.execute_query_with_identity_and_vars(query, caller_identity, None)
             .await
     }
 
-    /// Execute a GraphQL query with identity and variables.
+    /// [`Self::execute_query`] with variables.
     pub async fn execute_query_with_identity_and_vars(
         &self,
         query: &str,
         caller_identity: Option<Did>,
         variables: Option<&RapidHashMap<String, JsonValue>>,
+    ) -> QueryResponse {
+        let mut refusals = Vec::new();
+        let answered = self
+            .answer_query_with_identity_and_vars(query, caller_identity, variables, &mut refusals)
+            .await;
+        match answered {
+            Ok(data) => QueryResponse {
+                data: Some(data),
+                errors: refusals
+                    .into_iter()
+                    .map(QueryResponseError::from_query_error)
+                    .collect(),
+                extensions: None,
+            },
+            Err(error) => QueryResponse::error(QueryResponseError::from_query_error(error)),
+        }
+    }
+
+    /// Answer `query` with variables, an `@export` running as its text.
+    async fn answer_query_with_identity_and_vars(
+        &self,
+        query: &str,
+        caller_identity: Option<Did>,
+        variables: Option<&RapidHashMap<String, JsonValue>>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         if query.contains("export") {
             if let crate::query_parse::ParsedOperation::Export(plan) =
@@ -68,6 +94,7 @@ impl QueryRunner {
             self.read_fetcher().as_ref(),
             caller_identity,
             variables,
+            refusals,
         )
         .await
     }
@@ -81,9 +108,22 @@ impl QueryRunner {
         query: &str,
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
-    ) -> Result<JsonValue> {
-        self.execute_query_internal_with_vars(query, fetcher, caller_identity, None)
-            .await
+    ) -> QueryResponse {
+        let mut refusals = Vec::new();
+        let answered = self
+            .execute_query_internal_with_vars(query, fetcher, caller_identity, None, &mut refusals)
+            .await;
+        match answered {
+            Ok(data) => QueryResponse {
+                data: Some(data),
+                errors: refusals
+                    .into_iter()
+                    .map(QueryResponseError::from_query_error)
+                    .collect(),
+                extensions: None,
+            },
+            Err(error) => QueryResponse::error(QueryResponseError::from_query_error(error)),
+        }
     }
 
     /// Execute a GraphQL query with a specific fetcher, identity, and variables.
@@ -93,6 +133,7 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         variables: Option<&RapidHashMap<String, JsonValue>>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         let selects = parse_query_with_limits(query, variables, self.query_limits)?;
 
@@ -101,7 +142,13 @@ impl QueryRunner {
 
         for select in selects {
             let result = self
-                .execute_select_internal(&select, fetcher, caller_identity.clone(), &mut warnings)
+                .execute_select_internal(
+                    &select,
+                    fetcher,
+                    caller_identity.clone(),
+                    &mut warnings,
+                    refusals,
+                )
                 .await?;
             let key = if select.is_cursor {
                 select
@@ -122,7 +169,7 @@ impl QueryRunner {
     /// Execute already-parsed Select operations with a specific fetcher and identity.
     #[instrument(
         name = "query.execute",
-        skip(self, selects, fetcher, caller_identity, warnings),
+        skip(self, selects, fetcher, caller_identity, warnings, refusals),
         fields(select_count = selects.len() as i64)
     )]
     pub(crate) async fn execute_selects_internal(
@@ -131,12 +178,19 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         let mut results = Map::new();
 
         for select in selects {
             let result = self
-                .execute_select_internal(select, fetcher, caller_identity.clone(), warnings)
+                .execute_select_internal(
+                    select,
+                    fetcher,
+                    caller_identity.clone(),
+                    warnings,
+                    refusals,
+                )
                 .await?;
             let key = if select.is_cursor {
                 select

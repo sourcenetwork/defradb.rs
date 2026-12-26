@@ -19,13 +19,13 @@ fn query_non_nillable_blob_not_empty() {
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "name": "John", "avatar": "ff0011" })),
+                doc_map: Some(json!({ "name": "John", "avatar": "/wAR" })),
                 ..Default::default()
             }
             .into(),
             Request {
-                request: "query { Users { name, avatar } }".into(),
-                expected_data: json!({ "Users": [{ "avatar": "ff0011", "name": "John" }] }),
+                request: "query { Users { name, avatar { hash size bytes } } }".into(),
+                expected_data: json!({ "Users": [{ "avatar": { "hash": "bafkr4ifuqmkpse2qgabwzup4fzu647uoywjkruwcgiilvwggllbvihkhha", "size": 3, "bytes": "/wAR" }, "name": "John" }] }),
                 common: Common {
                     compare: Some(true),
                     ..Default::default()

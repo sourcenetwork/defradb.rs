@@ -1,9 +1,10 @@
 //! A `[T!]` field refuses a null element on create and update, as Go does,
 //! instead of storing a zero value.
 
-use schema::{FieldKind, ScalarArrayKind};
+use schema::{FieldDescription, FieldKind, ScalarArrayKind};
 use serde_json::json;
 
+use super::create_conversions::json_to_normal_value_for_field;
 use super::json_to_normal_value_with_kind;
 
 #[test]
@@ -50,5 +51,88 @@ fn nillable_scalar_array_keeps_null_element() {
     assert_eq!(
         value,
         document::NormalValue::NillableIntElementArray(vec![Some(1), None, Some(3)])
+    );
+}
+/// The field a Blob write names, so the error says which field was wrong.
+fn audio_field() -> FieldDescription {
+    FieldDescription::new("2", "audio", FieldKind::blob(), schema::CType::LwwRegister)
+}
+
+#[test]
+fn blob_input_is_decoded_from_base64() {
+    let value =
+        json_to_normal_value_for_field(&json!("aGVsbG8="), "Recording", Some(&audio_field()), None)
+            .unwrap();
+    let blob = value.as_blob().expect("a blob value");
+    assert_eq!(blob.inline_bytes(), Some(&b"hello"[..]));
+}
+
+#[test]
+fn blob_input_that_is_not_base64_names_its_field() {
+    let error = json_to_normal_value_for_field(
+        &json!("not base64!"),
+        "Recording",
+        Some(&audio_field()),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid base64 in Blob value. Field: Recording.audio"
+    );
+}
+
+#[test]
+fn a_null_blob_input_stays_null() {
+    let value =
+        json_to_normal_value_for_field(&json!(null), "Recording", Some(&audio_field()), None)
+            .unwrap();
+    assert_eq!(value, document::NormalValue::Null);
+}
+
+#[test]
+fn a_blob_default_map_holding_bytes_converts_as_the_write_form() {
+    let hello = defra_core::BlobValue::inline(b"hello".to_vec());
+    let default = json!({
+        "hash": hello.id().to_cid().to_string(),
+        "size": 5,
+        "bytes": "aGVsbG8=",
+    });
+    let value =
+        json_to_normal_value_for_field(&default, "Recording", Some(&audio_field()), None).unwrap();
+    let blob = value.as_blob().expect("a blob value");
+    assert_eq!(blob.id(), hello.id());
+    assert_eq!(blob.inline_bytes(), Some(&b"hello"[..]));
+}
+
+#[test]
+fn a_blob_default_map_holding_no_bytes_names_its_field() {
+    let hello = defra_core::BlobValue::inline(b"hello".to_vec());
+    let default = json!({
+        "hash": hello.id().to_cid().to_string(),
+        "size": 5,
+    });
+    let error = json_to_normal_value_for_field(&default, "Recording", Some(&audio_field()), None)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Blob map names no value it holds. Field: Recording.audio"
+    );
+}
+
+#[test]
+fn a_blob_write_map_naming_a_pieces_root_names_its_field() {
+    let hello = defra_core::BlobValue::inline(b"hello".to_vec());
+    let root = defra_core::PieceHash::of(b"hello");
+    let input = json!({
+        "hash": hello.id().to_cid().to_string(),
+        "size": 5,
+        "pieces": root.to_cid().to_string(),
+    });
+    let error = json_to_normal_value_for_field(&input, "Recording", Some(&audio_field()), None)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Blob map names no value it holds. Field: Recording.audio"
     );
 }

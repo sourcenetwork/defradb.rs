@@ -378,7 +378,7 @@ fn an_aliased_occurrence_fetches_its_own_columns_and_key() {
         .into_iter()
         .enumerate()
     {
-        let fields = build_field_list(bound.plan, table, None);
+        let fields = build_field_list(bound.plan, table, None, &bound.blobs[table]);
         let mut fields: Vec<_> = fields.split_whitespace().collect();
         fields.sort_unstable();
         assert_eq!(fields.join(" "), expected);

@@ -3,52 +3,54 @@
 - **Parents:** ["defra"]
 - **Status:** "proposed"
 
-There is no `File` kind: a `Blob` field holds every byte value, a few bytes or many GB, and bytes are bytes — Go's hex Blob string is gone. A value's identity is `{hash, size}`, where `hash` is the BLAKE3 hash of the whole content and `size` its length in bytes (`defra.blob.identity`). A value within the inline limit (`defra.blob.inline`) travels inside its field's block, which carries the bytes and `{hash, size}`; a large one is cut into pieces (`defra.piece`), and its field's block carries the piece list's root beside `{hash, size}`, so the version that names the value names the list it was cut into. The genesis composite block links every field block, Blob fields included, and the document ID is the usual `defra.document.id`, committing to a large value through its field block, which carries `{hash, size}` and the piece-list root (`defra.blob.doc_id`). GraphQL reads a Blob field as the object `{hash size bytes}` (`defra.blob.read`) and writes it as base64 or as the handle of an uploaded value (`defra.blob.write`). Pieces sit below the CRDT layer, so history, merge, replication and access control behave as for any other field: an inline value travels in its field's block, so a peer gets its bytes with the block like any field value and an inline value is always local where its block is (`defra.blob.inline`, `defra.blob.partial.local`); each kept version keeps its own inline bytes because its block does, and they go with the version when it is pruned (`defra.piece.gc.retention`, `defra.retention.prune`). Until the Blob code lands, these requirements still describe a Blob as a hex string and stand as they are: `go.collection_version.patch.add_field.kind.blob_json`, `go.collection_version.define.scalar_kinds`, `go.collection_version.define.field_type_forms`, `go.mutation.add.default_values`, `go.mutation.field_kinds.other_scalars`, `go.mutation.field_kinds.null_scalars`, `go.mutation.update.basic` and `go.mutation.update.set_null`; once it lands, the Blob behaviour of each is what these requirements say.
+There is no `File` kind: a `Blob` field holds every byte value, a few bytes or many GB, and bytes are bytes — Go's hex Blob string is gone. A value's identity is `{hash, size}`, where `hash` is the BLAKE3 hash of the whole content and `size` its length in bytes (`defra.blob.identity`). A value within the inline limit (`defra.blob.inline`) travels inside its field's block, which carries the bytes and `{hash, size}` (a plaintext `@immutable` Blob travels in the document's `_immutable` block instead, `defra.blob.doc_id`); a large one is cut into pieces (`defra.piece`), and its field's block carries the piece list's root beside `{hash, size}`, so the version that names the value names the list it was cut into. The genesis composite block links every field block, Blob fields included, and the document ID is the usual `defra.document.id`, committing to a large value through its field block, which carries `{hash, size}` and the piece-list root (`defra.blob.doc_id`). GraphQL reads a Blob field as the object `{hash size bytes}` (`defra.blob.read`) and writes it as base64 or as the handle of an uploaded value (`defra.blob.write`). Pieces sit below the CRDT layer, so history, merge, replication and access control behave as for any other field: an inline value travels in its field's block, so a peer gets its bytes with the block like any field value and an inline value is always local where its block is (`defra.blob.inline`, `defra.blob.partial.local`); each kept version keeps its own inline bytes because its block does, and they go with the version when it is pruned (`defra.piece.gc.retention`, `defra.retention.prune`). For a Blob field, what is said here replaces the hex form in `go.collection_version.patch.add_field.kind.blob_json`, `go.collection_version.define.scalar_kinds`, `go.collection_version.define.field_type_forms`, `go.collection_version.define.default_values`, `go.mutation.add.default_values`, `go.mutation.field_kinds.other_scalars`, `go.mutation.field_kinds.null_scalars`, `go.mutation.update.basic` and `go.mutation.update.set_null`.
 
 # `defra.blob.identity`: The same bytes give the same `{hash, size}` everywhere
 
 - **Parents:** ["defra.blob"]
+- **Scenarios:** ["blob::identity::the_same_bytes_in_two_fields_report_one_pair"]
 
 A value's identity never depends on cutting, on the field's piece sizes or on whether the value is stored inline. The same 307200 bytes uploaded to a field with the default sizes, written as base64 in a mutation, and written to a field declared `@pieces(min: 256, avg: 512, max: 1024)` all read back `{"hash": "<hash>", "size": 307200}`, two nodes report that one pair, and a value shorter than its field's smallest piece reports the same pair it reports once the field's sizes cut it.
 
 # `defra.blob.identity.hash`: A hash is BLAKE3 of the whole content, in a CIDv1
 
 - **Parents:** ["defra.blob.identity"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::identity::five_bytes_read_back_as_their_blake3_hash_and_size"]
 
 `hash` is a CIDv1 string with the raw codec `0x55` and the BLAKE3 multihash `0x1e`, hashed over every byte of the value in order. The bytes `hello` hash to `bafkr4i...`, the same string on every node and in every field, and `query { Recording { audio { hash size } } }` over that value answers `{"hash": "bafkr4i...", "size": 5}`. A value holding other bytes has another hash, and no value of another length reports that one.
 
 # `defra.blob.identity.stored`: Inline, cut or cut another way, the pair is the same
 
 - **Parents:** ["defra.blob.identity"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::identity::a_cut_value_reports_one_pair_however_it_was_cut"]
 
 The pair a value reads back does not say how the node stored it. A 10-byte value, which is always inline (`defra.blob.inline`), answers `{"hash": "<hash>", "size": 10}`, and a 131072-byte value answers `{"hash": "<hash>", "size": 131072}` whether its field cuts it at the default sizes or at `@pieces(min: 4, avg: 4, max: 4)`, with `bytes` the same in each case: the pieces the default sizes cut are not the 32 pieces of 4096 bytes the other cut makes, and the pair is one.
 
 # `defra.blob.read`: A Blob field reads back as `{hash size bytes}`
 
 - **Parents:** ["defra.blob"]
+- **Scenarios:** ["blob::value::a_blob_field_reads_back_as_its_hash_size_and_bytes", "blob::value::a_null_blob_reads_back_as_null", "blob::value::a_blob_field_selected_without_its_members_is_refused", "blob::lens::a_copied_blob_reads_back_with_the_same_identity"]
 
 A Blob field is never a scalar and never a handle alone: `query { Recording { audio { hash size bytes } } }` answers `{"audio": {"hash": "bafkr4i...", "size": 5, "bytes": "aGVsbG8="}}`. `bytes` is standard base64, padded, of the whole value (`defra.blob.read.cap`, `defra.blob.read.slice`). `local` is always selectable on a Blob field, complete or not, whether the value sits here or elsewhere (`defra.blob.partial.local`), and this shape adds it beside `hash` and `size` rather than making it appear. A document whose field holds no value reads back `"audio": null`, and selecting `hash`, `size`, `bytes` or `local` on that null answers null rather than an error. This replaces `go.query.inline_array.non-nillable.scalar-required` once the Blob code lands: a `Blob!` value reads back as this object where that requirement has a hex string.
 
 # `defra.blob.read.bytes`: `bytes` is base64 of the whole value
 
 - **Parents:** ["defra.blob.read"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::read::bytes_alone_is_the_whole_value_in_padded_base64", "blob::read::a_long_value_reads_back_as_its_whole_base64_with_no_line_breaks"]
 
 Selecting `bytes` on its own returns the whole value, base64, padded, with no line breaks: a 307200-byte value answers a `bytes` string of 409600 characters whose decoded bytes are the value, and the empty value answers `""`. `bytes` is read from the field block that carries an inline value or from the pieces, so the answer holds whatever the node stored, and a field holding no value answers `"bytes": null`.
 
 # `defra.blob.read.cap`: A value over the response cap is a typed refusal
 
 - **Parents:** ["defra.blob.read"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::read::a_value_over_the_cap_is_refused_and_hash_and_size_still_answer"]
 
 No selected `bytes` field answers more than the node's cap of value bytes, 1048576 by default, counted in the value's own bytes and not in its base64 text, so the cap is a limit on one field's answer and not a budget for the whole response: a response selecting two `bytes` fields of 600 KiB each is answered whole, since neither is over the cap. Selecting `bytes` over a value longer than the cap fails with `bytes response size exceeds the cap. Field: Recording.audio, Size: 314572800, Cap: 1048576; read it with bytes(offset:, length:)`, and the failure carries no partial base64. `hash` and `size` are answered in the same response as that refusal, since neither is capped, and a value exactly at the cap is answered whole. Whether a second Blob field in a refused response is answered is not promised: a client reads the refusal and asks again with `bytes(offset:, length:)`.
 
 # `defra.blob.read.slice`: `bytes(offset: length:)` reads a slice
 
 - **Parents:** ["defra.blob.read"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::value::bytes_reads_only_the_slice_it_names", "blob::value::a_slice_whose_length_passes_the_end_is_served_to_the_end", "blob::value::an_offset_past_the_end_is_refused", "blob::value::a_negative_offset_is_refused"]
 
 `bytes(offset: <byte>, length: <bytes>)` answers the base64 of that slice of the value, caps and all: on a 4 GiB value, `query { Recording { audio { bytes(offset: 1048576, length: 1024) } } }` answers the base64 of bytes 1048576 to 1049599, with no refusal under the cap. `offset` counts from the value's first byte, and a `length` past the value's end is served to the end, as a byte range is. An `offset` at or past `size` fails with `bytes offset is past the end. Field: Recording.audio, Offset: 4294967296, Size: 4294967296`, and a negative `offset` or `length` is refused as `bytes offset must not be negative. Field: Recording.audio, Offset: -1`, or with `length` and `Length` in that place.
 
@@ -61,14 +63,14 @@ No selected `bytes` field answers more than the node's cap of value bytes, 10485
 # `defra.blob.write.base64`: A base64 write takes its bytes and refuses invalid base64
 
 - **Parents:** ["defra.blob.write"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::value::a_mutation_writes_base64_bytes_and_answers_the_blob_object", "blob::value::base64_that_does_not_decode_is_refused", "blob::write::a_create_answers_the_blob_object_the_query_reads_back", "blob::write::base64_that_does_not_decode_is_refused_and_writes_nothing"]
 
 A base64 write takes the decoded bytes as the value: `mutation { add_Recording(input: {title: "talk", audio: "aGVsbG8="}) { audio { hash size bytes } } }` answers `{"audio": {"hash": "bafkr4i...", "size": 5, "bytes": "aGVsbG8="}}`. Base64 that does not decode fails with `invalid base64 in Blob value. Field: Recording.audio`.
 
 # `defra.blob.write.update`: A new hash is a normal field update
 
 - **Parents:** ["defra.blob.write"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::write::an_update_to_another_value_reads_back_that_value_and_null_leaves_none"]
 
 An update that names another value reads back that value's pair. After `mutation { update_Recording(docID: "bae-<id>", input: {title: "talk", audio: {hash: "<B>", size: 409600}}) { audio { hash size } } }` from `{hash: "<A>", size: 307200}`, the answer is `{"audio": {"hash": "<B>", "size": 409600}}`, `query { Recording { audio { hash size } } }` answers the same pair, and `query { Recording { _version { delta } } }` still holds the commit that named `<A>` and the one that named `<B>`. Setting the field to null leaves no value, and `<A>` stays in the history too. A value change deletes nothing: the pieces `<A>` reaches go only when no version that names them is kept (`defra.piece.gc`).
 
@@ -103,7 +105,7 @@ A value of no more than 65536 plain bytes — the node's inline limit, counted o
 # `defra.blob.empty`: The empty value has a fixed hash
 
 - **Parents:** ["defra.blob"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::value::the_empty_value_has_the_hash_of_no_bytes"]
 
 Writing base64 `""` answers `{"audio": {"hash": "<hash>", "size": 0, "bytes": ""}}`, and that hash is the hash of zero bytes: two nodes report it, and a field whose `@pieces` sizes differ from another field's reports it too, since an empty value has no bytes to cut. No value with bytes reports it, and `GET /api/v0/collections/Recording/document/<docID>/blob/audio/pieces` lists no entry for it.
 
@@ -117,28 +119,28 @@ A Blob filter compares the value's identity, not its bytes: `_eq` and `_in` take
 # `defra.blob.filter.eq`: `_eq` compares `{hash, size}`
 
 - **Parents:** ["defra.blob.filter"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::filter::eq_matches_only_the_document_holding_that_identity"]
 
 `filter: {audio: {_eq: {hash: "<hash>", size: 307200}}}` returns the documents whose Blob field holds exactly that value, and no other: with two `Recording` documents, one holding a 307200-byte value and one holding a 307201-byte value whose first 307200 bytes are the same, only the first is returned. The compared field need not be selected, a document whose field is null never matches, and `_neq` returns the documents that hold another value or none.
 
 # `defra.blob.filter.in`: `_in` lists values by `{hash, size}`
 
 - **Parents:** ["defra.blob.filter"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::filter::in_lists_the_identities_and_nin_the_rest"]
 
 `filter: {audio: {_in: [{hash: "<A>", size: 10}, {hash: "<B>", size: 20}]}}` returns the documents holding either value, in the collection's order, and `_nin` returns the documents holding neither. A `{hash, size}` no document holds adds nothing, and a size that does not match the hash it is listed with matches no value.
 
 # `defra.blob.filter.like`: `_like` on a Blob field is refused
 
 - **Parents:** ["defra.blob.filter"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::filter::like_and_ilike_on_a_blob_field_are_refused"]
 
 A Blob field has no text form to match and no order to compare, so `query { Recording(filter: {audio: {_like: "%FF99%"}}) { title } }` fails with `_like is not supported on a Blob field. Field: Recording.audio` and returns no document; `_ilike`, `_nlike` and `_nilike` are refused the same way, since the Blob field's input type still takes them and the refusal is what names the field. The four range operators are not on that input type at all, so a filter naming one of them fails the input-validation check `defra.query.filter.input-validation` describes — graphql-go refuses the argument as an invalid value and reports the argument line and the nested line together: `Argument "filter" has invalid value {audio: {_gt: 1}}.` then `In field "audio": In field "_gt": Unknown field.` — rather than reaching a Blob-field message, and nothing runs. A variable in a Blob field's operator block is refused the same way, as `Expected "BlobOperatorBlock", found not an object.` Comparing identity is what a filter on a Blob field does (`defra.blob.filter.eq`).
 
 # `defra.blob.filter.order`: Ordering by a Blob field is refused
 
 - **Parents:** ["defra.blob.filter"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::filter::ordering_by_a_blob_field_is_refused_and_a_scalar_orders_as_usual"]
 
 `query { Recording(order: {audio: ASC}) { title } }` fails with `ordering is not supported on a Blob field. Field: Recording.audio` and answers no document, since a value's order among others would come from how it is stored rather than from what it is. The same query ordered by `_docID` or by a scalar field is served as usual.
 

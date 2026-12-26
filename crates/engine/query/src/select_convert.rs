@@ -28,6 +28,20 @@ pub fn select_to_go_json(select: &Select) -> Value {
             }
             Requestable::Select(sub) => select_to_go_json(sub),
             Requestable::Similarity(_) => Value::Null,
+            Requestable::Blob(blob) => {
+                let mut m = serde_json::Map::new();
+                m.insert("Name".into(), Value::String(blob.field.name.clone()));
+                m.insert(
+                    "Alias".into(),
+                    blob.field
+                        .alias
+                        .as_ref()
+                        .map(|a| Value::String(a.clone()))
+                        .unwrap_or(Value::Null),
+                );
+                m.insert("Fields".into(), Value::Array(blob_members(blob)));
+                Value::Object(m)
+            }
             Requestable::FullTextSearch(_) => Value::Null,
             Requestable::Aggregate(agg) => {
                 let mut m = serde_json::Map::new();
@@ -161,6 +175,43 @@ fn string_list_to_go_json(values: Option<&[String]>) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// A Blob's members and their arguments, as a stored source query keeps them.
+fn blob_members(blob: &crate::mapper::BlobSelection) -> Vec<serde_json::Value> {
+    let mut members = Vec::new();
+    let member = |name: &str| {
+        let mut m = serde_json::Map::new();
+        m.insert("Name".into(), serde_json::Value::String(name.to_string()));
+        m.insert("Alias".into(), serde_json::Value::Null);
+        m
+    };
+    if blob.hash {
+        members.push(serde_json::Value::Object(member("hash")));
+    }
+    if blob.size {
+        members.push(serde_json::Value::Object(member("size")));
+    }
+    if blob.bytes || blob.slice.is_some() {
+        let mut bytes = member("bytes");
+        if let Some(slice) = blob.slice {
+            let mut arguments = serde_json::Map::new();
+            arguments.insert(
+                "offset".into(),
+                serde_json::Value::Number(slice.offset.into()),
+            );
+            arguments.insert(
+                "length".into(),
+                slice
+                    .length
+                    .map(|length| serde_json::Value::Number(length.into()))
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            bytes.insert("Arguments".into(), serde_json::Value::Object(arguments));
+        }
+        members.push(serde_json::Value::Object(bytes));
+    }
+    members
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{json, Map};
@@ -249,6 +300,51 @@ mod tests {
         let text = String::from_utf8(bytes).unwrap();
         assert!(
             text.contains(r#""OrderBy":{"Conditions":[{"Fields":["name"],"Direction":"DESC"}]}"#)
+        );
+    }
+
+    fn stored(query: &str) -> serde_json::Value {
+        let select = crate::query_parse::parse_query_with_limits(
+            query,
+            None,
+            crate::limits::QueryLimits::default(),
+        )
+        .unwrap()
+        .remove(0);
+        select_to_go_json(&select)
+    }
+
+    #[test]
+    fn a_stored_blob_keeps_the_members_its_query_names() {
+        let stored = stored("query { Recording { audio { hash size bytes } } }");
+
+        assert_eq!(
+            stored["Fields"][0]["Fields"],
+            serde_json::json!([
+                { "Name": "hash", "Alias": null },
+                { "Name": "size", "Alias": null },
+                { "Name": "bytes", "Alias": null },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_stored_blob_slice_keeps_its_arguments() {
+        let stored = stored("query { Recording { audio { bytes(offset: 1, length: 2) } } }");
+
+        assert_eq!(
+            stored["Fields"][0]["Fields"][0]["Arguments"],
+            serde_json::json!({ "offset": 1, "length": 2 })
+        );
+    }
+
+    #[test]
+    fn a_stored_open_ended_slice_keeps_a_null_length() {
+        let stored = stored("query { Recording { audio { bytes(offset: 1) } } }");
+
+        assert_eq!(
+            stored["Fields"][0]["Fields"][0]["Arguments"],
+            serde_json::json!({ "offset": 1, "length": null })
         );
     }
 }

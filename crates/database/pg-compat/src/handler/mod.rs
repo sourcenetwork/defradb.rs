@@ -20,6 +20,7 @@ use pgwire::messages::PgWireBackendMessage;
 use query::{CollectionProvider, QueryExecutor, QueryRequest, TransactionHandle};
 use tracing::debug;
 
+use crate::blob;
 use crate::bridge::MutationKind;
 use crate::encode;
 use crate::metadata::DdlMetadata;
@@ -173,39 +174,39 @@ impl DefraQueryHandler {
         debug!(graphql, "Translated to GraphQL query");
 
         let table_name = extract_table_name_from_graphql(graphql);
-        let response = self.execute_graphql(graphql, txn_id, caller).await?;
-
-        if response.has_errors() {
-            return Err(pg_error("XX000", format_errors(&response.errors)));
-        }
-
-        let data = match &response.data {
-            Some(d) => d,
-            None => return Ok(encode::encode_empty_response("SELECT 0")),
-        };
-
-        let docs = match data.get(&table_name) {
-            Some(serde_json::Value::Array(arr)) => arr,
-            _ => return Ok(encode::encode_empty_response("SELECT 0")),
-        };
-
         let collection = self
             .collections
             .get_collection(&table_name)
             .await
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-
-        match collection {
-            Some(col) => {
-                let fields_str = extract_fields_from_graphql(graphql);
-                let requested = encode::extract_requested_fields(&fields_str);
-                encode::encode_response(docs, &col, &requested)
-            }
-            None => Err(pg_error(
+        let Some(col) = collection else {
+            return Err(pg_error(
                 "42P01",
                 format!("relation \"{}\" does not exist", table_name),
-            )),
+            ));
+        };
+        let blobs = blob::blob_fields(&col);
+        let query = blob::select_bytes(graphql, &blobs);
+        let mut response = self.execute_graphql(query.as_ref(), txn_id, caller).await?;
+
+        if response.has_errors() {
+            return Err(pg_error("XX000", format_errors(&response.errors)));
         }
+
+        let data = match &mut response.data {
+            Some(d) => d,
+            None => return Ok(encode::encode_empty_response("SELECT 0")),
+        };
+
+        let docs = match data.get_mut(&table_name) {
+            Some(serde_json::Value::Array(arr)) => arr,
+            _ => return Ok(encode::encode_empty_response("SELECT 0")),
+        };
+        blob::rows_to_bytea(docs, &blobs);
+
+        let fields_str = extract_fields_from_graphql(graphql);
+        let requested = encode::extract_requested_fields(&fields_str);
+        encode::encode_response(docs, &col, &requested)
     }
 
     async fn handle_mutation_single(
@@ -217,11 +218,16 @@ impl DefraQueryHandler {
     ) -> PgWireResult<Response> {
         debug!(graphql = mutation.graphql, "Translated to GraphQL mutation");
 
-        let mut request = QueryRequest::new(mutation.graphql);
+        let blobs = match &mutation.returning {
+            Some((col, _)) => blob::blob_fields(col),
+            None => Vec::new(),
+        };
+        let query = blob::select_bytes(mutation.graphql, &blobs);
+        let mut request = QueryRequest::new(query.as_ref());
         if let MutationKind::Delete { selector, .. } = &kind {
             request.variables = selector.variables();
         }
-        let response = self.execute_request(request, txn_id, caller).await?;
+        let mut response = self.execute_request(request, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(pg_error("XX000", format_errors(&response.errors)));
@@ -229,10 +235,14 @@ impl DefraQueryHandler {
 
         let docs = response
             .data
-            .as_ref()
-            .and_then(|data| data.get(mutation.name))
-            .and_then(|docs| docs.as_array())
-            .map_or(&[][..], Vec::as_slice);
+            .as_mut()
+            .and_then(|data| data.get_mut(mutation.name))
+            .and_then(|docs| docs.as_array_mut())
+            .map(|docs| {
+                blob::rows_to_bytea(docs, &blobs);
+                docs.as_slice()
+            });
+        let docs = docs.unwrap_or_default();
 
         Self::encode_mutation_result(mutation.returning, kind, docs, docs.len())
     }
@@ -389,6 +399,7 @@ fn translation_error(err: crate::error::PgCompatError) -> PgWireError {
         | crate::error::PgCompatError::MissingRelation(_) => "42P01",
         crate::error::PgCompatError::AmbiguousColumn(_) => "42702",
         crate::error::PgCompatError::UnsupportedSetOperand => "0A000",
+        crate::error::PgCompatError::OperatorDoesNotExist(_) => "42883",
         _ => "42601",
     };
     pg_error(code, err.to_string())

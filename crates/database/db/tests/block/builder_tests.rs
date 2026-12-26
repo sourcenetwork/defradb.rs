@@ -9,6 +9,7 @@ use defra_core::block::Block;
 use defra_core::block::CompositeDeltaPayload;
 use defra_core::block::CrdtDelta;
 use defra_core::encryption::EncryptionConfig;
+use defra_core::BlobValue;
 use document::Document;
 use document::NormalValue;
 use std::sync::Arc;
@@ -74,6 +75,72 @@ fn test_build_blocks_derives_doc_id_from_genesis_cid() {
         .unwrap();
         assert_eq!(result.doc_id, derive_doc_id(&result.cid));
         assert!(result.doc_id.starts_with("bae-"));
+    })
+    .unwrap()
+}
+
+/// A Blob document's ID follows the one rule every document's does: it names
+/// the genesis composite, so equal bytes give one ID and other bytes another.
+#[test]
+fn test_blob_doc_id_names_its_genesis_composite() {
+    workers::block_on(async {
+        async fn built(bytes: &[u8]) -> (String, String) {
+            let mut doc = Document::new(crate::common::schema::open_collection(&["audio"]));
+            doc.set(
+                "audio",
+                NormalValue::Blob(BlobValue::inline(bytes.to_vec())),
+            )
+            .unwrap();
+            let result = build_blocks_from_document(
+                &storage::Crdts::default(),
+                &doc,
+                &crate::common::schema::version("schema-v1"),
+                &make_test_blockstore(),
+            )
+            .await
+            .unwrap();
+            (derive_doc_id(&result.cid), result.doc_id)
+        }
+
+        let (genesis, talk) = built(b"talk.wav").await;
+        assert_eq!(talk, genesis);
+        assert_eq!(talk, built(b"talk.wav").await.1);
+        assert_ne!(talk, built(b"talk.wav ").await.1);
+    })
+    .unwrap()
+}
+
+#[test]
+fn test_blob_block_data_keeps_its_bytes() {
+    workers::block_on(async {
+        let bytes = b"talk.wav".to_vec();
+        let mut doc = Document::new(crate::common::schema::open_collection(&["audio"]));
+        doc.set("audio", NormalValue::Blob(BlobValue::inline(bytes.clone())))
+            .unwrap();
+        let blockstore = make_test_blockstore();
+        let result = build_blocks_from_document(
+            &storage::Crdts::default(),
+            &doc,
+            &crate::common::schema::version("schema-v1"),
+            &blockstore,
+        )
+        .await
+        .unwrap();
+
+        // A block carries the value whole, so a peer that receives it has the
+        // bytes and needs no other block to read them.
+        let field_bytes = blockstore
+            .get(&result.field_cids[0])
+            .await
+            .unwrap()
+            .unwrap();
+        let field_block = Block::from_dag_cbor(&field_bytes).unwrap();
+        let CrdtDelta::Lww(delta) = &field_block.delta else {
+            panic!("a Blob field is an LWW block: {:?}", field_block.delta);
+        };
+        let blob = BlobValue::from_cbor(&delta.data).unwrap();
+        assert_eq!(blob.inline_bytes(), Some(bytes.as_slice()));
+        assert_eq!(blob, BlobValue::inline(bytes));
     })
     .unwrap()
 }

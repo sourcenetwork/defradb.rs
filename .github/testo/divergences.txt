@@ -308,6 +308,60 @@ testo query::simple::with_version_nested::version_orders_a_nested_selection_and_
 testo query::simple::with_version_nested::version_renders_the_commit_signature
 # Go's viewNode.Value copies each child with convertBetweenMaps, dropping the Hidden flag groupNode.Next sets, so a view over a GROUP window returns the rows outside it; Rust returns only the window.
 testo view::query_arguments::view_group_window_is_applied_once
+# Go compares a Blob with hex text; Rust compares its {hash, size}.
+testo blob::filter::eq_matches_only_the_document_holding_that_identity
+# Go compares a Blob with hex text; Rust compares its {hash, size}.
+testo blob::filter::in_lists_the_identities_and_nin_the_rest
+# Go matches _like against a Blob's hex text; Rust refuses _like on a Blob field.
+testo blob::filter::like_and_ilike_on_a_blob_field_are_refused
+# Go orders by a Blob's hex text; Rust refuses ordering on a Blob field.
+testo blob::filter::ordering_by_a_blob_field_is_refused_and_a_scalar_orders_as_usual
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo blob::read::a_long_value_reads_back_as_its_whole_base64_with_no_line_breaks
+# Go keeps a Blob's text in one badger entry, limited to 1 MiB, so it cannot store the value this test reads; Rust stores it and refuses only the oversized read.
+testo blob::read::a_value_over_the_cap_is_refused_and_hash_and_size_still_answer
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo blob::read::bytes_alone_is_the_whole_value_in_padded_base64
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo blob::write::a_create_answers_the_blob_object_the_query_reads_back
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo blob::write::an_update_to_another_value_reads_back_that_value_and_null_leaves_none
+# Go takes a Blob as hex and rejects this text as a bad argument; Rust takes base64 and names the field in its error.
+testo blob::write::base64_that_does_not_decode_is_refused_and_writes_nothing
+# Go declares Blob as a GraphQL scalar; Rust declares it as an object with hash, size and bytes.
+testo collection_version::simple::collection_version_simple_adds_collection_given_type_with_blob_field
+# Go declares Blob as a GraphQL scalar; Rust declares it as an object with hash, size and bytes.
+testo collection_version::simple::collection_version_simple_with_all_types_adds_collection_given_types
+# Go takes a Blob default as hex text; Rust takes base64, as every Blob write does.
+testo collection_version::with_default_fields::collection_version_with_default_field_values
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo mutation::add::field_kinds::field_kind_blob::mutation_add_field_kinds_with_blob
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo mutation::add::field_kinds::field_kind_blob::mutation_add_field_kinds_with_nillable_blob_nil
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo mutation::add::field_kinds::field_kind_blob::mutation_add_field_kinds_with_non_nillable_blob
+# Go takes a Blob default as hex text; Rust takes base64, as every Blob write does.
+testo mutation::add::with_default_values::mutation_add_with_default_values_nil_values_provided_sets_nil_value
+# Go takes a Blob default as hex text; Rust takes base64, as every Blob write does.
+testo mutation::add::with_default_values::mutation_add_with_default_values_no_values_provided_sets_default_value
+# Go takes a Blob default as hex text; Rust takes base64, as every Blob write does.
+testo mutation::add::with_default_values::mutation_add_with_default_values_values_provided_sets_value
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo mutation::update::field_kinds::blob::mutation_update_if_blob_field_set_to_null_should_be_nil
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo mutation::update::field_kinds::blob::mutation_update_with_blob_field
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo query::inline_array::with_nonnillable_scalars::query_non_nillable_blob_not_empty
+# Go compares a Blob with hex text; Rust compares its {hash, size}.
+testo query::simple::with_filter::with_eq_blob::query_simple_with_eq_op_on_blob_field_should_filter
+# Go compares a Blob with hex text; Rust compares its {hash, size}.
+testo query::simple::with_filter::with_in_blob::query_simple_with_in_op_on_blob_field_should_filter
+# Go matches _like against a Blob's hex text; Rust refuses _like on a Blob field.
+testo query::simple::with_filter::with_like_blob::query_simple_with_like_op_on_blob_field_should_filter
+# Go orders by a Blob's hex text; Rust refuses ordering on a Blob field.
+testo query::simple::with_order::query_simple_with_blob_order_ascending
+# Go orders by a Blob's hex text; Rust refuses ordering on a Blob field.
+testo query::simple::with_order::query_simple_with_blob_order_descending
 # Go reports a peer's synced patch of a materialized view as materialized (IsMaterialized true), though the peer holds no cached rows for it; Rust marks every synced view version non-materialized, because materialization is local state and is not carried in the block.
 testo net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized
 # Go also lists a parent as an orphan when its child's foreign key is indexed only

@@ -123,6 +123,56 @@ pub fn json_to_normal_value_with_kind(
     json_to_normal_value_with_kind_and_time(value, field_kind, None)
 }
 
+/// Convert a mutation's JSON value for `field` of the collection named
+/// `owner`, with schema-aware type coercion.
+///
+/// A Blob field is written as the base64 of its bytes or a `{hash, size, bytes}`
+/// map whose bytes match its identity; a value that carries no bytes, or that
+/// names bytes behind a pieces root, is refused with an error naming the field.
+pub fn json_to_normal_value_for_field(
+    value: &JsonValue,
+    owner: &str,
+    field: Option<&schema::FieldDescription>,
+    request_time: Option<DateTime<FixedOffset>>,
+) -> Result<document::NormalValue> {
+    let Some(field) = field else {
+        return json_to_normal_value_with_kind_and_time(value, None, request_time);
+    };
+    if value.is_null() {
+        return Ok(document::NormalValue::Null);
+    }
+    if let FieldKind::Scalar(kind) = &field.kind {
+        if kind.base_kind() == ScalarKind::NillableBlob {
+            return blob_to_normal_value(value, kind)
+                .ok_or_else(|| blob_input_error(value, Some((owner, &field.name))));
+        }
+    }
+    json_to_normal_value_with_kind_and_time(value, Some(&field.kind), request_time)
+}
+
+/// The value a Blob write names: the base64 of its bytes, or the
+/// `{hash, size, bytes}` map. A map without bytes, or naming a pieces root,
+/// carries no bytes this node checked, so it names no accepted write value.
+fn blob_to_normal_value(value: &JsonValue, kind: &ScalarKind) -> Option<document::NormalValue> {
+    let parsed = document::encoding::json_to_normal_value_for_kind(value, kind)?;
+    match &parsed {
+        document::NormalValue::Blob(blob) if blob.inline_bytes().is_some() => Some(parsed),
+        _ => None,
+    }
+}
+
+/// Why `value` names no Blob value, ready to name the field when one is known.
+fn blob_input_error(value: &JsonValue, named: Option<(&str, &str)>) -> QueryError {
+    let reason = match value {
+        JsonValue::Object(_) => "Blob map names no value it holds",
+        _ => "invalid base64 in Blob value",
+    };
+    match named {
+        Some((owner, field)) => QueryError::execution(format!("{reason}. Field: {owner}.{field}")),
+        None => QueryError::execution(reason),
+    }
+}
+
 /// Convert a JSON value to a document NormalValue with schema-aware type coercion
 /// and an optional pre-computed request time for UTC_NOW resolution.
 pub fn json_to_normal_value_with_kind_and_time(
@@ -185,27 +235,10 @@ pub fn json_to_normal_value_with_kind_and_time(
                         },
                     )
                 }
-                // Blob: production stores hex text as String (Go parity). When
-                // DEFRA_TEST_BLOB_AS_BYTES is set, hex-decode into Bytes so e2e
-                // tests can exercise NormalValue::Bytes JSON converters (#1294).
+                // A Blob write carries its bytes: base64 text, or the
+                // `{hash, size, bytes}` map, shared with the mutation path.
                 ScalarKind::NillableBlob => {
-                    if document::encoding::test_blob_as_bytes_enabled() {
-                        let s = value.as_str().ok_or_else(|| {
-                            QueryError::execution(format!(
-                                "Expected hex string for Blob field, got: {:?}",
-                                value
-                            ))
-                        })?;
-                        let bytes = document::encoding::decode_hex_blob(s).ok_or_else(|| {
-                            QueryError::execution(format!(
-                                "Invalid hex Blob value '{}': expected even-length hex",
-                                s
-                            ))
-                        })?;
-                        Ok(NormalValue::Bytes(bytes))
-                    } else {
-                        json_to_normal_value(value)
-                    }
+                    blob_to_normal_value(value, scalar).ok_or_else(|| blob_input_error(value, None))
                 }
                 // A relation ID must parse as a DocID, as Go's
                 // `NewDocIDFromString` checks on set.
@@ -500,6 +533,7 @@ pub fn normal_value_to_json(value: &document::NormalValue) -> Result<JsonValue> 
         }
         NormalValue::String(s) => JsonValue::String(s.clone()),
         NormalValue::Bytes(b) => document::encoding::bytes_to_json(b),
+        NormalValue::Blob(blob) => document::encoding::blob_to_json(blob),
         NormalValue::Json(j) => j.clone(),
         NormalValue::BoolArray(arr) => {
             JsonValue::Array(arr.iter().map(|b| JsonValue::Bool(*b)).collect())

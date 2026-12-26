@@ -1,13 +1,55 @@
 //! Document mapping for query result field positioning
 
+use base64::Engine;
 use rapidhash::{RapidHashMap, RapidHashSet};
 
 use serde_json::Value as JsonValue;
 
 use crate::doc::Doc;
+use crate::error::{BlobRefusal, Result};
+use crate::mapper::{BlobSelection, BlobSlice};
 
 /// Index of the DocID field in a document (always first)
 pub const DOC_ID_FIELD_INDEX: usize = 0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobRead {
+    pub hash: bool,
+    pub size: bool,
+    pub bytes: Option<BlobBytes>,
+    /// The `Collection.field` an error names; the value alone cannot say it.
+    pub label: String,
+    /// `0` caps nothing.
+    pub cap: u64,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobBytes {
+    Whole,
+    Slice(BlobSlice),
+}
+
+impl BlobRead {
+    pub fn of(blob: &BlobSelection, collection: &str) -> Self {
+        Self {
+            hash: blob.hash,
+            size: blob.size,
+            bytes: blob
+                .slice
+                .map(BlobBytes::Slice)
+                .or_else(|| blob.bytes.then_some(BlobBytes::Whole)),
+            label: format!("{}.{}", collection, blob.field.name),
+            cap: blob.cap,
+        }
+    }
+
+    /// The parser knows the field, not its collection; the planner relabels it.
+    pub fn of_field_only(blob: &BlobSelection) -> Self {
+        Self {
+            label: blob.field.name.clone(),
+            ..Self::of(blob, "")
+        }
+    }
+}
 
 /// A key that should be rendered into the document output
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +58,7 @@ pub struct RenderKey {
     pub index: usize,
     /// The key by which the field contents should be rendered
     pub key: String,
+    pub blob: Option<BlobRead>,
 }
 
 impl RenderKey {
@@ -23,6 +66,15 @@ impl RenderKey {
         Self {
             index,
             key: key.into(),
+            blob: None,
+        }
+    }
+
+    pub fn with_blob(index: usize, key: impl Into<String>, blob: BlobRead) -> Self {
+        Self {
+            index,
+            key: key.into(),
+            blob: Some(blob),
         }
     }
 }
@@ -71,6 +123,9 @@ pub struct DocumentMapping {
     ///
     /// Indexes correspond to field indexes. None if the field is unmappable.
     pub child_mappings: Vec<Option<Box<DocumentMapping>>>,
+
+    /// The fields whose value is a Blob, which a filter compares by identity.
+    blob_fields: RapidHashSet<String>,
 }
 
 impl DocumentMapping {
@@ -131,11 +186,179 @@ impl DocumentMapping {
         self.indexes_by_name.contains_key(name)
     }
 
+    /// Add a schema field at its index, marked when a filter compares it by
+    /// identity. Every builder adds schema fields through here, so none can
+    /// drop the marking.
+    pub fn add_schema_field(&mut self, index: usize, field: &schema::FieldDescription) {
+        self.add(index, &field.name);
+        if field.kind.is_blob() {
+            self.add_blob_field(&field.name);
+        }
+    }
+
+    /// Add the field `name` of `collection` at `index`. A builder that holds a
+    /// field name rather than its description comes here, so a Blob is decided
+    /// the same way the schema decides it.
+    pub fn add_schema_field_named(
+        &mut self,
+        collection: &schema::CollectionVersion,
+        index: usize,
+        name: &str,
+    ) {
+        match collection.field_by_name(name) {
+            Some(field) => self.add_schema_field(index, field),
+            None => self.add(index, name),
+        }
+    }
+
+    /// Record that `name`'s value is a Blob.
+    pub fn add_blob_field(&mut self, name: impl Into<String>) {
+        self.blob_fields.insert(name.into());
+    }
+
+    /// Whether `name`'s value is a Blob, which a filter compares by identity.
+    pub fn is_blob_field(&self, name: &str) -> bool {
+        self.blob_fields.contains(name)
+    }
+
     /// Add a render key for the given index
     pub fn add_render_key(&mut self, index: usize, key: impl Into<String>) {
         self.render_keys.push(RenderKey::new(index, key));
     }
 
+    pub fn add_blob_render_key(&mut self, index: usize, key: impl Into<String>, blob: BlobRead) {
+        self.render_keys
+            .push(RenderKey::with_blob(index, key, blob));
+    }
+
+    /// Copy `render_key` onto `index`, keeping the projection it carries.
+    pub fn add_render_key_copy(&mut self, index: usize, render_key: &RenderKey) {
+        self.render_keys.push(RenderKey {
+            index,
+            key: render_key.key.clone(),
+            blob: render_key.blob.clone(),
+        });
+    }
+}
+
+pub fn project_blob_partial(
+    value: &JsonValue,
+    read: &BlobRead,
+) -> (JsonValue, Option<BlobRefusal>) {
+    let Some(source) = value.as_object() else {
+        return (JsonValue::Null, None);
+    };
+    let size = source.get("size").and_then(JsonValue::as_u64).unwrap_or(0);
+    let mut obj = serde_json::Map::new();
+    if read.hash {
+        obj.insert(
+            "hash".to_string(),
+            source.get("hash").cloned().unwrap_or(JsonValue::Null),
+        );
+    }
+    if read.size {
+        obj.insert("size".to_string(), JsonValue::Number(size.into()));
+    }
+    let refuse = |error: BlobRefusal| (JsonValue::Object(obj.clone()), Some(error));
+    match read.bytes {
+        None => {}
+        Some(BlobBytes::Whole) => {
+            if read.cap != 0 && size > read.cap {
+                return refuse(BlobRefusal::OverCap {
+                    field: read.label.clone(),
+                    size,
+                    cap: read.cap,
+                });
+            }
+            match held_bytes(source, read, size, 0, size) {
+                Ok(bytes) => {
+                    obj.insert("bytes".to_string(), bytes);
+                }
+                Err(error) => return refuse(error),
+            }
+        }
+        Some(BlobBytes::Slice(slice)) => {
+            let offset = match u64::try_from(slice.offset) {
+                Ok(offset) => offset,
+                Err(_) => {
+                    return refuse(BlobRefusal::OffsetNegative {
+                        field: read.label.clone(),
+                        offset: slice.offset,
+                    });
+                }
+            };
+            let length = match slice.length.map(u64::try_from).transpose() {
+                Ok(length) => length,
+                Err(_) => {
+                    return refuse(BlobRefusal::LengthNegative {
+                        field: read.label.clone(),
+                        length: slice.length.unwrap_or_default(),
+                    });
+                }
+            };
+            if offset >= size {
+                return refuse(BlobRefusal::OffsetPastEnd {
+                    field: read.label.clone(),
+                    offset,
+                    size,
+                });
+            }
+            let end = match length {
+                Some(length) => offset.saturating_add(length).min(size),
+                None => size,
+            };
+            if read.cap != 0 && end - offset > read.cap {
+                return refuse(BlobRefusal::OverCap {
+                    field: read.label.clone(),
+                    size: end - offset,
+                    cap: read.cap,
+                });
+            }
+            match held_bytes(source, read, size, offset, end) {
+                Ok(bytes) => {
+                    obj.insert("bytes".to_string(), bytes);
+                }
+                Err(error) => return refuse(error),
+            }
+        }
+    }
+    (JsonValue::Object(obj), None)
+}
+
+pub fn project_blob(value: &JsonValue, read: &BlobRead) -> Result<JsonValue> {
+    match project_blob_partial(value, read) {
+        (_, Some(refusal)) => Err(refusal.into()),
+        (projected, None) => Ok(projected),
+    }
+}
+
+fn held_bytes(
+    source: &serde_json::Map<String, JsonValue>,
+    read: &BlobRead,
+    size: u64,
+    start: u64,
+    end: u64,
+) -> std::result::Result<JsonValue, BlobRefusal> {
+    let Some(encoded) = source.get("bytes").and_then(JsonValue::as_str) else {
+        if size == 0 {
+            return Ok(JsonValue::String(String::new()));
+        }
+        return Err(BlobRefusal::BytesInPieces {
+            field: read.label.clone(),
+        });
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| BlobRefusal::BytesInPieces {
+            field: read.label.clone(),
+        })?;
+    let (start, end) = (start as usize, (end as usize).min(bytes.len()));
+    Ok(JsonValue::String(
+        base64::engine::general_purpose::STANDARD.encode(&bytes[start.min(end)..end]),
+    ))
+}
+
+impl DocumentMapping {
     /// Iterate over all field name → index entries
     pub fn indexes_by_name_iter(&self) -> impl Iterator<Item = (&str, &[usize])> {
         self.indexes_by_name
@@ -213,6 +436,31 @@ impl DocumentMapping {
     /// Special handling for `_deleted`: the deleted status is stored as a flag on the
     /// Doc struct, not in the fields array, so we use `doc.is_deleted()` to get the value.
     pub fn render_doc_to_json(&self, doc: &Doc) -> JsonValue {
+        self.render_doc_to_json_with_refusals(doc, &mut Vec::new())
+    }
+
+    /// Render without projecting Blobs, for a value stored and projected again on read.
+    pub fn render_doc_to_json_raw(&self, doc: &Doc) -> JsonValue {
+        let mut raw = Self {
+            render_keys: Vec::new(),
+            ..self.clone_without_render()
+        };
+        raw.render_keys = self
+            .render_keys
+            .iter()
+            .map(|key| RenderKey {
+                blob: None,
+                ..key.clone()
+            })
+            .collect();
+        raw.render_doc_to_json(doc)
+    }
+
+    pub fn render_doc_to_json_with_refusals(
+        &self,
+        doc: &Doc,
+        refusals: &mut Vec<BlobRefusal>,
+    ) -> JsonValue {
         let mut obj = serde_json::Map::new();
 
         // Get the _deleted index if present in mapping
@@ -239,9 +487,24 @@ impl DocumentMapping {
                     .cloned()
                     .unwrap_or(JsonValue::Null)
             };
+            let value = match &render_key.blob {
+                Some(read) => {
+                    let (projected, refusal) = project_blob_partial(&value, read);
+                    refusals.extend(refusal);
+                    projected
+                }
+                None => value,
+            };
             obj.insert(render_key.key.clone(), value);
         }
         JsonValue::Object(obj)
+    }
+
+    /// Render a relation's child, answering what it and its own joins refused.
+    pub fn render_child_to_json(&self, child: &Doc) -> (JsonValue, Vec<BlobRefusal>) {
+        let mut refusals = child.refusals().to_vec();
+        let rendered = self.render_doc_to_json_with_refusals(child, &mut refusals);
+        (rendered, refusals)
     }
 
     /// Clone without render keys (for subqueries)
@@ -254,6 +517,7 @@ impl DocumentMapping {
             scoring_only: RapidHashSet::default(),
             next_index: self.next_index,
             child_mappings: Vec::with_capacity(self.child_mappings.len()),
+            blob_fields: self.blob_fields.clone(),
         };
 
         for child in &self.child_mappings {
@@ -269,6 +533,7 @@ impl DocumentMapping {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::QueryError;
 
     #[test]
     fn test_new_mapping() {
@@ -366,5 +631,160 @@ mod tests {
         assert!(cloned.render_keys.is_empty());
         assert_eq!(cloned.first_index_of_name("_docID"), Some(0));
         assert_eq!(cloned.first_index_of_name("name"), Some(1));
+    }
+
+    fn blob_read(bytes: Option<BlobBytes>, cap: u64) -> BlobRead {
+        BlobRead {
+            hash: false,
+            size: false,
+            bytes,
+            label: "Recording.audio".to_string(),
+            cap,
+        }
+    }
+
+    fn inline_blob(bytes: &[u8]) -> JsonValue {
+        document::encoding::blob_to_json(&defra_core::BlobValue::inline(bytes.to_vec()))
+    }
+
+    #[test]
+    fn blob_bytes_reads_the_whole_value() {
+        let projected = project_blob(
+            &inline_blob(b"hello"),
+            &blob_read(Some(BlobBytes::Whole), 1_048_576),
+        )
+        .unwrap();
+        assert_eq!(projected, serde_json::json!({ "bytes": "aGVsbG8=" }));
+    }
+
+    #[test]
+    fn blob_bytes_reads_the_slice_it_was_given() {
+        let slice = BlobSlice::new(1, Some(3));
+        let projected = project_blob(
+            &inline_blob(b"hello"),
+            &blob_read(Some(BlobBytes::Slice(slice)), 1_048_576),
+        )
+        .unwrap();
+        assert_eq!(projected, serde_json::json!({ "bytes": "ZWxs" }));
+    }
+
+    #[test]
+    fn blob_slice_length_past_the_end_is_served_to_the_end() {
+        let slice = BlobSlice::new(3, Some(64));
+        let projected = project_blob(
+            &inline_blob(b"hello"),
+            &blob_read(Some(BlobBytes::Slice(slice)), 1_048_576),
+        )
+        .unwrap();
+        assert_eq!(projected, serde_json::json!({ "bytes": "bG8=" }));
+    }
+
+    #[test]
+    fn blob_slice_offset_past_the_end_names_the_field_offset_and_size() {
+        let slice = BlobSlice::new(4_294_967_296, None);
+        let error = project_blob(
+            &inline_blob(b"hello"),
+            &blob_read(Some(BlobBytes::Slice(slice)), 1_048_576),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "bytes offset is past the end. Field: Recording.audio, Offset: 4294967296, Size: 5"
+        );
+    }
+
+    #[test]
+    fn blob_whole_bytes_over_the_cap_is_refused_with_its_size_and_cap() {
+        let cap = 4;
+        let mut read = blob_read(Some(BlobBytes::Whole), cap);
+        read.hash = true;
+        read.size = true;
+        let error = project_blob(&inline_blob(b"hello"), &read).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "bytes response size exceeds the cap. Field: Recording.audio, Size: 5, Cap: 4; \
+             read it with bytes(offset:, length:)"
+        );
+    }
+
+    #[test]
+    fn an_over_cap_refusal_answers_the_identity_members_beside_it() {
+        let cap = 4;
+        let mut read = blob_read(Some(BlobBytes::Whole), cap);
+        read.hash = true;
+        read.size = true;
+        let (projected, refusal) = project_blob_partial(&inline_blob(b"hello"), &read);
+        let refusal = refusal.expect("an over-cap read is refused");
+        assert_eq!(
+            QueryError::from(refusal).to_string(),
+            "bytes response size exceeds the cap. Field: Recording.audio, Size: 5, Cap: 4; \
+             read it with bytes(offset:, length:)"
+        );
+        assert!(projected["hash"].is_string(), "{projected:?}");
+        assert_eq!(projected["size"], serde_json::json!(5));
+        assert!(projected.get("bytes").is_none(), "{projected:?}");
+    }
+
+    #[test]
+    fn blob_bytes_exactly_at_the_cap_is_answered_whole() {
+        let projected = project_blob(
+            &inline_blob(b"hello"),
+            &blob_read(Some(BlobBytes::Whole), 5),
+        )
+        .unwrap();
+        assert_eq!(projected, serde_json::json!({ "bytes": "aGVsbG8=" }));
+    }
+
+    #[test]
+    fn blob_identity_is_answered_whatever_the_cap() {
+        let mut read = blob_read(None, 4);
+        read.hash = true;
+        read.size = true;
+        let projected = project_blob(&inline_blob(b"hello"), &read).unwrap();
+        assert_eq!(projected["size"], serde_json::json!(5));
+        assert!(projected["hash"].is_string(), "{projected:?}");
+    }
+
+    #[test]
+    fn the_empty_blob_answers_its_fixed_hash_a_size_of_zero_and_no_bytes() {
+        let mut read = blob_read(Some(BlobBytes::Whole), 1_048_576);
+        read.hash = true;
+        read.size = true;
+        let projected = project_blob(&inline_blob(b""), &read).unwrap();
+        assert_eq!(
+            projected,
+            serde_json::json!({
+                "hash": defra_core::BlobValue::inline(Vec::new())
+                    .id()
+                    .to_cid()
+                    .to_string(),
+                "size": 0,
+                "bytes": "",
+            }),
+        );
+    }
+
+    #[test]
+    fn a_blob_read_of_a_null_value_answers_null() {
+        let projected = project_blob(
+            &JsonValue::Null,
+            &blob_read(Some(BlobBytes::Whole), 1_048_576),
+        )
+        .unwrap();
+        assert_eq!(projected, JsonValue::Null);
+    }
+
+    #[test]
+    fn blob_bytes_held_in_pieces_is_a_typed_refusal() {
+        let identity = defra_core::BlobValue::inline(b"hello".to_vec()).identity_only();
+        let error = project_blob(
+            &document::encoding::blob_to_json(&identity),
+            &blob_read(Some(BlobBytes::Whole), 1_048_576),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "bytes are held in pieces and cannot be read yet. Field: Recording.audio"
+        );
     }
 }

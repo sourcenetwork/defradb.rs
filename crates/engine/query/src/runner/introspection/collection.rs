@@ -452,6 +452,20 @@ pub(super) fn field_kind_to_type_ref(
     }
 }
 
+/// Build the `Blob` object type a Blob field reads as.
+pub(super) fn build_blob_type() -> Object {
+    Object::new("Blob")
+        .description(d::BLOB_SCALAR)
+        .field(Field::new("hash", TypeRef::named_nn("String")).description(d::BLOB_HASH))
+        .field(Field::new("size", TypeRef::named_nn("Int")).description(d::BLOB_SIZE))
+        .field(
+            Field::new("bytes", TypeRef::named("String"))
+                .description(d::BLOB_BYTES)
+                .argument(InputValue::new("offset", TypeRef::named("Int")))
+                .argument(InputValue::new("length", TypeRef::named("Int"))),
+        )
+}
+
 /// Convert scalar kind to GraphQL type name.
 /// Go registers Float32 and Float64 as separate scalar types.
 /// Go maps unqualified `Float` in SDL to `Float64`.

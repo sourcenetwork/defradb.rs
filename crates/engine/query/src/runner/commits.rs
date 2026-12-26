@@ -378,6 +378,9 @@ impl QueryRunner {
                             obj.insert(output_name.to_string(), JsonValue::Null);
                         }
                     }
+                    Requestable::Blob(blob) => {
+                        obj.insert(blob.field.output_name().to_string(), JsonValue::Null);
+                    }
                     Requestable::Aggregate(agg) => {
                         let output_name = agg.output_name();
                         obj.insert(

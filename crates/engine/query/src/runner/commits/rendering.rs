@@ -129,6 +129,9 @@ impl QueryRunner {
                         obj.insert(output_name.to_string(), JsonValue::Null);
                     }
                 }
+                Requestable::Blob(blob) => {
+                    obj.insert(blob.field.output_name().to_string(), JsonValue::Null);
+                }
                 Requestable::Select(nested) => {
                     let field_name = &nested.field.name;
                     let output_name = nested.field.output_name();
@@ -210,7 +213,8 @@ impl QueryRunner {
                 }
                 Requestable::Aggregate(_)
                 | Requestable::Similarity(_)
-                | Requestable::FullTextSearch(_) => {}
+                | Requestable::FullTextSearch(_)
+                | Requestable::Blob(_) => {}
             }
         }
         JsonValue::Object(obj)

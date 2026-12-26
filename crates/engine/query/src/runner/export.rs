@@ -33,6 +33,7 @@ impl QueryRunner {
         fetcher: Arc<dyn DocFetcher>,
         identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<Value> {
         let mut variables = plan.variables(super::executor::convert_variables(&request.variables));
         let mut result = Map::new();
@@ -117,6 +118,7 @@ impl QueryRunner {
                     step_fetcher.as_ref(),
                     identity.clone(),
                     warnings,
+                    refusals,
                 )
                 .await?;
             step.capture(&data, &mut variables)?;
