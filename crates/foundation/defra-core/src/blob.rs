@@ -65,7 +65,10 @@ impl Eq for BlobValue {}
 
 /// By identity alone, for the same reason equality is.
 impl std::hash::Hash for BlobValue {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+    fn hash<H>(&self, state: &mut H)
+    where
+        H: std::hash::Hasher,
+    {
         std::hash::Hash::hash(&self.id, state);
     }
 }
@@ -83,7 +86,11 @@ impl BlobValue {
     ///
     /// Inline bytes are refused when they are not the bytes `id` names, so a
     /// value read from a peer cannot claim one identity and hold another.
-    pub fn with_body(id: ValueId, body: BlobBody) -> std::result::Result<Self, BlobValueError> {
+    pub fn with_body(id: ValueId, body: BlobBody) -> crate::Result<Self> {
+        Ok(Self::checked(id, body)?)
+    }
+
+    fn checked(id: ValueId, body: BlobBody) -> std::result::Result<Self, BlobValueError> {
         if let BlobBody::Inline(bytes) = &body {
             if bytes.len() as u64 != id.size() {
                 return Err(BlobValueError::SizeMismatch {
@@ -120,9 +127,7 @@ impl BlobValue {
     /// `None` when the map is no Blob's at all — every Blob map names its hash
     /// as the CID's bytes, which a JSON map cannot — so a decoder reads another
     /// map as what it is.
-    pub fn from_value(
-        value: &ciborium::Value,
-    ) -> Option<std::result::Result<Self, BlobValueError>> {
+    pub fn from_value(value: &ciborium::Value) -> Option<crate::Result<Self>> {
         let entries = value.as_map()?;
         let named = |name: &str| {
             entries
@@ -140,14 +145,9 @@ impl BlobValue {
             .iter()
             .all(|(key, _)| matches!(key.as_text(), Some("hash" | "size" | "bytes" | "pieces")));
         if !only_blob_keys {
-            return Some(Err(BlobValueError::BadShape));
+            return Some(Err(BlobValueError::BadShape.into()));
         }
-        Some(Self::from_named(
-            hash,
-            size,
-            named("bytes"),
-            named("pieces"),
-        ))
+        Some(Self::from_named(hash, size, named("bytes"), named("pieces")).map_err(Into::into))
     }
 
     fn from_named(
@@ -177,7 +177,7 @@ impl BlobValue {
             (None, None) => BlobBody::Identity,
             (Some(_), Some(_)) => return Err(BlobValueError::BadShape),
         };
-        Self::with_body(id, body)
+        Self::checked(id, body)
     }
 
     /// The identity the value's bytes have, whatever form they are stored in.
@@ -500,11 +500,11 @@ mod tests {
         let id = ValueId::of(b"talk.wav");
         assert!(matches!(
             BlobValue::with_body(id, BlobBody::Inline(b"other.wav".to_vec())),
-            Err(BlobValueError::SizeMismatch { .. })
+            Err(crate::Error::Blob(BlobValueError::SizeMismatch { .. }))
         ));
         assert!(matches!(
             BlobValue::with_body(id, BlobBody::Inline(b"talk.waX".to_vec())),
-            Err(BlobValueError::HashMismatch { .. })
+            Err(crate::Error::Blob(BlobValueError::HashMismatch { .. }))
         ));
     }
 
@@ -546,7 +546,7 @@ mod tests {
         );
         assert!(matches!(
             BlobValue::from_value(&stored),
-            Some(Err(BlobValueError::HashMismatch { .. }))
+            Some(Err(crate::Error::Blob(BlobValueError::HashMismatch { .. })))
         ));
     }
 

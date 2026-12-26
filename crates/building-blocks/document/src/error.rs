@@ -67,11 +67,6 @@ pub enum Error {
     #[error("CBOR decode error: {0}")]
     CborDecode(String),
 
-    /// A Blob whose bytes are not the value its `{hash, size}` names, or whose
-    /// map is no Blob's: what a peer's block can claim.
-    #[error("blob value: {0}")]
-    Blob(#[from] defra_core::BlobValueError),
-
     #[error("incompatible CRDT type {crdt_type:?} for value type {value_type}")]
     IncompatibleCrdtType {
         crdt_type: schema::CType,
