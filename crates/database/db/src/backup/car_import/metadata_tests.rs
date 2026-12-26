@@ -35,6 +35,12 @@ fn omitted_settings_clear_an_earlier_import() {
         });
     assert!(apply_metadata(&mut version, &Carried::default()).unwrap());
     assert!(!version.is_materialized && !version.is_embedded_only);
+    assert_eq!(version.vector_embeddings.len(), 1);
+    let clear = Carried {
+        vector_embeddings: Some(Vec::new()),
+        ..Default::default()
+    };
+    assert!(apply_metadata(&mut version, &clear).unwrap());
     assert!(version.vector_embeddings.is_empty());
     assert_eq!(version.fields[0].default_value, None);
     assert_eq!(version.fields[0].size, 0);

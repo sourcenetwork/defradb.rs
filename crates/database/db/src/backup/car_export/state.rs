@@ -66,9 +66,7 @@ pub(super) fn versions(scope: &Scope) -> crate::Result<Vec<VersionState>> {
                 .iter()
                 .map(embedding_state)
                 .collect();
-            if !embeddings.is_empty() {
-                record = record.with_vector_embeddings(embeddings);
-            }
+            record = record.with_vector_embeddings(embeddings);
             let relations = relations(version)?;
             if !relations.is_empty() {
                 // The order is written with the relations, and only then: a

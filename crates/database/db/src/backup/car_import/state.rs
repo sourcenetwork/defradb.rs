@@ -301,10 +301,12 @@ pub(super) async fn relate(
     caller: &RequestContext,
     database: &Arc<DB>,
     versions: &[VersionState],
+    existing: &RapidHashSet<String>,
 ) -> crate::Result<Vec<(String, String)>> {
     let carried: Vec<Carried> = versions
         .iter()
         .map(|version| Carried {
+            existing: existing.contains(&version.version_id.to_string()),
             version_id: version.version_id.to_string(),
             set: version.collection_set.clone(),
             relations: version.relations.clone(),
@@ -351,7 +353,7 @@ pub(super) async fn relate(
                     let served_now = served(&systemstore, &version.name)
                         .await?
                         .is_some_and(|served| served.version_id == entry.version_id);
-                    if served_now {
+                    if served_now || entry.existing {
                         let owner_key =
                             crate::backup::activated_collection_key(&version.collection_id);
                         let owned = systemstore.get(&owner_key).await?.as_deref()
@@ -374,7 +376,22 @@ pub(super) async fn relate(
                     for relation in &entry.relations {
                         changed |= relate_field(&mut version.fields, relation)?;
                     }
+                    let was_refreshable = served_now && crate::is_refreshable_view(&version);
                     changed |= apply_metadata(&mut version, entry)?;
+                    if was_refreshable && !crate::is_refreshable_view(&version) {
+                        crate::database::action::retire_active_refresh(
+                            &systemstore,
+                            &version.collection_id,
+                        )
+                        .await?;
+                        crate::view::cache_replace::replace_cache_rows(
+                            &txn.datastore()?,
+                            version.root_id,
+                            &[],
+                        )
+                        .await
+                        .map_err(crate::Error::Datastore)?;
+                    }
                     // A version whose fields are already the source's needs
                     // no write, order included. A record that states no order
                     // states nothing about placement either: the exporters
@@ -433,6 +450,7 @@ pub(super) async fn relate(
 /// The metadata one version's record carries: what no definition block states.
 #[derive(Default)]
 struct Carried {
+    existing: bool,
     version_id: String,
     set: Option<CollectionSetRef>,
     relations: Vec<RelationField>,
@@ -440,7 +458,7 @@ struct Carried {
     materialized: bool,
     embedded_only: bool,
     field_metadata: Vec<FieldMetadata>,
-    vector_embeddings: Vec<VectorEmbeddingState>,
+    vector_embeddings: Option<Vec<VectorEmbeddingState>>,
 }
 
 /// Applies the version-level metadata no definition block carries. Answers
@@ -455,9 +473,8 @@ fn apply_metadata(version: &mut CollectionVersion, carried: &Carried) -> crate::
         version.is_embedded_only = carried.embedded_only;
         changed = true;
     }
-    if !carried.vector_embeddings.is_empty() || !version.vector_embeddings.is_empty() {
-        let embeddings: Vec<schema::VectorEmbeddingDescription> = carried
-            .vector_embeddings
+    if let Some(embeddings) = &carried.vector_embeddings {
+        let embeddings: Vec<schema::VectorEmbeddingDescription> = embeddings
             .iter()
             .map(|embedding| schema::VectorEmbeddingDescription {
                 field_name: embedding.field_name.clone(),
@@ -479,7 +496,15 @@ fn apply_metadata(version: &mut CollectionVersion, carried: &Carried) -> crate::
         .iter_mut()
         .map(|field| (field.name.clone(), field))
         .collect();
+    let mut seen = RapidHashSet::default();
     for metadata in &carried.field_metadata {
+        if !seen.insert(&metadata.name) {
+            return Err(BackupError::Corrupt(format!(
+                "duplicate metadata for field {}",
+                metadata.name
+            ))
+            .into());
+        }
         let field = fields.remove(&metadata.name).ok_or_else(|| {
             BackupError::Corrupt(format!(
                 "the backup's version holds metadata for field {}, which the version this \
@@ -698,7 +723,8 @@ pub(super) async fn activate(
     header: Cid,
     context: &RequestContext,
     versions: &[VersionState],
-) -> crate::Result<()> {
+) -> crate::Result<RapidHashSet<String>> {
+    let mut views = RapidHashSet::default();
     for version in versions.iter().filter(|version| version.active) {
         let collection_id = version.collection_id.to_string();
         let version_id = version.version_id.to_string();
@@ -718,6 +744,9 @@ pub(super) async fn activate(
         let Some(active) = database.find_collection_by_id(&collection_id)? else {
             continue;
         };
+        if crate::is_refreshable_view(active.schema()) {
+            views.insert(active.version_id().to_string());
+        }
         if active.version_id() != version_id {
             continue;
         }
@@ -775,7 +804,7 @@ pub(super) async fn activate(
         database.await_index_backfills(&collection_id).await?;
         built(database, &collection_id, &version.indexes).await?;
     }
-    Ok(())
+    Ok(views)
 }
 
 /// Refuses an index of `indexes` the node holds on the active version of

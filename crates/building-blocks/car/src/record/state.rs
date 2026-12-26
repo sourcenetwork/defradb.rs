@@ -344,9 +344,9 @@ pub struct VersionState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_metadata: Vec<FieldMetadata>,
     /// Automatic embedding configurations, which Go keeps out of definition
-    /// blocks. Written only when the version has one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub vector_embeddings: Vec<VectorEmbeddingState>,
+    /// blocks. Absence leaves the definition intact, an empty list clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_embeddings: Option<Vec<VectorEmbeddingState>>,
 }
 
 impl VersionState {
@@ -375,7 +375,7 @@ impl VersionState {
             is_materialized: false,
             is_embedded_only: false,
             field_metadata: Vec::new(),
-            vector_embeddings: Vec::new(),
+            vector_embeddings: None,
         }
     }
 
@@ -423,7 +423,7 @@ impl VersionState {
 
     /// The same record carrying automatic embedding configurations.
     pub fn with_vector_embeddings(mut self, embeddings: Vec<VectorEmbeddingState>) -> Self {
-        self.vector_embeddings = embeddings;
+        self.vector_embeddings = Some(embeddings);
         self
     }
 }

@@ -231,3 +231,72 @@ fn version_metadata_and_view_transform_survive_export_import() {
     }
     .execute();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.version")]
+fn later_omissions_clear_only_import_owned_defaults() {
+    let mut actions = vec![node("db0"), node("db1"), node("db2"), node("db3")];
+    for (source, default) in [("db0", "imported"), ("db1", ""), ("db2", "operator")] {
+        let setting = if default.is_empty() {
+            String::new()
+        } else {
+            format!(r#"@default(value: "{default}")"#)
+        };
+        actions.push(
+            AddCollection {
+                sdl: format!("type Item {{ id: Int name: String {setting} }}").into(),
+                common: on(source),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    for source in ["db0", "db1"] {
+        let file = format!("{source}.car");
+        actions.push(
+            ExportBackup {
+                file: file.clone(),
+                common: on(source),
+                ..Default::default()
+            }
+            .into(),
+        );
+        for target in ["db2", "db3"] {
+            actions.push(
+                ImportBackup {
+                    file: file.clone(),
+                    expected_data: json!({}),
+                    common: on(target),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+    }
+    for (target, name) in [("db2", Some("operator")), ("db3", None)] {
+        actions.push(
+            AddDoc {
+                collection: "Item".into(),
+                doc_map: Some(json!({"id":1})),
+                common: on(target),
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(
+            Request {
+                request: "query { Item { name } }".into(),
+                expected_data: json!({"Item":[{"name":name}]}),
+                common: on(target),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    TestCase {
+        client_types: Some(RUST),
+        without_db: true,
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}

@@ -742,6 +742,24 @@ impl Restore {
             return Ok(());
         }
         self.stage = Stage::Lenses;
+        let mut existing = RapidHashSet::default();
+        {
+            use storage::corekv::Key;
+            let txn = self.database.new_txn(true).await?;
+            let store = txn.systemstore()?;
+            for entry in &self.versions {
+                let id = entry.version_id.to_string();
+                if store
+                    .get(&storage::keys::systemstore::CollectionKey::new(&id).bytes())
+                    .await?
+                    .is_some()
+                {
+                    existing.insert(id);
+                }
+            }
+            drop(store);
+            txn.discard()?;
+        }
         let definitions = std::mem::take(&mut self.definitions);
         let names: Vec<(String, Cid)> = self
             .versions
@@ -778,11 +796,6 @@ impl Restore {
             .map_err(BackupError::from)?;
         drop(definitions);
         let versions = std::mem::take(&mut self.versions);
-        self.materialized_views = versions
-            .iter()
-            .filter(|v| v.active && v.is_materialized && !v.is_embedded_only)
-            .map(|v| v.version_id.to_string())
-            .collect();
         self.branchable = versions
             .iter()
             .filter(|version| version.branchable)
@@ -793,7 +806,7 @@ impl Restore {
         let header = self
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
-        let transforms = state::relate(&self.caller, &self.database, &versions).await?;
+        let transforms = state::relate(&self.caller, &self.database, &versions, &existing).await?;
         state::register_view_transforms(
             &self.database,
             self.blockstore.as_ref(),
@@ -801,14 +814,15 @@ impl Restore {
             &transforms,
         )
         .await?;
-        state::activate(
+        self.materialized_views = state::activate(
             &self.caller,
             &self.database,
             header,
             &self.context,
             &versions,
         )
-        .await
+        .await?;
+        Ok(())
     }
 
     /// Ends the prelude and the lenses, if they have not ended: the lens
