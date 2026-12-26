@@ -113,3 +113,7 @@ pub fn reads(request: &str, expected: serde_json::Value) -> Request {
         ..Default::default()
     }
 }
+
+/// A cut value that still fits, in base64, in the one argument the CLI's update
+/// takes it as: Linux caps an argument at 128 KiB.
+pub const LARGE_UPDATE: usize = 80 * 1024;

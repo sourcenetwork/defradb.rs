@@ -87,26 +87,16 @@ impl DocFetcher for DbDocFetcher {
     async fn blob_bytes(
         &self,
         request: &query::fetcher::BlobRequest,
-    ) -> std::result::Result<Vec<u8>, query::fetcher::BlobReadError> {
-        self.shared_txn()
-            .map_err(|error| {
-                query::fetcher::BlobReadError::Storage(storage::Error::Other(error.to_string()))
-            })?
-            .blob_bytes(request)
-            .await
+    ) -> query::error::Result<query::fetcher::BlobHeld<Vec<u8>>> {
+        self.shared_txn()?.blob_bytes(request).await
     }
 
     async fn blob_local(
         &self,
         doc_id: &str,
         source: &query::fetcher::BlobSource,
-    ) -> std::result::Result<bool, query::fetcher::BlobReadError> {
-        self.shared_txn()
-            .map_err(|error| {
-                query::fetcher::BlobReadError::Storage(storage::Error::Other(error.to_string()))
-            })?
-            .blob_local(doc_id, source)
-            .await
+    ) -> query::error::Result<bool> {
+        self.shared_txn()?.blob_local(doc_id, source).await
     }
 
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {

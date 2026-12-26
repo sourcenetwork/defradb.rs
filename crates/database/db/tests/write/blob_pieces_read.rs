@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use db::{DbCollectionProvider, LensedAutoCommitFetcher, DB};
 use defra_core::RequestContext;
-use query::fetcher::{BlobMissing, BlobReadError, BlobRequest, BlobSource, DocFetcher};
+use query::fetcher::{BlobHeld, BlobMissing, BlobRequest, BlobSource, DocFetcher};
 use query::{QueryExecutor, QueryLimits, QueryRequest};
 use serde_json::Value;
 use storage::corekv::{IterOptions, Iterator as _, Store};
@@ -769,19 +769,20 @@ fn bytes_the_store_lost_are_named_so_they_can_be_fetched_again() {
         };
 
         assert!(drop_keys(&db, b"f").await > 0);
-        let error = fetcher.blob_bytes(&head).await.unwrap_err();
-        assert!(
-            matches!(&error, BlobReadError::NotHere(BlobMissing::Pieces(places)) if places == &[0]),
-            "{error:?}"
+        assert_eq!(
+            fetcher.blob_bytes(&head).await.unwrap(),
+            BlobHeld::NotHere(BlobMissing::Pieces(vec![0]))
         );
         store.put_piece_for(&id, root, first, &piece).await.unwrap();
-        assert_eq!(fetcher.blob_bytes(&head).await.unwrap(), audio[10..30]);
+        assert_eq!(
+            fetcher.blob_bytes(&head).await.unwrap(),
+            BlobHeld::Here(audio[10..30].to_vec())
+        );
 
         assert!(drop_keys(&db, b"l").await > 0);
-        let error = fetcher.blob_bytes(&head).await.unwrap_err();
-        assert!(
-            matches!(&error, BlobReadError::NotHere(BlobMissing::List)),
-            "{error:?}"
+        assert_eq!(
+            fetcher.blob_bytes(&head).await.unwrap(),
+            BlobHeld::NotHere(BlobMissing::List)
         );
     })
     .unwrap()

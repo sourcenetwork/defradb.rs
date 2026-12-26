@@ -10,7 +10,7 @@ use defra_core::{ListRoot, PieceHash, PieceList};
 use futures::FutureExt;
 use p2p::piece_fetch::{End, FetchId, Limits, Outcome, PieceFetches, PieceKey, ReadId, Step};
 use p2p::rt::time::timeout;
-use p2p::rt::{mpsc, oneshot, select, AbortHandle, JoinSet};
+use p2p::rt::{mpsc, oneshot, select};
 use p2p::transport::PeerId;
 use rapidhash::RapidHashMap;
 use storage::stores::piece_layout::CAP;
@@ -44,6 +44,7 @@ pub(super) struct Start {
 
 /// Runs every fetch of the node until its senders are gone or the task is stopped.
 pub(super) async fn run(
+    edge: edge::Edge,
     link: Arc<dyn PeerLink>,
     db: Weak<db::DB>,
     patience: Duration,
@@ -51,8 +52,9 @@ pub(super) async fn run(
 ) {
     let mut fetches = PieceFetches::new(Limits::default());
     let mut waiting: RapidHashMap<ReadId, oneshot::Sender<End>> = RapidHashMap::default();
-    let mut running: RapidHashMap<FetchId, AbortHandle> = RapidHashMap::default();
-    let mut requests = JoinSet::new();
+    // Dropping a sender stops its fetch.
+    let mut running: RapidHashMap<FetchId, oneshot::Sender<()>> = RapidHashMap::default();
+    let mut requests = edge::TaskSet::new(edge);
     loop {
         if requests.is_empty() {
             let Some(start) = starts.recv().await else {
@@ -66,8 +68,7 @@ pub(super) async fn run(
                     None => return,
                 },
                 joined = requests.join_next() => {
-                    // Only an aborted request ends without an outcome.
-                    if let Some(Ok((fetch, outcome))) = joined {
+                    if let Some(Ok(Some((fetch, outcome)))) = joined {
                         running.remove(&fetch);
                         fetches.finished(fetch, outcome);
                     }
@@ -93,16 +94,19 @@ pub(super) async fn run(
                 } => {
                     let link = Arc::clone(&link);
                     let db = db.clone();
-                    let handle = requests.spawn(async move {
-                        let outcome = bring(link, db, patience, peer, request).await;
-                        (fetch, outcome)
+                    let (stop, stopped) = oneshot::channel();
+                    requests.spawn(async move {
+                        select! {
+                            _ = stopped => None,
+                            outcome = bring(link, db, patience, peer, request) => {
+                                Some((fetch, outcome))
+                            }
+                        }
                     });
-                    running.insert(fetch, handle);
+                    running.insert(fetch, stop);
                 }
                 Step::Abort(fetch) => {
-                    if let Some(handle) = running.remove(&fetch) {
-                        handle.abort();
-                    }
+                    running.remove(&fetch);
                 }
                 Step::Ended { read, end } => {
                     if let Some(ended) = waiting.remove(&read) {

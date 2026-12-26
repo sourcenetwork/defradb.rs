@@ -693,19 +693,19 @@ impl DbTxn {
     pub(crate) async fn blob_bytes(
         &self,
         request: &query::fetcher::BlobRequest,
-    ) -> std::result::Result<Vec<u8>, query::fetcher::BlobReadError> {
+    ) -> query::error::Result<query::fetcher::BlobHeld<Vec<u8>>> {
         let Some(store) = self.store.as_ref() else {
-            return Err(query::fetcher::BlobReadError::Storage(
-                storage::Error::Other("this transaction cannot read Blob pieces".to_string()),
+            return Err(query::error::QueryError::execution(
+                "this transaction cannot read Blob pieces",
             ));
         };
         let pieces = storage::stores::piece_store::PieceStore::from_dyn(
             (**store).clone(),
             storage::corekv::RetryOptions::new(1),
         )?;
-        let systemstore = self.systemstore().map_err(|error| {
-            query::fetcher::BlobReadError::Storage(storage::Error::Other(error.to_string()))
-        })?;
+        let systemstore = self
+            .systemstore()
+            .map_err(|error| crate::error::storage_query_error(error, "read blob"))?;
         crate::read::blob::owned_bytes(&systemstore, &pieces, request).await
     }
 
@@ -714,19 +714,19 @@ impl DbTxn {
         &self,
         doc_id: &str,
         source: &query::fetcher::BlobSource,
-    ) -> std::result::Result<bool, query::fetcher::BlobReadError> {
+    ) -> query::error::Result<bool> {
         let Some(store) = self.store.as_ref() else {
-            return Err(query::fetcher::BlobReadError::Storage(
-                storage::Error::Other("this transaction cannot read Blob pieces".to_string()),
+            return Err(query::error::QueryError::execution(
+                "this transaction cannot read Blob pieces",
             ));
         };
         let pieces = storage::stores::piece_store::PieceStore::from_dyn(
             (**store).clone(),
             storage::corekv::RetryOptions::new(1),
         )?;
-        let systemstore = self.systemstore().map_err(|error| {
-            query::fetcher::BlobReadError::Storage(storage::Error::Other(error.to_string()))
-        })?;
+        let systemstore = self
+            .systemstore()
+            .map_err(|error| crate::error::storage_query_error(error, "read blob"))?;
         crate::read::blob::holds_all(&systemstore, &pieces, source.root(), doc_id).await
     }
 

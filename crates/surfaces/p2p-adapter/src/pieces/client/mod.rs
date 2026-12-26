@@ -28,6 +28,7 @@ pub(crate) struct PieceSupply {
 impl PieceSupply {
     /// The supply, and the task that must run for it to answer.
     pub(crate) fn new(
+        edge: edge::Edge,
         link: Arc<dyn PeerLink>,
         db: &Arc<db::DB>,
         merges: &Arc<db::merge::DbMergeHandler>,
@@ -40,7 +41,7 @@ impl PieceSupply {
             merges: Arc::downgrade(merges),
             starts,
         });
-        let task = fetching::run(link, Arc::downgrade(db), patience, ends);
+        let task = fetching::run(edge, link, Arc::downgrade(db), patience, ends);
         (supply, task)
     }
 

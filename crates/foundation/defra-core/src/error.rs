@@ -94,6 +94,11 @@ pub enum Error {
     #[error("invalid CID: {0}")]
     Cid(#[from] cid::Error),
 
+    /// A Blob whose bytes are not the value its `{hash, size}` names, or whose
+    /// map is no Blob's: what a peer's block can claim.
+    #[error("blob value: {0}")]
+    Blob(#[from] crate::blob::BlobValueError),
+
     /// CRDT merge errors
     #[error("merge error: {0}")]
     MergeError(String),

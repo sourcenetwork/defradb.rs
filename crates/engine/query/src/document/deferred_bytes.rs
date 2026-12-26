@@ -10,7 +10,7 @@ use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
 use crate::fetcher::{
-    BlobFetch, BlobFetched, BlobMissing, BlobReadError, BlobRequest, BlobSource, DocFetcher,
+    BlobFetch, BlobFetched, BlobHeld, BlobMissing, BlobRequest, BlobSource, DocFetcher,
 };
 use crate::prepared::PreparedInputMemo;
 
@@ -183,17 +183,20 @@ async fn answer(
     deferred: &Deferred,
     inputs: Option<&PreparedInputMemo>,
 ) -> Result<JsonValue> {
-    let refused = |source: storage::Error| QueryError::BlobPieceRead {
-        field: deferred.field.clone(),
-        source,
+    let refused = |error: QueryError| match error {
+        QueryError::Storage(source) => QueryError::BlobPieceRead {
+            field: deferred.field.clone(),
+            source,
+        },
+        error => error,
     };
     let source = BlobSource::parse(&deferred.source, deferred.sealed).map_err(refused)?;
     match deferred.ask {
-        Ask::Local => match fetcher.blob_local(&deferred.doc_id, &source).await {
-            Ok(local) => Ok(JsonValue::Bool(local)),
-            Err(BlobReadError::Storage(error)) => Err(refused(error)),
-            Err(other) => Err(refused(storage::Error::Other(other.to_string()))),
-        },
+        Ask::Local => fetcher
+            .blob_local(&deferred.doc_id, &source)
+            .await
+            .map(JsonValue::Bool)
+            .map_err(refused),
         Ask::Bytes { start, end } => {
             let request = BlobRequest {
                 doc_id: deferred.doc_id.clone(),
@@ -201,18 +204,14 @@ async fn answer(
                 offset: start,
                 len: end - start,
             };
-            let bytes = fetcher
-                .blob_bytes(&request)
-                .await
-                .map_err(|error| match error {
-                    BlobReadError::NotHere(missing) => {
-                        not_here(deferred, (start, end), missing, inputs)
-                    }
-                    BlobReadError::Storage(source) => refused(source),
-                })?;
-            Ok(JsonValue::String(
-                base64::engine::general_purpose::STANDARD.encode(&bytes),
-            ))
+            match fetcher.blob_bytes(&request).await.map_err(refused)? {
+                BlobHeld::Here(bytes) => Ok(JsonValue::String(
+                    base64::engine::general_purpose::STANDARD.encode(&bytes),
+                )),
+                BlobHeld::NotHere(missing) => {
+                    Err(not_here(deferred, (start, end), missing, inputs))
+                }
+            }
         }
     }
 }

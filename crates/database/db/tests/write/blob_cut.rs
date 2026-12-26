@@ -5,7 +5,9 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use crypto::{Key, PrivateKey};
 use db::{AutoCommitMutator, DB};
+use defra_core::signing::{SigningConfig, SigningKeyType};
 use defra_core::{BlobValue, CrdtDelta, RequestContext};
 use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
@@ -153,6 +155,41 @@ fn a_blob_over_the_inline_limit_stores_pieces_and_a_list() {
         let lists = keys_with_prefix(&db, b"l").await;
         assert_eq!(lists.len(), 1, "the list is stored once");
         assert!(lists[0].ends_with(&root.to_cid().to_bytes()));
+    })
+    .unwrap();
+}
+
+#[test]
+fn blocks_signed_before_the_write_name_the_pieces() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let key = crypto::generate_ed25519().unwrap();
+        let public_key = key.public_key();
+        let context = RequestContext::default().with_signing(Some(SigningConfig {
+            key_type: SigningKeyType::Ed25519,
+            private_key_bytes: key.raw_owned(),
+            public_key_bytes: public_key.raw_owned(),
+            public_key_hex: hex::encode(public_key.raw()),
+            remote_signer: None,
+            signing_authorization: None,
+        }));
+        let mut doc = Document::new(parsed(SDL));
+        doc.set("audio", NormalValue::Blob(BlobValue::inline(bytes(LARGE))))
+            .unwrap();
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+        let prepared = mutator
+            .prepare_write_as(&context, "Recording", doc, None)
+            .await
+            .unwrap();
+        let doc_id = mutator
+            .create_as(&context, "Recording", prepared)
+            .await
+            .unwrap()
+            .doc_id;
+
+        let (blob, keys) = audio_field(&db, &doc_id).await;
+        assert_eq!(keys, ["hash", "size", "pieces"]);
+        assert!(blob.pieces_root().is_some());
     })
     .unwrap();
 }

@@ -62,5 +62,5 @@ async fn read_reply(recv: &mut ProtocolRecvStream, limit: usize) -> Result<Piece
             .await
             .map_err(Error::Stream)?;
     }
-    PieceReply::decode(&body)
+    Ok(PieceReply::decode(&body)?)
 }

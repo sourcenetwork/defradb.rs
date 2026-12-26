@@ -24,15 +24,11 @@ impl DocFetcher for PreparationFetcher<'_> {
     async fn blob_bytes(
         &self,
         request: &crate::fetcher::BlobRequest,
-    ) -> std::result::Result<Vec<u8>, crate::fetcher::BlobReadError> {
+    ) -> Result<crate::fetcher::BlobHeld<Vec<u8>>> {
         self.base.blob_bytes(request).await
     }
 
-    async fn blob_local(
-        &self,
-        doc_id: &str,
-        source: &crate::fetcher::BlobSource,
-    ) -> std::result::Result<bool, crate::fetcher::BlobReadError> {
+    async fn blob_local(&self, doc_id: &str, source: &crate::fetcher::BlobSource) -> Result<bool> {
         self.base.blob_local(doc_id, source).await
     }
 

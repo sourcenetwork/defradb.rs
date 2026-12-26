@@ -360,7 +360,7 @@ pub fn cbor_to_normal_value(value: ciborium::Value) -> Result<NormalValue> {
     // a CID and a length. A map that is no Blob's falls through to the JSON arm.
     match defra_core::BlobValue::from_value(&value) {
         Some(Ok(blob)) => return Ok(NormalValue::Blob(blob)),
-        Some(Err(error)) => return Err(Error::Blob(error)),
+        Some(Err(error)) => return Err(error.into()),
         None => {}
     }
 
