@@ -550,7 +550,12 @@ impl<'a> Positions<'a> {
         kind: &'collection FieldKind,
         collection: &'collection CollectionVersion,
     ) -> Option<(&'collection str, bool)> {
-        self.relation_names.target(collection, kind)
+        match kind {
+            FieldKind::Relation { .. } | FieldKind::SelfRef { .. } => {
+                self.relation_names.target(collection, kind)
+            }
+            _ => None,
+        }
     }
 
     fn input_field(&self, input: &str, field: &str) -> Option<String> {
@@ -725,6 +730,17 @@ impl<'a, 'document, 'source> Walk<'a, 'document, 'source> {
                 }
             }
             return Ok(());
+        }
+        if argument == "includeDeprecated" && expected == "Boolean!" {
+            if let Value::Variable(name) = value {
+                if self
+                    .variables
+                    .iter()
+                    .any(|var| var.name == *name && type_name(&var.var_type) == "Boolean")
+                {
+                    return Ok(());
+                }
+            }
         }
         self.value(value, expected)
     }

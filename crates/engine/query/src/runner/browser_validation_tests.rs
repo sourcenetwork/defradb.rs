@@ -66,7 +66,7 @@ fn unselected_meta_fields_validate_variable_positions() {
             assert_eq!(result.errors[0].message, message);
         }
         let result = runner.execute(QueryRequest::new(
-            r#"query A { __typename } query B($name: String!, $deprecated: Boolean!, $skip: Boolean!) {
+            r#"query A { __typename } query B($name: String!, $deprecated: Boolean, $skip: Boolean!) {
                 __type(name: $name) { fields(includeDeprecated: $deprecated) { name @skip(if: $skip) } }
             }"#,
         ).with_operation_name("A")).await;
@@ -747,6 +747,32 @@ fn unmodeled_roots_are_refused_as_natively() {
             .await;
         assert!(result.errors.is_empty(), "{result:?}");
         assert_eq!(result.data, Some(json!({"__typename": "Query"})));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn empty_operation_name_and_supplied_variables_follow_the_declaration() {
+    workers::block_on(async {
+        let runner = runner();
+        let result = runner
+            .execute(QueryRequest::new("{ __typename }").with_operation_name(""))
+            .await;
+        assert_eq!(
+            result.data,
+            Some(json!({"__typename":"Query"})),
+            "{result:?}"
+        );
+        for value in [Value::Null, json!("bad")] {
+            let result = runner
+                .execute(
+                    QueryRequest::new("query($x: Int!) { __typename User(limit: $x) { name } }")
+                        .with_variables(json!({"x":value})),
+                )
+                .await;
+            assert!(result.has_errors(), "{result:?}");
+        }
     })
     .unwrap();
 }

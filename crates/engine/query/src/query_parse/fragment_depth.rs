@@ -70,10 +70,7 @@ fn summarize<'document>(
         for selection in &selections.items {
             match selection {
                 Selection::Field(field) => {
-                    // The cursor parser checks its flattened wrapper and children on separate paths.
-                    if count_inline || field.name != "_cursor" {
-                        pending.push((&field.selection_set, depth));
-                    }
+                    pending.push((&field.selection_set, depth));
                 }
                 Selection::InlineFragment(fragment) => {
                     pending.push((

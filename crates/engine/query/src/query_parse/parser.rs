@@ -720,7 +720,9 @@ pub(super) fn parse_operation_document(
         return Ok(ParsedOperation::Introspection {
             query: query.to_string(),
             variables: variables.cloned(),
-            operation_name: operation_name.map(str::to_string),
+            operation_name: operation_name
+                .filter(|name| !name.is_empty())
+                .map(str::to_string),
         });
     }
 

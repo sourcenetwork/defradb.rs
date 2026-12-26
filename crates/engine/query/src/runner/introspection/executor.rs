@@ -140,6 +140,12 @@ pub(crate) fn execute_introspection_query(
         if let Some(variables) = variables.filter(|_| is_selected) {
             for (name, resolved) in &mut resolved_vars {
                 if let Some(value) = variables.get(*name) {
+                    if !accepts_variable(schema, &resolved.ty, value) {
+                        return Err(QueryError::introspection(format!(
+                            "Variable \"${name}\" has an invalid value for type \"{}\".",
+                            resolved.ty.to_graphql_string()
+                        )));
+                    }
                     resolved.value = Some(value.clone());
                 }
             }
@@ -266,6 +272,41 @@ fn type_ref_is_subtype(actual: &TypeRef, expected: &TypeRef) -> bool {
         (TypeRef::List(a), TypeRef::List(e)) => type_ref_is_subtype(a, e),
         (TypeRef::Named(a), TypeRef::Named(e)) => a == e,
         _ => false,
+    }
+}
+
+fn accepts_variable(schema: &IntrospectionSchema, ty: &TypeRef, value: &JsonValue) -> bool {
+    match ty {
+        TypeRef::NonNull(inner) => !value.is_null() && accepts_variable(schema, inner, value),
+        _ if value.is_null() => true,
+        TypeRef::List(inner) => match value {
+            JsonValue::Array(items) => items
+                .iter()
+                .all(|item| accepts_variable(schema, inner, item)),
+            _ => accepts_variable(schema, inner, value),
+        },
+        TypeRef::Named(name) => match schema.get_type(name) {
+            Some(TypeDef::Scalar(_)) => match name.as_str() {
+                TypeRef::BOOLEAN => value.is_boolean(),
+                TypeRef::STRING => value.is_string(),
+                TypeRef::INT => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
+                TypeRef::FLOAT | "Float32" | "Float64" => value.is_number(),
+                TypeRef::ID => value.is_string() || value.is_i64() || value.is_u64(),
+                _ => true,
+            },
+            Some(TypeDef::Enum(def)) => value.as_str().is_some_and(|s| def.contains_value(s)),
+            Some(TypeDef::InputObject(def)) => value.as_object().is_some_and(|entries| {
+                entries.iter().all(|(key, v)| {
+                    def.input_field(key)
+                        .is_some_and(|field| accepts_variable(schema, &field.ty, v))
+                }) && def.input_fields.iter().all(|field| {
+                    !matches!(field.ty, TypeRef::NonNull(_))
+                        || field.default_value.is_some()
+                        || entries.contains_key(&field.name)
+                })
+            }),
+            _ => false,
+        },
     }
 }
 
