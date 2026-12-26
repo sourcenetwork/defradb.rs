@@ -9,8 +9,8 @@
 //!
 //! All endpoints enforce NAC permissions when NAC is enabled.
 
-use crate::error::{http_error_from_backend_message, peer_refused, HttpError};
-use crate::router::{peer, P2PError};
+use crate::error::HttpError;
+use crate::router::P2PError;
 
 mod collections;
 mod documents;
@@ -18,33 +18,13 @@ mod manage;
 mod peers;
 mod replicators;
 
-fn map_p2p_bad_request(error: P2PError) -> HttpError {
-    match error {
-        cause @ P2PError::Peer(_) => peer_refused(cause),
-        P2PError::InvalidInput(message) => http_error_from_backend_message(message),
-        P2PError::NotFound(message) => HttpError::NotFound(message),
-        P2PError::Unauthorized(message) => HttpError::Unauthorized(message),
-        P2PError::Unsupported(message) => HttpError::NotImplemented(message),
-        P2PError::Transport(message) => http_error_from_backend_message(message),
-        P2PError::Internal(message) => HttpError::Internal(message),
-        cause => HttpError::Peer(cause),
-    }
-}
-
 fn map_p2p_internal(error: P2PError) -> HttpError {
     HttpError::P2pInternal(error)
 }
 
-/// A refused sync: an adapter refusal, or a refusal before the adapter, by
-/// the status its message names.
+/// A refused sync, by the kind of the adapter's own failure.
 fn sync_refused(error: P2PError) -> HttpError {
-    match error {
-        P2PError::Peer(cause) => match *cause {
-            peer::Error::Refused(error) => map_p2p_internal(error),
-            _ => peer_refused(P2PError::Peer(cause)),
-        },
-        error => map_p2p_internal(error),
-    }
+    map_p2p_internal(defra_p2p_adapter::answer::sync_cause(error))
 }
 
 pub use collections::{
@@ -54,7 +34,7 @@ pub use documents::{add_documents, list_documents, remove_documents, sync_docume
 pub use manage::{manage, manage_query};
 pub use peers::{
     active_peers, connect, disconnect, get_info, get_shareable_address, peer_details, sync_status,
-    P2pInfoResponse, ShareableAddressResponse,
+    P2pInfoResponse,
 };
 pub use replicators::{
     add_replicator, list_replicators, remove_replicator, ReplicatorDeleteRequest, ReplicatorRequest,
