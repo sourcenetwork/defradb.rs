@@ -766,6 +766,7 @@ impl DB {
         // keeping its index is rebuilt whole (`proofs/tla/DeferredIndexMode.tla`).
         self.migrate_index_format().await?;
         self.resume_index_drops().await?;
+        crate::docid::backfill::run(self).await?;
         // Interrupted backfills resume once the database is up
         // (DB::start_resumed_index_backfills): an open that waited for them
         // would wait on a build held at a gate only its caller can open.

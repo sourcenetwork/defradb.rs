@@ -203,6 +203,21 @@ impl DocFetcher for FetcherWrapper {
             })
     }
 
+    async fn count_all_live(&self, collection_name: &str) -> Result<Option<u64>> {
+        self.get_fetcher()
+            .count_all_live(collection_name)
+            .await
+            .map_err(|e| {
+                planner_read_error(
+                    format!(
+                        "fetcher error during planner execution for collection '{collection_name}' \
+                         (count_all_live)"
+                    ),
+                    e,
+                )
+            })
+    }
+
     fn set_scans_validated(&self, validated: bool) {
         self.get_fetcher().set_scans_validated(validated);
     }

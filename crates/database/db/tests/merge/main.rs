@@ -89,6 +89,7 @@ mod signature_blocks;
 mod single_root_batch;
 mod synced_binding_guard;
 mod synced_definition_cache;
+mod synced_docid_bitmap;
 mod text_merge;
 mod update_journal;
 mod vector_codes_only;

@@ -129,6 +129,7 @@ mod sync {
     }
     mod collection_version {
         mod branchable_definition;
+        mod docid_bitmap;
         mod field_mutation;
         mod migration_transform;
         mod patch;

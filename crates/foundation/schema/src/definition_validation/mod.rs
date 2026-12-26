@@ -119,6 +119,7 @@ const UPDATE_VALIDATORS: &[Validator] = &[
     validate_source_belongs_to_host,
     validate_branchable_not_mutated,
     validate_chunks_not_modified,
+    validate_docid_bitmap_consistent,
     validate_pieces_not_modified,
     // A version a patch makes can add a `Blob`, and nothing in the SDL ran
     // for it, so the rules are checked on the new version itself too.

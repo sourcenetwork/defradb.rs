@@ -147,7 +147,7 @@ const fn family(start: &'static [u8], entity: &'static [Part], class: Class) -> 
 /// stable as a key grows: a key still shorter than one of the longer starts
 /// falls to the shorter family, which names no entity in so few bytes (`b`
 /// names none, and `d/` needs six).
-static FAMILIES: [Family; 26] = [
+static FAMILIES: [Family; 28] = [
     // Block merge markers: decision keys, not blocks.
     family(b"bm", &[], Class::Ordinary),
     // Blocks, keyed by the CID of their bytes (`keys::BlockstoreKey`).
@@ -211,6 +211,11 @@ static FAMILIES: [Family; 26] = [
         Class::Ordinary,
     ),
     family(b"/index/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
+    // One collection's DocID bitmap, written only by blind merges and read
+    // without parts when a count decides nothing.
+    family(b"d/docid-bitmap/", &[Part::Uvarint], Class::Ordinary),
+    // The marker that says one collection's DocID bitmap was rebuilt at open.
+    family(b"d/docid-bitmap-built/", &[Part::Uvarint], Class::Ordinary),
     // One collection's field values of one instance (`keys::DataStoreKey`).
     family(b"d/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
     // One ACP object's relationship tuples, under their policy

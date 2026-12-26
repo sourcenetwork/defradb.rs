@@ -357,6 +357,14 @@ impl DocFetcher for ScopedFetcher {
         self.inner.get_all(collection_name).await
     }
 
+    /// Forwarded through the same decision `get_all` takes: the bitmap count
+    /// reads no rows to check, so the collection the walk decided is the only
+    /// thing standing between an unauthorized caller and its answer.
+    async fn count_all_live(&self, collection_name: &str) -> Result<Option<u64>> {
+        self.allowed(collection_name)?;
+        self.inner.count_all_live(collection_name).await
+    }
+
     async fn get_all_projected(
         &self,
         collection_name: &str,

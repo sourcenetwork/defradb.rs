@@ -156,6 +156,7 @@ impl DeleteCollection {
             crate::database::action::retire_view_refresh(&systemstore, schema).await?;
         } else {
             version::retire_collection_root(&systemstore, collection_id).await?;
+            crate::docid::bitmap::disable(datastore, schema.resolved_root_id()).await?;
             if let Some(auth) = &self.auth {
                 auth.clear_relations_in_txn(txn.acpstore(), std::slice::from_ref(collection_id))
                     .await?;

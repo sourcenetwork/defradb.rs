@@ -33,6 +33,7 @@ pub const KNOWN_TYPE_DIRECTIVES: &[&str] = &[
     "policy",
     "governed",
     "retention",
+    "docIDBitmap",
 ];
 
 /// Known arguments for each directive
@@ -59,6 +60,7 @@ pub fn known_directive_arguments(directive_name: &str) -> &'static [&'static str
         "policy" => &["id", "resource", "relation"],
         "governed" => &["root"],
         "retention" => &["maxDepth"],
+        "docIDBitmap" => &[],
         "embedding" => &[
             "provider",
             "model",

@@ -1280,6 +1280,10 @@ impl DeleteVersions {
             let removal: &mut Removal = removals.entry(collection_id).or_default();
             if !removal.checked && (version.is_active || retired_ids.contains(collection_id)) {
                 ensure_collection_empty(&txn.datastore, version).await?;
+                if retired_ids.contains(collection_id) {
+                    crate::docid::bitmap::disable(&txn.datastore, version.resolved_root_id())
+                        .await?;
+                }
                 removal.checked = true;
             }
         }

@@ -1,0 +1,164 @@
+//! The node-local `@docIDBitmap` flag a synced definition takes from its root.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use blockstore::{Blockstore, DefraBlockstore};
+use cid::Cid;
+use db::{database::DB, merge::merge_handler::DbMergeHandler};
+use defra_core::block::{
+    Block, CollectionDefinitionDeltaPayload, CrdtDelta, DAGLink, FieldDefinitionDeltaPayload,
+};
+use defra_core::merge::{BlockMetadata, MergeOutcome};
+use defra_core::RequestContext;
+use storage::RegolithStore;
+
+const SDL: &str = "type Users @docIDBitmap { name: String }";
+
+/// Clears the flag when the merge loads a field block, which is after it read
+/// the predecessor and before it opens its write transaction.
+struct ClearsFlagOnRead<B> {
+    inner: Arc<B>,
+    db: Arc<DB>,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl<B> Blockstore for ClearsFlagOnRead<B>
+where
+    B: Blockstore,
+{
+    async fn get(&self, cid: &Cid) -> blockstore::Result<Option<bytes::Bytes>> {
+        patch(
+            &self.db,
+            r#"[{"op":"replace","path":"/Users/DocIDBitmap","value":false}]"#,
+        )
+        .await;
+        self.inner.get(cid).await
+    }
+
+    async fn put(&self, cid: &Cid, data: &[u8]) -> blockstore::Result<()> {
+        self.inner.put(cid, data).await
+    }
+
+    async fn put_many(&self, blocks: &[(&Cid, &[u8])]) -> blockstore::Result<()> {
+        self.inner.put_many(blocks).await
+    }
+
+    async fn has(&self, cid: &Cid) -> blockstore::Result<bool> {
+        self.inner.has(cid).await
+    }
+
+    async fn delete(&self, cid: &Cid) -> blockstore::Result<()> {
+        self.inner.delete(cid).await
+    }
+
+    async fn get_size(&self, cid: &Cid) -> blockstore::Result<Option<usize>> {
+        self.inner.get_size(cid).await
+    }
+
+    async fn all_cids(&self) -> blockstore::Result<Vec<Cid>> {
+        self.inner.all_cids().await
+    }
+
+    fn hash_on_read(&self, enabled: bool) {
+        self.inner.hash_on_read(enabled);
+    }
+
+    async fn is_merged(&self, cid: &Cid) -> blockstore::Result<bool> {
+        self.inner.is_merged(cid).await
+    }
+
+    async fn mark_as_merged(&self, cid: &Cid) -> blockstore::Result<()> {
+        self.inner.mark_as_merged(cid).await
+    }
+
+    async fn mark_batch_as_merged(&self, cids: &[Cid]) -> blockstore::Result<()> {
+        self.inner.mark_batch_as_merged(cids).await
+    }
+
+    async fn get_unmerged(&self) -> blockstore::Result<Vec<Cid>> {
+        self.inner.get_unmerged().await
+    }
+}
+
+async fn patch(db: &Arc<DB>, patch: &str) {
+    db.patch_collection(&RequestContext::ambient(), patch, None)
+        .await
+        .unwrap();
+}
+
+async fn flags(db: &DB) -> Vec<bool> {
+    db.get_all_collection_versions()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|version| version.name == "Users")
+        .map(|version| version.docid_bitmap)
+        .collect()
+}
+
+/// Refused if two versions of the root disagree on the flag.
+async fn assert_a_later_patch_is_accepted(db: &Arc<DB>) {
+    patch(
+        db,
+        r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"size","Kind":"Int"}}]"#,
+    )
+    .await;
+}
+
+#[test]
+#[mantra_macros::req_test("defra.docid_bitmap.sync")]
+fn a_flag_cleared_during_a_definition_merge_holds_for_the_synced_version() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&RequestContext::ambient(), SDL)
+            .await
+            .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store, false));
+        let field = Block::new(
+            CrdtDelta::FieldDefinition(
+                FieldDefinitionDeltaPayload::new(1)
+                    .with_name("age")
+                    .with_scalar_kind(4),
+            ),
+            vec![],
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        blocks
+            .put(&field_cid, &field.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let held = db.get_collection("Users").unwrap().unwrap();
+        let payload = CollectionDefinitionDeltaPayload::new(2);
+        let definition = Block::new(
+            CrdtDelta::CollectionDefinition(Box::new(payload.clone())),
+            vec![held.version_id().parse().unwrap()],
+            vec![DAGLink::new("age", field_cid)],
+        );
+        let handler = DbMergeHandler::new(
+            db.clone(),
+            Arc::new(ClearsFlagOnRead {
+                inner: blocks,
+                db: db.clone(),
+            }),
+        );
+
+        let outcome = handler
+            .process_collection_definition_delta(
+                &definition.generate_cid().unwrap(),
+                &definition,
+                &payload,
+                &BlockMetadata::normal("", "", "peer", None, false),
+            )
+            .await
+            .unwrap();
+
+        assert!(matches!(outcome, MergeOutcome::Merged), "{outcome:?}");
+        assert_eq!(flags(&db).await, [false, false]);
+        assert_a_later_patch_is_accepted(&db).await;
+    })
+    .unwrap()
+}

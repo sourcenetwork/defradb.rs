@@ -393,6 +393,12 @@ impl crate::database::DB {
         if new_schema.is_active {
             old_schema_inactive.is_active = false;
         }
+        // The root's versions must agree on `@docIDBitmap`, and the patch has
+        // already propagated its value to every version it changed. The old
+        // record here is the pre-patch one, so a patch that sets the flag and
+        // changes a field in the same call would otherwise persist an old
+        // version still carrying the old value.
+        old_schema_inactive.docid_bitmap = new_schema.docid_bitmap;
 
         tracing::info!(
             collection = %collection_name,
