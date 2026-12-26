@@ -398,7 +398,9 @@ impl DbMergeHandler {
                         gated && (!hook.supports_transactions() || !hook.uses_replicator_bypass())
                     }) {
                         let outcome = if hook.uses_replicator_bypass() {
-                            if metadata.allows_explicit_replay_for(collection.collection_id()) {
+                            if collection.schema().policy.is_none()
+                                || metadata.allows_explicit_replay_for(collection.collection_id())
+                            {
                                 None
                             } else {
                                 self.prepare_grant_fallback(
@@ -671,6 +673,8 @@ impl DbMergeHandler {
         collection_lookup: Option<Collection>,
         replica: ReplicaStep,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        let mut checked = metadata.clone();
+        let metadata = &mut checked;
         let merged_composite_generation = self.db.merged_composite_generation();
         let txn = self.db.new_txn(false).await?;
         {
@@ -1342,6 +1346,8 @@ impl DbMergeHandler {
         replica: ReplicaStep,
         reads: &mut super::block_reads::BlockReads,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        let mut checked = metadata.clone();
+        let metadata = &mut checked;
         if let Some(outcome) = self
             .check_replicator_grant(
                 systemstore,
