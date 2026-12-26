@@ -104,6 +104,15 @@ impl DbTransactionRegistry {
         }
     }
 
+    /// Refuses a request that requires node access control while it is off,
+    /// before a call about a transaction that asks for no permission.
+    async fn require_node_acp(&self, context: &RequestContext) -> query::Result<()> {
+        self.db
+            .require_node_acp(context)
+            .await
+            .map_err(operation_error)
+    }
+
     /// A commit the owner could not take: `transaction not found`, with what
     /// the registry retains about the transaction. Only a retained abort says
     /// nothing committed; anything else (a commit retained, nothing retained,
@@ -142,10 +151,12 @@ impl DbTransactionRegistry {
     where
         T: MaybeSend + 'static,
     {
+        self.require_node_acp(context).await?;
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
         let scope = context.clone();
+        let db = self.db.clone();
         let queued = Instant::now();
         self.owners()
             .map_err(|error| unavailable(error, handle))?
@@ -153,7 +164,13 @@ impl DbTransactionRegistry {
                 Box::pin(async move {
                     report_slow_phase("run", "queue", queued);
                     let started = Instant::now();
-                    let ran = scope.mirror(within(timeout, job(owned))).await;
+                    let ran = scope
+                        .mirror(within(timeout, async {
+                            serve(&db, &scope, owned).await?;
+                            Ok(job(owned).await)
+                        }))
+                        .await
+                        .and_then(|ran| ran);
                     report_slow_phase("run", "execute", started);
                     owned.after_request();
                     ran
@@ -180,6 +197,7 @@ impl DbTransactionRegistry {
             .run_anywhere("txn.read", move || async move {
                 report_slow_phase("read", "queue", queued);
                 let started = Instant::now();
+                let request = scope.clone();
                 let result = scope
                     .mirror(async move {
                         let txn = db
@@ -187,9 +205,13 @@ impl DbTransactionRegistry {
                             .await
                             .map_err(crate::error::transaction_error)?;
                         // A snapshot of its own, never registered: no ID names it.
-                        let mut owned = OwnedTxn::new(TxnId::unnamed(), txn, db, None)
+                        let mut owned = OwnedTxn::new(TxnId::unnamed(), txn, db.clone(), None)
                             .map_err(|error| TransactionError::execution(error.to_string()))?;
-                        within(timeout, job(&mut owned)).await
+                        within(timeout, async {
+                            serve(&db, &request, &mut owned).await?;
+                            Ok(job(&mut owned).await)
+                        })
+                        .await?
                     })
                     .await;
                 report_slow_phase("read", "execute", started);
@@ -218,6 +240,7 @@ impl TransactionRegistry for DbTransactionRegistry {
         context: &RequestContext,
         readonly: bool,
     ) -> query::Result<TransactionHandle> {
+        self.require_node_acp(context).await?;
         let queued = Instant::now();
         let db = self.db.clone();
         let broadcaster = self.broadcaster.clone();
@@ -333,10 +356,12 @@ impl TransactionRegistry for DbTransactionRegistry {
         context: &RequestContext,
         handle: &TransactionHandle,
     ) -> query::Result<()> {
+        self.require_node_acp(context).await?;
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
         let label = handle.to_string();
+        let (db, scope) = (self.db.clone(), context.clone());
         let queued = Instant::now();
         self.gated(async {
             let outcome = self
@@ -348,10 +373,16 @@ impl TransactionRegistry for DbTransactionRegistry {
             }
             self.owners()
                 .map_err(|error| unavailable(error, handle))?
-                .finish(id, &self.caller(context), move |owned, token| {
+                .finish(id, &self.caller(context), move |mut owned, token| {
                     Box::pin(async move {
                         report_slow_phase("commit", "queue", queued);
                         let started = Instant::now();
+                        if let Err(error) = owned.require_node_acp(&db, &scope).await {
+                            if let Some(outcome) = outcome.as_ref() {
+                                crate::txn::owner::Outcome::Aborted.store(outcome);
+                            }
+                            return Err(commit_error(&label, error));
+                        }
                         let result = owned
                             .commit(token)
                             .await
@@ -374,10 +405,12 @@ impl TransactionRegistry for DbTransactionRegistry {
         context: &RequestContext,
         handle: &TransactionHandle,
     ) -> query::Result<()> {
+        self.require_node_acp(context).await?;
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
         let label = handle.to_string();
+        let (db, scope) = (self.db.clone(), context.clone());
         let queued = Instant::now();
         self.gated(async {
             let outcome = self
@@ -389,10 +422,16 @@ impl TransactionRegistry for DbTransactionRegistry {
             }
             self.owners()
                 .map_err(|error| unavailable(error, handle))?
-                .finish_detached(id, &self.caller(context), move |owned, token| {
+                .finish_detached(id, &self.caller(context), move |mut owned, token| {
                     Box::pin(async move {
                         report_slow_phase("commit", "queue", queued);
                         let started = Instant::now();
+                        if let Err(error) = owned.require_node_acp(&db, &scope).await {
+                            if let Some(outcome) = outcome.as_ref() {
+                                crate::txn::owner::Outcome::Aborted.store(outcome);
+                            }
+                            return Err(commit_error(&label, error));
+                        }
                         let result = owned
                             .commit(token)
                             .await
@@ -415,10 +454,12 @@ impl TransactionRegistry for DbTransactionRegistry {
         context: &RequestContext,
         handle: &TransactionHandle,
     ) -> query::Result<Vec<query::prepared::PreparedInputRequest>> {
+        self.require_node_acp(context).await?;
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
         let label = handle.to_string();
+        let (db, scope) = (self.db.clone(), context.clone());
         let queued = Instant::now();
         self.gated_unless_kept(
             async {
@@ -431,10 +472,18 @@ impl TransactionRegistry for DbTransactionRegistry {
                 }
                 self.owners()
                     .map_err(|error| unavailable(error, handle))?
-                    .finish_unless(id, &self.caller(context), move |owned, token| {
+                    .finish_unless(id, &self.caller(context), move |mut owned, token| {
                         Box::pin(async move {
                             report_slow_phase("commit", "queue", queued);
                             let started = Instant::now();
+                            if let Err(error) = owned.require_node_acp(&db, &scope).await {
+                                if let Some(outcome) = outcome.as_ref() {
+                                    crate::txn::owner::Outcome::Aborted.store(outcome);
+                                }
+                                return crate::txn::owner::Ending::Ended(Err(commit_error(
+                                    &label, error,
+                                )));
+                            }
                             let ending = match owned.commit_unless_told(token).await {
                                 crate::txn::owner::Ending::Ended(result) => {
                                     let result =
@@ -472,10 +521,12 @@ impl TransactionRegistry for DbTransactionRegistry {
         handle: &TransactionHandle,
         confirmations: Vec<query::txn::OwnerAnswer>,
     ) -> query::Result<()> {
+        self.require_node_acp(context).await?;
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
         let label = handle.to_string();
+        let (db, scope) = (self.db.clone(), context.clone());
         self.gated(async {
             let outcome = self
                 .owners()
@@ -486,8 +537,14 @@ impl TransactionRegistry for DbTransactionRegistry {
             }
             self.owners()
                 .map_err(|error| unavailable(error, handle))?
-                .finish(id, &self.caller(context), move |owned, token| {
+                .finish(id, &self.caller(context), move |mut owned, token| {
                     Box::pin(async move {
+                        if let Err(error) = owned.require_node_acp(&db, &scope).await {
+                            if let Some(outcome) = outcome.as_ref() {
+                                crate::txn::owner::Outcome::Aborted.store(outcome);
+                            }
+                            return Err(commit_error(&label, error));
+                        }
                         let result = owned
                             .commit_confirmed(token, &confirmations)
                             .await
@@ -701,9 +758,7 @@ impl TransactionRegistry for DbTransactionRegistry {
         self.db
             .truncate_collection_as(context, name, filter)
             .await
-            .map_err(|error| {
-                query::QueryError::from(TransactionError::operation(error.to_string()))
-            })
+            .map_err(plain_operation_error)
     }
 
     async fn purge_by_doc_ids_as(
@@ -714,9 +769,7 @@ impl TransactionRegistry for DbTransactionRegistry {
     ) -> query::Result<usize> {
         DbTransactionRegistry::purge_by_doc_ids_as(self, context, name, doc_ids)
             .await
-            .map_err(|error| {
-                query::QueryError::from(TransactionError::operation(error.to_string()))
-            })
+            .map_err(plain_operation_error)
     }
 
     async fn add_dac_policy_as(
@@ -733,7 +786,7 @@ impl TransactionRegistry for DbTransactionRegistry {
             }
             None => self.db.add_dac_policy_as(context, policy).await,
         };
-        added.map_err(|error| TransactionError::operation(error.to_string()).into())
+        added.map_err(plain_operation_error)
     }
 
     async fn list_dac_policies_as(
@@ -743,9 +796,7 @@ impl TransactionRegistry for DbTransactionRegistry {
         self.db
             .list_dac_policies_as(context)
             .await
-            .map_err(|error| {
-                query::QueryError::from(TransactionError::operation(error.to_string()))
-            })
+            .map_err(plain_operation_error)
     }
 
     async fn get_dac_policy_as(
@@ -756,9 +807,7 @@ impl TransactionRegistry for DbTransactionRegistry {
         self.db
             .get_dac_policy_as(context, policy_id)
             .await
-            .map_err(|error| {
-                query::QueryError::from(TransactionError::operation(error.to_string()))
-            })
+            .map_err(plain_operation_error)
     }
 
     async fn acp_light_client_status_as(
@@ -768,15 +817,14 @@ impl TransactionRegistry for DbTransactionRegistry {
         self.db
             .acp_light_client_status_as(context)
             .await
-            .map_err(|error| {
-                query::QueryError::from(TransactionError::operation(error.to_string()))
-            })
+            .map_err(plain_operation_error)
     }
 
     async fn nac_status_as(&self, context: &RequestContext) -> query::Result<acp::nac::NacStatus> {
-        self.db.nac_status_as(context).await.map_err(|error| {
-            query::QueryError::from(TransactionError::operation(error.to_string()))
-        })
+        self.db
+            .nac_status_as(context)
+            .await
+            .map_err(plain_operation_error)
     }
 
     async fn explain_nac_subject_as(
@@ -787,9 +835,7 @@ impl TransactionRegistry for DbTransactionRegistry {
         self.db
             .explain_nac_subject_as(context, subject)
             .await
-            .map_err(|error| {
-                query::QueryError::from(TransactionError::operation(error.to_string()))
-            })
+            .map_err(plain_operation_error)
     }
 
     async fn disable_nac_as(&self, context: &RequestContext) -> query::Result<()> {
@@ -1026,6 +1072,7 @@ impl TransactionRegistry for DbTransactionRegistry {
         context: &RequestContext,
         handle: &TransactionHandle,
     ) -> query::Result<()> {
+        self.require_node_acp(context).await?;
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
@@ -1066,6 +1113,7 @@ impl TransactionRegistry for DbTransactionRegistry {
         context: &RequestContext,
         handle: &TransactionHandle,
     ) -> query::Result<TransactionOutcome> {
+        self.require_node_acp(context).await?;
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
@@ -1093,6 +1141,10 @@ impl TransactionRegistry for DbTransactionRegistry {
 fn commit_error(handle: &str, error: crate::error::Error) -> query::QueryError {
     let error = match error {
         crate::Error::QueryBoundary(source) | crate::Error::Transaction(source) => return source,
+        // The refusal in its own words, as every other request gets it.
+        error @ crate::Error::DevelopmentModeRequired(
+            crate::DevelopmentOperation::P2pManagement,
+        ) => return TransactionError::commit_refused(error.to_string()).into(),
         error => error,
     };
     let message = format!("commit error for transaction '{handle}': {error}");
@@ -1130,10 +1182,32 @@ fn context_txn(context: &RequestContext) -> query::Result<String> {
         .ok_or_else(|| TransactionError::not_found("the request carries no transaction").into())
 }
 
+/// Refuses `context` while node access control, which it requires, is off in
+/// `owned`: every statement decides on the status its own transaction reads.
+async fn serve(db: &DB, context: &RequestContext, owned: &mut OwnedTxn) -> query::Result<()> {
+    owned
+        .require_node_acp(db, context)
+        .await
+        .map_err(operation_error)
+}
+
+/// A refused or failed operation in the words the core gave it.
+fn plain_operation_error(error: crate::Error) -> query::QueryError {
+    match error {
+        error @ crate::Error::DevelopmentModeRequired(_) => operation_error(error),
+        other => TransactionError::operation(other.to_string()).into(),
+    }
+}
+
 /// A NAC write that lost every try as a conflict, so the caller may run it
 /// again; any other failure in the words the core gave it.
 fn nac_error(error: crate::Error) -> query::QueryError {
-    let error = crate::NodeAcpError::from(error);
+    let error = match crate::NodeAcpError::from(error) {
+        crate::NodeAcpError::Db(error @ crate::Error::DevelopmentModeRequired(_)) => {
+            return operation_error(error)
+        }
+        error => error,
+    };
     match error.is_conflict() {
         true => TransactionError::conflict(error.to_string()),
         false => TransactionError::operation(error.to_string()),
@@ -1153,6 +1227,9 @@ fn nac_txn_error(error: crate::Error) -> query::QueryError {
 fn operation_error(error: crate::error::Error) -> query::QueryError {
     match error {
         crate::Error::QueryBoundary(source) | crate::Error::Transaction(source) => return source,
+        error @ crate::Error::DevelopmentModeRequired(
+            crate::DevelopmentOperation::P2pManagement,
+        ) => return crate::error::node_acp_refusal(error),
         crate::error::Error::TransactionNotFound(message) => TransactionError::not_found(message),
         crate::error::Error::AddCollection(crate::AddCollectionError::UnsupportedFieldType(
             refusals,

@@ -596,7 +596,7 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         let response = node.with_transaction(txn).execute_request(query::QueryRequest::new("mutation { add_Other(input: {name: \"guarded\"}) { _docID } }")).await;
         assert!(!response.has_errors(), "{:?}", response.errors);
         let nac = node.nac_manager().clone();
-        let caller = db::NacCaller { identity: Some(Did::new(&owner).unwrap()), node: Some(Did::new(&owner).unwrap()) };
+        let caller = db::NacCaller { identity: Some(Did::new(&owner).unwrap()), node: Some(Did::new(&owner).unwrap()), ..Default::default() };
         crate::run_on_pool!(node.acp_pool(), async move { nac.disable_as(&caller).await.map_err(crate::Error::NacInit)?; Ok(()) }).unwrap();
         assert!(node.with_transaction(txn).commit().await.is_err(), "disabling NAC must conflict with guarded commit");
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
@@ -604,7 +604,7 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject.clone(), DocumentAccessMode::DelegatedRead).await.unwrap(), [visible, hidden]);
         node.with_transaction(txn).discard().await.unwrap();
         let nac = node.nac_manager().clone();
-        let caller = db::NacCaller { identity: Some(Did::new(&owner).unwrap()), node: Some(Did::new(&owner).unwrap()) };
+        let caller = db::NacCaller { identity: Some(Did::new(&owner).unwrap()), node: Some(Did::new(&owner).unwrap()), ..Default::default() };
         crate::run_on_pool!(node.acp_pool(), async move { nac.re_enable_as(&caller).await.map_err(crate::Error::NacInit)?; Ok(()) }).unwrap();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         let scoped_update = DocumentAccessMode::AuthoritativeDocument {

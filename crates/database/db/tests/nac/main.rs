@@ -9,6 +9,7 @@ mod collection_scope;
 mod dropped_write;
 mod permission_race;
 mod reload_failure;
+mod required;
 mod tests;
 
 mod transaction_scope;

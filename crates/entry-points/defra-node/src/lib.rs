@@ -1478,6 +1478,9 @@ mod dac_bypass_denied_tests;
 #[cfg(test)]
 #[path = "../tests/unit/nac_policy_upgrade.rs"]
 mod nac_policy_upgrade_tests;
+#[cfg(test)]
+#[path = "../tests/unit/node_acp_required.rs"]
+mod node_acp_required_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/administrative_relationship.rs"]

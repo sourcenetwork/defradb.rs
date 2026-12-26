@@ -294,7 +294,7 @@ impl crate::database::DB {
     ) -> Result<()> {
         self.transact_basic(DeleteCollection {
             name: name.to_owned(),
-            auth: self.collection_txn_auth(context, acp::nac::NodePermission::CollectionPatch),
+            auth: self.collection_txn_auth(context, acp::nac::NodePermission::CollectionPatch)?,
             collections: Arc::clone(&self.collections),
             codes: Arc::clone(&self.vector_codes),
             requests: self.owed.requests.clone(),
@@ -348,7 +348,7 @@ impl crate::database::DB {
         targets: DeleteTargets,
     ) -> Result<()> {
         self.transact_basic(DeleteBatch {
-            versions: self.version_deletion(context),
+            versions: self.version_deletion(context)?,
             targets,
         })
         .await

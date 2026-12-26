@@ -26,6 +26,16 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "tools/integration-test/tests/testo/net/manage_channel.rs a_node_that_never_set_up_access_control_refuses_every_actor, disabling_access_control_closes_the_channel_to_its_owner_too, access_control_decides_who_manages_the_node, a_development_node_without_access_control_serves_any_actor",
     },
     Property {
+        // #4753: the same requirement once the request works in a transaction.
+        family: "Management-channel auth (NAC gate)",
+        name: "INV_NothingWhileOff / INV_RefusedOnlyWhileOff: a request that requires NAC commits and answers nothing while it is off, in its own transaction or one already open",
+        axis: Tla,
+        anchor: "crates/database/db/src/access/nac.rs require_node_acp, require_node_acp_in_txn, decide_required; crates/database/db/src/txn/registry/lifecycle.rs exec_in_txn, exec_read; crates/database/db/src/txn/registry/mod.rs in_txn_for; crates/engine/query/src/runner/executor.rs prepare_request, run_prepared; crates/engine/query/src/fetcher.rs require_node_acp",
+        model_ref: "MC_NodeAcpRequired_{Green,Red_EdgeOnly,Red_OwnOnly,Red_NotRecorded,Red_DevRefused}.cfg",
+        tiers: &[Behavioral],
+        bound_by: "crates/database/db/tests/nac/required.rs every_decision_outside_a_transaction_refuses_while_it_is_off, every_decision_in_a_transaction_refuses_while_it_is_off, turning_it_off_between_the_check_and_the_commit_aborts_the_write, an_attempt_refuses_what_only_its_transaction_sees_is_off, development_mode_serves_it_while_off",
+    },
+    Property {
         family: "Management-channel auth (NAC gate)",
         name: "the_ordinary_check_allows_everyone_while_off / required_allows_only_a_holder_while_on / required_agrees_while_on",
         axis: Lean,

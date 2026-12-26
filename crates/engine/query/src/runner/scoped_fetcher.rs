@@ -188,6 +188,10 @@ impl DocFetcher for ScopedFetcher {
             .await
     }
 
+    async fn require_node_acp(&self, context: &defra_core::RequestContext) -> Result<()> {
+        self.inner.require_node_acp(context).await
+    }
+
     async fn check_verified_node_permissions(
         &self,
         identity: &identity::Did,

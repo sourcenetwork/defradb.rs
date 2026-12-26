@@ -20,24 +20,26 @@ pub(super) async fn authorize(
     permission: NodePermission,
     operation: DevelopmentOperation,
 ) -> crate::Result<()> {
-    let development = || database.require_development(operation);
+    let development = || {
+        database.allowed_while_off(context)?;
+        database.require_development(operation)
+    };
     let Some(nac) = database.nac_manager() else {
         return development();
     };
-    if !nac.binds_transactions() {
-        // Decided outside the transaction, as remote ACP answers are
-        // (`defra.acp.remote_relationship_prepared`).
-        return match nac.is_enabled().await {
-            true => database.check_node_access_as(context, permission).await,
-            false => development(),
-        };
-    }
     let identity = acting_did(context);
     let node = identity.is_some() && identity == database.node_did();
     let acting = identity.unwrap_or_else(Did::wildcard);
-    let decided = nac
-        .decide_bound_in_txn(txn.acpstore()?, &acting, &permission.go_order(), true)
-        .await?;
+    let asked = permission.go_order();
+    let decided = match nac.binds_transactions() {
+        true => {
+            nac.decide_bound_in_txn(txn.acpstore()?, &acting, &asked, true)
+                .await?
+        }
+        // Decided outside the transaction, as remote ACP answers are
+        // (`defra.acp.remote_relationship_prepared`).
+        false => nac.decide_while_enabled(&acting, &asked).await?,
+    };
     match decided {
         // The node's own identity holds every permission.
         Some(_) if node => Ok(()),

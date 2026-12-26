@@ -301,6 +301,11 @@ pub(super) async fn check_nac_scoped(
         }
     };
     let refusal = result.err()?;
+    if matches!(&refusal, crate::error::QueryError::AccessRefused(_)) {
+        return Some(QueryResponse::error(QueryResponseError::from_query_error(
+            refusal,
+        )));
+    }
     // A refusal stands until the caller is granted the permission, so a
     // subscription sends it and ends; a failure to decide may pass.
     let message = refusal.to_string();
@@ -328,7 +333,13 @@ impl QueryExecutor for QueryRunner {
     ) -> Result<Option<std::sync::Arc<crate::prepared::PreparedMutations>>> {
         let runner = self.for_query(request);
         await_with_timeout(
-            runner.prepare_mutations(request),
+            async {
+                // Before anything is parsed against the schema.
+                self.read_fetcher()
+                    .require_node_acp(&request.context)
+                    .await?;
+                runner.prepare_mutations(request).await
+            },
             self.deadline(),
             self.deadline_pool.as_ref(),
         )
@@ -351,6 +362,7 @@ impl QueryExecutor for QueryRunner {
         prepared: Option<std::sync::Arc<crate::prepared::PreparedMutations>>,
         input: &crate::prepared::PreparedInputRequest,
     ) -> Result<Option<std::sync::Arc<crate::prepared::PreparedMutations>>> {
+        self.served(&request.context).await?;
         // Inputs are fetched as the identity acting in the request, the one
         // its attempts act as.
         let runner = self.for_query(request);
@@ -706,6 +718,7 @@ impl QueryExecutor for QueryRunner {
         variables: Option<&serde_json::Value>,
         operation_name: Option<&str>,
     ) -> crate::Result<()> {
+        self.read_fetcher().require_node_acp(context).await?;
         let vars = crate::subscription::variables_to_map(variables);
         let checks = match crate::query_parse::parse_request_with_limits(
             query,
@@ -897,9 +910,10 @@ fn read_outcome(outcome: crate::Result<QueryResponse>) -> Option<QueryResponse> 
     match outcome {
         Err(QueryError::Transaction(TransactionError::NotSupported(_))) => None,
         Err(
-            error @ QueryError::Transaction(
+            error @ (QueryError::AccessRefused(_)
+            | QueryError::Transaction(
                 TransactionError::Execution(_) | TransactionError::Storage(_),
-            ),
+            )),
         ) => Some(answered(Err(error))),
         Err(error) => Some(QueryResponse::error(format!(
             "failed to create implicit read-only transaction: {error}"
@@ -909,12 +923,29 @@ fn read_outcome(outcome: crate::Result<QueryResponse>) -> Option<QueryResponse> 
 }
 
 impl QueryRunner {
+    /// Refuses `context` while node access control, which it requires, is off,
+    /// within the query's time limit.
+    async fn served(&self, context: &defra_core::RequestContext) -> Result<()> {
+        if !context.node_acp_required() {
+            return Ok(());
+        }
+        await_with_timeout(
+            self.read_fetcher().require_node_acp(context),
+            self.deadline(),
+            self.deadline_pool.as_ref(),
+        )
+        .await
+    }
+
     /// [`QueryExecutor::execute_prepared`] on a runner bound to the request.
     async fn run_prepared(
         &self,
         request: QueryRequest,
         prepared: Option<std::sync::Arc<crate::prepared::PreparedMutations>>,
     ) -> QueryResponse {
+        if let Err(refusal) = self.served(&request.context).await {
+            return QueryResponse::error(QueryResponseError::from_query_error(refusal));
+        }
         // Convert variables from JSON to RapidHashMap format for the parser
         let variables = convert_variables(&request.variables);
 
@@ -1101,6 +1132,11 @@ impl QueryRunner {
                                 Ok(explain) => Ok(explain),
                                 Err(QueryError::NeedsInput(input)) => {
                                     Err(QueryError::NeedsInput(input))
+                                }
+                                Err(refusal @ QueryError::AccessRefused(_))
+                                    if request.context.node_acp_required() =>
+                                {
+                                    Err(refusal)
                                 }
                                 Err(error) => Ok(Self::mutation_explain_value(
                                     Vec::new(),
