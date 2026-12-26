@@ -12,6 +12,7 @@ mod hybrid_cli_key;
 mod hybrid_ffi_verify;
 mod hybrid_remote_signer;
 mod ml_dsa;
+mod ml_dsa_bad_remote_signature;
 mod ml_dsa_cli_key;
 mod ml_dsa_remote_signer;
 mod peer;

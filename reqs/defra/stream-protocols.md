@@ -109,6 +109,15 @@ An open that the opener's endpoint refuses for want of room for the stream's tas
 
 After `deny_p2p_peer`, a stream the revoked peer holds open to a hung handler ends with an error on the peer's side.
 
+# `defra.stream_protocols.application_code`: A handler can end a stream with an application code
+
+- **Parents:** ["defra.stream_protocols"]
+- **Scenarios:** ["net::stream_protocols::a_handler_ends_a_stream_with_an_application_code", "tests::protocol_streams::a_handler_resets_a_stream_with_its_application_code", "tests::protocol_streams::a_handler_stops_an_upload_with_its_application_code", "tests::protocol_streams::reserved_and_unencodable_codes_are_refused_and_leave_the_stream_usable", "tests::protocol_streams::a_reset_abandons_a_write_blocked_on_the_stream_window"]
+
+A handler ending a stream with `ProtocolSendStream::reset(code)` or `ProtocolRecvStream::stop(code)` gives the other side that code in `Error::StreamReset`: the opener's read sees a reply reset, and its pending write sees a stopped upload. Each call ends only the half it is called on, and a reset abandons a write still in flight rather than waiting on it. Codes below `APP_CODE_MIN` are reserved for the node and are refused with `stream code <code> is reserved; application codes start at 16`; codes above `APP_CODE_MAX` (2^63 - 1) cannot be encoded and are refused with `stream code <code> is too large; application codes end at 9223372036854775807`. A refused code sends nothing and leaves the half usable. Codes in between pass through unchanged. A second call after one that succeeded does nothing. The `StreamProtocol` documentation lists the node's codes and the range left to applications.
+
+If cancellation wins before the pump accepts a stop, the handler does not receive a successful acknowledgement. Repeated calls still validate their codes.
+
 # `defra.stream_protocols.shutdown`: Closing the serving node cuts its streams
 
 - **Parents:** ["defra.stream_protocols"]

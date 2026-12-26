@@ -633,6 +633,13 @@ The FFI accepts a 1984-byte Ed25519 + ML-DSA-65 public key as raw bytes or hex f
 
 Without a key name, `identity new --type ed25519-mldsa65` prints the 64-byte private key as `ed25519-mldsa65:<128 hex digits>` in both JSON and text, and passing that value to `--identity` or `identity token` preserves the printed DID. For named keys, a verified Ed25519 + ML-DSA-65 keyring handle accepts the stored `ed25519-mldsa65:` marker followed by the 64 key bytes and returns those bytes; a raw 64-byte key is returned unchanged even when it begins with the marker. A marked key of the wrong size reports `invalid key length for Ed25519MlDsa65: expected 64 bytes, got <length>`. `identity export` and `identity new --output-key` emit a JWK with `kty` `AKP` and `alg` `EdDSA-MLDSA65`, and `identity import` restores the same DID. This encoding is Rust-only and not standard: `EdDSA-MLDSA65` is not a registered JWS algorithm, AKP is borrowed for its `pub` and `priv` members, and the `did:key` multicodec `0x300001` is private-use; Go refuses such keys.
 
+# `defra.signature.ml_dsa_verified`: ML-DSA-65 signatures verify before emission
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::ml_dsa_bad_remote_signature::a_remote_ml_dsa_signature_over_other_bytes_refuses_the_create", "block::builder_tests::remote_ml_dsa_signatures_are_verified_before_emission", "block::builder::prepared_signature_tests::memoized_bad_ml_dsa_signature_is_refused_before_emission"]
+
+An ML-DSA-65 signature is verified against the signer's public key before it is returned or emitted as a signature block, including signatures returned by a remote signer and reused from a prepared input. A remote signature is checked under the public key its signature block names. One that does not verify, or whose signer was registered without a public key, is refused with `signature verification failed`, the write fails, and no block of it is stored. FIPS 204 deterministic signing is intentional because the signature block CID feeds the genesis block and document ID, so the same seed, schema and content keep the same document ID when a create is recomputed.
+
 # `defra.signature.ml_dsa_remote_signer`: ML-DSA-65 remote signer
 
 - **Parents:** ["defra.signature"]
