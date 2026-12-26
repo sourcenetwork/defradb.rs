@@ -3,6 +3,7 @@ mod average;
 mod bind;
 mod decimal;
 mod expression;
+mod join;
 mod memory;
 mod pattern;
 mod plan;
@@ -19,7 +20,7 @@ use sqlparser::ast::{Query, Select, SetExpr, TableFactor};
 
 use super::query_join::WorkSlice;
 use super::{pg_error, DefraQueryHandler};
-use crate::bridge::join::alias_name;
+use crate::bridge::join::{alias_name, has_joins};
 use memory::Budget;
 use plan::{check_clauses, Plan};
 
@@ -27,6 +28,8 @@ use plan::{check_clauses, Plan};
 const PAGE_ROWS: usize = 1000;
 
 pub(super) struct Input {
+    /// Which relation of the FROM clause holds the field.
+    pub slot: usize,
     pub source: String,
     pub field: String,
     pub datatype: Type,
@@ -81,6 +84,7 @@ impl DefraQueryHandler {
             .iter()
             .filter(|field| has_values(field))
             .map(|field| Input {
+                slot: 0,
                 source: source.clone(),
                 field: field.name.clone(),
                 datatype: crate::types::field_kind_to_pg_type(&field.kind),
@@ -100,8 +104,11 @@ impl DefraQueryHandler {
         caller: Option<&Caller>,
     ) -> PgWireResult<Vec<FieldInfo>> {
         check_clauses(query)?;
+        if has_joins(selected(query)?) {
+            return self.describe_join_having(query, txn_id, caller).await;
+        }
         let source = self.having_source(query, txn_id, caller).await?;
-        Plan::describe(query, &source.inputs)
+        Plan::describe(query, &source.inputs, None)
     }
 
     pub(super) async fn handle_having(
@@ -129,8 +136,11 @@ impl DefraQueryHandler {
                 &snapshot
             }
         };
+        if has_joins(selected(query)?) {
+            return self.handle_join_having(query, txn_id, caller).await;
+        }
         let source = self.having_source(query, Some(txn_id), caller).await?;
-        let mut plan = Plan::bind(query, &source.inputs)?;
+        let mut plan = Plan::bind(query, &source.inputs, None)?;
         let mut budget = Budget(self.join_memory_bytes);
         if !plan.returns_no_rows() {
             self.push_rows(&source, &mut plan, &mut budget, txn_id, caller)

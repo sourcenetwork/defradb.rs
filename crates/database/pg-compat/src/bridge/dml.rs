@@ -55,11 +55,10 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
     })
 }
 
-/// HAVING makes any SELECT an aggregate query, even with no GROUP BY. A join
-/// refuses it with its other unsupported clauses.
+/// HAVING makes any SELECT an aggregate query, even with no GROUP BY.
 fn is_having(query: &sqlparser::ast::Query) -> bool {
     matches!(super::unwrap_query(query).body.as_ref(), SetExpr::Select(select)
-        if select.having.is_some() && select.from.len() == 1 && !join::has_joins(select))
+        if select.having.is_some() && select.from.len() == 1)
 }
 
 pub(crate) fn translate_query(

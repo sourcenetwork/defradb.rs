@@ -60,7 +60,7 @@ LIKE and ILIKE return NULL for a NULL pattern without checking ESCAPE. For any o
 
 Parentheses around a HAVING query do not start a second page. An outer ORDER BY, OFFSET or LIMIT belongs to the same page as the clauses inside: groups are ordered, OFFSET skips and then LIMIT counts. A clause given both inside and outside fails with SQLSTATE 42601 and `multiple ORDER BY clauses not allowed`, `multiple OFFSET clauses not allowed` or `multiple LIMIT clauses not allowed`. LIMIT 0 returns the columns without reading rows or evaluating the projection. FETCH and a locking clause fail with SQLSTATE 42601 and `unsupported SQL: FETCH is not supported in HAVING queries` or `unsupported SQL: FOR is not supported in HAVING queries`.
 
-These requirements cover one `FROM` table. `HAVING` with a join fails with SQLSTATE `42601` and `unsupported SQL: HAVING with JOIN`.
+These requirements also cover joins (`defra.postgres.group.join.having`).
 
 # `defra.pg_compat.aggregate_parentheses`: Parenthesized aggregate arguments resolve columns
 

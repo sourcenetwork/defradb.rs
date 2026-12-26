@@ -114,7 +114,7 @@ pub enum JoinItem {
     },
 }
 
-pub(super) fn has_joins(select: &Select) -> bool {
+pub(crate) fn has_joins(select: &Select) -> bool {
     select.from.iter().any(|from| {
         !from.joins.is_empty() || matches!(from.relation, TableFactor::NestedJoin { .. })
     })
@@ -392,7 +392,7 @@ pub(crate) fn validate_with(query: &Query, select: &Select) -> crate::Result<()>
     Ok(())
 }
 
-pub(super) fn translate_join(select: &Select, query: &Query) -> crate::Result<JoinPlan> {
+pub(crate) fn translate_join(select: &Select, query: &Query) -> crate::Result<JoinPlan> {
     let [from] = select.from.as_slice() else {
         return Err(PgCompatError::UnsupportedSql(
             "exactly one FROM table is required".into(),

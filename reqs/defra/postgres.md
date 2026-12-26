@@ -27,3 +27,14 @@ A prepared HAVING query can describe an unbound numeric threshold and returns th
 A HAVING query reads its table in pages of 1000 rows, all from one read-only snapshot, or from the client's transaction when one is open. A concurrent write never shows in only some of its pages. The rows of a page are released before the next page is read, so a table larger than the budget still aggregates into few groups.
 
 What the statement keeps, its groups, aggregate states, DISTINCT values and result rows, counts against the same per-statement budget as a join (`api.pg_join_memory_bytes`, default 64 MiB). Going over it fails with SQLSTATE `54000` and `HAVING working memory limit exceeded`, even when LIMIT would return few rows. The connection stays usable. A view has no cursor, so it is read in one request that the same budget bounds.
+
+# `defra.postgres.group.join.having`: HAVING filters complete joined groups
+
+- **Parents:** ["defra.postgres.aggregate.having"]
+- **Scenarios:** ["pg_compat::having::join::grouped_joins_keep_count_and_group_identity", "pg_compat::having::join_numbers::a_joined_where_compares_integers_with_decimals_exactly", "pg_compat::having::join_memory::joined_inputs_and_groups_share_one_memory_budget", "pg_compat::having::join_snapshot::a_joined_having_reads_its_inputs_from_one_snapshot"]
+
+INNER and LEFT joins apply the HAVING rules above to complete joined groups, before the page is cut. COUNT(column) skips the empty cells of a left join's unmatched row, COUNT(DISTINCT expression) counts different non-null values, and FILTER and expression arguments keep their meaning. GROUP BY accepts input columns, output aliases, positions and scalar expressions, and picks the right relation even when output labels repeat. HAVING may use an aggregate SELECT does not project. SUM, AVG, MIN and MAX use the joined values. Relation names and aliases resolve as they do in ON and WHERE of any other join.
+
+WHERE is decided as in SQL. A condition an input's own read decides exactly narrows that read. Patterns, casts and tests that keep a left join's unmatched rows are evaluated on the joined rows. So is a comparison of an integer column with a decimal, an exponent or a whole number a 64-bit integer cannot hold: it is exact, also inside IN and BETWEEN, so `id = 9007199254740993.0` does not match 9007199254740992. A number beyond a double fails with SQLSTATE 22003 and `numeric value out of range: <literal>`. Errors have the SQLSTATE and text of a single-table HAVING query, FETCH and FOR included, with or without parentheses around the query.
+
+All inputs are read from one snapshot. The inputs count against the statement's memory budget (`api.pg_join_memory_bytes`) and fail with SQLSTATE `54000` and `JOIN working memory limit exceeded`; the groups spend what the inputs leave and fail with `54000` and `HAVING working memory limit exceeded`.

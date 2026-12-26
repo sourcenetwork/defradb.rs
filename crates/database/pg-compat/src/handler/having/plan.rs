@@ -14,7 +14,7 @@ use super::memory::Budget;
 use super::value::{compare, truth, Identity};
 use super::Input;
 use crate::bridge::catalog::bind::row_bound;
-use crate::bridge::join::{alias_name, unsupported_page, validate_with};
+use crate::bridge::join::{alias_name, unsupported_page, validate_with, JoinPlan};
 use crate::handler::query_join::{JoinRowEncoder, WorkSlice};
 
 /// Groups keep the order their first rows arrived in.
@@ -157,18 +157,27 @@ impl Plan {
         self.take == 0
     }
 
-    pub fn bind(query: &Query, inputs: &[Input]) -> PgWireResult<Self> {
-        Self::bind_mode(query, inputs, false)
+    pub fn bind(query: &Query, inputs: &[Input], join: Option<&JoinPlan>) -> PgWireResult<Self> {
+        Self::bind_mode(query, inputs, join, false)
     }
 
-    pub fn describe(query: &Query, inputs: &[Input]) -> PgWireResult<Vec<FieldInfo>> {
-        Ok(Self::bind_mode(query, inputs, true)?.fields)
+    pub fn describe(
+        query: &Query,
+        inputs: &[Input],
+        join: Option<&JoinPlan>,
+    ) -> PgWireResult<Vec<FieldInfo>> {
+        Ok(Self::bind_mode(query, inputs, join, true)?.fields)
     }
 
-    fn bind_mode(query: &Query, inputs: &[Input], describe: bool) -> PgWireResult<Self> {
+    fn bind_mode(
+        query: &Query,
+        inputs: &[Input],
+        join: Option<&JoinPlan>,
+        describe: bool,
+    ) -> PgWireResult<Self> {
         let layers = layers(query);
         let select = super::selected(query)?;
-        let mut binder = Binder::new(inputs, describe);
+        let mut binder = Binder::new(inputs, join, describe);
         let mut output = Vec::new();
         for item in &select.projection {
             output.push(match item {

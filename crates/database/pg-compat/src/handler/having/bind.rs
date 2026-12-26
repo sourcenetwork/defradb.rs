@@ -13,12 +13,14 @@ use super::expression::Expression;
 use super::value::is_float;
 use super::Input;
 use crate::bridge::expr::typed_graphql_value;
-use crate::bridge::join::alias_name;
+use crate::bridge::join::{alias_name, JoinPlan};
 use crate::bridge::AggFunc;
 use crate::encode::pg_type_name;
 
 pub(super) struct Binder<'query> {
     pub inputs: &'query [Input],
+    /// Resolves the qualifiers of a joined query as its ON and WHERE do.
+    join: Option<&'query JoinPlan>,
     pub group_ast: Vec<Expr>,
     pub keys: Vec<Expression>,
     pub aggregates: Vec<Aggregate>,
@@ -27,9 +29,10 @@ pub(super) struct Binder<'query> {
 }
 
 impl<'query> Binder<'query> {
-    pub fn new(inputs: &'query [Input], describe: bool) -> Self {
+    pub fn new(inputs: &'query [Input], join: Option<&'query JoinPlan>, describe: bool) -> Self {
         Self {
             inputs,
+            join,
             group_ast: Vec::new(),
             keys: Vec::new(),
             aggregates: Vec::new(),
@@ -41,16 +44,27 @@ impl<'query> Binder<'query> {
     pub fn column(&self, parts: &[Ident]) -> PgWireResult<usize> {
         let name = &parts.last().unwrap().value;
         let qualifier = parts.len().checked_sub(2).map(|index| &parts[index]);
-        // Every table lives in `public`.
+        let slot = match (self.join, qualifier) {
+            (Some(join), Some(_)) => join
+                .predicate_table(&Expr::CompoundIdentifier(parts.to_vec()))
+                .map_err(translation_error)?
+                .map(|table| table.slot()),
+            _ => None,
+        };
+        // A single table lives in `public`; a join checks the schema itself.
         let schema = parts.len().checked_sub(3).map(|index| &parts[..=index]);
-        let known =
-            schema.is_none_or(|schema| schema.len() == 1 && alias_name(&schema[0]) == "public");
+        let known = slot.is_some()
+            || schema.is_none_or(|schema| schema.len() == 1 && alias_name(&schema[0]) == "public");
         let mut matches = self.inputs.iter().enumerate().filter(|(_, input)| {
             known
                 && input.field == *name
-                && qualifier.is_none_or(|qualifier| {
-                    input.source == qualifier.value || input.source == alias_name(qualifier)
-                })
+                && match (slot, qualifier) {
+                    (Some(slot), _) => input.slot == slot,
+                    (None, Some(qualifier)) => {
+                        input.source == qualifier.value || input.source == alias_name(qualifier)
+                    }
+                    (None, None) => true,
+                }
         });
         let index = matches.next().map(|(index, _)| index).ok_or_else(|| {
             let column = parts

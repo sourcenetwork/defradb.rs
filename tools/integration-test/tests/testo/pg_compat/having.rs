@@ -5,6 +5,10 @@ use serde::Serialize;
 use testo::prelude::*;
 
 mod average;
+mod join;
+mod join_memory;
+mod join_numbers;
+mod join_snapshot;
 mod memory;
 mod values;
 
