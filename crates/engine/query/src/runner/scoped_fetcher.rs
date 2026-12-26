@@ -170,6 +170,15 @@ pub(crate) const ACCESS_REFUSED: &str =
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl DocFetcher for ScopedFetcher {
+    async fn blob_bytes(
+        &self,
+        root: defra_core::ListRoot,
+        offset: u64,
+        len: u64,
+    ) -> std::result::Result<Vec<u8>, storage::Error> {
+        self.inner.blob_bytes(root, offset, len).await
+    }
+
     async fn change_node_admin_relationship(
         &self,
         provider: Arc<dyn acp::DocumentACP>,

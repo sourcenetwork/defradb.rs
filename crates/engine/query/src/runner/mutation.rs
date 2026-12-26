@@ -1193,7 +1193,12 @@ impl QueryRunner {
                 if let Some(doc_id) = doc.doc_id() {
                     result_doc_ids.push(doc_id.to_string());
                 }
-                let json = self.doc_to_json(doc, &mapping)?;
+                let mut json = super::plan::doc_to_json(doc, &mapping)?;
+                let mut refusals = Vec::new();
+                crate::document::fill(&mut json, fetcher.as_ref(), &mut refusals).await;
+                if let Some(error) = refusals.into_iter().next() {
+                    return Err(error);
+                }
                 results.push(json);
             }
 

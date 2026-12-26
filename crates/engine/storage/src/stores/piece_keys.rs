@@ -1,8 +1,9 @@
 //! Keys of the pieces a value is split into, and of the parts of a piece too
 //! big for one value (`families`).
 //!
-//! A piece key is `f` and the CID of the piece's bytes, and a part key is `fp`,
-//! that CID and the four big-endian bytes of the part's index, so regolith
+//! A piece key is `f` and the CID of the piece's bytes, a part key is `fp`,
+//! that CID and the four big-endian bytes of the part's index, and a list key
+//! is `l` and the CID of the list's bytes, so regolith
 //! reads and writes both as content addressed (`families`, `Shape::Part`): a
 //! put is blind and never conflicts, and two puts of one split piece both
 //! commit. `f` is no namespace's byte, as `t` is not (`stores::prolly_nodes`),
@@ -16,6 +17,9 @@ const PIECE: u8 = b'f';
 
 /// The bytes every part key of a piece too big for one value starts with.
 const PART: &[u8] = b"fp";
+
+/// The bytes every piece list key starts with.
+const LIST: u8 = b'l';
 
 /// The key a piece's bytes are stored under, `cid_bytes` their CID.
 pub fn piece_key(cid_bytes: &[u8]) -> Vec<u8> {
@@ -34,9 +38,17 @@ pub fn piece_part_key(cid_bytes: &[u8], index: u32) -> Vec<u8> {
     key
 }
 
+/// The key a piece list's bytes are stored under, `cid_bytes` their root's CID.
+pub fn list_key(cid_bytes: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(1 + cid_bytes.len());
+    key.push(LIST);
+    key.extend_from_slice(cid_bytes);
+    key
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{piece_key, piece_part_key};
+    use super::{list_key, piece_key, piece_part_key};
     use crate::namespace::Namespace;
 
     const CID: &[u8] = b"\x01\x55\x1e\x20\x00\x01\x02\x03";
@@ -53,6 +65,7 @@ mod tests {
             assert_eq!(piece_part_key(CID, index).len(), 2 + CID.len() + 4);
         }
         assert_ne!(piece_part_key(CID, 1), piece_key(CID));
+        assert_eq!(list_key(CID), [b"l".as_slice(), CID].concat());
     }
 
     /// A piece and a part key sit in no namespace, so no namespace-scoped pass
@@ -69,7 +82,7 @@ mod tests {
             Namespace::Encstore,
             Namespace::Acpstore,
         ];
-        for key in [piece_key(CID), piece_part_key(CID, 1)] {
+        for key in [piece_key(CID), piece_part_key(CID, 1), list_key(CID)] {
             for namespace in namespaces {
                 assert_ne!(
                     key.first(),

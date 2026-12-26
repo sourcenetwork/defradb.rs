@@ -84,6 +84,18 @@ impl DbDocFetcher {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for DbDocFetcher {
+    async fn blob_bytes(
+        &self,
+        root: defra_core::ListRoot,
+        offset: u64,
+        len: u64,
+    ) -> std::result::Result<Vec<u8>, storage::Error> {
+        self.shared_txn()
+            .map_err(|error| storage::Error::Other(error.to_string()))?
+            .blob_bytes(root, offset, len)
+            .await
+    }
+
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;

@@ -257,8 +257,18 @@ pub enum QueryError {
     #[error("bytes length must not be negative. Field: {field}, Length: {length}")]
     BlobLengthNegative { field: String, length: i64 },
 
-    #[error("bytes are held in pieces and cannot be read yet. Field: {field}")]
+    #[error("bytes are held in pieces and cannot be read here. Field: {field}")]
     BlobBytesInPieces { field: String },
+
+    #[error("cut blob: {0}")]
+    BlobCut(#[source] pieces::Error),
+
+    #[error("reading bytes from pieces failed. Field: {field}: {source}")]
+    BlobPieceRead {
+        field: String,
+        #[source]
+        source: storage::Error,
+    },
 
     /// graphql-go's ScalarLeafs, for a Blob field selected without its members.
     #[error(
@@ -622,6 +632,8 @@ impl QueryError {
             | Self::AcpCheckFailed { .. }
             | Self::CommitAccessCheckFailed(_)
             | Self::BlobBytesInPieces { .. }
+            | Self::BlobPieceRead { .. }
+            | Self::BlobCut(_)
             | Self::AcpRegistrationCheckFailed { .. }
             | Self::CorruptViewCacheRow { .. } => false,
         }

@@ -110,6 +110,15 @@ fn planner_read_error(context: String, error: QueryError) -> QueryError {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for FetcherWrapper {
+    async fn blob_bytes(
+        &self,
+        root: defra_core::ListRoot,
+        offset: u64,
+        len: u64,
+    ) -> std::result::Result<Vec<u8>, storage::Error> {
+        self.get_fetcher().blob_bytes(root, offset, len).await
+    }
+
     async fn get_all(&self, collection_name: &str) -> Result<Vec<Document>> {
         self.get_fetcher()
             .get_all(collection_name)

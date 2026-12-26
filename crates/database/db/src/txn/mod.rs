@@ -589,8 +589,8 @@ pub struct DbTxn {
     /// The CRDT types of the node whose store the transaction runs on, kept
     /// past the commit for the collections it hands out.
     crdts: crdt::Crdts,
-    /// The store `DB::new_txn` began this transaction on, for a later
-    /// snapshot of it. `None` for a transaction begun any other way.
+    /// The store this transaction runs on, for reading Blob pieces and for a
+    /// later snapshot of it. `None` for a transaction begun without one.
     store: Option<Arc<storage::DynStore>>,
     /// The fence of this transaction's explicit commit, once its owner hands
     /// it over. Post-commit work uses it to wait for every other landing
@@ -687,6 +687,25 @@ impl DbTxn {
             .await
             .map_err(Error::from)?;
         Ok(Some(Self::of_database(txn, self.vector_codes.clone())))
+    }
+
+    /// `len` bytes of the Blob value behind piece list `root`, from `offset`.
+    pub(crate) async fn blob_bytes(
+        &self,
+        root: defra_core::ListRoot,
+        offset: u64,
+        len: u64,
+    ) -> std::result::Result<Vec<u8>, storage::Error> {
+        let Some(store) = self.store.as_ref() else {
+            return Err(storage::Error::Other(
+                "this transaction cannot read Blob pieces".to_string(),
+            ));
+        };
+        let pieces = storage::stores::piece_store::PieceStore::from_dyn(
+            (**store).clone(),
+            storage::corekv::RetryOptions::new(1),
+        )?;
+        query::fetcher::read_blob_bytes(&pieces, root, offset, len).await
     }
 
     /// The CRDT types of the node whose store the transaction runs on.

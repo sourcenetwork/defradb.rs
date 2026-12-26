@@ -128,8 +128,11 @@ impl QueryRunner {
                 }
 
                 let doc_render_start = Instant::now();
-                let mut json =
-                    self.doc_to_json_with_refusals(plan.take_value(), &mapping, refusals)?;
+                let mut json = super::super::plan::doc_to_json_with_refusals(
+                    plan.take_value(),
+                    &mapping,
+                    refusals,
+                )?;
                 profile.doc_render_elapsed += doc_render_start.elapsed();
 
                 // Strip ordering-only fields from nested objects.
@@ -207,6 +210,13 @@ impl QueryRunner {
         let relation_limits_start = Instant::now();
         let results = Self::apply_relation_limits(results, select);
         profile.relation_limits_elapsed = relation_limits_start.elapsed();
+        // Row by row, so the memory budget stops the read before every value is loaded.
+        let mut checked = crate::limits::ResultRows::new(self.context().result_memory_bytes());
+        for mut row in results {
+            crate::document::fill(&mut row, fetcher, refusals).await;
+            checked.push(row)?;
+        }
+        let results = checked.into_rows();
         profile.result_count = results.len();
 
         debug!(

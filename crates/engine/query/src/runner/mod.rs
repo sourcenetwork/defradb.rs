@@ -87,13 +87,11 @@ use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
-use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{CollectionProvider, StaticCollectionProvider};
 use crate::limits::QueryLimits;
 use crate::mutator::CollectionTruncator;
 use crate::mutator::DocMutator;
-use crate::planner::Doc;
 use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, TransactionRegistry};
 
 // Re-export for backwards compatibility
@@ -785,21 +783,6 @@ impl QueryRunner {
             }
         }
         Ok(map)
-    }
-
-    /// Convert a plan Doc to JSON for output.
-    pub(crate) fn doc_to_json(&self, doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
-        plan::doc_to_json(doc, mapping)
-    }
-
-    /// Convert a plan Doc to JSON, keeping what a Blob refusal leaves answerable.
-    pub(crate) fn doc_to_json_with_refusals(
-        &self,
-        doc: Doc,
-        mapping: &DocumentMapping,
-        refusals: &mut Vec<crate::error::QueryError>,
-    ) -> Result<JsonValue> {
-        plan::doc_to_json_with_refusals(doc, mapping, refusals)
     }
 
     /// Execute an introspection query (__schema, __type).

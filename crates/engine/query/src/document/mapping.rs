@@ -241,6 +241,66 @@ impl DocumentMapping {
     }
 }
 
+/// The byte span `read` asks of a `size`-byte value, or the refusal that
+/// answers it before any piece is read. `None` when no bytes are selected.
+pub fn blob_read_span(
+    size: u64,
+    read: &BlobRead,
+) -> std::result::Result<Option<(u64, u64)>, BlobRefusal> {
+    match read.bytes {
+        None => Ok(None),
+        Some(BlobBytes::Whole) => {
+            if read.cap != 0 && size > read.cap {
+                return Err(BlobRefusal::OverCap {
+                    field: read.label.clone(),
+                    size,
+                    cap: read.cap,
+                });
+            }
+            Ok(Some((0, size)))
+        }
+        Some(BlobBytes::Slice(slice)) => {
+            let offset = match u64::try_from(slice.offset) {
+                Ok(offset) => offset,
+                Err(_) => {
+                    return Err(BlobRefusal::OffsetNegative {
+                        field: read.label.clone(),
+                        offset: slice.offset,
+                    });
+                }
+            };
+            let length = match slice.length.map(u64::try_from).transpose() {
+                Ok(length) => length,
+                Err(_) => {
+                    return Err(BlobRefusal::LengthNegative {
+                        field: read.label.clone(),
+                        length: slice.length.unwrap_or_default(),
+                    });
+                }
+            };
+            if offset >= size {
+                return Err(BlobRefusal::OffsetPastEnd {
+                    field: read.label.clone(),
+                    offset,
+                    size,
+                });
+            }
+            let end = match length {
+                Some(length) => offset.saturating_add(length).min(size),
+                None => size,
+            };
+            if read.cap != 0 && end - offset > read.cap {
+                return Err(BlobRefusal::OverCap {
+                    field: read.label.clone(),
+                    size: end - offset,
+                    cap: read.cap,
+                });
+            }
+            Ok(Some((offset, end)))
+        }
+    }
+}
+
 pub fn project_blob_partial(
     value: &JsonValue,
     read: &BlobRead,
@@ -260,66 +320,16 @@ pub fn project_blob_partial(
         obj.insert("size".to_string(), JsonValue::Number(size.into()));
     }
     let refuse = |error: BlobRefusal| (JsonValue::Object(obj.clone()), Some(error));
-    match read.bytes {
-        None => {}
-        Some(BlobBytes::Whole) => {
-            if read.cap != 0 && size > read.cap {
-                return refuse(BlobRefusal::OverCap {
-                    field: read.label.clone(),
-                    size,
-                    cap: read.cap,
-                });
+    let span = match blob_read_span(size, read) {
+        Ok(span) => span,
+        Err(error) => return refuse(error),
+    };
+    if let Some((start, end)) = span {
+        match held_bytes(source, read, size, start, end) {
+            Ok(bytes) => {
+                obj.insert("bytes".to_string(), bytes);
             }
-            match held_bytes(source, read, size, 0, size) {
-                Ok(bytes) => {
-                    obj.insert("bytes".to_string(), bytes);
-                }
-                Err(error) => return refuse(error),
-            }
-        }
-        Some(BlobBytes::Slice(slice)) => {
-            let offset = match u64::try_from(slice.offset) {
-                Ok(offset) => offset,
-                Err(_) => {
-                    return refuse(BlobRefusal::OffsetNegative {
-                        field: read.label.clone(),
-                        offset: slice.offset,
-                    });
-                }
-            };
-            let length = match slice.length.map(u64::try_from).transpose() {
-                Ok(length) => length,
-                Err(_) => {
-                    return refuse(BlobRefusal::LengthNegative {
-                        field: read.label.clone(),
-                        length: slice.length.unwrap_or_default(),
-                    });
-                }
-            };
-            if offset >= size {
-                return refuse(BlobRefusal::OffsetPastEnd {
-                    field: read.label.clone(),
-                    offset,
-                    size,
-                });
-            }
-            let end = match length {
-                Some(length) => offset.saturating_add(length).min(size),
-                None => size,
-            };
-            if read.cap != 0 && end - offset > read.cap {
-                return refuse(BlobRefusal::OverCap {
-                    field: read.label.clone(),
-                    size: end - offset,
-                    cap: read.cap,
-                });
-            }
-            match held_bytes(source, read, size, offset, end) {
-                Ok(bytes) => {
-                    obj.insert("bytes".to_string(), bytes);
-                }
-                Err(error) => return refuse(error),
-            }
+            Err(error) => return refuse(error),
         }
     }
     (JsonValue::Object(obj), None)
@@ -339,23 +349,35 @@ fn held_bytes(
     start: u64,
     end: u64,
 ) -> std::result::Result<JsonValue, BlobRefusal> {
-    let Some(encoded) = source.get("bytes").and_then(JsonValue::as_str) else {
-        if size == 0 {
-            return Ok(JsonValue::String(String::new()));
-        }
-        return Err(BlobRefusal::BytesInPieces {
-            field: read.label.clone(),
-        });
+    let in_pieces = || BlobRefusal::BytesInPieces {
+        field: read.label.clone(),
     };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|_| BlobRefusal::BytesInPieces {
-            field: read.label.clone(),
-        })?;
-    let (start, end) = (start as usize, (end as usize).min(bytes.len()));
-    Ok(JsonValue::String(
-        base64::engine::general_purpose::STANDARD.encode(&bytes[start.min(end)..end]),
-    ))
+    if size == 0 {
+        return Ok(JsonValue::String(String::new()));
+    }
+    if let Some(encoded) = source.get("bytes").and_then(JsonValue::as_str) {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|_| in_pieces())?;
+        let (start, end) = (start as usize, (end as usize).min(bytes.len()));
+        return Ok(JsonValue::String(
+            base64::engine::general_purpose::STANDARD.encode(&bytes[start.min(end)..end]),
+        ));
+    }
+    if let Some(bytes) = source.get("bytes") {
+        if let Some(sliced) = crate::document::slice_of(bytes, start, end) {
+            return Ok(sliced);
+        }
+    }
+    if let Some(pieces) = source.get("pieces").and_then(JsonValue::as_str) {
+        return Ok(crate::document::placeholder(
+            pieces,
+            start,
+            end,
+            &read.label,
+        ));
+    }
+    Err(in_pieces())
 }
 
 impl DocumentMapping {
@@ -784,7 +806,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "bytes are held in pieces and cannot be read yet. Field: Recording.audio"
+            "bytes are held in pieces and cannot be read here. Field: Recording.audio"
         );
     }
 }

@@ -383,6 +383,8 @@ impl DbOptions {
 pub struct DB {
     /// The underlying store.
     store: Arc<DynStore>,
+    /// Pieces and lists, over the same store.
+    piece_store: storage::stores::piece_store::PieceStore,
     /// Options for this database instance.
     options: DbOptions,
     /// Counter for generating unique transaction IDs.
@@ -648,10 +650,15 @@ impl DB {
     fn from_dyn_with_options(store: Arc<DynStore>, options: DbOptions) -> Result<Self> {
         let committed_lenses = Self::create_lens_store(options.pool.as_ref())?;
         let lens_store: Arc<dyn TransformStore> = committed_lenses.clone();
+        let piece_store = storage::stores::piece_store::PieceStore::from_dyn(
+            (*store).clone(),
+            options.retry_options(),
+        )?;
         Ok(Self {
             collection_roots_initialized: regolith::sync::OnceCell::new(),
             doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
             store,
+            piece_store,
             vector_codes: vector_codes(&options),
             options,
             txn_id_counter: AtomicU64::new(0),
@@ -1411,6 +1418,11 @@ impl DB {
     /// Get a reference to the underlying store.
     pub fn store(&self) -> &Arc<DynStore> {
         &self.store
+    }
+
+    /// Get a reference to the store pieces and piece lists are written to.
+    pub fn piece_store(&self) -> &storage::stores::piece_store::PieceStore {
+        &self.piece_store
     }
 
     /// Runtime identity and notifications shared by this database's transports.

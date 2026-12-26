@@ -367,3 +367,11 @@ testo net::sync::collection_version::view_materialization::a_synced_patched_mate
 # Go also lists a parent as an orphan when its child's foreign key is indexed only
 # as the first field of a composite index, so John comes back twice; Rust once.
 testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo blob::pieces::a_large_value_reads_back_whole_with_its_hash_and_size
+testo blob::pieces::a_range_across_pieces_answers_exactly_its_bytes
+testo blob::pieces::a_value_at_the_inline_limit_and_one_byte_over_read_the_same_way
+testo blob::pieces::a_large_value_reads_through_a_related_record_a_group_and_a_view
+testo blob::pieces::an_update_from_a_large_value_to_another_reads_the_new_one
+testo blob::pieces::equal_large_values_in_fields_cut_differently_report_one_identity
+testo blob::pieces::a_large_value_survives_a_restart

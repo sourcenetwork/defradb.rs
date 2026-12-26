@@ -93,6 +93,8 @@ query = { path = "../../engine/query" }
 blockstore = { path = "../../engine/blockstore" }
 crypto = { path = "../../foundation/crypto" }
 defra-core = { path = "../../foundation/defra-core" }
+# The cut a large Blob value is stored as: its pieces and the list of them.
+pieces = { path = "../../foundation/pieces" }
 kms = { path = "../../database/kms" }
 # Remote signatures and embeddings: single-flight, waves, deadlines, retries,
 # and the embedding requests themselves.

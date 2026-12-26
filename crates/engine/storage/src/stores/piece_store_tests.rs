@@ -5,13 +5,13 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use pieces::PieceHash;
+use pieces::{PieceHash, PieceSizes, PieceWriter};
 use regolith::{Statistics, Ticker};
 
 use super::{PieceError, PieceStore};
 use crate::backends::{RegolithStore, RegolithStoreOptions};
 use crate::corekv::{engine_retry_options, IterOptions, Store};
-use crate::stores::piece_keys::{piece_key, piece_part_key};
+use crate::stores::piece_keys::{list_key, piece_key, piece_part_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, encode_whole, place, Header, LayoutError, Placement, CAP,
     MAX_PIECE_LEN, PART_LEN, TAG_LEN,
@@ -835,6 +835,74 @@ fn two_puts_of_one_split_piece_both_commit() {
             pieces.get(hash).await.unwrap().as_deref(),
             Some(bytes.as_slice())
         );
+    })
+    .unwrap();
+}
+
+/// A list round-trips by its root when it is cut with the default sizes.
+#[test]
+fn a_list_round_trips_by_its_root() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let bytes = value(200 * 1024, 0x1122_3344);
+        let mut writer = PieceWriter::with_sizes(PieceSizes::DEFAULT, Vec::new()).unwrap();
+        writer.write(&bytes).unwrap();
+        let (_, root, list, held) = writer.finish_with_sink().unwrap();
+        for piece in &held {
+            pieces.put(piece.bytes()).await.unwrap();
+        }
+        assert_eq!(pieces.put_list(&list).await.unwrap(), root);
+        let read = pieces.get_list(root).await.unwrap().expect("a stored list");
+        assert_eq!(read, list);
+        assert_eq!(read.entries(), list.entries());
+        let key = list_key(&list.root_cid().to_bytes());
+        let txn = store.new_txn(true).await.unwrap();
+        assert_eq!(
+            txn.get(&key).await.unwrap().as_deref(),
+            Some(list.encode().as_slice())
+        );
+        txn.discard();
+        // A re-put writes nothing: the key is already there.
+        assert_eq!(pieces.put_list(&list).await.unwrap(), root);
+    })
+    .unwrap();
+}
+
+/// A list the store never held is not there, and a list key whose bytes are
+/// not the list it names, or not a list, is refused.
+#[test]
+fn a_missing_or_altered_list_is_refused() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let bytes = value(700 * 1024, 0x2233_4455);
+        let mut writer = PieceWriter::with_sizes(PieceSizes::DEFAULT, Vec::new()).unwrap();
+        writer.write(&bytes).unwrap();
+        let (_, root, _, _) = writer.finish_with_sink().unwrap();
+        let other = {
+            let mut writer = PieceWriter::with_sizes(PieceSizes::DEFAULT, Vec::new()).unwrap();
+            writer.write(&value(150 * 1024, 0x3344_5566)).unwrap();
+            writer.finish_with_sink().unwrap().2
+        };
+        assert_eq!(pieces.get_list(root).await.unwrap(), None);
+        let root_key = list_key(&root.to_cid().to_bytes());
+        for bad in [other.encode(), b"not a list".to_vec()] {
+            let mut txn = store.new_txn(false).await.unwrap();
+            txn.set(&root_key, &bad).await.unwrap();
+            txn.commit().await.unwrap();
+            let err = refusal(pieces.get_list(root).await);
+            assert!(
+                matches!(
+                    cause(&err),
+                    PieceError::List { .. } | PieceError::ListRoot { .. }
+                ),
+                "{err}"
+            );
+            let mut txn = store.new_txn(false).await.unwrap();
+            txn.delete(&root_key).await.unwrap();
+            txn.commit().await.unwrap();
+        }
     })
     .unwrap();
 }

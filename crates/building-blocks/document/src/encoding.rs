@@ -845,7 +845,7 @@ fn blob_from_json(
     };
     // A pieces value keeps its root, so the bytes stay findable behind it.
     let root = cid::Cid::try_from(pieces).ok()?;
-    let root = defra_core::PieceHash::from_cid(&root).ok()?;
+    let root = defra_core::ListRoot::from_cid(&root).ok()?;
     let identity = defra_core::BlobValue::from_identity(hash, size, None)?;
     defra_core::BlobValue::with_body(identity.id(), defra_core::BlobBody::Pieces(root)).ok()
 }

@@ -202,6 +202,9 @@ impl AutoCommitMutator {
         if let Some(request) = first_miss {
             return Err(query::error::QueryError::NeedsInput(request));
         }
+        for doc in &mut prepared {
+            crate::write::blob_cut::cut_blobs(&self.db, &collection, doc).await?;
+        }
 
         // No per-doc write guards for creates: identities are derived inside
         // the txn; the DocID-mapping duplicate check is the gate.

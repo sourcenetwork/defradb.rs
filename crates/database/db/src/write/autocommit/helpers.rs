@@ -620,7 +620,7 @@ impl AutoCommitMutator {
     /// version it selects when that version carries the name (possibly
     /// inactive, as Go writes through the selected collection), otherwise the
     /// active one.
-    async fn collection_for(
+    pub(super) async fn collection_for(
         &self,
         context: &RequestContext,
         collection_name: &str,

@@ -1,0 +1,308 @@
+//! Values past the inline limit are cut into pieces and read back whole or by
+//! range through every client (`defra.blob.inline`, `defra.blob.read`,
+//! `defra.blob.read.bytes`, `defra.blob.read.slice`, `defra.blob.write.update`,
+//! `defra.blob.identity.stored`).
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use defra_core::BlobValue;
+use integration_test::actions::{
+    AddCollection, AddDoc, AddView, NewNode, Request, Restart, UpdateDoc,
+};
+use integration_test::m;
+use integration_test::scenario::{captures, Common, Text};
+use integration_test::test_case::TestCase;
+use serde_json::json;
+
+use super::support::{add, recording, LARGE_UPDATE};
+
+const LARGE: usize = 200 * 1024;
+
+fn bytes_of(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+fn blob_hash(bytes: &[u8]) -> String {
+    BlobValue::inline(bytes.to_vec()).id().to_cid().to_string()
+}
+
+fn reads(request: &str, expected: serde_json::Value) -> Request {
+    Request {
+        request: request.into(),
+        expected_data: expected,
+        common: Common {
+            compare: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read.bytes")]
+fn a_large_value_reads_back_whole_with_its_hash_and_size() {
+    let value = bytes_of(LARGE);
+    let encoded = STANDARD.encode(&value);
+    let hash = blob_hash(&value);
+    TestCase::from_actions(vec![
+        add(recording(None)),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({ "title": "large", "audio": encoded })),
+            ..Default::default()
+        }
+        .into(),
+        reads(
+            "query { Recording { audio { hash size bytes } } }",
+            json!({
+                "Recording": [{
+                    "audio": { "hash": hash, "size": LARGE, "bytes": encoded }
+                }]
+            }),
+        )
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read.slice")]
+fn a_range_across_pieces_answers_exactly_its_bytes() {
+    let value = bytes_of(LARGE);
+    let hash = blob_hash(&value);
+    // Starts inside one piece and ends inside a later one.
+    let (start, end) = (10_000usize, 150_000usize);
+    let expected = STANDARD.encode(&value[start..end]);
+    let expected_tail = STANDARD.encode(&value[end..]);
+    TestCase::from_actions(vec![
+        add(recording(None)),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({ "title": "large", "audio": STANDARD.encode(&value) })),
+            ..Default::default()
+        }
+        .into(),
+        reads(
+            &format!(
+                "query {{ Recording {{ audio {{ hash size bytes(offset: {start}, length: {}) }} }} }}",
+                end - start
+            ),
+            json!({
+                "Recording": [{
+                    "audio": { "hash": hash, "size": LARGE, "bytes": expected }
+                }]
+            }),
+        )
+        .into(),
+        reads(
+            &format!("query {{ Recording {{ audio {{ bytes(offset: {end}) }} }} }}"),
+            json!({
+                "Recording": [{ "audio": { "bytes": expected_tail } }]
+            }),
+        )
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.inline")]
+fn a_value_at_the_inline_limit_and_one_byte_over_read_the_same_way() {
+    let at = bytes_of(65_536);
+    let over = bytes_of(65_537);
+    let at_encoded = STANDARD.encode(&at);
+    let over_encoded = STANDARD.encode(&over);
+    let at_hash = blob_hash(&at);
+    let over_hash = blob_hash(&over);
+    TestCase::from_actions(vec![
+        add(recording(None)),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({ "title": "at", "audio": at_encoded })),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({ "title": "over", "audio": over_encoded })),
+            ..Default::default()
+        }
+        .into(),
+        reads(
+            "query { Recording(order: {title: ASC}) { title audio { hash size bytes } } }",
+            json!({
+                "Recording": [
+                    { "title": "at", "audio": { "hash": at_hash, "size": 65_536, "bytes": at_encoded } },
+                    { "title": "over", "audio": { "hash": over_hash, "size": 65_537, "bytes": over_encoded } },
+                ]
+            }),
+        )
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_large_value_reads_through_a_related_record_a_group_and_a_view() {
+    let value = bytes_of(LARGE);
+    let encoded = STANDARD.encode(&value);
+    let hash = blob_hash(&value);
+    let blob = json!({ "hash": hash, "size": LARGE, "bytes": encoded });
+    TestCase::from_actions(vec![
+        AddCollection {
+            sdl: "type Recording { title: String audio: Blob } type Album { name: String cover: Blob recording: Recording }"
+                .into(),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({ "title": "large", "audio": encoded })),
+            common: Common {
+                capture: captures([("rec", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Album".into(),
+            doc_map: Some(json!({ "name": "live", "cover": encoded, "recording": m::r("rec") })),
+            ..Default::default()
+        }
+        .into(),
+        reads(
+            "query { Album { recording { audio { hash size bytes } } cover { hash size bytes } } }",
+            json!({
+                "Album": [{ "recording": { "audio": blob }, "cover": blob }]
+            }),
+        )
+        .into(),
+        reads(
+            "query { Recording(groupBy: [title]) { title GROUP { audio { hash size bytes } } } }",
+            json!({
+                "Recording": [{ "title": "large", "GROUP": [{ "audio": blob }] }]
+            }),
+        )
+        .into(),
+        AddView {
+            query: "Recording { title audio { hash size bytes } }".into(),
+            sdl: "type RecordingView @materialized(if: false) { title: String audio: Blob }".into(),
+            ..Default::default()
+        }
+        .into(),
+        reads(
+            "query { RecordingView { audio { hash size bytes } } }",
+            json!({ "RecordingView": [{ "audio": blob }] }),
+        )
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.write.update")]
+fn an_update_from_a_large_value_to_another_reads_the_new_one() {
+    let first = bytes_of(LARGE);
+    let second: Vec<u8> = (0..LARGE_UPDATE).map(|i| ((i * 7) % 251) as u8).collect();
+    let second_encoded = STANDARD.encode(&second);
+    let second_hash = blob_hash(&second);
+    TestCase::from_actions(vec![
+        add(recording(None)),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({ "title": "large", "audio": STANDARD.encode(&first) })),
+            common: Common {
+                capture: captures([("doc0_0", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        UpdateDoc {
+            collection: "Recording".into(),
+            doc_id: Text::reference("doc0_0"),
+            doc_map: json!({ "title": "large", "audio": second_encoded }),
+            expected_data: json!({}),
+            ..Default::default()
+        }
+        .into(),
+        reads(
+            "query { Recording { audio { hash size bytes } } }",
+            json!({
+                "Recording": [{
+                    "audio": { "hash": second_hash, "size": LARGE_UPDATE, "bytes": second_encoded }
+                }]
+            }),
+        )
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.identity.stored")]
+fn equal_large_values_in_fields_cut_differently_report_one_identity() {
+    let value = bytes_of(LARGE);
+    let encoded = STANDARD.encode(&value);
+    let hash = blob_hash(&value);
+    let blob = json!({ "hash": hash, "size": LARGE, "bytes": encoded });
+    TestCase::from_actions(vec![
+        add(recording(None)),
+        add("type Track { title: String audio: Blob @pieces(min: 4, avg: 4, max: 4) }".to_owned()),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({ "title": "large", "audio": encoded })),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Track".into(),
+            doc_map: Some(json!({ "title": "large", "audio": encoded })),
+            ..Default::default()
+        }
+        .into(),
+        reads(
+            "query { Recording { audio { hash size bytes } } Track { audio { hash size bytes } } }",
+            json!({
+                "Recording": [{ "audio": blob }],
+                "Track": [{ "audio": blob }],
+            }),
+        )
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read.bytes")]
+fn a_large_value_survives_a_restart() {
+    let value = bytes_of(LARGE);
+    let encoded = STANDARD.encode(&value);
+    let hash = blob_hash(&value);
+    TestCase::from_actions(vec![
+        NewNode {
+            database_dir: Some("".into()),
+            ..Default::default()
+        }
+        .into(),
+        add(recording(None)),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({ "title": "large", "audio": encoded })),
+            ..Default::default()
+        }
+        .into(),
+        Restart::default().into(),
+        reads(
+            "query { Recording { audio { hash size bytes } } }",
+            json!({
+                "Recording": [{
+                    "audio": { "hash": hash, "size": LARGE, "bytes": encoded }
+                }]
+            }),
+        )
+        .into(),
+    ])
+    .execute();
+}

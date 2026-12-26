@@ -176,14 +176,10 @@ impl PlanNode for GroupByNode {
         // Populate _group field(s) — one per alias
         let group_docs = &self.groups[self.position].1.docs;
         for alias in &self.group_aliases {
-            let group_array = self.build_group_array(
-                group_docs,
-                alias.index,
-                alias.filter.as_ref(),
-                alias.order.as_ref(),
-                alias.limit.as_ref(),
-                alias.doc_ids.as_deref(),
-            );
+            let mut refusals = Vec::new();
+            let group_array =
+                self.build_group_array(group_docs, alias.index, Some(alias), &mut refusals);
+            self.current_doc.refuse(refusals);
             self.current_doc.set(alias.index, group_array);
         }
 

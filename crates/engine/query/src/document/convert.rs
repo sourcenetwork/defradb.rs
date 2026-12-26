@@ -83,8 +83,9 @@ pub fn document_to_plan_doc_with_status(
     let stored_field_count = doc.field_names().count() + doc.unread_fields();
     let mut unrenderable_json = false;
     for field_name in doc.field_names() {
-        if let Some(index) = mapping.first_index_of_name(field_name) {
-            if let Some(value) = doc.get(field_name) {
+        if let Some(value) = doc.get(field_name) {
+            // An aliased repeat selects the field again at its own index.
+            for &index in mapping.indexes_of_name(field_name).unwrap_or(&[]) {
                 if mapping.defer_json_errors
                     && matches!(value, document::NormalValue::UnrenderableJson(_))
                 {

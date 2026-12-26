@@ -12,7 +12,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use pieces::PieceHash;
+use pieces::{ListRoot, PieceHash, PieceList};
 use thiserror::Error;
 
 use crate::corekv::{
@@ -20,7 +20,7 @@ use crate::corekv::{
     RetryTxn, Store, Txn,
 };
 use crate::dyn_store::DynStore;
-use crate::stores::piece_keys::{piece_key, piece_part_key};
+use crate::stores::piece_keys::{list_key, piece_key, piece_part_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, decode_whole, encode_whole, place, LayoutError, Placement, CAP,
     MAX_PIECE_LEN, TAG_LEN,
@@ -81,6 +81,31 @@ pub enum PieceError {
         /// The hash of the bytes stored.
         actual: PieceHash,
     },
+    /// The bytes stored under a list key are not a piece list.
+    #[error("piece list {root} is not a readable list: {cause}")]
+    List {
+        /// The root the list was read as.
+        root: ListRoot,
+        /// What the bytes failed to read as.
+        cause: pieces::Error,
+    },
+    /// A CID that does not name a piece list.
+    #[error("CID {0} does not address a piece list")]
+    NotList(String),
+    /// No list is stored under the root a value names.
+    #[error("piece list {root} is not stored")]
+    MissingList {
+        /// The root the list was looked up by.
+        root: ListRoot,
+    },
+    /// The bytes stored under a list key are a list whose root is another.
+    #[error("piece list named {expected} holds a list whose root is {actual}")]
+    ListRoot {
+        /// The root the list was read as.
+        expected: ListRoot,
+        /// The root the stored bytes have.
+        actual: ListRoot,
+    },
 }
 
 /// The result of a private piece read or write, refused with its own cause.
@@ -100,6 +125,7 @@ impl From<PieceError> for crate::Error {
 }
 
 /// Pieces of a value over a regolith store.
+#[derive(Clone)]
 pub struct PieceStore {
     store: DynStore,
     retry: RetryOptions,
@@ -122,6 +148,72 @@ impl PieceStore {
             }
         }
         Ok(Self { store, retry })
+    }
+
+    /// Pieces in the already-erased `store`, refused when a value cannot hold a
+    /// whole piece and its tag.
+    pub fn from_dyn(store: DynStore, retry: RetryOptions) -> crate::Result<Self> {
+        if let Some(max) = store.max_value_size() {
+            if max < CAP + TAG_LEN {
+                return Err(PieceError::StoreTooSmall {
+                    needed: CAP + TAG_LEN,
+                    max,
+                }
+                .into());
+            }
+        }
+        Ok(Self { store, retry })
+    }
+
+    /// Stores `list` under its root and returns the root.
+    ///
+    /// The put is blind like a piece's: a root the store already holds is
+    /// skipped, and the root pins the list's bytes, so an existing value names
+    /// the same list.
+    pub async fn put_list(&self, list: &PieceList) -> crate::Result<ListRoot> {
+        let root = list.root();
+        let attempt = Box::new(PutList {
+            key: list_key(&list.root_cid().to_bytes()),
+            bytes: list.encode(),
+        });
+        transact::<_, ()>(&self.store, self.retry, None, attempt)
+            .await
+            .map_err(|error| PieceError::Store(error.into_storage()))?;
+        Ok(root)
+    }
+
+    /// The list `root` names, or `None` when it is not stored. Bytes that do
+    /// not read as a canonical list, or as a list of another root, are refused.
+    pub async fn get_list(&self, root: ListRoot) -> crate::Result<Option<PieceList>> {
+        let key = list_key(&root.to_cid().to_bytes());
+        let txn = self.store.new_txn(true).await?;
+        let stored = txn.get(&key).await;
+        txn.discard();
+        let Some(bytes) = stored? else {
+            return Ok(None);
+        };
+        let list = PieceList::decode(&bytes).map_err(|cause| PieceError::List { root, cause })?;
+        let actual = list.root();
+        if actual != root {
+            return Err(PieceError::ListRoot {
+                expected: root,
+                actual,
+            }
+            .into());
+        }
+        Ok(Some(list))
+    }
+
+    /// The storage failure for a `pieces` root CID that names no piece list.
+    pub fn not_list_error(cid: &cid::Cid) -> crate::Error {
+        PieceError::NotList(cid.to_string()).into()
+    }
+
+    /// The list `root` names, refused when it is not stored.
+    pub async fn require_list(&self, root: ListRoot) -> crate::Result<PieceList> {
+        self.get_list(root)
+            .await?
+            .ok_or_else(|| PieceError::MissingList { root }.into())
     }
 
     /// Stores `bytes` under their BLAKE3 hash and returns it.
@@ -307,6 +399,23 @@ fn verify(hash: PieceHash, bytes: &[u8]) -> PieceResult<()> {
 }
 
 /// One attempt at writing a piece: its header or whole value, and its parts.
+/// One attempt at writing a piece list under its root.
+struct PutList {
+    key: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+impl RetryAttemptFn for PutList {
+    fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+        Box::pin(async move {
+            if !txn.has(&self.key).await? {
+                txn.set(&self.key, &self.bytes).await?;
+            }
+            Ok(Box::new(()) as RetryAttemptValue)
+        })
+    }
+}
+
 struct PutPiece {
     cid: Vec<u8>,
     bytes: Vec<u8>,
