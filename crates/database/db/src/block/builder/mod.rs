@@ -72,6 +72,8 @@ use storage::keys::headstore::HeadstorePriorityKey;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
+    #[error("signature verification failed")]
+    SignatureVerification(#[source] crypto::Error),
     #[error(transparent)]
     Core(#[from] defra_core::Error),
     #[error("{0}")]
@@ -98,6 +100,9 @@ impl From<query::error::QueryError> for BuildError {
 impl BuildError {
     pub fn into_query_error(self) -> query::error::QueryError {
         match self {
+            Self::SignatureVerification(source) => {
+                query::error::QueryError::SignatureVerification(source.into())
+            }
             Self::Core(source) => query::error::QueryError::Core(source),
             Self::NeedsInput(request) => query::error::QueryError::NeedsInput(request),
             Self::Message(message) => query::error::QueryError::execution(message),
@@ -109,6 +114,7 @@ impl BuildError {
     /// it, so the caller can fetch it and run the write again.
     pub fn into_query_error_in(self, context: &str) -> query::error::QueryError {
         match self {
+            Self::SignatureVerification(_) => self.into_query_error(),
             Self::Core(source) => query::error::QueryError::CoreContext {
                 context: context.into(),
                 source,
@@ -189,6 +195,26 @@ pub(crate) fn encrypt_delta_prepared(
         .to_vec())
 }
 
+/// Check a remote signer's ML-DSA-65 signature under the public key its
+/// signature block will name. A signer registered without one is refused:
+/// nobody could verify the block it signs.
+fn verify_ml_dsa_signature(
+    signer: &SigningConfig,
+    data: &[u8],
+    signature: &[u8],
+) -> crypto::Result<()> {
+    if signer.key_type != defra_core::signing::SigningKeyType::MlDsa65 {
+        return Ok(());
+    }
+    let public_key =
+        crypto::public_key_from_string(crypto::KeyType::MlDsa65, &signer.public_key_hex)?;
+    if public_key.verify(data, signature)? {
+        Ok(())
+    } else {
+        Err(crypto::error::signature_verification_failed())
+    }
+}
+
 /// Compute a signature block without writing to storage.
 ///
 /// Pure function: returns `(sig_cid, sig_cbor_bytes)` for the caller to store.
@@ -236,9 +262,12 @@ pub fn compute_signature(
     }
 
     let sig_bytes = if let Some(remote) = signer.remote_signer.as_ref() {
-        remote
+        let signature = remote
             .sign_sync(&block_bytes, signer.signing_authorization.as_ref())
-            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        verify_ml_dsa_signature(signer, &block_bytes, &signature)
+            .map_err(crate::Error::SignatureVerification)?;
+        signature
     } else {
         match signer.key_type {
             defra_core::signing::SigningKeyType::Ed25519 => {
@@ -311,18 +340,22 @@ fn compute_signature_prepared(
     inputs: Option<&query::prepared::PreparedInputMemo>,
 ) -> Result<Option<(Cid, Bytes)>, BuildError> {
     if signer.remote_signer.is_none() || inputs.is_none() {
-        return compute_signature(block, signer)
-            .map_err(|error| BuildError::Message(error.to_string()));
+        return compute_signature(block, signer).map_err(|error| match error {
+            crate::Error::SignatureVerification(source) => {
+                BuildError::SignatureVerification(source)
+            }
+            other => BuildError::Message(other.to_string()),
+        });
     }
     let is_field = block.delta.field().is_some();
     if is_field && block.delta.priority() > 1 {
         return Ok(None);
     }
-    let data = block
+    let block_bytes = block
         .to_dag_cbor()
         .map_err(|e| BuildError::Message(format!("Failed to encode block for signing: {e}")))?;
     let input = defra_core::signing::RemoteSignatureInput {
-        data,
+        data: block_bytes.clone(),
         key_type: signer.key_type,
         public_key_hex: signer.public_key_hex.clone(),
         authorization: signer.signing_authorization.clone(),
@@ -354,6 +387,8 @@ fn compute_signature_prepared(
         .expect("checked above")
         .get_or_want(&request)
         .ok_or(BuildError::NeedsInput(request))?;
+    verify_ml_dsa_signature(signer, &block_bytes, &response)
+        .map_err(BuildError::SignatureVerification)?;
     let signature = Signature::new(
         SignatureHeader::new(sig_type, signer.public_key_hex.as_bytes().to_vec()),
         response.to_vec(),
@@ -623,6 +658,61 @@ mod prepared_signature_tests {
             other => panic!("changed head must request a new signature, got {other:?}"),
         };
         assert_ne!(request, changed_request);
+    }
+
+    /// Forgets the process-wide signing policy when the test ends, panicking
+    /// or not. No other test of this binary sets it.
+    struct RustOnlySigning;
+
+    impl RustOnlySigning {
+        fn allow() -> Self {
+            defra_core::block::go_verifiable_policy::allow_non_go_verifiable_signing(true);
+            Self
+        }
+    }
+
+    impl Drop for RustOnlySigning {
+        fn drop(&mut self) {
+            defra_core::block::go_verifiable_policy::reset_for_test();
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.signature.ml_dsa_verified")]
+    fn memoized_bad_ml_dsa_signature_is_refused_before_emission() {
+        let _policy = RustOnlySigning::allow();
+        let signer_key = crypto::keys::ml_dsa::MlDsa65PrivateKey::from_bytes(&[31; 32]).unwrap();
+        let public = signer_key.public_key().raw_owned();
+        let remote = std::sync::Arc::new(CountingSigner(AtomicUsize::new(0)));
+        let signer = SigningConfig {
+            key_type: defra_core::signing::SigningKeyType::MlDsa65,
+            private_key_bytes: Vec::new(),
+            public_key_bytes: public.clone(),
+            public_key_hex: hex::encode(public),
+            remote_signer: Some(remote),
+            signing_authorization: None,
+        };
+        let memo = query::prepared::PreparedInputMemo::default();
+        let block = block(None);
+        let request = match compute_signature_prepared(&block, &signer, Some(&memo)) {
+            Err(BuildError::NeedsInput(request)) => request,
+            other => panic!("expected deferred signature, got {other:?}"),
+        };
+        let other_key = crypto::keys::ml_dsa::MlDsa65PrivateKey::from_bytes(&[32; 32]).unwrap();
+        let bad_signature = other_key.sign(b"different block bytes").unwrap();
+        memo.insert(request, std::sync::Arc::<[u8]>::from(bad_signature));
+
+        let direct = compute_signature(&block, &signer).unwrap_err();
+        assert_eq!(direct.to_string(), "signature verification failed");
+        assert!(matches!(direct, crate::Error::SignatureVerification(_)));
+        for inputs in [None, Some(&memo)] {
+            let error = compute_signature_prepared(&block, &signer, inputs).unwrap_err();
+            assert_eq!(error.to_string(), "signature verification failed");
+            assert!(matches!(
+                error.into_query_error_in("create"),
+                query::error::QueryError::SignatureVerification(identity::Error::Crypto(_))
+            ));
+        }
     }
 
     #[test]

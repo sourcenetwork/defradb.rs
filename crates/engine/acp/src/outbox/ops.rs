@@ -128,6 +128,40 @@ where
     Ok(state)
 }
 
+/// The adds owed on `tuple`, oldest first, or none when a delete of it is
+/// owed as well. The scan is validated, as [`tuple_unsettled_in`]'s is.
+pub(crate) async fn live_adds<R>(reader: &R, tuple: &OwedTuple) -> Result<Vec<OwedChange>>
+where
+    R: Reader + ?Sized,
+{
+    let prefix = keys::live_prefix(tuple);
+    let mut iter = reader
+        .iterator(
+            IterOptions::new()
+                .with_prefix(prefix.clone())
+                .with_validation(true),
+        )
+        .await
+        .map_err(storage_error)?;
+    let mut sequences = Vec::new();
+    while let Some(entry) = iter.next().await.map_err(storage_error)? {
+        if entry.value.as_ref() != LIVE_ADD {
+            return Ok(Vec::new());
+        }
+        sequences.push(keys::live_seq(&entry.key, &prefix)?);
+    }
+    drop(iter);
+    let mut adds = Vec::with_capacity(sequences.len());
+    for seq in sequences {
+        adds.push(
+            change(reader, seq)
+                .await?
+                .ok_or_else(|| inconsistent("record", seq))?,
+        );
+    }
+    Ok(adds)
+}
+
 /// The sequence of the latest change ever staged on `tuple`, which settling
 /// leaves in place: what an answer about the tuple must postdate. Read as a
 /// whole value, so a change staged on the tuple that commits first aborts the

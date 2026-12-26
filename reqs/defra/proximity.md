@@ -7,6 +7,7 @@ An application embedding a node can hand it local links: byte channels to nearby
 # `defra.proximity.identity`: A local link proves the endpoint's complete peer identity
 
 - **Parents:** ["defra.proximity"]
+- **Scope:** "The refusal paths for a wrong key, either signature half, a changed algorithm, and a truncated or oversized proof are checked by the `defra-pinc` crate test `local_link::proof::tests::hybrid_link_proofs_bind_the_key_and_both_signature_halves`; Testo drives the link host through valid messages and cannot inject malformed proofs."
 
 The identity proved over a local link is the same identity the endpoint advertises over UDP. For a hybrid identity the hello names its algorithm and node ID; the proof carries the full public key and both signatures. The receiver binds that key to the claimed node ID and verifies both signature halves over both nonces and both complete node IDs, including their algorithms, in opener-first order. A wrong key, either invalid signature half, a changed algorithm, or a truncated or oversized proof never makes a link ready. Legacy Ed25519 hello and proof encodings remain unchanged.
 
