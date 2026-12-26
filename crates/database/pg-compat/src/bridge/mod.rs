@@ -1,5 +1,5 @@
 pub(crate) mod aggregate;
-mod catalog;
+pub(crate) mod catalog;
 mod ddl;
 pub(crate) mod dml;
 pub(crate) mod expr;
@@ -25,6 +25,14 @@ pub use catalog::{
 };
 pub use params::{count_params, is_abort_transaction, is_transaction_control, substitute_params};
 pub(crate) use params::{extract_table_from_set_expr, statement_table};
+
+/// The SELECT or other body inside any parentheses around the whole query.
+pub(crate) fn unwrap_query(mut query: &sqlparser::ast::Query) -> &sqlparser::ast::Query {
+    while let sqlparser::ast::SetExpr::Query(inner) = query.body.as_ref() {
+        query = inner;
+    }
+    query
+}
 
 /// Map of field name → scalar kind, used for schema-aware type coercion.
 pub type FieldTypeMap = RapidHashMap<String, ScalarKind>;
@@ -105,26 +113,6 @@ pub struct AggregateExpr {
     pub constant: Option<ConstantArgument>,
 }
 
-/// A grouped predicate bound to a projected aggregate at SQL translation.
-#[derive(Debug, PartialEq)]
-#[non_exhaustive]
-pub enum HavingPredicate {
-    Compare(AggFunc, HavingOp, f64),
-    And(Box<(Self, Self)>),
-    Or(Box<(Self, Self)>),
-}
-
-#[derive(Debug, PartialEq)]
-#[non_exhaustive]
-pub enum HavingOp {
-    Eq,
-    Ne,
-    Gt,
-    Ge,
-    Lt,
-    Le,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum JoinType {
@@ -145,6 +133,8 @@ pub enum SetOp {
 #[non_exhaustive]
 pub enum SqlStatement {
     Query(String),
+    /// A single-table SELECT with HAVING, planned against its schema.
+    HavingQuery(Box<sqlparser::ast::Query>),
     Mutation {
         graphql: String,
         table_name: String,
@@ -194,7 +184,6 @@ pub enum SqlStatement {
         aggregates: Vec<AggregateExpr>,
         non_agg_columns: Vec<String>,
         filter: Option<String>,
-        having_filter: Option<HavingPredicate>,
     },
     /// JOIN query — multiple tables joined in memory.
     Join(join::JoinPlan),

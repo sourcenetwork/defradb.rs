@@ -114,7 +114,7 @@ pub enum JoinItem {
     },
 }
 
-pub(super) fn has_joins(select: &Select) -> bool {
+pub(crate) fn has_joins(select: &Select) -> bool {
     select.from.iter().any(|from| {
         !from.joins.is_empty() || matches!(from.relation, TableFactor::NestedJoin { .. })
     })
@@ -123,7 +123,14 @@ pub(super) fn has_joins(select: &Select) -> bool {
 fn unsupported_clause(query: &Query) -> Option<&'static str> {
     if query.order_by.is_some() {
         Some("ORDER BY")
-    } else if query.fetch.is_some() {
+    } else {
+        unsupported_page(query)
+    }
+}
+
+/// A clause that changes the rows a query returns and that no plan applies.
+pub(crate) fn unsupported_page(query: &Query) -> Option<&'static str> {
+    if query.fetch.is_some() {
         Some("FETCH")
     } else if !query.limit_by.is_empty() {
         Some("LIMIT BY")
@@ -315,7 +322,7 @@ pub(super) fn describe_query(query: &mut Query) -> crate::Result<Option<JoinPlan
 }
 
 // Fold SQL aliases, never the Defra collection or field names.
-fn alias_name(ident: &Ident) -> Cow<'_, str> {
+pub(crate) fn alias_name(ident: &Ident) -> Cow<'_, str> {
     if ident.quote_style.is_none() && ident.value.bytes().any(|b| b.is_ascii_uppercase()) {
         Cow::Owned(ident.value.to_ascii_lowercase())
     } else {
@@ -362,7 +369,7 @@ impl Visitor for ReadOnlyCte {
 
 // An unused read-only CTE does not affect the join. Never mistake a
 // reference to a CTE for a collection with the same name.
-fn validate_with(query: &Query, select: &Select) -> crate::Result<()> {
+pub(crate) fn validate_with(query: &Query, select: &Select) -> crate::Result<()> {
     let Some(with) = &query.with else {
         return Ok(());
     };
@@ -385,7 +392,7 @@ fn validate_with(query: &Query, select: &Select) -> crate::Result<()> {
     Ok(())
 }
 
-pub(super) fn translate_join(select: &Select, query: &Query) -> crate::Result<JoinPlan> {
+pub(crate) fn translate_join(select: &Select, query: &Query) -> crate::Result<JoinPlan> {
     let [from] = select.from.as_slice() else {
         return Err(PgCompatError::UnsupportedSql(
             "exactly one FROM table is required".into(),

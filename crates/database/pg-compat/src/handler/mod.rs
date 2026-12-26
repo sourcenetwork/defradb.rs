@@ -2,6 +2,7 @@ pub(crate) mod auth;
 mod cascade;
 pub(crate) mod catalog;
 mod execute;
+mod having;
 mod protocol;
 mod query_aggregate;
 mod query_distinct;
@@ -86,6 +87,24 @@ impl DefraQueryHandler {
         // A FATAL expiry ends the session and abandons its transaction
         // before either Describe or Execute can inspect the snapshot.
         auth::ensure_session_live(client).inspect_err(|_| self.abandon_open_txn(client))
+    }
+
+    /// The schema a statement binds against: its transaction's snapshot, or
+    /// the current one outside a transaction.
+    fn statement_collections(
+        &self,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Arc<dyn CollectionProvider>> {
+        let Some(id) = txn_id else {
+            return Ok(Arc::clone(&self.collections));
+        };
+        let handle = id
+            .parse()
+            .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
+        self.executor
+            .collections_in_txn(session_context(caller), &handle)
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))
     }
 
     async fn execute_graphql(

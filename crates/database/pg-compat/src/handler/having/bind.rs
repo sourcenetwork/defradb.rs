@@ -1,0 +1,563 @@
+use pgwire::api::Type;
+use pgwire::error::PgWireResult;
+use schema::ScalarKind;
+use sqlparser::ast::{
+    BinaryOperator, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
+    FunctionArguments, Ident, UnaryOperator, Value,
+};
+
+use super::super::{pg_error, translation_error};
+use super::aggregate::Aggregate;
+use super::decimal::Decimal;
+use super::expression::Expression;
+use super::value::is_float;
+use super::Input;
+use crate::bridge::expr::typed_graphql_value;
+use crate::bridge::join::{alias_name, JoinPlan};
+use crate::bridge::AggFunc;
+use crate::encode::pg_type_name;
+
+pub(super) struct Binder<'query> {
+    pub inputs: &'query [Input],
+    /// Resolves the qualifiers of a joined query as its ON and WHERE do.
+    join: Option<&'query JoinPlan>,
+    pub group_ast: Vec<Expr>,
+    pub keys: Vec<Expression>,
+    pub aggregates: Vec<Aggregate>,
+    identities: Vec<Function>,
+    describe: bool,
+}
+
+impl<'query> Binder<'query> {
+    pub fn new(inputs: &'query [Input], join: Option<&'query JoinPlan>, describe: bool) -> Self {
+        Self {
+            inputs,
+            join,
+            group_ast: Vec::new(),
+            keys: Vec::new(),
+            aggregates: Vec::new(),
+            identities: Vec::new(),
+            describe,
+        }
+    }
+
+    pub fn column(&self, parts: &[Ident]) -> PgWireResult<usize> {
+        let name = &parts.last().unwrap().value;
+        let qualifier = parts.len().checked_sub(2).map(|index| &parts[index]);
+        let slot = match (self.join, qualifier) {
+            (Some(join), Some(_)) => join
+                .predicate_table(&Expr::CompoundIdentifier(parts.to_vec()))
+                .map_err(translation_error)?
+                .map(|table| table.slot()),
+            _ => None,
+        };
+        // A single table lives in `public`; a join checks the schema itself.
+        let schema = parts.len().checked_sub(3).map(|index| &parts[..=index]);
+        let known = slot.is_some()
+            || schema.is_none_or(|schema| schema.len() == 1 && alias_name(&schema[0]) == "public");
+        let mut matches = self.inputs.iter().enumerate().filter(|(_, input)| {
+            known
+                && input.field == *name
+                && match (slot, qualifier) {
+                    (Some(slot), _) => input.slot == slot,
+                    (None, Some(qualifier)) => {
+                        input.source == qualifier.value || input.source == alias_name(qualifier)
+                    }
+                    (None, None) => true,
+                }
+        });
+        let index = matches.next().map(|(index, _)| index).ok_or_else(|| {
+            let column = parts
+                .iter()
+                .map(|part| part.value.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            pg_error("42703", format!("column \"{column}\" does not exist"))
+        })?;
+        if matches.next().is_some() {
+            return Err(pg_error(
+                "42702",
+                format!("column reference \"{name}\" is ambiguous"),
+            ));
+        }
+        Ok(index)
+    }
+
+    pub fn expression(&mut self, expr: &Expr, grouped: bool) -> PgWireResult<Expression> {
+        let expr = peel(expr);
+        if grouped {
+            if let Ok(candidate) = self.expression(expr, false) {
+                if let Some(index) = self.keys.iter().position(|key| *key == candidate) {
+                    return Ok(Expression::Key(index, self.keys[index].datatype()));
+                }
+            }
+            if let Some(index) = self.group_ast.iter().position(|key| peel(key) == expr) {
+                return Ok(Expression::Key(index, self.keys[index].datatype()));
+            }
+        }
+        Ok(match expr {
+            Expr::Identifier(ident) => self.input(std::slice::from_ref(ident), grouped)?,
+            Expr::CompoundIdentifier(parts) => self.input(parts, grouped)?,
+            Expr::Value(value) => Expression::Literal(match &value.value {
+                Value::Placeholder(_) if self.describe => serde_json::Value::Null,
+                Value::Number(text, _) => return number(text),
+                Value::SingleQuotedString(value) => value.clone().into(),
+                Value::Boolean(value) => (*value).into(),
+                Value::Null => serde_json::Value::Null,
+                _ => return Err(unsupported(format!("unsupported SQL literal: {expr}"))),
+            }),
+            Expr::BinaryOp { left, op, right } => {
+                use BinaryOperator::*;
+                if !matches!(
+                    op,
+                    And | Or
+                        | Eq
+                        | NotEq
+                        | Gt
+                        | GtEq
+                        | Lt
+                        | LtEq
+                        | Plus
+                        | Minus
+                        | Multiply
+                        | Divide
+                        | Modulo
+                        | StringConcat
+                ) {
+                    return Err(unsupported(format!("unsupported HAVING operator: {op}")));
+                }
+                let sides = if !matches!(op, Eq | NotEq | Gt | GtEq | Lt | LtEq) {
+                    (
+                        self.expression(left, grouped)?,
+                        self.expression(right, grouped)?,
+                    )
+                } else if literal(left).is_some() && literal(right).is_none() {
+                    let other = self.expression(right, grouped)?;
+                    (self.compared(left, right, &other, grouped)?, other)
+                } else {
+                    let other = self.expression(left, grouped)?;
+                    let typed = self.compared(right, left, &other, grouped)?;
+                    let other = typed_literal(left, right, &typed, grouped)?.unwrap_or(other);
+                    (other, typed)
+                };
+                Expression::Binary(Box::new(sides.0), op.clone(), Box::new(sides.1))
+            }
+            Expr::UnaryOp { op, expr } => {
+                // The sign belongs to the literal: -9223372036854775808 fits.
+                if let Some((minus, text)) = signed_number(expr) {
+                    match op {
+                        UnaryOperator::Minus if !minus => return number(&format!("-{text}")),
+                        UnaryOperator::Minus => return number(text),
+                        UnaryOperator::Plus if minus => return number(&format!("-{text}")),
+                        UnaryOperator::Plus => return number(text),
+                        _ => {}
+                    }
+                }
+                Expression::Unary(*op, Box::new(self.expression(expr, grouped)?))
+            }
+            Expr::IsNull(expr) => {
+                Expression::IsNull(Box::new(self.expression(expr, grouped)?), false)
+            }
+            Expr::IsNotNull(expr) => {
+                Expression::IsNull(Box::new(self.expression(expr, grouped)?), true)
+            }
+            Expr::Like {
+                expr,
+                pattern,
+                negated,
+                escape_char,
+                ..
+            } => Expression::Pattern {
+                escape: escape_char.clone(),
+                value: Box::new(self.expression(expr, grouped)?),
+                pattern: Box::new(self.pattern(pattern, grouped)?),
+                negated: *negated,
+                case_insensitive: false,
+            },
+            Expr::ILike {
+                expr,
+                pattern,
+                negated,
+                escape_char,
+                ..
+            } => Expression::Pattern {
+                escape: escape_char.clone(),
+                value: Box::new(self.expression(expr, grouped)?),
+                pattern: Box::new(self.pattern(pattern, grouped)?),
+                negated: *negated,
+                case_insensitive: true,
+            },
+            Expr::Between {
+                expr,
+                negated,
+                low,
+                high,
+            } => {
+                let (lower, join, upper) = if *negated {
+                    (BinaryOperator::Lt, BinaryOperator::Or, BinaryOperator::Gt)
+                } else {
+                    (
+                        BinaryOperator::GtEq,
+                        BinaryOperator::And,
+                        BinaryOperator::LtEq,
+                    )
+                };
+                let bounds = binary(
+                    binary((**expr).clone(), lower, (**low).clone()),
+                    join,
+                    binary((**expr).clone(), upper, (**high).clone()),
+                );
+                self.expression(&bounds, grouped)?
+            }
+            Expr::InList {
+                expr,
+                list,
+                negated,
+            } if !list.is_empty() => {
+                let (op, join) = if *negated {
+                    (BinaryOperator::NotEq, BinaryOperator::And)
+                } else {
+                    (BinaryOperator::Eq, BinaryOperator::Or)
+                };
+                let mut terms: Vec<_> = list
+                    .iter()
+                    .map(|item| {
+                        self.expression(
+                            &binary((**expr).clone(), op.clone(), item.clone()),
+                            grouped,
+                        )
+                    })
+                    .collect::<PgWireResult<_>>()?;
+                // Joined in pairs, so a long list does not nest deeply.
+                while terms.len() > 1 {
+                    let mut rest = terms.into_iter();
+                    terms = Vec::new();
+                    while let Some(left) = rest.next() {
+                        terms.push(match rest.next() {
+                            Some(right) => {
+                                Expression::Binary(Box::new(left), join.clone(), Box::new(right))
+                            }
+                            None => left,
+                        });
+                    }
+                }
+                terms.pop().expect("the list is not empty")
+            }
+            Expr::Function(function) => self.function(function, grouped)?,
+            Expr::Case {
+                operand,
+                conditions,
+                else_result,
+            } => {
+                let compared = operand
+                    .as_deref()
+                    .map(|expression| {
+                        PgWireResult::Ok((expression, self.expression(expression, grouped)?))
+                    })
+                    .transpose()?;
+                let cases = conditions
+                    .iter()
+                    .map(|case| {
+                        let condition = match &compared {
+                            Some((expression, operand)) => {
+                                self.compared(&case.condition, expression, operand, grouped)?
+                            }
+                            None => self.expression(&case.condition, grouped)?,
+                        };
+                        Ok((condition, self.expression(&case.result, grouped)?))
+                    })
+                    .collect::<PgWireResult<_>>()?;
+                let otherwise = else_result
+                    .as_ref()
+                    .map(|expression| self.expression(expression, grouped).map(Box::new))
+                    .transpose()?;
+                Expression::Case(
+                    compared.map(|(_, operand)| Box::new(operand)),
+                    cases,
+                    otherwise,
+                )
+            }
+            Expr::Cast {
+                expr, data_type, ..
+            } => {
+                let datatype = match data_type.to_string().to_lowercase().as_str() {
+                    "smallint" | "int2" => Type::INT2,
+                    "int" | "integer" | "int4" => Type::INT4,
+                    "bigint" | "int8" => Type::INT8,
+                    "float" | "float4" | "float8" | "double" | "double precision" | "numeric"
+                    | "decimal" => Type::FLOAT8,
+                    "text" | "varchar" | "character varying" => Type::TEXT,
+                    _ => return Err(unsupported(format!("unsupported cast type: {data_type}"))),
+                };
+                Expression::Cast(Box::new(self.expression(expr, grouped)?), datatype)
+            }
+            _ => {
+                return Err(unsupported(format!(
+                    "unsupported HAVING expression: {expr}"
+                )))
+            }
+        })
+    }
+
+    /// A comparison's operand. A literal takes the other side's type before
+    /// it is read as a number, so text such as `1e999` stays text.
+    fn compared(
+        &mut self,
+        expr: &Expr,
+        other: &Expr,
+        other_side: &Expression,
+        grouped: bool,
+    ) -> PgWireResult<Expression> {
+        match typed_literal(expr, other, other_side, grouped)? {
+            Some(typed) => Ok(typed),
+            None => self.expression(expr, grouped),
+        }
+    }
+
+    /// A pattern is text, also when a parameter such as 123 looks numeric.
+    fn pattern(&mut self, expr: &Expr, grouped: bool) -> PgWireResult<Expression> {
+        if matches!(literal(expr), Some(Value::Number(..))) {
+            return literal_as(expr, ScalarKind::NillableString);
+        }
+        self.expression(expr, grouped)
+    }
+
+    fn input(&self, parts: &[Ident], grouped: bool) -> PgWireResult<Expression> {
+        // An unknown name is reported before a missing GROUP BY entry.
+        let index = self.column(parts)?;
+        if grouped {
+            return Err(pg_error(
+                "42803",
+                format!(
+                    "column \"{}\" must appear in the GROUP BY clause or be used in an aggregate function",
+                    parts.last().unwrap().value
+                ),
+            ));
+        }
+        Ok(Expression::Column(
+            index,
+            self.inputs[index].datatype.clone(),
+        ))
+    }
+
+    fn function(&mut self, function: &Function, grouped: bool) -> PgWireResult<Expression> {
+        let name = function.name.to_string().to_lowercase();
+        if function.over.is_some() {
+            return Err(unsupported(
+                "aggregate window functions are not supported in HAVING queries",
+            ));
+        }
+        if function.uses_odbc_syntax
+            || function.null_treatment.is_some()
+            || !matches!(function.parameters, FunctionArguments::None)
+            || !function.within_group.is_empty()
+        {
+            return Err(unsupported("unsupported aggregate function modifiers"));
+        }
+        let FunctionArguments::List(args) = &function.args else {
+            return Err(unsupported(
+                "aggregate functions require exactly one argument",
+            ));
+        };
+        if !args.clauses.is_empty() {
+            return Err(unsupported("unsupported aggregate argument modifiers"));
+        }
+        let kind = match name.as_str() {
+            "count" => Some(AggFunc::Count),
+            "sum" => Some(AggFunc::Sum),
+            "avg" => Some(AggFunc::Avg),
+            "min" => Some(AggFunc::Min),
+            "max" => Some(AggFunc::Max),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            if !grouped {
+                return Err(pg_error(
+                    "42803",
+                    "aggregate functions are not allowed in row expressions".into(),
+                ));
+            }
+            if args.args.len() != 1 {
+                return Err(unsupported(
+                    "aggregate functions require exactly one argument",
+                ));
+            }
+            if let Some(index) = self
+                .identities
+                .iter()
+                .position(|identity| identity == function)
+            {
+                return Ok(Expression::Aggregate(
+                    index,
+                    self.aggregates[index].datatype.clone(),
+                ));
+            }
+            let argument = match &args.args[0] {
+                FunctionArg::Unnamed(FunctionArgExpr::Wildcard) if kind == AggFunc::Count => None,
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(expression)) => {
+                    Some(self.expression(expression, false)?)
+                }
+                _ => {
+                    return Err(unsupported(
+                        "aggregate functions require one expression or COUNT(*)",
+                    ))
+                }
+            };
+            if let (AggFunc::Sum | AggFunc::Avg, Some(argument)) = (&kind, &argument) {
+                let datatype = argument.datatype();
+                if datatype != Type::INT8
+                    && !is_float(&datatype)
+                    && *argument != Expression::Literal(serde_json::Value::Null)
+                {
+                    return Err(pg_error(
+                        "42883",
+                        format!(
+                            "function {name}({}) does not exist",
+                            pg_type_name(&datatype)
+                        ),
+                    ));
+                }
+            }
+            let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
+            if distinct && argument.is_none() {
+                return Err(unsupported("DISTINCT requires an aggregate expression"));
+            }
+            let filter = function
+                .filter
+                .as_ref()
+                .map(|expression| self.expression(expression, false))
+                .transpose()?;
+            let datatype = match kind {
+                AggFunc::Count => Type::INT8,
+                AggFunc::Avg => Type::FLOAT8,
+                _ => argument.as_ref().unwrap().datatype(),
+            };
+            let index = self.aggregates.len();
+            self.identities.push(function.clone());
+            self.aggregates.push(Aggregate {
+                kind,
+                argument,
+                filter,
+                distinct,
+                datatype: datatype.clone(),
+            });
+            return Ok(Expression::Aggregate(index, datatype));
+        }
+        if function.filter.is_some() || args.duplicate_treatment.is_some() {
+            return Err(unsupported(
+                "scalar functions do not accept aggregate modifiers",
+            ));
+        }
+        if !matches!(name.as_str(), "lower" | "upper" | "abs" | "coalesce") {
+            return Err(unsupported(format!("unsupported scalar function: {name}")));
+        }
+        if args.args.is_empty() || name != "coalesce" && args.args.len() != 1 {
+            return Err(unsupported("invalid scalar function argument count"));
+        }
+        let args = args
+            .args
+            .iter()
+            .map(|argument| match argument {
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(expression)) => {
+                    self.expression(expression, grouped)
+                }
+                _ => Err(unsupported("scalar function requires expression arguments")),
+            })
+            .collect::<PgWireResult<_>>()?;
+        Ok(Expression::Scalar(name, args))
+    }
+}
+
+pub(super) fn peel(mut expr: &Expr) -> &Expr {
+    while let Expr::Nested(inner) = expr {
+        expr = inner;
+    }
+    expr
+}
+
+fn binary(left: Expr, op: BinaryOperator, right: Expr) -> Expr {
+    Expr::BinaryOp {
+        left: Box::new(left),
+        op,
+        right: Box::new(right),
+    }
+}
+
+/// The literal under parentheses and signs.
+fn literal(mut expr: &Expr) -> Option<&Value> {
+    loop {
+        match expr {
+            Expr::Nested(inner)
+            | Expr::UnaryOp {
+                op: UnaryOperator::Plus | UnaryOperator::Minus,
+                expr: inner,
+            } => expr = inner,
+            Expr::Value(value) => return Some(&value.value),
+            _ => return None,
+        }
+    }
+}
+
+/// A literal compared with a typed value, read as that type by the rules a
+/// plain WHERE uses. Parameters arrive as such literals. HAVING refuses text
+/// that does not parse while binding, so an empty input refuses it as well.
+fn typed_literal(
+    expr: &Expr,
+    other: &Expr,
+    other_side: &Expression,
+    grouped: bool,
+) -> PgWireResult<Option<Expression>> {
+    let kind = match (literal(expr), literal(other), other_side.datatype()) {
+        (Some(Value::SingleQuotedString(_)), Some(Value::SingleQuotedString(_)), _) => {
+            return Ok(None)
+        }
+        (Some(Value::SingleQuotedString(_)), _, Type::BOOL) => ScalarKind::NillableBool,
+        (Some(Value::SingleQuotedString(_)), _, Type::INT8) => ScalarKind::NillableInt,
+        (Some(Value::SingleQuotedString(_)), _, Type::FLOAT4 | Type::FLOAT8) => {
+            ScalarKind::NillableFloat64
+        }
+        (Some(Value::Number(..)), None, Type::TEXT) => ScalarKind::NillableString,
+        _ => return Ok(None),
+    };
+    match literal_as(expr, kind) {
+        Err(_) if grouped => Err(pg_error("42804", "values cannot be compared".into())),
+        typed => typed.map(Some),
+    }
+}
+
+fn literal_as(expr: &Expr, kind: ScalarKind) -> PgWireResult<Expression> {
+    let text = typed_graphql_value(expr, Some(&kind)).map_err(translation_error)?;
+    serde_json::from_str(&text)
+        .map(Expression::Literal)
+        .map_err(|_| unsupported(format!("invalid literal: {text}")))
+}
+
+/// A numeric literal under parentheses and signs, and whether it is negated.
+fn signed_number(expr: &Expr) -> Option<(bool, &str)> {
+    match peel(expr) {
+        Expr::UnaryOp {
+            op: UnaryOperator::Plus,
+            expr,
+        } => signed_number(expr),
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => signed_number(expr).map(|(minus, text)| (!minus, text)),
+        Expr::Value(value) => match &value.value {
+            Value::Number(text, _) => Some((false, text)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn number(text: &str) -> PgWireResult<Expression> {
+    Ok(match text.parse::<i64>() {
+        Ok(value) => Expression::Literal(value.into()),
+        Err(_) => Expression::Decimal(Decimal::parse(text)?),
+    })
+}
+
+pub(super) fn unsupported(message: impl Into<String>) -> pgwire::error::PgWireError {
+    pg_error("42601", format!("unsupported SQL: {}", message.into()))
+}

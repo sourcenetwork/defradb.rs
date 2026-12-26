@@ -19,39 +19,54 @@ use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::data::DataRow;
 use pgwire::types::ToSqlText;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use schema::CollectionVersion;
 use serde_json::Value;
+use sqlparser::ast::Expr;
 use tracing::debug;
 
 use crate::bridge::expr::Filter;
 use crate::bridge::join::{JoinClause, JoinItem, JoinPlan};
 use crate::bridge::JoinType;
+use crate::types::field_kind_to_pg_type;
 
 use super::{pg_error, DefraQueryHandler};
 use bind::{BoundJoin, GroupedJoin, OnTypes, Projection};
 use grouped::{encode_grouped_join_rows, Budget, Key};
 use predicate::{key_predicate, KeyPredicate};
 
+/// Receives the joined rows of [`DefraQueryHandler::walk_join`]: one document
+/// per relation, null for a left join's miss, and the bytes still unspent.
+pub(super) trait JoinSink {
+    fn row(&mut self, documents: &[&Value], budget: &mut usize) -> PgWireResult<()>;
+}
+
+/// Whether the inputs' own reads can apply this conjunct of WHERE exactly.
+pub(super) fn applies_to_input(
+    plan: &JoinPlan,
+    conjunct: &Expr,
+    schemas: &[Arc<CollectionVersion>],
+) -> bool {
+    predicate::filters(plan, Some(conjunct), schemas).is_ok_and(|filters| {
+        filters.iter().any(|slot| !slot.is_empty())
+            && filters.iter().zip(schemas).all(|(slot, schema)| {
+                let integer = |name: &str| {
+                    schema.fields.iter().any(|field| {
+                        field.name == name && field_kind_to_pg_type(&field.kind) == Type::INT8
+                    })
+                };
+                slot.iter().all(|filter| filter.compares_exactly(&integer))
+            })
+    })
+}
+
 impl DefraQueryHandler {
-    async fn bind_join<'plan>(
+    pub(super) async fn join_schemas(
         &self,
-        plan: &'plan mut JoinPlan,
+        plan: &JoinPlan,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
-    ) -> PgWireResult<BoundJoin<'plan>> {
-        let snapshot;
-        let collections = if let Some(id) = txn_id {
-            let handle = id
-                .parse()
-                .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
-            let context = super::session_context(caller);
-            snapshot = self
-                .executor
-                .collections_in_txn(context, &handle)
-                .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-            &snapshot
-        } else {
-            &self.collections
-        };
+    ) -> PgWireResult<Vec<Arc<CollectionVersion>>> {
+        let collections = self.statement_collections(txn_id, caller)?;
         let mut schemas = Vec::with_capacity(plan.tables.len());
         for table in &plan.tables {
             let schema = collections
@@ -61,6 +76,16 @@ impl DefraQueryHandler {
                 .ok_or_else(|| pg_error("42P01", format!("relation \"{table}\" does not exist")))?;
             schemas.push(schema);
         }
+        Ok(schemas)
+    }
+
+    async fn bind_join<'plan>(
+        &self,
+        plan: &'plan mut JoinPlan,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<BoundJoin<'plan>> {
+        let schemas = self.join_schemas(plan, txn_id, caller).await?;
         BoundJoin::bind(plan, &schemas)
     }
 
@@ -102,6 +127,33 @@ impl DefraQueryHandler {
             Projection::Grouped(group) => Some(group),
             Projection::Rows(_) => None,
         };
+        let (docs, mut budget) = self
+            .fetch_join(plan, &on, filters, group, txn_id, caller)
+            .await?;
+        let mut walker = JoinWalker::bound(plan, &docs, on, &mut budget).await?;
+        let response = match projection {
+            Projection::Grouped(group) => {
+                encode_grouped_join_rows(group, &mut walker, budget).await
+            }
+            Projection::Rows(fields) => encode_join_rows(&mut walker, fields, budget).await,
+        };
+        #[cfg(test)]
+        self.join_visits
+            .store(walker.visited, std::sync::atomic::Ordering::Relaxed);
+        response
+    }
+
+    /// Read every input of the join, each narrowed by its own predicates and
+    /// by the keys already read. Returns what is left of the budget.
+    async fn fetch_join(
+        &self,
+        plan: &JoinPlan,
+        on: &[OnTypes],
+        filters: Vec<Vec<Filter<'_>>>,
+        group: Option<&GroupedJoin<'_>>,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<(Vec<Vec<Value>>, Budget)> {
         let mut budget = Budget(self.join_memory_bytes);
         let mut docs: Vec<Vec<Value>> = Vec::with_capacity(plan.tables.len());
         let mut slice = WorkSlice::default();
@@ -197,17 +249,44 @@ impl DefraQueryHandler {
             }
             docs.push(rows);
         }
+        Ok((docs, budget))
+    }
+
+    /// Give every joined row to `sink`, which charges what it keeps to the
+    /// budget the inputs left.
+    pub(super) async fn walk_join<S>(
+        &self,
+        mut plan: JoinPlan,
+        schemas: &[Arc<CollectionVersion>],
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+        sink: &mut S,
+    ) -> PgWireResult<usize>
+    where
+        S: JoinSink,
+    {
+        let BoundJoin {
+            plan, on, filters, ..
+        } = BoundJoin::bind(&mut plan, schemas)?;
+        let (docs, mut budget) = self
+            .fetch_join(plan, &on, filters, None, txn_id, caller)
+            .await?;
         let mut walker = JoinWalker::bound(plan, &docs, on, &mut budget).await?;
-        let response = match projection {
-            Projection::Grouped(group) => {
-                encode_grouped_join_rows(group, &mut walker, budget).await
-            }
-            Projection::Rows(fields) => encode_join_rows(&mut walker, fields, budget).await,
-        };
+        while walker.advance().await? {
+            sink.row(&walker.row, &mut budget.0)?;
+        }
         #[cfg(test)]
         self.join_visits
             .store(walker.visited, std::sync::atomic::Ordering::Relaxed);
-        response
+        Ok(budget.0)
+    }
+
+    /// Check a join as executing it would, without reading its inputs.
+    pub(super) fn check_join(
+        mut plan: JoinPlan,
+        schemas: &[Arc<CollectionVersion>],
+    ) -> PgWireResult<()> {
+        BoundJoin::bind(&mut plan, schemas).map(drop)
     }
 }
 
@@ -284,10 +363,10 @@ fn build_field_list(plan: &JoinPlan, table: usize, group: Option<&GroupedJoin<'_
 }
 
 #[derive(Default)]
-struct WorkSlice(usize);
+pub(super) struct WorkSlice(usize);
 
 impl WorkSlice {
-    async fn step(&mut self) {
+    pub(super) async fn step(&mut self) {
         if self.0 == 256 {
             self.0 = 0;
             nuclei::task::yield_now().await;
@@ -511,23 +590,39 @@ impl<'docs> JoinWalker<'docs> {
 // DataRowEncoder grows a private buffer before exposing the encoded size.
 // JOIN fields are text-format, including arrays (JSONB). Write their length
 // prefixes and payloads here so even a single field cannot outrun the budget.
-struct JoinRowEncoder {
+pub(super) struct JoinRowEncoder {
     budget: Budget,
+    exceeded: fn() -> PgWireError,
     data: Vec<u8>,
     scalar: BytesMut,
 }
 
 impl JoinRowEncoder {
     fn new(budget: Budget) -> Self {
+        Self::reporting(budget.0, Budget::exceeded)
+    }
+
+    /// An encoder that may use `bytes` and reports `exceeded` beyond them.
+    pub(super) fn reporting(bytes: usize, exceeded: fn() -> PgWireError) -> Self {
         Self {
-            budget,
+            budget: Budget(bytes),
+            exceeded,
             data: Vec::new(),
             scalar: BytesMut::new(),
         }
     }
 
+    fn debit(&mut self, bytes: usize) -> PgWireResult<()> {
+        self.budget.debit(bytes).map_err(|_| (self.exceeded)())
+    }
+
+    /// Pays for the slot a finished row takes in the answer.
+    pub(super) fn reserve_row(&mut self) -> PgWireResult<()> {
+        self.debit(2 * size_of::<PgWireResult<DataRow>>())
+    }
+
     fn reserve(&mut self, bytes: usize) -> PgWireResult<()> {
-        self.budget.debit(bytes)?;
+        self.debit(bytes)?;
         let required = self.data.len() + bytes;
         let capacity = self.data.capacity();
         if required > capacity {
@@ -539,7 +634,7 @@ impl JoinRowEncoder {
         Ok(())
     }
 
-    fn text(&mut self, value: Option<&str>) -> PgWireResult<()> {
+    pub(super) fn text(&mut self, value: Option<&str>) -> PgWireResult<()> {
         self.reserve(4 + value.map_or(0, str::len))?;
         self.data.put_i32(value.map_or(-1, |s| s.len() as i32));
         if let Some(s) = value {
@@ -559,7 +654,7 @@ impl JoinRowEncoder {
         Ok(())
     }
 
-    fn value(&mut self, value: Option<&Value>, field: &FieldInfo) -> PgWireResult<()> {
+    pub(super) fn value(&mut self, value: Option<&Value>, field: &FieldInfo) -> PgWireResult<()> {
         match value {
             None | Some(Value::Null) => self.text(None),
             Some(Value::String(s)) if *field.datatype() != Type::JSONB => self.text(Some(s)),
@@ -581,7 +676,7 @@ impl JoinRowEncoder {
                 self.data.put_i32(0);
                 serde_json::to_writer(&mut *self, json).map_err(|err| {
                     if err.io_error_kind() == Some(io::ErrorKind::OutOfMemory) {
-                        Budget::exceeded()
+                        (self.exceeded)()
                     } else {
                         PgWireError::ApiError(Box::new(err))
                     }
@@ -593,7 +688,7 @@ impl JoinRowEncoder {
         }
     }
 
-    fn take_row(&mut self, width: usize) -> DataRow {
+    pub(super) fn take_row(&mut self, width: usize) -> DataRow {
         let mut data = std::mem::take(&mut self.data);
         data.shrink_to_fit();
         DataRow::new(Bytes::from(data).into(), width as i16)
@@ -623,9 +718,7 @@ async fn encode_join_rows(
     let mut encoded = Vec::new();
     walker
         .window(walker.plan.offset, walker.plan.limit, |row| {
-            encoder
-                .budget
-                .debit(2 * size_of::<PgWireResult<DataRow>>())?;
+            encoder.reserve_row()?;
             for ((_, value), field) in row.projected().zip(schema.iter()) {
                 encoder.value(value, field)?;
             }

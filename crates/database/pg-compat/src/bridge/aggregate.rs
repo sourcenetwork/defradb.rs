@@ -1,14 +1,13 @@
 use sqlparser::ast::{
-    BinaryOperator, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
-    FunctionArguments, GroupByExpr, SelectItem, UnaryOperator, Value,
+    DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments,
+    GroupByExpr, SelectItem, Value,
 };
 
 use crate::error::PgCompatError;
 
 use super::expr::{expr_to_field_name, peel_nested, translate_where, typed_graphql_value};
 use super::{
-    extract_table_name, AggFunc, AggregateExpr, ConstantArgument, FieldTypeMap, HavingOp,
-    HavingPredicate, SqlStatement,
+    extract_table_name, AggFunc, AggregateExpr, ConstantArgument, FieldTypeMap, SqlStatement,
 };
 
 pub(super) fn is_aggregate_query(select: &sqlparser::ast::Select) -> bool {
@@ -117,13 +116,7 @@ pub(super) fn translate_group_by(
             _ => continue,
         };
 
-        let aggregate = if select.having.is_some() {
-            parse_having_aggregate(expr)?
-                .map(|(func, field)| aggregate_expr(func, field.map(str::to_owned), false))
-        } else {
-            parse_aggregate_function(expr)?
-        };
-        if let Some(mut agg) = aggregate {
+        if let Some(mut agg) = parse_aggregate_function(expr)? {
             if agg.distinct || agg.constant == Some(ConstantArgument::Distinct) {
                 return Err(unsupported_distinct());
             }
@@ -145,19 +138,12 @@ pub(super) fn translate_group_by(
         .map(|sel| translate_where(sel, types))
         .transpose()?;
 
-    let having_filter = select
-        .having
-        .as_ref()
-        .map(|expr| translate_having(expr, &aggregates))
-        .transpose()?;
-
     Ok(SqlStatement::GroupBy {
         table_name,
         group_columns,
         aggregates,
         non_agg_columns,
         filter,
-        having_filter,
     })
 }
 
@@ -274,121 +260,4 @@ pub(super) fn has_function_modifiers(func: &Function) -> bool {
         || func.over.is_some()
         || !func.within_group.is_empty()
         || matches!(&func.args, FunctionArguments::List(args) if !args.clauses.is_empty())
-}
-// Unlike the legacy aggregate parser, this only accepts AST shapes that the
-// grouped result can represent without losing arguments or modifiers.
-fn parse_having_aggregate(expr: &Expr) -> Result<Option<(AggFunc, Option<&str>)>, PgCompatError> {
-    let Some((kind, func)) = aggregate_function(peel_nested(expr)) else {
-        return Ok(None);
-    };
-    if has_function_modifiers(func) {
-        return Err(unsupported_having_modifiers());
-    }
-
-    let invalid_args = || {
-        PgCompatError::UnsupportedSql(
-            "HAVING aggregates require one column argument or COUNT(*)".into(),
-        )
-    };
-    let FunctionArguments::List(args) = &func.args else {
-        return Err(invalid_args());
-    };
-    if args.duplicate_treatment.is_some() {
-        return Err(unsupported_having_modifiers());
-    }
-    let field = match args.args.as_slice() {
-        [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] if kind == AggFunc::Count => None,
-        [FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))] => {
-            let column = match peel_nested(expr) {
-                Expr::Identifier(ident) => ident,
-                Expr::CompoundIdentifier(parts) => parts.last().ok_or_else(invalid_args)?,
-                _ => return Err(invalid_args()),
-            };
-            Some(column.value.as_str())
-        }
-        _ => return Err(invalid_args()),
-    };
-    Ok(Some((kind, field)))
-}
-
-fn unsupported_having_modifiers() -> PgCompatError {
-    PgCompatError::UnsupportedSql("HAVING aggregates do not support function modifiers".into())
-}
-
-fn translate_having(
-    expr: &Expr,
-    aggregates: &[AggregateExpr],
-) -> Result<HavingPredicate, PgCompatError> {
-    use BinaryOperator::*;
-    match expr {
-        Expr::BinaryOp { left, op, right } => {
-            let comparison = match op {
-                And | Or => {
-                    let children = Box::new((
-                        translate_having(left, aggregates)?,
-                        translate_having(right, aggregates)?,
-                    ));
-                    return Ok(if *op == And {
-                        HavingPredicate::And(children)
-                    } else {
-                        HavingPredicate::Or(children)
-                    });
-                }
-                Eq => HavingOp::Eq,
-                NotEq => HavingOp::Ne,
-                Gt => HavingOp::Gt,
-                GtEq => HavingOp::Ge,
-                Lt => HavingOp::Lt,
-                LtEq => HavingOp::Le,
-                _ => {
-                    return Err(PgCompatError::UnsupportedSql(format!(
-                        "unsupported HAVING operator: {op}"
-                    )))
-                }
-            };
-            let (func, field) = parse_having_aggregate(left)?.ok_or_else(|| {
-                PgCompatError::UnsupportedSql("HAVING requires an aggregate on the left".into())
-            })?;
-            // Grouped GraphQL returns one result key per aggregate function.
-            let mut projected = aggregates.iter().filter(|agg| agg.func == func);
-            if !projected
-                .next()
-                .is_some_and(|agg| agg.field.as_deref() == field)
-                || projected.next().is_some()
-            {
-                return Err(PgCompatError::UnsupportedSql(format!(
-                    "HAVING aggregate must match a uniquely projected function: {left}"
-                )));
-            }
-            let (operand, sign) = match right.as_ref() {
-                Expr::UnaryOp {
-                    op: UnaryOperator::Minus,
-                    expr,
-                } => (expr.as_ref(), -1.0),
-                Expr::UnaryOp {
-                    op: UnaryOperator::Plus,
-                    expr,
-                } => (expr.as_ref(), 1.0),
-                expr => (expr, 1.0),
-            };
-            let threshold = match operand {
-                Expr::Value(value) => match &value.value {
-                    Value::Number(number, _) => number.parse::<f64>().ok(),
-                    _ => None,
-                },
-                _ => None,
-            }
-            .filter(|number| number.is_finite())
-            .ok_or_else(|| {
-                PgCompatError::UnsupportedSql(
-                    "HAVING requires a finite numeric literal on the right".into(),
-                )
-            })? * sign;
-            Ok(HavingPredicate::Compare(func, comparison, threshold))
-        }
-        Expr::Nested(inner) => translate_having(inner, aggregates),
-        _ => Err(PgCompatError::UnsupportedSql(format!(
-            "unsupported HAVING expression: {expr}"
-        ))),
-    }
 }

@@ -13,6 +13,7 @@ mod cascade;
 mod catalog;
 mod conflict_target;
 mod grouped_join;
+mod having;
 mod join_width;
 mod predicate_depth;
 mod prepared;
@@ -344,55 +345,42 @@ async fn check_having(edge: edge::Edge, action: Having) {
             (
                 "AVG(discount)",
                 "0 = AVG(discount)",
-                Expected::Refused("HAVING requires an aggregate on the left"),
+                Expected::Rows(&["zero"]),
             ),
-            (
-                "AVG(discount)",
-                "AVG(other) = 0",
-                Expected::Refused(
-                    "HAVING aggregate must match a uniquely projected function: AVG(other)",
-                ),
-            ),
+            ("AVG(discount)", "AVG(other) = 0", Expected::Rows(&[])),
             (
                 "AVG(discount)",
                 "SUM(discount) = 0",
-                Expected::Refused(
-                    "HAVING aggregate must match a uniquely projected function: SUM(discount)",
-                ),
+                Expected::Rows(&["zero"]),
             ),
             (
                 "AVG(discount), AVG(other)",
                 "AVG(discount) = 0",
-                Expected::Refused(
-                    "HAVING aggregate must match a uniquely projected function: AVG(discount)",
-                ),
+                Expected::Rows(&["zero"]),
             ),
-            (
-                "COUNT(discount)",
-                "COUNT(*) = 0",
-                Expected::Refused(
-                    "HAVING aggregate must match a uniquely projected function: COUNT(*)",
-                ),
-            ),
+            ("COUNT(discount)", "COUNT(*) = 0", Expected::Rows(&[])),
             (
                 "AVG(discount)",
                 "AVG(discount) = 'x'",
-                Expected::Refused("HAVING requires a finite numeric literal on the right"),
+                Expected::Error("42804", "values cannot be compared"),
             ),
             (
                 "AVG(discount)",
                 "AVG(discount) = 1e999",
-                Expected::Refused("HAVING requires a finite numeric literal on the right"),
+                Expected::Error("22003", "numeric value out of range: 1e999"),
             ),
             (
                 "AVG(discount), COUNT(*) FILTER (WHERE discount < 1)",
                 "AVG(discount) = 0",
-                Expected::Refused("HAVING aggregates do not support function modifiers"),
+                Expected::Rows(&["zero"]),
             ),
             (
                 "AVG(discount)",
                 "AVG(*) = 0",
-                Expected::Refused("HAVING aggregates require one column argument or COUNT(*)"),
+                Expected::Error(
+                    "42601",
+                    "unsupported SQL: aggregate functions require one expression or COUNT(*)",
+                ),
             ),
             (
                 "(AVG((discount))) AS mean, COUNT(*)",
@@ -420,12 +408,12 @@ async fn check_having(edge: edge::Edge, action: Having) {
             (
                 "AVG(discount)",
                 "AVG(discount) + 0",
-                Expected::Refused("unsupported HAVING operator: +"),
+                Expected::Error("42804", "argument of HAVING must be type boolean"),
             ),
             (
                 "AVG(discount)",
                 "bucket",
-                Expected::Refused("unsupported HAVING expression: bucket"),
+                Expected::Error("42804", "argument of HAVING must be type boolean"),
             ),
         ],
     };
@@ -438,9 +426,8 @@ async fn check_having(edge: edge::Edge, action: Having) {
                 buckets.sort_unstable();
                 assert_eq!(buckets.as_slice(), *expected, "{predicate}");
             }
-            (Expected::Refused(expected), response) => {
-                let message = format!("unsupported SQL: {expected}");
-                assert_error(response, predicate, "42601", &message);
+            (Expected::Error(code, message), response) => {
+                assert_error(response, predicate, code, message);
             }
             (expected, response) => panic!("{predicate}: expected {expected:?}, got {response:?}"),
         }
@@ -457,7 +444,7 @@ fn assert_error(response: Response, sql: &str, code: &str, message: &str) {
 #[derive(Debug)]
 enum Expected {
     Rows(&'static [&'static str]),
-    Refused(&'static str),
+    Error(&'static str, &'static str),
 }
 
 #[derive(Debug, thiserror::Error)]

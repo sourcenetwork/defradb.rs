@@ -23,6 +23,7 @@ pub(crate) enum DescribeTarget {
     Synthetic,
     Table(String),
     Join(join::JoinPlan),
+    Having(Box<sqlparser::ast::Query>),
 }
 
 /// Check the parsed FROM shape before the SELECT/RETURNING fallback: a query
@@ -32,6 +33,9 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         return Ok(DescribeTarget::NoData);
     };
     if let Statement::Query(query) = &mut statement {
+        if is_having(query) {
+            return Ok(DescribeTarget::Having(query.clone()));
+        }
         if let Some(plan) = join::describe_query(query)? {
             return Ok(DescribeTarget::Join(plan));
         }
@@ -51,10 +55,21 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
     })
 }
 
+/// HAVING makes any SELECT an aggregate query, even with no GROUP BY.
+fn is_having(query: &sqlparser::ast::Query) -> bool {
+    matches!(super::unwrap_query(query).body.as_ref(), SetExpr::Select(select)
+        if select.having.is_some() && select.from.len() == 1)
+}
+
 pub(crate) fn translate_query(
     query: &sqlparser::ast::Query,
     field_types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
+    // The clauses around a parenthesized HAVING query are part of its page.
+    if is_having(query) {
+        return Ok(SqlStatement::HavingQuery(Box::new(query.clone())));
+    }
+
     let select = match query.body.as_ref() {
         SetExpr::Query(inner) => {
             if join::involves_join(&inner.body) {
@@ -90,11 +105,6 @@ pub(crate) fn translate_query(
         return Err(PgCompatError::UnsupportedSql(
             "exactly one FROM table is required".into(),
         ));
-    }
-
-    // Validate grouped HAVING even when no recognized aggregate is projected.
-    if select.having.is_some() && aggregate::has_group_by(select) {
-        return aggregate::translate_group_by(select, query, field_types);
     }
 
     // Check for aggregates in projection

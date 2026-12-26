@@ -1000,6 +1000,110 @@ fn the_real_pg_server_drains_an_in_flight_query() {
     .unwrap();
 }
 
+/// Serves `Users` as two cursor pages of one row and records how the
+/// statement held its snapshot.
+#[derive(Default)]
+struct PagedUsers {
+    pages: AtomicUsize,
+    abandoned: AtomicUsize,
+}
+
+#[async_trait]
+impl QueryExecutor for PagedUsers {
+    async fn execute(&self, _request: QueryRequest) -> QueryResponse {
+        panic!("a HAVING page read outside the statement's transaction")
+    }
+
+    async fn execute_in_txn(
+        &self,
+        request: QueryRequest,
+        handle: &TransactionHandle,
+    ) -> QueryResponse {
+        assert_eq!(handle.as_str(), "pages");
+        assert!(
+            request.context.result_memory_bytes().is_some(),
+            "each page must be bounded in bytes"
+        );
+        self.pages.fetch_add(1, Ordering::SeqCst);
+        let second = request.query.contains(r#"after: "one""#);
+        let (name, next) = if second {
+            ("Bob", false)
+        } else {
+            ("Alice", true)
+        };
+        QueryResponse::success(serde_json::json!({ "_cursor": {
+            "Users": [{ "name": name, "_docID": name }],
+            "_pageInfo": { "hasNext": next, "endCursor": if second { "two" } else { "one" } },
+        }}))
+    }
+
+    fn collections_in_txn(
+        &self,
+        _context: defra_core::RequestContext,
+        _handle: &TransactionHandle,
+    ) -> query::Result<Arc<dyn query::CollectionProvider>> {
+        Ok(Arc::new(users_schema()))
+    }
+
+    async fn begin_txn(&self, readonly: bool) -> query::Result<TransactionHandle> {
+        assert!(readonly, "a SELECT needs no write transaction");
+        Ok(TransactionHandle::new("pages".to_owned()))
+    }
+
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        unreachable!("a SELECT commits nothing")
+    }
+
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        unreachable!("the guard abandons the snapshot")
+    }
+
+    fn abandon_txn(&self, handle: &TransactionHandle) {
+        assert_eq!(handle.as_str(), "pages");
+        self.abandoned.fetch_add(1, Ordering::SeqCst);
+    }
+
+    async fn schema(&self) -> query::Result<String> {
+        Ok(String::new())
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.postgres.aggregate.having")]
+fn having_reads_every_page_from_one_snapshot() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(PagedUsers::default());
+        let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut client).await;
+
+        for (statements, (sql, expected)) in [
+            ("SELECT COUNT(*) FROM Users HAVING COUNT(*) > 1", "TDCZ"),
+            ("SELECT COUNT(*) FROM Users HAVING COUNT(*) > 2", "TCZ"),
+            ("SELECT COUNT(*) FROM Users HAVING name = 'Alice'", "EZ"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (kinds, _) = statement(&mut client, sql).await;
+            assert_eq!(kinds, expected.as_bytes(), "{sql}");
+            assert_eq!(
+                executor.abandoned.load(Ordering::SeqCst),
+                statements + 1,
+                "{sql} kept its snapshot"
+            );
+        }
+        // The third statement fails to bind, before it reads a page.
+        assert_eq!(executor.pages.load(Ordering::SeqCst), 4);
+
+        scope.close();
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
 /// A real server on a free address, serving `executor` until `scope`
 /// closes, and a client connected to it.
 async fn real_server(
