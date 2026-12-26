@@ -282,7 +282,7 @@ async fn check_import_writes_allowed(
     // The import's own writes are checked as `patch-collection` (a
     // collection version's activation, the collections a file adds), and, as
     // the file's records need them, `new-index`, `new-encrypted-index` and
-    // `set-migration`. On a store that holds no node identity they run as the
+    // `set-migration` and `refresh-view`. On a store that holds no node identity they run as the
     // caller, so a caller that may import but may not make them would be
     // refused part way, after its definitions were merged: decided here, and
     // refused before the import starts. The node's own identity holds every
@@ -296,6 +296,7 @@ async fn check_import_writes_allowed(
                     acp::nac::NodePermission::IndexCreate,
                     acp::nac::NodePermission::EncryptedIndexAdd,
                     acp::nac::NodePermission::MigrationSet,
+                    acp::nac::NodePermission::ViewRefresh,
                 ],
             )
             .await

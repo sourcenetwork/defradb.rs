@@ -1336,3 +1336,126 @@ fn a_null_custom_crdt_or_field_id_is_refused() {
         }
     }
 }
+
+#[test]
+fn version_metadata_round_trips_and_reads_absent() {
+    use car::record::{FieldMetadata, VectorEmbeddingState, VersionState};
+    use car::StateRecord;
+
+    let collection = record_cid(b"collection").expect("cid");
+    let version = record_cid(b"version").expect("cid");
+    let plain = VersionState::new(collection, version, true, Vec::new(), Vec::new(), None);
+    let bytes = StateRecord::Version(plain.clone())
+        .encode()
+        .expect("encode");
+    let Ipld::Map(map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld") else {
+        panic!("a state record is a map")
+    };
+    for key in [
+        "materialized",
+        "embeddedOnly",
+        "fieldMetadata",
+        "vectorEmbeddings",
+    ] {
+        assert!(
+            !map.contains_key(key),
+            "an older record has no {key}: {map:?}"
+        );
+    }
+    match StateRecord::decode(&bytes, "version") {
+        Ok(StateRecord::Version(read)) => assert_eq!(read, plain),
+        other => panic!("expected the version back, got {other:?}"),
+    }
+
+    let full = plain
+        .with_materialized(true)
+        .with_embedded_only(true)
+        .with_field_metadata(vec![
+            FieldMetadata {
+                name: "name".to_string(),
+                default_value: Some("\"Bob\"".to_string()),
+                size: 0,
+            },
+            FieldMetadata {
+                name: "tags".to_string(),
+                default_value: None,
+                size: 3,
+            },
+        ])
+        .with_vector_embeddings(vec![VectorEmbeddingState {
+            field_name: "name_v".to_string(),
+            fields: vec!["name".to_string()],
+            model: "m".to_string(),
+            provider: "openai".to_string(),
+            template: String::new(),
+            url: "http://embed".to_string(),
+            max_tokens: Some(100),
+        }]);
+    let bytes = StateRecord::Version(full.clone()).encode().expect("encode");
+    let Ipld::Map(map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld") else {
+        panic!("a state record is a map")
+    };
+    assert_eq!(map.get("materialized"), Some(&Ipld::Bool(true)));
+    assert_eq!(map.get("embeddedOnly"), Some(&Ipld::Bool(true)));
+    let Some(Ipld::List(fields)) = map.get("fieldMetadata") else {
+        panic!("a version with field metadata writes them: {map:?}")
+    };
+    assert_eq!(fields.len(), 2);
+    let Some(Ipld::Map(first)) = fields.first() else {
+        panic!("field metadata is a map")
+    };
+    assert_eq!(
+        first.get("defaultValue"),
+        Some(&Ipld::String("\"Bob\"".to_string()))
+    );
+    assert!(!first.contains_key("size"));
+    let Some(Ipld::Map(second)) = fields.get(1) else {
+        panic!("field metadata is a map")
+    };
+    assert_eq!(second.get("size"), Some(&Ipld::Integer(3)));
+    let Some(Ipld::List(embeddings)) = map.get("vectorEmbeddings") else {
+        panic!("a version with embeddings writes them: {map:?}")
+    };
+    let Some(Ipld::Map(embedding)) = embeddings.first() else {
+        panic!("an embedding is a map")
+    };
+    assert_eq!(
+        embedding.get("fieldName"),
+        Some(&Ipld::String("name_v".to_string()))
+    );
+    assert_eq!(embedding.get("maxTokens"), Some(&Ipld::Integer(100)));
+    let mut invalid = map.clone();
+    let mut nulled_embedding = embedding.clone();
+    nulled_embedding.insert("maxTokens".into(), Ipld::Null);
+    invalid.insert(
+        "vectorEmbeddings".into(),
+        Ipld::List(vec![Ipld::Map(nulled_embedding)]),
+    );
+    let invalid = serde_ipld_dagcbor::to_vec(&Ipld::Map(invalid)).unwrap();
+    assert!(matches!(
+        StateRecord::decode(&invalid, "version"),
+        Err(Error::Cbor(_))
+    ));
+    match StateRecord::decode(&bytes, "version") {
+        Ok(StateRecord::Version(read)) => assert_eq!(read, full),
+        other => panic!("expected the version back, got {other:?}"),
+    }
+
+    let Ipld::Map(mut map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld") else {
+        panic!("a state record is a map")
+    };
+    let mut first = match &fields[0] {
+        Ipld::Map(field) => field.clone(),
+        _ => panic!("field metadata is a map"),
+    };
+    first.insert("defaultValue".to_string(), Ipld::Null);
+    map.insert(
+        "fieldMetadata".to_string(),
+        Ipld::List(vec![Ipld::Map(first)]),
+    );
+    let nulled = serde_ipld_dagcbor::to_vec(&Ipld::Map(map)).expect("bytes");
+    match StateRecord::decode(&nulled, "version") {
+        Err(Error::Cbor(_)) => {}
+        other => panic!("expected a null default value to be refused, got {other:?}"),
+    }
+}

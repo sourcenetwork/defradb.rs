@@ -258,11 +258,9 @@ func TestARelationSetConverts(t *testing.T) {
 	}
 }
 
-// TestAMaterializedViewStoreIsRefused requires a store holding a materialized
-// view to be refused by name: Go caches its rows, and neither the definition
-// block nor the backup format carries that bit, so the import would restore a
-// live view whose source writes show without a refresh.
-func TestAMaterializedViewStoreIsRefused(t *testing.T) {
+// TestAMaterializedViewIsCarried requires a materialized view's state record
+// to say it caches its rows, so the import does not restore it as a live view.
+func TestAMaterializedViewIsCarried(t *testing.T) {
 	dir := filepath.Join("..", "fixtures", "plain")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
@@ -278,23 +276,22 @@ func TestAMaterializedViewStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
-	if err == nil {
-		t.Fatal("a store holding a materialized view converted")
+	var out bytes.Buffer
+	if _, err := convert.Run(s, &out, convert.Options{IncludeKeys: true}); err != nil {
+		t.Fatalf("a store holding a materialized view was refused: %v", err)
 	}
-	for _, want := range []string{"BookCache", "materialized view"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal does not say %q: %v", want, err)
+	for _, record := range stateRecords(t, out.Bytes()) {
+		if record["kind"] == "version" && record["materialized"] == true {
+			return
 		}
 	}
+	t.Fatal("no version record carries materialized: true")
 }
 
-// TestAViewTransformStoreIsRefused requires a store holding a view whose query
-// carries a lens transform to be refused by name: the Rust node registers a view
-// transform only from a lens record, which the converter writes for a version
-// migration and not for a view's query, so the restored view would answer every
-// query with "transform not found".
-func TestAViewTransformStoreIsRefused(t *testing.T) {
+// TestAViewTransformStoreConverts requires a view whose query carries a lens
+// transform to convert. The transform's blocks are linked by the definition
+// block and restored by the importer, so the converter no longer refuses it.
+func TestAViewTransformStoreConverts(t *testing.T) {
 	dir := filepath.Join("..", "fixtures", "plain")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
@@ -302,7 +299,7 @@ func TestAViewTransformStoreIsRefused(t *testing.T) {
 	view := plainVersion(t, root)
 	view.Name = "BookView"
 	// A plain `@view` is not materialized; only `@materialized` sets the bit,
-	// and that one is refused on its own.
+	// which the materialized-view test covers on its own.
 	view.IsMaterialized = false
 	view.Query = immutable.Some(client.QuerySource{
 		Transform: immutable.Some("bafyreif7ewznf4jtlugl3tsjan7aiykzkkoctnypror5mpajwx54jpcp3a"),
@@ -314,22 +311,18 @@ func TestAViewTransformStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
-	if err == nil {
-		t.Fatal("a store holding a view with a lens transform converted")
+	var out bytes.Buffer
+	if _, err := convert.Run(s, &out, convert.Options{IncludeKeys: true}); err != nil {
+		t.Fatalf("a store holding a view with a lens transform was refused: %v", err)
 	}
-	for _, want := range []string{"BookView", "lens transform"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal does not say %q: %v", want, err)
-		}
+	if out.Len() == 0 {
+		t.Fatal("the conversion wrote no backup")
 	}
 }
 
-// TestAnAutoEmbeddingStoreIsRefused requires a store holding a collection that
-// generates embedding vectors to be refused by name: Go keeps that
-// configuration out of the definition block and the backup format has no record
-// for it, so the restored collection would generate no vector.
-func TestAnAutoEmbeddingStoreIsRefused(t *testing.T) {
+// TestAnAutoEmbeddingStoreIsCarried requires a collection that generates
+// embedding vectors to carry that configuration in its version record.
+func TestAnAutoEmbeddingStoreIsCarried(t *testing.T) {
 	dir := filepath.Join("..", "fixtures", "plain")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
@@ -347,22 +340,27 @@ func TestAnAutoEmbeddingStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
-	if err == nil {
-		t.Fatal("a store holding a collection with automatic embeddings converted")
+	var out bytes.Buffer
+	if _, err := convert.Run(s, &out, convert.Options{IncludeKeys: true}); err != nil {
+		t.Fatalf("a store holding automatic embeddings was refused: %v", err)
 	}
-	for _, want := range []string{"Book", "summary", "title", "embedding vectors"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal does not say %q: %v", want, err)
+	for _, record := range stateRecords(t, out.Bytes()) {
+		embeddings, _ := record["vectorEmbeddings"].([]any)
+		if record["kind"] != "version" || len(embeddings) != 1 {
+			continue
+		}
+		embedding, _ := embeddings[0].(map[string]any)
+		fields, _ := embedding["fields"].([]any)
+		if embedding["fieldName"] == "summary" && len(fields) == 1 && fields[0] == "title" {
+			return
 		}
 	}
+	t.Fatal("no version record carries the automatic embedding")
 }
 
-// TestAnEmbeddedOnlyStoreIsRefused requires a store holding a GraphQL interface
-// collection to be refused by name: Go marks it embedded-only, and no
-// definition block carries that bit, so a restore would serve it as a directly
-// queryable collection.
-func TestAnEmbeddedOnlyStoreIsRefused(t *testing.T) {
+// TestAnEmbeddedOnlyStoreIsCarried requires a GraphQL interface's embedded-only
+// bit to be carried in its version record.
+func TestAnEmbeddedOnlyStoreIsCarried(t *testing.T) {
 	dir := filepath.Join("..", "fixtures", "plain")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
@@ -377,22 +375,21 @@ func TestAnEmbeddedOnlyStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
-	if err == nil {
-		t.Fatal("a store holding an embedded-only collection converted")
+	var out bytes.Buffer
+	if _, err := convert.Run(s, &out, convert.Options{IncludeKeys: true}); err != nil {
+		t.Fatalf("a store holding an embedded-only collection was refused: %v", err)
 	}
-	for _, want := range []string{"Node", "embedded-only", "GraphQL interface"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal does not say %q: %v", want, err)
+	for _, record := range stateRecords(t, out.Bytes()) {
+		if record["kind"] == "version" && record["embeddedOnly"] == true {
+			return
 		}
 	}
+	t.Fatal("no version record carries embeddedOnly: true")
 }
 
-// TestADefaultValueStoreIsRefused requires a store holding a collection with a
-// field default to be refused by name: Go stores defaults only in the
-// collection version, not in a field's definition block, so a restore from
-// the blocks alone would lose the default.
-func TestADefaultValueStoreIsRefused(t *testing.T) {
+// TestADefaultValueStoreIsCarried requires a field default to be carried in
+// the version record, since Go stores it only in the collection version.
+func TestADefaultValueStoreIsCarried(t *testing.T) {
 	dir := filepath.Join("..", "fixtures", "plain")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
@@ -410,21 +407,25 @@ func TestADefaultValueStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
-	if err == nil {
-		t.Fatal("a store holding a field default converted")
+	var out bytes.Buffer
+	if _, err := convert.Run(s, &out, convert.Options{IncludeKeys: true}); err != nil {
+		t.Fatalf("a store holding a field default was refused: %v", err)
 	}
-	for _, want := range []string{"Secret", "value", "field defaults"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal does not say %q: %v", want, err)
+	for _, record := range stateRecords(t, out.Bytes()) {
+		fields, _ := record["fieldMetadata"].([]any)
+		for _, item := range fields {
+			field, _ := item.(map[string]any)
+			if field["name"] == "value" && field["defaultValue"] == `"fallback"` {
+				return
+			}
 		}
 	}
+	t.Fatal("no version record carries the field default")
 }
 
-// TestASizeConstraintStoreIsRefused requires a store holding a collection with
-// an array size constraint to be refused by name: like a default, Go stores it
-// only in the collection version, not in a field's definition block.
-func TestASizeConstraintStoreIsRefused(t *testing.T) {
+// TestASizeConstraintStoreIsCarried requires an array size constraint to be
+// carried in the version record, since Go stores it only there.
+func TestASizeConstraintStoreIsCarried(t *testing.T) {
 	dir := filepath.Join("..", "fixtures", "migrated")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
@@ -456,15 +457,20 @@ func TestASizeConstraintStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
-	if err == nil {
-		t.Fatal("a store holding an array size constraint converted")
+	var out bytes.Buffer
+	if _, err := convert.Run(s, &out, convert.Options{IncludeKeys: true}); err != nil {
+		t.Fatalf("a store holding an array size constraint was refused: %v", err)
 	}
-	for _, want := range []string{"Embedding", "vec", "size constraints"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal does not say %q: %v", want, err)
+	for _, record := range stateRecords(t, out.Bytes()) {
+		fields, _ := record["fieldMetadata"].([]any)
+		for _, item := range fields {
+			field, _ := item.(map[string]any)
+			if field["name"] == "vec" && field["size"] == uint64(3) {
+				return
+			}
 		}
 	}
+	t.Fatal("no version record carries the field size constraint")
 }
 
 // TestWriteFileRefusesAPathInsideTheStore requires a backup destination inside

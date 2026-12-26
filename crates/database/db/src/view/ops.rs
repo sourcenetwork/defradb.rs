@@ -15,6 +15,8 @@ use storage::corekv::OnCommit;
 
 use super::cache_replace::replace_cache_rows;
 
+type ImportSelection = Arc<(defra_core::RequestContext, RapidHashSet<String>)>;
+
 /// Whether this collection version is a view whose cache can be rebuilt.
 ///
 /// Embedded-only views are excluded, unlike Go: they cannot be queried.
@@ -140,7 +142,18 @@ impl crate::database::DB {
         context: Option<&defra_core::RequestContext>,
         options: CollectionSelector,
     ) -> Result<()> {
-        let (targets, actions) = self.register_refresh_actions(context, &options).await?;
+        self.refresh_selected_views(context, options, None).await
+    }
+
+    pub(crate) async fn refresh_selected_views(
+        self: &Arc<Self>,
+        context: Option<&defra_core::RequestContext>,
+        options: CollectionSelector,
+        import: Option<ImportSelection>,
+    ) -> Result<()> {
+        let (targets, actions) = self
+            .register_refresh_actions(context, &options, import.clone())
+            .await?;
         let checkpoint = self
             .checkpoint_view_action_attempt(&actions, true, ViewCleanupCheckpoint::None)
             .await;
@@ -157,7 +170,23 @@ impl crate::database::DB {
                 let context = context.clone();
                 let actions = attempt_actions.clone();
                 let targets = attempt_targets.clone();
+                let import = import.clone();
                 Box::pin(async move {
+                    if let Some(selection) = import {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        crate::backup::allowed_in(&selection.0, &db, txn).await?;
+                        for view in targets.iter() {
+                            let key = crate::backup::activated_collection_key(&view.collection_id);
+                            if !selection.1.contains(&view.version_id)
+                                || txn.systemstore()?.get(&key).await?.as_deref()
+                                    != Some(view.version_id.as_bytes())
+                            {
+                                return Err(Error::CollectionVersionNotFound(
+                                    view.version_id.clone(),
+                                ));
+                            }
+                        }
+                    }
                     if let Some(context) = &context {
                         db.check_node_access_in_txn(
                             context,
@@ -210,6 +239,7 @@ impl crate::database::DB {
         self: &Arc<Self>,
         context: Option<&defra_core::RequestContext>,
         options: &CollectionSelector,
+        import: Option<ImportSelection>,
     ) -> Result<(Vec<CollectionVersion>, Vec<ActionExecutionLease>)> {
         let batch = self.allocate_view_action_batch().await?;
         let db = self.clone();
@@ -220,7 +250,12 @@ impl crate::database::DB {
                 let db = db.clone();
                 let context = context.clone();
                 let options = options.clone();
+                let import = import.clone();
                 Box::pin(async move {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(selection) = &import {
+                        crate::backup::allowed_in(&selection.0, &db, txn).await?;
+                    }
                     if let Some(context) = &context {
                         db.check_node_access_in_txn(
                             context,
@@ -230,14 +265,22 @@ impl crate::database::DB {
                         .await?;
                     }
                     let collections = db.refresh_collections(txn, &options).await?;
-                    let targets: Vec<CollectionVersion> = refresh_targets(&collections, &options)?
-                        .into_iter()
-                        .cloned()
-                        .collect();
+                    let mut targets = Vec::new();
                     let systemstore = txn.systemstore()?;
                     let mut actions = Vec::new();
-                    for view in &targets {
+                    for view in refresh_targets(&collections, &options)? {
+                        if let Some(selection) = &import {
+                            let key = crate::backup::activated_collection_key(&view.collection_id);
+                            if !selection.1.contains(&view.version_id)
+                                || systemstore.get(&key).await?.as_deref()
+                                    != Some(view.version_id.as_bytes())
+                                || !registered_view(&systemstore, view).await?
+                            {
+                                continue;
+                            }
+                        }
                         actions.push(db.stage_view_refresh(&systemstore, view).await?);
+                        targets.push(view.clone());
                     }
                     if !actions.is_empty() {
                         db.stage_view_action_batch(&systemstore, batch, &mut actions)

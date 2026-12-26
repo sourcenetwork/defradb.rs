@@ -10,7 +10,7 @@ use storage::keys::datastore::ViewCacheKey;
 /// transaction behind `datastore`. The old key range is read with
 /// validation, so a row another transaction adds after the scan makes this
 /// one conflict at commit instead of surviving the replacement.
-pub(super) async fn replace_cache_rows(
+pub(crate) async fn replace_cache_rows(
     datastore: &NamespaceView,
     collection_id: u32,
     rows: &[Vec<u8>],

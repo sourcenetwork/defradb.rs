@@ -197,6 +197,63 @@ pub struct RelationField {
     pub uncarried: Option<UncarriedField>,
 }
 
+/// What a collection version states about one field that no definition block
+/// carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldMetadata {
+    /// The field's name.
+    pub name: String,
+    /// The field's default value, as JSON text.
+    ///
+    /// The value is text because DAG-CBOR has no floats and JSON defaults can
+    /// carry them. Written only when the field has a default; an explicit
+    /// `null` names no default, so it is refused rather than read as absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "absent_or"
+    )]
+    pub default_value: Option<String>,
+    /// The array-size constraint, zero when there is none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub size: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+/// One automatic embedding configuration of a collection version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VectorEmbeddingState {
+    /// The field the generated vectors are stored in.
+    pub field_name: String,
+    /// The source fields used to build the embedding input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+    /// The embedding model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// The embedding provider.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    /// The optional template used to build the embedding input.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub template: String,
+    /// The provider URL, when one is set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    /// The explicit input limit, when one is set.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "absent_or"
+    )]
+    pub max_tokens: Option<u32>,
+}
+
 /// A collection version, its indexes and the policy it uses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -266,6 +323,30 @@ pub struct VersionState {
         deserialize_with = "present_value"
     )]
     pub field_order: Vec<String>,
+    /// Whether a view caches its rows. Written only when true; an absent key
+    /// reads as false, as a live view does.
+    #[serde(
+        rename = "materialized",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_materialized: bool,
+    /// Whether the collection is a GraphQL interface embedded by others.
+    /// Written only when true; an absent key reads as false.
+    #[serde(
+        rename = "embeddedOnly",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_embedded_only: bool,
+    /// Field defaults and size constraints, which Go stores only in the
+    /// collection version. Written only when the version has one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_metadata: Vec<FieldMetadata>,
+    /// Automatic embedding configurations, which Go keeps out of definition
+    /// blocks. Absence leaves the definition intact, an empty list clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_embeddings: Option<Vec<VectorEmbeddingState>>,
 }
 
 impl VersionState {
@@ -291,6 +372,10 @@ impl VersionState {
             collection_set: None,
             relations: Vec::new(),
             field_order: Vec::new(),
+            is_materialized: false,
+            is_embedded_only: false,
+            field_metadata: Vec::new(),
+            vector_embeddings: None,
         }
     }
 
@@ -315,6 +400,30 @@ impl VersionState {
     /// The same record, stating the order the version keeps its fields in.
     pub fn with_field_order(mut self, field_order: Vec<String>) -> Self {
         self.field_order = field_order;
+        self
+    }
+
+    /// The same record marking a materialized view when `materialized`.
+    pub fn with_materialized(mut self, materialized: bool) -> Self {
+        self.is_materialized = materialized;
+        self
+    }
+
+    /// The same record marking an embedded-only GraphQL interface.
+    pub fn with_embedded_only(mut self, embedded_only: bool) -> Self {
+        self.is_embedded_only = embedded_only;
+        self
+    }
+
+    /// The same record carrying field defaults and size constraints.
+    pub fn with_field_metadata(mut self, metadata: Vec<FieldMetadata>) -> Self {
+        self.field_metadata = metadata;
+        self
+    }
+
+    /// The same record carrying automatic embedding configurations.
+    pub fn with_vector_embeddings(mut self, embeddings: Vec<VectorEmbeddingState>) -> Self {
+        self.vector_embeddings = Some(embeddings);
         self
     }
 }

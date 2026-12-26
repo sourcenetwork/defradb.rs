@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 
 use car::record::{
-    CollectionSetRef, FieldTarget, IndexDef, IndexField, IndexKind, LensRef, LensState, PolicyRef,
-    PolicyState, RelationField, UncarriedField, VersionState,
+    CollectionSetRef, FieldMetadata, FieldTarget, IndexDef, IndexField, IndexKind, LensRef,
+    LensState, PolicyRef, PolicyState, RelationField, UncarriedField, VectorEmbeddingState,
+    VersionState,
 };
 use cid::Cid;
 use datastore::NamespaceView;
@@ -52,6 +53,20 @@ pub(super) fn versions(scope: &Scope) -> crate::Result<Vec<VersionState>> {
                 }),
             )
             .with_branchable(collection.branchable);
+            if version.query.is_some() && version.is_materialized {
+                record = record.with_materialized(true);
+            }
+            record = record.with_embedded_only(version.is_embedded_only);
+            let metadata = field_metadata(version)?;
+            if !metadata.is_empty() {
+                record = record.with_field_metadata(metadata);
+            }
+            let embeddings: Vec<VectorEmbeddingState> = version
+                .vector_embeddings
+                .iter()
+                .map(embedding_state)
+                .collect();
+            record = record.with_vector_embeddings(embeddings);
             let relations = relations(version)?;
             if !relations.is_empty() {
                 // The order is written with the relations, and only then: a
@@ -76,6 +91,48 @@ pub(super) fn versions(scope: &Scope) -> crate::Result<Vec<VersionState>> {
         }
     }
     Ok(records)
+}
+
+/// The field defaults and size constraints a version carries that no field
+/// definition block states, in field order. Written only for a field with one.
+fn field_metadata(version: &CollectionVersion) -> crate::Result<Vec<FieldMetadata>> {
+    let mut metadata = Vec::new();
+    for field in &version.fields {
+        let default_value = match field
+            .default_value
+            .as_ref()
+            .filter(|value| !value.is_null())
+        {
+            Some(value) => Some(serde_json::to_string(value).map_err(|error| {
+                BackupError::Corrupt(format!(
+                    "collection {} field {} default value does not encode: {error}",
+                    version.name, field.name
+                ))
+            })?),
+            None => None,
+        };
+        if default_value.is_none() && field.size == 0 {
+            continue;
+        }
+        metadata.push(FieldMetadata {
+            name: field.name.clone(),
+            default_value,
+            size: field.size,
+        });
+    }
+    Ok(metadata)
+}
+
+fn embedding_state(embedding: &schema::VectorEmbeddingDescription) -> VectorEmbeddingState {
+    VectorEmbeddingState {
+        field_name: embedding.field_name.clone(),
+        fields: embedding.fields.clone(),
+        model: embedding.model.clone(),
+        provider: embedding.provider.clone(),
+        template: embedding.template.clone(),
+        url: embedding.url.clone(),
+        max_tokens: embedding.max_tokens,
+    }
 }
 
 /// Every relation field of `version`, both sides, in field order.

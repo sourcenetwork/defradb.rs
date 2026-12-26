@@ -184,6 +184,7 @@ pub(super) struct Restore {
     creator: String,
     definitions: Vec<(Cid, Vec<u8>)>,
     versions: Vec<VersionState>,
+    materialized_views: RapidHashSet<String>,
     /// The `@branchable` collections the backup's version records name: the
     /// only collections a collection record or a relationship record may
     /// name. A set, so a file naming one again and again holds one place;
@@ -298,6 +299,7 @@ impl Restore {
             creator: String::new(),
             definitions: Vec::new(),
             versions: Vec::new(),
+            materialized_views: RapidHashSet::default(),
             branchable: RapidHashSet::default(),
             policies: Vec::new(),
             lenses: Vec::new(),
@@ -364,6 +366,18 @@ impl Restore {
         };
         if self.recorded.is_some() {
             return Ok(());
+        }
+        if !self.materialized_views.is_empty() {
+            self.database
+                .refresh_selected_views(
+                    Some(&self.context),
+                    Default::default(),
+                    Some(Arc::new((
+                        self.caller.clone(),
+                        std::mem::take(&mut self.materialized_views),
+                    ))),
+                )
+                .await?;
         }
         let revocations = std::mem::take(&mut self.revocations);
         record::record(
@@ -728,6 +742,24 @@ impl Restore {
             return Ok(());
         }
         self.stage = Stage::Lenses;
+        let mut existing = RapidHashSet::default();
+        {
+            use storage::corekv::Key;
+            let txn = self.database.new_txn(true).await?;
+            let store = txn.systemstore()?;
+            for entry in &self.versions {
+                let id = entry.version_id.to_string();
+                if store
+                    .get(&storage::keys::systemstore::CollectionKey::new(&id).bytes())
+                    .await?
+                    .is_some()
+                {
+                    existing.insert(id);
+                }
+            }
+            drop(store);
+            txn.discard()?;
+        }
         let definitions = std::mem::take(&mut self.definitions);
         let names: Vec<(String, Cid)> = self
             .versions
@@ -762,6 +794,7 @@ impl Restore {
             .mark_batch_as_merged(&merged)
             .await
             .map_err(BackupError::from)?;
+        drop(definitions);
         let versions = std::mem::take(&mut self.versions);
         self.branchable = versions
             .iter()
@@ -773,15 +806,23 @@ impl Restore {
         let header = self
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
-        state::relate(&self.caller, &self.database, &versions).await?;
-        state::activate(
+        let transforms = state::relate(&self.caller, &self.database, &versions, &existing).await?;
+        state::register_view_transforms(
+            &self.database,
+            self.blockstore.as_ref(),
+            &self.caller,
+            &transforms,
+        )
+        .await?;
+        self.materialized_views = state::activate(
             &self.caller,
             &self.database,
             header,
             &self.context,
             &versions,
         )
-        .await
+        .await?;
+        Ok(())
     }
 
     /// Ends the prelude and the lenses, if they have not ended: the lens

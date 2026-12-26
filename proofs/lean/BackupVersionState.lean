@@ -1,5 +1,5 @@
 /-!
-# BackupVersionState: a version's set and its relations read back as written
+# BackupVersionState: a version's set, relations and metadata read back as written
 
 The story, in plain words. A backup file holds, besides blocks, small records
 that say what a node needs to rebuild itself. One of them is a collection
@@ -18,6 +18,14 @@ A merge that rebuilds a version from blocks alone meets the fields in the
 blocks' order, and a patch appends the fields it adds to a version already
 ordered, so neither the blocks nor the names say where a field belongs; the
 record states the order, beside the relations.
+
+The record carries four more pieces of metadata no definition block states: a
+view's materialized flag, a GraphQL interface's embedded-only flag, each
+field's default value and array-size constraint, and the automatic embedding
+configurations. The writer omits each key when it has the default, so a file
+written before these keys existed reads as a live, ordinary collection with no
+defaults, sizes or embeddings. A field default is carried as JSON text because
+DAG-CBOR has no floats, so it must parse as JSON when applied.
 
 The record is a map from key to value. The writer writes `collectionSet` only
 when the version is a set member, and `relations` with `fieldOrder` only when
@@ -72,6 +80,13 @@ What is promised:
 - the order is written only beside the relations
   (`encode_order_only_with_relations`) and reads back as the names written
   (`lookup_field_order_after_relations`);
+- the version metadata keys are written only for a non-default value, an older
+  record without them reads as false flags and empty lists
+  (`readMetadata_absent`, `decodeVersionMetadata_encode`), and a written field
+  metadata map or embedding configuration reads back as itself in order
+  (`decodeFieldMetadata_encode`, `decodeEmbedding_encode`,
+  `decodeMetadataList_encode`, `decodeEmbeddingList_encode`), while an explicit
+  `null` default value or token limit is refused (`null_metadata_is_refused`);
 - restoring the record onto a version the blocks rebuilt adds every relation
   field no block carried, with the record's whole shape
   (`relateField_adds_the_missing_field`,
@@ -99,14 +114,15 @@ restores from them.
 Rust anchors: `VersionState::with_collection_set` and
 `VersionState::with_relations` in
 `crates/building-blocks/car/src/record/state.rs` build the record; the same
-file's `CollectionSetRef`, `RelationField`, `UncarriedField` and `FieldTarget`
-are the shapes this model restates, and its `absent_or` deserializer is the
-refusal of an explicit `null` that `decodeSet_null` and `decodeRelation_null_shape`
+file's `CollectionSetRef`, `RelationField`, `UncarriedField`, `FieldTarget`,
+`FieldMetadata` and `VectorEmbeddingState` are the shapes this model restates,
+and its `absent_or` deserializer is the refusal of an explicit `null` that
+`decodeSet_null`, `decodeRelation_null_shape` and `null_metadata_is_refused`
 prove; the `skip_serializing_if` attributes on those fields are
 `encode_set_only_for_a_member` and `encode_relations_only_when_present`. The
 exporter that fills them is `versions` and `relations` in
 `crates/database/db/src/backup/car_export/state.rs`; the importer that applies
-them is `relate` and `relate_field` in
+them is `relate`, `relate_field` and `apply_metadata` in
 `crates/database/db/src/backup/car_import/state.rs`.
 -/
 
@@ -1198,6 +1214,367 @@ theorem decodeVersion_encode_restores (fields : List Field) (set : Option SetBod
     restoreMetadata_sorted fields [r] order out restored (by simp)⟩
   exact restoreMetadata_has_the_uncarried_field fields r u shape absent order out restored
 
+/-! ## 8. Version metadata the definition blocks do not carry -/
 
+/-- A field default and array size, as the version record states them. -/
+structure FieldMetadata where
+  /-- The field's name. -/
+  name : String
+  /-- The default value's JSON text, when the field has one. -/
+  defaultValue : Option String
+  /-- The array-size constraint, zero when there is none. -/
+  size : Nat
+deriving Repr, DecidableEq
+
+/-- One automatic embedding configuration, as the version record states it. -/
+structure VectorEmbedding where
+  /-- The field that receives the generated vectors. -/
+  fieldName : String
+  /-- The source fields used to build the embedding input. -/
+  fields : List String
+  /-- The embedding model. -/
+  model : Option String
+  /-- The embedding provider. -/
+  provider : Option String
+  /-- The optional template. -/
+  template : Option String
+  /-- The provider URL. -/
+  url : Option String
+  /-- The explicit input limit, when one is set. -/
+  maxTokens : Option Nat
+deriving Repr, DecidableEq
+
+/-- Writing one field's metadata: the name, and the default and size only when
+the field has one. -/
+def encodeFieldMetadata (m : FieldMetadata) : Item :=
+  .map <|
+    [("name", .text m.name)] ++
+      (match m.defaultValue with
+       | none => []
+       | some value => [("defaultValue", .text value)]) ++
+      (match m.size with
+       | 0 => []
+       | size => [("size", .int (Int.ofNat size))])
+
+/-- Writing one embedding configuration: the required field name, and every
+optional attribute only when it carries a value. -/
+def encodeEmbedding (e : VectorEmbedding) : Item :=
+  .map <|
+    [("fieldName", .text e.fieldName)] ++
+      (match e.fields with
+       | [] => []
+       | fields => [("fields", .list (fields.map fun name => Item.text name))]) ++
+      (match e.model with
+       | none => []
+       | some model => [("model", .text model)]) ++
+      (match e.provider with
+       | none => []
+       | some provider => [("provider", .text provider)]) ++
+      (match e.template with
+       | none => []
+       | some template => [("template", .text template)]) ++
+      (match e.url with
+       | none => []
+       | some url => [("url", .text url)]) ++
+      (match e.maxTokens with
+       | none => []
+       | some limit => [("maxTokens", .int (Int.ofNat limit))])
+
+/-- The version metadata keys: the two flags only when true, and each list only
+when nonempty, so a version without metadata writes the bytes it did before
+these keys existed. -/
+def encodeMetadataKeys (materialized embeddedOnly : Bool)
+    (metadata : List FieldMetadata) (embeddings : List VectorEmbedding) : Record :=
+  (if materialized then [("materialized", .bool true)] else []) ++
+  (if embeddedOnly then [("embeddedOnly", .bool true)] else []) ++
+  (if metadata = [] then [] else [("fieldMetadata", .list (metadata.map encodeFieldMetadata))]) ++
+  (if embeddings = [] then [] else [("vectorEmbeddings", .list (embeddings.map encodeEmbedding))])
+
+/-- Reading the optional `defaultValue`: absent is no default, a text value is
+the default, and a `null` or non-text value is damage. -/
+def defaultValueOf (fields : Record) : Option (Option String) :=
+  match lookup "defaultValue" fields with
+  | none => some none
+  | some (.text value) => some (some value)
+  | some _ => none
+
+/-- Reading the optional `size`: absent is zero, a nonnegative integer is the
+constraint, and anything else is damage. -/
+def sizeOf (fields : Record) : Option Nat :=
+  match lookup "size" fields with
+  | none => some 0
+  | some (.int (Int.ofNat size)) => some size
+  | some _ => none
+
+/-- Reading one field metadata map. -/
+def decodeFieldMetadata : Item → Option FieldMetadata
+  | .map fields =>
+    match lookup "name" fields with
+    | some (.text name) =>
+      match defaultValueOf fields, sizeOf fields with
+      | some defaultValue, some size => some { name, defaultValue, size }
+      | _, _ => none
+    | _ => none
+  | _ => none
+
+/-- Reading an optional text field: absent is the empty string, text is the
+value, and a `null` or other value is damage. -/
+def optionalText (fields : Record) (key : String) : Option (Option String) :=
+  match lookup key fields with
+  | none => some none
+  | some (.text value) => some (some value)
+  | some _ => none
+
+/-- Reading an embedding's source field list: absent is empty, a list must hold
+names, and a `null` is damage. -/
+def embeddingFieldsOf (fields : Record) : Option (List String) :=
+  match lookup "fields" fields with
+  | none => some []
+  | some .null => none
+  | some (.list items) => decodeNames items
+  | some _ => none
+
+/-- Reading an embedding's optional input limit: absent is none, a nonnegative
+integer is a limit, and a `null` or other value is damage. -/
+def maxTokensOf (fields : Record) : Option (Option Nat) :=
+  match lookup "maxTokens" fields with
+  | none => some none
+  | some (.int (Int.ofNat limit)) => some (some limit)
+  | some _ => none
+
+/-- Reading one embedding configuration. -/
+def decodeEmbedding : Item → Option VectorEmbedding
+  | .map fields =>
+    match lookup "fieldName" fields with
+    | some (.text fieldName) =>
+      match embeddingFieldsOf fields, optionalText fields "model",
+          optionalText fields "provider", optionalText fields "template",
+          optionalText fields "url", maxTokensOf fields with
+      | some fields, some model, some provider, some template, some url, some maxTokens =>
+        some
+          { fieldName
+          , fields
+          , model := model
+          , provider := provider
+          , template := template
+          , url := url
+          , maxTokens := maxTokens }
+      | _, _, _, _, _, _ => none
+    | _ => none
+  | _ => none
+
+/-- Reading a list of field metadata maps; a `null` names no list. -/
+def decodeMetadataList : Item → Option (List FieldMetadata)
+  | .null => none
+  | .list items => items.mapM decodeFieldMetadata
+  | _ => none
+
+/-- Reading a list of embedding maps; a `null` names no list. -/
+def decodeEmbeddingList : Item → Option (List VectorEmbedding)
+  | .null => none
+  | .list items => items.mapM decodeEmbedding
+  | _ => none
+
+/-- Reading a metadata list key: absent is the empty list, a `null` or damaged
+list is refused, and a valid list is the value. -/
+def readMetadataList (fields : Record) : Read (List FieldMetadata) :=
+  match lookup "fieldMetadata" fields with
+  | none => Read.value []
+  | some .null => Read.refused
+  | some item =>
+    match decodeMetadataList item with
+    | some value => Read.value value
+    | none => Read.refused
+
+/-- Reading an embedding list key, with the same absent-is-empty rule. -/
+def readEmbeddingList (fields : Record) : Read (List VectorEmbedding) :=
+  match lookup "vectorEmbeddings" fields with
+  | none => Read.value []
+  | some .null => Read.refused
+  | some item =>
+    match decodeEmbeddingList item with
+    | some value => Read.value value
+    | none => Read.refused
+
+/-- Reading a boolean flag written only when true: absent is false, a boolean
+is the flag, and a `null` or other value is damage. -/
+def readFlag (fields : Record) (key : String) : Read Bool :=
+  match lookup key fields with
+  | none => Read.value false
+  | some (.bool value) => Read.value value
+  | some _ => Read.refused
+
+/-- Reading every metadata key from a version record. -/
+def decodeVersionMetadata (fields : Record) :
+    Read Bool × Read Bool × Read (List FieldMetadata) × Read (List VectorEmbedding) :=
+  (readFlag fields "materialized", readFlag fields "embeddedOnly",
+    readMetadataList fields, readEmbeddingList fields)
+
+/-- Promise: a key the metadata readers look for is absent from the set,
+relations and order fields, so an older record reads as not having it. -/
+private theorem lookup_base_absent
+    (set : Option SetBody) (relations : List Relation) (order : List String)
+    (key : String) (hset : ("collectionSet" : String) ≠ key)
+    (hrel : ("relations" : String) ≠ key) (horder : ("fieldOrder" : String) ≠ key) :
+    lookup key (encode set relations order) = none := by
+  -- Every base field has a name other than the metadata key.
+  cases set with
+  | none =>
+    cases relations with
+    | nil => simp [encode, lookup]
+    | cons relation rest =>
+      cases order with
+      | nil => simp [encode, lookup, hrel]
+      | cons name names => simp [encode, lookup, hrel, horder]
+  | some body =>
+    cases relations with
+    | nil => simp [encode, lookup, hset]
+    | cons relation rest =>
+      cases order with
+      | nil => simp [encode, lookup, hset, hrel]
+      | cons name names => simp [encode, lookup, hset, hrel, horder]
+
+/-- Promise: a list of names written as text reads back in order. -/
+private theorem decodeNames_map_text (names : List String) :
+    decodeNames (names.map Item.text) = some names := by
+  -- One name at a time.
+  induction names with
+  | nil => rfl
+  | cons name rest ih => simp [decodeNames, ih]
+
+/-- Promise: field metadata round-trips: the name, the optional default, and
+the size read back as written. -/
+theorem decodeFieldMetadata_encode (m : FieldMetadata) :
+    decodeFieldMetadata (encodeFieldMetadata m) = some m := by
+  -- Each optional key is omitted at its default and present otherwise.
+  cases m with
+  | mk name defaultValue size =>
+    cases defaultValue <;> by_cases emptySize : size = 0 <;>
+      simp [encodeFieldMetadata, decodeFieldMetadata, defaultValueOf, sizeOf, lookup, emptySize]
+
+/-- Promise: an embedding configuration round-trips: every optional attribute
+reads back as the writer wrote it. -/
+theorem decodeEmbedding_encode (e : VectorEmbedding) :
+    decodeEmbedding (encodeEmbedding e) = some e := by
+  -- Split the optional attributes and let each branch simplify.
+  cases e with
+  | mk fieldName fields model provider template url maxTokens =>
+    cases fields <;> cases model <;> cases provider <;> cases template <;> cases url <;>
+      cases maxTokens <;> simp [encodeEmbedding, decodeEmbedding, embeddingFieldsOf,
+        optionalText, maxTokensOf, decodeNames, decodeNames_map_text, lookup]
+
+/-- Promise: every field metadata map in a written list reads back as itself,
+in order. -/
+private theorem mapM_encodeFieldMetadata (metadata : List FieldMetadata) :
+    List.mapM decodeFieldMetadata (metadata.map encodeFieldMetadata) = some metadata := by
+  -- One metadata map at a time.
+  induction metadata with
+  | nil => rfl
+  | cons item rest ih =>
+    simp only [List.map_cons, List.mapM_cons, decodeFieldMetadata_encode]
+    simp [ih]
+
+/-- Promise: every embedding map in a written list reads back as itself, in
+order. -/
+private theorem mapM_encodeEmbedding (embeddings : List VectorEmbedding) :
+    List.mapM decodeEmbedding (embeddings.map encodeEmbedding) = some embeddings := by
+  -- One embedding map at a time.
+  induction embeddings with
+  | nil => rfl
+  | cons item rest ih =>
+    simp only [List.map_cons, List.mapM_cons, decodeEmbedding_encode]
+    simp [ih]
+
+/-- Promise: the metadata and embedding lists round-trip in order. -/
+theorem decodeMetadataList_encode (metadata : List FieldMetadata) :
+    decodeMetadataList (.list (metadata.map encodeFieldMetadata)) = some metadata := by
+  -- Induction over the list and the item proof.
+  simp [decodeMetadataList, mapM_encodeFieldMetadata]
+
+/-- Promise: the embedding list round-trips in order. -/
+theorem decodeEmbeddingList_encode (embeddings : List VectorEmbedding) :
+    decodeEmbeddingList (.list (embeddings.map encodeEmbedding)) = some embeddings := by
+  -- Induction over the list and the item proof.
+  simp [decodeEmbeddingList, mapM_encodeEmbedding]
+
+/-- Promise: absent metadata keys read as their defaults and are not damage. -/
+theorem readMetadata_absent (fields : Record) (noMaterialized : lookup "materialized" fields = none)
+    (noEmbedded : lookup "embeddedOnly" fields = none)
+    (noMetadata : lookup "fieldMetadata" fields = none)
+    (noEmbeddings : lookup "vectorEmbeddings" fields = none) :
+    (decodeVersionMetadata fields).1 = Read.value false ∧
+    (decodeVersionMetadata fields).2.1 = Read.value false ∧
+    (decodeVersionMetadata fields).2.2.1 = Read.value [] ∧
+    (decodeVersionMetadata fields).2.2.2 = Read.value [] := by
+  -- Every reader takes the absent branch.
+  simp [decodeVersionMetadata, readFlag, readMetadataList, readEmbeddingList,
+    noMaterialized, noEmbedded, noMetadata, noEmbeddings]
+
+/-- Promise: metadata and embedding lists round-trip through the full record,
+while relations, set and order keep reading as before. -/
+theorem decodeVersionMetadata_encode (set : Option SetBody) (relations : List Relation)
+    (order : List String) (materialized embeddedOnly : Bool)
+    (metadata : List FieldMetadata) (embeddings : List VectorEmbedding) :
+    let record := encodeMetadataKeys materialized embeddedOnly metadata embeddings ++
+      encode set relations order
+    (decodeVersionMetadata record).1 = Read.value materialized ∧
+    (decodeVersionMetadata record).2.1 = Read.value embeddedOnly ∧
+    (decodeVersionMetadata record).2.2.1 = Read.value metadata ∧
+    (decodeVersionMetadata record).2.2.2 = Read.value embeddings := by
+  -- Each new key is read from the prefix; the relation keys follow it.
+  have noMaterialized : lookup "materialized" (encode set relations order) = none :=
+    lookup_base_absent set relations order "materialized" (by decide) (by decide) (by decide)
+  have noEmbedded : lookup "embeddedOnly" (encode set relations order) = none :=
+    lookup_base_absent set relations order "embeddedOnly" (by decide) (by decide) (by decide)
+  have noMetadata : lookup "fieldMetadata" (encode set relations order) = none :=
+    lookup_base_absent set relations order "fieldMetadata" (by decide) (by decide) (by decide)
+  have noEmbeddings : lookup "vectorEmbeddings" (encode set relations order) = none :=
+    lookup_base_absent set relations order "vectorEmbeddings" (by decide) (by decide) (by decide)
+  cases materialized <;> cases embeddedOnly <;>
+    by_cases hMetadata : metadata = [] <;> by_cases hEmbeddings : embeddings = [] <;>
+    simp [decodeVersionMetadata, encodeMetadataKeys, readFlag, readMetadataList,
+      readEmbeddingList, decodeMetadataList_encode, decodeEmbeddingList_encode, lookup,
+      noMaterialized, noEmbedded, noMetadata, noEmbeddings, hMetadata, hEmbeddings]
+
+/-- Promise: an explicit `null` default value or token limit is damage, never
+read as absent. -/
+theorem null_metadata_is_refused :
+    decodeFieldMetadata (.map [("name", .text "name"), ("defaultValue", .null)]) = none ∧
+    decodeEmbedding (.map [("fieldName", .text "name_v"), ("maxTokens", .null)]) = none := by
+  -- Both readers refuse a `null` where an optional value may be absent.
+  simp [decodeFieldMetadata, defaultValueOf, decodeEmbedding, optionalText, maxTokensOf,
+    lookup]
 
 end BackupVersionState
+-- In car_import/state.rs apply_metadata replaces an import-owned snapshot.
+-- A field absent from the sparse list loses both its default and size.
+namespace BackupReplacement
+abbrev Settings := Option String × Nat -- JSON default and size bound.
+def restore (owned : Bool) (old : Settings) (entry : Option Settings) : Settings :=
+  if owned then entry.getD (none, 0) else old -- Operators keep their settings.
+-- A later omission clears even a value installed by an earlier file.
+theorem omission_clears (old : Settings) (entry : Option Settings) :
+    restore true (restore true old entry) none = (none, 0) := rfl
+-- No import can overwrite the operator's choice.
+theorem operator_kept (old : Settings) (entry : Option Settings) :
+    restore false old entry = old := rfl
+-- In car_import/state.rs chunk_bytes reads both forms of a WASM chunk.
+inductive Chunk where
+  | bare (bytes : List UInt8) -- A Rust byte string.
+  | wrapped (bytes : List UInt8) -- Go's wasmBytes map.
+def payload : Chunk → List UInt8
+  | .bare bytes => bytes -- Use the bytes directly.
+  | .wrapped bytes => bytes -- Remove only the wrapper.
+-- Mixed chunks give the same module in the order its links name them.
+theorem mixed_chunks (a b : List UInt8) :
+    ([Chunk.wrapped a, Chunk.bare b].flatMap payload) = a ++ b := by
+  simp [payload] -- Unwrap before joining the pieces.
+-- verified_config checks the original bytes, never a normalized argument.
+def accept (cid : List UInt8 → Nat) (wire : List UInt8) (expected : Nat) : Option Nat :=
+  if cid wire = expected then some expected else none -- A mismatch refuses the file.
+-- The registered ID stays the source ID even when re-encoding would change it.
+theorem wire_id (cid : List UInt8 → Nat) (wire normalized : List UInt8)
+    (different : cid wire ≠ cid normalized) :
+    accept cid wire (cid wire) = some (cid wire) ∧ accept cid wire (cid normalized) = none := by
+  simp [accept, different] -- Only the original bytes pass the check.
+end BackupReplacement
