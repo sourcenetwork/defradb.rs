@@ -168,16 +168,16 @@ fn a_registered_sender_delivers_a_protected_document_after_a_schema_patch() {
             }
             .into(),
             // db0 sends a protected document only to a node that may read it.
-AddDACActorRelationship {
-    collection: "Users".into(),
-    doc_id: Text::reference("doc"),
-    relation: "reader".into(),
-    target_identity_node: Some("db1".into()),
-    expected_data: json!({ "existedAlready": false }),
-    common: as_owner_on("db0"),
-    ..Default::default()
-}
-.into(),
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc"),
+                relation: "reader".into(),
+                target_identity_node: Some("db1".into()),
+                expected_data: json!({ "existedAlready": false }),
+                common: as_owner_on("db0"),
+                ..Default::default()
+            }
+            .into(),
             WaitForSync {
                 doc_id: Some(Text::reference("doc")),
                 cid: Some(Text::reference("head")),

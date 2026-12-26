@@ -230,6 +230,24 @@ async fn judge(hook: &AcpCompositeMergeHook, frame: CompositeFrame<'_>) -> Optio
 }
 
 #[test]
+fn transactional_local_acp_waits_for_genesis() {
+    workers::block_on(async {
+        let store = acp::PersistentZanzibarStore::from_store(Arc::new(
+            storage::RegolithStore::in_memory().unwrap(),
+        ));
+        let local = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(store)));
+        let hook =
+            AcpCompositeMergeHook::new(Some(Identity::Authenticated(Did::new(NODE).unwrap())));
+        hook.set_document_acp(local);
+        assert!(hook
+            .awaits_genesis("doc1", &protected_collection())
+            .await
+            .unwrap());
+    })
+    .unwrap()
+}
+
+#[test]
 fn local_acp_allows_unregistered_encrypted_document() {
     workers::block_on(async {
         let result = hook(false)

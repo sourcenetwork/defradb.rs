@@ -1028,23 +1028,22 @@ where
     Ok(())
 }
 
-/// How many created documents one transaction of [`release_unowned`] settles.
-const RELEASED: usize = 1024;
-
-/// Leaves without an owner each document the backup `header` created for
-/// `caller` and gives none. Its merge registered the genesis's signer, so a
-/// document whose owner the file still held back was never public meanwhile;
-/// a document outside `owned` had no owner where the backup was taken, and
-/// everyone it was readable to there reads it here
-/// (`defra.backup.car.import.access_control`,
-/// `proofs/tla/BackupRestoreOwner.tla`). Runs once the whole file has checked
-/// out, a page of documents to a transaction.
+/// Release provisional owners in the completion transaction. A retry may be
+/// completed by another authorized importer, but only this header's created
+/// documents are candidates. The original caller's marks remain unchanged.
 pub(super) async fn release_unowned(
-    caller: &RequestContext,
-    database: &Arc<DB>,
+    database: &DB,
+    systemstore: &datastore::NamespaceView,
+    store: &impl ZanzibarStore,
     header: Cid,
-    owned: RapidHashSet<String>,
+    relationships: &[RelationshipState],
 ) -> crate::Result<()> {
+    if !database
+        .document_acp()
+        .is_some_and(|p| p.supports_transactions())
+    {
+        return Ok(());
+    }
     let mut policies = RapidHashMap::new();
     for name in database.list_collections()? {
         let Some(collection) = database.get_collection(&name)? else {
@@ -1060,60 +1059,36 @@ pub(super) async fn release_unowned(
     if policies.is_empty() {
         return Ok(());
     }
-    let (policies, owned) = (Arc::new(policies), Arc::new(owned));
+    let owned: RapidHashSet<_> = relationships
+        .iter()
+        .filter(|r| r.relation == acp::OWNER_RELATION)
+        .map(|r| r.object.as_str())
+        .collect();
     let prefix = super::record::doc_marks(&header);
-    let mut next = Some(prefix.clone());
-    while let Some(start) = next.take() {
-        let (policies, owned) = (Arc::clone(&policies), Arc::clone(&owned));
-        let (caller, checking, prefix) = (caller.clone(), Arc::clone(database), prefix.clone());
-        next = database
-            .transact_db(move |txn| {
-                let (policies, owned) = (Arc::clone(&policies), Arc::clone(&owned));
-                let (caller, checking) = (caller.clone(), Arc::clone(&checking));
-                let (prefix, start) = (prefix.clone(), start.clone());
-                Box::pin(async move {
-                    crate::backup::allowed_in(&caller, &checking, txn).await?;
-                    let systemstore = txn.systemstore()?;
-                    let store =
-                        acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
-                    let caller_value = super::record::caller_value(&caller);
-                    let mut marks = systemstore
-                        .iterator(
-                            datastore::IterOptions::new()
-                                .with_prefix(prefix.clone())
-                                .with_start(start),
-                        )
-                        .await?;
-                    for _ in 0..RELEASED {
-                        let Some(mark) = marks.next().await? else {
-                            return Ok(None);
-                        };
-                        if mark.value.as_ref() != caller_value.as_slice() {
-                            continue;
-                        }
-                        let doc_id = String::from_utf8_lossy(&mark.key[prefix.len()..]);
-                        if owned.contains(doc_id.as_ref()) {
-                            continue;
-                        }
-                        let Some(doc) =
-                            crate::docid::map::get_doc_ref(&systemstore, &doc_id).await?
-                        else {
-                            continue;
-                        };
-                        if let Some((policy_id, resource)) = policies.get(&doc.collection_short_id)
-                        {
-                            remove_owners(&store, policy_id, resource, &doc_id)
-                                .await
-                                .map_err(|error| {
-                                    crate::Error::Backup(BackupError::Corrupt(error.to_string()))
-                                })?;
-                        }
-                    }
-                    Ok(marks.next().await?.map(|mark| mark.key.to_vec()))
-                })
-            })
-            .await?;
+    let mut marks = systemstore
+        .iterator(
+            datastore::IterOptions::new()
+                .with_prefix(prefix.clone())
+                .with_keys_only(true)
+                .with_validation(true),
+        )
+        .await?;
+    while let Some(mark) = marks.next().await? {
+        let id = std::str::from_utf8(&mark.key[prefix.len()..])
+            .map_err(|e| BackupError::Corrupt(e.to_string()))?;
+        if owned.contains(id) {
+            continue;
+        }
+        let Some(doc) = crate::docid::map::get_doc_ref(systemstore, id).await? else {
+            continue;
+        };
+        if let Some((policy_id, resource)) = policies.get(&doc.collection_short_id) {
+            remove_owners(store, policy_id, resource, id)
+                .await
+                .map_err(|e| BackupError::Corrupt(e.to_string()))?;
+        }
     }
+    marks.close().await?;
     Ok(())
 }
 

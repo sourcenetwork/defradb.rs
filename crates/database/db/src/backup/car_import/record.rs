@@ -236,6 +236,14 @@ pub(super) async fn record(
                     systemstore.set(key.as_bytes(), &bytes).await?;
                 }
                 let store = acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
+                super::state::release_unowned(
+                    &checking,
+                    &systemstore,
+                    &store,
+                    header,
+                    &relationships,
+                )
+                .await?;
                 for (policy_id, relationship) in revocations.iter() {
                     store
                         .delete_relationship(policy_id, relationship)

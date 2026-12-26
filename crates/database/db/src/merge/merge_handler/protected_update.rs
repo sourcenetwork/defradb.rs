@@ -356,7 +356,13 @@ impl DbMergeHandler {
         let Some(mut current) = cid else {
             return Ok(None);
         };
+        let mut remaining = 128;
         loop {
+            if remaining == 0 {
+                workers::yield_now().await;
+                remaining = 128;
+            }
+            remaining -= 1;
             let block = self.cached_block(&current).await?;
             match block.heads.as_deref().and_then(<[Cid]>::first) {
                 Some(parent) => current = *parent,

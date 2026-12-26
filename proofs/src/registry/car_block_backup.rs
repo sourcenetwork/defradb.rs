@@ -226,7 +226,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "CAR block backup",
-        name: "INV_NeverPublicMeanwhile / INV_OwnerAsBackup / INV_StrangerChangeRefused: a document an import creates is owned by its genesis's signer until the whole file has checked out, across a cut-off import and its retry, so it is never public before the backup's owners were read; the owner the backup names then stands a document it gives none ends with none, and a stranger's later change is still judged against the signer",
+        name: "INV_NeverPublicMeanwhile / INV_OwnerAsBackup / INV_StrangerChangeRefused: a document an import creates is owned by its genesis's signer until the whole file has checked out, across a cut-off import and its retry, so it is never public before the backup's owners were read; the owner the backup names then stands, a document it gives none ends with none, and a stranger's later change is still judged against the signer",
         axis: Tla,
         anchor: "crates/database/db/src/backup/car_import/state.rs store_relationships, release_unowned, remove_owners; crates/database/db/src/backup/car_import/restore.rs Restore::end",
         model_ref: "MC_BackupRestoreOwner_{Green,Red_Public,Red_Keep,Red_Early,Red_NoRecovery}.cfg",

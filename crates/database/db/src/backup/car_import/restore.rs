@@ -365,13 +365,6 @@ impl Restore {
         if self.recorded.is_some() {
             return Ok(());
         }
-        let owned = self
-            .held_relationships
-            .iter()
-            .filter(|relationship| relationship.relation == acp::OWNER_RELATION)
-            .map(|relationship| relationship.object.clone())
-            .collect();
-        state::release_unowned(&self.caller, &self.database, header, owned).await?;
         let revocations = std::mem::take(&mut self.revocations);
         record::record(
             &self.caller,
