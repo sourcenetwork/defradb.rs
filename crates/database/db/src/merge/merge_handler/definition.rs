@@ -138,8 +138,12 @@ impl DbMergeHandler {
                                 .iter()
                                 .find(|field| field.id.is_empty() && field.name == name)
                         });
-                    let field_desc =
-                        self.field_definition_to_description(field_payload, &field_id, replaced)?;
+                    let field_desc = self.field_definition_to_description(
+                        field_payload,
+                        &field_id,
+                        replaced,
+                        field_block.get_link_by_name(FUNCTION_LINK_NAME),
+                    )?;
                     changed_fields.push(field_desc);
                 } else {
                     tracing::warn!(
@@ -584,6 +588,7 @@ impl DbMergeHandler {
         payload: &FieldDefinitionDeltaPayload,
         field_id: &str,
         replaced: Option<&FieldDescription>,
+        function_transform: Option<&Cid>,
     ) -> Result<FieldDescription, MergeError> {
         let name = payload
             .name
@@ -635,6 +640,8 @@ impl DbMergeHandler {
         if payload.policy_relation.is_some() {
             field.policy_relation.clone_from(&payload.policy_relation);
         }
+        field.function = function_transform
+            .map(|transform| schema::FunctionDescription::new(transform.to_string()));
         // A `Blob`'s pieces are in its identity too. They always travel whole,
         // since setting one field without the others would make another cutter.
         if let Some(ref pieces) = payload.pieces {

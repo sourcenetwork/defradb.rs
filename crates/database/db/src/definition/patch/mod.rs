@@ -323,6 +323,17 @@ impl crate::database::DB {
         }
         schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
             .map_err(Error::InvalidSchemaPatch)?;
+        // Only a transform the patch introduces must be held now: a stored
+        // version the patch leaves as it is keeps the transforms it had.
+        let kept: rapidhash::RapidHashSet<&String> =
+            crate::collection::ops::create::lens_transforms(&old_versions)
+                .into_iter()
+                .collect();
+        let introduced = crate::collection::ops::create::lens_transforms(&new_versions)
+            .into_iter()
+            .filter(|transform| !kept.contains(transform))
+            .collect();
+        self.require_transforms(txn, introduced).await?;
         for version in &added {
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;

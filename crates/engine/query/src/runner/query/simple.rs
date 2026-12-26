@@ -30,9 +30,15 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         collection: &Arc<CollectionVersion>,
         identity: Option<Did>,
+        function_fields: &crate::function_fields::FunctionFields,
     ) -> Result<JsonValue> {
         // Build document mapping first (needed for both paths)
         let mut mapping = plan::build_mapping(select, collection)?;
+        // A materialized source is converted through this mapping, and a
+        // policy-gated collection's transform reads the whole stored document:
+        // extend it before the rows are read, so later fields come from the
+        // same snapshot the stored ones were read in.
+        plan::materialized_mapping(&mut mapping, collection, function_fields);
         // A selected row's legacy depth error must not reject a different
         // row. Never defer a value that can influence the plan's decisions.
         mapping.defer_json_errors = select.order_by.is_none()
@@ -150,9 +156,13 @@ impl QueryRunner {
             source,
             mapping.clone(),
             collection,
-            acp_filter,
-            app_read,
-            self.query_limits,
+            plan::PlanAccess {
+                acp_filter,
+                app_read,
+                query_limits: self.query_limits,
+                function_fields,
+                computing: Some(fetcher),
+            },
         )?;
 
         let outcome = async {

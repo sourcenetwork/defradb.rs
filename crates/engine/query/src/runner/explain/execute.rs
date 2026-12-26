@@ -45,6 +45,9 @@ impl QueryRunner {
 
         for select in selects {
             let is_top_level_aggregate = Self::is_top_level_aggregate(&select);
+            let fields = self.function_fields_of(&select).await;
+            let scoped = fetcher.computing(&fields);
+            let fetcher = scoped.as_deref().unwrap_or(fetcher);
 
             // A request that fails validation never runs, so its error is the
             // request's error, as in simple explain, not an `executionErrors` entry.
@@ -57,6 +60,7 @@ impl QueryRunner {
                     fetcher,
                     caller_identity.clone(),
                     warnings,
+                    &fields,
                 )
                 .await
             {
@@ -148,12 +152,14 @@ impl QueryRunner {
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<(JsonValue, usize, u64)> {
         let collection = self.validated_root_collection(select).await?;
+        let fields = self.function_fields_of(select).await;
         self.execute_validated_select_with_metrics(
             select,
             collection,
             fetcher,
             caller_identity,
             warnings,
+            &fields,
         )
         .await
     }
@@ -184,6 +190,7 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
+        function_fields: &crate::function_fields::FunctionFields,
     ) -> Result<(JsonValue, usize, u64)> {
         let Some(collection) = collection else {
             // Actually execute the commits query to get real metrics
@@ -401,7 +408,11 @@ impl QueryRunner {
             Ok((explanation, result_count, plan_executions))
         } else {
             // Standard path: fetch all docs and build scan-based plan
-            let mapping = plan::build_mapping(select, &collection)?;
+            let mut mapping = plan::build_mapping(select, &collection)?;
+            // A materialized source is converted through this mapping, and a
+            // policy-gated collection's transform reads the whole stored
+            // document: extend it before the rows are read.
+            plan::materialized_mapping(&mut mapping, &collection, function_fields);
 
             // A fetcher-backed scan streams documents one at a time, so it honours
             // show_deleted, the scan filter, and a downstream limit without ever
@@ -444,9 +455,13 @@ impl QueryRunner {
                 source,
                 mapping.clone(),
                 &collection,
-                acp_filter,
-                app_read,
-                self.query_limits,
+                plan::PlanAccess {
+                    acp_filter,
+                    app_read,
+                    query_limits: self.query_limits,
+                    function_fields,
+                    computing: Some(fetcher),
+                },
             )?;
 
             // Execute the plan and count iterations

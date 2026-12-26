@@ -207,6 +207,29 @@ impl QueryRunner {
         }
         let documents = readable;
 
+        // A CID read reconstructs every document the CIDs name, including the
+        // ones the caller may not read, and only the permission checks above
+        // decide which those are. The function fields are computed here, on
+        // the admitted documents alone, so a document nobody may read is
+        // never transformed.
+        let function_fields = self.function_fields_of(select).await;
+        let documents = if function_fields.names().next().is_some() {
+            let scoped = fetcher.computing(&function_fields);
+            let computing = scoped.as_deref().unwrap_or(fetcher);
+            let mut computed = Vec::with_capacity(documents.len());
+            for (document, cid) in documents {
+                computed.push((
+                    computing
+                        .compute_function_fields(&collection.name, document)
+                        .await?,
+                    cid,
+                ));
+            }
+            computed
+        } else {
+            documents
+        };
+
         let documents = if let Some(ref filter) = select.filter {
             let mut filtered = Vec::with_capacity(documents.len());
             let inputs = crate::document::filter_mapping(&collection, filter);
@@ -410,11 +433,13 @@ impl QueryRunner {
             )
             .await?
         } else {
+            let fields = self.function_fields_of(&select_without_version).await;
             self.execute_simple_select(
                 &select_without_version,
                 fetcher,
                 &collection,
                 caller_identity,
+                &fields,
             )
             .await?
         };
@@ -540,13 +565,22 @@ impl QueryRunner {
             AnchoredDocument::At(related) => *related,
             AnchoredDocument::Absent => return Ok(JsonValue::Null),
             // A parent version with no recorded cutoff reads the related
-            // document as it is now.
+            // document as it is now. A `@policy` collection's read computes
+            // no function field, since a scan of it has decided no access;
+            // this one was admitted above, so it computes here, as the
+            // anchored read does.
             AnchoredDocument::Unrecorded => {
                 let result = relations
                     .fetcher
                     .get_by_ids(&collection.name, std::slice::from_ref(&id))
                     .await?;
                 match result.into_docs().into_iter().next() {
+                    Some(related) if collection.policy.is_some() => {
+                        relations
+                            .fetcher
+                            .compute_function_fields(&collection.name, related)
+                            .await?
+                    }
                     Some(related) => related,
                     None => return Ok(JsonValue::Null),
                 }

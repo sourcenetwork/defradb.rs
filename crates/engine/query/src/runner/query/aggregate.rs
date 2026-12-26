@@ -7,7 +7,7 @@ use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
-use crate::document::{documents_to_plan_docs, DocumentMapping};
+use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
 use crate::mapper::{Requestable, Select};
@@ -68,47 +68,63 @@ impl QueryRunner {
         // Build document mapping for field access
         let mapping = plan::build_mapping(select, collection)?;
 
-        // Convert storage documents to values for aggregation
-        let mut plan_docs = documents_to_plan_docs(&docs, &mapping)?;
+        // A policy-gated collection's scan computes no function field, so a
+        // document the caller may not read is never transformed. An aggregate
+        // has no permission filter to compute them, so they are computed here,
+        // on the documents the checks below admit, before anything reads them.
+        let computes = collection.policy.is_some()
+            && crate::plan::declared_function_fields(
+                collection,
+                &self.function_fields_of(select).await,
+            )
+            .names()
+            .next()
+            .is_some();
 
         let app_identity = identity.clone();
-        // Apply ACP filtering when the collection is policy-backed.
-        if let Some(ref policy) = collection.policy {
-            let acp_identity = Identity::from(identity);
-            let mut filtered = Vec::with_capacity(plan_docs.len());
-            for doc in plan_docs {
-                if let Some(doc_id_val) = doc.get(0) {
-                    if let Some(doc_id) = doc_id_val.as_str() {
-                        let has_access = self
-                            .check_doc_access_for_read(
-                                &acp_identity,
-                                DocumentPermission::Read,
-                                &policy.id,
-                                &policy.resource_name,
-                                doc_id,
-                            )
-                            .await
-                            .map_err(|error| self.access_check_failure(error, |error| error))?;
-                        if has_access {
-                            filtered.push(doc);
-                        }
-                    }
+        let acp_identity = Identity::from(identity);
+        let mut plan_docs = Vec::with_capacity(docs.len());
+        for doc in docs {
+            let doc_id = doc.id().map(ToString::to_string);
+            // Apply ACP filtering when the collection is policy-backed.
+            if let Some(policy) = &collection.policy {
+                let Some(doc_id) = doc_id.as_deref() else {
+                    continue;
+                };
+                let has_access = self
+                    .check_doc_access_for_read(
+                        &acp_identity,
+                        DocumentPermission::Read,
+                        &policy.id,
+                        &policy.resource_name,
+                        doc_id,
+                    )
+                    .await
+                    .map_err(|error| self.access_check_failure(error, |error| error))?;
+                if !has_access {
+                    continue;
                 }
             }
-            plan_docs = filtered;
-        }
-        let mut readable = Vec::with_capacity(plan_docs.len());
-        for doc in plan_docs {
-            let doc_id = doc.get(0).and_then(|value| value.as_str()).unwrap_or("");
             let may_read = self
-                .app_may_read(app_identity.as_ref(), collection, doc_id)
+                .app_may_read(
+                    app_identity.as_ref(),
+                    collection,
+                    doc_id.as_deref().unwrap_or(""),
+                )
                 .await
                 .map_err(|error| self.access_check_failure(error, |error| error))?;
-            if may_read {
-                readable.push(doc);
+            if !may_read {
+                continue;
             }
+            let doc = if computes {
+                fetcher
+                    .compute_function_fields(&collection.name, doc)
+                    .await?
+            } else {
+                doc
+            };
+            plan_docs.push(document_to_plan_doc(&doc, &mapping)?);
         }
-        plan_docs = readable;
 
         // For each aggregate in the select, compute its value
         // For top-level aggregates, we return a single object with aggregate results
@@ -346,10 +362,12 @@ impl QueryRunner {
         let fetcher_arc = FetcherWrapper::new(fetcher);
         let collections: Vec<CollectionVersion> =
             collections_map.values().map(|c| (**c).clone()).collect();
+        let function_fields = self.function_fields_of(&filter_select).await;
 
         let mut planner = Planner::new(collections)
             .with_query_limits(self.query_limits)
             .with_fetcher(Arc::new(fetcher_arc))
+            .with_function_fields(function_fields)
             .with_acp(self.acp.clone(), identity)
             .with_dac_bypass(self.context().dac_bypass())
             .with_strict_access(self.context().strict_access_reads())

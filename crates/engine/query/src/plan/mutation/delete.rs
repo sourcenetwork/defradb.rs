@@ -14,6 +14,7 @@ use tracing;
 use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::fetcher::DocFetcher;
+use crate::function_fields::FunctionFields;
 use crate::mapper::Filter;
 use crate::mutator::DocMutator;
 use crate::planner::{Doc, PlanNode};
@@ -173,6 +174,14 @@ impl PlanNode for DeleteNode {
 
         // On first call, perform all deletions
         if !self.did_delete {
+            // The deleted documents carry the function fields the filter
+            // and the response name, and no other.
+            let base = self.fetcher.clone();
+            let names = FunctionFields::of_filter(self.filter.as_ref()).and(FunctionFields::named(
+                self.document_mapping
+                    .indexes_by_name_iter()
+                    .map(|(name, _)| name),
+            ));
             if let Some(ref ids) = self.doc_ids {
                 let mut parsed_ids = Vec::with_capacity(ids.len());
                 for doc_id_str in ids {
@@ -189,21 +198,28 @@ impl PlanNode for DeleteNode {
                     }
                 }
 
-                // Explicit doc_ids: fetch documents first to populate result fields
+                // Explicit doc_ids: fetch documents first to populate result fields.
+                // The caller was let delete these documents, so their fields are
+                // computed here even on a collection whose reads wait for a
+                // permission check: the response describes a write it authorized.
                 let valid_ids = parsed_ids
                     .iter()
                     .map(|(doc_id, _)| doc_id.clone())
                     .collect::<Vec<_>>();
-                let fetch_result = self
-                    .fetcher
-                    .get_by_ids(&self.collection_name, &valid_ids)
-                    .await?;
+                let fetch_result = base.get_by_ids(&self.collection_name, &valid_ids).await?;
 
                 // Build a map from doc_id -> Document for lookup
                 let mut doc_map: RapidHashMap<String, document::Document> = RapidHashMap::new();
                 for doc in fetch_result.into_docs() {
-                    if let Some(id) = doc.id() {
-                        doc_map.insert(id.to_string(), doc);
+                    let computed = super::response_fields::computed_document(
+                        base.as_ref(),
+                        &names,
+                        &self.collection_name,
+                        doc.clone(),
+                    )
+                    .await?;
+                    if let Some(id) = computed.id() {
+                        doc_map.insert(id.to_string(), computed);
                     }
                 }
 
@@ -230,8 +246,12 @@ impl PlanNode for DeleteNode {
                     }
                 }
             } else {
-                // No doc_ids - fetch documents and optionally filter
-                let all_docs = self.fetcher.get_all(&self.collection_name).await?;
+                // No doc_ids: the runner could not resolve the filter to IDs,
+                // so no condition on a function field is left to decide on —
+                // a resolved select would have computed it above the
+                // permission filter. The documents are read as stored, and
+                // only the ones the delete took carry computed fields.
+                let all_docs = base.get_all(&self.collection_name).await?;
                 let mut docs_to_delete: Vec<document::Document> = Vec::new();
 
                 for doc in all_docs {
@@ -256,7 +276,14 @@ impl PlanNode for DeleteNode {
                             .await?;
 
                         if result.existed {
-                            let plan_doc = self.create_deleted_doc_from_document(storage_doc)?;
+                            let computed = super::response_fields::computed_document(
+                                base.as_ref(),
+                                &names,
+                                &self.collection_name,
+                                storage_doc.clone(),
+                            )
+                            .await?;
+                            let plan_doc = self.create_deleted_doc_from_document(&computed)?;
                             self.deleted_docs.push(plan_doc);
                         }
                     }

@@ -233,6 +233,32 @@ impl Planner {
             (None, Some(parent_rf)) => Some(parent_rf.clone()),
             (None, None) => None,
         };
+        // A condition on a function field of a gated child decides above the
+        // child's permission filter, so neither the index it picks nor the
+        // scan's own predicate may read the value: it waits, as on the root.
+        let child_gated_fields =
+            crate::plan::declared_function_fields(&target_collection, &self.function_fields);
+        // The aliases this selection declares: an `_alias` condition on one
+        // of them reads the field it renames, a function field included.
+        let child_aliases = crate::runner::plan::selected_aliases(nested_select);
+        let stored_only = |filter: Option<Filter>| -> Option<Filter> {
+            match filter {
+                Some(filter) if target_collection.policy.is_some() => {
+                    crate::runner::plan::split_function_field_filter_parts_with_aliases(
+                        Some(&filter),
+                        &child_gated_fields,
+                        Some(&child_aliases),
+                    )
+                    .0
+                }
+                filter => filter,
+            }
+        };
+        let child_filter_for_index = stored_only(child_filter_for_index);
+        // An aggregate's own filter reaches the child scan the same way, so a
+        // condition on a gated child's function field must wait there too: the
+        // deferred SelectNode above the computation decides it, on the value.
+        let agg_scan_filter = stored_only(agg_scan_filter);
 
         // Extract nested limit/offset and order_by for child index selection and
         // per-parent application in TypeJoin.
@@ -424,6 +450,7 @@ impl Planner {
                                 }
                             }
                         }
+                        self.extend_related_mapping(&mut filter_mapping, &target_collection);
                         let mut index_scan = IndexScanNode::new(
                             (*target_collection).clone(),
                             filter_mapping,
@@ -436,7 +463,7 @@ impl Planner {
                             Box::new(index_scan.with_explain_filter(rel_filter.clone()));
                         // The filter may match only the children the selection
                         // shows the reader.
-                        Some(self.maybe_wrap_with_acp_filter(index_scan, &target_collection, None))
+                        Some(self.wrap_related_with_acp_filter(index_scan, &target_collection))
                     } else {
                         None // No index for filter, use in-memory evaluation
                     }

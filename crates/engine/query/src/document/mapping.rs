@@ -116,6 +116,11 @@ impl DocumentMapping {
         self.scoring_only.insert(index);
     }
 
+    /// Record that something besides a similarity search reads every field.
+    pub(crate) fn clear_scoring_only(&mut self) {
+        self.scoring_only.clear();
+    }
+
     /// Whether only a similarity search reads the field at `index`.
     pub fn is_scoring_only(&self, index: usize) -> bool {
         self.scoring_only.contains(&index)

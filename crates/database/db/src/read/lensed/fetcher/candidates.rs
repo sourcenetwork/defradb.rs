@@ -56,6 +56,7 @@ impl LensedDocFetcher {
                 doc_ids.len(),
                 docs,
                 Vec::new(),
+                true,
             )
             .await?;
         Ok(found.into_docs())

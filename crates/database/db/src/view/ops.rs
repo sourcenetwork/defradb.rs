@@ -302,7 +302,7 @@ impl crate::database::DB {
     }
 
     pub(crate) async fn refresh_views_with_txn(
-        &self,
+        self: &Arc<Self>,
         txn: &LentTxn,
         targets: &[CollectionVersion],
         claimed: &[ActionExecutionLease],
@@ -332,7 +332,7 @@ impl crate::database::DB {
     }
 
     pub(crate) async fn refresh_views_with_actions(
-        &self,
+        self: &Arc<Self>,
         txn: &LentTxn,
         options: &CollectionSelector,
         lenses: Arc<dyn lens::TransformStore>,
@@ -412,7 +412,7 @@ impl crate::database::DB {
     /// with its results in `txn`, so a failing query leaves the previous rows.
     /// We temporarily set is_materialized=false to execute the live query.
     async fn build_view_cache(
-        &self,
+        self: &Arc<Self>,
         txn: &crate::txn::LentTxn,
         collection: &CollectionVersion,
         collections: &[CollectionVersion],
@@ -446,8 +446,14 @@ impl crate::database::DB {
             super::selection::cache_selection(collection, &query_source.query)?
         );
 
-        // Execute the view query
-        let fetcher = crate::read::doc::DbDocFetcher::lent(txn);
+        // Execute the view query through the fetcher queries read with, so
+        // lens migrations and function fields apply as in a live query.
+        let fetcher = crate::read::lensed::fetcher::LensedDocFetcher::lent(
+            self.clone(),
+            txn,
+            lenses.clone(),
+            Default::default(),
+        );
 
         // Build query runner with modified collection (is_materialized=false)
         let query_runner =

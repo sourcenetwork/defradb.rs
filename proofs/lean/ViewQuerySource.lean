@@ -24,7 +24,7 @@ Rust owner: crates/foundation/schema/src/source.rs `QuerySource` (its serde deri
 crates/foundation/schema/src/collection.rs `CollectionVersion::query` (`Query`, skipped when
 none, `default`); crates/database/db/src/view/client/mod.rs `view_source`, which refuses
 the empty CID, and crates/database/db/src/collection/ops/create.rs
-`DB::require_view_transforms`, which refuses a CID with no lens config in the
+`DB::require_lens_transforms`, which refuses a CID with no lens config in the
 create transaction; the definition store writes `serde_json::to_vec` of the
 `CollectionVersion` and reads it with `serde_json::from_slice`
 (crates/database/db/src/collection/ops/version.rs `get_all_collection_versions_with_txn`).

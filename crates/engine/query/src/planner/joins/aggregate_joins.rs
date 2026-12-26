@@ -371,14 +371,28 @@ impl Planner {
                         }
                     };
 
-                    let child_index_result = if scan_filter
+                    // A condition on a function field the child's read check
+                    // computes has no value at the scan. The aggregate decides
+                    // its whole filter again on the rows it receives, so the
+                    // scan takes only the conditions on stored fields.
+                    let row_filter = match self.gated_function_fields(&target_collection) {
+                        Some(fields) => {
+                            crate::runner::plan::split_function_field_filter_parts(
+                                scan_filter.as_ref(),
+                                &fields,
+                            )
+                            .0
+                        }
+                        None => scan_filter.clone(),
+                    };
+                    let child_index_result = if row_filter
                         .as_ref()
                         .is_some_and(|filter| filter.has_relation_filters())
                     {
                         None
                     } else {
                         self.try_select_child_index(
-                            scan_filter.as_ref(),
+                            row_filter.as_ref(),
                             target.order.as_ref(),
                             &target_collection,
                             None,
@@ -396,7 +410,7 @@ impl Planner {
                         if let Some(ref fetcher) = self.fetcher {
                             index_scan = index_scan.with_fetcher(fetcher.clone());
                         }
-                        if let Some(ref filter) = scan_filter {
+                        if let Some(ref filter) = row_filter {
                             index_scan = index_scan
                                 .with_explain_filter(filter.clone())
                                 .with_residual_filter(filter.clone());
@@ -409,7 +423,7 @@ impl Planner {
                             child_scan = child_scan.with_fetcher(fetcher.clone());
                         }
                         // Go places aggregate target filters on the scanNode in explain output.
-                        if let Some(ref filter) = scan_filter {
+                        if let Some(ref filter) = row_filter {
                             if !filter.has_relation_filters() {
                                 child_scan = child_scan.with_filter(filter.clone());
                             }
@@ -507,8 +521,7 @@ impl Planner {
                     }
 
                     // Insert ACP permission filter for the aggregate child collection (if ACP-protected).
-                    child_plan =
-                        self.maybe_wrap_with_acp_filter(child_plan, &target_collection, None);
+                    child_plan = self.wrap_related_with_acp_filter(child_plan, &target_collection);
 
                     // Set up child mapping in parent for TypeJoin (after sub-join modifications)
                     mapping.set_child_at(effective_relation_index, child_scan_mapping.clone());

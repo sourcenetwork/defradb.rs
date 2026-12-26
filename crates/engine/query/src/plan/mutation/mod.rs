@@ -5,6 +5,7 @@ mod create_conversions;
 #[cfg(test)]
 mod create_conversions_tests;
 mod delete;
+pub(crate) mod response_fields;
 mod update;
 mod update_ops;
 mod upsert;

@@ -48,7 +48,7 @@ mod nac_scope;
 mod owner_confirmation;
 mod owners;
 mod pinned;
-mod plan;
+pub(crate) mod plan;
 mod plan_aggregates;
 mod plan_drive;
 mod plan_formatting;

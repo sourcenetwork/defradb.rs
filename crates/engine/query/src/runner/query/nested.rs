@@ -84,7 +84,8 @@ impl QueryRunner {
             .with_retry_inputs(self.retry_inputs.clone())
             .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_cutters(self.cutters.clone())
-            .with_index_estimates(index_estimates);
+            .with_index_estimates(index_estimates)
+            .with_function_fields(self.function_fields_of(select).await);
         if !fts_scores.is_empty() {
             planner = planner.with_fts_scores(fts_scores);
         }

@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use document::{CommitRow, Document, NormalValue};
 use identity::Did;
-use kovan::Atom;
 use rapidhash::RapidHashSet;
+use regolith::sync::Atom;
 use schema::{CollectionVersion, FieldDescription, FieldKind};
 
 use super::{DecidedCollections, ScopedFetcher};
@@ -24,14 +24,15 @@ use crate::planner::index_selection::{IndexScanParams, IndexScanType};
 
 /// A fetcher that records every read it receives. Nothing is refused here: a
 /// call that reaches it is a call the backstop let through.
+#[derive(Clone)]
 struct Recording {
-    methods: Atom<Vec<&'static str>>,
+    methods: Arc<Atom<Vec<&'static str>>>,
 }
 
 impl Recording {
     fn new() -> Self {
         Self {
-            methods: Atom::new(Vec::new()),
+            methods: Arc::new(Atom::new(Vec::new())),
         }
     }
 
@@ -51,6 +52,19 @@ impl Recording {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl DocFetcher for Recording {
+    fn computing<'a>(
+        &'a self,
+        _fields: &crate::function_fields::FunctionFields,
+    ) -> Option<Box<dyn DocFetcher + 'a>> {
+        self.note("computing");
+        Some(Box::new(self.clone()))
+    }
+
+    async fn compute_function_fields(&self, _collection: &str, _doc: Document) -> Result<Document> {
+        self.note("compute_function_fields");
+        Err(QueryError::execution("guest failed"))
+    }
+
     async fn get_all(&self, _collection_name: &str) -> Result<Vec<Document>> {
         self.note("get_all");
         Ok(Vec::new())
@@ -323,6 +337,32 @@ fn assert_refused<T>(result: Result<T>) {
         Err(error) => panic!("expected AccessRefused, got {error}"),
         Ok(_) => panic!("expected AccessRefused, got a value"),
     }
+}
+
+#[test]
+fn function_scoping_keeps_the_collection_backstop() {
+    workers::block_on(async {
+        let fake = Arc::new(Recording::new());
+        let guarded = scoped(&fake);
+        let computing = guarded
+            .computing(&crate::function_fields::FunctionFields::named(["value"]))
+            .unwrap();
+        assert_refused(computing.get_all("B").await);
+        let document = || Document::from_json_str("{}", Arc::new(collection("A"))).unwrap();
+        assert_refused(computing.compute_function_fields("B", document()).await);
+        assert_eq!(fake.methods(), vec!["computing"]);
+        computing.get_all("A").await.unwrap();
+        let failure = computing
+            .compute_function_fields("A", document())
+            .await
+            .unwrap_err();
+        assert!(failure.to_string().contains("guest failed"));
+        assert_eq!(
+            fake.methods(),
+            vec!["computing", "get_all", "compute_function_fields"]
+        );
+    })
+    .unwrap();
 }
 
 /// Every guarded read of `B`, a collection the walk did not decide, is refused
