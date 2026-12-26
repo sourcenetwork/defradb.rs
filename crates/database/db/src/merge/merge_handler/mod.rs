@@ -11,6 +11,7 @@ mod batch;
 /// it. A restore merges that composite after it, in file order.
 pub(crate) const FIELD_BLOCK_MERGED_VIA_COMPOSITE: &str =
     "field block has no unambiguous owner; merged via its composite";
+mod blob_seal;
 mod block_reads;
 mod chunk_identity;
 mod chunk_signer;

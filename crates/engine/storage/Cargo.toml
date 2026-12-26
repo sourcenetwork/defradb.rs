@@ -23,6 +23,8 @@ workers = { path = "../../foundation/workers" }
 prolly = { path = "../../foundation/prolly" }
 # The hash that names a piece, and the CID it wears in a key.
 pieces = { path = "../../foundation/pieces" }
+# Opens sealed Blob values, and once a store the previous release encrypted.
+crypto = { path = "../../foundation/crypto" }
 kovan.workspace = true
 bytes.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
@@ -83,8 +85,6 @@ stop-words = { version = "0.9", default-features = false, features = ["nltk"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Catches a panicking post-commit hook; the conformance suite joins its tasks.
 futures.workspace = true
-# Decrypts, once, a store the previous release encrypted value by value.
-crypto = { path = "../../foundation/crypto" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 regolith = { workspace = true, features = ["testing"] }

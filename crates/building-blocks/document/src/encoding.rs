@@ -801,29 +801,38 @@ pub fn blob_to_json(blob: &defra_core::BlobValue) -> serde_json::Value {
         serde_json::Value::String(blob.id().to_cid().to_string()),
     );
     obj.insert("size".to_string(), serde_json::Value::from(blob.size()));
-    if let Some(bytes) = blob.inline_bytes() {
-        obj.insert(
-            "bytes".to_string(),
-            serde_json::Value::String(base64_encode(bytes)),
-        );
-    }
-    if let Some(root) = blob.pieces_root() {
-        obj.insert(
-            "pieces".to_string(),
-            serde_json::Value::String(root.to_cid().to_string()),
-        );
+    if blob.is_sealed() {
+        if let Some(seal) = blob.seal() {
+            obj.insert(
+                "sealed".to_string(),
+                serde_json::Value::String(seal.to_string()),
+            );
+        }
+    } else {
+        if let Some(bytes) = blob.inline_bytes() {
+            obj.insert(
+                "bytes".to_string(),
+                serde_json::Value::String(base64_encode(bytes)),
+            );
+        }
+        if let Some(root) = blob.pieces_root() {
+            obj.insert(
+                "pieces".to_string(),
+                serde_json::Value::String(root.to_cid().to_string()),
+            );
+        }
     }
     serde_json::Value::Object(obj)
 }
 
-/// The Blob a JSON map `{hash, size, bytes?}` or `{hash, size, pieces?}` names,
-/// or `None` when the map is no Blob's: a hash that names no value, a size it
-/// does not match, a pieces CID that names no piece list, or members beyond the
-/// Blob's own.
+/// The Blob a JSON map `{hash, size, bytes?}`, `{hash, size, pieces?}` or
+/// `{hash, size, sealed?}` names, or `None` when the map is no Blob's: a hash
+/// that names no value, a size it does not match, a pieces CID that names no
+/// piece list, or members beyond the Blob's own.
 fn blob_from_json(
     obj: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<defra_core::BlobValue> {
-    let blob_keys = ["hash", "size", "bytes", "pieces"];
+    let blob_keys = ["hash", "size", "bytes", "pieces", "sealed"];
     if !obj.keys().all(|key| blob_keys.contains(&key.as_str())) {
         return None;
     }
@@ -837,17 +846,36 @@ fn blob_from_json(
         Some(pieces) => Some(pieces.as_str()?),
         None => None,
     };
-    if bytes.is_some() && pieces.is_some() {
+    let sealed = match obj.get("sealed") {
+        Some(sealed) => Some(sealed.as_str()?),
+        None => None,
+    };
+    if [bytes.is_some(), pieces.is_some(), sealed.is_some()]
+        .into_iter()
+        .filter(|present| *present)
+        .count()
+        > 1
+    {
         return None;
     }
-    let Some(pieces) = pieces else {
-        return defra_core::BlobValue::from_identity(hash, size, bytes);
+    let (sealed, root) = match (pieces, sealed) {
+        (Some(pieces), None) => (None, Some(pieces)),
+        (None, Some(sealed)) => (Some(sealed.parse::<defra_core::SealRef>().ok()?), None),
+        (None, None) => return defra_core::BlobValue::from_identity(hash, size, bytes),
+        _ => return None,
     };
-    // A pieces value keeps its root, so the bytes stay findable behind it.
-    let root = cid::Cid::try_from(pieces).ok()?;
-    let root = defra_core::ListRoot::from_cid(&root).ok()?;
     let identity = defra_core::BlobValue::from_identity(hash, size, None)?;
-    defra_core::BlobValue::with_body(identity.id(), defra_core::BlobBody::Pieces(root)).ok()
+    let body = match (sealed, root) {
+        (Some(seal), None) => defra_core::BlobBody::sealed_ref(seal),
+        (None, Some(root)) => {
+            // A pieces value keeps its root, so the bytes stay findable behind it.
+            let root = cid::Cid::try_from(root).ok()?;
+            let root = defra_core::ListRoot::from_cid(&root).ok()?;
+            defra_core::BlobBody::Pieces(root)
+        }
+        _ => return None,
+    };
+    defra_core::BlobValue::with_body(identity.id(), body).ok()
 }
 
 const TWO_POW_63: u64 = 1_u64 << 63;

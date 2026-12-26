@@ -372,6 +372,16 @@ fn held_bytes(
     if let Some(pieces) = source.get("pieces").and_then(JsonValue::as_str) {
         return Ok(crate::document::placeholder(
             pieces,
+            false,
+            start,
+            end,
+            &read.label,
+        ));
+    }
+    if let Some(sealed) = source.get("sealed").and_then(JsonValue::as_str) {
+        return Ok(crate::document::placeholder(
+            sealed,
+            true,
             start,
             end,
             &read.label,

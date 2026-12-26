@@ -154,7 +154,15 @@ impl AutoCommitMutator {
                 .await?;
         let canonical_doc_id = canonical.to_string();
         doc.set_id(canonical);
-        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc).await?;
+        let sealed = crate::write::blob_cut::sealed_on_stored_update(
+            &self.db,
+            &collection,
+            &doc,
+            context,
+            &modified_fields,
+        )
+        .await?;
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;
 
         let attempt = UpdateRetryAttempt {
             db: Arc::clone(&self.db),
@@ -371,6 +379,30 @@ impl AutoCommitMutator {
                 other => query::error::QueryError::execution(other.to_string()),
             })?;
         current_doc.set_id(canonical_doc_id.clone());
+        for root in attempt.input.cut_roots() {
+            current_doc.record_cut(*root);
+        }
+        let has_cut_pieces = modified_fields.iter().any(|field| {
+            matches!(
+                current_doc.get(field),
+                Some(document::NormalValue::Blob(blob))
+                    if matches!(blob.body(), defra_core::BlobBody::Pieces(_))
+            )
+        });
+        if has_cut_pieces {
+            let sealed = crate::write::blob_cut::sealed_on_update(
+                &collection,
+                &current_doc,
+                &attempt.context,
+                &blockstore,
+                &headstore,
+                crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
+                &modified_fields,
+            )
+            .await?;
+            crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut current_doc, &sealed)
+                .await?;
+        }
         let inputs = attempt.prepared_inputs.clone().unwrap_or_default();
         let index_manager = IndexManager::from_indexes(
             collection.resolved_root_id(),
@@ -414,6 +446,7 @@ impl AutoCommitMutator {
                     &inputs,
                 )
                 .await?;
+                let cut_roots = current_doc.cut_roots().to_vec();
                 let updated = pipeline::write_blocks(
                     &self.db,
                     &stores,
@@ -423,7 +456,7 @@ impl AutoCommitMutator {
                     heads.into_owned(),
                     &attempt.context,
                     attempt.prepared_inputs.as_ref(),
-                    attempt.input.cut_roots(),
+                    &cut_roots,
                 )
                 .await?;
                 Ok((

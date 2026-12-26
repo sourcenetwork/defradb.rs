@@ -2,6 +2,7 @@ mod cutter;
 mod declare;
 mod default_value;
 mod defaults;
+mod encrypted;
 mod field;
 mod filter;
 mod identity;

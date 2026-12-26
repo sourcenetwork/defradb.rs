@@ -5,7 +5,7 @@ use bytes::Bytes;
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
-use query::runner::{DocFetcher, FetchByIdsResult};
+use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
 use std::sync::Arc;
 use tracing::warn;
 
@@ -86,13 +86,13 @@ impl DbDocFetcher {
 impl DocFetcher for DbDocFetcher {
     async fn blob_bytes(
         &self,
-        root: defra_core::ListRoot,
+        source: BlobSource,
         offset: u64,
         len: u64,
     ) -> std::result::Result<Vec<u8>, storage::Error> {
         self.shared_txn()
             .map_err(|error| storage::Error::Other(error.to_string()))?
-            .blob_bytes(root, offset, len)
+            .blob_bytes(source, offset, len)
             .await
     }
 

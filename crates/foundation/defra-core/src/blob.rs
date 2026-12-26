@@ -15,6 +15,143 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::Result;
 
+/// Keeps a key's fingerprint apart from any other BLAKE3 hash of its bytes.
+const KEY_ID_CONTEXT: &str = "defradb 2026-12-25 blob piece key id";
+
+/// The AES-256 key an encrypted value's pieces are sealed with.
+#[derive(Clone, PartialEq, Eq, Hash, zeroize::ZeroizeOnDrop)]
+pub struct PieceKey([u8; 32]);
+
+impl PieceKey {
+    pub fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub fn id(&self) -> KeyId {
+        KeyId(blake3::derive_key(KEY_ID_CONTEXT, &self.0))
+    }
+}
+
+impl std::fmt::Debug for PieceKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PieceKey(..)")
+    }
+}
+
+/// Names a piece key without revealing it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyId([u8; 32]);
+
+impl KeyId {
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Strict, so one id has one text.
+    fn from_lower_hex(text: &str) -> Option<Self> {
+        if text.len() != 64 {
+            return None;
+        }
+        let mut bytes = [0u8; 32];
+        let (pairs, _) = text.as_bytes().as_chunks::<2>();
+        for (index, pair) in pairs.iter().enumerate() {
+            let high = lower_hex_digit(pair[0])?;
+            let low = lower_hex_digit(pair[1])?;
+            bytes[index] = high << 4 | low;
+        }
+        Some(Self(bytes))
+    }
+}
+
+fn lower_hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+impl fmt::Display for KeyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl fmt::Debug for KeyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "KeyId({self})")
+    }
+}
+
+/// What a sealed value's key is stored under. The key id is part of it, so a
+/// forged block cannot put a wrong key in the right one's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SealRef {
+    pub root: ListRoot,
+    pub key: KeyId,
+}
+
+impl fmt::Display for SealRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.root.to_cid(), self.key)
+    }
+}
+
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+pub enum SealRefError {
+    /// No `.` separates the root from the key id.
+    #[error("seal reference {0} has no '.' between its root and key id")]
+    MissingDot(String),
+    /// The root's text is not a CID that names a piece list.
+    #[error("seal reference root {0} is not a piece list root CID")]
+    NotListRoot(String),
+    /// The key id is not 64 lowercase hex digits.
+    #[error("seal reference key id {0} is not 64 lowercase hex digits")]
+    BadKeyId(String),
+}
+
+impl std::str::FromStr for SealRef {
+    type Err = SealRefError;
+
+    fn from_str(text: &str) -> std::result::Result<Self, Self::Err> {
+        let (root, key) = text
+            .split_once('.')
+            .ok_or_else(|| SealRefError::MissingDot(text.to_owned()))?;
+        let cid = Cid::try_from(root).map_err(|_| SealRefError::NotListRoot(root.to_owned()))?;
+        let root =
+            ListRoot::from_cid(&cid).map_err(|_| SealRefError::NotListRoot(root.to_owned()))?;
+        let key =
+            KeyId::from_lower_hex(key).ok_or_else(|| SealRefError::BadKeyId(key.to_owned()))?;
+        Ok(Self { root, key })
+    }
+}
+
+/// The root of a piece list over sealed bytes, with the key that opens them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SealedPieces {
+    seal: SealRef,
+    /// Absent in a value read from JSON, which never shows the key.
+    key: Option<PieceKey>,
+}
+
+impl SealedPieces {
+    pub fn seal(&self) -> SealRef {
+        self.seal
+    }
+
+    pub fn root(&self) -> ListRoot {
+        self.seal.root
+    }
+
+    pub fn key(&self) -> Option<&PieceKey> {
+        self.key.as_ref()
+    }
+}
+
 /// Where a Blob's bytes are.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BlobBody {
@@ -22,6 +159,9 @@ pub enum BlobBody {
     Inline(Vec<u8>),
     /// The root of the value's piece list, a locator the bytes are fetched by.
     Pieces(ListRoot),
+    /// Pieces that hold the value encrypted. Boxed so a key does not make every
+    /// document value larger.
+    Sealed(Box<SealedPieces>),
     /// The identity alone, which is all a block carries: the bytes are
     /// elsewhere, inline beside the document or behind the pieces.
     Identity,
@@ -70,6 +210,24 @@ impl std::hash::Hash for BlobValue {
         H: std::hash::Hasher,
     {
         std::hash::Hash::hash(&self.id, state);
+    }
+}
+
+impl BlobBody {
+    pub fn sealed(root: ListRoot, key: PieceKey) -> Self {
+        let seal = SealRef {
+            root,
+            key: key.id(),
+        };
+        Self::Sealed(Box::new(SealedPieces {
+            seal,
+            key: Some(key),
+        }))
+    }
+
+    /// For a value read back without its key.
+    pub fn sealed_ref(seal: SealRef) -> Self {
+        Self::Sealed(Box::new(SealedPieces { seal, key: None }))
     }
 }
 
@@ -141,13 +299,19 @@ impl BlobValue {
         // A Blob's hash is a CID's bytes; a text hash is a JSON map's, so the
         // map is no Blob's.
         hash.as_bytes()?;
-        let only_blob_keys = entries
-            .iter()
-            .all(|(key, _)| matches!(key.as_text(), Some("hash" | "size" | "bytes" | "pieces")));
+        let only_blob_keys = entries.iter().all(|(key, _)| {
+            matches!(
+                key.as_text(),
+                Some("hash" | "size" | "bytes" | "pieces" | "key")
+            )
+        });
         if !only_blob_keys {
             return Some(Err(BlobValueError::BadShape.into()));
         }
-        Some(Self::from_named(hash, size, named("bytes"), named("pieces")).map_err(Into::into))
+        Some(
+            Self::from_named(hash, size, named("bytes"), named("pieces"), named("key"))
+                .map_err(Into::into),
+        )
     }
 
     fn from_named(
@@ -155,6 +319,7 @@ impl BlobValue {
         size: &ciborium::Value,
         bytes: Option<&ciborium::Value>,
         pieces: Option<&ciborium::Value>,
+        key: Option<&ciborium::Value>,
     ) -> std::result::Result<Self, BlobValueError> {
         let size = size
             .as_integer()
@@ -163,19 +328,33 @@ impl BlobValue {
         let hash = cid_of(hash)?;
         let id = ValueId::from_cid(&hash, size)
             .map_err(|_| BlobValueError::NotBlobHash(hash.to_string()))?;
-        let body = match (bytes, pieces) {
-            (Some(bytes), None) => {
+        let key = match key {
+            Some(key) => {
+                let bytes: [u8; 32] = key
+                    .as_bytes()
+                    .ok_or(BlobValueError::BadShape)?
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| BlobValueError::BadShape)?;
+                Some(PieceKey::new(bytes))
+            }
+            None => None,
+        };
+        let body = match (bytes, pieces, key) {
+            (Some(bytes), None, None) => {
                 BlobBody::Inline(bytes.as_bytes().ok_or(BlobValueError::BadShape)?.to_vec())
             }
-            (None, Some(pieces)) => {
+            (None, Some(pieces), key) => {
                 let root = cid_of(pieces)?;
-                BlobBody::Pieces(
-                    ListRoot::from_cid(&root)
-                        .map_err(|_| BlobValueError::NotBlobHash(root.to_string()))?,
-                )
+                let root = ListRoot::from_cid(&root)
+                    .map_err(|_| BlobValueError::NotBlobHash(root.to_string()))?;
+                match key {
+                    Some(key) => BlobBody::sealed(root, key),
+                    None => BlobBody::Pieces(root),
+                }
             }
-            (None, None) => BlobBody::Identity,
-            (Some(_), Some(_)) => return Err(BlobValueError::BadShape),
+            (None, None, None) => BlobBody::Identity,
+            _ => return Err(BlobValueError::BadShape),
         };
         Self::checked(id, body)
     }
@@ -203,7 +382,7 @@ impl BlobValue {
     pub fn inline_bytes(&self) -> Option<&[u8]> {
         match &self.body {
             BlobBody::Inline(bytes) => Some(bytes),
-            BlobBody::Pieces(_) | BlobBody::Identity => None,
+            BlobBody::Pieces(_) | BlobBody::Sealed(_) | BlobBody::Identity => None,
         }
     }
 
@@ -211,8 +390,29 @@ impl BlobValue {
     pub fn pieces_root(&self) -> Option<ListRoot> {
         match &self.body {
             BlobBody::Pieces(root) => Some(*root),
+            BlobBody::Sealed(sealed) => Some(sealed.root()),
             BlobBody::Inline(_) | BlobBody::Identity => None,
         }
+    }
+
+    pub fn seal(&self) -> Option<SealRef> {
+        match &self.body {
+            BlobBody::Sealed(sealed) => Some(sealed.seal()),
+            _ => None,
+        }
+    }
+
+    /// The key that seals a value's pieces, when it carries one.
+    pub fn sealed_key(&self) -> Option<&PieceKey> {
+        match &self.body {
+            BlobBody::Sealed(sealed) => sealed.key(),
+            _ => None,
+        }
+    }
+
+    /// True for a value whose pieces are sealed.
+    pub fn is_sealed(&self) -> bool {
+        matches!(self.body, BlobBody::Sealed(_))
     }
 
     /// The byte length of the whole value.
@@ -290,6 +490,18 @@ struct PiecesFields {
     pieces: Cid,
 }
 
+/// The map a sealed value is written as: the root beside its key.
+#[derive(Serialize)]
+struct SealedFields<'a> {
+    #[serde(serialize_with = "serialize_cid")]
+    hash: Cid,
+    size: u64,
+    #[serde(serialize_with = "serialize_cid")]
+    pieces: Cid,
+    #[serde(serialize_with = "serialize_key")]
+    key: &'a PieceKey,
+}
+
 impl Serialize for BlobValue {
     fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
@@ -309,6 +521,20 @@ impl Serialize for BlobValue {
                 pieces: root.to_cid(),
             }
             .serialize(serializer),
+            BlobBody::Sealed(sealed) => {
+                let Some(key) = sealed.key() else {
+                    return Err(serde::ser::Error::custom(
+                        "a sealed blob cannot be written without its key",
+                    ));
+                };
+                SealedFields {
+                    hash,
+                    size: self.id.size(),
+                    pieces: sealed.root().to_cid(),
+                    key,
+                }
+                .serialize(serializer)
+            }
             BlobBody::Identity => self.identity_fields().serialize(serializer),
         }
     }
@@ -329,6 +555,8 @@ impl<'de> Deserialize<'de> for BlobValue {
             bytes: Option<Vec<u8>>,
             #[serde(default, deserialize_with = "deserialize_opt_cid")]
             pieces: Option<Cid>,
+            #[serde(default, deserialize_with = "deserialize_opt_key")]
+            key: Option<PieceKey>,
         }
 
         let Fields {
@@ -336,18 +564,22 @@ impl<'de> Deserialize<'de> for BlobValue {
             size,
             bytes,
             pieces,
+            key,
         } = Fields::deserialize(deserializer)?;
         let id = ValueId::from_cid(&hash, size)
             .map_err(|_| serde::de::Error::custom(BlobValueError::NotBlobHash(hash.to_string())))?;
-        let body = match (bytes, pieces) {
-            (Some(bytes), None) => BlobBody::Inline(bytes),
-            (None, Some(pieces)) => {
+        let body = match (bytes, pieces, key) {
+            (Some(bytes), None, None) => BlobBody::Inline(bytes),
+            (None, Some(pieces), key) => {
                 let root = ListRoot::from_cid(&pieces).map_err(|_| {
                     serde::de::Error::custom(BlobValueError::NotBlobHash(pieces.to_string()))
                 })?;
-                BlobBody::Pieces(root)
+                match key {
+                    Some(key) => BlobBody::sealed(root, key),
+                    None => BlobBody::Pieces(root),
+                }
             }
-            (None, None) => BlobBody::Identity,
+            (None, None, None) => BlobBody::Identity,
             _ => return Err(serde::de::Error::custom(BlobValueError::BadShape)),
         };
         BlobValue::with_body(id, body).map_err(serde::de::Error::custom)
@@ -387,6 +619,25 @@ where
     D: Deserializer<'de>,
 {
     serde_bytes::ByteBuf::deserialize(deserializer).map(|bytes| Some(bytes.into_vec()))
+}
+
+fn serialize_key<S>(key: &PieceKey, serializer: S) -> std::result::Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.serialize_bytes(key.as_bytes())
+}
+
+fn deserialize_opt_key<'de, D>(deserializer: D) -> std::result::Result<Option<PieceKey>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let bytes = serde_bytes::ByteBuf::deserialize(deserializer)?;
+    let key: [u8; 32] = bytes
+        .as_ref()
+        .try_into()
+        .map_err(|_| serde::de::Error::custom(BlobValueError::BadShape))?;
+    Ok(Some(PieceKey::new(key)))
 }
 
 #[cfg(test)]
@@ -583,5 +834,193 @@ mod tests {
             .map(|(key, _)| key.as_text().expect("a text key"))
             .collect();
         assert_eq!(keys, ["hash", "size"]);
+    }
+
+    const DEFAULT_KEY: [u8; 32] = [7u8; 32];
+
+    fn seal() -> SealRef {
+        SealRef {
+            root: ListRoot::of(b"talk.wav"),
+            key: PieceKey::new(DEFAULT_KEY).id(),
+        }
+    }
+
+    fn sealed() -> BlobValue {
+        let inline = inline();
+        BlobValue::with_body(
+            inline.id(),
+            BlobBody::sealed(ListRoot::of(b"talk.wav"), PieceKey::new(DEFAULT_KEY)),
+        )
+        .expect("a root names any value")
+    }
+
+    #[test]
+    fn cbor_round_trip_keeps_a_sealed_root_and_key() {
+        let value = sealed();
+        let bytes = value.to_cbor().expect("encode");
+        let decoded = BlobValue::from_cbor(&bytes).expect("decode");
+        assert_eq!(decoded, value);
+        assert_eq!(decoded.pieces_root(), value.pieces_root());
+        assert_eq!(decoded.sealed_key(), value.sealed_key());
+        assert!(decoded.is_sealed());
+        assert_eq!(decoded.sealed_key().expect("a key").as_bytes(), &[7u8; 32]);
+    }
+
+    #[test]
+    fn a_value_reads_the_sealed_map_a_field_stores() {
+        let value = sealed();
+        let stored: ciborium::Value =
+            ciborium::from_reader(value.to_cbor().expect("encode").as_slice()).expect("cbor value");
+        let decoded = BlobValue::from_value(&stored)
+            .expect("a blob map")
+            .expect("a value");
+        assert_eq!(decoded, value);
+        assert_eq!(decoded.sealed_key(), value.sealed_key());
+        assert!(decoded.is_sealed());
+    }
+
+    #[test]
+    fn cbor_sealed_is_a_hash_size_pieces_key_map() {
+        let value = sealed();
+        let entries = map_entries(&value);
+        let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(keys, ["hash", "size", "pieces", "key"]);
+        assert_eq!(
+            entries[3].1.as_bytes().expect("key bytes").as_slice(),
+            &[7u8; 32]
+        );
+    }
+
+    fn stored_map(entries: Vec<(String, ciborium::Value)>) -> ciborium::Value {
+        ciborium::Value::Map(
+            entries
+                .into_iter()
+                .map(|(key, value)| (ciborium::Value::Text(key), value))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_map_with_a_key_and_no_pieces_is_bad_shape() {
+        let value = pieces();
+        let mut entries: Vec<(String, ciborium::Value)> = map_entries(&value)
+            .into_iter()
+            .filter(|(key, _)| key != "pieces")
+            .collect();
+        entries.push(("key".into(), ciborium::Value::Bytes(vec![7u8; 32])));
+        let stored = stored_map(entries);
+        assert!(matches!(
+            BlobValue::from_value(&stored),
+            Some(Err(crate::Error::Blob(BlobValueError::BadShape)))
+        ));
+        let bytes = crate::cbor::to_vec(&stored).expect("encode");
+        assert!(BlobValue::from_cbor(&bytes).is_err());
+    }
+
+    #[test]
+    fn a_map_with_a_key_and_bytes_is_bad_shape() {
+        let value = inline();
+        let mut entries = map_entries(&value);
+        entries.push(("key".into(), ciborium::Value::Bytes(vec![7u8; 32])));
+        let stored = stored_map(entries);
+        assert!(matches!(
+            BlobValue::from_value(&stored),
+            Some(Err(crate::Error::Blob(BlobValueError::BadShape)))
+        ));
+        let bytes = crate::cbor::to_vec(&stored).expect("encode");
+        assert!(BlobValue::from_cbor(&bytes).is_err());
+    }
+
+    #[test]
+    fn a_map_with_a_short_or_long_key_is_bad_shape() {
+        for key_len in [0usize, 16, 31, 33, 64] {
+            let value = sealed();
+            let mut entries = map_entries(&value);
+            entries[3].1 = ciborium::Value::Bytes(vec![7u8; key_len]);
+            let stored = stored_map(entries);
+            assert!(matches!(
+                BlobValue::from_value(&stored),
+                Some(Err(crate::Error::Blob(BlobValueError::BadShape)))
+            ));
+            let bytes = crate::cbor::to_vec(&stored).expect("encode");
+            assert!(BlobValue::from_cbor(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn writing_a_sealed_value_without_a_key_fails() {
+        let value = BlobValue::with_body(inline().id(), BlobBody::sealed_ref(seal()))
+            .expect("a root names any value");
+        assert_eq!(value.sealed_key(), None);
+        assert_eq!(value.seal(), Some(seal()));
+        assert!(value.to_cbor().is_err());
+        assert!(crate::cbor::to_vec(&value).is_err());
+    }
+
+    #[test]
+    fn a_sealed_value_names_its_root_and_key_fingerprint() {
+        assert_eq!(sealed().seal(), Some(seal()));
+        assert_eq!(
+            seal().key.as_bytes(),
+            &blake3::derive_key(KEY_ID_CONTEXT, &DEFAULT_KEY)
+        );
+    }
+
+    #[test]
+    fn a_seal_ref_text_round_trips() {
+        let seal = seal();
+        let text = seal.to_string();
+        assert_eq!(
+            text,
+            format!("{}.{}", ListRoot::of(b"talk.wav").to_cid(), seal.key)
+        );
+        assert_eq!(text.parse::<SealRef>().expect("a seal ref"), seal);
+    }
+
+    #[test]
+    fn a_seal_ref_text_refuses_each_bad_shape() {
+        let seal = seal();
+        let root = seal.root.to_cid().to_string();
+        let id = seal.key.to_string();
+        assert_eq!(id.len(), 64);
+        for bad in [root.clone(), format!("{root}{id}"), String::new()] {
+            assert!(
+                matches!(bad.parse::<SealRef>(), Err(SealRefError::MissingDot(_))),
+                "{bad}"
+            );
+        }
+        let piece = crate::PieceHash::of(b"a piece").to_cid().to_string();
+        for bad in [piece, "not-a-cid".to_owned()] {
+            assert!(
+                matches!(
+                    format!("{bad}.{id}").parse::<SealRef>(),
+                    Err(SealRefError::NotListRoot(_))
+                ),
+                "{bad}"
+            );
+        }
+        for bad in [
+            id[..63].to_owned(),
+            format!("{id}0"),
+            id.to_uppercase(),
+            "g".repeat(64),
+        ] {
+            assert!(
+                matches!(
+                    format!("{root}.{bad}").parse::<SealRef>(),
+                    Err(SealRefError::BadKeyId(_))
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sealed_values_debug_hides_its_key() {
+        let printed = format!("{:?}", sealed());
+        assert!(!printed.contains("7, 7, 7"));
+        for needle in ["[7, 7", "07, 07", "0707", "BwcH"] {
+            assert!(!printed.contains(needle), "{printed}");
+        }
     }
 }

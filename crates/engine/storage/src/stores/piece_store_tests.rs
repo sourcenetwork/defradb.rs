@@ -5,13 +5,13 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use pieces::{PieceHash, PieceSizes, PieceWriter};
+use pieces::{ListRoot, PieceHash, PieceSizes, PieceWriter};
 use regolith::{Statistics, Ticker};
 
 use super::{PieceError, PieceStore};
 use crate::backends::{RegolithStore, RegolithStoreOptions};
 use crate::corekv::{engine_retry_options, IterOptions, Store};
-use crate::stores::piece_keys::{list_key, piece_key, piece_part_key};
+use crate::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, encode_whole, place, Header, LayoutError, Placement, CAP,
     MAX_PIECE_LEN, PART_LEN, TAG_LEN,
@@ -964,4 +964,143 @@ async fn values(store: &RegolithStore, keys: &[Vec<u8>]) -> Vec<Vec<u8>> {
     }
     txn.discard();
     values
+}
+
+#[test]
+fn a_seal_key_round_trips_under_its_root_and_key_id() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let root = ListRoot::of(b"a sealed value");
+        let key = defra_core::PieceKey::new([0x5a; 32]);
+        let seal = defra_core::SealRef {
+            root,
+            key: key.id(),
+        };
+        assert_eq!(pieces.seal(seal).await.unwrap(), None);
+        pieces.put_seal(root, &key).await.unwrap();
+        assert_eq!(pieces.seal(seal).await.unwrap(), Some(key.clone()));
+        let txn = store.new_txn(true).await.unwrap();
+        let raw = txn
+            .get(&seal_key(&root.to_cid().to_bytes(), key.id().as_bytes()))
+            .await
+            .unwrap()
+            .expect("the key is stored");
+        txn.discard();
+        let raw: &[u8] = &raw;
+        assert_eq!(raw, key.as_bytes());
+        assert_eq!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root: ListRoot::of(b"another"),
+                    key: key.id(),
+                })
+                .await
+                .unwrap(),
+            None
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn two_keys_for_one_root_are_both_kept_and_read_by_their_own_ref() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let root = ListRoot::of(b"a shared root");
+        let first = defra_core::PieceKey::new([0x11; 32]);
+        let second = defra_core::PieceKey::new([0x22; 32]);
+        pieces.put_seal(root, &first).await.unwrap();
+        pieces.put_seal(root, &second).await.unwrap();
+        assert_eq!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root,
+                    key: first.id(),
+                })
+                .await
+                .unwrap(),
+            Some(first.clone())
+        );
+        assert_eq!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root,
+                    key: second.id(),
+                })
+                .await
+                .unwrap(),
+            Some(second.clone())
+        );
+        let other = defra_core::PieceKey::new([0x33; 32]);
+        assert_eq!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root,
+                    key: other.id(),
+                })
+                .await
+                .unwrap(),
+            None
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_seal_key_of_another_length_is_refused() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let root = ListRoot::of(b"a sealed value");
+        let key = defra_core::PieceKey::new([0x5a; 32]);
+        let mut txn = store.new_txn(false).await.unwrap();
+        txn.set(
+            &seal_key(&root.to_cid().to_bytes(), key.id().as_bytes()),
+            b"short",
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+        assert!(matches!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root,
+                    key: key.id(),
+                })
+                .await,
+            Err(crate::Error::Piece(_))
+        ));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_stored_key_whose_id_is_not_the_one_asked_for_is_refused() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let root = ListRoot::of(b"a sealed value");
+        let asked = defra_core::PieceKey::new([0x5a; 32]);
+        let stored = defra_core::PieceKey::new([0x6b; 32]);
+        let mut txn = store.new_txn(false).await.unwrap();
+        txn.set(
+            &seal_key(&root.to_cid().to_bytes(), asked.id().as_bytes()),
+            stored.as_bytes(),
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+        assert!(matches!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root,
+                    key: asked.id(),
+                })
+                .await,
+            Err(crate::Error::Piece(_))
+        ));
+    })
+    .unwrap();
 }

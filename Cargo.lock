@@ -2866,9 +2866,11 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 name = "crypto"
 version = "0.5.0"
 dependencies = [
+ "aes 0.9.4",
  "aes-gcm",
  "blst",
  "cid",
+ "ctr",
  "defra-core",
  "ed25519-dalek",
  "hex",
@@ -3212,6 +3214,7 @@ name = "defra-core"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "blake3",
  "bytes",
  "ciborium",
  "cid",

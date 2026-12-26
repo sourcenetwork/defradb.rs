@@ -689,10 +689,10 @@ impl DbTxn {
         Ok(Some(Self::of_database(txn, self.vector_codes.clone())))
     }
 
-    /// `len` bytes of the Blob value behind piece list `root`, from `offset`.
+    /// `len` bytes of the Blob value `source` names, from `offset`.
     pub(crate) async fn blob_bytes(
         &self,
-        root: defra_core::ListRoot,
+        source: query::fetcher::BlobSource,
         offset: u64,
         len: u64,
     ) -> std::result::Result<Vec<u8>, storage::Error> {
@@ -705,7 +705,7 @@ impl DbTxn {
             (**store).clone(),
             storage::corekv::RetryOptions::new(1),
         )?;
-        query::fetcher::read_blob_bytes(&pieces, root, offset, len).await
+        query::fetcher::read_blob_bytes(&pieces, source, offset, len).await
     }
 
     /// The CRDT types of the node whose store the transaction runs on.

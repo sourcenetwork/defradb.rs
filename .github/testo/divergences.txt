@@ -375,3 +375,6 @@ testo blob::pieces::a_large_value_reads_through_a_related_record_a_group_and_a_v
 testo blob::pieces::an_update_from_a_large_value_to_another_reads_the_new_one
 testo blob::pieces::equal_large_values_in_fields_cut_differently_report_one_identity
 testo blob::pieces::a_large_value_survives_a_restart
+testo blob::encrypted::an_encrypted_large_value_reads_back_whole_and_by_range
+testo blob::encrypted::an_encrypted_field_and_a_clear_one_report_one_identity
+testo blob::encrypted::an_update_of_an_encrypted_large_value_survives_a_restart

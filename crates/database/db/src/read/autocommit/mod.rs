@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use document::Document;
 use query::doc_stream::DocStream;
-use query::runner::{DocFetcher, FetchByIdsResult};
+use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
 use std::sync::Arc;
 use storage::corekv::IterOptions;
 use tracing::warn;
@@ -40,11 +40,11 @@ impl AutoCommitFetcher {
 impl DocFetcher for AutoCommitFetcher {
     async fn blob_bytes(
         &self,
-        root: defra_core::ListRoot,
+        source: BlobSource,
         offset: u64,
         len: u64,
     ) -> std::result::Result<Vec<u8>, storage::Error> {
-        query::fetcher::read_blob_bytes(self.db.piece_store(), root, offset, len).await
+        query::fetcher::read_blob_bytes(self.db.piece_store(), source, offset, len).await
     }
 
     async fn get_document_updates(
