@@ -185,6 +185,40 @@ fn an_update_to_another_large_value_keeps_the_old_record() {
 }
 
 #[test]
+fn a_document_written_again_as_another_owns_only_what_it_names() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let first = create_recording(&db, SDL, "one", &bytes(LARGE)).await;
+        let second = create_recording(&db, SDL, "two", &bytes(LARGE + 1024)).await;
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+        let audio = || RapidHashSet::from_iter(["audio".to_string()]);
+        let value = |len| NormalValue::Blob(BlobValue::inline(bytes(len)));
+
+        let mut doc = mutator
+            .get_for_update("Recording", &first)
+            .await
+            .unwrap()
+            .unwrap();
+        doc.set("audio", value(LARGE + 2048)).unwrap();
+        let mut doc = mutator
+            .update("Recording", doc, audio())
+            .await
+            .unwrap()
+            .document;
+        let left_behind = audio_root(&db, &first).await;
+
+        doc.set_id(second.clone());
+        doc.set("audio", value(LARGE + 4096)).unwrap();
+        mutator.update("Recording", doc, audio()).await.unwrap();
+
+        let named = audio_root(&db, &second).await;
+        assert!(owns(&db, &named, &second).await);
+        assert!(!owns(&db, &left_behind, &second).await);
+    })
+    .unwrap();
+}
+
+#[test]
 fn an_update_of_another_field_adds_no_record() {
     workers::block_on(async {
         let db = node(SDL).await;
