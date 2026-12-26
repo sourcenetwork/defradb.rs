@@ -154,6 +154,11 @@ impl IndexRead<'_> {
         txn: &dyn Reader,
         values: &[NormalValue],
     ) -> Result<ExactMatchIterator> {
+        if self.live.is_some() {
+            return Err(crate::Error::Other(
+                "live index keys require a prefix or range scan".into(),
+            ));
+        }
         match &self.overlay {
             Some(overlay) => {
                 self.index
@@ -193,6 +198,11 @@ impl IndexRead<'_> {
     }
 
     pub async fn scan(&self, txn: &dyn Reader, reverse: bool) -> Result<RangeIterator> {
+        if self.live.is_some() {
+            return Err(crate::Error::Other(
+                "live index keys require a prefix or range scan".into(),
+            ));
+        }
         match &self.overlay {
             Some(overlay) => {
                 self.index

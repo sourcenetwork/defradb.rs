@@ -122,7 +122,6 @@ nuclei = { workspace = true, optional = true }
 # compaction spools blocks to (`defra.backup.car.incremental`,
 # `defra.backup.car.compact`).
 tempfile = "3"
-blocking = "1.7"
 # Encrypting a backup file, and reading one back
 # (`defra.backup.car.encrypt`).
 age = { workspace = true, optional = true }

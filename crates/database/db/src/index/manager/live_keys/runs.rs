@@ -26,7 +26,7 @@ impl Runs {
 
     pub(super) async fn push(&mut self, keys: Batch, reverse: bool) -> Result<()> {
         let mut levels = std::mem::take(&mut self.levels);
-        self.levels = blocking::unblock(move || {
+        self.levels = scratch(move || {
             let mut run = Run::sorted(keys, reverse)?;
             for level in &mut levels {
                 let Some(other) = level.take() else {
@@ -45,7 +45,7 @@ impl Runs {
     pub(super) async fn finish(&mut self, keys: Batch, reverse: bool) -> Result<()> {
         let levels = std::mem::take(&mut self.levels);
         self.output = Some(
-            blocking::unblock(move || {
+            scratch(move || {
                 let tail = Run::sorted(keys, reverse)?;
                 levels
                     .into_iter()
@@ -61,7 +61,7 @@ impl Runs {
         let Some(mut run) = self.output.take() else {
             return Ok(Batch::new());
         };
-        let (rest, keys) = blocking::unblock(move || {
+        let (rest, keys) = scratch(move || {
             let mut keys = Batch::new();
             let mut bytes = 0;
             while keys.len() < MAX_DEFERRED_OVERLAY_DOCS {
@@ -82,12 +82,27 @@ impl Runs {
         Ok(keys)
     }
 
-    pub(super) async fn clear(&mut self) {
+    pub(super) async fn clear(&mut self) -> Result<()> {
         if self.started() || self.output.is_some() {
             let files = std::mem::take(self);
-            blocking::unblock(move || drop(files)).await;
+            scratch(move || {
+                drop(files);
+                Ok(())
+            })
+            .await?;
         }
+        Ok(())
     }
+}
+
+async fn scratch<F, T>(job: F) -> io::Result<T>
+where
+    F: workers::ValueFactory<io::Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    let pool = workers::default_pool().map_err(io::Error::other)?;
+    let task = pool.spawn_blocking(job).await.map_err(io::Error::other)?;
+    task.await.map_err(io::Error::other)?
 }
 
 struct Run {

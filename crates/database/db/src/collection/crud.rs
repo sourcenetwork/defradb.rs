@@ -118,18 +118,36 @@ impl Collection {
         }))
     }
 
-    /// [`read_hint`](Self::read_hint) without the version, for a reader that
-    /// reads every version as stored: only the deletion marker is validated.
-    pub(crate) async fn read_stored_hint(
+    /// Query projections do not decide a write, including on deletion or version.
+    pub(crate) async fn read_query_hint(
         &self,
         datastore: &NamespaceView,
         doc_short_id: u64,
+        with_version: bool,
     ) -> Result<Option<Document>> {
-        if datastore.has(&self.deleted_key(doc_short_id)).await? {
+        if datastore
+            .get_parts(&self.deleted_key(doc_short_id), &[])
+            .await?
+            .is_some()
+        {
             return Ok(None);
         }
-        self.read_document_unvalidated(datastore, doc_short_id)
-            .await
+        let mut doc = self
+            .read_document_unvalidated(datastore, doc_short_id)
+            .await?;
+        if with_version {
+            if let Some(value) = doc.as_mut() {
+                if let Some(bytes) = datastore
+                    .get_parts(&self.version_key(doc_short_id), &[])
+                    .await?
+                {
+                    let version = String::from_utf8(bytes.into())
+                        .map_err(|e| Error::text_decode("invalid version encoding", e))?;
+                    value.set_collection_version_id(version);
+                }
+            }
+        }
+        Ok(doc)
     }
 
     async fn fields_at(

@@ -96,6 +96,9 @@ impl DbDocFetcher {
                 }
             }
 
+            iter.close()
+                .await
+                .map_err(|e| index_read_query_error(e.into(), Some("index close error")))?;
             Ok((entries, total_iterated))
         }
 

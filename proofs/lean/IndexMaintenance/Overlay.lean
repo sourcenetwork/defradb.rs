@@ -26,11 +26,12 @@ theorem probe (count cap : Nat) : min count (cap + 1) ≤ cap + 1 ∧
     (min count (cap + 1) > cap ↔ count > cap) := by
   omega -- Both the exact count and the capped count make the same decision.
 
--- LiveKeys flushes a full batch before admitting another key on native targets.
+-- On wasm LiveKeys keeps the nearest keys by evicting the farthest at capacity.
 theorem page (size cap : Nat) (fits : size ≤ cap) :
     (if size + 1 > cap then size else size + 1) ≤ cap := by
   split <;> omega -- A new distinct key either fits or displaces one existing key.
 
+-- crates/database/db/src/index/manager/live_keys/runs.rs: Run::merge.
 -- Each sorted run exposes its nearest remaining key. The nearer of two heads
 -- is no farther than any key in either run, in either scan direction.
 theorem mergeHead (a b x : Nat) (reverse : Bool)

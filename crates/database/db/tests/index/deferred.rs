@@ -1156,6 +1156,8 @@ fn an_overlay_over_the_limit_falls_back_to_the_collection() {
                 })
             ));
         }
+        let explanation = node.run("query @explain(type: execute) { Tallies(filter: {count: {_eq: 1}}) { name } }").await;
+        assert_eq!(explanation["explain"]["executionSuccess"], true, "{explanation}");
         // The saved key still precedes every match, but the ID is no longer visible.
         node.increment(&boundary, 3).await;
         let next = node.run(&format!(r#"query {{ _cursor {{

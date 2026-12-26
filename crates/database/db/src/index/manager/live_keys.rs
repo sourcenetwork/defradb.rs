@@ -129,13 +129,25 @@ impl Pages {
                 continue;
             };
             let frame = Frame::new(&prefix, id);
-            let record = data
-                .get_parts(&index_position_key(root, desc.id, id), &[])
-                .await?;
-            let recorded = frame.recorded(record.as_deref(), desc)?;
-            for key in
-                manager.live_entry_keys(index, id, &doc, collection.schema(), &frame, &recorded)?
-            {
+            let keys =
+                match manager.live_entry_keys(index, id, &doc, collection.schema(), &frame, &[]) {
+                    Err(crate::Error::Document(document::Error::StoredJsonTooDeep)) => {
+                        let record = data
+                            .get_parts(&index_position_key(root, desc.id, id), &[])
+                            .await?;
+                        let recorded = frame.recorded(record.as_deref(), desc)?;
+                        manager.live_entry_keys(
+                            index,
+                            id,
+                            &doc,
+                            collection.schema(),
+                            &frame,
+                            &recorded,
+                        )?
+                    }
+                    result => result?,
+                };
+            for key in keys {
                 let bytes = key.as_slice();
                 if self.opts.prefix().is_some_and(|p| !bytes.starts_with(p))
                     || self.opts.start().is_some_and(|s| bytes < s)
@@ -228,7 +240,7 @@ impl Iterator for Pages {
     }
     async fn close(&mut self) -> Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
-        self.runs.clear().await;
+        self.runs.clear().await?;
         self.keys.clear();
         self.more = false;
         Ok(())
