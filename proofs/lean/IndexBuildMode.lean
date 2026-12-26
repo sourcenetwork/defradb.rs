@@ -5,7 +5,7 @@ when the server responds. In particular, asking for a background build does
 not turn an ordinary index into a vector index or discard a vector config.
 
 Rust owner: crates/surfaces/http/src/handlers/index/go_api.rs go_create_index,
-forwarding through IndexAdapter::create_index to
+forwarding through db::client::serve::create_index (crates/database/db/src/client/serve/indexes.rs, the call the P2P create-index operation also makes) to
 crates/database/db/src/index/client.rs DB::create_index_as.
 -/
 namespace IndexBuildMode

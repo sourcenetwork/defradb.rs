@@ -333,98 +333,8 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
     ErrorAnswer::from(err).into()
 }
 
-/// The status a store backup's refusal or failure answers with
-/// (`defra.backup.store`): a backup directory another process holds is a
-/// conflict, a node shutting down is unavailable, the engine's failure is
-/// the node's, and the rest are the request's.
-#[cfg(not(target_arch = "wasm32"))]
-fn store_backup_status(cause: &storage::StoreBackupError, message: String) -> HttpError {
-    use storage::StoreBackupError;
-    match cause {
-        StoreBackupError::DirectoryInUse(_) => HttpError::Conflict(message),
-        #[cfg(feature = "server")]
-        StoreBackupError::Worker(workers::Error::ShutDown) => {
-            HttpError::ServiceUnavailable(message)
-        }
-        StoreBackupError::Engine { .. } | StoreBackupError::Worker(_) => {
-            HttpError::Internal(message)
-        }
-        _ => HttpError::BadRequest(message),
-    }
-}
-
 fn http_status_from_db_error(err: &DbError) -> HttpError {
-    let message = err.to_string();
-
-    match err {
-        DbError::Transaction(source) | DbError::QueryBoundary(source) => {
-            http_error_from_query_error(source)
-        }
-        DbError::AddCollection(source) => collection_status(source.code(), message),
-        DbError::NotAuthorized { .. } => HttpError::Unauthorized(message),
-        // A backup that fills the store is the store's fault, as a write's.
-        DbError::Backup(_) if err.is_storage_full() => HttpError::StorageFull(message),
-        #[cfg(not(target_arch = "wasm32"))]
-        DbError::Backup(db::backup::BackupError::Store(failure)) => {
-            store_backup_status(failure.cause(), message)
-        }
-        // An export names its collections in the request: an unknown one is
-        // the request's fault (`defra.backup.car.export.stream`).
-        DbError::Backup(db::backup::BackupError::CollectionNotFound(_)) => {
-            HttpError::BadRequest(message)
-        }
-        DbError::View(_)
-        | DbError::Backup(_)
-        | DbError::Block(_)
-        | DbError::DocAcp(_)
-        | DbError::DocumentAcp(_)
-        | DbError::EncryptedIndex(_)
-        | DbError::DacPolicy(_)
-        | DbError::NodeAcp(_)
-        | DbError::Nac(_) => http_error_from_backend_message(message),
-        DbError::CollectionNotFound(_)
-        | DbError::CollectionVersionNotFound(_)
-        | DbError::DocumentNotFound(_)
-        | DbError::EncryptedIndexMissing(_)
-        | DbError::TransactionNotFound(_) => HttpError::NotFound(message),
-        DbError::Storage(source) if source.is_not_found() => HttpError::NotFound(message),
-        // A latched store refuses the commit before it applies anything. The
-        // database reaches it through either wrapper: `Storage` on one path
-        // and `Datastore(Storage(..))` on the autocommit path a delete takes,
-        // so the latch class comes from the accessor
-        // (`defra.txn.commit_outcome.not_committed`).
-        error if error.is_wal_latched() && error.is_storage_full() => {
-            HttpError::StorageFull(message).with_commit_outcome(CommitOutcome::NotCommitted)
-        }
-        error if error.is_wal_latched() => {
-            HttpError::Internal(message).with_commit_outcome(CommitOutcome::NotCommitted)
-        }
-        error if error.is_storage_full() => HttpError::StorageFull(message),
-        DbError::CollectionAlreadyExists(_)
-        | DbError::IndexDefinitionExists(_)
-        | DbError::EncryptedIndexExists(_) => HttpError::Conflict(message),
-        DbError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
-        error if error.is_unique_constraint_violation() => HttpError::UniqueViolation(message),
-        DbError::InvalidPatch(_)
-        | DbError::InvalidSchemaPatch(_)
-        | DbError::InvalidDocument(_)
-        | DbError::VectorDimensionMismatch(_)
-        | DbError::InvalidCollectionName(_)
-        | DbError::CollectionVersionIDEmpty
-        | DbError::ExplicitTxnMustUseForce
-        | DbError::UnsafePolicyTransition(_) => HttpError::UnprocessableEntity(message),
-        DbError::DatabaseClosed | DbError::NetworkNotSet => HttpError::ServiceUnavailable(message),
-        DbError::Query(source) => http_error_from_query_error(source),
-        DbError::Other(message) | DbError::Acp(message) | DbError::Lens(message) => {
-            http_error_from_backend_message(message.clone())
-        }
-        // An operation only a node in development mode serves.
-        DbError::DevelopmentModeRequired(_) => HttpError::Forbidden(message),
-        DbError::VectorEntryPointNotFound { .. }
-        | DbError::DiskAnnCodeLength { .. }
-        | DbError::DiskAnnCodeSlots { .. } => http_error_from_backend_message(message),
-        _ => HttpError::BadRequest(message),
-    }
+    ErrorAnswer::from(err).into()
 }
 
 #[cfg(feature = "server")]
@@ -443,13 +353,6 @@ impl From<std::io::Error> for HttpError {
 impl From<net::Error> for HttpError {
     fn from(source: net::Error) -> Self {
         Self::Network(std::sync::Arc::new(source))
-    }
-}
-
-fn collection_status(code: Option<&'static str>, message: String) -> HttpError {
-    match code {
-        Some(code) => HttpError::Refused { message, code },
-        None => http_error_from_backend_message(message),
     }
 }
 
@@ -1286,17 +1189,6 @@ mod document_collision_tests {
                 expected
             );
         }
-    }
-}
-
-#[cfg(feature = "server")]
-pub(crate) fn internal_operation(source: HttpError) -> HttpError {
-    match source {
-        HttpError::Operation(message) => HttpError::Internal(message),
-        source @ (HttpError::Database(_) | HttpError::Worker(_)) => {
-            HttpError::InternalOperation(Box::new(source))
-        }
-        source => source,
     }
 }
 

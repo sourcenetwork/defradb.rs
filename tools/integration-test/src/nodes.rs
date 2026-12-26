@@ -162,6 +162,9 @@ pub struct NodeSpec {
     pub commit_timeout: Option<Duration>,
     /// The HTTP server's cap on a backup import's bytes; `None` leaves it off.
     pub max_backup_size: Option<u64>,
+    /// An in-process node serves its HTTP API too, so a test can ask one node
+    /// the same thing over P2P and over HTTP.
+    pub serve_http: bool,
     /// The node's bound on each step of a request; `None` keeps the default.
     pub query_timeout: Option<Duration>,
     /// Compiled queries on or off; `None` keeps the node default.
@@ -420,6 +423,17 @@ impl TestNode {
             other => other,
         };
         match client_type {
+            ClientType::InProcess if spec.serve_http => {
+                let (config, url) = http_server(&spec);
+                let node = Arc::new(build(&spec, &listen, Some(config))?);
+                Ok(Self::new(
+                    Some(node.clone()),
+                    Some(url),
+                    spec,
+                    Some(node),
+                    Vec::new(),
+                ))
+            }
             ClientType::InProcess => {
                 let node = Arc::new(build(&spec, &listen, None)?);
                 Ok(Self::new(
@@ -440,22 +454,7 @@ impl TestNode {
                         binary.display()
                     );
                 }
-                let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind port");
-                let url = format!("http://{}", listener.local_addr().expect("local address"));
-                let mut config = HttpConfig::with_listener(listener)
-                    .expect("http config")
-                    .with_collection_management(true);
-                if let Some((ttl, tick)) = spec.txn_ttl {
-                    config = config
-                        .with_transaction_idle_timeout(ttl)
-                        .with_transaction_cleanup_interval(tick);
-                }
-                if let Some(bound) = spec.commit_timeout {
-                    config = config.with_commit_timeout(bound);
-                }
-                if let Some(cap) = spec.max_backup_size {
-                    config = config.with_max_backup_size(cap);
-                }
+                let (config, url) = http_server(&spec);
                 let node = Arc::new(build(&spec, &listen, Some(config))?);
                 Ok(Self::new(None, Some(url), spec, Some(node), Vec::new()))
             }
@@ -712,6 +711,27 @@ impl TestNode {
             (None, None) => Ok(Vec::new()),
         }
     }
+}
+
+/// The HTTP server a node of `spec` serves, and the URL it answers at.
+fn http_server(spec: &NodeSpec) -> (HttpConfig, String) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind port");
+    let url = format!("http://{}", listener.local_addr().expect("local address"));
+    let mut config = HttpConfig::with_listener(listener)
+        .expect("http config")
+        .with_collection_management(true);
+    if let Some((ttl, tick)) = spec.txn_ttl {
+        config = config
+            .with_transaction_idle_timeout(ttl)
+            .with_transaction_cleanup_interval(tick);
+    }
+    if let Some(bound) = spec.commit_timeout {
+        config = config.with_commit_timeout(bound);
+    }
+    if let Some(cap) = spec.max_backup_size {
+        config = config.with_max_backup_size(cap);
+    }
+    (config, url)
 }
 
 fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Result<Node> {

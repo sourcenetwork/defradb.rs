@@ -178,6 +178,10 @@ pub struct NewNode {
     /// this many bytes (`api.max_backup_size`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_backup_size: Option<u64>,
+    /// An in-process Rust node that also serves its HTTP API, so a test can
+    /// ask one node the same thing over P2P and over HTTP.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub serve_http: bool,
     /// A node in a process of its own, which `Kill` and `CrashCommit` end:
     /// a plain Rust node under rust-http and cli, Go's node under go-http.
     /// It keeps its data in `databaseDir`, which it needs.
@@ -410,6 +414,7 @@ impl Op for NewNode {
         probe.replicator_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_backup_size = None;
+        probe.serve_http = false;
         probe.max_txn_retries = None;
         probe.deferred_index_sweep_ms = None;
         probe.vector_index_sweep_ms = None;
@@ -621,6 +626,7 @@ impl Op for NewNode {
                 .then(crate::replicator_gate::TestReplicatorGate::default)
                 .map(Arc::new),
             max_backup_size: self.max_backup_size,
+            serve_http: self.serve_http,
             max_txn_retries,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vector_index_sweep: self.vector_index_sweep_ms.map(Duration::from_millis),

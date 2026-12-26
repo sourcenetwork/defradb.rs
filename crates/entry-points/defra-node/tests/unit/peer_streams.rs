@@ -16,14 +16,14 @@ const NOT_SERVED: &str = "the node API is not served over P2P while node access 
 const DEADLINE: Duration = Duration::from_secs(30);
 
 /// The identity that owns a target and calls it.
-struct Owner {
-    did: String,
+pub(super) struct Owner {
+    pub(super) did: String,
     identity: RawIdentity,
 }
 
 /// A fresh key the target acts as, owns node access control with, and signs
 /// tokens with.
-fn owner() -> Owner {
+pub(super) fn owner() -> Owner {
     let key = crypto::generate_ed25519().unwrap();
     let identity = RawIdentity::from_ed25519(key.clone()).unwrap();
     let did = identity.did().unwrap().to_string();
@@ -66,7 +66,7 @@ impl Owner {
 }
 
 /// A target that serves under node access control, owned by `owner`.
-async fn target(owner: &Owner) -> Node {
+pub(super) async fn target(owner: &Owner) -> Node {
     Node::builder()
         .with_node_identity_did(&owner.did)
         .with_node_acp_owner(&owner.did)

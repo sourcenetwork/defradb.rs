@@ -21,6 +21,13 @@ Only a Rust node answers this document; a Go node answers with Go's own, so the 
 
 Go runs a mutation sent as a GET, so the refusals diverge under go-http (`.github/testo/divergences.txt`); the query scenario runs under every client.
 
+# `defra.http.worker_failure`: Database work that did not finish is the node's failure, not the request's
+
+- **Parents:** ["defra.http"]
+- **Scenarios:** ["work_that_did_not_finish_on_its_worker_is_the_nodes_failure"]
+
+Database work outside a transaction that a worker did not run or did not finish answers status 503 and `the node is shutting down; try again` while the node shuts down, and status 500 and `the request failed on an internal error; see the node's log` otherwise, over HTTP and to a peer alike. No client can make a worker stop or fail at a chosen moment, so a unit test covers it.
+
 # `defra.http.hybrid_key_exchange`: HTTPS prefers hybrid TLS key exchange
 
 - **Parents:** ["defra.http"]

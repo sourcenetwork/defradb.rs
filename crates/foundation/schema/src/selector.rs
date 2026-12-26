@@ -41,6 +41,31 @@ impl CollectionSelector {
         }
     }
 
+    /// The selection a request names: `names` and `name` both mean "restrict
+    /// to these", so they union, and neither one widens the selection back out
+    /// to everything.
+    pub fn selecting(
+        names: Option<Vec<String>>,
+        name: Option<String>,
+        version_id: Option<String>,
+        collection_id: Option<String>,
+        get_inactive: bool,
+    ) -> Self {
+        let mut names = names;
+        if let Some(name) = name {
+            let names = names.get_or_insert_with(Vec::new);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        Self {
+            names,
+            version_id,
+            collection_id,
+            get_inactive,
+        }
+    }
+
     /// Whether this selects everything active, narrowing nothing.
     ///
     /// A caller that can answer the unnarrowed case more cheaply, or from a

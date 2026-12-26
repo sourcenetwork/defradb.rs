@@ -3,7 +3,7 @@ use crate::common;
 use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, HOST};
 use axum::http::Request;
-use defra_http::router::{AppStateBuilder, CollectionLookup, CollectionManagementOperations};
+use defra_http::router::{AppStateBuilder, CollectionLookup};
 use defra_http::{MockClient, MockNodeAcpOperations};
 use document::{DocID, Document, NormalValue};
 use events::{Bus, ChannelBus, Message, Update};
@@ -47,40 +47,6 @@ impl CollectionLookup for Collections {
         version_id: &str,
     ) -> defra_http::Result<Option<schema::CollectionVersion>> {
         Ok(self.0.iter().find(|c| c.version_id == version_id).cloned())
-    }
-}
-
-#[async_trait::async_trait]
-impl CollectionManagementOperations for Collections {
-    async fn list_actions(&self) -> defra_http::Result<Vec<defra_core::ActionExecution>> {
-        Ok(Vec::new())
-    }
-
-    async fn has_collection(&self, name: &str) -> defra_http::Result<bool> {
-        Ok(self.0.iter().any(|c| c.name == name))
-    }
-
-    async fn delete_collection_versions(
-        &self,
-        _version_ids: Vec<String>,
-    ) -> defra_http::Result<()> {
-        Ok(())
-    }
-
-    async fn delete_collection(&self, _name: &str) -> defra_http::Result<()> {
-        Ok(())
-    }
-
-    async fn delete_collections(
-        &self,
-        _names: Vec<String>,
-        _active_only: bool,
-    ) -> defra_http::Result<()> {
-        Ok(())
-    }
-
-    async fn prune_history(&self, _name: &str) -> defra_http::Result<usize> {
-        Ok(0)
     }
 }
 
@@ -289,11 +255,9 @@ async fn first_delivered_with(acp_enabled: bool, management: bool, message: Mess
     let mut builder = AppStateBuilder::new(executor(), edge::testing::edge())
         .with_nac(Arc::new(nac))
         .with_event_bus(bus.clone());
-    builder = if management {
-        builder.with_collection_mgmt(Arc::new(Collections(collections())))
-    } else {
-        builder.with_collection_lookup(Arc::new(Collections(collections())))
-    };
+    builder = builder
+        .with_collection_management(management)
+        .with_collection_lookup(Arc::new(Collections(collections())));
     if acp_enabled {
         builder = builder.with_client(Arc::new(MockClient::new()));
     }

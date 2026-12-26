@@ -19,6 +19,7 @@ use crate::txn::DbTxn;
 use crate::{Error, Result, DB};
 
 /// A collection's visible indexes and their build states.
+#[derive(Debug)]
 pub struct ClientIndexListing {
     pub collection_name: String,
     pub collection_id: String,

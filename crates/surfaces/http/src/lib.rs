@@ -60,7 +60,7 @@
 //! - `GET /api/v1/acp/policy` - List policies
 //! - `GET /api/v1/acp/policy/{id}` - Get policy by ID
 //!
-//! ## Index (requires IndexOperations)
+//! ## Index (requires the client API)
 //! - `POST /api/v1/collections/{name}/indexes` - Create index
 //! - `GET /api/v1/collections/{name}/indexes` - List a collection's indexes
 //! - `GET /api/v1/collections/indexes` - List every collection's indexes
@@ -107,7 +107,7 @@ mod client_signing;
 #[cfg(feature = "server")]
 mod client_signing_wire;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-pub mod collection_mgmt_adapter;
+pub mod collection_lookup;
 pub mod error;
 #[cfg(feature = "server")]
 pub mod go_paths;
@@ -115,8 +115,6 @@ pub mod go_paths;
 pub mod handlers;
 #[cfg(feature = "server")]
 pub mod identity_extractor;
-#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-pub mod index_adapter;
 /// The node's NAC manager, as the HTTP API's [`router::NodeAcpOperations`].
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub mod nac_adapter;
@@ -152,10 +150,7 @@ pub use identity_extractor::{audience_for_url, ExtractIdentity, IdentityExtracti
 pub use router::{
     create_router, create_router_with_rest, create_router_with_state, AppState, AppStateBuilder,
 };
-pub use router::{
-    IndexFieldInfo, IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission,
-    PurgeOperations, PurgeRefusal,
-};
+pub use router::{NacStatus, NodeAcpOperations, NodePermission, PurgeOperations, PurgeRefusal};
 #[cfg(feature = "server")]
 pub use server::{RouterTransform, Server, ServerConfig, DEFAULT_COMMIT_TIMEOUT_MS};
 #[cfg(feature = "server")]
@@ -163,8 +158,7 @@ pub use tls::TlsConfig;
 
 #[cfg(any(test, feature = "test-utils"))]
 pub use mock::{
-    FailingMockExecutor, FailingMockIndexOperations, FailingMockNodeAcpOperations,
-    FailingMockP2POperations, FailingMockRestOperations, MockCall, MockClient,
-    MockCollectionManagementOperations, MockIndexOperations, MockNodeAcpOperations,
-    MockP2POperations, MockQueryExecutor, MockRestOperations,
+    FailingMockExecutor, FailingMockNodeAcpOperations, FailingMockP2POperations,
+    FailingMockRestOperations, MockCall, MockClient, MockNodeAcpOperations, MockP2POperations,
+    MockQueryExecutor, MockRestOperations,
 };

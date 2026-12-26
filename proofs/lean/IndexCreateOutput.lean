@@ -4,12 +4,12 @@ kind configuration. Ordered fields retain direction; vectors retain names.
 The CLI forwards the wire response without projecting away ID or kind.
 Full-text creation is outside this CLI path. Its separate HTTP response
 shape is checked by the dynamic full-text create scenario.
-Rust: `crates/surfaces/http/src/handlers/index/go_description.rs`
-`GoIndexDescription::serialize`,
+Rust: `crates/database/db/src/client/wire/index.rs`
+`IndexAnswer::serialize`,
 `crates/entry-points/cli/src/commands/client/index_fields.rs` `parse`, and
 `crates/entry-points/cli/src/commands/client/index.rs` `IndexNewArgs::execute`.
-The HTTP go_create_index handler and IndexAdapter preserve stored fields;
-serialize_listed_description keeps the existing listing configuration shape.
+The HTTP go_create_index handler and the shared serve::create_index preserve stored fields;
+serialize_listed keeps the existing listing configuration shape.
 -/
 namespace IndexCreateOutput
 -- An indexed field's name and sort direction.

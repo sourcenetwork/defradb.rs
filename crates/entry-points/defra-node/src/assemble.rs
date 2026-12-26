@@ -50,6 +50,9 @@ pub(crate) struct Extras {
     pub transaction_cleanup: Option<TransactionCleanupConfig>,
     #[cfg(feature = "http")]
     pub serves_http: bool,
+    /// Whether peers may manage collections: what the HTTP server is set to.
+    #[cfg(feature = "p2p")]
+    pub collection_management: bool,
     #[cfg(feature = "p2p")]
     pub access_hooks: Option<AccessHooks>,
     #[cfg(feature = "p2p")]
@@ -728,6 +731,7 @@ where
                 )),
                 local_peer_id: setup.local_peer_id.clone(),
                 signed_writes_only: remote_acp,
+                collection_management: extras.collection_management,
                 query_limits,
             })
             .await;
