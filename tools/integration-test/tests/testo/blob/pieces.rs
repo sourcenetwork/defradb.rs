@@ -10,7 +10,7 @@ use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::support::{add, blob_hash, bytes_of, reads, recording, LARGE};
+use super::support::{add, blob_hash, bytes_of, reads, recording, LARGE, LARGE_UPDATE};
 
 #[test]
 #[mantra_macros::req_test("defra.blob.read.bytes")]
@@ -179,7 +179,7 @@ fn a_large_value_reads_through_a_related_record_a_group_and_a_view() {
 #[mantra_macros::req_test("defra.blob.write.update")]
 fn an_update_from_a_large_value_to_another_reads_the_new_one() {
     let first = bytes_of(LARGE);
-    let second: Vec<u8> = (0..LARGE).map(|i| ((i * 7) % 251) as u8).collect();
+    let second: Vec<u8> = (0..LARGE_UPDATE).map(|i| ((i * 7) % 251) as u8).collect();
     let second_encoded = STANDARD.encode(&second);
     let second_hash = blob_hash(&second);
     TestCase::from_actions(vec![
@@ -206,7 +206,7 @@ fn an_update_from_a_large_value_to_another_reads_the_new_one() {
             "query { Recording { audio { hash size bytes } } }",
             json!({
                 "Recording": [{
-                    "audio": { "hash": second_hash, "size": LARGE, "bytes": second_encoded }
+                    "audio": { "hash": second_hash, "size": LARGE_UPDATE, "bytes": second_encoded }
                 }]
             }),
         )
