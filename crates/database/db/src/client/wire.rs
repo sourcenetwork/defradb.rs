@@ -6,8 +6,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
+mod access;
 mod index;
 
+pub use access::{
+    ActorRelationshipAddedAnswer, ActorRelationshipDeletedAnswer, CollectionRelationshipBody,
+    DocDecisionAnswer, DocDecisionBody, DocRelationshipAddedAnswer, DocRelationshipBody,
+    DocRelationshipDeletedAnswer, NodeAcpStatusAnswer, NodeRelationshipBody, OwnDocumentAnswer,
+    OwnDocumentsAnswer, OwnDocumentsBody, PolicyAnswer, PolicyIdAnswer, SourcePermissionAnswer,
+    StagedAnswer,
+};
 pub use index::{CreateIndexBody, IndexAnswer, IndexedFieldBody, ListedIndexAnswer};
 
 const IDENTIFIER_RULE: &str = "must match [A-Za-z_][A-Za-z0-9_]*";

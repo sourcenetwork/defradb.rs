@@ -283,7 +283,7 @@ fn lens_and_view_operations_answer_as_http_does() {
             ),
             refuses(
                 call(Operation::AddView {
-                    query: "Nope { name }".into(),
+                    query: "Nope {".into(),
                     sdl: "type Names @materialized(if: false) { name: String }".into(),
                     transform: None,
                 }),

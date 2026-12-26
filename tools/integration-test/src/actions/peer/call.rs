@@ -21,9 +21,11 @@ pub enum PeerOperation {
     Commit,
     Discard,
     Outcome,
-    /// Any other operation of the node API: collections, indexes, lenses
-    /// and views. It answers its body as JSON, `null` when it has none.
+    /// Any other operation of the node API: collections, indexes, lenses,
+    /// views and access control. It answers its body as JSON, `null` when it has none.
     Api(Box<Operation>),
+    /// An `Api` operation written as JSON, whose strings may name captures.
+    ApiJson(Value),
 }
 
 /// Runs `operation` on `target` over P2P, from this node, as the client
@@ -48,7 +50,8 @@ pub struct CallPeer {
     /// An array names the values a field may have.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_refusal: Value,
-    /// An `Api` operation is asked of the target's HTTP API too, as nobody,
+    /// An `Api` operation is asked of the target's HTTP API too, by the same
+    /// identity,
     /// and the action fails unless the status, the body and, on a refusal,
     /// the message, code and outcome are the same. In a transaction the HTTP
     /// side runs in one of its own, opened for the call and discarded, so the
@@ -96,7 +99,7 @@ impl CallPeer {
                     None => got[key] == *value,
                 })
             }) {
-                return Failure::operation(format!(
+                return Failure::Contradicted(format!(
                     "refused with {got}, not {}",
                     self.expected_refusal
                 ));
@@ -162,7 +165,7 @@ impl Op for CallPeer {
         state.peer_addresses.insert(self.target.clone(), address);
         let data = self.run(state)?;
         if !self.expected_refusal.is_null() {
-            return Err(Failure::operation(format!("not refused: {data}")));
+            return Err(Failure::Contradicted(format!("not refused: {data}")));
         }
         Ok(data)
     }
@@ -194,7 +197,7 @@ impl Op for CallPeer {
                 .block_on(client.execute(request, txn))
                 .map_err(|error| self.refused(error))?;
             if !self.expected_refusal.is_null() && response.has_errors() {
-                return Err(Failure::operation("failed, but was not refused".into()));
+                return Err(Failure::Contradicted("failed, but was not refused".into()));
             }
             match response.errors.first() {
                 Some(error) => Err(failed(&error.message)),
@@ -219,21 +222,30 @@ impl Op for CallPeer {
                 .block_on(client.discard_transaction(named()?))
                 .map(|()| json!({}))
                 .map_err(|error| self.refused(error)),
-            PeerOperation::Api(operation) => {
-                let answer = state.block_on(client.call(txn, (**operation).clone()));
+            PeerOperation::Api(_) | PeerOperation::ApiJson(_) => {
+                let operation = &match &self.operation {
+                    PeerOperation::ApiJson(operation) => {
+                        serde_json::from_value(operation.clone()).map_err(failed)?
+                    }
+                    PeerOperation::Api(operation) => (**operation).clone(),
+                    _ => unreachable!("matched above"),
+                };
+                let answer = state.block_on(client.call(txn, operation.clone()));
                 if self.same_as_http {
                     let peer = match &answer {
                         Ok(body) => Ok(body.as_slice()),
                         Err(CallError::Refused(refusal)) => Err(refusal),
-                        Err(other) => return Err(failed(other)),
+                        Err(other) => return Err(Failure::Contradicted(other.to_string())),
                     };
                     super::http_twin::same_as_http(
                         state,
                         &self.target,
                         operation,
                         txn.is_some(),
+                        self.common.client_identity(Self::name())?,
                         peer,
-                    )?;
+                    )
+                    .map_err(|failure| Failure::Contradicted(failure.to_string()))?;
                 }
                 let body = answer.map_err(|error| self.refused(error))?;
                 match body.is_empty() {

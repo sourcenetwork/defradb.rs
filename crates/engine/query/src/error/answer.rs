@@ -30,6 +30,7 @@ pub enum AnswerKind {
     DocumentAlreadyExists,
     UnprocessableEntity,
     Internal,
+    NotImplemented,
     ServiceUnavailable,
     StorageFull,
 }
@@ -48,6 +49,7 @@ impl AnswerKind {
             | Self::DocumentAlreadyExists => 409,
             Self::UnprocessableEntity => 422,
             Self::Internal => 500,
+            Self::NotImplemented => 501,
             Self::ServiceUnavailable => 503,
             Self::StorageFull => 507,
         }

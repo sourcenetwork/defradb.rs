@@ -1,4 +1,5 @@
-//! The operations on collections, indexes, lenses and views over P2P: the core
+//! The operations on collections, indexes, lenses, views and access control
+//! over P2P: the core
 //! refuses a peer's call by itself while node access control is off.
 
 use super::*;
@@ -7,13 +8,15 @@ use defra_p2p_adapter::rpc::frame::{Failure, Operation};
 use defra_p2p_adapter::rpc::{CallError, RpcService, VERA_NEEDS_SIGNATURE};
 use query::txn::WriteOutcome;
 
-use super::peer_calls::operations;
+use super::peer_calls::{operations, CALLER};
+use defra_p2p_adapter::rpc::access::Access;
 
 /// Whether the operation runs in the transaction a call names; one that does
 /// not refuses a call that names one. A history prune is refused by the core,
 /// before it asks for any permission, as it is over HTTP.
 fn runs_in_transaction(operation: &Operation) -> bool {
     match operation {
+        Operation::Access(operation) => operation.runs_in_transaction(),
         Operation::CollectionExists { .. }
         | Operation::DeleteCollectionVersions { .. }
         | Operation::DeleteCollections { .. }
@@ -62,6 +65,17 @@ fn service(node: &Node) -> RpcService {
     }
 }
 
+/// Whether the operation is refused without a transaction.
+fn needs_transaction(operation: &Operation) -> bool {
+    matches!(
+        operation,
+        Operation::CommitTransaction
+            | Operation::DiscardTransaction
+            | Operation::TransactionOutcome
+            | Operation::Access(Access::OwnDocuments(_) | Access::ChangeSourcePermission(_))
+    )
+}
+
 /// What the core answers `operation` called as a peer, in the transaction
 /// `txn` names when it does.
 async fn run(
@@ -69,12 +83,17 @@ async fn run(
     operation: &Operation,
     txn: Option<String>,
 ) -> Result<Vec<u8>, Failure> {
-    let marked = RequestContext::default().with_remote_peer("peer");
+    // An access control operation may ask who calls before it reaches the core.
+    let identity = matches!(operation, Operation::Access(_)).then(|| CALLER.to_owned());
+    let marked = RequestContext::default()
+        .with_remote_peer("peer")
+        .with_identity(identity);
     service.run_in_core(&marked, txn, operation.clone()).await
 }
 
 #[test]
 #[mantra_macros::req_test("defra.net.p2p_rpc.serving")]
+#[mantra_macros::req_test("defra.net.p2p_rpc.serving.enable")]
 fn the_core_refuses_every_operation_by_itself_while_access_control_is_off() {
     edge::testing::edge()
         .block_on(async {
@@ -90,12 +109,7 @@ fn the_core_refuses_every_operation_by_itself_while_access_control_is_off() {
                 .await
                 .unwrap();
             for operation in operations() {
-                let transaction_operation = matches!(
-                    operation,
-                    Operation::CommitTransaction
-                        | Operation::DiscardTransaction
-                        | Operation::TransactionOutcome
-                );
+                let transaction_operation = needs_transaction(&operation);
                 let outside = match transaction_operation {
                     true => Some(began.as_str().to_owned()),
                     false => None,
@@ -120,6 +134,34 @@ fn the_core_refuses_every_operation_by_itself_while_access_control_is_off() {
             node.shutdown().await.unwrap();
         })
         .unwrap()
+}
+
+fn access_permission(operation: &Access) -> Option<&'static str> {
+    match operation {
+        // Setting up what is on changes nothing, two need a transaction, and
+        // a collection without a policy has no relationships to ask about.
+        Access::EnableNodeAcp { .. }
+        | Access::OwnDocuments(_)
+        | Access::HasDocRelationship(_)
+        | Access::ListDocRelationships { .. }
+        | Access::ChangeSourcePermission(_) => None,
+        Access::AddPolicy { .. } => Some("add-dac-policy"),
+        Access::ListPolicies
+        | Access::GetPolicy { .. }
+        | Access::DocumentAcpStatus
+        | Access::DecideDocAccess(_) => Some("get-dac-status"),
+        Access::AddDocRelationship(_) | Access::AddDocRelationships(_) => Some("add-dac-relation"),
+        Access::DeleteDocRelationship(_) => Some("delete-dac-relation"),
+        Access::NodeAcpStatus | Access::ExplainNodeAcp { .. } => Some("get-nac-status"),
+        Access::DisableNodeAcp => Some("disable-nac"),
+        Access::ReEnableNodeAcp => Some("re-enable-nac"),
+        Access::AddNodeRelationship(_)
+        | Access::AddNodeRelationships(_)
+        | Access::AddCollectionRelationship(_) => Some("add-nac-relation"),
+        Access::DeleteNodeRelationship(_) | Access::DeleteCollectionRelationship(_) => {
+            Some("delete-nac-relation")
+        }
+    }
 }
 
 /// The node permission the core asks for before it runs `operation`; none for
@@ -149,6 +191,7 @@ fn permission(operation: &Operation) -> Option<&'static str> {
         | Operation::AddEncryptedIndex { .. }
         | Operation::ListEncryptedIndexes { .. }
         | Operation::DeleteEncryptedIndex { .. } => Some("get-collection"),
+        Operation::Access(operation) => access_permission(operation),
         Operation::ListActions => Some("list-action"),
         Operation::ListIndexes { collection: None } => Some("list-index"),
         Operation::ListAllEncryptedIndexes => Some("list-all-encrypted-index"),
@@ -241,13 +284,15 @@ fn another_identity_finds_no_transaction_in_any_operation_that_can_run_in_one() 
                         br#"{"data":null,"errors":[{"message":"transaction not found"}]}"#.to_vec()
                     ),
                     // A commit also says it did not run, a purge and a view refresh say more, and
-                    // listing every encrypted index answers 500 for any failure, as over HTTP.
+                    // listing every encrypted index answers 500 and whose documents these are 400
+                    // for any failure, as over HTTP.
                     _ => {
                         let refusal = answer.expect_err(&format!(
                             "{operation:?} ran in another identity's transaction"
                         ));
                         let status = match operation {
                             Operation::ListAllEncryptedIndexes => 500,
+                            Operation::Access(Access::OwnDocuments(_)) => 400,
                             _ => 404,
                         };
                         assert!(
@@ -302,12 +347,7 @@ fn every_operation_refuses_a_token_that_expired_after_it_was_accepted() {
                 .with_authorization_expiration(Some(1));
             let began = node.runner().begin_txn_as(&expired, false).await.unwrap();
             for operation in operations() {
-                let transaction_operation = matches!(
-                    operation,
-                    Operation::CommitTransaction
-                        | Operation::DiscardTransaction
-                        | Operation::TransactionOutcome
-                );
+                let transaction_operation = needs_transaction(&operation);
                 let txn = match transaction_operation {
                     true => Some(began.as_str().to_owned()),
                     false => None,
@@ -401,6 +441,7 @@ fn a_node_in_vera_mode_refuses_every_schema_operation_that_writes() {
                         | Operation::ListEncryptedIndexes { .. }
                         | Operation::ListAllEncryptedIndexes
                         | Operation::ListLenses
+                        | Operation::Access(_)
                 );
                 let refused = Failure {
                     outcome: Some(WriteOutcome::Aborted),
@@ -564,6 +605,76 @@ fn a_caller_is_refused_before_its_index_is_looked_at() {
                     assert!(refusal.to_string().contains(&expected), "{refusal}");
                 }
             }
+            node.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.transactions")]
+fn an_access_operation_without_a_transaction_form_refuses_one() {
+    edge::testing::edge()
+        .block_on(async {
+            let node = Node::builder()
+                .with_development(true)
+                .build()
+                .await
+                .unwrap();
+            let service = service(&node);
+            for operation in operations() {
+                let Operation::Access(access) = &operation else {
+                    continue;
+                };
+                let (txn, refused) = match access {
+                    Access::OwnDocuments(_) | Access::ChangeSourcePermission(_) => {
+                        (None, "x-defradb-tx is required")
+                    }
+                    access if access.runs_in_transaction() => continue,
+                    _ => (
+                        Some("none".to_owned()),
+                        "this access control operation cannot run in a transaction",
+                    ),
+                };
+                assert_eq!(
+                    run(&service, &operation, txn).await.unwrap_err(),
+                    Failure::new(400, refused),
+                    "{operation:?}"
+                );
+            }
+            node.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+/// A database worker never waits on the network: an operation on a remote
+/// document access provider runs where the call arrived.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.access")]
+fn an_operation_on_a_remote_provider_does_not_run_on_a_database_worker() {
+    use futures::FutureExt;
+    edge::testing::edge()
+        .block_on(async {
+            let node = Node::builder()
+                .with_development(true)
+                .build()
+                .await
+                .unwrap();
+            assert!(node.database().pool().is_some());
+            let service = RpcService {
+                signed_writes_only: true,
+                ..service(&node)
+            };
+            let operation = operations()
+                .into_iter()
+                .find(|operation| {
+                    matches!(operation, Operation::Access(Access::HasDocRelationship(_)))
+                })
+                .unwrap();
+            // It fails on the missing collection without a wait; a worker's
+            // answer would need one.
+            assert!(Box::pin(run(&service, &operation, None))
+                .now_or_never()
+                .is_some());
             node.shutdown().await.unwrap();
         })
         .unwrap()

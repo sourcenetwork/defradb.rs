@@ -14,19 +14,32 @@
 )]
 
 mod collections;
+mod document_access;
 mod indexes;
 mod lenses;
+mod node_access;
 
 pub use collections::{
     collection_exists, delete_collection_versions, delete_collections, get_collections,
     list_actions, patch_collections, prune_history, purge_documents, set_active_collection,
     truncate_collection,
 };
+pub use document_access::{
+    add_doc_relationship, add_doc_relationships, add_policy, decide_doc_access,
+    delete_doc_relationship, document_acp_status, get_policy, has_doc_relationship,
+    list_doc_relationships, list_policies, own_documents, DOCUMENT_ACP_OFF,
+};
 pub use indexes::{
     add_encrypted_index, all_encrypted_indexes, create_index, delete_encrypted_index, delete_index,
     encrypted_indexes, list_all_indexes, list_indexes,
 };
 pub use lenses::{add_lens, list_lenses, set_migration};
+pub use node_access::{
+    add_collection_relationship, add_node_relationship, add_node_relationships,
+    change_source_permission, delete_collection_relationship, delete_node_relationship,
+    disable_node_acp, enable_node_acp, explain_node_acp, node_acp_owner, node_acp_status,
+    re_enable_node_acp, NODE_ACP_UNAVAILABLE,
+};
 
 use query::error::ErrorAnswer;
 

@@ -319,6 +319,7 @@ impl From<ErrorAnswer> for HttpError {
             AnswerKind::DocumentAlreadyExists => Self::DocumentAlreadyExists(message),
             AnswerKind::UnprocessableEntity => Self::UnprocessableEntity(message),
             AnswerKind::Internal => Self::Internal(message),
+            AnswerKind::NotImplemented => Self::NotImplemented(message),
             AnswerKind::ServiceUnavailable => Self::ServiceUnavailable(message),
             AnswerKind::StorageFull => Self::StorageFull(message),
         };
