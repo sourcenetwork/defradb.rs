@@ -569,6 +569,20 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         | DbError::UnsafePolicyTransition(_) => HttpError::UnprocessableEntity(message),
         DbError::DatabaseClosed | DbError::NetworkNotSet => HttpError::ServiceUnavailable(message),
         DbError::Query(source) => http_error_from_query_error(source),
+        DbError::BlobUpload(error) => match error {
+            db::write::blob_upload::BlobUploadError::NotFound(_) => HttpError::NotFound(message),
+            db::write::blob_upload::BlobUploadError::Committed(_)
+            | db::write::blob_upload::BlobUploadError::WrongStart { .. }
+            | db::write::blob_upload::BlobUploadError::Busy(_) => HttpError::Conflict(message),
+            db::write::blob_upload::BlobUploadError::TooMany(_) => {
+                HttpError::ServiceUnavailable(message)
+            }
+            db::write::blob_upload::BlobUploadError::OverSize { .. }
+            | db::write::blob_upload::BlobUploadError::Incomplete { .. }
+            | db::write::blob_upload::BlobUploadError::NotBlob { .. } => {
+                HttpError::BadRequest(message)
+            }
+        },
         DbError::Other(message) | DbError::Acp(message) | DbError::Lens(message) => {
             http_error_from_backend_message(message.clone())
         }
