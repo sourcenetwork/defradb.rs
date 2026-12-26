@@ -14,6 +14,7 @@ mod blob_read;
 mod blob_round_trip;
 mod blob_sealed;
 mod blob_sealed_read;
+mod blob_writer;
 mod collision_code;
 mod conflict_reasons;
 mod counter_merges;

@@ -9,7 +9,7 @@
 use defra_core::blob::PieceKey;
 use defra_core::{BlobBody, BlobValue, RequestContext, SealRef};
 use document::{Document, NormalValue};
-use pieces::{PieceSizes, PieceWriter};
+use pieces::PieceSizes;
 use query::fetcher::BlobSource;
 use rapidhash::RapidHashSet;
 use schema::PieceSettings;
@@ -17,6 +17,7 @@ use schema::PieceSettings;
 use crate::block::builder::DocRef;
 use crate::collection::Collection;
 use crate::database::DB;
+use crate::write::blob_writer::BlobWriter;
 
 /// Whether `written` brings the bytes of a value `doc_id` has no pieces of its own
 /// for. Such a write is kept although the value is equal.
@@ -349,29 +350,22 @@ async fn cut(
     settings: Option<&PieceSettings>,
     bytes: &[u8],
 ) -> query::error::Result<pieces::ListRoot> {
-    let sizes = sizes(settings)?;
     let mut writer =
-        PieceWriter::with_sizes(sizes, Vec::new()).map_err(query::error::QueryError::BlobCut)?;
-    writer
-        .write(bytes)
-        .map_err(query::error::QueryError::BlobCut)?;
-    let (_, _, list, pieces) = writer
-        .finish_with_sink()
-        .map_err(query::error::QueryError::BlobCut)?;
-    for piece in &pieces {
-        db.piece_store()
-            .put(piece.bytes())
-            .await
-            .map_err(|error| crate::error::storage_query_error(error.into(), "write blob piece"))?;
+        BlobWriter::new(db.piece_store().clone(), sizes(settings)?).map_err(cut_error)?;
+    writer.write(bytes).await.map_err(cut_error)?;
+    Ok(writer.finish().await.map_err(cut_error)?.root)
+}
+
+/// The cutter error is already a query error; a store error takes the put's context.
+fn cut_error(error: crate::error::Error) -> query::error::QueryError {
+    match error {
+        crate::error::Error::Query(error) => error,
+        error => crate::error::storage_query_error(error, "write blob piece"),
     }
-    let root = db.piece_store().put_list(&list).await.map_err(|error| {
-        crate::error::storage_query_error(error.into(), "write blob piece list")
-    })?;
-    Ok(root)
 }
 
 /// The cutter sizes a field's `@pieces` settings state, in bytes.
-fn sizes(settings: Option<&PieceSettings>) -> query::error::Result<PieceSizes> {
+pub(crate) fn sizes(settings: Option<&PieceSettings>) -> query::error::Result<PieceSizes> {
     let Some(settings) = settings else {
         return Ok(PieceSizes::DEFAULT);
     };

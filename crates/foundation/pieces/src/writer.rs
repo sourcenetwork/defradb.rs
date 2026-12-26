@@ -1,5 +1,7 @@
 //! The streaming writer: bytes in any slicing, finished pieces to a sink.
 
+use std::collections::VecDeque;
+
 use blake3::Hasher;
 
 use crate::cutter::{CutSpec, PieceCutter, PieceSizes};
@@ -18,6 +20,13 @@ pub trait PieceSink {
 impl PieceSink for Vec<Piece> {
     fn put(&mut self, piece: &Piece) -> Result<()> {
         self.push(piece.clone());
+        Ok(())
+    }
+}
+
+impl PieceSink for VecDeque<Piece> {
+    fn put(&mut self, piece: &Piece) -> Result<()> {
+        self.push_back(piece.clone());
         Ok(())
     }
 }
@@ -55,6 +64,16 @@ where
     /// A writer cutting FastCDC version 1 between `sizes`, recording that cut.
     pub fn with_sizes(sizes: PieceSizes, sink: S) -> Result<Self> {
         Self::new(CutSpec::fastcdc_v1(sizes), sink)
+    }
+
+    /// The sink, so a caller can take the pieces it kept so far.
+    pub fn sink_mut(&mut self) -> &mut S {
+        &mut self.sink
+    }
+
+    /// How many bytes were fed so far, whether or not a piece holds them yet.
+    pub fn fed(&self) -> u64 {
+        self.fed
     }
 
     /// Adds `bytes` to the value's stream, handing over every piece they
