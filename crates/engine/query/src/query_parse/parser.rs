@@ -1329,68 +1329,14 @@ pub(super) fn parse_selection_set<'source>(
 
     for selection in &selection_set.items {
         match selection {
-            Selection::Field(field) => {
-                let field_name = field.name.clone();
-                let alias = field.alias.clone();
-
-                // Check if this is a BM25 full-text score field
-                if field_name == "BM25" {
-                    let fts = parse_bm25_field(field, variables)?;
-                    let fts = if let Some(ref a) = alias {
-                        fts.with_alias(a.clone())
-                    } else {
-                        fts
-                    };
-
-                    push_unique(&mut fields, &mut mapping, Requestable::FullTextSearch(fts));
-                    continue;
-                }
-
-                // Check if this is a _similarity field
-                if field_name == "SIMILARITY" {
-                    let similarity = parse_similarity_field(field, variables)?;
-                    let sim = if let Some(ref a) = alias {
-                        similarity.with_alias(a.clone())
-                    } else {
-                        similarity
-                    };
-
-                    push_unique(&mut fields, &mut mapping, Requestable::Similarity(sim));
-                    continue;
-                }
-
-                // Check if this is an aggregate field (_count, _sum, _avg, _min, _max)
-                if let Some(agg_type) = AggregateType::parse(&field_name) {
-                    let mut aggregate = parse_aggregate_field(field, agg_type, variables)?;
-
-                    // Set alias if provided
-                    if let Some(ref a) = alias {
-                        aggregate = aggregate.with_alias(a.clone());
-                    }
-
-                    push_unique(&mut fields, &mut mapping, Requestable::Aggregate(aggregate));
-                } else if let Some(blob) = parse_blob_field(field, variables)? {
-                    push_unique(&mut fields, &mut mapping, Requestable::Blob(Box::new(blob)));
-                } else if !field.selection_set.items.is_empty() {
-                    // This is a nested select (relation)
-                    let nested = parse_field_to_select(field, variables, fragments, visiting)?;
-
-                    push_unique(
-                        &mut fields,
-                        &mut mapping,
-                        Requestable::Select(Box::new(nested)),
-                    );
-                } else {
-                    // Simple field
-                    let select_field = if let Some(a) = alias {
-                        SelectField::with_alias(&field_name, a)
-                    } else {
-                        SelectField::new(&field_name)
-                    };
-
-                    push_unique(&mut fields, &mut mapping, Requestable::Field(select_field));
-                }
-            }
+            Selection::Field(field) => parse_field_into(
+                &mut fields,
+                &mut mapping,
+                field,
+                variables,
+                fragments,
+                visiting,
+            )?,
             Selection::FragmentSpread(spread) => {
                 // Check for circular fragment reference
                 if visiting.contains(&spread.fragment_name) {
@@ -1437,6 +1383,76 @@ pub(super) fn parse_selection_set<'source>(
     }
 
     Ok((fields, mapping))
+}
+
+/// Parse one field of a selection set into `fields` and `mapping`. Its frame stays
+/// out of [`parse_selection_set`], which recurses once per nested fragment.
+#[inline(never)]
+fn parse_field_into<'source>(
+    fields: &mut Vec<Requestable>,
+    mapping: &mut DocumentMapping,
+    field: &graphql_parser::query::Field<'source, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    fragments: &FragmentMap<'_, 'source>,
+    visiting: &mut FragmentPath,
+) -> Result<()> {
+    let field_name = field.name.clone();
+    let alias = field.alias.clone();
+
+    // Check if this is a BM25 full-text score field
+    if field_name == "BM25" {
+        let fts = parse_bm25_field(field, variables)?;
+        let fts = if let Some(ref a) = alias {
+            fts.with_alias(a.clone())
+        } else {
+            fts
+        };
+
+        push_unique(fields, mapping, Requestable::FullTextSearch(fts));
+        return Ok(());
+    }
+
+    // Check if this is a _similarity field
+    if field_name == "SIMILARITY" {
+        let similarity = parse_similarity_field(field, variables)?;
+        let sim = if let Some(ref a) = alias {
+            similarity.with_alias(a.clone())
+        } else {
+            similarity
+        };
+
+        push_unique(fields, mapping, Requestable::Similarity(sim));
+        return Ok(());
+    }
+
+    // Check if this is an aggregate field (_count, _sum, _avg, _min, _max)
+    if let Some(agg_type) = AggregateType::parse(&field_name) {
+        let mut aggregate = parse_aggregate_field(field, agg_type, variables)?;
+
+        // Set alias if provided
+        if let Some(ref a) = alias {
+            aggregate = aggregate.with_alias(a.clone());
+        }
+
+        push_unique(fields, mapping, Requestable::Aggregate(aggregate));
+    } else if let Some(blob) = parse_blob_field(field, variables)? {
+        push_unique(fields, mapping, Requestable::Blob(Box::new(blob)));
+    } else if !field.selection_set.items.is_empty() {
+        // This is a nested select (relation)
+        let nested = parse_field_to_select(field, variables, fragments, visiting)?;
+
+        push_unique(fields, mapping, Requestable::Select(Box::new(nested)));
+    } else {
+        // Simple field
+        let select_field = if let Some(a) = alias {
+            SelectField::with_alias(&field_name, a)
+        } else {
+            SelectField::new(&field_name)
+        };
+
+        push_unique(fields, mapping, Requestable::Field(select_field));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
