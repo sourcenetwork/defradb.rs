@@ -51,6 +51,7 @@ mod views;
 use caller::Caller;
 use owned::OwnedTxn;
 use peers::PeerTransactions;
+pub use peers::{DEFAULT_PEER_TRANSACTIONS, PEER_TRANSACTIONS_IN_ALL};
 
 /// Default max idle age for explicit HTTP transactions.
 pub const DEFAULT_TRANSACTION_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
@@ -160,7 +161,7 @@ impl DbTransactionRegistry {
             db,
             broadcaster,
             ownership: TxnOwnership::default(),
-            peers: PeerTransactions::new(),
+            peers: PeerTransactions::new(DEFAULT_PEER_TRANSACTIONS),
         }
     }
 
@@ -168,6 +169,13 @@ impl DbTransactionRegistry {
     /// says.
     pub fn with_ownership(mut self, ownership: TxnOwnership) -> Self {
         self.ownership = ownership;
+        self
+    }
+
+    /// This registry, letting each peer have `per_peer` transactions open at
+    /// once, in place of the default.
+    pub fn with_peer_transactions(mut self, per_peer: usize) -> Self {
+        self.peers = PeerTransactions::new(per_peer);
         self
     }
 

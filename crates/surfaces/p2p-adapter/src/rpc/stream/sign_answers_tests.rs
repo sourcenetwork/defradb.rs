@@ -24,6 +24,9 @@ enum Sent {
     Open,
     /// A wave was sent and is not open, and no number is recorded for it.
     Closed,
+    /// Wave number 1 of one block is open, and one more wave was sent that is
+    /// still owed an answer.
+    Owed,
 }
 
 /// What the caller sends.
@@ -49,6 +52,10 @@ impl StreamHandler for Counts {
         match self.sent {
             Sent::Open => seen.note_wave(1, 1),
             Sent::Closed => seen.waves.store(1, Ordering::Relaxed),
+            Sent::Owed => {
+                seen.note_wave(1, 1);
+                seen.waves.fetch_add(1, Ordering::Relaxed);
+            }
         }
         let start = SessionStart {
             query: String::new(),
@@ -69,11 +76,11 @@ impl StreamHandler for Counts {
 fn outcome_after(sent: Sent, messages: &[Message]) -> WriteOutcome {
     let run = edge::testing::edge().block_on(p2p::rt::time::timeout(LONG, async {
         let (outcomes, mut heard) = mpsc::channel(1);
-        let target = endpoint(vec![DefraRegistration {
-            protocol: DefraProtocol::RpcStream,
-            deadline: LONG,
-            handler: Arc::new(Counts { sent, outcomes }),
-        }])
+        let target = endpoint(vec![DefraRegistration::new(
+            DefraProtocol::RpcStream,
+            LONG,
+            Arc::new(Counts { sent, outcomes }),
+        )])
         .await;
         let addrs = target.listen_addresses().await.unwrap();
         let peer = target.local_peer_id().clone();
@@ -109,10 +116,16 @@ fn an_answer_the_core_takes_as_valid_leaves_the_write_possible() {
         outcome_after(Sent::Open, &[Answer(1, 1)]),
         WriteOutcome::Indeterminate
     );
-    // What follows the last answer is not an answer to anything.
+    // What follows the last answer is not an answer to anything: with a wave
+    // still owed, an empty answer after it would make the write look possible
+    // if it were counted.
     assert_eq!(
-        outcome_after(Sent::Open, &[Answer(1, 1), Answer(1, 0)]),
-        WriteOutcome::Indeterminate
+        outcome_after(Sent::Owed, &[Answer(1, 1)]),
+        WriteOutcome::Aborted
+    );
+    assert_eq!(
+        outcome_after(Sent::Owed, &[Answer(1, 1), Answer(1, 0)]),
+        WriteOutcome::Aborted
     );
 }
 

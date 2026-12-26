@@ -71,6 +71,12 @@ fn default_start_args() -> StartArgs {
         p2p_push_queue_capacity: None,
         p2p_push_queue_byte_capacity: None,
         p2p_max_active_pushes_per_peer: None,
+        p2p_rpc_max_calls_per_peer: None,
+        p2p_rpc_max_streams_per_peer: None,
+        p2p_rpc_max_transactions_per_peer: None,
+        p2p_rpc_max_signing_per_peer: None,
+        p2p_rpc_max_backups_per_peer: None,
+        p2p_rpc_max_list_items: None,
         max_merge_depth: None,
         query_timeout: None,
         no_compiled_queries: None,
@@ -241,6 +247,7 @@ fn test_a_relative_hub_ca_flag_resolves_against_the_rootdir() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.cli.pinc.rpc_limits")]
 fn test_apply_to_config_all_flags() {
     let mut config = Config::default();
     let args = StartArgs {
@@ -304,6 +311,12 @@ fn test_apply_to_config_all_flags() {
         p2p_push_queue_capacity: Some(48),
         p2p_push_queue_byte_capacity: Some(4096),
         p2p_max_active_pushes_per_peer: Some(3),
+        p2p_rpc_max_calls_per_peer: Some(12),
+        p2p_rpc_max_streams_per_peer: Some(6),
+        p2p_rpc_max_transactions_per_peer: Some(9),
+        p2p_rpc_max_signing_per_peer: Some(2),
+        p2p_rpc_max_backups_per_peer: Some(1),
+        p2p_rpc_max_list_items: Some(500),
         max_merge_depth: Some(2048),
         query_timeout: Some(45),
         no_compiled_queries: Some(true),
@@ -344,6 +357,12 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.net.p2p_push_queue_capacity, 48);
     assert_eq!(config.net.p2p_push_queue_byte_capacity, 4096);
     assert_eq!(config.net.p2p_max_active_pushes_per_peer, 3);
+    assert_eq!(config.net.p2p_rpc_max_calls_per_peer, 12);
+    assert_eq!(config.net.p2p_rpc_max_streams_per_peer, 6);
+    assert_eq!(config.net.p2p_rpc_max_transactions_per_peer, 9);
+    assert_eq!(config.net.p2p_rpc_max_signing_per_peer, 2);
+    assert_eq!(config.net.p2p_rpc_max_backups_per_peer, 1);
+    assert_eq!(config.net.p2p_rpc_max_list_items, 500);
     assert_eq!(config.datastore.max_merge_depth, 2048);
     assert_eq!(config.api.max_body_size, 1024);
     assert_eq!(config.api.max_schema_size, 2048);
@@ -533,6 +552,12 @@ const P2P_START_FLAGS: &[&str] = &[
     "p2p-push-queue-capacity",
     "p2p-push-queue-byte-capacity",
     "p2p-max-active-pushes-per-peer",
+    "p2p-rpc-max-calls-per-peer",
+    "p2p-rpc-max-streams-per-peer",
+    "p2p-rpc-max-transactions-per-peer",
+    "p2p-rpc-max-signing-per-peer",
+    "p2p-rpc-max-backups-per-peer",
+    "p2p-rpc-max-list-items",
 ];
 
 // Consumed by start/server_http.rs; limit and signing behavior is asserted in
@@ -717,6 +742,84 @@ fn the_completion_capacity_is_read_from_the_file_and_the_flag() {
     }
 }
 
+/// The limits a peer meets are read from `config.yaml` and from the flags,
+/// which win, each apart from the others.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.rpc_limits")]
+fn the_p2p_rpc_limits_are_read_from_the_file_and_the_flags_beat_it() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.yaml"),
+        "net:\n  p2p_rpc_max_calls_per_peer: 20\n  p2p_rpc_max_backups_per_peer: 1\n  p2p_rpc_max_list_items: 50\n",
+    )
+    .unwrap();
+    let rootdir = root.path().to_str().unwrap();
+    let flags = [
+        "--p2p-rpc-max-calls-per-peer",
+        "5",
+        "--p2p-rpc-max-list-items",
+        "7",
+    ];
+    for (flags, calls, backups, items) in [(&flags[..0], 20, 1, 50), (&flags[..], 5, 1, 7)] {
+        let args = ["defradb", "--rootdir", rootdir, "start"];
+        let cli = Cli::try_parse_from(args.iter().chain(flags)).unwrap();
+        let mut config = Config::load(&cli).unwrap();
+        let Command::Start(start) = &cli.command else {
+            panic!("expected start command");
+        };
+        start.apply_to_config(&mut config).unwrap();
+        let limits = config.net.rpc_limits();
+        assert_eq!(limits.calls_per_peer, calls);
+        assert_eq!(limits.backups_per_peer, backups);
+        assert_eq!(limits.max_list_items, items);
+        assert_eq!(limits.streams_per_peer, 16, "a limit nobody set moved");
+    }
+}
+
+/// Runs `defradb start --store memory` with `flags` on a fresh rootdir, which
+/// must exit before the node starts without writing anything under it, and
+/// returns what it printed.
+fn refused_start(flags: &[&str]) -> String {
+    use std::io::Read as _;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("node");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_defradb"))
+        .arg("--rootdir")
+        .arg(&root)
+        .args(["--url", "127.0.0.1:0", "start", "--store", "memory"])
+        .args(["--no-keyring"])
+        .args(flags)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run defradb start");
+    // The process's stderr closes when it exits: read it to the end on
+    // a thread, and stop the node if it is still running at the deadline.
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let (tell, told) = kovan_channel::bounded(1);
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        tell.send(text);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let printed = match told.recv_deadline(deadline) {
+        kovan_channel::RecvDeadline::Msg(printed) => printed,
+        _ => {
+            let _ = child.kill();
+            panic!("defradb start {flags:?} kept running");
+        }
+    };
+    let status = child.wait().expect("reap defradb start");
+    assert!(
+        !status.success(),
+        "defradb start {flags:?} started: {printed}"
+    );
+    assert!(!root.exists(), "a refused start wrote its rootdir");
+    printed
+}
+
 /// `defradb start --pinc-max-connections <n>` with `n` outside 1 to 65536
 /// exits before the node starts, with the config check's words, and writes
 /// nothing under its rootdir: the flag is checked once applied, as
@@ -724,46 +827,58 @@ fn the_completion_capacity_is_read_from_the_file_and_the_flag() {
 #[test]
 #[mantra_macros::req_test("defra.cli.pinc.max_connections")]
 fn start_refuses_a_connection_limit_flag_pinc_cannot_run() {
-    use std::io::Read as _;
     for limit in ["0", "65537"] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("node");
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_defradb"))
-            .arg("--rootdir")
-            .arg(&root)
-            .args(["--url", "127.0.0.1:0", "start", "--store", "memory"])
-            .args(["--no-keyring", "--pinc-max-connections", limit])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("run defradb start");
-        // The process's stderr closes when it exits: read it to the end on
-        // a thread, and stop the node if it is still running at the deadline.
-        let mut stderr = child.stderr.take().expect("piped stderr");
-        let (tell, told) = kovan_channel::bounded(1);
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stderr.read_to_string(&mut text);
-            tell.send(text);
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let printed = match told.recv_deadline(deadline) {
-            kovan_channel::RecvDeadline::Msg(printed) => printed,
-            _ => {
-                let _ = child.kill();
-                panic!("defradb start --pinc-max-connections {limit} kept running");
-            }
-        };
-        let status = child.wait().expect("reap defradb start");
-        assert!(
-            !status.success(),
-            "--pinc-max-connections {limit} started: {printed}"
-        );
+        let printed = refused_start(&["--pinc-max-connections", limit]);
         let refused = format!(
             "invalid config: the pinc connection limit must be between 1 and 65536, not {limit}"
         );
         assert!(printed.contains(&refused), "{printed}");
-        assert!(!root.exists(), "a refused start wrote its rootdir");
+    }
+}
+
+/// A limit a peer meets that is 0, or above the total for all peers, exits
+/// before the node starts and names the key.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.rpc_limits")]
+fn start_refuses_a_p2p_rpc_limit_it_cannot_run() {
+    let printed = refused_start(&["--p2p-rpc-max-list-items", "0"]);
+    assert!(
+        printed.contains("p2p_rpc_max_list_items is 0: it must be at least 1"),
+        "{printed}"
+    );
+    let printed = refused_start(&["--p2p-rpc-max-backups-per-peer", "9"]);
+    assert!(
+        printed.contains("p2p_rpc_max_backups_per_peer is 9, above the 8 backups"),
+        "{printed}"
+    );
+}
+
+/// A node built in code, not by `defradb start`, is refused limits it cannot
+/// run before its pool or its store opens: nothing is made under its rootdir.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.cli.pinc.rpc_limits")]
+async fn a_node_built_with_a_limit_it_cannot_run_is_refused_before_anything_opens() {
+    type Setting = fn(&mut Config);
+    for (set, key) in [
+        (
+            (|config: &mut Config| config.net.p2p_rpc_max_calls_per_peer = 0) as Setting,
+            "p2p_rpc_max_calls_per_peer is 0",
+        ),
+        (
+            |config: &mut Config| config.net.p2p_rpc_max_backups_per_peer = 9,
+            "p2p_rpc_max_backups_per_peer is 9",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            rootdir: root.path().to_path_buf(),
+            ..Default::default()
+        };
+        config.keyring.disabled = true;
+        set(&mut config);
+        let refused = cli::commands::Node::new(config, None, edge::testing::edge()).await;
+        let error = refused.err().expect("the node is refused");
+        assert!(error.to_string().contains(key), "{error}");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 }

@@ -26,6 +26,7 @@ use regolith::sync::OnceCell;
 use serde_bytes::ByteBuf;
 
 use super::{StreamOperation, WRITE_LIMIT};
+use crate::rpc::assembly::{Pieces, TooLong};
 use crate::rpc::client::{is_reset, CallError, RpcClient, LAST_READ};
 use crate::rpc::frame::{self, Call, Failure, FrameError, Reader, Reply, VERSION};
 use crate::rpc::sign_wire::{Ask, Signatures};
@@ -91,7 +92,7 @@ impl RpcClient {
         let told = OnceCell::new();
         let mut transport = Duplex::new(
             Box::pin(answers(send)),
-            Box::pin(replies(Reader::new(recv), &told)),
+            Box::pin(replies(Reader::new(recv), &told, self.max_answer)),
         );
         let limit = SESSION_TIMEOUT + SESSION_GRACE;
         let session = p2p::rt::time::timeout(limit, converse(&mut transport, signed, graph)).await;
@@ -131,6 +132,11 @@ impl RpcClient {
         match (told.get(), heard) {
             (Some(Told::Refused(failure)), _) => return Err(CallError::Refused(failure.clone())),
             (Some(Told::Busy), _) => return Err(self.busy()),
+            // The peer ran the write and sent its result: what the caller read
+            // of it is all that is lost.
+            (Some(Told::TooLong(reason)), _) => {
+                return Err(self.no_answer(reason, Some(WriteOutcome::Indeterminate)))
+            }
             // The result, taken as the session takes one: the peer ran the
             // write, so one that is not what was signed is at best undecided.
             (None, Some(response)) => {
@@ -156,6 +162,8 @@ impl RpcClient {
 enum Told {
     Refused(Failure),
     Busy,
+    /// The result went past the bound the caller holds.
+    TooLong(String),
 }
 
 /// What is known of a write the caller's graph is `signed` all of: with a block
@@ -208,6 +216,7 @@ enum Next {
 fn replies<'a>(
     reader: Reader,
     told: &'a OnceCell<Told>,
+    max_answer: usize,
 ) -> impl futures::Stream<Item = Result<ServerFrame, SessionFrameError>> + 'a {
     let first = Some(Next::Frame(reader, false));
     futures::stream::unfold(first, move |state| async move {
@@ -218,7 +227,7 @@ fn replies<'a>(
                 return None;
             }
         };
-        let frame = next_frame(&mut reader, told, started).await;
+        let frame = next_frame(&mut reader, told, started, max_answer).await;
         let next = match &frame {
             Ok(ServerFrame::Response(_)) => Some(Next::End(reader)),
             Ok(_) => Some(Next::Frame(reader, true)),
@@ -234,8 +243,9 @@ async fn next_frame(
     reader: &mut Reader,
     told: &OnceCell<Told>,
     mut started: bool,
+    max_answer: usize,
 ) -> Result<ServerFrame, SessionFrameError> {
-    let mut pieces: Option<Vec<u8>> = None;
+    let mut pieces: Option<Pieces> = None;
     loop {
         let reply = reader.read::<Reply>().await.map_err(|error| {
             note_busy(told, started, &error);
@@ -254,9 +264,24 @@ async fn next_frame(
                     blocks,
                 });
             }
-            (Reply::Ok(body), false) => return response(&body),
-            (Reply::Chunk(chunk), _) => pieces.get_or_insert_default().extend_from_slice(&chunk),
-            (Reply::End, true) => return response(&pieces.take().unwrap_or_default()),
+            (Reply::Ok(body), false) => {
+                if let Err(error) = TooLong::past(max_answer, body.len()) {
+                    let _ = told.set(Told::TooLong(error.to_string()));
+                    return Err(SessionFrameError::Protocol(error.to_string()));
+                }
+                return response(&body);
+            }
+            (Reply::Chunk(chunk), _) => {
+                let kept = pieces.get_or_insert_with(|| Pieces::new(max_answer));
+                if let Err(error) = kept.push(&chunk) {
+                    let _ = told.set(Told::TooLong(error.to_string()));
+                    return Err(SessionFrameError::Protocol(error.to_string()));
+                }
+            }
+            (Reply::End, true) => {
+                let whole = pieces.take().map(Pieces::into_bytes).unwrap_or_default();
+                return response(&whole);
+            }
             (Reply::Error(failure), false) => {
                 let message = failure.message.clone();
                 let _ = told.set(Told::Refused(failure));

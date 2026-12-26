@@ -245,7 +245,7 @@ fn an_incremental_export_onto_its_parent_restores_what_changed() {
             let directory = tempfile::tempdir().unwrap();
             let parent = directory.path().join("full.car");
             std::fs::write(&parent, &full).unwrap();
-            let body = chain_body(&parent).await;
+            let body = chain_body(&parent, serde_json::json!({}), 1).await;
             let mut chained = within(
                 "the export",
                 reading.export_backup_chain(pieces(&body, 100)),
@@ -311,18 +311,44 @@ async fn reading_without_permission(
     )
 }
 
-/// The body an incremental export on top of `parent` sends.
-async fn chain_body(parent: &std::path::Path) -> Vec<u8> {
+/// The body an incremental export of `request` on top of `parent` sends, with
+/// the parent named `names` times in its request.
+pub(super) async fn chain_body(
+    parent: &std::path::Path,
+    request: serde_json::Value,
+    names: usize,
+) -> Vec<u8> {
+    chain_body_of(parent, request, |headers| {
+        std::iter::repeat_n(headers, names).flatten().collect()
+    })
+    .await
+}
+
+/// The parent headers a chain request names, made from the ones its parent has.
+pub(super) trait ParentsOf:
+    FnOnce(Vec<db::backup::ParentHeader>) -> Vec<db::backup::ParentHeader>
+{
+}
+
+impl<Make> ParentsOf for Make where
+    Make: FnOnce(Vec<db::backup::ParentHeader>) -> Vec<db::backup::ParentHeader>
+{
+}
+
+/// The same, with the parent headers the request names as `parents` makes
+/// them from the one `parent` has.
+pub(super) async fn chain_body_of(
+    parent: &std::path::Path,
+    request: serde_json::Value,
+    parents: impl ParentsOf,
+) -> Vec<u8> {
     let chain = db::backup::read_chain(&[parent.to_path_buf()], None, None)
         .await
         .unwrap();
+    let headers = chain.headers.iter().map(db::backup::ParentHeader::from);
     let request = db::backup::ChainRequest {
-        request: serde_json::json!({}),
-        parents: chain
-            .headers
-            .iter()
-            .map(db::backup::ParentHeader::from)
-            .collect(),
+        request,
+        parents: parents(headers.collect()),
     };
     let mut spool = db::backup::ChainSpool::temp().await.unwrap();
     db::backup::write_request(&mut spool, &serde_json::to_vec(&request).unwrap())

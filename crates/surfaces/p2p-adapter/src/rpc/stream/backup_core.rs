@@ -2,6 +2,8 @@
 //! the core's import and the spool of a parent chain as places to put an
 //! upload's pieces, and the caller's messages as the pieces of an upload.
 
+use std::future::Future;
+
 use db::backup::{BackupStream, BackupUpload};
 use db::client::serve::{BackupLimits, ChainUpload, ExportRequest, SentChain, UploadCount};
 use defra_pinc::ProtocolRecvStream;
@@ -11,6 +13,7 @@ use query::txn::WriteOutcome;
 use super::backup_pump::{self, Lost, Piece, Pieces, Sink};
 use super::backup_wire::UPLOAD_MESSAGE;
 use crate::rpc::frame::{Failure, FrameError, Reader};
+use crate::rpc::places::Place;
 use crate::rpc::sign_wire::Ask;
 
 /// The core's export, as the pieces of the file.
@@ -19,6 +22,32 @@ pub(super) struct Core(pub(super) BackupStream);
 impl Pieces for Core {
     async fn next(&mut self) -> Result<Option<Vec<u8>>, Failure> {
         self.0.next().await.map_err(of_db)
+    }
+}
+
+/// The pieces of an export and the place it holds among the node's backups.
+/// The place goes back with the pieces, the moment they are dropped, whatever
+/// the frame the export is writing then is waiting for.
+pub(super) struct Placed<P> {
+    pieces: P,
+    _place: Option<Place>,
+}
+
+impl<P> Placed<P> {
+    pub(super) fn new(pieces: P, place: Option<Place>) -> Self {
+        Self {
+            pieces,
+            _place: place,
+        }
+    }
+}
+
+impl<P> Pieces for Placed<P>
+where
+    P: Pieces,
+{
+    fn next(&mut self) -> impl Future<Output = Result<Option<Vec<u8>>, Failure>> + Send {
+        self.pieces.next()
     }
 }
 
@@ -79,8 +108,16 @@ impl Sink for ChainSink {
     type Done = (ExportRequest, SentChain);
     const CUTTABLE_FINISH: bool = true;
 
+    /// A chain past the bound on what the node spools is refused with 413 and
+    /// counted.
     async fn push(&mut self, bytes: Vec<u8>) -> Result<(), Failure> {
-        self.0.push(&bytes).await.map_err(Failure::from)
+        self.0.push(&bytes).await.map_err(|refusal| {
+            let failure = Failure::from(refusal);
+            if failure.status == 413 {
+                telemetry::record_p2p_rpc_spool_refused();
+            }
+            failure
+        })
     }
 
     async fn stopped(&mut self) -> Failure {

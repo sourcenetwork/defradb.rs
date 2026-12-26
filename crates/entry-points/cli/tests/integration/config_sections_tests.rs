@@ -322,6 +322,71 @@ fn test_net_config_validate_refuses_a_connection_limit_pinc_cannot_run() {
     }
 }
 
+/// A node whose operator sets nothing keeps the limits a node enforced before
+/// they were settings, so an upgrade changes nothing for it.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.rpc_limits")]
+fn test_net_config_p2p_rpc_limits_default_to_what_a_node_enforced_before() {
+    let config = NetConfig::default();
+    assert_eq!(config.p2p_rpc_max_calls_per_peer, 32);
+    assert_eq!(config.p2p_rpc_max_streams_per_peer, 16);
+    assert_eq!(config.p2p_rpc_max_transactions_per_peer, 32);
+    assert_eq!(config.p2p_rpc_max_signing_per_peer, 4);
+    assert_eq!(config.p2p_rpc_max_backups_per_peer, 2);
+    assert_eq!(config.p2p_rpc_max_list_items, 10_000);
+    assert!(config.validate().is_ok());
+
+    let from_file: NetConfig =
+        serde_saphyr::from_str("p2p_rpc_max_backups_per_peer: 1\n").expect("net config loads");
+    assert_eq!(from_file.p2p_rpc_max_backups_per_peer, 1);
+    assert_eq!(from_file.p2p_rpc_max_calls_per_peer, 32);
+}
+
+/// A limit that is 0 or above the total for all peers fails the config check
+/// with a text naming the key (and, above the total, the total), so a node
+/// never starts on a limit that means nothing.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.rpc_limits")]
+fn test_net_config_validate_refuses_p2p_rpc_limits_a_node_cannot_run() {
+    let refused = |config: NetConfig| match config.validate() {
+        Err(Error::InvalidConfig(message)) => message,
+        other => panic!("a limit a node cannot run passed: {other:?}"),
+    };
+    let zero = "is 0: it must be at least 1, and 0 does not mean no limit";
+    let message = refused(NetConfig {
+        p2p_rpc_max_calls_per_peer: 0,
+        ..Default::default()
+    });
+    assert_eq!(message, format!("p2p_rpc_max_calls_per_peer {zero}"));
+    let message = refused(NetConfig {
+        p2p_rpc_max_list_items: 0,
+        ..Default::default()
+    });
+    assert_eq!(message, format!("p2p_rpc_max_list_items {zero}"));
+    let message = refused(NetConfig {
+        p2p_rpc_max_backups_per_peer: 9,
+        ..Default::default()
+    });
+    assert_eq!(
+        message,
+        "p2p_rpc_max_backups_per_peer is 9, above the 8 backups all peers together may have at once"
+    );
+    let message = refused(NetConfig {
+        p2p_rpc_max_signing_per_peer: 33,
+        ..Default::default()
+    });
+    assert!(
+        message.starts_with("p2p_rpc_max_signing_per_peer is 33, above the 32 "),
+        "{message}"
+    );
+    let at_total = NetConfig {
+        p2p_rpc_max_backups_per_peer: 8,
+        p2p_rpc_max_calls_per_peer: 1024,
+        ..Default::default()
+    };
+    assert!(at_total.validate().is_ok());
+}
+
 #[test]
 fn test_net_config_validate_skipped_when_p2p_disabled() {
     let config = NetConfig {

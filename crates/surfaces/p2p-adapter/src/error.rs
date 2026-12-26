@@ -44,6 +44,11 @@ pub enum P2PError {
     #[error("invalid request: the governance sweep interval must be non-zero")]
     ZeroGovernanceSweepInterval,
 
+    /// The P2P RPC limits are not limits a node can run with.
+    #[cfg(feature = "pinc")]
+    #[error("invalid request: {0}")]
+    InvalidRpcLimits(#[from] crate::rpc::RpcLimitsError),
+
     #[error("not found: {0}")]
     NotFound(String),
 

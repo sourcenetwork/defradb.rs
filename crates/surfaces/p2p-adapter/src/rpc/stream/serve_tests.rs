@@ -86,11 +86,11 @@ impl StreamHandler for Delivers {
 }
 
 async fn opened(event: Option<&str>) -> Result<RpcSubscription, CallError> {
-    let target = endpoint(vec![DefraRegistration {
-        protocol: DefraProtocol::RpcStream,
-        deadline: Duration::from_secs(30),
-        handler: Arc::new(Delivers),
-    }])
+    let target = endpoint(vec![DefraRegistration::new(
+        DefraProtocol::RpcStream,
+        Duration::from_secs(30),
+        Arc::new(Delivers),
+    )])
     .await;
     let addrs = target.listen_addresses().await.unwrap();
     let peer = target.local_peer_id().clone();

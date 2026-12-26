@@ -175,8 +175,9 @@ pub(super) trait Out: Send {
 /// piece is seen, and the file's end is written only for a file the core said
 /// is whole and no end overtook.
 ///
-/// The core's export is dropped the moment the stream ends, before any
-/// refusal is written, and a frame a peer is slow to take does not hold it:
+/// The core's export, and with it the place it holds among the node's backups,
+/// is dropped the moment the stream ends, before any refusal is written, and a
+/// frame a peer is slow to take does not hold it:
 /// when the node stops or the caller leaves, the stream is dropped with the
 /// frame; an end with a reason lets the frame finish, so the refusal follows a
 /// whole frame.

@@ -288,6 +288,12 @@ pub struct PincConfig {
     /// Where each replicator add and removal waits between its durable write
     /// and its live apply; a test holds one change there.
     pub replicator_change_gate: Option<ReplicatorChangeGateHandle>,
+    /// What bounds a peer over the node API the endpoint serves: places for each
+    /// peer and the longest list a call may carry. Defaults to what a node
+    /// enforced before they were settings; `defradb start` sets them as
+    /// `net.p2p_rpc_max_*`. A zero, or a per-peer limit above its total for all
+    /// peers, fails the start.
+    pub rpc_limits: defra_p2p_adapter::rpc::RpcLimits,
 }
 
 /// An embedder's [`defra_p2p_adapter::ReplicatorChangeGate`], compared by
@@ -333,6 +339,7 @@ impl Default for PincConfig {
             load_persisted_collections: true,
             sync: SyncTuning::default(),
             replicator_change_gate: None,
+            rpc_limits: defra_p2p_adapter::rpc::RpcLimits::default(),
         }
     }
 }

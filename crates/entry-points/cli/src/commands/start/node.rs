@@ -273,6 +273,9 @@ impl Node {
         config.api.validate()?;
         #[cfg(feature = "postgres")]
         config.api.validate_pg_tls()?;
+        // What the node cannot run with is refused before anything opens, as
+        // `defradb start` refuses it, whoever builds the node.
+        config.net.validate()?;
         #[cfg(feature = "vera")]
         super::server_acp::require_vera_identity_key(&config, user_identity.as_deref())?;
         // Reject invalid TLS before starting stores or background tasks.

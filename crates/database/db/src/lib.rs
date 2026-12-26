@@ -145,8 +145,9 @@ pub use schema::CollectionSelector;
 pub use txn::commit_gate::{CommitGate, CommitWait};
 pub use txn::context::DbTransactionContext;
 pub use txn::registry::{
-    CleanupResult, DbTransactionRegistry, TxnOwnership, DEFAULT_TRANSACTION_CLEANUP_INTERVAL,
-    DEFAULT_TRANSACTION_IDLE_TIMEOUT,
+    CleanupResult, DbTransactionRegistry, TxnOwnership, DEFAULT_PEER_TRANSACTIONS,
+    DEFAULT_TRANSACTION_CLEANUP_INTERVAL, DEFAULT_TRANSACTION_IDLE_TIMEOUT,
+    PEER_TRANSACTIONS_IN_ALL,
 };
 pub use txn::DbTxn;
 pub use view::ops::is_refreshable_view;

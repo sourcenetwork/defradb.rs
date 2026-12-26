@@ -14,6 +14,8 @@ use storage::backends::DurabilityMode;
 use super::types::{
     AcpDocumentType, DatastoreType, KeyringBackend, LogFormat, LogLevel, LogOutput, StoreProfile,
 };
+use defra_p2p_adapter::rpc::RpcLimits;
+
 use crate::error::{Error, Result};
 
 /// Logging configuration
@@ -581,6 +583,34 @@ pub struct NetConfig {
     /// Max outbound push jobs concurrently in flight to one peer. Default: 4.
     #[serde(default = "default_max_active_pushes_per_peer")]
     pub p2p_max_active_pushes_per_peer: usize,
+    /// The most calls (`/defra/rpc/0.1`) one peer may have running on this node
+    /// over the P2P API, 1 to 1,024, the most all peers together may have.
+    /// Default: 32.
+    #[serde(default = "default_p2p_rpc_max_calls_per_peer")]
+    pub p2p_rpc_max_calls_per_peer: usize,
+    /// The most long-lived streams (`/defra/rpc-stream/0.1`: subscriptions, client
+    /// signing, block backups) one peer may hold open on this node, 1 to 1,024.
+    /// Default: 16.
+    #[serde(default = "default_p2p_rpc_max_streams_per_peer")]
+    pub p2p_rpc_max_streams_per_peer: usize,
+    /// The most transactions one peer may have open on this node over the P2P
+    /// API, whatever identities it acts as, 1 to 1,024. Default: 32.
+    #[serde(default = "default_p2p_rpc_max_transactions_per_peer")]
+    pub p2p_rpc_max_transactions_per_peer: usize,
+    /// The most client-signing sessions one peer may run on this node, 1 to 32.
+    /// Default: 4.
+    #[serde(default = "default_p2p_rpc_max_signing_per_peer")]
+    pub p2p_rpc_max_signing_per_peer: usize,
+    /// The most block exports, block imports and store backup creates one peer
+    /// may run at once on this node, 1 to 8, the most all peers together may
+    /// run. Default: 2.
+    #[serde(default = "default_p2p_rpc_max_backups_per_peer")]
+    pub p2p_rpc_max_backups_per_peer: usize,
+    /// The most items one call a peer makes over the P2P API may list: the names,
+    /// IDs and addresses it acts on. A call past it is refused with status 400.
+    /// At least 1. Default: 10,000.
+    #[serde(default = "default_p2p_rpc_max_list_items")]
+    pub p2p_rpc_max_list_items: usize,
 }
 
 fn default_pinc_max_connections() -> usize {
@@ -619,6 +649,24 @@ fn default_push_queue_byte_capacity() -> usize {
 fn default_max_active_pushes_per_peer() -> usize {
     p2p::sync::DEFAULT_MAX_ACTIVE_PUSHES_PER_PEER
 }
+fn default_p2p_rpc_max_calls_per_peer() -> usize {
+    RpcLimits::default().calls_per_peer
+}
+fn default_p2p_rpc_max_streams_per_peer() -> usize {
+    RpcLimits::default().streams_per_peer
+}
+fn default_p2p_rpc_max_transactions_per_peer() -> usize {
+    RpcLimits::default().transactions_per_peer
+}
+fn default_p2p_rpc_max_signing_per_peer() -> usize {
+    RpcLimits::default().signing_per_peer
+}
+fn default_p2p_rpc_max_backups_per_peer() -> usize {
+    RpcLimits::default().backups_per_peer
+}
+fn default_p2p_rpc_max_list_items() -> usize {
+    RpcLimits::default().max_list_items
+}
 impl Default for NetConfig {
     fn default() -> Self {
         Self {
@@ -643,6 +691,12 @@ impl Default for NetConfig {
             p2p_push_queue_capacity: default_push_queue_capacity(),
             p2p_push_queue_byte_capacity: default_push_queue_byte_capacity(),
             p2p_max_active_pushes_per_peer: default_max_active_pushes_per_peer(),
+            p2p_rpc_max_calls_per_peer: default_p2p_rpc_max_calls_per_peer(),
+            p2p_rpc_max_streams_per_peer: default_p2p_rpc_max_streams_per_peer(),
+            p2p_rpc_max_transactions_per_peer: default_p2p_rpc_max_transactions_per_peer(),
+            p2p_rpc_max_signing_per_peer: default_p2p_rpc_max_signing_per_peer(),
+            p2p_rpc_max_backups_per_peer: default_p2p_rpc_max_backups_per_peer(),
+            p2p_rpc_max_list_items: default_p2p_rpc_max_list_items(),
         }
     }
 }
@@ -683,7 +737,23 @@ impl NetConfig {
         }
         defra_pinc::PincEndpointConfig::check_max_connections(self.pinc_max_connections)
             .map_err(|e| Error::InvalidConfig(e.to_string()))?;
+        self.rpc_limits()
+            .validate()
+            .map_err(|e| Error::InvalidConfig(e.to_string()))?;
         Ok(())
+    }
+
+    /// What bounds a peer over the P2P API, as these settings give it.
+    pub fn rpc_limits(&self) -> RpcLimits {
+        RpcLimits {
+            calls_per_peer: self.p2p_rpc_max_calls_per_peer,
+            streams_per_peer: self.p2p_rpc_max_streams_per_peer,
+            transactions_per_peer: self.p2p_rpc_max_transactions_per_peer,
+            signing_per_peer: self.p2p_rpc_max_signing_per_peer,
+            backups_per_peer: self.p2p_rpc_max_backups_per_peer,
+            max_list_items: self.p2p_rpc_max_list_items,
+            ..RpcLimits::default()
+        }
     }
 }
 
