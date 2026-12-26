@@ -212,7 +212,7 @@ pub struct Server {
     p2p: Option<Arc<dyn P2POperations>>,
     manage: Option<Arc<dyn ManageRequester>>,
     client: Option<Arc<dyn db::Client>>,
-    storage_stats: Option<Arc<crate::handlers::storage_stats::StorageStatsScans>>,
+    storage_stats: Option<Arc<db::database::storage_stats::StorageStatsScans>>,
     nac: Option<Arc<dyn NodeAcpOperations>>,
     collection_management: bool,
     collection_lookup: Option<Arc<dyn CollectionLookup>>,
@@ -381,7 +381,7 @@ impl Server {
     /// Serve storage statistics from the node's open database.
     pub fn with_storage_stats(mut self, database: Arc<db::DB>) -> Self {
         self.storage_stats = Some(Arc::new(
-            crate::handlers::storage_stats::StorageStatsScans::new(database),
+            db::database::storage_stats::StorageStatsScans::of_database(&database),
         ));
         self
     }
@@ -439,8 +439,13 @@ impl Server {
     }
 
     /// Set the effective node configuration exposed by `/node/options`.
-    pub fn with_node_options(mut self, options: Map<String, serde_json::Value>) -> Self {
-        self.node_options = Some(Arc::new(options));
+    pub fn with_node_options(self, options: Map<String, serde_json::Value>) -> Self {
+        self.with_node_options_arc(Arc::new(options))
+    }
+
+    /// [`Self::with_node_options`] for options another server shares.
+    pub fn with_node_options_arc(mut self, options: Arc<Map<String, serde_json::Value>>) -> Self {
+        self.node_options = Some(options);
         self
     }
 

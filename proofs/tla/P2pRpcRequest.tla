@@ -35,11 +35,15 @@
 \*     (Resolve: the identity is the token's or no one's, with no signer) and
 \*     its run (Decide to Commit);
 \*   crates/surfaces/p2p-adapter/src/rpc/schema.rs run_schema, access.rs
-\*     run_access and rpc/network.rs run_network (the same run for the
-\*     collection, index, lens, view, access control and P2P network
-\*     operations: each calls the function
+\*     run_access, rpc/network.rs run_network and
+\*     crates/surfaces/p2p-adapter/src/rpc/node.rs run_node (the same run for
+\*     the collection, index, lens, view, access control, P2P network and
+\*     node operations: each calls the function
 \*     HTTP calls, which asks its permission in the transaction or read snapshot
-\*     of its own work, so the check does not rest on the serving rule alone);
+\*     of its own work, so the check does not rest on the serving rule alone.
+\*     The schema, storage statistics, dump and purge write nothing in the
+\*     store: run_node or the core asks their permission just before them,
+\*     which is the read Decide makes outside a transaction);
 \*   crates/building-blocks/identity/src/auth/authenticate.rs
 \*     authenticate_signing_key_only (Resolve: the rules of a bare token; the
 \*     HTTP check, authenticate, also takes BLS12-381 tokens, which the RPC refuses);

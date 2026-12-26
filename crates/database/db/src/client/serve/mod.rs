@@ -17,6 +17,7 @@ mod collections;
 mod document_access;
 mod indexes;
 mod lenses;
+mod node;
 mod node_access;
 
 pub use collections::{
@@ -34,6 +35,11 @@ pub use indexes::{
     encrypted_indexes, list_all_indexes, list_indexes,
 };
 pub use lenses::{add_lens, list_lenses, set_migration};
+pub use node::{
+    dump, key_type, node_identity, node_options, purge, schema, signed_block, storage_stats,
+    verify_batch, verify_block_signature, version, PurgeOperations, PurgeRefusal,
+    STORAGE_SCAN_RUNNING,
+};
 pub use node_access::{
     add_collection_relationship, add_node_relationship, add_node_relationships,
     change_source_permission, delete_collection_relationship, delete_node_relationship,

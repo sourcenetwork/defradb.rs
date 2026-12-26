@@ -3103,6 +3103,7 @@ dependencies = [
  "crypto",
  "datastore",
  "defra-core",
+ "defra-version",
  "document",
  "edge",
  "events",

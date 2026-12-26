@@ -4,6 +4,7 @@ use super::*;
 use defra_p2p_adapter::rpc::access::Access;
 use defra_p2p_adapter::rpc::frame::{Call, Failure, Operation, Reply, Truncation};
 use defra_p2p_adapter::rpc::network::NetworkOperation;
+use defra_p2p_adapter::rpc::node::NodeOperation;
 use defra_p2p_adapter::rpc::{CallError, RpcClient};
 use defra_pinc::DefraProtocol;
 
@@ -208,6 +209,58 @@ fn network_operations() -> Vec<NetworkOperation> {
     listed
 }
 
+/// A block ID that names nothing, for an operation that takes one.
+pub(super) const NO_BLOCK: &str = "bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
+
+/// Every operation on the node itself, with arguments that pass the checks made
+/// before the core is reached; a new one does not compile until it is listed.
+pub(super) fn node_operations() -> Vec<NodeOperation> {
+    let listed = vec![
+        NodeOperation::Version,
+        NodeOperation::Schema,
+        NodeOperation::Options,
+        NodeOperation::Identity,
+        NodeOperation::StorageStats { versions: true },
+        NodeOperation::SignedBlock {
+            cid: NO_BLOCK.into(),
+        },
+        NodeOperation::VerifyBlockSignature {
+            cid: NO_BLOCK.into(),
+            public_key: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".into(),
+            key_type: Some("ed25519".into()),
+        },
+        NodeOperation::VerifyBatch(db::client::wire::BatchVerifyBody {
+            sig_type: "EdDSA".into(),
+            identity: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".into(),
+            value: vec![0; 64],
+            merkle_root: vec![0; 32],
+            cid_count: 1,
+            cids: vec![NO_BLOCK.into()],
+        }),
+        NodeOperation::StartBatch,
+        NodeOperation::SignBatch,
+        NodeOperation::Dump,
+        NodeOperation::Purge,
+    ];
+    for operation in &listed {
+        match operation {
+            NodeOperation::Version
+            | NodeOperation::Schema
+            | NodeOperation::Options
+            | NodeOperation::Identity
+            | NodeOperation::StorageStats { .. }
+            | NodeOperation::SignedBlock { .. }
+            | NodeOperation::VerifyBlockSignature { .. }
+            | NodeOperation::VerifyBatch(_)
+            | NodeOperation::StartBatch
+            | NodeOperation::SignBatch
+            | NodeOperation::Dump
+            | NodeOperation::Purge => {}
+        }
+    }
+    listed
+}
+
 /// Every operation, with arguments that pass the checks made before the core
 /// is reached; a new one does not compile until it is listed.
 pub(super) fn operations() -> Vec<Operation> {
@@ -311,10 +364,12 @@ pub(super) fn operations() -> Vec<Operation> {
     ];
     listed.extend(access_operations().into_iter().map(Operation::Access));
     listed.extend(network_operations().into_iter().map(Operation::Network));
+    listed.extend(node_operations().into_iter().map(Operation::Node));
     for operation in &listed {
         match operation {
             Operation::Access(_)
             | Operation::Network(_)
+            | Operation::Node(_)
             | Operation::Graphql { .. }
             | Operation::BeginTransaction { .. }
             | Operation::CommitTransaction

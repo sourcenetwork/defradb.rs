@@ -1,6 +1,8 @@
 //! Read-only logical byte accounting. Counts are not compressed disk usage.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use defra_core::{Block, CrdtDelta, Signature};
 use serde::Serialize;
@@ -60,6 +62,102 @@ impl DB {
         let result = collect(txn.as_ref(), count_versions).await;
         txn.discard();
         result
+    }
+
+    /// The slot the scans of this node's storage statistics run in, one at a
+    /// time.
+    pub fn storage_scan_slot(&self) -> &Arc<ScanSlot> {
+        &self.storage_scan_slot
+    }
+}
+
+/// Where a node's storage statistics scans run, one at a time.
+#[derive(Debug, Default)]
+pub struct ScanSlot {
+    running: AtomicBool,
+    refused: AtomicU64,
+}
+
+impl ScanSlot {
+    /// Claims the only scan slot, or counts a refusal while a scan holds it.
+    pub fn try_start(&self) -> Option<ScanGuard<'_>> {
+        match self
+            .running
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        {
+            Ok(_) => Some(ScanGuard(&self.running)),
+            Err(_) => {
+                let refused_total = self.refused.fetch_add(1, Ordering::Relaxed) + 1;
+                tracing::warn!(
+                    refused_total,
+                    "storage statistics scan refused while another runs"
+                );
+                None
+            }
+        }
+    }
+
+    /// How many scans were refused while another ran.
+    pub fn refused(&self) -> u64 {
+        self.refused.load(Ordering::Relaxed)
+    }
+}
+
+/// Releases the scan slot when the scan ends or its request is dropped.
+#[derive(Debug)]
+pub struct ScanGuard<'a>(&'a AtomicBool);
+
+impl Drop for ScanGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// What a scan of the node's storage statistics reads.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+pub trait StorageStatsSource: defra_core::thread_bounds::MaybeSendSync {
+    async fn storage_stats(&self, versions: bool) -> Result<StorageStats>;
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl StorageStatsSource for DB {
+    async fn storage_stats(&self, versions: bool) -> Result<StorageStats> {
+        DB::storage_stats(self, versions).await
+    }
+}
+
+/// The node's storage statistics source, scanned by one request at a time.
+pub struct StorageStatsScans {
+    source: Arc<dyn StorageStatsSource>,
+    slot: Arc<ScanSlot>,
+}
+
+impl StorageStatsScans {
+    /// A source with a slot of its own.
+    pub fn new(source: Arc<dyn StorageStatsSource>) -> Self {
+        Self {
+            source,
+            slot: Arc::default(),
+        }
+    }
+
+    /// The scans of `database`, in the one slot it owns, which every surface
+    /// of the node shares.
+    pub fn of_database(database: &Arc<DB>) -> Self {
+        Self {
+            source: database.clone(),
+            slot: database.storage_scan_slot().clone(),
+        }
+    }
+
+    /// Scans the source, or answers `None` while another scan holds the
+    /// slot. The slot is free again when the scan ends or its future is
+    /// dropped.
+    pub async fn try_scan(&self, versions: bool) -> Option<Result<StorageStats>> {
+        let _guard = self.slot.try_start()?;
+        Some(self.source.storage_stats(versions).await)
     }
 }
 

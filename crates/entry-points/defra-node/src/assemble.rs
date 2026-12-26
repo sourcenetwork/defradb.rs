@@ -715,6 +715,10 @@ where
     // resumed build holds the database until it stops.
     database.start_resumed_index_backfills();
 
+    // One gate for the node's HTTP API and its P2P RPC, so a purge from either
+    // reaches the same handler.
+    #[cfg(not(target_arch = "wasm32"))]
+    let purge = crate::purge::PurgeGate::new(extras.purge_handler, extras.development);
     #[cfg(feature = "p2p")]
     let mut application_topics = None;
     #[cfg(feature = "p2p")]
@@ -734,6 +738,18 @@ where
                 signed_writes_only: remote_acp,
                 collection_management: extras.collection_management,
                 query_limits,
+                // As the node's own HTTP server is given: no options.
+                node_options: None,
+                node_identity_did: node_identity_did.clone(),
+                purge: {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let gate: Option<
+                        Arc<dyn db::client::serve::PurgeOperations>,
+                    > = Some(purge.clone());
+                    #[cfg(target_arch = "wasm32")]
+                    let gate = None;
+                    gate
+                },
             })
             .await;
         // Only now, with NAC wired and the node able to serve them, does the
@@ -814,7 +830,7 @@ where
         #[cfg(feature = "p2p")]
         application_topics,
         #[cfg(not(target_arch = "wasm32"))]
-        purge: crate::purge::PurgeGate::new(extras.purge_handler, extras.development),
+        purge,
         #[cfg(not(target_arch = "wasm32"))]
         wipe_target: extras.wipe_target,
         shutdown_started: AtomicBool::new(false),

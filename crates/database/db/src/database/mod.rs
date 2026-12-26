@@ -396,6 +396,9 @@ pub struct DB {
     migration_generation: AtomicU64,
     /// Whether the database has been closed.
     closed: AtomicBool,
+    /// The one slot a storage statistics scan of this node runs in, whichever
+    /// surface asked for it.
+    storage_scan_slot: Arc<storage_stats::ScanSlot>,
     /// Set when the database starts to close, so work parked at a hook (an
     /// index build gate) stops waiting before the pool stops.
     closing: regolith::sync::Event,
@@ -657,6 +660,7 @@ impl DB {
             txn_id_counter: AtomicU64::new(0),
             migration_generation: AtomicU64::new(0),
             closed: AtomicBool::new(false),
+            storage_scan_slot: Arc::default(),
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
             owed: Default::default(),

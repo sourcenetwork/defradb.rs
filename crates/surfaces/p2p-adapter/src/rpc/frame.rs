@@ -11,6 +11,7 @@ use serde_bytes::ByteBuf;
 
 use super::access::Access;
 use super::network::NetworkOperation;
+use super::node::NodeOperation;
 
 /// The version of the messages this node speaks.
 pub const VERSION: u32 = 1;
@@ -179,6 +180,9 @@ pub enum Operation {
     Access(Access),
     /// The node's own P2P network: its peers, replicators and what it follows.
     Network(NetworkOperation),
+    /// The node itself: its version, schema, options and identity, storage
+    /// statistics, signed blocks, batch verification, dump and purge.
+    Node(NodeOperation),
 }
 
 /// Which documents a truncate removes. A filter that is null is a filter the
@@ -234,15 +238,17 @@ impl Operation {
             | Self::RefreshViews { .. }
             | Self::GcDownsampleHistories { .. }
             | Self::Access(_)
-            | Self::Network(_) => false,
+            | Self::Network(_)
+            | Self::Node(_) => false,
         }
     }
 
     /// Whether this operation may write blocks, which a node in Vera mode signs.
-    /// Access control and the state of the P2P network are kept outside them.
-    /// A sync stores blocks other nodes wrote, as they are.
+    /// Access control, the state of the P2P network and the node's own
+    /// operations are kept outside them. A sync stores blocks other nodes
+    /// wrote, as they are.
     pub(super) fn may_write_blocks(&self) -> bool {
-        !matches!(self, Self::Access(_) | Self::Network(_)) && self.may_write()
+        !matches!(self, Self::Access(_) | Self::Network(_) | Self::Node(_)) && self.may_write()
     }
 
     /// Whether losing the answer to this operation leaves something undecided.
@@ -258,6 +264,7 @@ impl Operation {
             }
             Self::Access(operation) => operation.may_write(),
             Self::Network(operation) => operation.may_write(),
+            Self::Node(operation) => operation.may_write(),
             Self::CommitTransaction
             | Self::AddCollection { .. }
             | Self::PatchCollections { .. }
