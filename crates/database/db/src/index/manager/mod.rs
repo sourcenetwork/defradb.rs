@@ -455,6 +455,12 @@ impl IndexManager {
                 fields.len()
             )));
         }
+        if fields[0].descending {
+            return Err(Error::Other(format!(
+                "vector index cannot have a direction. Field: {}",
+                fields[0].name
+            )));
+        }
         Ok(IndexKind::Vector(vector.normalized()))
     }
 
@@ -546,7 +552,10 @@ impl IndexManager {
             let errs = if restore {
                 vector.restore_errors(&name)
             } else {
-                vector.creation_errors(&name)
+                let mut errs = vector.creation_errors(&name);
+                // Declaring an index is the one moment a browser can still say no.
+                errs.extend(vector.browser_creation_errors(&name));
+                errs
             };
             if !errs.is_empty() {
                 return Err(Error::Other(errs.join("; ")));

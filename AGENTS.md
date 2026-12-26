@@ -437,6 +437,16 @@ that is correct but slower is not done.
   retries per layer, p50 and p99 at 1, 4, 16 and 64 writers on creates, shared updates and counters with indexes,
   plus allocations per operation. No change may raise the conflict rate or lower throughput.
 
+### Dependencies: upstream the change, bump the version
+
+- Never copy a dependency's source into this repository, under `vendor/` or anywhere else, and never point a path
+  dependency or a `[patch]` entry at a copy, not even temporarily. A copy misses upstream's fixes, its changes reach
+  nobody else, and its own tests stop running.
+- A dependency that lacks something gets it upstream: open the PR in its repository, with its tests, then bump the
+  version here once it is released. The work that needs it waits for that release, or for the pin below.
+- A git dependency on the upstream repository itself, pinned by `rev` or `tag`, is not a copy. It is for a change that
+  is in that repository and not yet released; the comment on a new pin says what removes it.
+
 ### Code shape
 
 - Trait bounds go in a `where` clause, on functions, impls, types and traits alike, never inline in the generic

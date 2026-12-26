@@ -175,13 +175,13 @@ async fn hosted_takeover_from(node: &HostedNode) -> TermChange {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
 async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_owed() {
-    replay_after_switch(false).await;
+    Box::pin(replay_after_switch(false)).await;
 }
 
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
 async fn a_hybrid_replay_waits_when_the_certified_cut_removed_its_binding() {
-    replay_after_switch(true).await;
+    Box::pin(replay_after_switch(true)).await;
 }
 
 async fn replay_after_switch(hybrid: bool) {
@@ -367,7 +367,7 @@ async fn replay_after_switch(hybrid: bool) {
         .await
         .expect("the laptop learns of the term")
         .expect("a certificate");
-    assert_eq!(certificate.change.term, 1);
+    assert_eq!(certificate.change().term, 1);
     let discarded = laptop.follow(certificate).await.expect("follow");
     assert!(!discarded.is_empty(), "the registration was voided");
     assert!(!laptop.is_active().await);

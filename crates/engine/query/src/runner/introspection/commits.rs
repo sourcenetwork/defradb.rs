@@ -3,16 +3,16 @@
 //! Supporting types for the Commit object and _commits query field,
 //! matching Go's commits.go type definitions.
 
-use async_graphql::dynamic::*;
-use async_graphql::Value as GqlValue;
+use super::schema_model::{
+    EnumDef as Enum, EnumValueDef as EnumItem, FieldDef as Field, InputObjectDef as InputObject,
+    InputValueDef as InputValue, ObjectDef as Object, TypeRef,
+};
 
 use super::descriptions as d;
 
 macro_rules! null_field {
     ($name:expr, $ty:expr) => {
-        Field::new($name, $ty, |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        })
+        Field::new($name, $ty)
     };
 }
 

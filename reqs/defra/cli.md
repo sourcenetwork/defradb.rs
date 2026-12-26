@@ -147,7 +147,7 @@ A `net.pinc_hubs` (`--pinc-hubs`) entry is `<peer id>@<ip>:<port>` for the hub's
 # `defra.cli.hub.members`: A hub admits only its listed members unless it is open
 
 - **Parents:** ["defra.cli.hub"]
-- **Scenarios:** ["net::hub_members::a_closed_hub_relays_only_between_its_members", "net::hub_members::members_replicate_a_document_through_a_closed_hub", "net::hub_members::a_closed_hub_carries_no_document_to_a_node_it_does_not_list", "net::hub_members::an_open_hub_carries_a_document_to_every_node", "net::hub_members::a_node_naming_only_a_hub_that_does_not_list_it_does_not_start", "hub::a_hub_member_that_is_not_a_peer_id_fails_the_start", "hub::an_open_hub_takes_no_member"]
+- **Scenarios:** ["net::hub_members::a_closed_hub_relays_only_between_its_members", "net::hub_members::members_replicate_a_document_through_a_closed_hub", "net::hub_members::a_closed_hub_carries_no_document_to_a_node_it_does_not_list", "net::hub_members::an_open_hub_carries_a_document_to_every_node", "net::hub_members::a_node_naming_only_a_hub_that_does_not_list_it_serves_local_queries", "hub::a_hub_member_that_is_not_a_peer_id_fails_the_start", "hub::an_open_hub_takes_no_member"]
 
 A hub is closed unless it runs with `--open`: it admits only the nodes listed with `--member <peer id>` (repeatable; the peer id is the part of a node's address before `@`). Every listed member that names the hub replicates through it as through an open hub. A closed hub with no member starts, admits no node, and logs one warning at start: `the pinc hub lists no member and is not open: it admits no peer; name members with --member, or run it with --open`. `--open` admits every node that reaches the hub. Hubs admitted every node before members existed, so a hub that is to keep doing that needs `--open`.
 
@@ -155,7 +155,7 @@ A node the hub does not list holds no session with it: the hub closes each sessi
 
 The hub counts each refusal per peer, for `defra.cli.hub.diagnostics` to serve. A refused session counts several times, once for each check pinc asks (protocol and direction), and again on each redial. It counts up to 1024 peers, and evicts none while it runs; refusals of any later peer are counted together.
 
-A topic join that no hub confirms fails after 12 s with `no pinc hub confirmed the join of <topic> within 12s: the hubs may be unreachable, or a closed hub may not list this node (peer id <node peer id>); if so, ask its operator to list it with --member, or run the hub with --open`. pinc 0.1.0 tells a node nothing when a hub refuses its hub session, and an unreachable hub, or one that never confirms joins, times out the same way, so the error names the possible causes instead of a particular hub. The node's KMS joins a topic when the node starts, so a node that names only hubs that refuse it does not start, and reports that error.
+A topic join that no hub confirms fails after 12 s with `no pinc hub confirmed the join of <topic> within 12s: the hubs may be unreachable, or a closed hub may not list this node (peer id <node peer id>); if so, ask its operator to list it with --member, or run the hub with --open`. An unreachable hub, or one that never confirms joins, times out the same way, so the error names the possible causes instead of a particular hub. A node that names only hubs that refuse it still starts and serves local queries. Its KMS retries unconfirmed topic joins in the background; startup does not grant access to the refusing hub.
 
 A `--member` that is not a peer id fails the start, exit code 1, before an address is printed, with `Error: P2P error: invalid configuration: invalid pinc hub member <value>: a node id is 64 lowercase hex characters`. `--open` with any `--member` exits 2 with clap's `error: the argument '--open' cannot be used with '--member <PEER_ID>'`.
 
@@ -173,6 +173,17 @@ A `--member` that is not a peer id fails the start, exit code 1, before an addre
 ```
 
 `open` is whether the hub runs with `--open`, `members` the number of distinct peers it lists with `--member` (ids naming one peer, repeated or in another case, count once; the `members` of its `pinc hub running` log line counts the same way), `refusals` each counted peer's refusals by peer id (`defra.cli.hub.members`), `uncounted_refusals` the refusals of the peers past `max_counted_peers`, together, and `carriers_opened` how many stream carriers its relay took, WebSocket or TCP, which is zero for a hub started without `--ws` or `--tcp` (`defra.cli.hub.ws`, `defra.cli.hub.tcp`). It is the only route: any other method on it, HEAD included, answers 405, and the hub reads no request body.
+
+# `defra.cli.client.url`: Client `--url` accepts an HTTP URL or a bare socket address
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["node::client_url::client_commands_accept_http_urls", "node::client_url::every_spelling_of_a_node_url_reaches_the_node_with_a_valid_token", "node::client_url::unsupported_schemes_are_refused_before_authentication", "node::client_url::a_managed_peer_identity_is_refused_over_remote_http", "node::client_url::a_named_identity_is_refused_over_remote_http", "client_tests::client_bare_address_loads_and_gets_http_scheme", "client_tests::a_client_url_replaces_the_configured_address", "client_tests::start_url_still_requires_a_socket_address"]
+
+`defradb --url <endpoint> client ...` accepts both `http://127.0.0.1:9185` and `127.0.0.1:9185`. A URL with a scheme is used as the client endpoint; a bare socket address gets `http://` unless TLS is configured, when it gets `https://`. Every other command, such as `defradb --url http://127.0.0.1:9185 start`, still requires a socket address and refuses the URL with `invalid API address 'http://127.0.0.1:9185': invalid socket address syntax`.
+
+Only `http` and `https` schemes are accepted, including when the input names a scheme without `//`. Any other scheme fails before authentication or networking with `unsupported URL scheme '<scheme>': expected http or https`. A scheme without a host is refused as an invalid URL. An endpoint containing a query or fragment fails before authentication with `query and fragment are not allowed in the endpoint`. Bare host names with numeric ports and bracketed IPv6 addresses remain supported. This URL support covers `--url` and its `DEFRA_API_ADDRESS` environment form on client commands; `api.address` in config.yaml remains a socket address, and a client command given `--url` does not read it.
+
+The client signs and sends the same normalized URL. Before loading an identity, the `--identity` of `client p2p manage` included, it refuses non-loopback HTTP with `identity requires HTTPS outside loopback`. Anonymous HTTP remains available. Embedded credentials fail with `endpoint credentials are not allowed` without echoing them.
 
 # `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
 

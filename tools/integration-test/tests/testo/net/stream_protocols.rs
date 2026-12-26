@@ -455,6 +455,27 @@ fn a_handler_past_its_deadline_is_cut_with_code_7() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.application_code")]
+fn a_handler_ends_a_stream_with_an_application_code() {
+    let reject = protocol("/test/reject/1", Handler::Reject);
+    TestCase::from_actions(vec![
+        serving("db0", vec![reject.clone()]),
+        serving("db1", Vec::new()),
+        fails(
+            OpenStream {
+                read: ReadMode::All,
+                ..open("db1", "db0", reject)
+            },
+            &format!(
+                "stream reset by the peer with code {}",
+                defra_pinc::APP_CODE_MIN + 1
+            ),
+        ),
+    ])
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.stream_protocols.stream_limit")]
 fn a_peer_cannot_open_more_streams_than_the_protocol_allows() {
     let limited = ProtocolSpec {

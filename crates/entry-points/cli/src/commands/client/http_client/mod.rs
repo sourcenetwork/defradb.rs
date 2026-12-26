@@ -12,6 +12,55 @@ use query::txn::WriteOutcome;
 
 use crate::error::{Error, Result};
 
+/// Refuse endpoints the HTTP connector cannot safely interpret before credentials exist.
+pub fn validate_endpoint(endpoint: &str) -> Result<()> {
+    client_endpoint(endpoint, false).map(|_| ())
+}
+
+pub(super) fn client_endpoint(endpoint: &str, authenticated: bool) -> Result<Url> {
+    let display = if endpoint.contains('@') {
+        "<redacted>"
+    } else {
+        endpoint
+    };
+    let parsed = Url::parse(endpoint)
+        .map_err(|error| Error::InvalidUrl(display.to_owned(), error.to_string()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(Error::InvalidUrl(
+            display.to_owned(),
+            format!(
+                "unsupported URL scheme '{}': expected http or https",
+                parsed.scheme()
+            ),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error::InvalidUrl(
+            "<redacted>".into(),
+            "endpoint credentials are not allowed".into(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(Error::InvalidUrl(
+            display.to_owned(),
+            "query and fragment are not allowed in the endpoint".into(),
+        ));
+    }
+    let loopback = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => return Err(Error::InvalidUrl(display.into(), "missing host".into())),
+    };
+    if authenticated && parsed.scheme() == "http" && !loopback {
+        return Err(Error::InvalidUrl(
+            display.into(),
+            "identity requires HTTPS outside loopback".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
 pub use defra_http::go_paths::{
     ACP_POLICY as GO_ACP_POLICY, VIEW_ADD as GO_VIEW_ADD, VIEW_REFRESH as GO_VIEW_REFRESH,
 };
@@ -35,7 +84,7 @@ mod view;
 
 pub use acp::{AcpAddPolicyRequest, AcpAddPolicyResponse, AcpPolicy, NacRelationshipRequest};
 pub use encrypted_index::EncryptedIndexInfo;
-pub use index::{IndexFieldInfo, IndexInfo};
+pub use index::{GoIndexDescription, GoListedIndex, IndexFieldInfo, IndexInfo};
 pub use p2p::{
     mint_manage_token, ManageQueryResultResponse, P2pReplicatorInfo, P2pReplicatorRequest,
 };
@@ -199,11 +248,8 @@ impl HttpClient {
     /// Uses a shared connection pool with configured timeouts for efficiency.
     /// Returns an error if the URL is invalid or the HTTP client fails to initialize.
     pub fn new(base_url: &str, edge: &edge::Edge) -> Result<Self> {
-        let normalized_url = base_url.trim_end_matches('/');
-
-        // Validate the URL format
-        Url::parse(normalized_url)
-            .map_err(|e| Error::InvalidUrl(normalized_url.to_string(), e.to_string()))?;
+        let endpoint = client_endpoint(base_url, false)?;
+        let normalized_url = endpoint.as_str().trim_end_matches('/');
 
         Ok(Self {
             client: get_shared_client(edge)?.clone(),
@@ -353,6 +399,22 @@ impl HttpClient {
             .await
     }
 
+    /// Execute a request in transaction `txn` (when given), with retry logic
+    /// for transient failures. The `x-defradb-tx` header is sent on every
+    /// attempt.
+    async fn send_with_retry_txn(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        txn: Option<&str>,
+    ) -> Result<Answer> {
+        let is_write = Self::is_write_method(method);
+        let commits = is_write && txn.is_none();
+        self.send_with_retries_txn(method, url, body, MAX_RETRIES, is_write, commits, txn)
+            .await
+    }
+
     /// Execute a request, retrying a transient failure at most `max_retries`
     /// times. `is_write` sends it under the write resend rule; `commits` says
     /// whether it may commit, so that a failure after it was sent is
@@ -367,7 +429,24 @@ impl HttpClient {
         is_write: bool,
         commits: bool,
     ) -> Result<Answer> {
-        self.send_with_retries_on(
+        self.send_with_retries_txn(method, url, body, max_retries, is_write, commits, None)
+            .await
+    }
+
+    /// [`Self::send_with_retries`] carrying the transaction header `txn` when
+    /// given.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_retries_txn(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        max_retries: u32,
+        is_write: bool,
+        commits: bool,
+        txn: Option<&str>,
+    ) -> Result<Answer> {
+        self.send_with_retries_on_txn(
             &self.client,
             method,
             url,
@@ -375,6 +454,7 @@ impl HttpClient {
             max_retries,
             is_write,
             commits,
+            txn,
         )
         .await
     }
@@ -390,6 +470,32 @@ impl HttpClient {
         max_retries: u32,
         is_write: bool,
         commits: bool,
+    ) -> Result<Answer> {
+        self.send_with_retries_on_txn(
+            client,
+            method,
+            url,
+            body,
+            max_retries,
+            is_write,
+            commits,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::send_with_retries_on`] carrying transaction header `txn`.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_retries_on_txn(
+        &self,
+        client: &Client,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        max_retries: u32,
+        is_write: bool,
+        commits: bool,
+        txn: Option<&str>,
     ) -> Result<Answer> {
         let mut last_error = None;
         let mut backoff_ms = INITIAL_BACKOFF_MS;
@@ -447,6 +553,11 @@ impl HttpClient {
                         method
                     )))
                 }
+            };
+
+            let request = match txn {
+                Some(id) => request.header("x-defradb-tx", id),
+                None => request,
             };
 
             match request.send().await {
@@ -698,6 +809,25 @@ impl HttpClient {
         T: DeserializeOwned,
     {
         let response = self.send_with_retry(method, url, body).await?;
+        if !response.status().is_success() {
+            return Err(Self::extract_error(response).await);
+        }
+        response.json().await
+    }
+
+    /// Like [`Self::request_json`], carrying the transaction header `txn`
+    /// when given.
+    async fn request_json_with_txn<T>(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        txn: Option<&str>,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        let response = self.send_with_retry_txn(method, url, body, txn).await?;
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);
         }

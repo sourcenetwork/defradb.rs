@@ -45,8 +45,9 @@ token clock-skew validity, DID-derivation determinism, schema update-immutabilit
 single-active-version invariant, blockstore cache↔storage coherence. (Full rows: `survey/INDEX.md` §2.)
 
 ### Out of scope — 28 crates
-Plumbing/glue with no novel modelable invariant; one-line rationale per crate in
-`survey/INDEX.md` §3 (cli, ffi, wasm, http-transport, storage-encoding-glue, …).
+Plumbing/glue with no novel modelable invariant (cli is glue apart from its
+client endpoint check, which the Client endpoint family models); one-line rationale per crate in
+`survey/INDEX.md` §3 (ffi, wasm, http-transport, storage-encoding-glue, …).
 
 ## Build / run everything
 
@@ -343,6 +344,22 @@ delivery, a fenced one or a replayed one, restart it on a new marker or a
 reconnect, or honor the stepped-back deadline.
 `RetrySchedule.Delivery` proves the restart's arithmetic in Lean. Time is
 abstract and which marker a bounded pass reaches first is out of scope.
+
+## Pinc dependency
+
+DefraDB patches `pinc` 0.1.0 via `vendor/pinc` to add `Identity::from_seed_alg`.
+These upstream proofs are pinned to the base revision in `vendor/pinc/.cargo_vcs_info.json`,
+not a proof of the local patch:
+[`Handshake.tla`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/Handshake.tla)
+with `Handshake_xbroken.cfg`, `Handshake_pskleak.cfg` and
+`Handshake_bothbroken.cfg`, [`TraceHandshake.tla`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/TraceHandshake.tla),
+[`CryptoIdentity.tla`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/CryptoIdentity.tla),
+and [`HandshakeHybrid.lean`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/lean/Pinc/HandshakeHybrid.lean).
+`PincHybridIdentity.tla` and `PincHybridIdentity.lean` therefore model
+DefraDB's checks around `pinc_crypto::verify_node` and `NodeId::matches`: exact
+lengths, mismatch-first binding, both hybrid signature halves, the `04.` plus
+64-hex node-id text, and legacy local-link/proof acceptance. Cryptographic
+primitive soundness and the pinned pinc handshake remain upstream boundaries.
 
 The adapter-owned `Ssi.tla` and `SsiRange.tla` families and their eight TLC
 configurations are retired. They modeled the removed `ConflictTracker`, including
