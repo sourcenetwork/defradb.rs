@@ -301,8 +301,14 @@ INV_NoAnonymous == holder # "anonymous"
 
 \* Promise 3: under Vera nobody reads the document before Vera holds it, but
 \* the creator the node admitted, while its create waits for Vera's answer.
+\* Consider the actor who archived the create before the provider answered.
+\* txn/context.rs, spared_by_owed_archive: an archive never overrides hidden.
+History(x) == x = holder /\ (Reads(x) \/ (Bug = "ArchiveOverridesRefusal" /\ reg = "rejected"))
+\* A staged parent may support a child only while visible to its creator.
+Vouches(x) == reg = "owed" /\ x = holder /\ (~hidden \/ Bug = "HiddenParentVouches")
+\* The same visibility bound applies to reads, archive history and parent evidence.
 INV_HiddenUntilRegistered ==
-    Remote => \A x \in People : Reads(x) =>
+    Remote => \A x \in People : (Reads(x) \/ History(x) \/ Vouches(x)) =>
         \/ reg = "held"
         \/ reg = "owed" /\ ~voided /\ ~rejected /\ x = holder /\ admitted
 

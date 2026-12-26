@@ -714,6 +714,9 @@ impl ExternalDocumentAcp {
                     .await?
                     .filter(|owed| self.same_actor(&owed.creator, actor))
                     .ok_or_else(|| Self::not_found(entry, actor))?;
+                if owed.create_refused() {
+                    return Ok(OwedOutcome::Owed(Box::new(registration_entry(owed, false))));
+                }
                 let authority = asked.command_authority(actor, owed.command())?;
                 // Kept as it was presented: only one of the two ways of
                 // presenting a delegation admits it.

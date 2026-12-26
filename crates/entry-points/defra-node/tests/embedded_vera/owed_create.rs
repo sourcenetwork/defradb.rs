@@ -84,9 +84,17 @@ fn a_creator_reads_its_gated_create_while_vera_is_owed_it() {
         assert_eq!(titles(node.execute_request(books(&owner)).await), ["Dune II"]);
         assert!(titles(node.execute_request(books(&stranger)).await).is_empty());
 
+        let changed = node.execute_request(
+            QueryRequest::new(format!(
+                r#"mutation {{ update_Book(docID: "{book}", input: {{title: "Dune III"}}) {{ _docID }} }}"#
+            )).with_identity(Some(owner.clone())),
+        ).await;
+        assert!(!changed.has_errors(), "{:?}", changed.errors);
+        assert_eq!(titles(node.execute_request(books(&owner)).await), ["Dune III"]);
+        assert!(titles(node.execute_request(books(&stranger)).await).is_empty());
         vera(&node).fail_submissions(false);
         eventually("the book is registered", nothing_owed).await;
-        assert_eq!(titles(node.execute_request(books(&owner)).await), ["Dune II"]);
+        assert_eq!(titles(node.execute_request(books(&owner)).await), ["Dune III"]);
         assert!(titles(node.execute_request(books(&stranger)).await).is_empty());
         node.shutdown().await.expect("shutdown");
     })

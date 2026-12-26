@@ -1263,6 +1263,38 @@ mod tests {
     }
 
     #[test]
+    fn fresh_authority_cannot_reopen_a_final_create_refusal() {
+        workers::block_on(async {
+            let provider = Arc::new(Gating::default());
+            let gate = ExternalDocumentAcp::new(
+                provider.clone(),
+                Arc::new(RegolithStore::in_memory().unwrap()),
+            );
+            let creator = Did::new("did:key:creator").unwrap();
+            let mut owed = PendingRegistration::new(creator.clone(), "policy", "users", "bae-1")
+                .gated(true)
+                .with_local_create(1)
+                .with_authority(Ok(OwedAuthority::NodeKey), false);
+            owed.refuse_create("collection denied create".into());
+            record(&gate, &owed).await;
+            let entry = crate::outbox::OwedRef::Registration {
+                policy_id: "policy".into(),
+                resource: "users".into(),
+                object: "bae-1".into(),
+            };
+            gate.reauthorize_owed(&creator, &entry).await.unwrap();
+            let pending = gate
+                .owed("policy", "users", "bae-1")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(pending.needs_create_cleanup());
+            assert!(provider.take_sent().is_empty());
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn a_refused_gated_document_stays_hidden_while_it_is_sent_again() {
         workers::block_on(async {
             for reauthorized in [false, true] {
@@ -1304,6 +1336,7 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 assert_eq!(staged.state, OwedState::Staged, "{reauthorized}");
+                assert!(!staged.vouches());
                 assert!(provider.take_sent().is_empty());
                 assert!(
                     !gate

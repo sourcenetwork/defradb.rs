@@ -284,6 +284,7 @@ impl PendingRegistration {
     /// document a peer sent.
     pub(crate) fn vouches(&self) -> bool {
         self.state == OwedState::Staged
+            && !self.hidden()
             && self.attempts == 0
             && self.authority.is_some()
             && self.replica_of.is_none()
