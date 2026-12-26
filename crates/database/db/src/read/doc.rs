@@ -96,6 +96,19 @@ impl DocFetcher for DbDocFetcher {
             .await
     }
 
+    async fn blob_local(
+        &self,
+        doc_id: &str,
+        source: &query::fetcher::BlobSource,
+    ) -> std::result::Result<bool, query::fetcher::BlobReadError> {
+        self.shared_txn()
+            .map_err(|error| {
+                query::fetcher::BlobReadError::Storage(storage::Error::Other(error.to_string()))
+            })?
+            .blob_local(doc_id, source)
+            .await
+    }
+
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;

@@ -451,6 +451,7 @@ fn stored_blob(field_json: &serde_json::Value, field_name: &str) -> crate::mappe
         match member_name {
             "hash" => blob = blob.with_hash(),
             "size" => blob = blob.with_size(),
+            "local" => blob = blob.with_local(),
             "bytes" => {
                 let slice = argument("offset")
                     .map(|offset| crate::mapper::BlobSlice::new(offset, argument("length")));

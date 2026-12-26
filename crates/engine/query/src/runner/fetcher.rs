@@ -117,6 +117,14 @@ impl DocFetcher for FetcherWrapper {
         self.get_fetcher().blob_bytes(request).await
     }
 
+    async fn blob_local(
+        &self,
+        doc_id: &str,
+        source: &crate::fetcher::BlobSource,
+    ) -> std::result::Result<bool, crate::fetcher::BlobReadError> {
+        self.get_fetcher().blob_local(doc_id, source).await
+    }
+
     async fn get_all(&self, collection_name: &str) -> Result<Vec<Document>> {
         self.get_fetcher()
             .get_all(collection_name)

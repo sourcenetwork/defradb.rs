@@ -316,6 +316,7 @@ pub struct BlobSelection {
     pub field: Field,
     pub hash: bool,
     pub size: bool,
+    pub local: bool,
     pub bytes: bool,
     pub slice: Option<BlobSlice>,
     /// The most bytes one response carries; `0` caps nothing.
@@ -328,6 +329,7 @@ impl BlobSelection {
             field,
             hash: false,
             size: false,
+            local: false,
             bytes: false,
             slice: None,
             cap: crate::limits::DEFAULT_MAX_BLOB_RESPONSE_BYTES,
@@ -341,6 +343,11 @@ impl BlobSelection {
 
     pub fn with_size(mut self) -> Self {
         self.size = true;
+        self
+    }
+
+    pub fn with_local(mut self) -> Self {
+        self.local = true;
         self
     }
 
@@ -362,6 +369,9 @@ impl BlobSelection {
         }
         if self.size {
             select.fields.push(Requestable::Field(Field::new("size")));
+        }
+        if self.local {
+            select.fields.push(Requestable::Field(Field::new("local")));
         }
         if self.bytes || self.slice.is_some() {
             select.fields.push(Requestable::Field(Field::new("bytes")));

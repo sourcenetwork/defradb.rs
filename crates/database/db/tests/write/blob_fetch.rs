@@ -31,7 +31,7 @@ async fn node() -> (Arc<DB>, Arc<dyn QueryExecutor>) {
 }
 
 /// Answers from the bytes the node still stores, as a peer would.
-struct FakePeer {
+pub(crate) struct FakePeer {
     db: Weak<DB>,
     has_it: AtomicBool,
     lists: AtomicUsize,
@@ -41,7 +41,7 @@ struct FakePeer {
 }
 
 impl FakePeer {
-    fn bound_to(db: &Arc<DB>, has_it: bool) -> Arc<Self> {
+    pub(crate) fn bound_to(db: &Arc<DB>, has_it: bool) -> Arc<Self> {
         let peer = Arc::new(Self {
             db: Arc::downgrade(db),
             has_it: AtomicBool::new(has_it),
@@ -54,7 +54,7 @@ impl FakePeer {
         peer
     }
 
-    fn brought(&self) -> (usize, usize) {
+    pub(crate) fn brought(&self) -> (usize, usize) {
         (
             self.lists.load(Ordering::SeqCst),
             self.pieces.load(Ordering::SeqCst),

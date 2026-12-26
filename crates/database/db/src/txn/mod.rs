@@ -709,6 +709,27 @@ impl DbTxn {
         crate::read::blob::owned_bytes(&systemstore, &pieces, request).await
     }
 
+    /// Whether `doc_id` has every piece of `source` here, by its own records.
+    pub(crate) async fn blob_local(
+        &self,
+        doc_id: &str,
+        source: &query::fetcher::BlobSource,
+    ) -> std::result::Result<bool, query::fetcher::BlobReadError> {
+        let Some(store) = self.store.as_ref() else {
+            return Err(query::fetcher::BlobReadError::Storage(
+                storage::Error::Other("this transaction cannot read Blob pieces".to_string()),
+            ));
+        };
+        let pieces = storage::stores::piece_store::PieceStore::from_dyn(
+            (**store).clone(),
+            storage::corekv::RetryOptions::new(1),
+        )?;
+        let systemstore = self.systemstore().map_err(|error| {
+            query::fetcher::BlobReadError::Storage(storage::Error::Other(error.to_string()))
+        })?;
+        crate::read::blob::holds_all(&systemstore, &pieces, source.root(), doc_id).await
+    }
+
     /// The CRDT types of the node whose store the transaction runs on.
     pub fn crdts(&self) -> &crdt::Crdts {
         &self.crdts

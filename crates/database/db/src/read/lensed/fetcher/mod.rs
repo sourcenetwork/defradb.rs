@@ -220,6 +220,19 @@ impl DocFetcher for LensedDocFetcher {
             .await
     }
 
+    async fn blob_local(
+        &self,
+        doc_id: &str,
+        source: &query::fetcher::BlobSource,
+    ) -> std::result::Result<bool, query::fetcher::BlobReadError> {
+        self.shared_txn()
+            .map_err(|error| {
+                query::fetcher::BlobReadError::Storage(storage::Error::Other(error.to_string()))
+            })?
+            .blob_local(doc_id, source)
+            .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn change_node_admin_relationship(
         &self,

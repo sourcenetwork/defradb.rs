@@ -1154,6 +1154,17 @@ pub trait DocFetcher: MaybeSendSync {
         )))
     }
 
+    /// Whether every piece of `source` is `doc_id`'s on this node.
+    async fn blob_local(
+        &self,
+        _doc_id: &str,
+        _source: &BlobSource,
+    ) -> std::result::Result<bool, BlobReadError> {
+        Err(BlobReadError::Storage(storage::Error::Other(
+            "this fetcher cannot read Blob pieces".to_string(),
+        )))
+    }
+
     /// Open a pull-based bounded raw index stream (matching index entries joined with raw
     /// storage blobs and late `_docID` resolution inside one snapshot).
     ///

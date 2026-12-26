@@ -45,6 +45,14 @@ impl DocFetcher for AutoCommitFetcher {
         crate::read::blob::committed_bytes(&self.db, request).await
     }
 
+    async fn blob_local(
+        &self,
+        doc_id: &str,
+        source: &query::fetcher::BlobSource,
+    ) -> std::result::Result<bool, query::fetcher::BlobReadError> {
+        crate::read::blob::committed_local(&self.db, doc_id, source).await
+    }
+
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,

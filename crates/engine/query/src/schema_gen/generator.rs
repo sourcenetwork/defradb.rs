@@ -328,6 +328,10 @@ pub fn generate_blob_type() -> GqlObjectType {
     GqlObjectType::new("Blob")
         .with_field(GqlField::new("hash", GqlType::non_null(GqlType::string())))
         .with_field(GqlField::new("size", GqlType::non_null(GqlType::int())))
+        .with_field(GqlField::new(
+            "local",
+            GqlType::non_null(GqlType::boolean()),
+        ))
         .with_field(
             GqlField::new("bytes", GqlType::string())
                 .with_arg(GqlArg::new("offset", GqlType::int()))
@@ -827,12 +831,12 @@ mod tests {
         assert_eq!(gql_type_array, GqlType::list(GqlType::named("User")));
     }
 
-    /// A Blob field is an object in SDL, so a client sees `{hash size bytes}`.
+    /// A Blob field is an object in SDL, so a client sees `{hash size local bytes}`.
     #[test]
     fn the_blob_type_is_the_object_a_blob_field_reads_as() {
         assert_eq!(
             generate_blob_type().to_sdl(),
-            "type Blob {\n  hash: String!\n  size: Int!\n  bytes(offset: Int, length: Int): String\n}"
+            "type Blob {\n  hash: String!\n  size: Int!\n  local: Boolean!\n  bytes(offset: Int, length: Int): String\n}"
         );
     }
 

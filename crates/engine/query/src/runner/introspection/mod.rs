@@ -834,11 +834,12 @@ mod tests {
                     .unwrap_or_else(|| panic!("Blob has no {name}"))
                     .clone()
             };
-            for member in ["hash", "size"] {
+            for member in ["hash", "size", "local"] {
                 assert_eq!(has(member)["type"]["kind"], "NON_NULL", "{member}");
             }
             assert_eq!(has("hash")["type"]["ofType"]["name"], "String");
             assert_eq!(has("size")["type"]["ofType"]["name"], "Int");
+            assert_eq!(has("local")["type"]["ofType"]["name"], "Boolean");
             assert_eq!(has("bytes")["type"]["name"], "String");
             let args: Vec<_> = has("bytes")["args"]
                 .as_array()

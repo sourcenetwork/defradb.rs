@@ -78,6 +78,24 @@ where
     }
 }
 
+/// Whether `doc_id` has every piece of `root` here, by its own records.
+pub(crate) async fn holds_all(
+    systemstore: &datastore::NamespaceView,
+    pieces: &PieceStore,
+    root: ListRoot,
+    doc_id: &str,
+) -> Result<bool, BlobReadError> {
+    match held_list(systemstore, pieces, root, doc_id, |stored| {
+        std::iter::once(0..stored).collect()
+    })
+    .await
+    {
+        Ok(_) => Ok(true),
+        Err(BlobReadError::NotHere(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// `request`'s bytes if `request.doc_id` owns the pieces of the value's root or
 /// fetched the pieces the range reads.
 pub(crate) async fn owned_bytes(
@@ -116,6 +134,26 @@ async fn lost(pieces: &PieceStore, request: &BlobRequest) -> Result<BlobReadErro
         }
     };
     Ok(BlobReadError::NotHere(missing))
+}
+
+/// [`holds_all`] against what has committed.
+pub(crate) async fn committed_local(
+    db: &DB,
+    doc_id: &str,
+    source: &query::fetcher::BlobSource,
+) -> Result<bool, BlobReadError> {
+    let txn = db
+        .new_txn(true)
+        .await
+        .map_err(|error| BlobReadError::Storage(storage::Error::Other(error.to_string())))?;
+    let result = match txn.systemstore() {
+        Ok(systemstore) => holds_all(&systemstore, db.piece_store(), source.root(), doc_id).await,
+        Err(error) => Err(BlobReadError::Storage(storage::Error::Other(
+            error.to_string(),
+        ))),
+    };
+    let _ = txn.discard();
+    result
 }
 
 /// `request`'s bytes against what has committed, with no transaction of its own.

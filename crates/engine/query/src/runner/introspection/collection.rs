@@ -458,6 +458,7 @@ pub(super) fn build_blob_type() -> Object {
         .description(d::BLOB_SCALAR)
         .field(Field::new("hash", TypeRef::named_nn("String")).description(d::BLOB_HASH))
         .field(Field::new("size", TypeRef::named_nn("Int")).description(d::BLOB_SIZE))
+        .field(Field::new("local", TypeRef::named_nn("Boolean")).description(d::BLOB_LOCAL))
         .field(
             Field::new("bytes", TypeRef::named("String"))
                 .description(d::BLOB_BYTES)

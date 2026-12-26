@@ -12,4 +12,4 @@ pub use mapping::{project_blob, project_blob_partial};
 pub use mapping::{BlobBytes, BlobRead, DocumentMapping, RenderKey, DOC_ID_FIELD_INDEX};
 
 pub(crate) use convert::{filter_mapping, matches_document_filter};
-pub(crate) use deferred_bytes::{fill, placeholder, slice_of};
+pub(crate) use deferred_bytes::{fill, local_of, local_placeholder, placeholder, slice_of};

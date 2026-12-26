@@ -28,6 +28,14 @@ impl DocFetcher for PreparationFetcher<'_> {
         self.base.blob_bytes(request).await
     }
 
+    async fn blob_local(
+        &self,
+        doc_id: &str,
+        source: &crate::fetcher::BlobSource,
+    ) -> std::result::Result<bool, crate::fetcher::BlobReadError> {
+        self.base.blob_local(doc_id, source).await
+    }
+
     async fn get_all(&self, collection: &str) -> Result<Vec<Document>> {
         let mut docs = self.base.get_all(collection).await?;
         for (name, id, projected) in self.documents {

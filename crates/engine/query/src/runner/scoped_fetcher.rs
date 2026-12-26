@@ -177,6 +177,14 @@ impl DocFetcher for ScopedFetcher {
         self.inner.blob_bytes(request).await
     }
 
+    async fn blob_local(
+        &self,
+        doc_id: &str,
+        source: &crate::fetcher::BlobSource,
+    ) -> std::result::Result<bool, crate::fetcher::BlobReadError> {
+        self.inner.blob_local(doc_id, source).await
+    }
+
     async fn change_node_admin_relationship(
         &self,
         provider: Arc<dyn acp::DocumentACP>,
