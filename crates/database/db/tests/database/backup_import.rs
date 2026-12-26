@@ -898,6 +898,12 @@ fn an_aborted_import_settles_completed_spans_and_leaves_the_archive_unrecorded()
         let (target, target_runner) = users().await;
         let mut upload = db::backup::import_backup(&target).await.unwrap();
         upload.push(prefix).await.unwrap();
+        // An abort drops the chunks still queued, so the prefix must be done:
+        // one more push than the queue holds returns only once the task has
+        // come back for the chunk after the prefix.
+        for _ in 0..=db::backup::UPLOAD_FRAMES {
+            upload.push(Vec::new()).await.unwrap();
+        }
         upload.abort().await;
 
         let settled = run(&target_runner, "query { User { name } }".into()).await;

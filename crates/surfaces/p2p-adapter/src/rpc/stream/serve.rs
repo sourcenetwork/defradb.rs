@@ -15,6 +15,7 @@ use query::txn::WriteOutcome;
 use regolith::sync::OnceCell;
 use serde::Serialize;
 
+use super::backup_serve;
 use super::ending::{ends, TOKEN_EXPIRED};
 use super::open::{Entry, Opened, Watch};
 use super::sign_serve;
@@ -125,6 +126,15 @@ async fn serve(
                 Ok(session) => sign_serve::run(edge, send, recv, session).await,
                 Err(failure) => refuse(edge, send, unrun(failure, true)).await,
             }
+        }
+        Entry::Backup(operation) => {
+            let call = Call {
+                version,
+                token,
+                txn,
+                operation,
+            };
+            backup_serve::run(service, edge, peer, call, send, recv).await
         }
         Entry::Watch(operation) => {
             let call = Call {

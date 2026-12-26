@@ -13,13 +13,22 @@
     )
 )]
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+mod backup;
 mod collections;
 mod document_access;
 mod indexes;
 mod lenses;
 mod node;
 mod node_access;
+#[cfg(not(target_arch = "wasm32"))]
+mod store_backups;
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+pub use backup::{
+    export_options, upload_failed, BackupLimits, ChainUpload, ExportRequest, SentChain,
+    UploadCount, MAX_EXPORT_COLLECTIONS,
+};
 pub use collections::{
     collection_exists, delete_collection_versions, delete_collections, get_collections,
     list_actions, patch_collections, prune_history, purge_documents, set_active_collection,
@@ -45,6 +54,11 @@ pub use node_access::{
     change_source_permission, delete_collection_relationship, delete_node_relationship,
     disable_node_acp, enable_node_acp, explain_node_acp, node_acp_owner, node_acp_status,
     re_enable_node_acp, NODE_ACP_UNAVAILABLE,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use store_backups::{
+    create_store_backup, list_store_backups, outside_a_transaction, purge_store_backups,
+    STORE_BACKUP_IN_TRANSACTION,
 };
 
 use query::error::ErrorAnswer;

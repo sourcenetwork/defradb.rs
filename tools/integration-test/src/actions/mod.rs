@@ -231,6 +231,8 @@ client_actions! {
         PeerPath,
         CallPeer,
         SignOnPeer,
+        ExportFromPeer,
+        ImportToPeer,
         SubscribePeer,
         ReadPeerStream,
         WaitForCliHubCarriers,

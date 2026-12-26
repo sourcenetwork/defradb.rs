@@ -15,7 +15,9 @@ What must never happen:
 * a message comes back different from the one sent;
 * a call says who the caller is beside its token: an extra field is refused, so
   nobody can write "identity" into a call and be believed;
-* a result sent in pieces, whose stream was cut, is taken for the whole one.
+* a result sent in pieces, whose stream was cut, is taken for the whole one;
+* an upload sent in pieces (a backup a peer imports, or the parent chain of an
+  incremental export), whose stream was cut, is taken for the whole one.
 
 The CBOR bytes of a value are serde's (`defra_core::cbor`). This proof models
 the value a message is written as, and takes serde's own round trip of that
@@ -36,7 +38,13 @@ by `crates/database/pinc/src/serve.rs` `admit`. A signing stream's waves and
 their answers are written and read by
 `crates/surfaces/p2p-adapter/src/rpc/stream/sign_transport.rs` `sink` and `inbound`
 (the target) and `crates/surfaces/p2p-adapter/src/rpc/stream/sign_client.rs`
-`client_sign` (the caller); its response is a result in pieces.
+`client_sign` (the caller); its response is a result in pieces. A backup's
+pieces are the same messages: an export's are replies
+(`crates/surfaces/p2p-adapter/src/rpc/stream/backup_pump.rs` `export`,
+read by `crates/surfaces/p2p-adapter/src/rpc/stream/backup_client.rs`
+`RpcExport::next`), and an upload's are the requester's messages, written by
+`backup_client.rs` `send_pieces` (as `backup_wire.rs` `Upload`) and read by
+`backup_core.rs` `Caller`.
 -/
 
 namespace P2pRpcFrame
@@ -688,6 +696,56 @@ theorem cut_result_is_none (ps : List (List Nat)) : collect (ps.map .chunk) = no
   -- one more piece changes nothing
   | cons p ps ih => simp [collect, ih]
 
+/-! ## 7b. An upload in pieces -/
+
+/-- The messages of an upload: each piece, then the end. -/
+def sendUpload (ps : List (List Nat)) : List Ask :=
+  -- the end comes last
+  ps.map .chunk ++ [.done]
+
+/-- Collect an upload: whole only once its end arrived. -/
+def collectAsk : List Ask → Option (List Nat)
+  -- the end: nothing more to add
+  | .done :: _ => some []
+  -- a piece: before what follows
+  | .chunk b :: rest => (collectAsk rest).map (b ++ ·)
+  -- the stream stopped, or something else came: no upload
+  | _ => none
+
+/-- Collecting what was sent gives the pieces put together. -/
+theorem collectAsk_sendUpload (ps : List (List Nat)) :
+    collectAsk (sendUpload ps) = some ps.flatten := by
+  -- one piece at a time
+  induction ps with
+  -- only the end: an empty upload
+  | nil => rfl
+  -- the first piece goes before the rest
+  | cons p ps ih =>
+    simp only [sendUpload, List.map_cons, List.cons_append, collectAsk] at ih ⊢
+    simp [ih]
+
+/-- An upload of any size arrives whole. -/
+theorem large_upload_arrives (size : Nat) (bs : List Nat) :
+    collectAsk (sendUpload (pieces size bs.length bs)) = some bs := by
+  -- collected, the pieces are put together, and that is the file
+  rw [collectAsk_sendUpload, pieces_join size bs.length bs (Nat.le_refl _)]
+
+/-- An upload cut before its end is no upload, never a shorter one: the target
+records nothing of it. -/
+theorem cut_upload_is_none (ps : List (List Nat)) : collectAsk (ps.map .chunk) = none := by
+  -- pieces alone never reach the end
+  induction ps with
+  -- nothing came: no upload
+  | nil => rfl
+  -- one more piece changes nothing
+  | cons p ps ih => simp [collectAsk, ih]
+
+/-- A signature message is no part of an upload: it ends it. -/
+theorem a_signature_is_no_upload_piece (s : Numbered) (rest : List Ask) :
+    collectAsk (.signatures s :: rest) = none := by
+  -- only a piece or the end is read
+  rfl
+
 /-! ## 8. RED: readers without a guard -/
 
 /-- RED: collect whatever came, end or not. -/
@@ -749,6 +807,22 @@ theorem neg_cut_wave_reads_as_shorter :
   -- two bytes, a cap of one: one byte arrives
   exact ⟨1, [1, 2], by decide, by decide⟩
 
+/-- RED: collect whatever of an upload came, end or not. -/
+def collectAskAnything : List Ask → List Nat
+  -- a piece, then the rest
+  | .chunk b :: rest => b ++ collectAskAnything rest
+  -- anything else ends it
+  | _ => []
+
+/-- RED: without waiting for the end, an upload that was cut passes for a whole, shorter
+file, which the target would record as imported. -/
+theorem neg_cut_upload_looks_whole :
+    ∃ whole cut, collectAskAnything cut ≠ whole ∧
+      cut <+: sendUpload (pieces 0 whole.length whole) ∧
+      collectAskAnything cut = [1] := by
+  -- two bytes were sent, one arrived
+  exact ⟨[1, 2], [.chunk [1]], by decide, ⟨[.chunk [2], .done], rfl⟩, rfl⟩
+
 end P2pRpcFrame
 
 #print axioms P2pRpcFrame.read4_prefix4
@@ -786,3 +860,8 @@ end P2pRpcFrame
 #print axioms P2pRpcFrame.signatures_are_no_reply
 #print axioms P2pRpcFrame.neg_unchecked_names_accept_foreign_wave_field
 #print axioms P2pRpcFrame.neg_cut_wave_reads_as_shorter
+#print axioms P2pRpcFrame.collectAsk_sendUpload
+#print axioms P2pRpcFrame.large_upload_arrives
+#print axioms P2pRpcFrame.cut_upload_is_none
+#print axioms P2pRpcFrame.a_signature_is_no_upload_piece
+#print axioms P2pRpcFrame.neg_cut_upload_looks_whole

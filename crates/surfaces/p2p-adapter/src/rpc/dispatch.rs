@@ -51,6 +51,8 @@ pub struct RpcService {
     pub node_identity_did: Option<String>,
     /// What a purge asks, the one the node's HTTP API asks.
     pub purge: Option<Arc<dyn db::client::serve::PurgeOperations>>,
+    /// What bounds a backup upload: the HTTP API's.
+    pub backup_limits: db::client::serve::BackupLimits,
 }
 
 /// Why a token was refused, in the words of its check.
@@ -273,6 +275,9 @@ impl RpcService {
                             }
                             Operation::Node(operation) => {
                                 service.run_node(&context, txn, operation).await
+                            }
+                            Operation::StoreBackup(operation) => {
+                                service.run_store_backup(&context, txn, operation).await
                             }
                             operation => service.run_schema(&context, txn, operation).await,
                         }

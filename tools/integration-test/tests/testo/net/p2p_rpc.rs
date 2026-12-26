@@ -14,10 +14,11 @@ use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
 
-const NAC_OFF: &str = "the node API is not served over P2P while node access control is off: \
+pub(super) const NAC_OFF: &str =
+    "the node API is not served over P2P while node access control is off: \
                        enable node access control on this node or start it in development mode";
-const OWNER: u64 = 2;
-const STRANGER: u64 = 3;
+pub(super) const OWNER: u64 = 2;
+pub(super) const STRANGER: u64 = 3;
 /// The target's own identity.
 const NODE: u64 = NODE_IDENTITY_BASE + 1;
 const READ: &str = "query { Users { name } }";
@@ -62,7 +63,7 @@ pub(super) fn nodes_with(development: bool, target: NewNode) -> Vec<Actions> {
 }
 
 /// The target, started again with node access control on for [`OWNER`].
-fn enable_nac() -> Vec<Actions> {
+pub(super) fn enable_nac() -> Vec<Actions> {
     vec![
         Close {
             keep_data: true,

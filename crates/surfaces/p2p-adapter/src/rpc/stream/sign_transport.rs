@@ -264,6 +264,10 @@ pub(super) fn inbound<'a>(
                     };
                     Some((Inbound::Signatures(answer), (reader, false)))
                 }
+                Ok(Ask::Chunk(_) | Ask::End) => Some((
+                    Inbound::Malformed("an upload message on a signing stream".into()),
+                    (reader, false),
+                )),
                 Err(FrameError::Codec(error)) => {
                     // The core refuses the session on it, so what follows
                     // answers nothing.

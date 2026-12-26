@@ -10,6 +10,7 @@ use futures::StreamExt;
 use p2p::transport::PeerId;
 use query::executor::QueryResponse;
 
+use super::backup_serve::Backup;
 use super::ending::TOKEN_EXPIRED;
 use super::peer::{NodeCollections, PeerEvents, PeerQueries};
 use super::sign_serve::{SignSession, Terms};
@@ -46,6 +47,7 @@ pub(super) enum Watch {
 pub(super) enum Entry {
     Watch(Watch),
     Sign(SessionStart),
+    Backup(Backup),
 }
 
 impl From<StreamOperation> for Entry {
@@ -74,6 +76,9 @@ impl From<StreamOperation> for Entry {
                 txn_id: None,
                 public_key_hex: public_key,
             }),
+            StreamOperation::BackupExport(request) => Self::Backup(Backup::Export(request.into())),
+            StreamOperation::BackupExportChain => Self::Backup(Backup::ExportChain),
+            StreamOperation::BackupImport { length } => Self::Backup(Backup::Import { length }),
         }
     }
 }
@@ -90,7 +95,7 @@ impl Opened {
 
 impl RpcService {
     /// Whether `peer` is served at all, which no call is read before.
-    async fn serves_peer(&self, peer: &PeerId) -> Result<(), Failure> {
+    pub(super) async fn serves_peer(&self, peer: &PeerId) -> Result<(), Failure> {
         self.database
             .require_node_acp(&RequestContext::default().with_remote_peer(peer.as_str()))
             .await
@@ -314,7 +319,7 @@ impl RpcService {
     }
 
     /// The serving rule again, and the token's end, read after listening.
-    async fn look(&self, context: &RequestContext) -> Result<(), Failure> {
+    pub(super) async fn look(&self, context: &RequestContext) -> Result<(), Failure> {
         self.database
             .require_node_acp(context)
             .await

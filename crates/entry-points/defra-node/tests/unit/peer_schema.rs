@@ -19,7 +19,7 @@ use defra_p2p_adapter::rpc::node::NodeOperation;
 fn runs_in_transaction(operation: &Operation) -> bool {
     match operation {
         Operation::Access(operation) => operation.runs_in_transaction(),
-        Operation::Network(_) | Operation::Node(_) => false,
+        Operation::Network(_) | Operation::Node(_) | Operation::StoreBackup(_) => false,
         Operation::CollectionExists { .. }
         | Operation::DeleteCollectionVersions { .. }
         | Operation::DeleteCollections { .. }
@@ -52,7 +52,7 @@ fn runs_in_transaction(operation: &Operation) -> bool {
     }
 }
 
-fn service(node: &Node) -> RpcService {
+pub(super) fn service(node: &Node) -> RpcService {
     RpcService {
         database: node.database().clone(),
         executor: node.runner().clone(),
@@ -69,6 +69,7 @@ fn service(node: &Node) -> RpcService {
         node_options: None,
         node_identity_did: None,
         purge: None,
+        backup_limits: db::client::serve::BackupLimits::default(),
     }
 }
 
@@ -85,7 +86,7 @@ fn needs_transaction(operation: &Operation) -> bool {
 
 /// What the core answers `operation` called as a peer, in the transaction
 /// `txn` names when it does.
-async fn run(
+pub(super) async fn run(
     service: &RpcService,
     operation: &Operation,
     txn: Option<String>,
@@ -255,6 +256,7 @@ fn permission(operation: &Operation) -> Option<&'static str> {
         Operation::AddView { .. } => Some("add-view"),
         Operation::RefreshViews { .. } => Some("refresh-view"),
         Operation::GcDownsampleHistories { .. } => Some("gc-view"),
+        Operation::StoreBackup(_) => Some("backup-store"),
     }
 }
 
@@ -511,6 +513,7 @@ fn a_node_in_vera_mode_refuses_every_schema_operation_that_writes() {
                         | Operation::Access(_)
                         | Operation::Network(_)
                         | Operation::Node(_)
+                        | Operation::StoreBackup(_)
                 );
                 let refused = Failure {
                     outcome: Some(WriteOutcome::Aborted),
