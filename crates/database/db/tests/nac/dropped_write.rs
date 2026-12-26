@@ -27,13 +27,45 @@ struct StallingReloadStore {
     inner: Arc<dyn ZanzibarStore>,
     armed: Arc<AtomicBool>,
     stalled: Arc<AtomicBool>,
+    /// Stall already where the committed write would return to the manager.
+    before_return: bool,
 }
 
 impl StallingReloadStore {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(PersistentZanzibarStore::from_store(Arc::new(
+                RegolithStore::in_memory().unwrap(),
+            ))),
+            armed: Arc::new(AtomicBool::new(false)),
+            stalled: Arc::new(AtomicBool::new(false)),
+            before_return: false,
+        }
+    }
+
     async fn stall(&self) {
         if self.stalled.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
+    }
+}
+
+/// A scope whose commit lands and never returns.
+struct StallingScope {
+    inner: Box<dyn ZanzibarScope>,
+    stalled: Arc<AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl ZanzibarScope for StallingScope {
+    fn store(&self) -> Arc<dyn ZanzibarStore> {
+        self.inner.store()
+    }
+
+    async fn commit(self: Box<Self>) -> Result<()> {
+        self.inner.commit().await?;
+        self.stalled.store(true, Ordering::SeqCst);
+        std::future::pending().await
     }
 }
 
@@ -44,7 +76,14 @@ impl ZanzibarStore for StallingReloadStore {
     }
 
     async fn begin_scope(&self, readonly: bool) -> Result<Option<Box<dyn ZanzibarScope>>> {
-        self.inner.begin_scope(readonly).await
+        let scope = self.inner.begin_scope(readonly).await?;
+        if !self.before_return || !self.armed.load(Ordering::SeqCst) {
+            return Ok(scope);
+        }
+        Ok(scope.map(|inner| {
+            let stalled = self.stalled.clone();
+            Box::new(StallingScope { inner, stalled }) as Box<dyn ZanzibarScope>
+        }))
     }
 
     async fn transact(
@@ -55,6 +94,9 @@ impl ZanzibarStore for StallingReloadStore {
         let outcome = self.inner.transact(max_attempts, attempt).await?;
         if self.armed.load(Ordering::SeqCst) {
             self.stalled.store(true, Ordering::SeqCst);
+            if self.before_return {
+                std::future::pending::<()>().await;
+            }
         }
         Ok(outcome)
     }
@@ -200,13 +242,7 @@ where
 #[test]
 fn a_revoke_dropped_after_its_commit_still_checks_the_edge() {
     workers::block_on(async {
-        let store = Arc::new(StallingReloadStore {
-            inner: Arc::new(PersistentZanzibarStore::from_store(Arc::new(
-                RegolithStore::in_memory().unwrap(),
-            ))),
-            armed: Arc::new(AtomicBool::new(false)),
-            stalled: Arc::new(AtomicBool::new(false)),
-        });
+        let store = Arc::new(StallingReloadStore::new());
         let armed = store.armed.clone();
         let stalled = store.stalled.clone();
         let nac = NacManager::new(store, NacConfig::new());
@@ -239,6 +275,145 @@ fn a_revoke_dropped_after_its_commit_still_checks_the_edge() {
             !allowed,
             "the revoke committed, so the stranger must not pass the edge on the snapshot from before it"
         );
+    })
+    .unwrap()
+}
+
+/// A stream that opens between the news of a disable and the snapshot built
+/// after it must see it, or nothing would ever end that stream.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.subscription.authorization")]
+fn whoever_looks_after_the_news_of_a_disable_sees_it() {
+    workers::block_on(async {
+        let store = Arc::new(StallingReloadStore::new());
+        let armed = store.armed.clone();
+        let nac = NacManager::new(store, NacConfig::new());
+        nac.initialize(None).await.unwrap();
+        nac.enable(&did(OWNER)).await.unwrap();
+        let watch = nac.watch().unwrap();
+        let owner = owner();
+
+        armed.store(true, Ordering::SeqCst);
+        let mut disable = pin!(nac.disable_as(&owner));
+        std::future::poll_fn(|cx| {
+            assert!(
+                disable.as_mut().poll(cx).is_pending(),
+                "the store stalls the reload"
+            );
+            match watch.listener().off_count() {
+                0 => Poll::Pending,
+                _ => Poll::Ready(()),
+            }
+        })
+        .await;
+
+        let decided = nac
+            .decide_while_enabled(&did(OWNER), &[NodePermission::DocumentRead])
+            .await
+            .unwrap();
+        assert!(decided.is_none(), "{decided:?}");
+    })
+    .unwrap()
+}
+
+fn owner() -> db::NacCaller {
+    db::NacCaller {
+        identity: Some(did(OWNER)),
+        ..Default::default()
+    }
+}
+
+/// A change a test makes to a manager.
+trait Changes<Changing>: FnOnce(Arc<NacManager>) -> Changing {}
+
+impl<Change, Changing> Changes<Changing> for Change where Change: FnOnce(Arc<NacManager>) -> Changing
+{}
+
+/// A caller that gives up on a change after its commit does not take the news
+/// with it: whoever listens still learns that node access control went off.
+async fn told_although_dropped<Change, Changing>(change: Change)
+where
+    Change: Changes<Changing>,
+    Changing: Future,
+{
+    let store = Arc::new(StallingReloadStore {
+        before_return: true,
+        ..StallingReloadStore::new()
+    });
+    let (armed, stalled) = (store.armed.clone(), store.stalled.clone());
+    let nac = Arc::new(NacManager::new(store, NacConfig::new().with_dev_mode()));
+    nac.initialize(None).await.unwrap();
+    nac.enable(&did(OWNER)).await.unwrap();
+    let watch = nac.watch().unwrap();
+    let mut listener = watch.listener();
+    let opened_at = listener.off_count();
+
+    armed.store(true, Ordering::SeqCst);
+    drop_after_commit(change(nac), &stalled).await;
+
+    assert_eq!(watch.listener().off_count(), opened_at + 1);
+    let mut woken = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(pin!(&mut listener).poll(&mut woken).is_ready());
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.subscription.authorization")]
+fn a_disable_dropped_after_its_commit_is_still_told() {
+    workers::block_on(told_although_dropped(|nac| async move {
+        nac.disable_as(&owner()).await.unwrap();
+    }))
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.subscription.authorization")]
+fn a_purge_dropped_after_its_commit_is_still_told() {
+    workers::block_on(told_although_dropped(|nac| async move {
+        nac.purge(&did(OWNER)).await.unwrap();
+    }))
+    .unwrap()
+}
+
+/// Notes which edge snapshot was published when it is woken.
+struct SnapshotAtWake {
+    nac: Arc<NacManager>,
+    generation: std::sync::atomic::AtomicU64,
+}
+
+impl std::task::Wake for SnapshotAtWake {
+    fn wake(self: Arc<Self>) {
+        self.generation
+            .store(self.nac.edge_generation(), Ordering::SeqCst);
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.subscription.authorization")]
+fn the_old_snapshot_is_gone_before_anyone_is_told() {
+    workers::block_on(async {
+        let nac = Arc::new(NacManager::new(
+            Arc::new(StallingReloadStore::new()),
+            NacConfig::new(),
+        ));
+        nac.initialize(None).await.unwrap();
+        nac.enable(&did(OWNER)).await.unwrap();
+        let before = nac.edge_generation();
+        let probe = Arc::new(SnapshotAtWake {
+            nac: nac.clone(),
+            generation: 0.into(),
+        });
+        let watch = nac.watch().unwrap();
+        let mut listener = pin!(watch.listener());
+        let waker = std::task::Waker::from(probe.clone());
+        let mut context = std::task::Context::from_waker(&waker);
+        assert!(listener.as_mut().poll(&mut context).is_pending());
+
+        let went_off = watch.listener().off_count();
+        nac.disable_as(&owner()).await.unwrap();
+        assert_eq!(watch.listener().off_count(), went_off + 1, "told once");
+
+        let woken_at = probe.generation.load(Ordering::SeqCst);
+        assert!(woken_at > before, "woken at {woken_at}, not after {before}");
     })
     .unwrap()
 }

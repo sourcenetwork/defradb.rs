@@ -46,6 +46,14 @@ pub trait ZanzibarStore: MaybeSendSync {
         Ok(None)
     }
 
+    /// Register `work` to run once the transaction this store is bound to
+    /// commits, before the commit returns, and also when the caller is gone
+    /// by then. A store bound to none drops it: its caller runs the work
+    /// itself after the write.
+    async fn on_commit(&self, _work: CommitWork) -> Result<()> {
+        Ok(())
+    }
+
     async fn store_policy(&self, policy: &Policy) -> Result<()>;
 
     /// Replace the stored body of `policy`, under its ID, leaving every
@@ -181,6 +189,12 @@ pub trait ZanzibarScope: crate::thread_bounds::MaybeSend {
     fn store(&self) -> std::sync::Arc<dyn ZanzibarStore>;
     async fn commit(self: Box<Self>) -> Result<()>;
 }
+
+/// What runs once a commit stands ([`ZanzibarStore::on_commit`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub type CommitWork = Box<dyn FnOnce() + Send>;
+#[cfg(target_arch = "wasm32")]
+pub type CommitWork = Box<dyn FnOnce()>;
 
 /// What one try of [`ZanzibarStore::transact`] ends with, boxed so a store
 /// carries any caller's value or refusal.

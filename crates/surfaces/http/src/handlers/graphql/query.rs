@@ -24,22 +24,16 @@ where
     let opt: Option<String> = Option::deserialize(deserializer)?;
     Ok(opt.filter(|s| !s.is_empty()))
 }
-use db::stream::delivery::{self, DeliveryQuery, SubscriptionRequest};
-use defra_core::thread_bounds::MaybeBoxFuture;
-use query::subscription::{
-    selected_operation_is_subscription_with_limits, subscription_collection_filter,
-    subscription_collection_name_with_limits,
-};
+use db::stream::delivery::{self, SubscriptionRequest};
+use query::subscription::selected_operation_is_subscription_with_limits;
 pub(crate) use query::write_outcome::{graphql_is_write, mark_write_error_outcome};
 use query::{parse_request_with_limits, ParsedOperation};
 
 use crate::error::http_error_from_backend_message;
 use crate::error::{pool_failure, HttpError};
-use crate::handlers::delivery::sse;
+use crate::handlers::delivery::{sse, LookupCollections, SubscribedQueries};
 use crate::identity_extractor::ExtractIdentity;
-use crate::query_context::{
-    execute_in_txn_with_context, execute_with_context, execute_with_resolved_context,
-};
+use crate::query_context::{execute_in_txn_with_context, execute_with_context};
 use crate::router::AppState;
 
 use super::streamed::json_response;
@@ -404,11 +398,13 @@ async fn graphql_sse(
                 .and_then(|did| identity.context().bearer_token_for(did.as_str())),
         )
         .with_origin(identity.context().origin().map(str::to_owned));
-    let collection_id = subscription_collection_id(
-        &state,
+    let collections = state.collection_lookup.clone().map(LookupCollections);
+    let collection_id = delivery::subscription_collection_id(
+        collections.as_ref(),
         &request.query,
         request.variables.as_ref(),
         request.operation_name.as_deref(),
+        state.query_limits,
     )
     .await;
     let subscriber = SubscriptionRequest {
@@ -425,7 +421,7 @@ async fn graphql_sse(
     let subscription = event_bus.subscribe_closing_on_overflow(&[events::EventName::Update]);
     let closing = state.edge.closing();
     // Signing configuration is fixed; authorization is resolved for each event.
-    let queries = SubscriberQueries {
+    let queries = SubscribedQueries {
         signing_config: crate::query_context::resolve_signing_config(&state, &identity),
         acting_did,
         state,
@@ -437,64 +433,6 @@ async fn graphql_sse(
         closing,
         queries,
     ))))
-}
-
-/// The stable ID of the collection a subscription's plain root selection
-/// reads, resolved once when the stream opens, so the delivery skips another
-/// collection's update before its query. `None`, for every other shape, a
-/// view, or a name the lookup cannot resolve, skips nothing: a lookup that
-/// fails is traced, and the stream keeps every update rather than going
-/// silent.
-async fn subscription_collection_id(
-    state: &AppState,
-    query: &str,
-    variables: Option<&serde_json::Value>,
-    operation_name: Option<&str>,
-) -> Option<String> {
-    let name = subscription_collection_name_with_limits(
-        query,
-        variables,
-        operation_name,
-        state.query_limits,
-    )?;
-    match state
-        .collection_lookup
-        .as_ref()?
-        .find_collection_by_name(&name)
-        .await
-    {
-        Ok(found) => found.as_ref().and_then(subscription_collection_filter),
-        Err(error) => {
-            tracing::warn!(%error, %name, "GraphQL subscription could not resolve its collection; handling every update");
-            None
-        }
-    }
-}
-
-/// The queries a GraphQL subscription runs, in its subscriber's context.
-struct SubscriberQueries {
-    state: AppState,
-    identity: ExtractIdentity,
-    signing_config: Option<defra_core::signing::SigningConfig>,
-    acting_did: Option<String>,
-}
-
-impl DeliveryQuery for SubscriberQueries {
-    fn run(&self, request: QueryRequest) -> MaybeBoxFuture<'_, QueryResponse> {
-        Box::pin(async move {
-            let dac_bypass =
-                crate::query_context::resolve_dac_bypass(&self.state, &self.identity).await;
-            execute_with_resolved_context(
-                &self.state.edge,
-                self.state.executor.clone(),
-                request,
-                self.signing_config.clone(),
-                dac_bypass,
-                self.acting_did.clone(),
-            )
-            .await
-        })
-    }
 }
 
 #[cfg(test)]

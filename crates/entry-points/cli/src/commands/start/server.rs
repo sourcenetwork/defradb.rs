@@ -7,7 +7,7 @@ use tracing::info;
 
 use super::embedding_api_key;
 use super::node::{Node, ServerSetup};
-use super::server_http::HttpServerArgs;
+use super::server_http::{query_limits, HttpServerArgs};
 use crate::config::{AcpDocumentType, Config};
 use crate::error::{Error, Result};
 use identity::Identity;
@@ -328,6 +328,7 @@ impl Node {
                 client: client.clone(),
                 local_peer_id: p2p_setup.local_peer_id.clone(),
                 signed_writes_only: config.acp.document_type.is_vera(),
+                query_limits: query_limits(config),
             })
             .await;
         }

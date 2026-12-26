@@ -1,11 +1,13 @@
 //! Node Access Control state, factory and trait wiring.
 
 mod edge;
+mod news;
 pub(crate) use edge::EdgeRefreshOwed;
 pub mod error;
 pub mod factory;
 mod toggle;
 mod trait_impl;
+mod watch;
 mod write;
 
 pub use error::{Error, Result};
@@ -13,6 +15,7 @@ pub use factory::create_memory_nac_manager;
 #[cfg(not(target_arch = "wasm32"))]
 pub use factory::create_persistent_nac_manager;
 pub use toggle::NacCaller;
+pub use watch::{NacListener, NacWatch};
 pub use write::{
     NacChange, NacCollectionLookup, NacCollectionRelation, NacCollectionRelationshipRequest,
     NacRelation, NacRelationshipRequest, NacTarget,
@@ -96,6 +99,11 @@ pub struct SourcePermissionChange<'a> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
+    /// News of committed changes to node access control; `None` when this
+    /// provider cannot watch.
+    fn watch(&self) -> Option<NacWatch> {
+        None
+    }
     async fn initialize(&self, owner_identity: Option<&Did>) -> crate::Result<()>;
     async fn status(&self) -> NacStatus;
     async fn owner(&self) -> Option<Did>;
@@ -373,6 +381,9 @@ pub struct NacManager {
     transaction_store_bound: bool,
     /// The committed grants edge checks read; see [`edge`].
     edge: Arc<edge::EdgeGrants>,
+    /// News of committed changes to node access control. Scoped managers and
+    /// write attempts share none: only the outer manager tells.
+    watch: Option<NacWatch>,
 }
 
 impl NacManager {
@@ -384,6 +395,7 @@ impl NacManager {
             config,
             transaction_store_bound: false,
             edge: Arc::new(edge::EdgeGrants::new()),
+            watch: Some(NacWatch::new()),
         }
     }
 
@@ -395,6 +407,7 @@ impl NacManager {
             config,
             transaction_store_bound: true,
             edge: Arc::new(edge::EdgeGrants::new()),
+            watch: Some(NacWatch::new()),
         }
     }
 
@@ -408,7 +421,24 @@ impl NacManager {
             config: self.config.clone(),
             transaction_store_bound: self.transaction_store_bound,
             edge: Arc::new(edge::EdgeGrants::new()),
+            watch: None,
         }
+    }
+
+    /// News of committed changes to node access control, when this manager
+    /// is the outer one.
+    pub fn watch(&self) -> Option<NacWatch> {
+        self.watch.clone()
+    }
+
+    /// The news of one write to node access control, to tell once.
+    fn news(&self) -> news::News {
+        news::News::new(Arc::clone(&self.edge), self.watch.clone())
+    }
+
+    /// Tells listeners about a change this manager committed itself.
+    pub(super) fn tell(&self, went_off: bool) {
+        self.news().tell(went_off);
     }
 
     /// Initialize NAC from config and possibly enable it.
@@ -425,14 +455,16 @@ impl NacManager {
         // with.
         let owner = owner_identity.cloned();
         let configured = self
-            .in_write(move |manager| {
-                let owner = owner.clone();
-                async move {
-                    manager.upgrade_stored_policy().await?;
-                    manager.initialize_loaded(owner.as_ref()).await?;
-                    Ok(())
-                }
-            })
+            .in_write_and(
+                move |manager| {
+                    let owner = owner.clone();
+                    async move {
+                        manager.upgrade_stored_policy().await?;
+                        manager.initialize_loaded(owner.as_ref()).await
+                    }
+                },
+                |enabled| enabled.then_some(false),
+            )
             .await?;
         if configured.is_some() {
             return Ok(());
@@ -444,7 +476,10 @@ impl NacManager {
             .await
             .map_err(|e| Error::Other(format!("failed to load NAC state: {}", e)))?;
         self.upgrade_stored_policy().await?;
-        self.initialize_loaded(owner_identity).await
+        if self.initialize_loaded(owner_identity).await? {
+            self.tell(false);
+        }
+        Ok(())
     }
 
     /// Rewrite a stored NAC policy from an older build in place, its
@@ -461,7 +496,8 @@ impl NacManager {
     /// [`Self::initialize`] once the state is loaded and any old policy body
     /// is rewritten: enable NAC the first time it is asked for, and warn when
     /// a start names another owner.
-    async fn initialize_loaded(&self, owner_identity: Option<&Did>) -> crate::Result<()> {
+    async fn initialize_loaded(&self, owner_identity: Option<&Did>) -> crate::Result<bool> {
+        let mut enabled = false;
         if self.config.enabled {
             let current_status = self.nac.status().await;
 
@@ -472,6 +508,7 @@ impl NacManager {
                             .enable(owner)
                             .await
                             .map_err(|e| Error::Other(format!("failed to enable NAC: {}", e)))?;
+                        enabled = true;
                         tracing::info!(
                             target: "nac::startup",
                             owner = %owner,
@@ -503,7 +540,7 @@ impl NacManager {
             }
         }
 
-        Ok(())
+        Ok(enabled)
     }
 
     /// Logs a warning when a start names an owner other than the one NAC
@@ -847,20 +884,24 @@ impl NacManager {
             let scoped: Box<dyn NacManagerApi> = Box::new(scoped);
             scoped.enable(owner).await?;
             drop(scoped);
+            let news = self.news();
+            news.owe(scope.store().as_ref(), false).await?;
             let guard = self.refresh_guard();
             scope
                 .commit()
                 .await
                 .map_err(|error| Error::Acp(error.to_string()))?;
+            news.tell(false);
             self.reload_after_commit(guard).await?;
             return Ok(());
         }
 
-        Ok(self
-            .nac
+        self.nac
             .enable(owner)
             .await
-            .map_err(|e| Error::Acp(format!("failed to enable NAC: {}", e)))?)
+            .map_err(|e| Error::Acp(format!("failed to enable NAC: {}", e)))?;
+        self.tell(false);
+        Ok(())
     }
 
     /// Purge all NAC state (dev mode only).
@@ -880,11 +921,14 @@ impl NacManager {
             let scoped: Box<dyn NacManagerApi> = Box::new(scoped);
             scoped.purge(requestor).await?;
             drop(scoped);
+            let news = self.news();
+            news.owe(scope.store().as_ref(), true).await?;
             let guard = self.refresh_guard();
             scope
                 .commit()
                 .await
                 .map_err(|error| Error::Acp(error.to_string()))?;
+            news.tell(true);
             self.reload_after_commit(guard).await?;
             return Ok(());
         }
@@ -897,11 +941,12 @@ impl NacManager {
             return Err(Error::Acp("only admins can purge NAC".into()).into());
         }
 
-        Ok(self
-            .nac
+        self.nac
             .purge()
             .await
-            .map_err(|e| Error::Acp(format!("failed to purge NAC: {}", e)))?)
+            .map_err(|e| Error::Acp(format!("failed to purge NAC: {}", e)))?;
+        self.tell(true);
+        Ok(())
     }
 
     /// Add an admin relationship.

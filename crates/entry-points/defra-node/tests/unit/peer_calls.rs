@@ -202,8 +202,17 @@ fn a_call_without_an_answer_says_what_became_of_a_write() {
             let address = wait_for_listen_addr(&target).await;
             let client: RpcClient = caller.peer_client(&address, None).unwrap();
             client.begin_transaction(true).await.unwrap();
+            let mut events = client.events(None).await.unwrap();
             target.p2p.as_ref().unwrap().stop_serving();
             stopping(&client).await;
+            assert!(
+                events.next().await.is_none(),
+                "an open stream is told it is complete"
+            );
+            let Err(CallError::Refused(refusal)) = client.events(None).await else {
+                panic!("the peer answers a new stream");
+            };
+            assert_eq!(refusal, Failure::new(503, "node is shutting down"));
             target.shutdown().await.unwrap();
             no_answer(&client, query::txn::WriteOutcome::Aborted).await;
             caller.shutdown().await.unwrap();
