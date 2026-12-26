@@ -284,6 +284,7 @@ impl SyncCoordinator {
             let limiter = self.runtime.dag_fetch_limiter.clone();
             let diagnostics = self.manager.diagnostics();
             let completions = self.manager.block_sync_completion_tracker();
+            let block_sync_timeout = self.block_sync_timeout();
 
             for root_cid in cids_to_fetch {
                 let transport = transport.clone();
@@ -328,7 +329,8 @@ impl SyncCoordinator {
                         )
                         .with_alternate_providers(alternate_providers)
                         .with_explicit_replicator(is_explicit_replicator)
-                        .with_block_sync_completions(completions),
+                        .with_block_sync_completions(completions)
+                        .with_block_sync_timeout(block_sync_timeout),
                         limiter,
                         diagnostics,
                     )

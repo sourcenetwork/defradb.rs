@@ -8,8 +8,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use defra_pinc::{generate_seed, spawn_endpoint, PincEndpointConfig, PincTransport};
-use p2p::transport::{P2PTransport, PeerId};
+use p2p::transport::{P2PTransport, PeerId, TransportEvent};
 use p2p::{PushLogReply, PushLogRequest};
+use rapidhash::RapidHashSet;
 
 use super::blocks::Fragment;
 
@@ -29,6 +30,20 @@ impl HostilePeer {
     /// a fetch for blocks it is missing, stays open and unanswered until the
     /// peer drops, so a fetch from it runs to its own timeout.
     pub async fn dial(p2p_addrs: &[String]) -> Self {
+        Self::dial_with(p2p_addrs, None).await
+    }
+
+    /// Connect to the node, answering each CAR request with `fragment` after
+    /// `delay`. Other requests stay open as [`Self::dial`] keeps them.
+    pub async fn dial_serving_blocks_after(
+        p2p_addrs: &[String],
+        fragment: Fragment,
+        delay: Duration,
+    ) -> Self {
+        Self::dial_with(p2p_addrs, Some((fragment, delay))).await
+    }
+
+    async fn dial_with(p2p_addrs: &[String], serve: Option<(Fragment, Duration)>) -> Self {
         // On loopback, where the harness binds its nodes.
         let config = PincEndpointConfig::new(
             generate_seed().expect("seed"),
@@ -41,11 +56,37 @@ impl HostilePeer {
 
         // A held request keeps its reply stream open until the drain stops,
         // and the queue must keep moving or the endpoint stalls.
+        let response_transport = transport.clone();
         let drain = edge.spawn_service(async move {
             let mut held = Vec::new();
             while let Some(event) = events.recv().await {
-                if held.len() < HELD_REQUESTS {
-                    held.push(event);
+                match event {
+                    TransportEvent::CarFetchRequest {
+                        request,
+                        token: Some(token),
+                        ..
+                    } if serve.is_some() => {
+                        let (fragment, delay) = serve.as_ref().expect("serve was checked");
+                        nuclei::time::sleep(*delay).await;
+                        let wanted: RapidHashSet<_> = request.wanted_cids.iter().copied().collect();
+                        let blocks: Vec<(_, _)> = fragment
+                            .blocks
+                            .iter()
+                            .filter(|(cid, _)| request.recursive || wanted.contains(cid))
+                            .map(|(cid, data)| (cid, data.as_slice()))
+                            .collect();
+                        let car = p2p::sync::car::encode_car(
+                            &request.response_roots(),
+                            blocks.as_slice(),
+                        )
+                        .expect("the delayed CAR encodes");
+                        response_transport
+                            .send_car_response_token(token, car)
+                            .await
+                            .expect("the delayed CAR response sends");
+                    }
+                    event if held.len() < HELD_REQUESTS => held.push(event),
+                    _ => {}
                 }
             }
         });

@@ -86,6 +86,9 @@ pub struct NodeSpec {
     pub pinc_public_addrs: Vec<std::net::SocketAddr>,
     /// Inbound peer IDs from `net.pinc_allowed_peers`.
     pub pinc_allowed_peers: Vec<String>,
+    /// How long a block sync waits for a provider's blocks, from
+    /// `net.p2p_block_sync_timeout`; `None` keeps the endpoint default.
+    pub block_sync_timeout: Option<Duration>,
     /// A node configured through the CLI's loader keeps `defradb start`'s
     /// default pinc port, and binds `pinc_bind` on every start as the CLI
     /// does, not the address it had.
@@ -346,6 +349,7 @@ impl NodeSpec {
             || self.pinc_bind.is_some()
             || self.cli_default_port
             || !self.pinc_allowed_peers.is_empty()
+            || self.block_sync_timeout.is_some()
             || !self.bootstrap_peers.is_empty()
             || !self.pinc_hubs.is_empty()
             || self.peer_key.is_some()
@@ -967,6 +971,9 @@ fn pinc_transport(
         bootstrap_peers: spec.bootstrap_peers.clone(),
         ..Default::default()
     };
+    if let Some(timeout) = spec.block_sync_timeout {
+        config.block_sync_timeout = timeout;
+    }
     if let Some(max_topics) = spec.pinc_max_topics {
         config.max_topics = max_topics;
     }

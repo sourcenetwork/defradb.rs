@@ -160,8 +160,16 @@ async fn a_fast_refusal_cools_only_the_announcing_peer() {
 /// that fails each one after `delay`; returns the batches asked, the time it
 /// took and the limiter it ran under.
 async fn refused_batches(batches: usize, delay: Duration) -> (usize, Duration, DagFetchLimiter) {
+    refused_batches_in(context(false), batches, delay).await
+}
+
+async fn refused_batches_in(
+    context: DagFetchContext,
+    batches: usize,
+    delay: Duration,
+) -> (usize, Duration, DagFetchLimiter) {
     let fixture = Fixture::new(SELECTIVE_FETCH_BATCH_SIZE * (batches - 1) + 1, 0).await;
-    let context = fixture.refuse(SOURCE, delay, context(false));
+    let context = fixture.refuse(SOURCE, delay, context);
     let limiter = DagFetchLimiter::new(2);
     let started = crate::rt::time::Instant::now();
     assert!(!fixture.fetch(context, &limiter, &diagnostics()).await);
@@ -199,4 +207,13 @@ async fn a_failure_at_the_response_timeout_spends_the_stall_budget() {
 async fn free_refusals_are_capped_per_attempt() {
     let (asked, _, _) = refused_batches(MAX_FREE_REFUSALS + 3, Duration::ZERO).await;
     assert_eq!(asked, MAX_FETCH_ATTEMPTS as usize * (MAX_FREE_REFUSALS + 1));
+}
+
+/// A one second timeout and its grace leave a six second window, which two
+/// refusals of three seconds fill.
+#[nuclei::test(start_paused = true)]
+async fn a_short_block_sync_timeout_caps_the_free_refusals_at_its_window() {
+    let context = context(false).with_block_sync_timeout(Duration::from_secs(1));
+    let (asked, _, _) = refused_batches_in(context, MAX_FREE_REFUSALS + 3, Duration::ZERO).await;
+    assert_eq!(asked, MAX_FETCH_ATTEMPTS as usize * 3);
 }

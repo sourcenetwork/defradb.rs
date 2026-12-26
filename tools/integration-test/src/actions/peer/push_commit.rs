@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use regolith::sync::SegQueue;
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,10 @@ pub struct PushCommit {
     pub version_id: Text,
     /// String and integer field values, by field name.
     pub fields: Map<String, Value>,
+    /// Answer the target's CAR requests with the pushed blocks this many
+    /// milliseconds after each request. `None` holds them open unanswered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_sync_delay_ms: Option<u64>,
     /// Composite priority before signing. Ordinary genesis commits use one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u64>,
@@ -117,9 +122,16 @@ impl Op for PushCommit {
             root
         };
         let collection_id = self.collection_id.as_str().to_owned();
+        let block_sync_delay = self.block_sync_delay_ms.map(Duration::from_millis);
         let (peer, reply) = edge::testing::edge()
             .block_on(async move {
-                let peer = HostilePeer::dial(&addresses).await;
+                let peer = match block_sync_delay {
+                    Some(delay) => {
+                        HostilePeer::dial_serving_blocks_after(&addresses, fragment.clone(), delay)
+                            .await
+                    }
+                    None => HostilePeer::dial(&addresses).await,
+                };
                 let reply = peer.push_root(&fragment, announced, &collection_id).await;
                 (peer, reply)
             })
