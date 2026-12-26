@@ -85,8 +85,8 @@ pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
 /// [`APP_CODE_MAX`]: crate::APP_CODE_MAX
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamProtocol {
-    /// Names the protocol in a stream's first frame: 1 to 64 bytes, not
-    /// starting with [`RESERVED_TAG_PREFIX`].
+    /// Names the protocol in a stream's first frame: 1 to 64 bytes. Only
+    /// Defra's own pieces tag may start with [`RESERVED_TAG_PREFIX`].
     pub tag: &'static [u8],
     /// The inbound budget the request is admitted under, and the priority
     /// the stream is sent at both ways.
