@@ -89,6 +89,7 @@ schema = { path = "../../foundation/schema" }
 lens = { path = "../../foundation/lens", default-features = false }
 tracing.workspace = true
 async-trait = "0.1"
+cid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

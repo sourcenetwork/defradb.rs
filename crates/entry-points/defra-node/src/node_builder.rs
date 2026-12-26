@@ -58,6 +58,7 @@ pub struct NodeBuilder {
     stream_protocols: Vec<defra_pinc::StreamRegistration>,
     #[cfg(feature = "p2p")]
     local_links: Option<defra_pinc::LinkConfig>,
+    checkpoint_verifier: Option<Arc<dyn db::block::compaction::CheckpointVerifier + Send + Sync>>,
     #[cfg(feature = "otel")]
     telemetry_handle: Option<TelemetryHandle>,
     crdts: Vec<crdt::Registration>,
@@ -624,6 +625,15 @@ impl NodeBuilder {
         self
     }
 
+    /// Configure trusted compaction evidence for the node and its PINC transport.
+    pub fn with_checkpoint_verifier(
+        mut self,
+        verifier: Arc<dyn db::block::compaction::CheckpointVerifier + Send + Sync>,
+    ) -> Self {
+        self.checkpoint_verifier = Some(verifier);
+        self
+    }
+
     /// Hand a pre-built telemetry handle to the node so it owns shutdown.
     ///
     /// The caller is responsible for calling [`telemetry::init`] and
@@ -943,6 +953,7 @@ impl NodeBuilder {
             stream_protocols: std::mem::take(&mut self.stream_protocols),
             #[cfg(feature = "p2p")]
             local_links: self.local_links.take(),
+            checkpoint_verifier: self.checkpoint_verifier.take(),
             #[cfg(feature = "otel")]
             telemetry: self.telemetry_handle.take(),
         };

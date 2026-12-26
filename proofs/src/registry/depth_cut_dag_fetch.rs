@@ -4,6 +4,9 @@ use super::{Axis::*, Property, Tier::*};
 pub(super) const CRATES: &str = "p2p";
 
 pub(super) const PROPERTIES: &[Property] = &[
+    // The chain is the fetchable DAG after walk_uncovered_links excludes
+    // collection links covered by installed, verified checkpoints. This
+    // family bounds network walks, not the safety of those certificates.
     Property {
         family: "Depth-cut DAG fetch",
         name: "INV_HistoryNotResent / INV_RoundsLogarithmic / LIVE_Completes",

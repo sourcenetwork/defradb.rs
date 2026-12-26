@@ -609,7 +609,7 @@ impl DocMutator for DbDocMutator {
             &heads,
         )
         .await?;
-        update_pipeline::write_local(
+        let prebuilt = update_pipeline::write_local(
             &self.db,
             &stores,
             &target,
@@ -619,6 +619,7 @@ impl DocMutator for DbDocMutator {
             &heads,
             query::update_parts::Run::First,
             &self.prepared_inputs,
+            context,
         )
         .await?;
         let update_pipeline::Updated {
@@ -634,6 +635,7 @@ impl DocMutator for DbDocMutator {
             heads,
             context,
             Some(&self.prepared_inputs),
+            prebuilt,
         )
         .await?;
 
@@ -784,6 +786,7 @@ impl DocMutator for DbDocMutator {
                 &canonical_doc_id.to_string(),
                 DocRef::new(collection.resolved_root_id(), doc_short_id),
                 collection_version_id,
+                collection.schema().proof_history,
                 sign_config,
                 context.batch_session(),
                 Some(&self.prepared_inputs),

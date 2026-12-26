@@ -8,12 +8,13 @@
 \* the new root. Finishing that older block later must not replace the root.
 \*
 \* Rust: crates/database/db/src/merge/merge_handler/collection.rs.
-\* judge_linked_priorities reads each frame before any sibling merges.
+\* judge_linked_priorities_in reads each frame before any sibling merges.
 \* process_collection_delta_body calls unpublished_link before merging
 \* standalone siblings and again in the transaction that publishes the head.
 \* process_collection_delta_in_txn and process_collection_delta_in_txn_body
 \* walk a batch in one transaction. append_merged_collection_head respects
 \* a newer root that has already replaced a late ancestor.
+\* A missing link covered by an installed checkpoint needs no fetch.
 
 CONSTANT Mode  \* Run the correct walk or plant the bug named by a RED configuration.
 

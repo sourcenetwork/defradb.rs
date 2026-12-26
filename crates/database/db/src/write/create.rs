@@ -281,8 +281,28 @@ pub(crate) async fn persist(
     )
     .await
     .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    let proof_orders = if collection.schema().proof_history {
+        if context.batch_session().is_some() {
+            return Err(query::error::QueryError::execution(
+                "proof history requires unsigned writes",
+            ));
+        }
+        Some(
+            computed
+                .proof_field_orders(collection.schema())
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?,
+        )
+    } else {
+        None
+    };
     let prepared = collection
-        .prepare_create_value(stores.datastore, doc, computed.doc_short_id, index_manager)
+        .prepare_create_value(
+            stores.datastore,
+            doc,
+            computed.doc_short_id,
+            index_manager,
+            proof_orders.as_ref(),
+        )
         .await
         .map_err(|e| crate::error::index_write_query_error("create", e))?;
     insert_computed_blocks(

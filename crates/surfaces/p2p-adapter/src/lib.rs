@@ -39,6 +39,10 @@ mod peer_details;
 #[cfg(feature = "pinc")]
 mod pinc;
 #[cfg(feature = "pinc")]
+mod watermark_sync;
+#[cfg(feature = "pinc")]
+pub use watermark_sync::pull_collection_watermark;
+#[cfg(feature = "pinc")]
 mod pinc_peer;
 #[cfg(feature = "pinc")]
 mod pooled_doc_pusher;

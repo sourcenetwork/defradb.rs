@@ -585,6 +585,7 @@ impl SyncCoordinator {
             let limiter = self.runtime.dag_fetch_limiter.clone();
             let diagnostics = self.manager.diagnostics();
             let completions = self.manager.block_sync_completion_tracker();
+            let classifier = self.classifier.clone();
             let head_provider = self.subscriptions.head_provider.clone();
             let source_peer = peer_id.clone();
             let explicit_replicator_collections =
@@ -614,6 +615,7 @@ impl SyncCoordinator {
                     let limiter = limiter.clone();
                     let diagnostics = diagnostics.clone();
                     let completions = completions.clone();
+                    let classifier = classifier.clone();
                     let head_provider = head_provider.clone();
 
                     async move {
@@ -645,7 +647,8 @@ impl SyncCoordinator {
                                 .with_explicit_replicator_collections(
                                     explicit_replicator_collections,
                                 )
-                                .with_block_sync_completions(completions),
+                                .with_block_sync_completions(completions)
+                                .with_checkpoint_receiver(classifier),
                             limiter,
                             diagnostics,
                         )

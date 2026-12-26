@@ -53,15 +53,13 @@ pub(crate) async fn write_branchable_collection_block(
 /// `load_collection_for_write_attempt`, or `validate_collection_for_write`),
 /// which is what a definition change conflicts with.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn write_local_update(
+pub(crate) async fn prepare_local_update(
     datastore: &NamespaceView,
     collection: &Collection,
     doc: &mut Document,
     doc_short_id: u64,
-    index_manager: &IndexManager,
     modified_fields: &mut rapidhash::RapidHashSet<String>,
     heads: &crate::block::builder::DocHeadsSnapshot,
-    run: query::update_parts::Run,
     embedding_config: &crate::search::EmbeddingClientConfig,
     prepared_inputs: &query::prepared::PreparedInputMemo,
 ) -> query::error::Result<()> {
@@ -76,6 +74,7 @@ pub(crate) async fn write_local_update(
         prepared_inputs,
     )
     .await?;
+    name_lensed_proof_fields(datastore, collection, doc, doc_short_id, modified_fields).await?;
     let generated = crate::search::embedding::set_embedding_from_inputs(
         &collection.schema().vector_embeddings,
         doc,
@@ -85,26 +84,12 @@ pub(crate) async fn write_local_update(
         prepared_inputs,
     )?;
     modified_fields.extend(generated);
-    collection
-        .update_with_indexes_parts(
-            datastore,
-            doc,
-            doc_short_id,
-            index_manager,
-            Some((&*modified_fields, heads, run)),
-        )
-        .await
-        .map_err(|e| match e {
-            crate::error::Error::DocumentNotFound(id) => {
-                query::error::QueryError::document_not_found(id)
-            }
-            other => crate::error::index_write_query_error("update", other),
-        })
+    Ok(())
 }
 
 /// Persist a local CREATE: write the document + maintain indexes. A counter's
 /// initial value is its part of the document value. The caller has read the
-/// collection's definition in this transaction, as for [`write_local_update`].
+/// collection's definition in this transaction, as for [`prepare_local_update`].
 pub(crate) async fn write_local_create(
     datastore: &NamespaceView,
     collection: &Collection,
@@ -579,6 +564,60 @@ async fn prepare_tagged_writes(
         doc.edit(field.name.clone(), prepared)
             .map_err(|e| execution(&e))?;
     }
+    Ok(())
+}
+
+/// Name the registers of a `@proofHistory` document that its lens changed.
+///
+/// A document stored at an older version was read through its lens, and this
+/// write moves it to the current one. A proof register only changes through a
+/// block whose CID proves it, so a lens change to a field the write does not
+/// name goes into this write's block; such a field joins `modified_fields`.
+async fn name_lensed_proof_fields(
+    datastore: &NamespaceView,
+    collection: &Collection,
+    doc: &Document,
+    doc_short_id: u64,
+    modified_fields: &mut rapidhash::RapidHashSet<String>,
+) -> query::error::Result<()> {
+    if !collection.schema().proof_history {
+        return Ok(());
+    }
+    let execution =
+        |error: &dyn std::fmt::Display| query::error::QueryError::execution(error.to_string());
+    let unnamed: rapidhash::RapidHashSet<String> = collection
+        .schema()
+        .fields
+        .iter()
+        .filter(|field| field.crdt_type == schema::CType::LwwRegister)
+        .filter(|field| !modified_fields.contains(&field.name) && doc.get(&field.name).is_some())
+        .map(|field| field.name.clone())
+        .collect();
+    if unnamed.is_empty()
+        || collection
+            .load_version(datastore, doc_short_id)
+            .await
+            .map_err(|e| execution(&e))?
+            .as_deref()
+            == Some(collection.version_id())
+    {
+        return Ok(());
+    }
+    let doc_id = doc
+        .id()
+        .ok_or_else(|| query::error::QueryError::execution("update without a DocID"))?;
+    let Some(stored) = collection
+        .get_with_datastore_fields(datastore, doc_short_id, doc_id, &unnamed)
+        .await
+        .map_err(|e| execution(&e))?
+    else {
+        return Ok(());
+    };
+    modified_fields.extend(
+        unnamed
+            .into_iter()
+            .filter(|name| !crate::collection::value::same_register_field(&stored, doc, name)),
+    );
     Ok(())
 }
 

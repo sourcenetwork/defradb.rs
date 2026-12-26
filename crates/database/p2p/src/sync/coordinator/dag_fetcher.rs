@@ -15,7 +15,7 @@ use crate::rt::time::Instant;
 use blockstore::{Blockstore, DynBlockstore};
 use cid::Cid;
 use futures::FutureExt;
-use rapidhash::HashSetExt;
+use rapidhash::{HashSetExt, RapidHashSet};
 use tracing::{debug, error, info, warn};
 
 use super::closure_depth::ClosureDepth;
@@ -33,13 +33,14 @@ use crate::message::HeldCids;
 use crate::sync::arbitration::AttemptSample;
 use crate::sync::car::{extract_links, CAR_MAX_BLOCKS, MAX_HAVE_CIDS, MAX_PRESENT_CIDS};
 use crate::sync::manager::links::{
-    extract_ipld_links, find_all_missing_links, frontier_or_unknown, walk_missing_links, WalkEnd,
+    extract_ipld_links, frontier_or_unknown, walk_missing_links, WalkEnd,
 };
 use crate::sync::manager::SyncEvent;
 use crate::sync::manager::{FetchCompletion, SyncDiagnostics};
 use crate::transport::{DynTransport, FetchFailureCause, P2PTransport, PeerId};
 
 pub(crate) const SELECTIVE_FETCH_BATCH_SIZE: usize = 2048;
+const MAX_CHECKPOINT_RESTORES_PER_ATTEMPT: usize = 128;
 /// Outer owner watchdog for a transport block-sync response.
 ///
 /// pinc bounds a CAR fetch at its block sync timeout, 30 seconds by default.
@@ -356,7 +357,7 @@ async fn poll_fetch_dag_claimed(
     diagnostics: Arc<SyncDiagnostics>,
 ) -> (FetchTaskEnd, AttemptSample) {
     let bs = blockstore.inner().as_ref();
-    let local = local_missing_links(bs, &root_cid, &diagnostics).await;
+    let local = local_missing_links(bs, &root_cid, &diagnostics, &context).await;
     if let Some((root_data, missing)) = local.as_ref() {
         if missing.as_ref().is_some_and(Vec::is_empty) {
             if !emit_dag_ready(&event_tx, root_cid, &context, root_data).await {
@@ -389,6 +390,7 @@ async fn poll_fetch_dag_claimed(
         is_explicit_replicator = context.is_explicit_replicator,
         "Starting DAG fetch (CAR-first, selective block fallback)"
     );
+
     // A durable provider identity is reconnectable, not continuously
     // connected. When every qualified provider is temporarily unavailable,
     // leave the obligation with the authoritative per-root retry clock. This
@@ -442,7 +444,7 @@ async fn poll_fetch_dag_claimed(
         let outcome = loop {
             let local = match opening.take() {
                 Some(local) => local,
-                None => local_missing_links(bs, &root_cid, &diagnostics).await,
+                None => local_missing_links(bs, &root_cid, &diagnostics, &context).await,
             };
             let prewalked_missing = match local {
                 Some((root_data, Some(missing))) if missing.is_empty() => {
@@ -728,6 +730,7 @@ async fn fetch_dag_attempt(
     car_missing_watch: Option<Vec<Cid>>,
 ) -> FetchAttemptOutcome {
     state.providers.begin_attempt();
+    state.completed_rooted_providers.clear();
 
     // Sender demotion removes per-CID provider advertisements. Exercise the
     // rooted authority at the announcing publisher with a cancellable,
@@ -797,11 +800,12 @@ async fn fetch_dag_attempt(
         if let Ok(Some(root_data)) = blockstore.get(&root_cid).await {
             // A failed walk leaves the frontier unknown: the selective walk
             // below reads it again and ends the attempt incomplete.
-            let walk = walk_missing_links(
+            let walk = walk_uncovered_links(
                 blockstore,
                 &root_data,
                 state.diagnostics,
                 state.walk_deadline(),
+                context,
             )
             .await;
             let missing = match walk {
@@ -893,11 +897,12 @@ async fn fetch_dag_attempt(
                     }
                 };
 
-                let walk = walk_missing_links(
+                let walk = walk_uncovered_links(
                     blockstore,
                     &root_data,
                     state.diagnostics,
                     state.walk_deadline(),
+                    context,
                 )
                 .await;
                 match walk {
@@ -983,11 +988,12 @@ async fn fetch_dag_attempt(
         Ok(Some(data)) => data,
         _ => return FetchAttemptOutcome::Incomplete(1, attempt_failures),
     };
-    let walk = walk_missing_links(
+    let walk = walk_uncovered_links(
         blockstore,
         &root_data,
         state.diagnostics,
         state.walk_deadline(),
+        context,
     )
     .await;
     let remaining = match walk {
@@ -1016,10 +1022,14 @@ async fn local_missing_links(
     blockstore: &dyn Blockstore,
     root_cid: &Cid,
     diagnostics: &SyncDiagnostics,
+    context: &DagFetchContext,
 ) -> Option<(bytes::Bytes, Option<Vec<Cid>>)> {
     let root_data = blockstore.get(root_cid).await.ok().flatten()?;
-    let missing = match find_all_missing_links(blockstore, &root_data, diagnostics).await {
-        Ok(missing) => Some(missing),
+    let missing = match walk_uncovered_links(blockstore, &root_data, diagnostics, None, context)
+        .await
+    {
+        Ok(WalkEnd::Frontier(missing)) => Some(missing),
+        Ok(WalkEnd::Preempted) => unreachable!("a walk without a deadline cannot preempt"),
         Err(error) => {
             diagnostics.record_missing_link_walk_error();
             warn!(root_cid = %root_cid, error = %error, "Local DAG walk failed; asking for the whole root");
@@ -1027,6 +1037,45 @@ async fn local_missing_links(
         }
     };
     Some((root_data, missing))
+}
+
+async fn walk_uncovered_links(
+    blockstore: &dyn Blockstore,
+    root_data: &[u8],
+    diagnostics: &SyncDiagnostics,
+    deadline: Option<Instant>,
+    context: &DagFetchContext,
+) -> crate::Result<WalkEnd> {
+    let walk = walk_missing_links(blockstore, root_data, diagnostics, deadline).await?;
+    let Some(receiver) = context.checkpoint_receiver() else {
+        return Ok(walk);
+    };
+    let WalkEnd::Frontier(mut missing) = walk else {
+        return Ok(WalkEnd::Preempted);
+    };
+    if missing.is_empty() {
+        return Ok(WalkEnd::Frontier(missing));
+    }
+    let Ok(block) = defra_core::Block::from_dag_cbor(root_data) else {
+        return Ok(WalkEnd::Frontier(missing));
+    };
+    let defra_core::CrdtDelta::Collection(collection) = block.delta else {
+        return Ok(WalkEnd::Frontier(missing));
+    };
+
+    let mut covered = RapidHashSet::new();
+    for chunk in missing.chunks(SELECTIVE_FETCH_BATCH_SIZE) {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Ok(WalkEnd::Preempted);
+        }
+        covered.extend(
+            receiver
+                .compacted_collection_links(&collection.collection_version_id, chunk)
+                .await?,
+        );
+    }
+    missing.retain(|cid| !covered.contains(cid));
+    Ok(WalkEnd::Frontier(missing))
 }
 
 /// What this node names as held for a root it holds without its whole
@@ -1331,6 +1380,8 @@ struct ProviderFetchState<'a> {
     /// When a clock-dispatched attempt that keeps making progress gives its
     /// slot back (`CLOCK_ATTEMPT_QUANTUM` from its start).
     quantum_ends: Option<crate::rt::time::Instant>,
+    restored_checkpoints: RapidHashSet<(Cid, Cid)>,
+    completed_rooted_providers: RapidHashSet<PeerId>,
 }
 
 impl<'a> ProviderFetchState<'a> {
@@ -1352,6 +1403,8 @@ impl<'a> ProviderFetchState<'a> {
             health,
             diagnostics,
             quantum_ends: None,
+            restored_checkpoints: RapidHashSet::new(),
+            completed_rooted_providers: RapidHashSet::new(),
         }
     }
 
@@ -1400,6 +1453,78 @@ fn record_health(
     }
 }
 
+async fn recover_checkpoint(
+    root: &Cid,
+    missing: &Cid,
+    cut: &Cid,
+    transport: &DynTransport,
+    blockstore: &dyn Blockstore,
+    provider: &PeerId,
+    context: &DagFetchContext,
+) -> crate::Result<bool> {
+    let Some(receiver) = context.checkpoint_receiver() else {
+        return Ok(false);
+    };
+    if !context.is_current() {
+        return Ok(false);
+    }
+    let Some(root_data) = blockstore
+        .get(root)
+        .await
+        .map_err(crate::Error::from_blockstore)?
+    else {
+        return Ok(false);
+    };
+    let Ok(root_block) = defra_core::Block::from_dag_cbor(&root_data) else {
+        return Ok(false);
+    };
+    let Some(version) = root_block.delta.collection_version_id() else {
+        return Ok(false);
+    };
+    let reachable = crate::sync::car_authorization::RootedAuthorizationProgress::new()
+        .walk(blockstore, *root, std::iter::once(*cut).collect())
+        .await?;
+    if !reachable.contains(cut) {
+        return Ok(false);
+    }
+    let doc_id = match &root_block.delta {
+        defra_core::CrdtDelta::Collection(_) if context.doc_id.is_empty() => {
+            let Some(doc_id) = receiver.checkpoint_document(missing, cut, version).await? else {
+                return Ok(false);
+            };
+            doc_id
+        }
+        defra_core::CrdtDelta::Composite(_) | defra_core::CrdtDelta::Collection(_)
+            if !context.doc_id.is_empty() =>
+        {
+            context.doc_id.clone()
+        }
+        _ => return Ok(false),
+    };
+    let Some(heads) = receiver
+        .checkpoint_heads(missing, cut, &doc_id, version)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let outcome = poll_fetch_blocks(
+        cut,
+        &heads,
+        transport,
+        blockstore,
+        provider,
+        &mut context.clone(),
+        ClosureDepth::EXACT,
+    )
+    .await;
+    if outcome != ProviderWindowOutcome::Complete || !context.is_current() {
+        return Ok(false);
+    }
+    receiver
+        .install_checkpoint(missing, cut, &doc_id, version)
+        .await
+}
+
 async fn poll_fetch_blocks_rotating(
     root_cid: &Cid,
     cids: &[Cid],
@@ -1443,7 +1568,8 @@ async fn poll_fetch_blocks_rotating(
             return FetchBatchOutcome::NoProgress(failures);
         }
         let provider = state.providers.current().clone();
-        let outcome = poll_fetch_blocks(
+        let mut completed_reply = state.completed_rooted_providers.remove(&provider);
+        let outcome = poll_fetch_blocks_with_reply(
             root_cid,
             cids,
             transport,
@@ -1451,8 +1577,41 @@ async fn poll_fetch_blocks_rotating(
             &provider,
             context,
             state.depth,
+            &mut completed_reply,
         )
         .await;
+        if completed_reply {
+            state.completed_rooted_providers.insert(provider.clone());
+        }
+        if let ProviderWindowOutcome::Failed(FetchFailureCause::CheckpointRequired {
+            missing,
+            cut,
+        })
+        | ProviderWindowOutcome::FailedFast(FetchFailureCause::CheckpointRequired {
+            missing,
+            cut,
+        }) = outcome
+        {
+            if state.restored_checkpoints.len() < MAX_CHECKPOINT_RESTORES_PER_ATTEMPT
+                && !state.restored_checkpoints.contains(&(missing, cut))
+            {
+                match recover_checkpoint(
+                    root_cid, &missing, &cut, transport, blockstore, &provider, context,
+                )
+                .await
+                {
+                    Ok(true) => {
+                        state.restored_checkpoints.insert((missing, cut));
+                        state.providers.record_progress();
+                        return FetchBatchOutcome::Partial;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        debug!(%missing, %cut, %provider, %error, "Checkpoint restore failed")
+                    }
+                }
+            }
+        }
         record_health(state.health, context, &provider, outcome);
         match outcome {
             ProviderWindowOutcome::Complete => {
@@ -1554,6 +1713,30 @@ async fn poll_fetch_blocks(
     context: &mut DagFetchContext,
     depth: ClosureDepth,
 ) -> ProviderWindowOutcome {
+    poll_fetch_blocks_with_reply(
+        root_cid,
+        cids,
+        transport,
+        blockstore,
+        source_peer,
+        context,
+        depth,
+        &mut false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn poll_fetch_blocks_with_reply(
+    root_cid: &Cid,
+    cids: &[Cid],
+    transport: &DynTransport,
+    blockstore: &dyn Blockstore,
+    source_peer: &PeerId,
+    context: &mut DagFetchContext,
+    depth: ClosureDepth,
+    completed_reply: &mut bool,
+) -> ProviderWindowOutcome {
     let mut missing = Vec::new();
     for cid in cids {
         if matches!(blockstore.has(cid).await, Ok(true)) {
@@ -1569,8 +1752,25 @@ async fn poll_fetch_blocks(
         return ProviderWindowOutcome::Superseded;
     }
 
-    let request = rooted_request(blockstore, root_cid, &missing, context, depth).await;
-    let (wants, depth, named_root) = (request.wants, request.depth, request.named_root);
+    let root_missing_before = !matches!(blockstore.has(root_cid).await, Ok(true));
+    let exact_gap =
+        *completed_reply && context.checkpoint_receiver().is_some() && !missing.contains(root_cid);
+    *completed_reply = false;
+    let (wants, depth, named_root) = if depth == ClosureDepth::EXACT || exact_gap {
+        (missing.clone(), ClosureDepth::EXACT, false)
+    } else {
+        let request = rooted_request(blockstore, root_cid, &missing, context, depth).await;
+        (request.wants, request.depth, request.named_root)
+    };
+    let haves = if depth == ClosureDepth::EXACT {
+        HeldCids::default()
+    } else {
+        context.held()
+    };
+    let names_gap = wants == missing;
+    let whole_rooted_reply = wants == [*root_cid]
+        && depth == ClosureDepth::whole()
+        && context.checkpoint_receiver().is_some();
     if !context.is_current() {
         return ProviderWindowOutcome::Superseded;
     }
@@ -1580,7 +1780,7 @@ async fn poll_fetch_blocks(
             vec![source_peer.clone()],
             wants,
             depth.get(),
-            context.held(),
+            haves,
         )
         .await
     {
@@ -1623,9 +1823,13 @@ async fn poll_fetch_blocks(
             // Exact-CID recovery is complete once every requested block is
             // durable. Partial responses continue waiting for transport
             // completion so cancellation cannot truncate useful payload.
-            break;
-        }
-        if remaining < missing.len() {
+            if !whole_rooted_reply
+                || !completion_is_observable
+                || landing_deadline.is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                break;
+            }
+        } else if remaining < missing.len() {
             outcome = ProviderWindowOutcome::Partial;
             // Do not abort a productive selective CAR stream after its first
             // block.  Its remaining requested blocks are still in flight.
@@ -1644,8 +1848,12 @@ async fn poll_fetch_blocks(
                     completion = None;
                     match fetch_completion {
                         FetchCompletion::Success => {
-                            landing_deadline =
-                                Some(Instant::now() + SUCCESS_LANDING_GRACE);
+                            let completed = Instant::now();
+                            landing_deadline = Some(if transport.block_sync_success_is_durable() {
+                                completed
+                            } else {
+                                completed + SUCCESS_LANDING_GRACE
+                            });
                         }
                         FetchCompletion::Failure(cause) => {
                             ended_early = Some(failure_outcome(cause, start.elapsed()));
@@ -1694,6 +1902,42 @@ async fn poll_fetch_blocks(
         )
     {
         context.set_rooted_frontier_only();
+    }
+    // A compacted root reply can deliver the root while leaving its pruned
+    // history behind. Remember only that this rooted request made the root
+    // land; a fetch whose root was already held keeps the ordinary rooted path
+    // instead of probing each remaining layer at depth zero.
+    *completed_reply = whole_rooted_reply
+        && root_missing_before
+        && matches!(
+            outcome,
+            ProviderWindowOutcome::Complete
+                | ProviderWindowOutcome::Partial
+                | ProviderWindowOutcome::Stalled
+        )
+        && matches!(blockstore.has(root_cid).await, Ok(true));
+    // Notices certify explicitly wanted CIDs. Probe a remaining gap only
+    // after a rooted reply that landed the missing root, not on every
+    // verifier-enabled fetch.
+    if *completed_reply
+        && outcome == ProviderWindowOutcome::Stalled
+        && landing_deadline.is_some()
+        && !names_gap
+        && depth != ClosureDepth::EXACT
+        && context.checkpoint_receiver().is_some()
+        && context.is_current()
+    {
+        return Box::pin(poll_fetch_blocks_with_reply(
+            root_cid,
+            &missing,
+            transport,
+            blockstore,
+            source_peer,
+            context,
+            ClosureDepth::EXACT,
+            completed_reply,
+        ))
+        .await;
     }
     outcome
 }

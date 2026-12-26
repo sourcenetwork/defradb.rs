@@ -533,6 +533,11 @@ pub(crate) async fn write_document_blocks_with_inputs(
     heads: Option<DocHeadsSnapshot>,
     requests: Option<&crate::owed::Requests>,
 ) -> Result<BlockResult, BuildError> {
+    if schema.proof_history && batch_session.is_some() {
+        return Err(BuildError::Message(
+            "proof history requires unsigned writes".into(),
+        ));
+    }
     let built = build_document_blocks(
         blockstore,
         headstore,
@@ -573,6 +578,7 @@ pub(crate) async fn build_document_blocks(
 ) -> Result<ComputedBlocks, BuildError> {
     let mut blockstore_entries: Vec<(Vec<u8>, Bytes)> = Vec::new();
     let mut headstore_entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let profile = document_history_profile(schema, encryption_config, signing_config)?;
     let collection_version_id = schema.version_id.as_str();
     let immutable_fields = immutable_field_names(schema);
     let doc_ref_bytes = identity.encode();
@@ -595,6 +601,11 @@ pub(crate) async fn build_document_blocks(
                 .map_err(|error| BuildError::Message(error.to_string()))?,
         ),
     };
+    if profile == BlockCidProfile::Blake2s256 {
+        if let Some(snapshot) = &snapshot {
+            snapshot.require_proof_heads()?;
+        }
+    }
     let mut head_write = storage::merge::head_set::Write::default();
     let composite_priority: u64 = if is_create {
         1
@@ -810,7 +821,8 @@ pub(crate) async fn build_document_blocks(
             let field_block_bytes = field_block
                 .to_dag_cbor()
                 .map_err(|e| format!("Failed to encode field block: {}", e))?;
-            let field_cid = generate_cid_from_bytes(&field_block_bytes)
+            let field_cid = profile
+                .cid(&field_block_bytes)
                 .map_err(|e| format!("Failed to generate field CID: {}", e))?;
 
             tracing::debug!(
@@ -902,7 +914,8 @@ pub(crate) async fn build_document_blocks(
         .to_dag_cbor()
         .map_err(|e| format!("Failed to encode composite block: {}", e))?
         .into();
-    let composite_cid = generate_cid_from_bytes(&composite_bytes)
+    let composite_cid = profile
+        .cid(&composite_bytes)
         .map_err(|e| format!("Failed to generate composite CID: {}", e))?;
 
     blockstore_entries.push((cid_bytes(&composite_cid), composite_bytes.clone()));
@@ -967,6 +980,7 @@ pub async fn write_delete_block(
         doc_id,
         doc,
         collection_version_id,
+        false,
         signing_config,
         None,
         None,
@@ -984,12 +998,23 @@ pub(crate) async fn write_delete_block_with_inputs(
     doc_id: &str,
     doc: DocRef,
     collection_version_id: &str,
+    proof_history: bool,
     signing_config: Option<&SigningConfig>,
     batch_session: Option<&str>,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
     heads: Option<DocHeadsSnapshot>,
     requests: Option<&crate::owed::Requests>,
 ) -> Result<BlockResult, BuildError> {
+    let profile = if proof_history {
+        if signing_config.is_some() || batch_session.is_some() {
+            return Err(BuildError::Message(
+                "proof history requires unsigned deletions".into(),
+            ));
+        }
+        BlockCidProfile::Blake2s256
+    } else {
+        BlockCidProfile::Sha2_256
+    };
     let doc_short_id = doc.doc_short_id;
     let snapshot = match heads {
         Some(heads) => heads,
@@ -997,6 +1022,9 @@ pub(crate) async fn write_delete_block_with_inputs(
             .await
             .map_err(|error| BuildError::Message(error.to_string()))?,
     };
+    if proof_history {
+        snapshot.require_proof_heads()?;
+    }
     let mut head_write = storage::merge::head_set::Write::default();
     let priority = next_block_priority(snapshot.max_priority())
         .ok_or_else(|| BuildError::Message("composite priority overflow".into()))?;
@@ -1029,7 +1057,8 @@ pub(crate) async fn write_delete_block_with_inputs(
     let composite_bytes = composite_block
         .to_dag_cbor()
         .map_err(|e| format!("Failed to encode delete composite block: {}", e))?;
-    let composite_cid = generate_cid_from_bytes(&composite_bytes)
+    let composite_cid = profile
+        .cid(&composite_bytes)
         .map_err(|e| format!("Failed to generate delete composite CID: {}", e))?;
 
     blockstore

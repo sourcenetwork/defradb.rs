@@ -11,6 +11,7 @@ pub mod block;
 pub mod block_delta;
 mod block_encode;
 pub mod block_signature;
+pub mod car;
 pub mod cbor;
 pub mod cid_encoding;
 pub mod collection;
@@ -45,13 +46,14 @@ pub mod wasm_task_local;
 
 pub use action::{Action, ActionExecution, ActionStatus};
 pub use block::{
-    is_default_cutter, is_default_splitter_version, Block, ChunkOfDelta, ChunkedFieldDelta,
-    CollectionDefinitionDeltaPayload, CollectionDeltaPayload, CollectionSetDeltaPayload,
-    CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta, CustomDeltaPayload, DAGLink,
-    DocumentStatus, Encryption, FieldDefinitionDeltaPayload, ImmutableDeltaPayload,
-    JsonDeltaPayload, LwwDeltaPayload, PieceSettingsDelta, Signature, SignatureHeader,
-    SignatureType, TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta,
-    DAG_CBOR_CODEC, DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION, IMMUTABLE_LINK_NAME, SHA2_256_CODE,
+    is_default_cutter, is_default_splitter_version, Block, BlockCidProfile, ChunkOfDelta,
+    ChunkedFieldDelta, CollectionDefinitionDeltaPayload, CollectionDeltaPayload,
+    CollectionSetDeltaPayload, CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta,
+    CustomDeltaPayload, DAGLink, DocumentStatus, Encryption, FieldDefinitionDeltaPayload,
+    ImmutableDeltaPayload, JsonDeltaPayload, LwwDeltaPayload, PieceSettingsDelta, Signature,
+    SignatureHeader, SignatureType, TextDeltaPayload, VectorEmbeddingDelta,
+    VectorIndexDimensionsDelta, DAG_CBOR_CODEC, DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
+    IMMUTABLE_LINK_NAME, SHA2_256_CODE,
 };
 pub use collection::collection_short_id;
 pub use commit_outcome::CommitOutcome;

@@ -396,3 +396,39 @@ fn test_serialization_roundtrip() {
     let parsed: CollectionVersion = serde_json::from_str(&json).unwrap();
     assert_eq!(coll, parsed);
 }
+
+#[test]
+fn proof_history_is_committed_to_the_collection_identity() {
+    use defra_core::{Block, CrdtDelta};
+    use schema::{generate_collection_cid, generate_collection_cid_governed, Commitments};
+
+    let legacy = generate_collection_cid("Entry", &[]).unwrap();
+    let ordinary =
+        generate_collection_cid_governed("Entry", &[], 1, &[], Commitments::default()).unwrap();
+    let proof = generate_collection_cid_governed(
+        "Entry",
+        &[],
+        1,
+        &[],
+        Commitments {
+            proof_history: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ordinary, legacy);
+    assert_ne!(proof, ordinary);
+
+    let mut delta = defra_core::CollectionDefinitionDeltaPayload::new(1).with_name("Entry");
+    delta.proof_history = true;
+    let block = Block::new(
+        CrdtDelta::CollectionDefinition(Box::new(delta)),
+        vec![],
+        vec![],
+    );
+    assert_eq!(block.generate_cid().unwrap(), proof);
+    let decoded = Block::from_dag_cbor(&block.to_dag_cbor().unwrap()).unwrap();
+    assert!(
+        matches!(decoded.delta, CrdtDelta::CollectionDefinition(payload) if payload.proof_history)
+    );
+}

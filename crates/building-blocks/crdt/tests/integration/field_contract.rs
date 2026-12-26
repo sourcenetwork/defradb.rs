@@ -1091,6 +1091,70 @@ fn lww_block_state_refuses_bytes_that_are_not_one_cbor_value() {
     assert!(lww.block_state(&field, 1, &[]).is_ok());
 }
 
+/// A proof block carries wire spelling, so its digest state must project it
+/// through the field definition like any replicated field block.
+#[test]
+fn lww_proof_block_state_projects_wire_blob() {
+    let lww = crdt::field::LwwField;
+    let blob = field(FieldKind::blob(), CType::LwwRegister);
+    let state = lww
+        .block_state_with_digest(&blob, 1, &[7; 32], &wire(&NormalValue::Bytes(vec![1, 2])))
+        .unwrap();
+    assert_eq!(
+        state.materialize(&Crdts::default()),
+        Some(NormalValue::Bytes(vec![1, 2]))
+    );
+}
+
+#[test]
+fn lww_proof_block_state_projects_wire_nested_document() {
+    use schema::CollectionBuilder;
+
+    let lww = crdt::field::LwwField;
+    let target = CollectionBuilder::new("Target", "bafytarget")
+        .field(FieldDescription::new(
+            "1",
+            "name",
+            FieldKind::string(),
+            CType::LwwRegister,
+        ))
+        .build();
+    let mut nested = document::Document::new(target);
+    nested
+        .set("name", NormalValue::String("Ada".into()))
+        .unwrap();
+    let relation = field(FieldKind::relation("bafytarget", false), CType::LwwRegister);
+    let state = lww
+        .block_state_with_digest(
+            &relation,
+            1,
+            &[7; 32],
+            &wire(&NormalValue::Document(Box::new(nested))),
+        )
+        .unwrap();
+    assert_eq!(
+        state.materialize(&Crdts::default()),
+        Some(NormalValue::Json(json!({"name": "Ada"})))
+    );
+}
+
+/// Both proof state builders reject bytes their declared kind cannot hold.
+#[test]
+fn lww_proof_state_refuses_an_invalid_datetime() {
+    let lww = crdt::field::LwwField;
+    let field = field(FieldKind::datetime(), CType::LwwRegister);
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&ciborium::Value::Text("notadate".into()), &mut bytes).unwrap();
+    let digest = [9; 32];
+    assert!(lww.block_state(&field, 1, &bytes).is_err());
+    assert!(lww
+        .block_state_with_digest(&field, 1, &digest, &bytes)
+        .is_err());
+    assert!(lww
+        .stored_state_with_digest(&field, 1, &digest, &bytes)
+        .is_err());
+}
+
 /// Two `Document::edit` calls with `FieldOp::Edit` on one Text field stack
 /// their edits in order: the second counts its positions in the text the first left.
 #[test]

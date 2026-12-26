@@ -4,7 +4,7 @@
 //! blocks are imported. `proofs/tla/ReceiveGate.tla` models them.
 
 use async_trait::async_trait;
-use blockstore::{verify_block_cid, Blockstore};
+use blockstore::{verify_replication_block_cid, Blockstore};
 use bytes::Bytes;
 use cid::Cid;
 
@@ -33,7 +33,7 @@ pub(super) async fn arrival_refusal(
 ) -> Option<Error> {
     let gate = manager.receive_gate.get()?;
     let head = Cid::try_from(message.cid.as_ref()).ok()?;
-    verify_block_cid(&head, &message.block).ok()?;
+    verify_replication_block_cid(&head, &message.block).ok()?;
     let refusal = gate
         .refusal(&message.collection_id, &message.doc_id, &message.block)
         .await?;
@@ -64,7 +64,7 @@ pub(super) async fn gate_arrival(manager: &SyncManager, message: &PushLogBroadca
     let Ok(head) = Cid::try_from(message.cid.as_ref()) else {
         return true;
     };
-    if verify_block_cid(&head, &message.block).is_err() {
+    if verify_replication_block_cid(&head, &message.block).is_err() {
         return true;
     }
     let stored = StoredBlocks(manager.blockstore().inner().as_ref());

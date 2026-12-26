@@ -186,6 +186,79 @@ fn test_compute_document_blocks_places_encryption_metadata_in_blockstore_entries
     );
 }
 
+#[test]
+fn test_proof_profile_builders_hash_creates_and_updates_with_blake2s() {
+    use defra_core::BlockCidProfile;
+
+    workers::block_on(async {
+        let mut schema = crate::common::schema::parsed("type Entry { title: String }");
+        schema.proof_history = true;
+        let mut doc = Document::new(Arc::new(schema.clone()));
+        doc.set("title", NormalValue::String("first".into()))
+            .unwrap();
+        let identity = DocRef::new(1, 1);
+        let computed = compute_document_blocks(
+            &storage::Crdts::default(),
+            &doc,
+            &schema,
+            identity,
+            None,
+            None,
+        )
+        .unwrap();
+        let profile = BlockCidProfile::Blake2s256;
+        for (key, bytes) in &computed.blockstore_entries {
+            let cid = Cid::try_from(key.as_slice()).unwrap();
+            blockstore::verify_dag_block_cid(&cid, bytes, profile).unwrap();
+        }
+        assert!(compute_document_blocks(
+            &storage::Crdts::default(),
+            &doc,
+            &schema,
+            identity,
+            Some(&EncryptionConfig {
+                encrypt_doc: true,
+                encrypt_fields: vec![]
+            }),
+            None,
+        )
+        .is_err());
+
+        let db = db::DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let txn = db.new_txn(false).await.unwrap();
+        let blocks = txn.blockstore().unwrap();
+        let heads = txn.headstore().unwrap();
+        let created = write_document_blocks(
+            &blocks, &heads, &doc, &schema, identity, None, None, None, None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.cid, computed.block_result.cid);
+        doc.set_id(document::DocID::from_string(&created.doc_id).unwrap());
+        doc.set("title", NormalValue::String("second".into()))
+            .unwrap();
+        let updated = write_document_blocks(
+            &blocks,
+            &heads,
+            &doc,
+            &schema,
+            identity,
+            Some(&["title".to_owned()].into_iter().collect()),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        for cid in std::iter::once(updated.cid).chain(updated.field_cids) {
+            let raw = blocks.get(&cid.to_bytes()).await.unwrap().unwrap();
+            blockstore::verify_dag_block_cid(&cid, &raw, profile).unwrap();
+        }
+        assert_ne!(created.cid, updated.cid);
+    })
+    .unwrap();
+}
+
 struct LocalSecp256r1Signer {
     private_key: crypto::Secp256r1PrivateKey,
 }

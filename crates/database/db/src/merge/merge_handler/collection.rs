@@ -7,6 +7,9 @@ use super::*;
 #[derive(Default)]
 struct JudgedLinks {
     blocks: Vec<(Cid, Block)>,
+    /// Linked blocks absent locally but covered by an installed history
+    /// checkpoint; checked again before a collection head is written.
+    checkpoints: Vec<Cid>,
     /// Every block the walk read, the composites included, so a merge that
     /// reads any of them again reads what was judged.
     bytes: rapidhash::RapidHashMap<Cid, bytes::Bytes>,
@@ -239,9 +242,25 @@ impl DbMergeHandler {
     /// field is unnecessary for an applied composite. A decode failure is
     /// not a missing read. Only a historical frame may merge its complete documents before
     /// a later delivery completes it (`proofs/tla/CollectionPartialAncestor.tla`).
+    #[cfg(test)]
     async fn judge_linked_priorities(
         &self,
         block: &Block,
+    ) -> std::result::Result<JudgedLinks, MergeError> {
+        let collection_version = match &block.delta {
+            CrdtDelta::Collection(payload) => payload.collection_version_id.clone(),
+            _ => String::new(),
+        };
+        self.judge_linked_priorities_in(block, &collection_version, None, None)
+            .await
+    }
+
+    async fn judge_linked_priorities_in(
+        &self,
+        block: &Block,
+        collection_version: &str,
+        claimed_collection: Option<&str>,
+        system: Option<&NamespaceView>,
     ) -> std::result::Result<JudgedLinks, MergeError> {
         let mut judged = JudgedLinks::default();
         let Some(links) = &block.links else {
@@ -259,9 +278,35 @@ impl DbMergeHandler {
                 let data = match self.blockstore.get(&dag_link.link).await {
                     Ok(Some(data)) => data,
                     Ok(None) => {
-                        judged.unjudged.get_or_insert_with(|| {
-                            format!("linked block {} not held", dag_link.link)
-                        });
+                        let covered = match system {
+                            Some(system) => {
+                                checkpoint_covers_link(
+                                    system,
+                                    collection_version,
+                                    claimed_collection,
+                                    &dag_link.link,
+                                )
+                                .await?
+                            }
+                            None => {
+                                let txn = self.db.new_txn(true).await?;
+                                let system = txn.systemstore()?;
+                                checkpoint_covers_link(
+                                    &system,
+                                    collection_version,
+                                    claimed_collection,
+                                    &dag_link.link,
+                                )
+                                .await?
+                            }
+                        };
+                        if covered {
+                            judged.checkpoints.push(dag_link.link);
+                        } else {
+                            judged.unjudged.get_or_insert_with(|| {
+                                format!("linked block {} not held", dag_link.link)
+                            });
+                        }
                         continue;
                     }
                     Err(error) => {
@@ -344,9 +389,17 @@ impl DbMergeHandler {
         let JudgedLinks {
             blocks,
             bytes,
+            checkpoints: checkpoint_links,
             unjudged: mut unprocessed,
             missing_fields,
-        } = self.judge_linked_priorities(block).await?;
+        } = self
+            .judge_linked_priorities_in(
+                block,
+                &payload.collection_version_id,
+                metadata.collection_id,
+                None,
+            )
+            .await?;
         // Preflight a mixed root before committing any sibling. This read
         // can only defer work; the head transaction checks publication again.
         if is_root && unprocessed.is_none() && !blocks.is_empty() && !missing_fields.is_empty() {
@@ -506,14 +559,25 @@ impl DbMergeHandler {
                 .await
                 .map_err(MergeError::Database)?;
         }
-        let short_id = if let Ok(systemstore) = txn.systemstore() {
+        let systemstore = txn.systemstore()?;
+        for linked in checkpoint_links {
+            if !checkpoint_covers_link(
+                &systemstore,
+                &payload.collection_version_id,
+                metadata.collection_id,
+                &linked,
+            )
+            .await?
+            {
+                return Ok(MergeOutcome::retryable_skip(format!(
+                    "checkpoint coverage changed for linked block {linked}"
+                )));
+            }
+        }
+        let short_id =
             crate::collection::require_persisted_collection_short_id(&systemstore, collection_id)
-                .await?
-        } else {
-            return Err(MergeError::Database(crate::error::Error::Other(
-                "failed to access systemstore while resolving collection root_id".to_string(),
-            )));
-        };
+                .await?;
+        drop(systemstore);
         append_merged_collection_head(&txn.headstore()?, short_id, block, cid, payload.priority)
             .await?;
         txn.force_commit().await?;
@@ -711,9 +775,18 @@ impl DbMergeHandler {
         let JudgedLinks {
             blocks,
             bytes,
+            // Coverage was checked against this transaction's system store.
+            checkpoints: _,
             unjudged: mut unprocessed,
             missing_fields,
-        } = self.judge_linked_priorities(block).await?;
+        } = self
+            .judge_linked_priorities_in(
+                block,
+                &payload.collection_version_id,
+                metadata.collection_id,
+                Some(systemstore),
+            )
+            .await?;
         if unprocessed.is_none() {
             unprocessed = Self::unpublished_link(&missing_fields, systemstore, headstore).await?;
         }
@@ -877,6 +950,26 @@ impl DbMergeHandler {
             ))
         }
     }
+}
+
+async fn checkpoint_covers_link(
+    systemstore: &NamespaceView,
+    collection_version: &str,
+    claimed_collection: Option<&str>,
+    linked: &Cid,
+) -> std::result::Result<bool, MergeError> {
+    let Some((doc, _)) =
+        crate::block::compaction::compacted_document_block(systemstore, linked).await?
+    else {
+        return Ok(false);
+    };
+    let schema =
+        crate::block::compaction::checkpoint_collection_schema(systemstore, collection_version)
+            .await?;
+    Ok(schema.is_some_and(|schema| {
+        schema.root_id == doc.collection_short_id
+            && claimed_collection.is_none_or(|claimed| claimed == schema.collection_id)
+    }))
 }
 
 /// Add a replicated collection block to its collection's head set, in the

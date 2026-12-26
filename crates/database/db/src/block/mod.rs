@@ -6,6 +6,7 @@ pub use error::BlockError;
 
 pub mod builder;
 pub mod cleanup;
+pub mod compaction;
 pub mod heads;
 pub mod orphan_gc;
 pub mod priority;

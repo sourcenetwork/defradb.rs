@@ -370,6 +370,10 @@ impl PincTransport {
 impl P2PTransport for PincTransport {
     type ResponseToken = PincResponseToken;
 
+    fn block_sync_success_is_durable(&self) -> bool {
+        true
+    }
+
     fn local_peer_id(&self) -> &PeerId {
         self.identity.peer_id()
     }

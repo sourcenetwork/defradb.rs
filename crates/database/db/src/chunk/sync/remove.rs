@@ -86,6 +86,7 @@ async fn remove_checked(
         &doc_id.to_string(),
         storage::keys::doc_id_index::DocRef::new(collection.resolved_root_id(), doc_short_id),
         collection.version_id(),
+        collection.schema().proof_history,
         None,
         None,
         None,

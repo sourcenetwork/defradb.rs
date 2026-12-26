@@ -33,6 +33,7 @@ pub const KNOWN_TYPE_DIRECTIVES: &[&str] = &[
     "policy",
     "governed",
     "retention",
+    "proofHistory",
 ];
 
 /// Known arguments for each directive

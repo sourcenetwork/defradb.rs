@@ -104,9 +104,21 @@ async fn ask_branchable_peer(
     answer
 }
 
+pub(crate) type WatermarkCatchUp = Arc<
+    dyn Fn(
+            PincTransport,
+            String,
+            Vec<String>,
+            std::time::Duration,
+        ) -> futures::future::BoxFuture<'static, Vec<String>>
+        + Send
+        + Sync,
+>;
+
 /// P2P operations implementation for the pinc transport.
 pub struct PincP2PAdapter {
     transport: PincTransport,
+    pub(crate) watermark_catch_up: Option<WatermarkCatchUp>,
     sync_coordinator: Option<Arc<PincSyncCoordinator>>,
     doc_pusher: Option<Arc<dyn TransportDocPusher>>,
     event_bus: Option<Arc<dyn events::Bus>>,
@@ -257,6 +269,7 @@ impl PincP2PAdapter {
         let tracked_documents = coordinator.followed_documents();
         Self {
             transport,
+            watermark_catch_up: None,
             sync_coordinator: Some(coordinator),
             doc_pusher: Some(doc_pusher),
             event_bus: Some(event_bus),
@@ -403,6 +416,7 @@ impl PincP2PAdapter {
     fn detached(&self) -> Self {
         Self {
             transport: self.transport.clone(),
+            watermark_catch_up: self.watermark_catch_up.clone(),
             sync_coordinator: self.sync_coordinator.clone(),
             doc_pusher: self.doc_pusher.clone(),
             event_bus: self.event_bus.clone(),
@@ -524,6 +538,7 @@ impl P2POperations for PincP2PAdapter {
         }
         Some(Arc::new(Self {
             transport: self.transport.clone(),
+            watermark_catch_up: self.watermark_catch_up.clone(),
             sync_coordinator: self.sync_coordinator.clone(),
             doc_pusher: self.doc_pusher.clone(),
             event_bus: self.event_bus.clone(),
@@ -1298,7 +1313,7 @@ impl P2POperations for PincP2PAdapter {
     async fn sync_documents(
         &self,
         collection_name: &str,
-        doc_ids: Vec<String>,
+        mut doc_ids: Vec<String>,
         timeout: Option<std::time::Duration>,
     ) -> P2PResult<()> {
         self.check_nac(acp::nac::NodePermission::P2pSyncDocuments)
@@ -1314,13 +1329,33 @@ impl P2POperations for PincP2PAdapter {
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("no event bus for sync"))?;
 
+        let timeout = timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT);
+        let start = web_time::Instant::now();
+        if !doc_ids.is_empty() && !timeout.is_zero() {
+            if let Some(catch_up) = &self.watermark_catch_up {
+                // Reserve the remaining budget for fetching and merging documents.
+                let budget = (timeout / 4).min(std::time::Duration::from_secs(3));
+                doc_ids = catch_up(
+                    self.transport.clone(),
+                    collection_name.to_owned(),
+                    doc_ids,
+                    budget,
+                )
+                .await;
+                if doc_ids.is_empty() {
+                    return Ok(());
+                }
+            }
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+
         let coordinator = self.sync_coordinator.clone();
         crate::doc_sync::sync::sync_documents_tracked(
             Arc::new(self.transport.clone()),
             event_bus.as_ref(),
             &self.network,
             doc_ids,
-            timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT),
+            remaining,
             self.sync_dispatch_parallelism(),
             Arc::new(move |peer, request| {
                 if let Some(coordinator) = coordinator.as_ref() {
