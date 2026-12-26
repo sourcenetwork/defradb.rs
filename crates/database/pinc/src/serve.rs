@@ -170,6 +170,7 @@ where
                     registered,
                     &self.edge,
                     &connection,
+                    node_to_peer_id(&self.ep.id()),
                     peer_id,
                     send,
                     recv,
@@ -550,6 +551,7 @@ async fn serve_protocol<H>(
     registered: &Registered,
     edge: &edge::Edge,
     connection: &Connection<H>,
+    local: PeerId,
     peer: PeerId,
     send: SendStream<H>,
     recv: RecvStream<H>,
@@ -562,6 +564,7 @@ async fn serve_protocol<H>(
     let deadline = registered.protocol.deadline;
     let (send, recv, pump_send, pump_recv, cancel) = bridge(send, recv, HANDLER_SEND_AHEAD);
     let mut stream = InboundStream {
+        local,
         peer: peer.clone(),
         request: ProtocolRequest::new(request, lease, stream_lease),
         deadline: Instant::now() + deadline,

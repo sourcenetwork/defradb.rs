@@ -29,7 +29,7 @@ pub enum ReadMode {
 /// Opens a stream protocol from this node to `target`, writes the request,
 /// and reads as `read` says. Answers `{"reply": …}`: the reply as JSON when
 /// it parses, else as text, with the opener's own peer ID shown as
-/// `"opener"`.
+/// `"opener"` and the target's, as the opener dialled it, as `"target"`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenStream {
@@ -158,7 +158,10 @@ impl Op for OpenStream {
             }
         };
         let own = peer_id(state, &opener)?;
-        let text = String::from_utf8_lossy(&reply).replace(&own, "opener");
+        let target_id = peer_id(state, &target)?;
+        let text = String::from_utf8_lossy(&reply)
+            .replace(&own, "opener")
+            .replace(&target_id, "target");
         let reply = serde_json::from_str(&text).unwrap_or(Value::String(text));
         Ok(json!({ "reply": reply }))
     }

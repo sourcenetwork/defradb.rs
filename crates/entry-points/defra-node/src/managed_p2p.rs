@@ -132,6 +132,11 @@ impl ManagedP2PSystem {
     pub(crate) async fn stop_transport(&self) {
         self.shutdown.stop().await;
     }
+
+    #[cfg(feature = "p2p")]
+    pub(crate) fn close_scope(&self) {
+        self.shutdown.close_scope();
+    }
 }
 
 pub struct ShutdownHandle {
@@ -149,7 +154,25 @@ enum ShutdownKind {
     },
 }
 
+/// A node dropped without [`Node::shutdown`](crate::Node::shutdown) still
+/// stops its peer: closing the scope ends the endpoint's loops, which frees
+/// what they own (the embedder's stream handlers among them), also on a
+/// runtime the embedder owns.
+impl Drop for ShutdownHandle {
+    fn drop(&mut self) {
+        #[cfg(feature = "p2p")]
+        self.close_scope();
+    }
+}
+
 impl ShutdownHandle {
+    #[cfg(feature = "p2p")]
+    fn close_scope(&self) {
+        match &self.inner {
+            ShutdownKind::Pinc { scope, .. } => scope.close(),
+        }
+    }
+
     #[cfg(feature = "p2p")]
     pub(crate) fn pinc(peer: defra_p2p_adapter::PincPeerShutdown, scope: edge::Scope) -> Self {
         Self {

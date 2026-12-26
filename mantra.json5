@@ -35,7 +35,8 @@
             // The transaction test pins an inactive writer during definition deletion.
             { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
             // Node tests of requirements testo cannot reach: testo cannot
-            // install `AccessHooks` such as a write validator.
+            // install `AccessHooks` such as a write validator or pause
+            // a pending stream handler before the builder installs it.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
             // The node's shutdown closes the event bus an embedder's
             // Node::subscribe holds; no testo client can hold a subscription
