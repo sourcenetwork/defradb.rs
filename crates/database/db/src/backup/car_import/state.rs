@@ -1064,31 +1064,35 @@ pub(super) async fn release_unowned(
         .filter(|r| r.relation == acp::OWNER_RELATION)
         .map(|r| r.object.as_str())
         .collect();
-    let prefix = super::record::doc_marks(&header);
-    let mut marks = systemstore
-        .iterator(
-            datastore::IterOptions::new()
-                .with_prefix(prefix.clone())
-                .with_keys_only(true)
-                .with_validation(true),
-        )
-        .await?;
-    while let Some(mark) = marks.next().await? {
-        let id = std::str::from_utf8(&mark.key[prefix.len()..])
-            .map_err(|e| BackupError::Corrupt(e.to_string()))?;
-        if owned.contains(id) {
-            continue;
-        }
-        let Some(doc) = crate::docid::map::get_doc_ref(systemstore, id).await? else {
-            continue;
-        };
-        if let Some((policy_id, resource)) = policies.get(&doc.collection_short_id) {
-            remove_owners(store, policy_id, resource, id)
-                .await
+    for prefix in [
+        super::record::doc_marks(&header),
+        super::record::release_mark(&header, ""),
+    ] {
+        let mut marks = systemstore
+            .iterator(
+                datastore::IterOptions::new()
+                    .with_prefix(prefix.clone())
+                    .with_keys_only(true)
+                    .with_validation(true),
+            )
+            .await?;
+        while let Some(mark) = marks.next().await? {
+            let id = std::str::from_utf8(&mark.key[prefix.len()..])
                 .map_err(|e| BackupError::Corrupt(e.to_string()))?;
+            if owned.contains(id) {
+                continue;
+            }
+            let Some(doc) = crate::docid::map::get_doc_ref(systemstore, id).await? else {
+                continue;
+            };
+            if let Some((policy_id, resource)) = policies.get(&doc.collection_short_id) {
+                remove_owners(store, policy_id, resource, id)
+                    .await
+                    .map_err(|e| BackupError::Corrupt(e.to_string()))?;
+            }
         }
+        marks.close().await?;
     }
-    marks.close().await?;
     Ok(())
 }
 

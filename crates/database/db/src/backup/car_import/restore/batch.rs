@@ -540,6 +540,22 @@ impl Restore {
                         span.created = false;
                     }
                 }
+                if !span.created && !span.heads.is_empty() {
+                    let header = self
+                        .header
+                        .ok_or(BackupError::Archive(car::Error::NotABackup))
+                        .map_err(|error| fail(error.into()))?;
+                    if record::held_by_other(
+                        &self.database,
+                        &record::genesis_mark(&header, genesis),
+                        &self.caller,
+                    )
+                    .await
+                    .map_err(fail)?
+                    {
+                        self.marks.push(record::release_mark(&header, &doc_id));
+                    }
+                }
                 doc_id
             }
             None => String::new(),
