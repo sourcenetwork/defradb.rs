@@ -112,12 +112,9 @@ impl Document {
         &self.cut_roots
     }
 
-    /// Keep only the cut roots `keep` accepts.
-    pub fn retain_cuts<F>(&mut self, keep: F)
-    where
-        F: Fn(&defra_core::ListRoot) -> bool,
-    {
-        self.cut_roots.retain(keep);
+    /// Forget the cut roots that are not in `named`.
+    pub fn retain_cuts(&mut self, named: &[defra_core::ListRoot]) {
+        self.cut_roots.retain(|root| named.contains(root));
     }
 
     /// Create a new empty document for a collection.

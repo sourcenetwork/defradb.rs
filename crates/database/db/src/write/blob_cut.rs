@@ -94,7 +94,7 @@ pub(crate) async fn cut_blobs(
                 _ => None,
             })
             .collect();
-        doc.retain_cuts(|root| named.contains(root));
+        doc.retain_cuts(&named);
     }
     Ok(())
 }
