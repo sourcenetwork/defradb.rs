@@ -1263,9 +1263,9 @@ impl DocumentACP for ExternalDocumentAcp {
             return Ok(false);
         }
         if let Some(owed) = self.owed(policy_id, resource_name, doc_id).await? {
-            // A document in a gated collection is not valid until the
-            // provider holds its registration, and one whose creator may not
-            // create it never is: hidden from everyone, its creator included.
+            // A document whose create the provider refused, or whose gated
+            // registration a takeover voided, is hidden from everyone, its
+            // creator included.
             if owed.hidden() {
                 return Ok(false);
             }

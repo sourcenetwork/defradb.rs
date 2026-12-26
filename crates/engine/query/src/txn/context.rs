@@ -35,7 +35,7 @@ pub struct AcpRegistrationProjection {
 
 /// Whether the archive owed on a document spares this read: only the actor
 /// that staged it is spared, in `acp`'s spelling of it, and only for the
-/// document's commit history.
+/// document's commit history. A hidden registration overrides that exception.
 async fn spared_by_owed_archive(
     acp: &dyn DocumentACP,
     projection: Option<&AcpRegistrationProjection>,
@@ -49,6 +49,12 @@ async fn spared_by_owed_archive(
     else {
         return Ok(false);
     };
+    if matches!(
+        owed_reader(acp, Some(projection), policy_id, resource_name, doc_id).await?,
+        Some(None)
+    ) {
+        return Ok(false);
+    }
     let actor = projection
         .archive_actor(policy_id, resource_name, doc_id)
         .await?;
@@ -223,9 +229,8 @@ async fn owed_creator(
 }
 
 /// Who may access a document whose registration is owed: `Some(None)` when
-/// nobody may, as the provider refused its registration as a create its
-/// creator may not make; `Some(Some(creator))` while it waits; `None` when
-/// nothing is owed.
+/// nobody may ([`acp::PendingRegistration::hidden`]); `Some(Some(creator))`
+/// while it waits; `None` when nothing is owed.
 async fn owed_reader(
     acp: &dyn DocumentACP,
     projection: Option<&AcpRegistrationProjection>,

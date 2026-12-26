@@ -257,4 +257,17 @@ theorem an_unasked_name_changes_nothing (policy : String → String → Expr)
     · -- Sent again: its expression asks only for names in `asked`.
       exact eval_asked _ _ _ asked _ _ (same o) (fun o p h => ih o p h) _ (closed o p h)
 
+/-- An archive can spare its actor's history only while registration permits reads.
+The same visibility guard applies to using a staged parent as evidence.
+Rust checks this in query's txn/context.rs (spared_by_owed_archive) and
+acp's pending.rs (PendingRegistration::vouches). -/
+def usable (hidden authorized : Bool) : Bool :=
+  -- The actor's authority never overrides a hidden registration.
+  !hidden && authorized
+
+/-- Neither an archive nor a renewed credential exposes a hidden create. -/
+theorem hidden_denies_use (authorized : Bool) : usable true authorized = false := by
+  -- Visibility is checked before the exception.
+  simp [usable]
+
 end OwedCreate

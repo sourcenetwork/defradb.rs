@@ -376,7 +376,7 @@ impl ExternalDocumentAcp {
         let _ = self
             .rewrite(owed, |record| {
                 if record == owed && !record.create_refused && record.state != OwedState::Staged {
-                    record.state = OwedState::Staged;
+                    record.restage();
                 }
             })
             .await?;
@@ -645,7 +645,7 @@ impl ExternalDocumentAcp {
         }
         self.rewrite(owed, |record: &mut PendingRegistration| {
             if *record == *owed {
-                record.state = OwedState::Staged;
+                record.restage();
             }
         })
         .await?;
@@ -1050,6 +1050,8 @@ mod tests {
         sent: regolith::sync::SegQueue<Vec<crate::DerivedRelationship>>,
         /// Whether the provider holds the object, registered by someone else.
         holds: std::sync::atomic::AtomicBool,
+        /// Whether asking if the provider holds the object fails.
+        lookup_fails: std::sync::atomic::AtomicBool,
         /// Who the provider names as the object's owner.
         owner: regolith::sync::Atom<Option<Did>>,
     }
@@ -1083,6 +1085,9 @@ mod tests {
         }
 
         async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> Result<bool> {
+            if self.lookup_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Storage("lookup failed transiently".into()));
+            }
             Ok(self.holds.load(std::sync::atomic::Ordering::SeqCst))
         }
 
@@ -1253,6 +1258,100 @@ mod tests {
             provider.owner.store(Some(creator));
             assert!(gate.refused_create_landed(&refused).await.unwrap());
             assert_eq!(gate.owed("policy", "users", "bae-1").await.unwrap(), None);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn fresh_authority_cannot_reopen_a_final_create_refusal() {
+        workers::block_on(async {
+            let provider = Arc::new(Gating::default());
+            let gate = ExternalDocumentAcp::new(
+                provider.clone(),
+                Arc::new(RegolithStore::in_memory().unwrap()),
+            );
+            let creator = Did::new("did:key:creator").unwrap();
+            let mut owed = PendingRegistration::new(creator.clone(), "policy", "users", "bae-1")
+                .gated(true)
+                .with_local_create(1)
+                .with_authority(Ok(OwedAuthority::NodeKey), false);
+            owed.refuse_create("collection denied create".into());
+            record(&gate, &owed).await;
+            let entry = crate::outbox::OwedRef::Registration {
+                policy_id: "policy".into(),
+                resource: "users".into(),
+                object: "bae-1".into(),
+            };
+            gate.reauthorize_owed(&creator, &entry).await.unwrap();
+            let pending = gate
+                .owed("policy", "users", "bae-1")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(pending.needs_create_cleanup());
+            assert!(provider.take_sent().is_empty());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_refused_gated_document_stays_hidden_while_it_is_sent_again() {
+        workers::block_on(async {
+            for reauthorized in [false, true] {
+                let provider = Arc::new(Gating::default());
+                provider
+                    .lookup_fails
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let gate = ExternalDocumentAcp::new(
+                    provider.clone(),
+                    Arc::new(RegolithStore::in_memory().unwrap()),
+                );
+                let creator = Did::new("did:key:creator").unwrap();
+                let mut owed =
+                    PendingRegistration::new(creator.clone(), "policy", "users", "bae-1")
+                        .with_relationships(derived())
+                        .gated(true)
+                        .with_local_create(1)
+                        .with_authority(Ok(OwedAuthority::NodeKey), false);
+                owed.state = OwedState::Refused {
+                    reason: "relation not found".into(),
+                };
+                record(&gate, &owed).await;
+                if reauthorized {
+                    let entry = crate::outbox::OwedRef::Registration {
+                        policy_id: "policy".into(),
+                        resource: "users".into(),
+                        object: "bae-1".into(),
+                    };
+                    let _ = gate.reauthorize_owed(&creator, &entry).await;
+                } else {
+                    assert!(gate
+                        .settle_if_owed("policy", "users", "bae-1")
+                        .await
+                        .is_err());
+                }
+                let staged = gate
+                    .owed("policy", "users", "bae-1")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(staged.state, OwedState::Staged, "{reauthorized}");
+                assert!(!staged.vouches());
+                assert!(provider.take_sent().is_empty());
+                assert!(
+                    !gate
+                        .check_doc_access(
+                            &Identity::Authenticated(creator),
+                            DocumentPermission::Read,
+                            "policy",
+                            "users",
+                            "bae-1",
+                        )
+                        .await
+                        .unwrap(),
+                    "reauthorized: {reauthorized}"
+                );
+            }
         })
         .unwrap()
     }

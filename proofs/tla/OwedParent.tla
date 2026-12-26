@@ -36,8 +36,8 @@
 \*   3. Vera holds a child whose parent it does not hold - INV_ChildOfHeld.
 \*
 \* What the model leaves open on purpose: a child admitted on a parent Vera
-\* later refuses is refused as well and released. Nobody read it meanwhile
-\* (CreateGate.tla, INV_HiddenUntilRegistered).
+\* later refuses is refused as well and released. Meanwhile only the creator the
+\* node admitted read it (CreateGate.tla, INV_HiddenUntilRegistered).
 \*
 \* The code: OwedCreate::decide in crates/engine/acp/src/owed_create.rs, asked
 \* by create_gate in crates/database/db/src/write/create/gate.rs; the wait is
