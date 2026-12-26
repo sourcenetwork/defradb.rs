@@ -19,9 +19,9 @@ use storage::RegolithStore;
 use super::{PieceReply, PieceRequest, PieceServer, Want};
 use crate::read_gate::DbBlockClassifier;
 
-const SDL: &str = "type Recording { title: String audio: Blob }";
-const LARGE: usize = 200 * 1024;
-const OWNER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+pub(crate) const SDL: &str = "type Recording { title: String audio: Blob }";
+pub(crate) const LARGE: usize = 200 * 1024;
+pub(crate) const OWNER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 const PEER: &str = "peer-a";
 const RANGE: u64 = 64 * 1024;
 
@@ -29,7 +29,7 @@ fn peer() -> PeerId {
     PeerId::new(PEER.to_string())
 }
 
-fn bytes(len: usize) -> Vec<u8> {
+pub(crate) fn bytes(len: usize) -> Vec<u8> {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     (0..len)
         .map(|_| {
@@ -45,7 +45,7 @@ fn parsed(sdl: &str) -> schema::CollectionVersion {
     query::parse_sdl(sdl).unwrap().remove(0)
 }
 
-async fn node(sdl: &str) -> (Arc<DB>, Arc<blockstore::DefraBlockstore>) {
+pub(crate) async fn node(sdl: &str) -> (Arc<DB>, Arc<blockstore::DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     db.add_collection(&RequestContext::ambient(), sdl)
@@ -54,16 +54,16 @@ async fn node(sdl: &str) -> (Arc<DB>, Arc<blockstore::DefraBlockstore>) {
     (db, Arc::new(blockstore::DefraBlockstore::new(store, false)))
 }
 
-struct Created {
-    doc_id: String,
-    audio_block: cid::Cid,
+pub(crate) struct Created {
+    pub(crate) doc_id: String,
+    pub(crate) audio_block: cid::Cid,
 }
 
-async fn create_recording(db: &Arc<DB>, title: &str, audio: &[u8]) -> Created {
+pub(crate) async fn create_recording(db: &Arc<DB>, title: &str, audio: &[u8]) -> Created {
     create_as(db, SDL, "audio", &RequestContext::ambient(), title, audio).await
 }
 
-async fn create_as(
+pub(crate) async fn create_as(
     db: &Arc<DB>,
     sdl: &str,
     link: &str,
@@ -98,7 +98,7 @@ async fn create_as(
     }
 }
 
-async fn stored_block(db: &Arc<DB>, cid: &cid::Cid) -> Vec<u8> {
+pub(crate) async fn stored_block(db: &Arc<DB>, cid: &cid::Cid) -> Vec<u8> {
     let txn = db.new_txn(true).await.unwrap();
     let data = txn
         .blockstore()
@@ -112,7 +112,7 @@ async fn stored_block(db: &Arc<DB>, cid: &cid::Cid) -> Vec<u8> {
     data
 }
 
-fn pieces_root_of(block: &[u8]) -> Option<ListRoot> {
+pub(crate) fn pieces_root_of(block: &[u8]) -> Option<ListRoot> {
     let block = defra_core::Block::from_dag_cbor(block).ok()?;
     let CrdtDelta::Lww(delta) = block.delta else {
         return None;
@@ -122,13 +122,13 @@ fn pieces_root_of(block: &[u8]) -> Option<ListRoot> {
 
 /// A gate that allows the documents it was told to, and records every question.
 #[derive(Default)]
-struct RecordingGate {
+pub(crate) struct RecordingGate {
     readable: Mutex<Vec<String>>,
     asked: Mutex<Vec<Vec<String>>>,
 }
 
 impl RecordingGate {
-    async fn allow(&self, doc_id: &str) {
+    pub(crate) async fn allow(&self, doc_id: &str) {
         self.readable.lock().await.push(doc_id.to_string());
     }
 
@@ -163,17 +163,17 @@ impl PeerIdentityResolver for FixedResolver {
     }
 }
 
-struct Harness {
-    db: Arc<DB>,
-    gate: Arc<RecordingGate>,
-    server: PieceServer,
+pub(crate) struct Harness {
+    pub(crate) db: Arc<DB>,
+    pub(crate) gate: Arc<RecordingGate>,
+    pub(crate) server: PieceServer,
 }
 
 async fn harness(resolver: Option<&str>, replicator: Option<ReplicatorInfo>) -> Harness {
     harness_with(SDL, resolver, replicator).await
 }
 
-async fn harness_with(
+pub(crate) async fn harness_with(
     sdl: &str,
     resolver: Option<&str>,
     replicator: Option<ReplicatorInfo>,
@@ -391,6 +391,80 @@ async fn an_allowed_document_without_an_ownership_record_is_missing() {
         .answer(&peer(), request(doc_id, created.audio_block, Want::List))
         .await;
     assert_eq!(reply, PieceReply::Missing);
+}
+
+#[nuclei::test]
+async fn a_value_held_in_part_is_served_in_part() {
+    let h = reader_harness().await;
+    let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+    let block = stored_block(&h.db, &created.audio_block).await;
+    let root = pieces_root_of(&block).expect("the value names its list");
+
+    let txn = h.db.new_txn(false).await.unwrap();
+    txn.systemstore()
+        .unwrap()
+        .delete(&PieceOwnerKey::bytes_for(
+            &root.to_cid().to_string(),
+            doc_id,
+        ))
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+
+    let store = h.db.piece_store();
+    let list = store.get_list(root).await.unwrap().unwrap();
+    store.put_list_for(doc_id, &list).await.unwrap();
+    let list_reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .await;
+    assert_eq!(list_reply, PieceReply::Bytes(list.encode()));
+    let head = Want::Stored { start: 0, end: 10 };
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, head))
+        .await;
+    assert_eq!(reply, PieceReply::Missing);
+
+    let first = list.entries()[0].hash();
+    let piece = store.get(first).await.unwrap().unwrap();
+    store
+        .put_piece_for(doc_id, root, first, &piece)
+        .await
+        .unwrap();
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, head))
+        .await;
+    let expected = storage::stores::piece_range::ValueRange::new(store.clone(), list.clone())
+        .read(0, 10)
+        .await
+        .unwrap();
+    assert_eq!(reply, PieceReply::Bytes(expected));
+    let last = list.total_len() - 1;
+    let tail = Want::Stored {
+        start: last,
+        end: last + 1,
+    };
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, tail))
+        .await;
+    assert_eq!(reply, PieceReply::Missing);
+
+    let empty = Want::Stored { start: 5, end: 5 };
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, empty))
+        .await;
+    assert_eq!(
+        reply,
+        PieceReply::BadRange {
+            size: list.total_len()
+        }
+    );
 }
 
 #[nuclei::test]

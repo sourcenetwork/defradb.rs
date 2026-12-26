@@ -613,6 +613,10 @@ impl QueryRunner {
         if prepared.is_some() {
             scoped_runner.retry_inputs = Some(inputs.clone());
         }
+        // Only a mutator resolves a wave of inputs.
+        if self.mutator.is_some() {
+            scoped_runner.piece_inputs = Some(inputs.clone());
+        }
         if !txn_ctx.is_readonly() {
             scoped_runner.committed_collection_provider = Some(self.collection_provider.clone());
         }
@@ -792,6 +796,16 @@ impl QueryRunner {
         };
 
         let result = execution.await;
+        if result.is_ok() {
+            // The rows went on past what they miss, so one wave brings it all.
+            let missing = refusals.iter().find_map(|refusal| match refusal {
+                QueryError::NeedsInput(input) => Some(input.clone()),
+                _ => None,
+            });
+            if let Some(input) = missing {
+                return Ok(Turned::NeedsInput(input, txn_ctx.doc_mutator()));
+            }
+        }
 
         Ok(Turned::Done(match result {
             Ok(data) => QueryResponse {

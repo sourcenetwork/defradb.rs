@@ -3,6 +3,7 @@ use events::{Message, Update};
 use storage::corekv::OnCommit;
 
 use crate::collection::value::same_register_field;
+use crate::write::blob_cut::brings_bytes;
 use crate::write::update as pipeline;
 use crate::write::WriteStores;
 use query::runner::DocFetcher;
@@ -162,7 +163,7 @@ impl AutoCommitMutator {
             &modified_fields,
         )
         .await?;
-        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, None).await?;
 
         let attempt = UpdateRetryAttempt {
             db: Arc::clone(&self.db),
@@ -302,10 +303,37 @@ impl AutoCommitMutator {
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         let unchanged_skips = attempt.context.encryption().is_none() && !downsample_source;
         if unchanged_skips {
+            let mut brought_bytes = rapidhash::RapidHashSet::default();
+            {
+                let lent = fetcher.shared_txn()?;
+                let systemstore = lent
+                    .systemstore()
+                    .map_err(crate::error::commit_query_error)?;
+                for field in &modified_fields {
+                    if attempt.input.pending_op(field).is_some()
+                        || !same_register_field(&attempt.input, &current_doc, field)
+                    {
+                        continue;
+                    }
+                    if brings_bytes(
+                        &systemstore,
+                        &attempt.input,
+                        &current_doc,
+                        field,
+                        &attempt.canonical_doc_id,
+                    )
+                    .await
+                    .map_err(crate::error::commit_query_error)?
+                    {
+                        brought_bytes.insert(field.clone());
+                    }
+                }
+            }
             modified_fields.retain(|field| {
                 attempt.input.pending_op(field).is_some()
                     || (projected && !dependencies.contains(field))
                     || !same_register_field(&attempt.input, &current_doc, field)
+                    || brought_bytes.contains(field)
             });
         }
         for field in &modified_fields {
@@ -400,8 +428,14 @@ impl AutoCommitMutator {
                 &modified_fields,
             )
             .await?;
-            crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut current_doc, &sealed)
-                .await?;
+            crate::write::blob_cut::cut_blobs(
+                &self.db,
+                &collection,
+                &mut current_doc,
+                &sealed,
+                Some(&systemstore),
+            )
+            .await?;
         }
         let inputs = attempt.prepared_inputs.clone().unwrap_or_default();
         let index_manager = IndexManager::from_indexes(

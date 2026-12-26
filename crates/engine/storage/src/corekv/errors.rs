@@ -273,6 +273,22 @@ impl Error {
         matches!(self, Error::UniqueConstraintViolation)
     }
 
+    /// Whether a piece list or one of its pieces is absent from the store.
+    pub fn is_missing_piece(&self) -> bool {
+        match self {
+            Error::Piece(cause) => matches!(
+                cause.cause(),
+                crate::stores::piece_store::PieceError::MissingList { .. }
+                    | crate::stores::piece_store::PieceError::MissingPart { .. }
+            ),
+            Error::Range(cause) => matches!(
+                cause.cause(),
+                crate::stores::piece_range::RangeError::MissingPiece { .. }
+            ),
+            _ => false,
+        }
+    }
+
     /// Check if this error indicates a closed database.
     pub fn is_db_closed(&self) -> bool {
         matches!(self, Error::DBClosed)

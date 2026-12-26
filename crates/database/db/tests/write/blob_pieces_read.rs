@@ -7,18 +7,19 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use db::{DbCollectionProvider, LensedAutoCommitFetcher, DB};
 use defra_core::RequestContext;
+use query::fetcher::{BlobHeld, BlobMissing, BlobRequest, BlobSource, DocFetcher};
 use query::{QueryExecutor, QueryLimits, QueryRequest};
 use serde_json::Value;
 use storage::corekv::{IterOptions, Iterator as _, Store};
 
 use crate::common::fixture::make_test_db_with_bus;
 
-const SDL: &str = "type Recording { title: String audio: Blob }";
+pub(crate) const SDL: &str = "type Recording { title: String audio: Blob }";
 /// Past the inline limit, so the value is cut.
-const LARGE: usize = 200 * 1024;
+pub(crate) const LARGE: usize = 200 * 1024;
 
 /// `len` deterministic, varied bytes, so the cutter finds boundaries in them.
-fn bytes(len: usize) -> Vec<u8> {
+pub(crate) fn bytes(len: usize) -> Vec<u8> {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     (0..len)
         .map(|_| {
@@ -52,7 +53,7 @@ async fn node(cap: u64) -> (Arc<DB>, Arc<dyn QueryExecutor>) {
 }
 
 /// The data and the error messages `request` answers.
-async fn run(executor: &dyn QueryExecutor, request: &str) -> (Value, Vec<String>) {
+pub(crate) async fn run(executor: &dyn QueryExecutor, request: &str) -> (Value, Vec<String>) {
     let response = executor
         .execute_prepared(QueryRequest::new(request), None)
         .await;
@@ -90,7 +91,7 @@ async fn drop_keys(db: &Arc<DB>, prefix: &[u8]) -> usize {
     keys.len()
 }
 
-fn decoded(value: &Value) -> Vec<u8> {
+pub(crate) fn decoded(value: &Value) -> Vec<u8> {
     STANDARD
         .decode(value.as_str().expect("bytes answer a string"))
         .unwrap()
@@ -316,7 +317,11 @@ async fn related_node(cap: u64) -> (Arc<DB>, Arc<dyn QueryExecutor>) {
     (db, runner)
 }
 
-async fn add_recording(executor: &dyn QueryExecutor, title: &str, audio: &[u8]) -> String {
+pub(crate) async fn add_recording(
+    executor: &dyn QueryExecutor,
+    title: &str,
+    audio: &[u8],
+) -> String {
     let request = format!(
         r#"mutation {{ add_Recording(input: {{title: "{title}", audio: "{}"}}) {{ _docID }} }}"#,
         STANDARD.encode(audio)
@@ -543,6 +548,256 @@ fn a_json_object_shaped_like_a_placeholder_comes_back_unchanged() {
             data["Note"][0]["meta"],
             serde_json::json!({"other": {"root": "x", "start": 0, "end": 1, "field": "C.f"}})
         );
+    })
+    .unwrap()
+}
+
+/// The list root of `doc_id`'s `audio` value, from its ownership record.
+pub(crate) async fn owned_root(db: &Arc<DB>, doc_id: &str) -> defra_core::ListRoot {
+    let prefix = b"s/blob/owner/".to_vec();
+    let txn = db.store().new_txn(false).await.unwrap();
+    let mut keys = Vec::new();
+    {
+        let mut iterator = txn
+            .iterator(IterOptions::new().with_prefix(prefix.clone()))
+            .await
+            .unwrap();
+        while let Some(pair) = iterator.next().await.unwrap() {
+            if pair.key.ends_with(doc_id.as_bytes()) {
+                keys.push(pair.key);
+            }
+        }
+    }
+    txn.discard();
+    assert_eq!(keys.len(), 1, "one ownership record for {doc_id}");
+    let rest = &keys[0][prefix.len()..];
+    let slash = rest
+        .iter()
+        .position(|&byte| byte == b'/')
+        .expect("the root is followed by the document");
+    let root = std::str::from_utf8(&rest[..slash]).unwrap();
+    let cid = cid::Cid::try_from(root).expect("the root is a CID");
+    defra_core::ListRoot::from_cid(&cid).expect("the root is a list root")
+}
+
+#[test]
+fn a_value_fetched_in_part_answers_the_ranges_it_has() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        let id = add_recording(executor.as_ref(), "talk", &audio).await;
+        let root = owned_root(&db, &id).await;
+        assert_eq!(disown(&db, &id).await, 1);
+        let store = db.piece_store();
+        let list = store.get_list(root).await.unwrap().unwrap();
+        assert!(list.len() > 1);
+        let ranged = "{ Recording { audio { bytes(offset: 10, length: 20) } } }";
+        let whole = "{ Recording { audio { bytes } } }";
+
+        store.put_list_for(&id, &list).await.unwrap();
+        let (_, errors) = run(executor.as_ref(), ranged).await;
+        assert!(
+            errors.iter().any(|e| e.contains("not available offline")),
+            "{errors:?}"
+        );
+
+        let first = list.entries()[0].hash();
+        let piece = store.get(first).await.unwrap().unwrap();
+        store.put_piece_for(&id, root, first, &piece).await.unwrap();
+        let (data, errors) = run(executor.as_ref(), ranged).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            decoded(&data["Recording"][0]["audio"]["bytes"]),
+            audio[10..30]
+        );
+        let (_, errors) = run(executor.as_ref(), whole).await;
+        assert!(
+            errors.iter().any(|e| e.contains("not available offline")),
+            "{errors:?}"
+        );
+
+        for entry in &list.entries()[1..] {
+            let piece = store.get(entry.hash()).await.unwrap().unwrap();
+            store
+                .put_piece_for(&id, root, entry.hash(), &piece)
+                .await
+                .unwrap();
+        }
+        let (data, errors) = run(executor.as_ref(), whole).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(decoded(&data["Recording"][0]["audio"]["bytes"]), audio);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_piece_fetched_for_one_document_is_not_anothers() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        let first = add_recording(executor.as_ref(), "first", &audio).await;
+        let second = add_recording(executor.as_ref(), "second", &audio).await;
+        let root = owned_root(&db, &first).await;
+        assert_eq!(disown(&db, &first).await, 1);
+        assert_eq!(disown(&db, &second).await, 1);
+        let store = db.piece_store();
+        let list = store.get_list(root).await.unwrap().unwrap();
+
+        store.put_list_for(&first, &list).await.unwrap();
+        for entry in list.entries() {
+            let piece = store.get(entry.hash()).await.unwrap().unwrap();
+            store
+                .put_piece_for(&first, root, entry.hash(), &piece)
+                .await
+                .unwrap();
+        }
+
+        let (data, errors) = run(
+            executor.as_ref(),
+            r#"{ Recording(filter: {title: {_eq: "first"}}) { audio { bytes } } }"#,
+        )
+        .await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(decoded(&data["Recording"][0]["audio"]["bytes"]), audio);
+
+        let (_, errors) = run(
+            executor.as_ref(),
+            r#"{ Recording(filter: {title: {_eq: "second"}}) { audio { bytes } } }"#,
+        )
+        .await;
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("not available offline. Field: Recording.audio")),
+            "{errors:?}"
+        );
+    })
+    .unwrap()
+}
+
+/// The ownership record of `doc_id`, for every root, is deleted.
+pub(crate) async fn disown(db: &Arc<DB>, doc_id: &str) -> usize {
+    let mut txn = db.store().new_txn(false).await.unwrap();
+    let mut keys = Vec::new();
+    {
+        let mut iterator = txn
+            .iterator(IterOptions::new().with_prefix(b"s/blob/owner/".to_vec()))
+            .await
+            .unwrap();
+        while let Some(pair) = iterator.next().await.unwrap() {
+            if pair.key.ends_with(doc_id.as_bytes()) {
+                keys.push(pair.key);
+            }
+        }
+    }
+    for key in &keys {
+        txn.delete(key).await.unwrap();
+    }
+    txn.commit().await.unwrap();
+    keys.len()
+}
+
+#[test]
+fn a_document_does_not_read_the_pieces_of_another_one() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        let first = add_recording(executor.as_ref(), "first", &audio).await;
+        add_recording(executor.as_ref(), "second", &audio).await;
+        assert_eq!(disown(&db, &first).await, 1);
+
+        for selection in ["bytes", "bytes(offset: 10, length: 20)"] {
+            let request = format!(
+                r#"{{ Recording(filter: {{title: {{_eq: "first"}}}}) {{ audio {{ size {selection} }} }} }}"#
+            );
+            let (data, errors) = run(executor.as_ref(), &request).await;
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.contains("not available offline. Field: Recording.audio")),
+                "{errors:?}"
+            );
+            assert!(!data.to_string().contains(&STANDARD.encode(&audio[10..30])));
+        }
+
+        let (data, errors) = run(
+            executor.as_ref(),
+            r#"{ Recording(filter: {title: {_eq: "second"}}) { audio { bytes } } }"#,
+        )
+        .await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(decoded(&data["Recording"][0]["audio"]["bytes"]), audio);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_missing_piece_is_not_available_offline() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        add(executor.as_ref(), "talk", &bytes(LARGE)).await;
+        assert!(drop_keys(&db, b"f").await > 0);
+
+        let (_, errors) = run(executor.as_ref(), "{ Recording { audio { bytes } } }").await;
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("not available offline. Field: Recording.audio")),
+            "{errors:?}"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn bytes_the_store_lost_are_named_so_they_can_be_fetched_again() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        let id = add_recording(executor.as_ref(), "talk", &audio).await;
+        let root = owned_root(&db, &id).await;
+        let store = db.piece_store();
+        let list = store.get_list(root).await.unwrap().unwrap();
+        let first = list.entries()[0].hash();
+        let piece = store.get(first).await.unwrap().unwrap();
+        let fetcher = LensedAutoCommitFetcher::new(db.clone());
+        let head = BlobRequest {
+            doc_id: id.clone(),
+            source: BlobSource::Clear(root),
+            offset: 10,
+            len: 20,
+        };
+
+        assert!(drop_keys(&db, b"f").await > 0);
+        assert_eq!(
+            fetcher.blob_bytes(&head).await.unwrap(),
+            BlobHeld::NotHere(BlobMissing::Pieces(vec![0]))
+        );
+        store.put_piece_for(&id, root, first, &piece).await.unwrap();
+        assert_eq!(
+            fetcher.blob_bytes(&head).await.unwrap(),
+            BlobHeld::Here(audio[10..30].to_vec())
+        );
+
+        assert!(drop_keys(&db, b"l").await > 0);
+        assert_eq!(
+            fetcher.blob_bytes(&head).await.unwrap(),
+            BlobHeld::NotHere(BlobMissing::List)
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn hash_and_size_of_a_value_that_is_not_here_still_answer() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        let id = add_recording(executor.as_ref(), "talk", &bytes(LARGE)).await;
+        assert_eq!(disown(&db, &id).await, 1);
+
+        let (data, errors) = run(executor.as_ref(), "{ Recording { audio { hash size } } }").await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(data["Recording"][0]["audio"]["size"], 204800);
     })
     .unwrap()
 }

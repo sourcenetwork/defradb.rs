@@ -25,24 +25,131 @@ pub enum BlobSource {
     Sealed(defra_core::SealRef),
 }
 
+impl BlobSource {
+    /// The source `source` names: a list root, or a seal reference when `sealed`.
+    pub fn parse(source: &str, sealed: bool) -> Result<Self> {
+        if sealed {
+            let seal = source
+                .parse::<defra_core::SealRef>()
+                .map_err(|error| storage::Error::Other(error.to_string()))?;
+            return Ok(BlobSource::Sealed(seal));
+        }
+        let cid: cid::Cid = source.parse().map_err(storage::Error::from)?;
+        let list = defra_core::ListRoot::from_cid(&cid)
+            .map_err(|_| storage::stores::piece_store::PieceStore::not_list_error(&cid))?;
+        Ok(BlobSource::Clear(list))
+    }
+
+    /// The list root whose pieces hold the value.
+    pub fn root(&self) -> defra_core::ListRoot {
+        match self {
+            BlobSource::Clear(root) => *root,
+            BlobSource::Sealed(seal) => seal.root,
+        }
+    }
+
+    /// The stored bytes read for `len` plain bytes from `offset`, of a value of
+    /// `stored` stored bytes.
+    pub fn stored_ranges(&self, offset: u64, len: u64, stored: u64) -> Vec<std::ops::Range<u64>> {
+        match self {
+            BlobSource::Clear(_) => {
+                if len == 0 || offset >= stored {
+                    return Vec::new();
+                }
+                std::iter::once(offset..offset.saturating_add(len).min(stored)).collect()
+            }
+            BlobSource::Sealed(_) => {
+                storage::stores::sealed_range::sealed_ranges(offset, len, stored)
+            }
+        }
+    }
+}
+
+/// Bytes of a Blob value one document holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobRequest {
+    pub doc_id: String,
+    pub source: BlobSource,
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// What a document lacks of a value on this node.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BlobMissing {
+    /// The piece list, so the pieces are not known either.
+    List,
+    /// Places in the piece list, each piece once.
+    Pieces(Vec<usize>),
+}
+
+/// Asks for what a read found missing, between two attempts of its request.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlobFetch {
+    pub doc_id: String,
+    /// `Collection.field`, as errors name it.
+    pub field: String,
+    /// The list root, or the seal reference when `sealed`.
+    pub source: String,
+    pub sealed: bool,
+    pub offset: u64,
+    pub len: u64,
+    pub missing: BlobMissing,
+}
+
+impl BlobFetch {
+    pub fn request(&self) -> crate::prepared::PreparedInputRequest {
+        crate::prepared::PreparedInputRequest::new(
+            crate::prepared::PreparedInputKind::BlobPieces,
+            serde_json::to_vec(self).expect("a Blob fetch is serializable"),
+        )
+    }
+
+    pub fn from_request(request: &crate::prepared::PreparedInputRequest) -> Result<Self> {
+        serde_json::from_slice(request.exact_request()).map_err(|error| {
+            crate::error::QueryError::execution(format!("invalid Blob fetch request: {error}"))
+        })
+    }
+}
+
+/// How a [`BlobFetch`] ended.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BlobFetched {
+    /// The missing pieces are stored for the document.
+    Here,
+    /// No reachable peer had them. `version` is the commit that names the value.
+    Unavailable { version: Option<String> },
+    /// The bytes came but could not be stored, or the request was unreadable.
+    Failed(String),
+}
+
+/// What a read of a Blob value found on this node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobHeld<T> {
+    Here(T),
+    /// The document has no such pieces of its own on this node.
+    NotHere(BlobMissing),
+}
+
 /// `len` bytes of the Blob value `source` names, from `offset`.
 pub async fn read_blob_bytes(
     piece_store: &storage::stores::piece_store::PieceStore,
     source: BlobSource,
     offset: u64,
     len: u64,
-) -> std::result::Result<Vec<u8>, storage::Error> {
-    match source {
+) -> Result<Vec<u8>> {
+    let bytes = match source {
         BlobSource::Clear(root) => {
             let list = piece_store.require_list(root).await?;
             storage::stores::piece_range::ValueRange::new(piece_store.clone(), list)
                 .read(offset, len)
-                .await
+                .await?
         }
         BlobSource::Sealed(seal) => {
-            storage::stores::sealed_range::read_sealed(piece_store, seal, offset, len).await
+            storage::stores::sealed_range::read_sealed(piece_store, seal, offset, len).await?
         }
-    }
+    };
+    Ok(bytes)
 }
 
 /// The field names a scan needs materialized from each stored document.
@@ -1037,16 +1144,14 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
-    /// `len` bytes of the Blob value `source` names, from `offset`.
-    async fn blob_bytes(
-        &self,
-        _source: BlobSource,
-        _offset: u64,
-        _len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
-        Err(storage::Error::Other(
-            "this fetcher cannot read Blob pieces".to_string(),
-        ))
+    /// The bytes of a Blob value one document holds.
+    async fn blob_bytes(&self, _request: &BlobRequest) -> Result<BlobHeld<Vec<u8>>> {
+        Err(storage::Error::Other("this fetcher cannot read Blob pieces".to_string()).into())
+    }
+
+    /// Whether every piece of `source` is `doc_id`'s on this node.
+    async fn blob_local(&self, _doc_id: &str, _source: &BlobSource) -> Result<bool> {
+        Err(storage::Error::Other("this fetcher cannot read Blob pieces".to_string()).into())
     }
 
     /// Open a pull-based bounded raw index stream (matching index entries joined with raw

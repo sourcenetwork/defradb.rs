@@ -45,6 +45,61 @@ impl DbMergeHandler {
         // The peer picks the field, and a decode error can quote its decrypted value.
         BlobValue::from_cbor(&data).ok()?.pieces_root()
     }
+
+    /// A commit held here whose value of `doc_id`'s `field` is the pieces of `root`, the nearest to the heads.
+    /// Peers serve a value by its commit.
+    pub async fn blob_commit(
+        &self,
+        doc_id: &str,
+        field: &str,
+        root: ListRoot,
+    ) -> crate::Result<Option<Cid>> {
+        let txn = self.db.new_txn(true).await?;
+        let found = self.find_blob_commit(&txn, doc_id, field, root).await;
+        let _ = txn.discard();
+        found
+    }
+
+    async fn find_blob_commit(
+        &self,
+        txn: &crate::txn::DbTxn,
+        doc_id: &str,
+        field: &str,
+        root: ListRoot,
+    ) -> crate::Result<Option<Cid>> {
+        let systemstore = txn.systemstore()?;
+        let Some(doc) = crate::docid::map::get_doc_ref(&systemstore, doc_id).await? else {
+            return Ok(None);
+        };
+        let headstore = txn.headstore()?;
+        let heads =
+            crate::block::builder::DocHeadsSnapshot::load(&headstore, doc.doc_short_id).await?;
+        let blockstore = txn.blockstore()?;
+        let mut queue: std::collections::VecDeque<Cid> = heads.field_heads(field).into();
+        let mut seen: rapidhash::RapidHashSet<Cid> = queue.iter().copied().collect();
+        let mut read = 0usize;
+        while let Some(cid) = queue.pop_front() {
+            read += 1;
+            if read.is_multiple_of(64) {
+                workers::yield_now().await;
+            }
+            let Some(bytes) = blockstore.get(&cid.to_bytes()).await? else {
+                continue;
+            };
+            if self.blob_pieces_root(&bytes, field).await == Some(root) {
+                return Ok(Some(cid));
+            }
+            let block = Block::from_dag_cbor(&bytes).map_err(|error| {
+                crate::Error::Other(format!("a field block does not decode: {error}"))
+            })?;
+            for parent in block.heads.into_iter().flatten() {
+                if seen.insert(parent) {
+                    queue.push_back(parent);
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 fn root_failure(error: impl std::fmt::Display) -> Option<ListRoot> {

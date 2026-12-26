@@ -18,10 +18,10 @@ use query::mutator::DocMutator;
 use super::blob_pieces::{node, Node};
 use crate::common::schema::parsed;
 
-const SDL: &str = "type Recording { title: String audio: Blob }";
-const LARGE: usize = 200 * 1024;
+pub(crate) const SDL: &str = "type Recording { title: String audio: Blob }";
+pub(crate) const LARGE: usize = 200 * 1024;
 
-fn bytes(seed: u64) -> Vec<u8> {
+pub(crate) fn bytes(seed: u64) -> Vec<u8> {
     let mut state = seed;
     (0..LARGE)
         .map(|_| {
@@ -33,11 +33,11 @@ fn bytes(seed: u64) -> Vec<u8> {
         .collect()
 }
 
-fn blob(plain: &[u8]) -> NormalValue {
+pub(crate) fn blob(plain: &[u8]) -> NormalValue {
     NormalValue::Blob(BlobValue::inline(plain.to_vec()))
 }
 
-async fn recording_node() -> Node {
+pub(crate) async fn recording_node() -> Node {
     let node = node();
     node.db
         .add_collection(&RequestContext::ambient(), SDL)
@@ -62,7 +62,7 @@ async fn create(node: &Node, plain: &[u8]) -> DocID {
         .doc_id
 }
 
-async fn stored(node: &Node, doc_id: &DocID) -> Document {
+pub(crate) async fn stored(node: &Node, doc_id: &DocID) -> Document {
     AutoCommitMutator::new(Arc::clone(&node.db))
         .get_for_update("Recording", doc_id)
         .await
@@ -70,7 +70,7 @@ async fn stored(node: &Node, doc_id: &DocID) -> Document {
         .expect("the document is stored")
 }
 
-async fn update(node: &Node, doc_id: &DocID, plain: &[u8]) {
+pub(crate) async fn update(node: &Node, doc_id: &DocID, plain: &[u8]) {
     let mut doc = stored(node, doc_id).await;
     doc.set("audio", blob(plain)).unwrap();
     AutoCommitMutator::new(Arc::clone(&node.db))

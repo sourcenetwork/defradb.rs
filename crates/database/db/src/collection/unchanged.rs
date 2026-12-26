@@ -2,12 +2,15 @@ use super::*;
 use query::update_parts::Run;
 use rapidhash::RapidHashSet;
 
+use crate::write::blob_cut::brings_bytes;
+
 impl Collection {
     /// Returns whether no field remains to write. Call only without explicit
     /// encryption and outside downsample sources, whose reassertions are samples.
     pub(crate) async fn retain_changed_fields(
         &self,
         datastore: &NamespaceView,
+        systemstore: &NamespaceView,
         doc_short_id: u64,
         doc: &mut Document,
         modified_fields: &mut RapidHashSet<String>,
@@ -35,6 +38,7 @@ impl Collection {
         let id = doc
             .id()
             .ok_or_else(|| Error::InvalidDocument("update requires a document ID".into()))?;
+        let doc_id = id.to_string();
         let Some(mut committed) = self
             .get_with_datastore_fields_at(datastore, doc_short_id, id, &compared, version)
             .await?
@@ -43,6 +47,10 @@ impl Collection {
         };
         for field in &compared {
             if !super::value::same_register_field(doc, &committed, field) {
+                continue;
+            }
+            // Skipping it would drop bytes this node does not have.
+            if brings_bytes(systemstore, doc, &committed, field, &doc_id).await? {
                 continue;
             }
             modified_fields.remove(field);

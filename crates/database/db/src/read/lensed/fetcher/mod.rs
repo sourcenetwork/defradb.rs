@@ -30,7 +30,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use document::Document;
 use lens::{TargetedHistoryLink, TransformStore};
-use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
+use query::runner::{DocFetcher, FetchByIdsResult};
 
 use crate::collection::provider::TxnCollectionProvider;
 use crate::database::DB;
@@ -210,11 +210,17 @@ impl LensedDocFetcher {
 impl DocFetcher for LensedDocFetcher {
     async fn blob_bytes(
         &self,
-        source: BlobSource,
-        offset: u64,
-        len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
-        query::fetcher::read_blob_bytes(self.db.piece_store(), source, offset, len).await
+        request: &query::fetcher::BlobRequest,
+    ) -> query::error::Result<query::fetcher::BlobHeld<Vec<u8>>> {
+        self.shared_txn()?.blob_bytes(request).await
+    }
+
+    async fn blob_local(
+        &self,
+        doc_id: &str,
+        source: &query::fetcher::BlobSource,
+    ) -> query::error::Result<bool> {
+        self.shared_txn()?.blob_local(doc_id, source).await
     }
 
     #[allow(clippy::too_many_arguments)]

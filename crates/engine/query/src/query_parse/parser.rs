@@ -1265,13 +1265,17 @@ fn parse_blob_field(
         match member.name.as_str() {
             "hash" if member.selection_set.items.is_empty() => blob = blob.with_hash(),
             "size" if member.selection_set.items.is_empty() => blob = blob.with_size(),
+            "local" if member.selection_set.items.is_empty() => blob = blob.with_local(),
             "bytes" if member.selection_set.items.is_empty() => {
                 blob = blob.with_bytes(parse_blob_slice(member, variables)?)
             }
             _ => return Ok(None),
         }
     }
-    Ok((blob.hash || blob.size || blob.bytes || blob.slice.is_some()).then_some(blob))
+    Ok(
+        (blob.hash || blob.size || blob.local || blob.bytes || blob.slice.is_some())
+            .then_some(blob),
+    )
 }
 
 fn blob_member_field(field: &graphql_parser::query::Field<'_, String>) -> SelectField {

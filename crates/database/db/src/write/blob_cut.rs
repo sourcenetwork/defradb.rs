@@ -10,13 +10,43 @@ use defra_core::blob::PieceKey;
 use defra_core::{BlobBody, BlobValue, RequestContext, SealRef};
 use document::{Document, NormalValue};
 use pieces::{PieceSizes, PieceWriter};
-use query::fetcher::BlobSource;
+use query::fetcher::{BlobHeld, BlobSource};
 use rapidhash::RapidHashSet;
 use schema::PieceSettings;
 
 use crate::block::builder::DocRef;
 use crate::collection::Collection;
 use crate::database::DB;
+
+/// Whether `written` brings the bytes of a value `doc_id` has no pieces of its own
+/// for. Such a write is kept although the value is equal.
+pub(crate) async fn brings_bytes(
+    systemstore: &datastore::NamespaceView,
+    written: &Document,
+    stored: &Document,
+    field: &str,
+    doc_id: &str,
+) -> crate::error::Result<bool> {
+    let Some(NormalValue::Blob(stored_blob)) = stored.get(field) else {
+        return Ok(false);
+    };
+    let Some(stored_root) = stored_blob.pieces_root() else {
+        return Ok(false);
+    };
+    let Some(NormalValue::Blob(written_blob)) = written.get(field) else {
+        return Ok(false);
+    };
+    let brought = match written_blob.body() {
+        BlobBody::Inline(_) => true,
+        _ => written_blob
+            .pieces_root()
+            .is_some_and(|root| written.cut_roots().contains(&root)),
+    };
+    if !brought {
+        return Ok(false);
+    }
+    Ok(!crate::docid::map::owns_pieces(systemstore, &stored_root, doc_id).await?)
+}
 
 /// Cut every `Blob` field of `doc` whose value is too large to store inline.
 ///
@@ -32,6 +62,7 @@ pub(crate) async fn cut_blobs(
     collection: &Collection,
     doc: &mut Document,
     sealed: &RapidHashSet<String>,
+    systemstore: Option<&datastore::NamespaceView>,
 ) -> query::error::Result<()> {
     let mut replaced = false;
     for field in collection
@@ -60,16 +91,37 @@ pub(crate) async fn cut_blobs(
                 }
             }
             BlobBody::Pieces(root) if sealed.contains(&field.name) => {
-                let bytes = query::fetcher::read_blob_bytes(
-                    db.piece_store(),
-                    BlobSource::Clear(*root),
-                    0,
-                    blob.size(),
-                )
-                .await
-                .map_err(|error| {
-                    crate::error::storage_query_error(error.into(), "read blob to seal")
-                })?;
+                let bytes = if doc.cut_roots().contains(root) {
+                    query::fetcher::read_blob_bytes(
+                        db.piece_store(),
+                        BlobSource::Clear(*root),
+                        0,
+                        blob.size(),
+                    )
+                    .await?
+                } else {
+                    let request = query::fetcher::BlobRequest {
+                        doc_id: doc.id().map(|id| id.to_string()).unwrap_or_default(),
+                        source: BlobSource::Clear(*root),
+                        offset: 0,
+                        len: blob.size(),
+                    };
+                    let read = match systemstore {
+                        Some(store) => {
+                            crate::read::blob::owned_bytes(store, db.piece_store(), &request).await
+                        }
+                        None => crate::read::blob::committed_bytes(db, &request).await,
+                    };
+                    match read? {
+                        BlobHeld::Here(bytes) => bytes,
+                        BlobHeld::NotHere(_) => {
+                            return Err(query::error::QueryError::BlobNotLocal {
+                                field: format!("{}.{}", collection.schema().name, field.name),
+                                version: None,
+                            });
+                        }
+                    }
+                };
                 replaced = true;
                 let (body, root) = seal_and_cut(db, field.pieces.as_ref(), &bytes).await?;
                 (body, Some(root))

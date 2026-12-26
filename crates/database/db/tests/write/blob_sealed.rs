@@ -695,3 +695,93 @@ fn the_same_bytes_written_again_keep_the_sealed_value() {
     })
     .unwrap();
 }
+
+/// Deletes the owner record `doc_id` holds for `root`, as reading a document
+/// from a peer leaves it.
+async fn forget_owner(db: &Arc<DB>, root: &ListRoot, doc_id: &DocID) {
+    let txn = db.new_txn(false).await.unwrap();
+    txn.systemstore()
+        .unwrap()
+        .delete(&storage::keys::PieceOwnerKey::bytes_for(
+            &root.to_cid().to_string(),
+            &doc_id.to_string(),
+        ))
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+}
+
+#[test]
+fn encrypting_a_value_whose_pieces_are_another_documents_is_refused() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let plain = bytes(LARGE);
+        let doc_id = clear_recording(&db, &plain).await;
+        let root = audio_root(&db, &doc_id).await;
+        let txn = db.new_txn(false).await.unwrap();
+        txn.systemstore()
+            .unwrap()
+            .delete(format!("/blob/owner/{}/{doc_id}", root.to_cid()).as_bytes())
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        assert!(!owns(&db, &root, &doc_id).await);
+
+        let doc = stored(&db, &doc_id).await;
+        let error = AutoCommitMutator::new(Arc::clone(&db))
+            .update_as(
+                &encrypted_fields(&["audio"]),
+                "Recording",
+                doc,
+                audio_only(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("not available offline. Field: Recording.audio"),
+            "{error}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_same_bytes_written_without_the_owner_record_are_sealed_again() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let plain = bytes(LARGE);
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+        let doc_id = mutator
+            .create_as(
+                &encrypted_doc(),
+                "Recording",
+                recording(SDL, "talk", &plain),
+            )
+            .await
+            .unwrap()
+            .doc_id;
+        let before = audio_blob(&db, &doc_id).await.seal();
+        let old_root = audio_root(&db, &doc_id).await;
+        forget_owner(&db, &old_root, &doc_id).await;
+
+        let mut doc = stored(&db, &doc_id).await;
+        doc.set("audio", NormalValue::Blob(BlobValue::inline(plain.clone())))
+            .unwrap();
+        let updated = mutator
+            .update_as(&RequestContext::default(), "Recording", doc, audio_only())
+            .await
+            .unwrap();
+
+        assert_eq!(updated.fields_modified, 1);
+        let after = audio_blob(&db, &doc_id).await.seal();
+        assert!(after.is_some(), "the value is still sealed");
+        assert_ne!(after, before);
+        assert_sealed(&db, &doc_id, &plain).await;
+        let new_root = audio_root(&db, &doc_id).await;
+        assert_ne!(new_root, old_root);
+        assert!(owns(&db, &new_root, &doc_id).await);
+    })
+    .unwrap();
+}

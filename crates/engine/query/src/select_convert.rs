@@ -190,6 +190,9 @@ fn blob_members(blob: &crate::mapper::BlobSelection) -> Vec<serde_json::Value> {
     if blob.size {
         members.push(serde_json::Value::Object(member("size")));
     }
+    if blob.local {
+        members.push(serde_json::Value::Object(member("local")));
+    }
     if blob.bytes || blob.slice.is_some() {
         let mut bytes = member("bytes");
         if let Some(slice) = blob.slice {

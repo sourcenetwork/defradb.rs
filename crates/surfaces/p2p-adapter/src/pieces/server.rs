@@ -1,5 +1,6 @@
 //! The answer side of the pinc pieces stream protocol.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use acp::Identity;
@@ -7,10 +8,10 @@ use p2p::access::{
     BlockAcpMeta, BlockClass, BlockClassifier, LateBoundServeAcp, ReplicatorRegistry,
 };
 use p2p::transport::PeerId;
+use query::fetcher::BlobHeld;
 use regolith::sync::OnceCell;
 use storage::stores::piece_layout::CAP;
-use storage::stores::piece_range::{RangeError, ValueRange};
-use storage::stores::piece_store::PieceError;
+use storage::stores::piece_range::ValueRange;
 
 use super::message::{PieceReply, PieceRequest, Want};
 
@@ -144,28 +145,28 @@ async fn answer_stored(
             return PieceReply::Missing;
         }
     };
-    let owned = match txn.systemstore() {
-        Ok(systemstore) => match db::docid::map::owns_pieces(&systemstore, &root, doc_id).await {
-            Ok(owned) => owned,
-            Err(error) => {
-                tracing::warn!(%error, "pieces ownership read failed");
-                false
-            }
-        },
+    let store = db.piece_store().clone();
+    let held = match txn.systemstore() {
+        Ok(systemstore) => {
+            db::read::blob::held_list(&systemstore, &store, root, doc_id, |stored| {
+                wanted_ranges(want, stored)
+            })
+            .await
+        }
         Err(error) => {
             tracing::warn!(%error, "pieces ownership view did not open");
-            false
+            let _ = txn.discard();
+            return PieceReply::Missing;
         }
     };
     let _ = txn.discard();
-    if !owned {
-        return PieceReply::Missing;
-    }
-    let store = db.piece_store().clone();
-    let list = match store.get_list(root).await {
-        Ok(Some(list)) => list,
-        Ok(None) => return PieceReply::Missing,
-        Err(error) => return storage_failure(error),
+    let list = match held {
+        Ok(BlobHeld::Here(list)) => list,
+        Ok(BlobHeld::NotHere(_)) => return PieceReply::Missing,
+        Err(error) => {
+            tracing::warn!(%error, "pieces storage read failed");
+            return PieceReply::Missing;
+        }
     };
     match want {
         Want::List => PieceReply::Bytes(list.encode()),
@@ -185,25 +186,29 @@ async fn answer_stored(
     }
 }
 
+/// The stored bytes `want` reads for a value of `stored` bytes: none for a
+/// request with no range, or with bounds the value refuses.
+fn wanted_ranges(want: Want, stored: u64) -> Vec<Range<u64>> {
+    match want {
+        Want::List => Vec::new(),
+        Want::Stored { start, end } => {
+            let Some(len) = end.checked_sub(start) else {
+                return Vec::new();
+            };
+            if len == 0 || end > stored || len > CAP as u64 {
+                return Vec::new();
+            }
+            std::iter::once(start..end).collect()
+        }
+    }
+}
+
 /// A missing piece or list is the peer's answer; any other storage failure is
 /// logged and still answers nothing is held.
 fn storage_failure(error: storage::Error) -> PieceReply {
-    if is_missing(&error) {
+    if error.is_missing_piece() {
         return PieceReply::Missing;
     }
     tracing::warn!(%error, "pieces storage read failed");
     PieceReply::Missing
-}
-
-fn is_missing(error: &storage::Error) -> bool {
-    match error {
-        storage::Error::Piece(cause) => matches!(
-            cause.cause(),
-            PieceError::MissingList { .. } | PieceError::MissingPart { .. }
-        ),
-        storage::Error::Range(cause) => {
-            matches!(cause.cause(), RangeError::MissingPiece { .. })
-        }
-        _ => false,
-    }
 }

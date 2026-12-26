@@ -16,6 +16,7 @@ pub const DOC_ID_FIELD_INDEX: usize = 0;
 pub struct BlobRead {
     pub hash: bool,
     pub size: bool,
+    pub local: bool,
     pub bytes: Option<BlobBytes>,
     /// The `Collection.field` an error names; the value alone cannot say it.
     pub label: String,
@@ -33,6 +34,7 @@ impl BlobRead {
         Self {
             hash: blob.hash,
             size: blob.size,
+            local: blob.local,
             bytes: blob
                 .slice
                 .map(BlobBytes::Slice)
@@ -304,6 +306,7 @@ pub fn blob_read_span(
 pub fn project_blob_partial(
     value: &JsonValue,
     read: &BlobRead,
+    doc_id: Option<&str>,
 ) -> (JsonValue, Option<BlobRefusal>) {
     let Some(source) = value.as_object() else {
         return (JsonValue::Null, None);
@@ -319,13 +322,21 @@ pub fn project_blob_partial(
     if read.size {
         obj.insert("size".to_string(), JsonValue::Number(size.into()));
     }
+    if read.local {
+        match held_local(source, read, size, doc_id) {
+            Ok(local) => {
+                obj.insert("local".to_string(), local);
+            }
+            Err(error) => return (JsonValue::Object(obj), Some(error)),
+        }
+    }
     let refuse = |error: BlobRefusal| (JsonValue::Object(obj.clone()), Some(error));
     let span = match blob_read_span(size, read) {
         Ok(span) => span,
         Err(error) => return refuse(error),
     };
     if let Some((start, end)) = span {
-        match held_bytes(source, read, size, start, end) {
+        match held_bytes(source, read, size, start, end, doc_id) {
             Ok(bytes) => {
                 obj.insert("bytes".to_string(), bytes);
             }
@@ -336,10 +347,49 @@ pub fn project_blob_partial(
 }
 
 pub fn project_blob(value: &JsonValue, read: &BlobRead) -> Result<JsonValue> {
-    match project_blob_partial(value, read) {
+    match project_blob_partial(value, read, None) {
         (_, Some(refusal)) => Err(refusal.into()),
         (projected, None) => Ok(projected),
     }
+}
+
+/// The `local` answer for a value: `true` inline, a question in pieces, or the
+/// same refusal `held_bytes` gives.
+fn held_local(
+    source: &serde_json::Map<String, JsonValue>,
+    read: &BlobRead,
+    size: u64,
+    doc_id: Option<&str>,
+) -> std::result::Result<JsonValue, BlobRefusal> {
+    let in_pieces = || BlobRefusal::BytesInPieces {
+        field: read.label.clone(),
+    };
+    if size == 0 || source.get("bytes").and_then(JsonValue::as_str).is_some() {
+        return Ok(JsonValue::Bool(true));
+    }
+    if let Some(bytes) = source.get("bytes") {
+        if let Some(local) = crate::document::local_of(bytes) {
+            return Ok(local);
+        }
+    }
+    let doc_id = doc_id.ok_or_else(in_pieces)?;
+    if let Some(pieces) = source.get("pieces").and_then(JsonValue::as_str) {
+        return Ok(crate::document::local_placeholder(
+            doc_id,
+            pieces,
+            false,
+            &read.label,
+        ));
+    }
+    if let Some(sealed) = source.get("sealed").and_then(JsonValue::as_str) {
+        return Ok(crate::document::local_placeholder(
+            doc_id,
+            sealed,
+            true,
+            &read.label,
+        ));
+    }
+    Err(in_pieces())
 }
 
 fn held_bytes(
@@ -348,6 +398,7 @@ fn held_bytes(
     size: u64,
     start: u64,
     end: u64,
+    doc_id: Option<&str>,
 ) -> std::result::Result<JsonValue, BlobRefusal> {
     let in_pieces = || BlobRefusal::BytesInPieces {
         field: read.label.clone(),
@@ -369,8 +420,10 @@ fn held_bytes(
             return Ok(sliced);
         }
     }
+    let doc_id = doc_id.ok_or_else(in_pieces)?;
     if let Some(pieces) = source.get("pieces").and_then(JsonValue::as_str) {
         return Ok(crate::document::placeholder(
+            doc_id,
             pieces,
             false,
             start,
@@ -380,6 +433,7 @@ fn held_bytes(
     }
     if let Some(sealed) = source.get("sealed").and_then(JsonValue::as_str) {
         return Ok(crate::document::placeholder(
+            doc_id,
             sealed,
             true,
             start,
@@ -521,7 +575,8 @@ impl DocumentMapping {
             };
             let value = match &render_key.blob {
                 Some(read) => {
-                    let (projected, refusal) = project_blob_partial(&value, read);
+                    let doc_id = doc.get(DOC_ID_FIELD_INDEX).and_then(JsonValue::as_str);
+                    let (projected, refusal) = project_blob_partial(&value, read, doc_id);
                     refusals.extend(refusal);
                     projected
                 }
@@ -669,6 +724,7 @@ mod tests {
         BlobRead {
             hash: false,
             size: false,
+            local: false,
             bytes,
             label: "Recording.audio".to_string(),
             cap,
@@ -745,7 +801,7 @@ mod tests {
         let mut read = blob_read(Some(BlobBytes::Whole), cap);
         read.hash = true;
         read.size = true;
-        let (projected, refusal) = project_blob_partial(&inline_blob(b"hello"), &read);
+        let (projected, refusal) = project_blob_partial(&inline_blob(b"hello"), &read, Some("d"));
         let refusal = refusal.expect("an over-cap read is refused");
         assert_eq!(
             QueryError::from(refusal).to_string(),
@@ -814,6 +870,33 @@ mod tests {
             &blob_read(Some(BlobBytes::Whole), 1_048_576),
         )
         .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "bytes are held in pieces and cannot be read here. Field: Recording.audio"
+        );
+    }
+
+    #[test]
+    fn an_inline_blob_is_local() {
+        let mut read = blob_read(None, 1_048_576);
+        read.local = true;
+        let projected = project_blob(&inline_blob(b"hello"), &read).unwrap();
+        assert_eq!(projected, serde_json::json!({ "local": true }));
+
+        let empty = project_blob(&inline_blob(b""), &read).unwrap();
+        assert_eq!(empty, serde_json::json!({ "local": true }));
+    }
+
+    #[test]
+    fn a_users_placeholder_shaped_object_is_not_taken_for_one() {
+        let mut read = blob_read(None, 1_048_576);
+        read.local = true;
+        let value = serde_json::json!({
+            "hash": "bafy",
+            "size": 5,
+            "bytes": {"doc": "d", "source": "root", "sealed": false, "field": "C.f"},
+        });
+        let error = project_blob(&value, &read).unwrap_err();
         assert_eq!(
             error.to_string(),
             "bytes are held in pieces and cannot be read here. Field: Recording.audio"
