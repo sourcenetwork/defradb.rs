@@ -89,6 +89,8 @@ pub enum Handler {
     Returns,
     /// Releases its request and waits forever without answering.
     Silent,
+    /// Releases its request and resets the stream with an application code.
+    Reject,
     /// Releases its request, writes more than one receive-gather chunk and
     /// finishes.
     Chunks,
@@ -305,6 +307,10 @@ impl StreamHandler for TestHandler {
             Handler::Silent => {
                 stream.request.release();
                 std::future::pending::<()>().await;
+            }
+            Handler::Reject => {
+                stream.request.release();
+                let _ = stream.send.reset(defra_pinc::APP_CODE_MIN + 1).await;
             }
             Handler::Chunks => {
                 stream.request.release();
