@@ -204,7 +204,9 @@ fn an_import_reset_after_pieces_were_sent_is_indeterminate_unless_nothing_could_
         .block_on(async {
             let (client, _streams) = scripted(Script::Stays).await;
             let outcome = |error: CallError| match error {
-                CallError::NoAnswer { outcome, .. } => outcome,
+                CallError::NoAnswer { outcome, .. } | CallError::NotServed { outcome, .. } => {
+                    outcome
+                }
                 other => panic!("{other:?}"),
             };
             for (code, sent, expected) in [
@@ -266,30 +268,13 @@ fn an_upload_whose_source_failed_does_not_wait_for_an_end_of_the_stream_it_knows
         .unwrap()
 }
 
-#[test]
-#[mantra_macros::req_test("defra.net.p2p_rpc.lost_answer")]
-fn a_connection_closed_at_open_ran_nothing() {
-    edge::testing::edge()
-        .block_on(async {
-            let (client, _streams) = scripted(Script::Stays).await;
-            for (may_write, expected) in [(true, Some(WriteOutcome::Aborted)), (false, None)] {
-                let closed = defra_pinc::Error::ConnectionClosed { source: None };
-                let error = client.open_failed(closed, may_write);
-                assert!(
-                    matches!(&error, CallError::NoAnswer { outcome, .. } if *outcome == expected),
-                    "{error:?}"
-                );
-            }
-        })
-        .unwrap()
-}
-
 /// What a stopped upload is decided to be.
 #[derive(Debug)]
 enum Expect {
     Busy,
     Refused(u16, Option<WriteOutcome>),
     NoAnswer(Option<WriteOutcome>),
+    NotServed(Option<WriteOutcome>),
     Answered,
 }
 
@@ -323,14 +308,14 @@ fn an_upload_that_stopped_is_decided_in_one_place_from_what_the_peer_last_said()
             write(Some(RESET_UNKNOWN_SERVICE), true, false),
             Script::Stays,
             true,
-            Expect::NoAnswer(Some(Aborted)),
+            Expect::NotServed(Some(Aborted)),
         ),
         (
             "unserved end write after pieces",
             write(Some(RESET_UNKNOWN_SERVICE), true, true),
             Script::Stays,
             true,
-            Expect::NoAnswer(Some(Aborted)),
+            Expect::NotServed(Some(Aborted)),
         ),
         (
             "stalled write after pieces",
@@ -393,7 +378,7 @@ fn an_upload_that_stopped_is_decided_in_one_place_from_what_the_peer_last_said()
             write(Some(RESET_UNKNOWN_SERVICE), true, false),
             Script::Stays,
             false,
-            Expect::NoAnswer(None),
+            Expect::NotServed(None),
         ),
         (
             "the peer's own reset over the write's",
@@ -414,7 +399,7 @@ fn an_upload_that_stopped_is_decided_in_one_place_from_what_the_peer_last_said()
             Stopped::Read(reset(RESET_UNKNOWN_SERVICE), true),
             Script::Stays,
             true,
-            Expect::NoAnswer(Some(Aborted)),
+            Expect::NotServed(Some(Aborted)),
         ),
         (
             "a reply that is no refusal before the end",
@@ -441,6 +426,10 @@ fn an_upload_that_stopped_is_decided_in_one_place_from_what_the_peer_last_said()
                     (
                         Settled::Failed(CallError::NoAnswer { outcome, .. }),
                         Expect::NoAnswer(want),
+                    ) => outcome == want,
+                    (
+                        Settled::Failed(CallError::NotServed { outcome, .. }),
+                        Expect::NotServed(want),
                     ) => outcome == want,
                     _ => false,
                 };

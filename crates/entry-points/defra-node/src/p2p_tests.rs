@@ -20,6 +20,8 @@ mod peer_backup_raw;
 mod peer_backup_store;
 #[path = "../tests/unit/peer_calls.rs"]
 mod peer_calls;
+#[path = "../tests/unit/peer_naming.rs"]
+mod peer_naming;
 #[path = "../tests/unit/peer_schema.rs"]
 mod peer_schema;
 #[path = "../tests/unit/peer_signing.rs"]

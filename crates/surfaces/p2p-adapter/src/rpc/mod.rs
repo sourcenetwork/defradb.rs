@@ -15,6 +15,7 @@ pub mod network;
 mod network_client;
 pub mod node;
 mod node_client;
+mod peer_dialer;
 mod places;
 mod schema;
 mod schema_client;
@@ -31,6 +32,7 @@ pub use limits::{
     RpcLimits, RpcLimitsError, BACKUPS_IN_ALL, DEFAULT_BACKUPS_PER_PEER, DEFAULT_CHAIN_SPOOL_BYTES,
     DEFAULT_MAX_LIST_ITEMS, DEFAULT_SIGNING_PER_PEER, SIGNING_IN_ALL,
 };
+pub use peer_dialer::{PeerDialer, PeerNameError};
 pub use schema_client::CollectionSelection;
 pub(crate) use serve::registrations;
 pub use serve::{call_deadline, RpcSlot, DEFAULT_CALL_DEADLINE};

@@ -7,12 +7,12 @@
     )
 )]
 
-use defra_pinc::{DefraProtocol, ProtocolSendStream, RESET_BUSY};
+use defra_pinc::{DefraProtocol, ProtocolSendStream};
 use query::executor::QueryRequest;
 
 use super::StreamOperation;
 use crate::rpc::assembly::{Pieces, TooLong};
-use crate::rpc::client::{is_reset, CallError, RpcClient};
+use crate::rpc::client::{CallError, RpcClient};
 use crate::rpc::frame::{self, Call, Reply, VERSION};
 
 /// One item of an open stream.
@@ -76,10 +76,7 @@ impl RpcClient {
                 body,
             )
             .await
-            .map_err(|error| match error {
-                error if is_reset(&error, RESET_BUSY) => self.busy(),
-                error => self.no_answer(error, None),
-            })?;
+            .map_err(|error| self.open_failed(error, false, None))?;
         let mut replies = frame::Reader::new(recv);
         match replies.read().await {
             Ok(Reply::Ready) => Ok(RpcSubscription {

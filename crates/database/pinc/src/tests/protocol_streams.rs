@@ -100,7 +100,7 @@ fn an_open_refused_busy_leaves_the_peer_no_request_to_serve() {
             let error = opened
                 .err()
                 .expect("an open with no room for its pumps succeeded");
-            assert!(error.to_string().contains("busy"), "{error}");
+            assert!(matches!(error, crate::Error::EndpointBusy), "{error:?}");
             p2p::rt::time::sleep(Duration::from_millis(20)).await;
         }
         let ran = p2p::rt::time::timeout(Duration::from_millis(500), heard.recv()).await;
@@ -139,6 +139,32 @@ impl StreamHandler for Flood {
         }
         std::future::pending::<()>().await;
     }
+}
+
+/// An endpoint with no room for the opener itself says so as one with no room
+/// for its pumps does: nothing was sent.
+#[test]
+fn an_open_with_no_room_for_its_task_says_the_endpoint_is_busy() {
+    run(async {
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        // The endpoint's loops and nothing else.
+        config.max_tasks = 4;
+        let opener = TestNode::with_config(config).await;
+        let peer = TestNode::with_config(PincEndpointConfig::new(seed(), loopback())).await;
+        let opened = opener
+            .transport
+            .open_stream(
+                &peer.id,
+                Vec::new(),
+                &protocol(b"/test/none/1", Duration::from_secs(5)),
+                b"once".to_vec(),
+            )
+            .await;
+        let error = opened.err().expect("an open with no room for its task");
+        assert!(matches!(error, crate::Error::EndpointBusy), "{error:?}");
+        opener.shutdown().await;
+        peer.shutdown().await;
+    });
 }
 
 /// The handler's deadline passes while its write waits on an opener that

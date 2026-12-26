@@ -825,7 +825,7 @@ where
                 reply,
             } => {
                 let opener = Rc::clone(&self);
-                self.run_or_busy(reply, async move {
+                self.run_or_busy(reply, super::Error::EndpointBusy, async move {
                     opener
                         .open_protocol_stream(&peer_id, addrs, protocol, request)
                         .await
@@ -838,7 +838,8 @@ where
                 reply,
             } => {
                 let dialer = Rc::clone(&self);
-                self.run_or_busy(reply, async move {
+                let busy = Error::Transport("the pinc endpoint is busy".to_owned());
+                self.run_or_busy(reply, busy, async move {
                     let peer = node_id(&peer_id)?;
                     if explicit {
                         if dialer.gate.lift(&peer) {
@@ -1053,12 +1054,12 @@ where
         }
     }
 
-    /// Run `work` as a task and answer `reply` with its result, or answer
-    /// busy when there is no room for the task.
-    fn run_or_busy<T, E, F>(&self, reply: oneshot::Sender<PincResult<T, E>>, work: F)
+    /// Run `work` as a task and answer `reply` with its result, or with `busy`
+    /// when there is no room for the task.
+    fn run_or_busy<T, E, F>(&self, reply: oneshot::Sender<PincResult<T, E>>, busy: E, work: F)
     where
         T: 'static,
-        E: From<Error> + 'static,
+        E: 'static,
         F: Future<Output = PincResult<T, E>> + 'static,
     {
         let reply = Rc::new(Cell::new(Some(reply)));
@@ -1071,10 +1072,7 @@ where
         });
         if spawned.is_none() {
             if let Some(reply) = reply.take() {
-                let _ = reply.send(Err(Error::Transport(
-                    "the pinc endpoint is busy".to_owned(),
-                )
-                .into()));
+                let _ = reply.send(Err(busy));
             }
         }
     }

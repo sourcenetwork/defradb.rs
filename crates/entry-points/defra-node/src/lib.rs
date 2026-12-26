@@ -893,8 +893,10 @@ impl Node {
     /// Without one its calls are anonymous. The peer serves them while its
     /// node access control is on, or in development mode.
     ///
-    /// `peer` is what [`open_p2p_stream`](Self::open_p2p_stream) takes. Calls
-    /// ride the connection the two nodes share, or dial one.
+    /// `peer` is what [`open_p2p_stream`](Self::open_p2p_stream) takes, in any
+    /// capitals, the `pinc://` scheme included; this node's own ID is refused,
+    /// with or without an address. Calls ride the connection the two nodes
+    /// share, or dial one.
     #[cfg(feature = "p2p")]
     pub fn peer_client(
         &self,
@@ -907,13 +909,7 @@ impl Node {
             .ok_or(Error::P2pDisabled)?
             .pinc_transport()
             .ok_or(Error::P2pDisabled)?;
-        let (peer_id, addrs) = defra_pinc::parse_public_peer_addr(peer)?;
-        Ok(defra_p2p_adapter::rpc::RpcClient::new(
-            transport.clone(),
-            peer_id,
-            addrs,
-            token,
-        ))
+        Ok(defra_p2p_adapter::rpc::PeerDialer::new(transport.clone()).client(peer, token)?)
     }
 
     /// Gracefully stop background services owned by this node.

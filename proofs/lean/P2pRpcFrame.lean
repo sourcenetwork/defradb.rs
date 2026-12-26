@@ -17,7 +17,9 @@ What must never happen:
   nobody can write "identity" into a call and be believed;
 * a result sent in pieces, whose stream was cut, is taken for the whole one;
 * an upload sent in pieces (a backup a peer imports, or the parent chain of an
-  incremental export), whose stream was cut, is taken for the whole one.
+  incremental export), whose stream was cut, is taken for the whole one;
+* a write to a peer that was never reached, or that serves no API, is called
+  indeterminate, or one something was sent for is called aborted.
 
 The CBOR bytes of a value are serde's (`defra_core::cbor`). This proof models
 the value a message is written as, and takes serde's own round trip of that
@@ -44,7 +46,11 @@ pieces are the same messages: an export's are replies
 read by `crates/surfaces/p2p-adapter/src/rpc/stream/backup_client.rs`
 `RpcExport::next`), and an upload's are the requester's messages, written by
 `backup_client.rs` `send_pieces` (as `backup_wire.rs` `Upload`) and read by
-`backup_core.rs` `Caller`.
+`backup_core.rs` `Caller`. What a request that gave no result became is told by
+`crates/surfaces/p2p-adapter/src/rpc/client.rs` `RpcClient::open_failed` (a stream
+that did not open) and `lost_after` (one that ended without an answer), both
+through `stopped`, from what `crates/database/pinc/src/error.rs` `Error::reach`
+says of the error.
 -/
 
 namespace P2pRpcFrame
@@ -823,6 +829,111 @@ theorem neg_cut_upload_looks_whole :
   -- two bytes were sent, one arrived
   exact ⟨[1, 2], [.chunk [1]], by decide, ⟨[.chunk [2], .done], rfl⟩, rfl⟩
 
+/-! ## 9. Why a request gave no result -/
+
+/-- What stopped a request's stream, as the transport's error says of how far it got. -/
+inductive Seen where
+  -- no connection was made: no dial, no handshake
+  | notConnected
+  -- this node failed before it sent anything
+  | nothingSent
+  -- the peer reset or stopped the stream with this code
+  | reset (code : Nat)
+  -- any other error, one the transport adds later included
+  | other
+
+/-- What a caller is told of a stream that stopped. -/
+inductive Told where
+  -- the peer was never reached
+  | unreachable
+  -- the peer serves no API over P2P
+  | notServed
+  -- the peer had no place for the stream
+  | busy
+  -- no answer, and nothing ran
+  | ranNothing
+  -- no answer, and the peer may have run it
+  | lost
+
+/-- The reset codes the peer sends before it runs anything. -/
+def unknownService : Nat := 2
+def messageTooLarge : Nat := 3
+def busyCode : Nat := 4
+def stalled : Nat := 5
+
+/-- What a stopped stream is told as. `started` is whether a frame of the peer arrived: once one
+has, the peer has run the request, so no reset says it is busy, serves nothing, or ran nothing. -/
+def classify (started : Bool) : Seen → Told
+  -- a connection that was never made cannot have had a frame
+  | .notConnected => if started then .lost else .unreachable
+  -- nothing was sent, so nothing can have come back
+  | .nothingSent => if started then .lost else .ranNothing
+  -- the peer's own word, only before it said anything else
+  | .reset c =>
+      if started then .lost
+      else if c = busyCode then .busy
+      else if c = unknownService then .notServed
+      else if c = messageTooLarge ∨ c = stalled then .ranNothing
+      else .lost
+  -- everything else may have run
+  | .other => .lost
+
+/-- What a failed request became: a read has no outcome, a write is `aborted` when nothing ran and
+`indeterminate` when it may have. -/
+def outcomeOf (isWrite : Bool) : Told → Option Outcome
+  -- nothing ran
+  | .unreachable | .notServed | .ranNothing => if isWrite then some .aborted else none
+  -- the call was refused whole, which its own error says
+  | .busy => none
+  -- it may have run
+  | .lost => if isWrite then some .indeterminate else none
+
+/-- Once a frame of the peer arrived, whatever stopped the stream, the answer is lost. -/
+theorem after_a_frame_the_answer_is_lost (s : Seen) : classify true s = .lost := by
+  -- every case says lost
+  cases s <;> simp [classify]
+
+/-- An error that is not on the list is a lost answer: a write is indeterminate, never aborted. -/
+theorem an_unlisted_write_may_have_run (started : Bool) (c : Nat)
+    (h : c ≠ busyCode ∧ c ≠ unknownService ∧ c ≠ messageTooLarge ∧ c ≠ stalled) :
+    outcomeOf true (classify started .other) = some .indeterminate ∧
+      outcomeOf true (classify started (.reset c)) = some .indeterminate := by
+  -- the other error is lost; so is a reset with a code off the list
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  cases started <;> simp [classify, outcomeOf, h1, h2, h3, h4]
+
+/-- A write whose stream stopped before any frame is aborted exactly when an error on the list
+says nothing ran. -/
+theorem a_write_is_aborted_only_by_the_list (s : Seen) :
+    outcomeOf true (classify false s) = some .aborted →
+      s = .notConnected ∨ s = .nothingSent ∨ s = .reset unknownService ∨
+        s = .reset messageTooLarge ∨ s = .reset stalled := by
+  -- the cases off the list give another outcome
+  cases s with
+  | notConnected => simp
+  | nothingSent => simp
+  | other => simp [classify, outcomeOf]
+  | reset c =>
+      by_cases h1 : c = busyCode <;> by_cases h2 : c = unknownService <;>
+        by_cases h3 : c = messageTooLarge <;> by_cases h4 : c = stalled <;>
+        simp [classify, outcomeOf, h1, h2, h3, h4] <;> subst_vars <;> simp_all [busyCode, unknownService, messageTooLarge, stalled]
+
+/-- RED: a classifier whose default is unreachable, so a transport error nobody listed ruled a
+write out. -/
+def classifyWild (started : Bool) : Seen → Told
+  -- the one arm that differs
+  | .other => if started then .lost else .unreachable
+  -- the rest as above
+  | s => classify started s
+
+/-- RED: that classifier says a write the peer may have committed did not happen, which a client
+that retried on it would run twice. -/
+theorem neg_wildcard_rules_out_a_write_that_may_have_run :
+    outcomeOf true (classifyWild false .other) = some .aborted ∧
+      outcomeOf true (classify false .other) ≠ some .aborted := by
+  -- the wildcard aborts it; the classifier does not
+  simp [classifyWild, classify, outcomeOf]
+
 end P2pRpcFrame
 
 #print axioms P2pRpcFrame.read4_prefix4
@@ -865,3 +976,7 @@ end P2pRpcFrame
 #print axioms P2pRpcFrame.cut_upload_is_none
 #print axioms P2pRpcFrame.a_signature_is_no_upload_piece
 #print axioms P2pRpcFrame.neg_cut_upload_looks_whole
+#print axioms P2pRpcFrame.after_a_frame_the_answer_is_lost
+#print axioms P2pRpcFrame.an_unlisted_write_may_have_run
+#print axioms P2pRpcFrame.a_write_is_aborted_only_by_the_list
+#print axioms P2pRpcFrame.neg_wildcard_rules_out_a_write_that_may_have_run

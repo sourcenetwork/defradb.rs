@@ -18,7 +18,7 @@ use db::stream::signing::{
 };
 use db::stream::{Duplex, FrameError as SessionFrameError};
 use defra_core::TxnId;
-use defra_pinc::{DefraProtocol, ProtocolSendStream, RESET_BUSY};
+use defra_pinc::{DefraProtocol, ProtocolSendStream, Reach, RESET_BUSY, RESET_UNKNOWN_SERVICE};
 use futures::StreamExt;
 use query::executor::{QueryRequest, QueryResponse};
 use query::txn::WriteOutcome;
@@ -27,7 +27,7 @@ use serde_bytes::ByteBuf;
 
 use super::{StreamOperation, WRITE_LIMIT};
 use crate::rpc::assembly::{Pieces, TooLong};
-use crate::rpc::client::{is_reset, CallError, RpcClient, LAST_READ};
+use crate::rpc::client::{CallError, RpcClient, LAST_READ};
 use crate::rpc::frame::{self, Call, Failure, FrameError, Reader, Reply, VERSION};
 use crate::rpc::sign_wire::{Ask, Signatures};
 
@@ -83,12 +83,9 @@ impl RpcClient {
                 let reason = format!("the peer did not take the call within {WRITE_LIMIT:?}");
                 self.no_answer(reason, Some(WriteOutcome::Aborted))
             })?
-            .map_err(|error| match error {
-                error if is_reset(&error, RESET_BUSY) => self.busy(),
-                // A call alone commits nothing, whether or not it was handed
-                // over: the write needs the caller's signatures.
-                error => self.no_answer(error, Some(WriteOutcome::Aborted)),
-            })?;
+            // A call alone commits nothing, whether or not it was handed over:
+            // the write needs the caller's signatures.
+            .map_err(|error| self.open_failed(error, true, Some(WriteOutcome::Aborted)))?;
         let told = OnceCell::new();
         let mut transport = Duplex::new(
             Box::pin(answers(send)),
@@ -132,6 +129,7 @@ impl RpcClient {
         match (told.get(), heard) {
             (Some(Told::Refused(failure)), _) => return Err(CallError::Refused(failure.clone())),
             (Some(Told::Busy), _) => return Err(self.busy()),
+            (Some(Told::NotServed), _) => return Err(self.not_served(true)),
             // The peer ran the write and sent its result: what the caller read
             // of it is all that is lost.
             (Some(Told::TooLong(reason)), _) => {
@@ -157,11 +155,13 @@ impl RpcClient {
 }
 
 /// What the peer said besides frames the session reads: it refused the call,
-/// or the node found it had no place for the stream, which is only known once
-/// the stream is read, since opening it hands over the call without waiting.
+/// the node found it had no place for the stream, or it serves no such
+/// protocol; the last two are only known once the stream is read, since opening
+/// it hands over the call without waiting.
 enum Told {
     Refused(Failure),
     Busy,
+    NotServed,
     /// The result went past the bound the caller holds.
     TooLong(String),
 }
@@ -248,7 +248,7 @@ async fn next_frame(
     let mut pieces: Option<Pieces> = None;
     loop {
         let reply = reader.read::<Reply>().await.map_err(|error| {
-            note_busy(told, started, &error);
+            note_refusal(told, started, &error);
             lost(error)
         })?;
         started = true;
@@ -298,12 +298,22 @@ fn response(body: &[u8]) -> Result<ServerFrame, SessionFrameError> {
         .map_err(|error| SessionFrameError::Protocol(error.to_string()))
 }
 
-/// A reset with `RESET_BUSY` says the peer had no place for the stream, but
-/// only before it has sent anything: after a frame it is a stream lost like
-/// any other, with the outcome of what was signed.
-fn note_busy(told: &OnceCell<Told>, started: bool, error: &FrameError) {
-    if !started && matches!(error, FrameError::Stream(error) if is_reset(error, RESET_BUSY)) {
-        let _ = told.set(Told::Busy);
+/// A reset with `RESET_BUSY` says the peer had no place for the stream, and one
+/// with `RESET_UNKNOWN_SERVICE` that it serves no such protocol, but only
+/// before it has sent anything: after a frame they are a stream lost like any
+/// other, with the outcome of what was signed.
+fn note_refusal(told: &OnceCell<Told>, started: bool, error: &FrameError) {
+    let FrameError::Stream(error) = error else {
+        return;
+    };
+    match error.reach() {
+        Reach::Reset(RESET_BUSY) if !started => {
+            let _ = told.set(Told::Busy);
+        }
+        Reach::Reset(RESET_UNKNOWN_SERVICE) if !started => {
+            let _ = told.set(Told::NotServed);
+        }
+        _ => {}
     }
 }
 
