@@ -16,7 +16,7 @@ use super::p2p_rpc::{add_users, ask, holds, nodes, nodes_with, on, run, users};
 const PEER: u64 = ED25519_IDENTITY_BASE + 1;
 const OTHER: u64 = ED25519_IDENTITY_BASE + 2;
 const READ: &str = "query { Users { name } }";
-const SIGNATURES: &str = "query { _commits { fieldName signature { type identity } } }";
+pub(super) const SIGNATURES: &str = "query { _commits { fieldName signature { type identity } } }";
 
 fn sign(identity: Option<u64>, write: SignedWrite, expected: Value) -> SignOnPeer {
     SignOnPeer {
@@ -29,7 +29,7 @@ fn sign(identity: Option<u64>, write: SignedWrite, expected: Value) -> SignOnPee
     }
 }
 
-fn create(identity: Option<u64>, name: &str, expected: Value) -> SignOnPeer {
+pub(super) fn create(identity: Option<u64>, name: &str, expected: Value) -> SignOnPeer {
     sign(
         identity,
         SignedWrite::Create(json!({ "name": name })),
@@ -46,7 +46,7 @@ fn refused(call: SignOnPeer, error: &str) -> Actions {
 }
 
 /// The block fields and signers the target holds.
-fn signed_by(seed: u64, fields: &[&str]) -> Value {
+pub(super) fn signed_by(seed: u64, fields: &[&str]) -> Value {
     let signer = json!({ "type": "EdDSA", "identity": signing_config(seed).public_key_hex });
     let commits: Vec<Value> = fields
         .iter()

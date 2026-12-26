@@ -242,6 +242,17 @@ A GraphQL subscription and the event stream run on `/defra/rpc-stream/0.1`. The 
 
 A subscription ends with the error `auth token has expired` when its token expires, and with the refusal of `defra.net.p2p_rpc.serving` when node access control is disabled or purged outside development mode, also when no change comes along, and also when node access control is on again by then. Each result, and each event of the event stream, is checked against the caller's node permissions and document access in the state it is read from, so nothing that is read after a permission or an access was revoked is sent. One event carries no such data: `replicator-completed` is sent as an empty object to a caller that may not list replicators, also after a permission was revoked, as over HTTP.
 
+# `defra.net.p2p_rpc.relay`: A node reached only through a relay hub serves a peer as one reached directly
+
+- **Parents:** ["defra.net.p2p_rpc"]
+- **Scenarios:** ["net::p2p_rpc_relay::a_query_a_mutation_and_a_refusal_through_a_relay_answer_as_they_do_directly", "net::p2p_rpc_relay::a_subscription_through_a_relay_delivers_each_change", "net::p2p_rpc_relay::a_write_the_peer_signs_through_a_relay_is_stored_with_its_signature", "net::p2p_rpc_relay::a_block_export_through_a_relay_imports_on_another_node_with_the_same_documents", "net::p2p_rpc_relay::a_node_with_no_direct_path_cannot_be_dialed_at_its_addresses", "net::p2p_rpc_relay::a_node_reached_at_its_address_reports_a_direct_path"]
+
+A caller that names the peer ID of a target and no address of it reaches the target through a relay hub both name, when no direct path between the two exists, and the target serves it exactly as it serves a caller on a direct connection (`defra.net.p2p_rpc.serving`): a query answers the same results, and a mutation commits and can be read back; an operation the caller's identity may not do, or a call with no token, answers `not authorized to perform operation`, as it does on a direct connection, and nothing it asked for happens; a subscription delivers each change as it commits; a write the caller signs is stored with the caller's signature and none of the target's (`defra.net.p2p_rpc.client_sign`); and a block export taken from the target imports on another node, which then holds the same documents (`defra.net.p2p_rpc.backup`). This holds for a target whose node access control the identity that started it owns, and which serves that identity and refuses every other. A caller whose only address of the target names no path it can send to has no relay to fall back on: its dial fails with `failed to connect: transport error: dial: no address can be reached`.
+
+The node says which path a connection takes: `relay`, with no address of the peer, for a connection that runs through a hub, and `direct`, with the peer's address, for one that does not.
+
+Because of a defect in pinc, a relayed connection ends after about 31 s in which the member that opened it writes nothing to its hub.
+
 # `defra.net.p2p_rpc.forwarding`: A node sends a request on to a peer when asked
 
 - **Parents:** ["defra.net.p2p_rpc"]
