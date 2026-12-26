@@ -460,22 +460,33 @@ fn a_success_before_every_block_was_signed_says_the_write_ran() {
     });
 }
 
-/// A reset for want of a place says so before the peer has sent a frame, and
-/// is a lost stream after.
+/// A reset for want of a place, or for a protocol the peer does not serve,
+/// says so before the peer has sent a frame, and is a lost stream after.
 #[test]
 #[mantra_macros::req_test("defra.net.p2p_rpc.client_sign")]
-fn a_reset_for_want_of_a_place_is_busy_only_before_any_frame() {
-    let busy = || {
+fn a_refusing_reset_is_told_only_before_any_frame() {
+    let reset = |code| {
         FrameError::Stream(defra_pinc::Error::StreamReset {
-            code: RESET_BUSY,
-            source: pinc::Error::new(pinc::ErrorKind::Reset(RESET_BUSY), "reset"),
+            code,
+            source: pinc::Error::new(pinc::ErrorKind::Reset(code), "reset"),
         })
     };
-    let told = OnceCell::new();
-    note_busy(&told, true, &busy());
-    assert!(told.get().is_none(), "a stream that spoke was busy");
-    note_busy(&told, false, &busy());
-    assert!(matches!(told.get(), Some(Told::Busy)));
+    for (code, expected) in [
+        (RESET_BUSY, "busy"),
+        (RESET_UNKNOWN_SERVICE, "not served"),
+        (defra_pinc::RESET_CANCELLED, ""),
+    ] {
+        let told = OnceCell::new();
+        note_refusal(&told, true, &reset(code));
+        assert!(told.get().is_none(), "a stream that spoke was {expected}");
+        note_refusal(&told, false, &reset(code));
+        let heard = match told.get() {
+            Some(Told::Busy) => "busy",
+            Some(Told::NotServed) => "not served",
+            _ => "",
+        };
+        assert_eq!(heard, expected, "{code}");
+    }
 }
 
 #[test]

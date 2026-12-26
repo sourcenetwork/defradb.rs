@@ -14,14 +14,14 @@ use std::fmt::Display;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use defra_pinc::{DefraProtocol, ProtocolSendStream, RESET_BUSY, RESET_UNKNOWN_SERVICE};
+use defra_pinc::{DefraProtocol, ProtocolSendStream};
 use futures::future::{select, Either};
 use futures::{Stream, StreamExt};
 use query::txn::WriteOutcome;
 
 use super::backup_wire::Upload;
 use super::{BackupExportRequest, StreamOperation, WRITE_LIMIT};
-use crate::rpc::client::{is_reset, CallError, RpcClient, LAST_READ};
+use crate::rpc::client::{CallError, RpcClient, LAST_READ};
 use crate::rpc::frame::{self, Call, Failure, FrameError, Reader, Reply, CHUNK, VERSION};
 
 /// A block backup being exported from a peer. It holds both halves of its
@@ -177,18 +177,12 @@ impl RpcClient {
                 body,
             )
             .await
-            .map_err(|error| self.open_failed(error, may_write))?;
+            // Only the call was handed over, at most, so a lost connection
+            // ran nothing: an import it opens restores nothing without bytes.
+            .map_err(|error| {
+                self.open_failed(error, may_write, may_write.then_some(WriteOutcome::Aborted))
+            })?;
         Ok((send, Reader::new(recv)))
-    }
-
-    /// A stream that did not open. Only the call was handed over, at most, so
-    /// a lost connection and a refused open alike ran nothing: an import it
-    /// opens restores nothing without bytes. A peer with no place is busy.
-    fn open_failed(&self, error: defra_pinc::Error, may_write: bool) -> CallError {
-        match error {
-            error if is_reset(&error, RESET_BUSY) => self.busy(),
-            error => self.no_answer(error, may_write.then_some(WriteOutcome::Aborted)),
-        }
     }
 
     /// What an upload that stopped came to, decided here for every way it
@@ -249,10 +243,9 @@ impl RpcClient {
     /// A stream that ended without its answer. For an import, `aborted` while
     /// no piece was sent, and `indeterminate` once one was, whatever the
     /// reset says, since the peer may have taken the pieces: only a peer that
-    /// does not serve the protocol is known to have run nothing.
+    /// does not serve the protocol is known to have run nothing, and
+    /// [`Self::lost`] says that as `NotServed`.
     fn cut(&self, error: FrameError, import: bool, sent: bool) -> CallError {
-        let unserved =
-            matches!(&error, FrameError::Stream(error) if is_reset(error, RESET_UNKNOWN_SERVICE));
         match self.lost(error, import) {
             CallError::NoAnswer {
                 peer,
@@ -261,7 +254,7 @@ impl RpcClient {
             } if import => CallError::NoAnswer {
                 peer,
                 reason,
-                outcome: Some(match sent && !unserved {
+                outcome: Some(match sent {
                     true => WriteOutcome::Indeterminate,
                     false => WriteOutcome::Aborted,
                 }),

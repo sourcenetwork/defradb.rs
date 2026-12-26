@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use defra_core::TxnId;
 use defra_pinc::{
-    DefraProtocol, PincTransport, RESET_BUSY, RESET_MESSAGE_TOO_LARGE, RESET_STALLED,
+    DefraProtocol, PincTransport, Reach, RESET_BUSY, RESET_MESSAGE_TOO_LARGE, RESET_STALLED,
     RESET_UNKNOWN_SERVICE,
 };
 use p2p::transport::{PeerAddr, PeerId};
@@ -49,8 +49,25 @@ pub enum CallError {
     /// The peer ran nothing.
     #[error("peer {peer} is busy: too many open requests")]
     Busy { peer: String },
-    /// No answer came. For a write, `outcome` says whether the peer may have
-    /// run it: `aborted` when the call never reached what runs it.
+    /// The peer was never reached: this node could not dial it or finish the
+    /// handshake, or its allowlist refused this node. Nothing was sent, so a
+    /// write's `outcome` is `aborted`.
+    #[error("could not reach peer {peer}: {reason}")]
+    Unreachable {
+        peer: String,
+        reason: String,
+        outcome: Option<WriteOutcome>,
+    },
+    /// The peer is there and serves no API over P2P. It ran nothing, so a
+    /// write's `outcome` is `aborted`.
+    #[error("peer {peer} does not serve its API over P2P")]
+    NotServed {
+        peer: String,
+        outcome: Option<WriteOutcome>,
+    },
+    /// No answer came after something was sent. For a write, `outcome` says
+    /// whether the peer may have run it: `aborted` when the call never reached
+    /// what runs it.
     #[error("no answer from peer {peer}: {reason}")]
     NoAnswer {
         peer: String,
@@ -187,29 +204,22 @@ impl RpcClient {
             .transport
             .open_defra_stream(&self.peer, addrs, DefraProtocol::Rpc, body)
             .await
-            .map_err(|error| match error {
-                error if is_reset(&error, RESET_BUSY) => self.busy(),
-                // Lost with the connection, which may have carried the call.
-                error @ (defra_pinc::Error::ConnectionClosed { .. }
-                | defra_pinc::Error::P2p(p2p::Error::ChannelReceive)) => {
-                    self.no_answer(error, undecided(may_write))
-                }
-                // The whole call was never handed over, so nothing ran it.
-                error => self.no_answer(error, may_write.then_some(WriteOutcome::Aborted)),
-            })?;
+            // A call lost with its connection may have been carried by it.
+            .map_err(|error| self.open_failed(error, may_write, undecided(may_write)))?;
         // A peer that already stopped the stream still sent its answer.
         let ended = send.finish().await;
         let mut replies = frame::Reader::new(recv);
         let mut result = Pieces::new(self.max_answer);
         let mut chunked = false;
         let answer = loop {
-            let reply = replies
-                .read()
-                .await
-                .map_err(|error| match (&ended, error) {
-                    (Err(error), _) if is_reset(error, RESET_BUSY) => self.busy(),
-                    (_, error) => self.lost(error, may_write),
-                })?;
+            let reply = replies.read().await.map_err(|error| {
+                let refusal = ended
+                    .as_ref()
+                    .err()
+                    .filter(|_| !chunked)
+                    .and_then(|ended| self.refused_by(ended, may_write));
+                refusal.unwrap_or_else(|| self.lost_after(error, may_write, chunked))
+            })?;
             match reply {
                 Reply::Ok(body) if !chunked => {
                     TooLong::past(self.max_answer, body.len())
@@ -246,24 +256,89 @@ impl RpcClient {
         self.lost_after(error, may_write, false)
     }
 
-    /// [`Self::lost`] for a stream the peer already sent a frame on: a reset
-    /// with `RESET_BUSY` says the peer had no place for the stream, which it
-    /// cannot say after a frame, so it is a stream lost like any other.
+    /// [`Self::lost`] for a stream that may have had a frame of the peer:
+    /// `started` is whether one arrived.
     pub(super) fn lost_after(
         &self,
         error: FrameError,
         may_write: bool,
         started: bool,
     ) -> CallError {
-        if !started && matches!(&error, FrameError::Stream(error) if is_reset(error, RESET_BUSY)) {
-            return self.busy();
-        }
-        let code = match &error {
-            FrameError::Stream(defra_pinc::Error::StreamReset { code, .. }) => Some(*code),
-            _ => None,
+        self.stopped(error, may_write, undecided(may_write), started)
+    }
+
+    /// A stream that did not open, told apart in the one place every call,
+    /// subscription, signing session and backup uses. `lost` is what a write is
+    /// when the connection closed at the open, which only the surface knows: a
+    /// call may have been carried, a signing session or a backup's call alone
+    /// commits nothing.
+    pub(super) fn open_failed(
+        &self,
+        error: defra_pinc::Error,
+        may_write: bool,
+        lost: Option<WriteOutcome>,
+    ) -> CallError {
+        self.stopped(error.into(), may_write, lost, false)
+    }
+
+    /// What it came to that a stream stopped with `error`, whether it was
+    /// opening, written, finished or read. `lost` is the outcome of a write
+    /// that is lost with something sent, and `started` is whether any frame of
+    /// the peer arrived: once one has, the peer has run the request, so no
+    /// reset says the peer is busy, serves nothing, or ran nothing.
+    ///
+    /// `aborted` is for the errors that say nothing was run, and for no other:
+    /// [`defra_pinc::Reach`] lists them, the peer's resets below name theirs,
+    /// and every other error, a new one included, is a lost answer.
+    pub(super) fn stopped(
+        &self,
+        error: FrameError,
+        may_write: bool,
+        lost: Option<WriteOutcome>,
+        started: bool,
+    ) -> CallError {
+        let FrameError::Stream(error) = error else {
+            return self.no_answer(error, lost);
         };
-        let outcome = lost_outcome(code, may_write);
-        self.no_answer(error, outcome)
+        let ran_nothing = may_write.then_some(WriteOutcome::Aborted);
+        match error.reach() {
+            Reach::NoConnection if !started => CallError::Unreachable {
+                peer: self.peer.to_string(),
+                reason: error.to_string(),
+                outcome: ran_nothing,
+            },
+            Reach::NothingSent if !started => self.no_answer(error, ran_nothing),
+            Reach::Reset(code) if !started => match code {
+                RESET_BUSY => self.busy(),
+                RESET_UNKNOWN_SERVICE => self.not_served(may_write),
+                // The peer resets with these before it runs anything.
+                RESET_MESSAGE_TOO_LARGE | RESET_STALLED => self.no_answer(error, ran_nothing),
+                _ => self.no_answer(error, lost),
+            },
+            _ => self.no_answer(error, lost),
+        }
+    }
+
+    /// What the end of the request half says when it is a refusal: a peer with
+    /// no place for the stream, or one that serves nothing. Like the same reset
+    /// read from the stream, it counts only before a frame of the peer.
+    pub(super) fn refused_by(
+        &self,
+        ended: &defra_pinc::Error,
+        may_write: bool,
+    ) -> Option<CallError> {
+        match ended.reach() {
+            Reach::Reset(RESET_BUSY) => Some(self.busy()),
+            Reach::Reset(RESET_UNKNOWN_SERVICE) => Some(self.not_served(may_write)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn not_served(&self, may_write: bool) -> CallError {
+        CallError::NotServed {
+            peer: self.peer.to_string(),
+            outcome: may_write.then_some(WriteOutcome::Aborted),
+        }
     }
 
     pub(super) fn busy(&self) -> CallError {
@@ -285,22 +360,6 @@ impl RpcClient {
     }
 }
 
-pub(super) fn is_reset(error: &defra_pinc::Error, reset: u64) -> bool {
-    matches!(error, defra_pinc::Error::StreamReset { code, .. } if *code == reset)
-}
-
-/// What is known of an operation whose stream ended without an answer, reset
-/// with `code` when the peer did that.
-fn lost_outcome(code: Option<u64>, may_write: bool) -> Option<WriteOutcome> {
-    match code {
-        // The peer resets with these before it runs anything.
-        Some(RESET_UNKNOWN_SERVICE | RESET_MESSAGE_TOO_LARGE | RESET_STALLED) => {
-            may_write.then_some(WriteOutcome::Aborted)
-        }
-        _ => undecided(may_write),
-    }
-}
-
 /// What is known of an operation that may have run.
 fn undecided(may_write: bool) -> Option<WriteOutcome> {
     may_write.then_some(WriteOutcome::Indeterminate)
@@ -311,26 +370,6 @@ pub(super) mod tests {
     use p2p::P2PTransport;
 
     use super::*;
-
-    /// Only a reset the peer sends before it runs anything rules a write out;
-    /// one that cut a running call leaves it undecided.
-    #[test]
-    #[mantra_macros::req_test("defra.net.p2p_rpc.lost_answer")]
-    fn a_cut_stream_rules_a_write_out_only_when_nothing_ran() {
-        for (code, outcome) in [
-            (Some(RESET_UNKNOWN_SERVICE), WriteOutcome::Aborted),
-            (Some(RESET_MESSAGE_TOO_LARGE), WriteOutcome::Aborted),
-            (Some(RESET_STALLED), WriteOutcome::Aborted),
-            (
-                Some(defra_pinc::RESET_CANCELLED),
-                WriteOutcome::Indeterminate,
-            ),
-            (None, WriteOutcome::Indeterminate),
-        ] {
-            assert_eq!(lost_outcome(code, true), Some(outcome), "{code:?}");
-            assert_eq!(lost_outcome(code, false), None);
-        }
-    }
 
     /// Takes every call, says so, and gives no answer: it leaves at once, or
     /// stays until its deadline.
@@ -581,3 +620,7 @@ pub(super) mod tests {
         run.unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "stopped_tests.rs"]
+mod stopped_tests;

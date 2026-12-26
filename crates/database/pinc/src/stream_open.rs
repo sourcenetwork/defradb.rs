@@ -42,7 +42,10 @@ where
             .into());
         }
         let peer = parse_node_id(peer_id.as_str()).map_err(Error::InvalidPeerId)?;
-        let connection = self.connection(&peer, socket_addrs(&addrs)).await?;
+        let connection = self
+            .connection(&peer, socket_addrs(&addrs))
+            .await
+            .map_err(Error::NotConnected)?;
         let (mut send, recv) =
             p2p::rt::time::timeout(OPEN_STREAM_TIMEOUT, connection.open_bi_tagged(protocol.tag))
                 .await
@@ -60,7 +63,7 @@ where
             futures::join!(pump_send, pump_recv);
         };
         if self.spawn(pumps).is_none() {
-            return Err(P2pError::Transport("the pinc endpoint is busy".to_owned()).into());
+            return Err(Error::EndpointBusy);
         }
         send.write_vec(wire::frame(&request)?).await?;
         Ok((send, recv))

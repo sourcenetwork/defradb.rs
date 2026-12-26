@@ -7,6 +7,14 @@ use std::path::PathBuf;
 pub enum Error {
     #[error("{0}")]
     P2p(#[from] p2p::Error),
+    /// No connection to the peer was made: this node could not dial it, finish
+    /// the handshake, or pass its own access check. Nothing was sent.
+    #[error("{0}")]
+    NotConnected(#[source] p2p::Error),
+    /// This node's endpoint had no room to run the stream, before anything was
+    /// sent.
+    #[error("transport error: the pinc endpoint is busy")]
+    EndpointBusy,
     #[error("invalid peer ID: invalid pinc peer ID: {0}")]
     InvalidPeerId(#[source] pinc::Error),
     #[error("invalid peer ID: empty pinc address")]
@@ -106,7 +114,64 @@ pub enum Error {
     },
 }
 
+/// How far a request got when an error stopped its stream: what a caller may
+/// conclude of whether the peer ran it. Only what is listed here as coming
+/// before the peer could run anything says so; every other error, one added
+/// later included, is [`Reach::Unknown`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// No connection to the peer was made.
+    NoConnection,
+    /// This node failed before it sent anything.
+    NothingSent,
+    /// The peer reset or stopped the stream with this code.
+    Reset(u64),
+    /// The request may have reached the peer, and the peer may have run it.
+    Unknown,
+}
+
 impl Error {
+    /// How far the request got when this error stopped its stream. The match
+    /// has no wildcard over this type: a new variant does not compile until it
+    /// says what it means.
+    pub fn reach(&self) -> Reach {
+        match self {
+            Self::NotConnected(_) => Reach::NoConnection,
+            Self::EndpointBusy
+            | Self::InvalidPeerId(_)
+            | Self::EmptyAddress
+            | Self::InvalidAddress { .. } => Reach::NothingSent,
+            Self::StreamReset { code, .. } => Reach::Reset(*code),
+            Self::P2p(error) => match error {
+                p2p::Error::ChannelSend | p2p::Error::RequestTooLarge { .. } => Reach::NothingSent,
+                p2p::Error::StreamReset(code) => Reach::Reset(*code),
+                _ => Reach::Unknown,
+            },
+            Self::AllowlistEntry { .. }
+            | Self::TooManyHubs { .. }
+            | Self::MaxConnections { .. }
+            | Self::MaxTopics { .. }
+            | Self::HubAddressCount { .. }
+            | Self::UnknownHubScheme(_)
+            | Self::HubAddress(_)
+            | Self::Tls(_)
+            | Self::HubCa(_)
+            | Self::Random(_)
+            | Self::Bind { .. }
+            | Self::LocalAddress(_)
+            | Self::Protocol { .. }
+            | Self::Refused { .. }
+            | Self::ReservedStreamCode { .. }
+            | Self::StreamCodeTooLarge { .. }
+            | Self::ConnectionClosed { .. }
+            | Self::UnexpectedEof { .. }
+            | Self::Stream(_)
+            | Self::GenerateSeed(_)
+            | Self::SeedIo { .. }
+            | Self::PeerIdentity { .. } => Reach::Unknown,
+        }
+    }
+
     pub(super) fn protocol(context: &'static str, source: pinc::Error) -> Self {
         match source.kind() {
             pinc::ErrorKind::Stopped(code) | pinc::ErrorKind::Reset(code) => {
@@ -130,3 +195,7 @@ impl Error {
 
 /// A fallible operation on the PINC transport.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[cfg(test)]
+#[path = "error_tests.rs"]
+mod tests;

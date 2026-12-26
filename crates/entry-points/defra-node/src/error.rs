@@ -166,6 +166,10 @@ pub enum Error {
     /// The worker pool did not start.
     #[error("the worker pool did not start: {0}")]
     WorkerPoolStart(#[source] storage::Error),
+    /// A peer for the node API could not be named.
+    #[cfg(feature = "p2p")]
+    #[error(transparent)]
+    PeerName(#[from] defra_p2p_adapter::rpc::PeerNameError),
     /// A peer operation needs P2P and the node has none.
     #[error("P2P is not enabled for this node")]
     P2pDisabled,
