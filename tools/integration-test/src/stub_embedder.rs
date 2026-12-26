@@ -2,7 +2,10 @@
 //! (`{"model", "prompt"}` → `{"embedding"}`) and OpenAI-compatible
 //! (`{"model", "input"}` → `{"data": [{"embedding"}]}`) `/embeddings` calls
 //! the node's embedding client makes, with a vector drawn from a hash of the
-//! text. Same text, same vector, so tests run without a model server.
+//! text. Same text, same vector, so tests run without a model server. Under
+//! the Ollama endpoint's `/api` it takes only Ollama's form, and under
+//! OpenAI's `/v1` only OpenAI's, so a write sent with the wrong provider
+//! fails as it would against the real one.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -54,6 +57,7 @@ fn serve(stream: TcpStream) {
     let mut reader = BufReader::new(stream);
     while let Some((path, body)) = read_request(&mut reader) {
         let (status, body) = match (path.ends_with("/embeddings"), body) {
+            (true, Some(body)) if !takes_form(&path, &body) => ("400 Bad Request", String::new()),
             (true, Some(body)) => {
                 if body["model"] == SLOW_MODEL {
                     std::thread::sleep(SLOW_ANSWER);
@@ -70,6 +74,16 @@ fn serve(stream: TcpStream) {
         if writer.write_all(response.as_bytes()).is_err() {
             return;
         }
+    }
+}
+
+/// Whether `body` is in the form the endpoint at `path` takes: Ollama's
+/// `prompt` under `/api`, OpenAI's `input` under `/v1`, either elsewhere.
+fn takes_form(path: &str, body: &Value) -> bool {
+    match path.strip_suffix("/embeddings") {
+        Some(base) if base.ends_with("/api") => body.get("prompt").is_some(),
+        Some(base) if base.ends_with("/v1") => body.get("input").is_some(),
+        _ => true,
     }
 }
 

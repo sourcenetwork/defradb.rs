@@ -109,6 +109,7 @@ impl Node {
             info!("Database configured with remote signer identity {did}");
         }
         db_options = db_options
+            .with_embedding_provider(config.embedding.provider.clone())
             .with_embedding_url(config.embedding.url.clone())
             .with_embedding_model(config.embedding.model.clone())
             .with_embedding_api_key(embedding_api_key(config));

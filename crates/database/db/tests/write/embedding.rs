@@ -1,6 +1,6 @@
 use crate::common::http::HttpServer;
 use db::{
-    AutoCommitMutator, DbCollectionProvider, DbDocMutator, DbTransactionRegistry,
+    AutoCommitMutator, DbCollectionProvider, DbDocMutator, DbOptions, DbTransactionRegistry,
     LensedAutoCommitFetcher, DB,
 };
 use document::{Document, NormalValue};
@@ -99,6 +99,20 @@ fn autocommit_create_generates_embedding() {
         assert_vector(&stored, &[1.0, 2.0]);
     })
     .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.node")]
+fn provider_only_node_config_requires_write_preparation() {
+    let db = Arc::new(
+        DB::with_options(
+            RegolithStore::in_memory().unwrap(),
+            DbOptions::default().with_embedding_provider("openai"),
+        )
+        .unwrap(),
+    );
+
+    assert!(AutoCommitMutator::new(db).requires_write_preparation());
 }
 
 /// An explicit-transaction create never calls the embedding service inside

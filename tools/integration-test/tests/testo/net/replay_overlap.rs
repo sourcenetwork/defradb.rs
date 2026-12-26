@@ -47,10 +47,10 @@ fn a_live_write_to_an_unreplayed_document_is_delivered_before_retry() {
         // a live push lands at once.
         NewNode {
             network: true,
-            replay_pacing: Some(ReplayPacing {
+            replay_pacing: Some(Box::new(ReplayPacing {
                 burst: 1,
                 rate: 1.0,
-            }),
+            })),
             common: on("db0"),
             ..Default::default()
         }
@@ -59,10 +59,10 @@ fn a_live_write_to_an_unreplayed_document_is_delivered_before_retry() {
         // next to db0 under go-http, as pinc nodes reach only each other.
         NewNode {
             network: true,
-            replay_pacing: Some(ReplayPacing {
+            replay_pacing: Some(Box::new(ReplayPacing {
                 burst: 500,
                 rate: 50.0,
-            }),
+            })),
             common: on("db1"),
             ..Default::default()
         }

@@ -14,6 +14,7 @@ mod collection_link_recovery;
 mod collection_version;
 mod cursor;
 mod downsample_windows;
+mod embedding;
 mod encryption;
 mod explain;
 mod export;

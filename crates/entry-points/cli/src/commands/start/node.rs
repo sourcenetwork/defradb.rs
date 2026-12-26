@@ -460,8 +460,7 @@ pub(crate) fn regolith_options(config: &Config) -> Result<storage::RegolithStore
 /// the key the keyring then holds: `generated`, or the one another process
 /// (the wizard, another start) stored first, which is never replaced.
 /// The embedding credential, from the environment variable the config
-/// names: a warning when the variable is named, requested by a URL or a
-/// model, and missing or not UTF-8, since requests then carry no credential.
+/// names. Ollama requests never carry a bearer token.
 pub(crate) fn embedding_api_key(config: &Config) -> String {
     if config.embedding.api_key_env.is_empty() {
         return String::new();
@@ -469,7 +468,11 @@ pub(crate) fn embedding_api_key(config: &Config) -> String {
     match std::env::var(&config.embedding.api_key_env) {
         Ok(value) => value,
         Err(std::env::VarError::NotPresent) => {
-            if !config.embedding.url.is_empty() || !config.embedding.model.is_empty() {
+            if config.embedding.provider != "ollama"
+                && (!config.embedding.provider.is_empty()
+                    || !config.embedding.url.is_empty()
+                    || !config.embedding.model.is_empty())
+            {
                 warn!(
                     env_var = %config.embedding.api_key_env,
                     "embedding API key env var is not set; requests will be sent without Authorization header"

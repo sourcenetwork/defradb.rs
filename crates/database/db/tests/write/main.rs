@@ -11,6 +11,7 @@ mod counter_merges;
 mod disjoint_parts;
 mod doc_suite;
 mod embedding;
+mod embedding_defaults;
 mod embedding_reload;
 mod empty_arrays;
 mod identical_create;

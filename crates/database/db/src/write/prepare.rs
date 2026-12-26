@@ -732,7 +732,7 @@ impl crate::AutoCommitMutator {
                 &mut doc,
                 false,
                 Some(fields),
-                &self.db.options().embedding_config(),
+                &self.db.options().embedding_config_for(collection.schema()),
             )
             .await
             .map_err(|error| {
@@ -761,7 +761,7 @@ impl crate::AutoCommitMutator {
                 &mut doc,
                 true,
                 None,
-                &self.db.options().embedding_config(),
+                &self.db.options().embedding_config_for(collection.schema()),
             )
             .await
             .map_err(|error| {
