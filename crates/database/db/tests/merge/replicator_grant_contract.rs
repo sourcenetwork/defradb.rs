@@ -42,7 +42,7 @@ fn a_peer_flag_without_a_grant_does_not_bypass_acp() {
         .unwrap()
         .remove(0);
         let collection = Collection::new(definition, storage::Crdts::default());
-        let metadata = BlockMetadata::normal(
+        let mut metadata = BlockMetadata::normal(
             "doc",
             collection.collection_id(),
             "creator",
@@ -55,7 +55,7 @@ fn a_peer_flag_without_a_grant_does_not_bypass_acp() {
                 &txn.systemstore().unwrap(),
                 ReplicatorDecision::new(
                     Some(&collection),
-                    &metadata,
+                    &mut metadata,
                     "doc",
                     false,
                     &ReplicaStep::Gate,
@@ -67,6 +67,7 @@ fn a_peer_flag_without_a_grant_does_not_bypass_acp() {
             outcome,
             Some(MergeOutcome::retryable_skip("ordinary ACP denied"))
         );
+        assert!(!metadata.allows_explicit_replay_for(collection.collection_id()));
     })
     .unwrap();
 }
@@ -96,7 +97,7 @@ fn a_revocation_after_the_grant_read_conflicts_the_mutation() {
             .create_replicator("sender", &info.to_bytes().unwrap())
             .await
             .unwrap();
-        let metadata = BlockMetadata::normal(
+        let mut metadata = BlockMetadata::normal(
             "doc",
             &definition.collection_id,
             "creator",
@@ -110,7 +111,7 @@ fn a_revocation_after_the_grant_read_conflicts_the_mutation() {
                 &system,
                 ReplicatorDecision::new(
                     Some(&collection),
-                    &metadata,
+                    &mut metadata,
                     "doc",
                     false,
                     &ReplicaStep::Gate
@@ -138,7 +139,7 @@ fn a_revocation_after_the_grant_read_conflicts_the_mutation() {
                 &system,
                 ReplicatorDecision::new(
                     Some(&collection),
-                    &metadata,
+                    &mut metadata,
                     "doc",
                     false,
                     &ReplicaStep::Gate
@@ -147,6 +148,7 @@ fn a_revocation_after_the_grant_read_conflicts_the_mutation() {
             .await
             .unwrap()
             .is_some());
+        metadata.is_explicit_replicator = true;
         ordinary_permission.store(true, Ordering::Relaxed);
         assert!(
             handler
@@ -154,7 +156,7 @@ fn a_revocation_after_the_grant_read_conflicts_the_mutation() {
                     &system,
                     ReplicatorDecision::new(
                         Some(&collection),
-                        &metadata,
+                        &mut metadata,
                         "doc",
                         false,
                         &ReplicaStep::Gate
@@ -165,6 +167,7 @@ fn a_revocation_after_the_grant_read_conflicts_the_mutation() {
                 .is_none(),
             "ordinary ACP permission remains sufficient after revocation"
         );
+        assert!(!metadata.allows_explicit_replay_for(collection.collection_id()));
     })
     .unwrap();
 }

@@ -213,10 +213,10 @@ impl BatchMergeRetryAttempt {
                     )
                     .await;
                 match result {
-                    // This attempt ends without committing, so the blocks left
-                    // run only to ask for their own fallback in the same pass.
-                    Err(MergeError::NeedsGrantInput(request)) => grant_requests.push(*request),
-                    _ if !grant_requests.is_empty() => {}
+                    Err(MergeError::NeedsGrantInput(request)) => {
+                        grant_requests.push(*request);
+                        break;
+                    }
                     Ok(MergeOutcome::Rejected { reason }) => {
                         batch_error = Some(MergeError::UniqueConstraintViolation(reason));
                         break;

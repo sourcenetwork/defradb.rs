@@ -8,7 +8,7 @@ mod tests;
 pub(super) struct ReplicatorDecision<'request, 'metadata> {
     doc_id_str: &'request str,
     collection: Option<&'request Collection>,
-    metadata: &'request BlockMetadata<'metadata>,
+    metadata: &'request mut BlockMetadata<'metadata>,
     replica: &'request ReplicaStep,
     no_owner: bool,
 }
@@ -16,7 +16,7 @@ pub(super) struct ReplicatorDecision<'request, 'metadata> {
 impl<'request, 'metadata> ReplicatorDecision<'request, 'metadata> {
     pub(super) fn new(
         collection: Option<&'request Collection>,
-        metadata: &'request BlockMetadata<'metadata>,
+        metadata: &'request mut BlockMetadata<'metadata>,
         doc: &'request str,
         no_owner: bool,
         replica: &'request ReplicaStep,
@@ -55,7 +55,7 @@ impl DbMergeHandler {
         if !hook.uses_replicator_bypass() {
             return Ok(None);
         }
-        let mut metadata = context.metadata.clone();
+        let metadata = context.metadata;
         if metadata.is_explicit_replicator && metadata.explicit_replay_authorization.is_none() {
             #[cfg(feature = "p2p")]
             let peerstore = systemstore.sibling(storage::namespace::Namespace::Peerstore);
@@ -93,7 +93,7 @@ impl DbMergeHandler {
                 .on_protected_composite(
                     context.doc_id_str,
                     collection.schema(),
-                    &metadata,
+                    metadata,
                     context.no_owner,
                 )
                 .await
@@ -102,7 +102,7 @@ impl DbMergeHandler {
         self.prepare_grant_fallback(
             collection.schema(),
             context.doc_id_str,
-            &metadata,
+            metadata,
             context.no_owner,
         )
         .await
