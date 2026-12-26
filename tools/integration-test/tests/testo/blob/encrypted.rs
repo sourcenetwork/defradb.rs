@@ -2,7 +2,9 @@
 //! (`defra.piece.access.encrypted`).
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use integration_test::actions::{AddDoc, NewNode, Restart, UpdateDoc};
+use defra_core::{BlobBody, BlobValue, ListRoot, PieceKey};
+use integration_test::actions::{Actions, AddDoc, NewNode, Restart, UpdateDoc};
+use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
@@ -82,6 +84,54 @@ fn an_encrypted_field_and_a_clear_one_report_one_identity() {
         reads(
             "query { Recording { audio { hash size bytes } copy { hash size bytes } } }",
             json!({ "Recording": [{ "audio": blob, "copy": blob }] }),
+        )
+        .into(),
+    ])
+    .execute();
+}
+
+/// The one commit of `field` carries `stored` bytes.
+fn delta_holds(field: &str, stored: usize) -> Actions {
+    let encoded = stored.div_ceil(3) * 4;
+    reads(
+        &format!("query {{ _commits(filter: {{fieldName: {{_eq: \"{field}\"}}}}) {{ delta }} }}"),
+        json!({ "_commits": [{ "delta": m::length(encoded as u64) }] }),
+    )
+    .into()
+}
+
+/// The length shows the value's own key in the encrypted block. The whole read
+/// then checks the tag, which stored bytes in the clear would not pass.
+#[test]
+#[mantra_macros::req_test("defra.piece.access.encrypted")]
+fn a_large_value_in_an_encrypted_field_is_sealed_under_its_own_key() {
+    let value = bytes_of(LARGE);
+    let encoded = STANDARD.encode(&value);
+    let id = BlobValue::inline(value).id();
+    let root = ListRoot::of(b"any root is as long");
+    let block = |body: BlobBody| {
+        let value = BlobValue::with_body(id, body).expect("a root names any value");
+        value.to_cbor().expect("a value encodes").len()
+    };
+    let clear = block(BlobBody::Pieces(root));
+    let sealed = block(BlobBody::sealed(root, PieceKey::new([7; 32])));
+    // The field's key adds a nonce of 12 bytes and a tag of 16 to the block.
+    let encrypted = sealed + 28;
+    TestCase::from_actions(vec![
+        add("type Recording { title: String audio: Blob copy: Blob }".to_owned()),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({ "title": "large", "audio": encoded, "copy": encoded })),
+            is_doc_encrypted: Some(false),
+            encrypted_fields: Some(vec!["audio".into()]),
+            ..Default::default()
+        }
+        .into(),
+        delta_holds("copy", clear),
+        delta_holds("audio", encrypted),
+        reads(
+            "query { Recording { audio { bytes } } }",
+            json!({ "Recording": [{ "audio": { "bytes": encoded } }] }),
         )
         .into(),
     ])

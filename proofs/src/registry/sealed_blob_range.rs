@@ -1,0 +1,31 @@
+use super::{Axis::*, Property, Tier::*};
+
+/// The crates this family's models cover.
+pub(super) const CRATES: &str = "storage, crypto, db";
+
+// AES itself is not modeled: the keystream is any function of a counter and a
+// place in its block. That the crate's keystream is the one AES-GCM uses is
+// pinned by the tests that seal with one call and open ranges with the other.
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        // A range opens stored bytes by a shift and a keystream position, so a
+        // slip in either answers wrong bytes with no error.
+        family: "Sealed blob range",
+        name: "range_is_the_plain_range / whole_range_is_the_value / past_the_end_is_refused / too_short_is_refused — a range of a sealed value answers exactly the value's own bytes at that place, cut off at the value's end, and never a byte of the nonce or the tag; a range that starts past the end is refused, and so are stored bytes too short to hold a nonce and a tag",
+        axis: Lean,
+        anchor: "crates/engine/storage/src/stores/sealed_range.rs read_sealed, OVERHEAD; crates/foundation/crypto/src/encryption/aes.rs decrypt_aes_range",
+        model_ref: "SealedBlobRange.range_is_the_plain_range / whole_range_is_the_value / past_the_end_is_refused / an_empty_value_answers_nothing / too_short_is_refused / neg_without_the_shift (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/engine/storage/src/stores/sealed_range_tests.rs the_whole_value_opens_and_checks_the_tag, ranges_at_the_start_inside_across_and_to_the_last_byte, a_range_past_the_end_is_clamped_to_it, a_range_starting_at_the_end_is_refused; tools/integration-test/tests/testo/blob/encrypted.rs an_encrypted_large_value_reads_back_whole_and_by_range",
+    },
+    Property {
+        // Two blocks under one counter would give away how they differ.
+        family: "Sealed blob range",
+        name: "sealed_length / never_the_tag_counter / one_counter_one_block — a sealed value is stored 28 bytes longer than it is, its 12-byte nonce and its 16-byte tag, no block of it is hidden under the counter the tag uses, and no two of its blocks share one",
+        axis: Lean,
+        anchor: "crates/foundation/crypto/src/encryption/aes.rs encrypt_aes, decrypt_aes_range; crates/database/db/src/write/blob_cut.rs seal_and_cut",
+        model_ref: "SealedBlobRange.overhead_is_nonce_and_tag / sealed_length / never_the_tag_counter / one_counter_one_block / neg_from_the_tag_counter (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/foundation/crypto/src/encryption/aes.rs ranges_of_a_sealed_value_decrypt_to_the_plaintext; tools/integration-test/tests/testo/blob/encrypted.rs a_large_value_in_an_encrypted_field_is_sealed_under_its_own_key",
+    },
+];
