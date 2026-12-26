@@ -41,7 +41,7 @@ impl DocFetcher for AutoCommitFetcher {
     async fn blob_bytes(
         &self,
         request: &query::fetcher::BlobRequest,
-    ) -> std::result::Result<Vec<u8>, query::fetcher::BlobReadError> {
+    ) -> query::error::Result<query::fetcher::BlobHeld<Vec<u8>>> {
         crate::read::blob::committed_bytes(&self.db, request).await
     }
 
@@ -49,7 +49,7 @@ impl DocFetcher for AutoCommitFetcher {
         &self,
         doc_id: &str,
         source: &query::fetcher::BlobSource,
-    ) -> std::result::Result<bool, query::fetcher::BlobReadError> {
+    ) -> query::error::Result<bool> {
         crate::read::blob::committed_local(&self.db, doc_id, source).await
     }
 

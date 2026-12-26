@@ -42,8 +42,8 @@ pub enum PieceReply {
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("pieces message: {0}")]
-    Cbor(String),
+    #[error(transparent)]
+    Message(#[from] crate::Error),
     #[error("pieces stream: {0}")]
     Stream(#[source] defra_pinc::Error),
     #[error("connected peers: {0}")]
@@ -67,21 +67,25 @@ impl PieceRequest {
         }
     }
 
-    pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        serde_ipld_dagcbor::to_vec(self).map_err(|err| Error::Cbor(err.to_string()))
+    pub fn encode(&self) -> crate::Result<Vec<u8>> {
+        serde_ipld_dagcbor::to_vec(self)
+            .map_err(|error| crate::Error::Internal(format!("pieces message: {error}")))
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        serde_ipld_dagcbor::from_slice(bytes).map_err(|err| Error::Cbor(err.to_string()))
+    pub fn decode(bytes: &[u8]) -> crate::Result<Self> {
+        serde_ipld_dagcbor::from_slice(bytes)
+            .map_err(|error| crate::Error::InvalidInput(format!("pieces message: {error}")))
     }
 }
 
 impl PieceReply {
-    pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        serde_ipld_dagcbor::to_vec(self).map_err(|err| Error::Cbor(err.to_string()))
+    pub fn encode(&self) -> crate::Result<Vec<u8>> {
+        serde_ipld_dagcbor::to_vec(self)
+            .map_err(|error| crate::Error::Internal(format!("pieces message: {error}")))
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        serde_ipld_dagcbor::from_slice(bytes).map_err(|err| Error::Cbor(err.to_string()))
+    pub fn decode(bytes: &[u8]) -> crate::Result<Self> {
+        serde_ipld_dagcbor::from_slice(bytes)
+            .map_err(|error| crate::Error::InvalidInput(format!("pieces message: {error}")))
     }
 }

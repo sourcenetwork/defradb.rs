@@ -99,7 +99,13 @@ async fn reader(sdl: &str, peers: Vec<(PeerId, Behaviour)>) -> Reader {
     });
     let dyn_link: Arc<dyn PeerLink> = Arc::clone(&link) as Arc<dyn PeerLink>;
     let (starts, ends) = mpsc::channel(256);
-    let task = spawn(run(dyn_link, Arc::downgrade(&db), PATIENCE, ends));
+    let task = spawn(run(
+        edge::testing::edge(),
+        dyn_link,
+        Arc::downgrade(&db),
+        PATIENCE,
+        ends,
+    ));
     Reader {
         db,
         link,

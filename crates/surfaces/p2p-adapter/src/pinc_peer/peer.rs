@@ -229,6 +229,7 @@ impl PincPeer {
         coordinator.set_document_acp(Arc::clone(&document_acp));
         let _ = piece_merges.set(Arc::clone(&replication.merge_handler_inner));
         let (piece_supply, piece_fetches) = pieces::PieceSupply::new(
+            edge.clone(),
             Arc::new(pieces::PincLink(transport.clone())),
             &database,
             &replication.merge_handler_inner,

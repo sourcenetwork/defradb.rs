@@ -8,6 +8,7 @@ use p2p::access::{
     BlockAcpMeta, BlockClass, BlockClassifier, LateBoundServeAcp, ReplicatorRegistry,
 };
 use p2p::transport::PeerId;
+use query::fetcher::BlobHeld;
 use regolith::sync::OnceCell;
 use storage::stores::piece_layout::CAP;
 use storage::stores::piece_range::ValueRange;
@@ -160,9 +161,12 @@ async fn answer_stored(
     };
     let _ = txn.discard();
     let list = match held {
-        Ok(list) => list,
-        Err(query::fetcher::BlobReadError::NotHere(_)) => return PieceReply::Missing,
-        Err(query::fetcher::BlobReadError::Storage(error)) => return storage_failure(error),
+        Ok(BlobHeld::Here(list)) => list,
+        Ok(BlobHeld::NotHere(_)) => return PieceReply::Missing,
+        Err(error) => {
+            tracing::warn!(%error, "pieces storage read failed");
+            return PieceReply::Missing;
+        }
     };
     match want {
         Want::List => PieceReply::Bytes(list.encode()),

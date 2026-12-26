@@ -4,10 +4,11 @@ use std::ops::Range;
 
 use async_trait::async_trait;
 use pieces::{ListRoot, PieceList};
-use query::fetcher::{BlobFetch, BlobFetched, BlobMissing, BlobReadError, BlobRequest};
+use query::fetcher::{BlobFetch, BlobFetched, BlobHeld, BlobMissing, BlobRequest};
 use storage::corekv::MaybeSendSync;
 use storage::stores::piece_store::{places_under, PieceStore};
 
+use crate::error::{storage_query_error, Result};
 use crate::DB;
 
 /// Brings the pieces a read found missing, from wherever the node can get them.
@@ -18,17 +19,6 @@ pub trait BlobSupply: MaybeSendSync {
     async fn bring(&self, wanted: &BlobFetch) -> BlobFetched;
 }
 
-/// Whether `doc_id` owns the pieces of `root` here.
-async fn owns(
-    systemstore: &datastore::NamespaceView,
-    root: ListRoot,
-    doc_id: &str,
-) -> Result<bool, BlobReadError> {
-    crate::docid::map::owns_pieces(systemstore, &root, doc_id)
-        .await
-        .map_err(|error| BlobReadError::Storage(storage::Error::Other(error.to_string())))
-}
-
 /// The piece list `root`, when `doc_id` has it and every piece under the ranges
 /// `wanted` names for a value of that many stored bytes.
 pub async fn held_list<F>(
@@ -37,15 +27,15 @@ pub async fn held_list<F>(
     root: ListRoot,
     doc_id: &str,
     wanted: F,
-) -> Result<PieceList, BlobReadError>
+) -> Result<BlobHeld<PieceList>>
 where
     F: FnOnce(u64) -> Vec<Range<u64>>,
 {
-    if owns(systemstore, root, doc_id).await? {
-        return pieces
-            .get_list(root)
-            .await?
-            .ok_or(BlobReadError::NotHere(BlobMissing::List));
+    if crate::docid::map::owns_pieces(systemstore, &root, doc_id).await? {
+        return Ok(match pieces.get_list(root).await? {
+            Some(list) => BlobHeld::Here(list),
+            None => BlobHeld::NotHere(BlobMissing::List),
+        });
     }
     fetched_list(pieces, root, doc_id, wanted).await
 }
@@ -57,25 +47,24 @@ async fn fetched_list<F>(
     root: ListRoot,
     doc_id: &str,
     wanted: F,
-) -> Result<PieceList, BlobReadError>
+) -> Result<BlobHeld<PieceList>>
 where
     F: FnOnce(u64) -> Vec<Range<u64>>,
 {
-    let missing_list = BlobReadError::NotHere(BlobMissing::List);
     if !pieces.fetched_list(doc_id, root).await? {
-        return Err(missing_list);
+        return Ok(BlobHeld::NotHere(BlobMissing::List));
     }
     let Some(list) = pieces.get_list(root).await? else {
-        return Err(missing_list);
+        return Ok(BlobHeld::NotHere(BlobMissing::List));
     };
     let places = pieces
         .unfetched(doc_id, &list, &wanted(list.total_len()))
         .await?;
-    if places.is_empty() {
-        Ok(list)
+    Ok(if places.is_empty() {
+        BlobHeld::Here(list)
     } else {
-        Err(BlobReadError::NotHere(BlobMissing::Pieces(places)))
-    }
+        BlobHeld::NotHere(BlobMissing::Pieces(places))
+    })
 }
 
 /// Whether `doc_id` has every piece of `root` here, by its own records.
@@ -84,16 +73,13 @@ pub(crate) async fn holds_all(
     pieces: &PieceStore,
     root: ListRoot,
     doc_id: &str,
-) -> Result<bool, BlobReadError> {
-    match held_list(systemstore, pieces, root, doc_id, |stored| {
+) -> query::error::Result<bool> {
+    let held = held_list(systemstore, pieces, root, doc_id, |stored| {
         std::iter::once(0..stored).collect()
     })
     .await
-    {
-        Ok(_) => Ok(true),
-        Err(BlobReadError::NotHere(_)) => Ok(false),
-        Err(error) => Err(error),
-    }
+    .map_err(|error| storage_query_error(error, "read blob"))?;
+    Ok(matches!(held, BlobHeld::Here(_)))
 }
 
 /// `request`'s bytes if `request.doc_id` owns the pieces of the value's root or
@@ -102,28 +88,37 @@ pub(crate) async fn owned_bytes(
     systemstore: &datastore::NamespaceView,
     pieces: &PieceStore,
     request: &BlobRequest,
-) -> Result<Vec<u8>, BlobReadError> {
+) -> query::error::Result<BlobHeld<Vec<u8>>> {
     let root = request.source.root();
-    if !owns(systemstore, root, &request.doc_id).await? {
-        fetched_list(pieces, root, &request.doc_id, |stored| {
+    let owned = crate::docid::map::owns_pieces(systemstore, &root, &request.doc_id)
+        .await
+        .map_err(|error| storage_query_error(error, "read blob"))?;
+    if !owned {
+        let held = fetched_list(pieces, root, &request.doc_id, |stored| {
             request
                 .source
                 .stored_ranges(request.offset, request.len, stored)
         })
-        .await?;
+        .await
+        .map_err(|error| storage_query_error(error, "read blob"))?;
+        if let BlobHeld::NotHere(missing) = held {
+            return Ok(BlobHeld::NotHere(missing));
+        }
     }
     match query::fetcher::read_blob_bytes(pieces, request.source, request.offset, request.len).await
     {
-        Ok(bytes) => Ok(bytes),
-        Err(error) if error.is_missing_piece() => Err(lost(pieces, request).await?),
-        Err(error) => Err(BlobReadError::Storage(error)),
+        Ok(bytes) => Ok(BlobHeld::Here(bytes)),
+        Err(query::error::QueryError::Storage(error)) if error.is_missing_piece() => {
+            Ok(BlobHeld::NotHere(lost(pieces, request).await?))
+        }
+        Err(error) => Err(error),
     }
 }
 
 /// What to fetch again when the records say the bytes are here and the store
 /// lost some of them.
-async fn lost(pieces: &PieceStore, request: &BlobRequest) -> Result<BlobReadError, BlobReadError> {
-    let missing = match pieces.get_list(request.source.root()).await? {
+async fn lost(pieces: &PieceStore, request: &BlobRequest) -> query::error::Result<BlobMissing> {
+    Ok(match pieces.get_list(request.source.root()).await? {
         None => BlobMissing::List,
         Some(list) => {
             let ranges =
@@ -132,8 +127,7 @@ async fn lost(pieces: &PieceStore, request: &BlobRequest) -> Result<BlobReadErro
                     .stored_ranges(request.offset, request.len, list.total_len());
             BlobMissing::Pieces(places_under(&list, &ranges))
         }
-    };
-    Ok(BlobReadError::NotHere(missing))
+    })
 }
 
 /// [`holds_all`] against what has committed.
@@ -141,16 +135,12 @@ pub(crate) async fn committed_local(
     db: &DB,
     doc_id: &str,
     source: &query::fetcher::BlobSource,
-) -> Result<bool, BlobReadError> {
-    let txn = db
-        .new_txn(true)
-        .await
-        .map_err(|error| BlobReadError::Storage(storage::Error::Other(error.to_string())))?;
+) -> query::error::Result<bool> {
+    let failed = |error| storage_query_error(error, "read blob");
+    let txn = db.new_txn(true).await.map_err(failed)?;
     let result = match txn.systemstore() {
         Ok(systemstore) => holds_all(&systemstore, db.piece_store(), source.root(), doc_id).await,
-        Err(error) => Err(BlobReadError::Storage(storage::Error::Other(
-            error.to_string(),
-        ))),
+        Err(error) => Err(failed(error)),
     };
     let _ = txn.discard();
     result
@@ -160,16 +150,12 @@ pub(crate) async fn committed_local(
 pub(crate) async fn committed_bytes(
     db: &DB,
     request: &BlobRequest,
-) -> Result<Vec<u8>, BlobReadError> {
-    let txn = db
-        .new_txn(true)
-        .await
-        .map_err(|error| BlobReadError::Storage(storage::Error::Other(error.to_string())))?;
+) -> query::error::Result<BlobHeld<Vec<u8>>> {
+    let failed = |error| storage_query_error(error, "read blob");
+    let txn = db.new_txn(true).await.map_err(failed)?;
     let result = match txn.systemstore() {
         Ok(systemstore) => owned_bytes(&systemstore, db.piece_store(), request).await,
-        Err(error) => Err(BlobReadError::Storage(storage::Error::Other(
-            error.to_string(),
-        ))),
+        Err(error) => Err(failed(error)),
     };
     let _ = txn.discard();
     result

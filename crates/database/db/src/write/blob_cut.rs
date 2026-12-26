@@ -10,7 +10,7 @@ use defra_core::blob::PieceKey;
 use defra_core::{BlobBody, BlobValue, RequestContext, SealRef};
 use document::{Document, NormalValue};
 use pieces::{PieceSizes, PieceWriter};
-use query::fetcher::BlobSource;
+use query::fetcher::{BlobHeld, BlobSource};
 use rapidhash::RapidHashSet;
 use schema::PieceSettings;
 
@@ -98,10 +98,7 @@ pub(crate) async fn cut_blobs(
                         0,
                         blob.size(),
                     )
-                    .await
-                    .map_err(|error| {
-                        crate::error::storage_query_error(error.into(), "read blob to seal")
-                    })?
+                    .await?
                 } else {
                     let request = query::fetcher::BlobRequest {
                         doc_id: doc.id().map(|id| id.to_string()).unwrap_or_default(),
@@ -115,17 +112,15 @@ pub(crate) async fn cut_blobs(
                         }
                         None => crate::read::blob::committed_bytes(db, &request).await,
                     };
-                    read.map_err(|error| match error {
-                        query::fetcher::BlobReadError::NotHere(_) => {
-                            query::error::QueryError::BlobNotLocal {
+                    match read? {
+                        BlobHeld::Here(bytes) => bytes,
+                        BlobHeld::NotHere(_) => {
+                            return Err(query::error::QueryError::BlobNotLocal {
                                 field: format!("{}.{}", collection.schema().name, field.name),
                                 version: None,
-                            }
+                            });
                         }
-                        query::fetcher::BlobReadError::Storage(error) => {
-                            crate::error::storage_query_error(error.into(), "read blob to seal")
-                        }
-                    })?
+                    }
                 };
                 replaced = true;
                 let (body, root) = seal_and_cut(db, field.pieces.as_ref(), &bytes).await?;
