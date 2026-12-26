@@ -309,14 +309,8 @@ impl BlobValue {
             return Some(Err(BlobValueError::BadShape.into()));
         }
         Some(
-            Self::from_named(
-                hash,
-                size,
-                named("bytes"),
-                named("pieces"),
-                named("key"),
-            )
-            .map_err(Into::into),
+            Self::from_named(hash, size, named("bytes"), named("pieces"), named("key"))
+                .map_err(Into::into),
         )
     }
 
