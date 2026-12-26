@@ -35,6 +35,11 @@ fn truncate_then_write_through_explicit_clients() {
                 expected_data: json!({"Item": [{"name": "new", "vector": [0, 1, 0, 0]}]}),
                 ..Default::default()
             }.into(),
+            Request {
+                request: "query { Item(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [0, 1, 0, 0]}) } }".into(),
+                expected_data: json!({"Item": [{"name": "new", "sim": 1.0}]}),
+                ..Default::default()
+            }.into(),
         ],
         ..Default::default()
     }.execute();

@@ -28,7 +28,6 @@ pub(super) async fn reopen() {
         "open must finish the recorded log cleanup"
     );
     assert!(reopened.get(&marker).await.is_none());
-    eprintln!("retired keys: {before} -> {after_page} after a 3-entry page -> 0 on reopen");
     assert_eq!(reopened.nearest([1.0, 0.0, 0.0, 0.0]).await, 1000);
     assert_eq!(
         reopened
@@ -80,7 +79,6 @@ pub(super) async fn reindex_clear() {
     fixture.switch().await;
     fixture.save(1000, [1.0, 0.0, 0.0, 0.0]).await;
     let mut after = None;
-    let mut pages = 0;
     loop {
         let before = fixture.graph(0).await.len()
             + fixture.pending(0).await.len()
@@ -99,7 +97,6 @@ pub(super) async fn reindex_clear() {
             + fixture.pending(1).await.len();
         assert_eq!(removed, before - left, "pages report actual removals");
         assert!(removed <= 3);
-        pages += 1;
         if removed < 3 {
             break;
         }
@@ -116,5 +113,4 @@ pub(super) async fn reindex_clear() {
         .get(&vector_epoch_cleanup_key(fixture.collection, fixture.id))
         .await
         .is_none());
-    eprintln!("reindex clear: {pages} pages, at most 3 graph/log entries per page");
 }

@@ -18,7 +18,7 @@ impl crate::database::DB {
     ) -> Result<()> {
         let short_id = collection.resolved_root_id();
         let indexes = self.indexes_for_cleanup(collection).await?;
-        for index in indexes.iter().filter(|index| index.is_vector()) {
+        'indexes: for index in indexes.iter().filter(|index| index.is_vector()) {
             let mut size = PAGE_ITEMS;
             loop {
                 let start = self
@@ -35,7 +35,7 @@ impl crate::database::DB {
                     EpochStart::Published => {
                         break;
                     }
-                    EpochStart::Surviving => break,
+                    EpochStart::Surviving | EpochStart::Absent => continue 'indexes,
                     EpochStart::Cleanup => {
                         while !self
                             .run_page(
@@ -131,6 +131,7 @@ enum EpochStart {
     Published,
     Cleanup,
     Surviving,
+    Absent,
 }
 
 struct VectorEpochStartPage {
@@ -148,6 +149,7 @@ impl Page for VectorEpochStartPage {
         let mut data = txn.datastore();
         let options = IterOptions::new()
             .with_prefix(self.collection.collection_key_prefix())
+            .with_keys_only(true)
             .with_validation(true);
         let surviving = {
             let mut iter = data.iterator(options).await?;
@@ -155,13 +157,81 @@ impl Page for VectorEpochStartPage {
             iter.close().await?;
             surviving
         };
+        if data
+            .get(&storage::keys::datastore::vector_epoch_cleanup_key(
+                self.short_id,
+                self.index_id,
+            ))
+            .await?
+            .is_some()
+        {
+            return Ok(EpochStart::Cleanup);
+        }
         if surviving {
             return Ok(EpochStart::Surviving);
+        }
+        use storage::keys::datastore::{vector_epoch_prefix, vector_pending_log};
+        let epoch =
+            crate::index::vector::index::read_live_epoch(&data, self.short_id, self.index_id)
+                .await?;
+        let log = vector_pending_log(self.short_id, self.index_id, epoch);
+        let mut present = false;
+        for prefix in [
+            vector_epoch_prefix(self.short_id, self.index_id, epoch),
+            log.entry_prefix().to_vec(),
+        ] {
+            let mut keys = data
+                .iterator(
+                    IterOptions::new()
+                        .with_prefix(prefix)
+                        .with_keys_only(true)
+                        .with_validation(true),
+                )
+                .await?;
+            present = keys.next().await?.is_some();
+            keys.close().await?;
+            if present {
+                break;
+            }
+        }
+        if !present {
+            return Ok(EpochStart::Absent);
         }
         if epoch_cleanup::begin(&mut data, self.short_id, self.index_id).await? {
             Ok(EpochStart::Published)
         } else {
             Ok(EpochStart::Cleanup)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.collection.truncate.vector-epoch")]
+    fn a_surviving_document_keeps_the_live_epoch() {
+        workers::block_on(async {
+            let db = Arc::new(crate::DB::from_arc(Arc::new(storage::RegolithStore::in_memory().unwrap())).unwrap());
+            db.add_collection(&RequestContext::ambient(), "type Item { vector: [Float32!] @index(vector: {dimensions: 4, hnsw: {metric: COSINE}}) }").await.unwrap();
+            let collection = db.get_collection("Item").unwrap().unwrap();
+            let short_id = collection.resolved_root_id();
+            let index_id = collection.schema().indexes.iter().find(|i| i.is_vector()).unwrap().id;
+            let mut key = collection.collection_key_prefix();
+            key.extend_from_slice(b"survivor");
+            let txn = db.new_txn(false).await.unwrap();
+            txn.datastore().unwrap().set(&key, b"live").await.unwrap();
+            txn.commit().await.unwrap();
+            let mut size = PAGE_ITEMS;
+            let result = db.run_page(VectorEpochStartPage {short_id,index_id,collection}, &mut size).await.unwrap();
+            assert!(matches!(result,EpochStart::Surviving));
+            let txn = db.new_txn(true).await.unwrap();
+            let data = txn.datastore().unwrap();
+            assert!(data.get(&storage::keys::datastore::vector_live_epoch_key(short_id,index_id)).await.unwrap().is_none());
+            assert!(data.get(&key).await.unwrap().is_some());
+            drop(data);
+            txn.discard().unwrap();
+        }).unwrap();
     }
 }

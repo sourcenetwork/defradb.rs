@@ -227,6 +227,8 @@ fn truncating_a_collection_retires_the_vector_epoch_and_keeps_later_writes() {
         assert_eq!(epoch.as_ref(), 1u32.to_be_bytes());
         txn.discard().unwrap();
         let doc = node.create("new", [1.0, 0.0, 0.0]).await;
+        assert_eq!(node.found_by_index(1).await.len(), 1);
+        node.drain().await;
         let hits = node.found_by_index(1).await;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, NodeId(node.short_id(&doc).await));

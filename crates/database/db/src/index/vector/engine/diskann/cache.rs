@@ -372,8 +372,15 @@ impl CodeCache {
 
     /// Whether [`get`](Self::get) would find a code, without copying it.
     pub fn contains(&self, id: NodeId) -> bool {
+        self.contains_at(id, 0)
+    }
+
+    pub(super) fn contains_at(&self, id: NodeId, epoch: u32) -> bool {
         let loaded = self.loaded.load();
-        loaded.codes.index.contains_key(&id) || loaded.misses.contains_key(&id)
+        loaded
+            .generation
+            .map_or(epoch == 0, |at| at >> 64 == u128::from(epoch))
+            && (loaded.codes.index.contains_key(&id) || loaded.misses.contains_key(&id))
     }
 
     /// Keeps a code read on a miss, where the budget has room for it and no
@@ -444,7 +451,7 @@ impl CodeCache {
         self.loaded
             .load()
             .generation
-            .is_some_and(|loaded| (loaded >> 64) == (generation >> 64) && loaded >= generation)
+            .is_some_and(|loaded| loaded >= generation)
     }
 
     /// The bytes the loaded codes and the misses hold.
