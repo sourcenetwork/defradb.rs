@@ -322,6 +322,7 @@ pub(crate) async fn register_created_doc(
     }
 
     register_block_doc_id_mappings(systemstore, block_result, doc_id_str).await?;
+    register_piece_owners(systemstore, doc.cut_roots(), doc_id_str).await?;
     crate::event::arrivals::record(systemstore, collection.resolved_root_id(), doc_id_str)
         .await
         .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
@@ -343,6 +344,20 @@ pub(crate) async fn register_block_doc_id_mappings(
     cids.extend(block_result.encryption_cids.iter().copied());
     for cid in cids {
         crate::docid::map::set_block_doc_id_mapping(systemstore, &CidText::new(&cid), doc_id)
+            .await
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Record that `doc_id` owns the pieces of every Blob list this write cut.
+pub(crate) async fn register_piece_owners(
+    systemstore: &NamespaceView,
+    roots: &[defra_core::ListRoot],
+    doc_id: &str,
+) -> query::error::Result<()> {
+    for root in roots {
+        crate::docid::map::set_piece_owner(systemstore, root, doc_id)
             .await
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
     }

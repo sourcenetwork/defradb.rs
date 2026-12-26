@@ -423,6 +423,7 @@ impl AutoCommitMutator {
                     heads.into_owned(),
                     &attempt.context,
                     attempt.prepared_inputs.as_ref(),
+                    attempt.input.cut_roots(),
                 )
                 .await?;
                 Ok((

@@ -15,8 +15,8 @@ use crate::database::DB;
 /// Cut every `Blob` field of `doc` whose value is too large to store inline.
 ///
 /// The puts are blind and content-addressed, so running this twice for one
-/// value writes nothing the second time; the caller runs it before the
-/// transaction so that a retried attempt finds every piece already stored.
+/// value writes nothing the second time. Callers run it before the transaction
+/// where they can; a batch cuts inside its attempt, and a retry cuts again.
 pub(crate) async fn cut_blobs(
     db: &DB,
     collection: &Collection,
@@ -37,6 +37,7 @@ pub(crate) async fn cut_blobs(
             continue;
         }
         let (id, root) = cut(db, field.pieces.as_ref(), &bytes).await?;
+        doc.record_cut(root);
         let cut = BlobValue::with_body(id, BlobBody::Pieces(root))
             .map_err(|error| query::error::QueryError::execution(format!("cut blob: {error}")))?;
         doc.set(field.name.clone(), NormalValue::Blob(cut))?;

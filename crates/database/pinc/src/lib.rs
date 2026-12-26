@@ -120,7 +120,7 @@ pub use protocol_stream::{
     ProtocolRecvStream, ProtocolSendStream, APP_CODE_MAX, APP_CODE_MIN, RESET_CANCELLED,
     STOP_HANDLED,
 };
-pub use services::{Priority, ALPN_MUX};
+pub use services::{Priority, ALPN_MUX, STREAM_PIECES};
 pub use stream_protocols::{
     InboundStream, ProtocolRequest, StreamHandler, StreamProtocol, StreamRegistration,
     DEFAULT_MAX_STREAMS_PER_PEER, MAX_STREAMS_PER_CONNECTION, MAX_STREAM_DEADLINE,

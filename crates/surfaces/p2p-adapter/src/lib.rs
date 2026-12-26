@@ -37,6 +37,8 @@ pub mod peer;
 #[cfg(feature = "pinc")]
 mod peer_details;
 #[cfg(feature = "pinc")]
+mod pieces;
+#[cfg(feature = "pinc")]
 mod pinc;
 #[cfg(feature = "pinc")]
 mod pinc_peer;
@@ -77,6 +79,8 @@ pub use bootstrap::{bootstrap_dials, BootstrapDials};
 pub use compiled_query_sharing::spawn_compiled_query_sharing;
 #[cfg(feature = "pinc")]
 pub use peer_details::PeerPushRetries;
+#[cfg(feature = "pinc")]
+pub use pieces::{PieceReply, PieceRequest, Want, PROTOCOL as PIECES_PROTOCOL};
 #[cfg(feature = "pinc")]
 pub use pinc::PincP2PAdapter;
 #[cfg(all(feature = "pinc", feature = "kms"))]

@@ -17,7 +17,8 @@ use crate::collection::Collection;
 use crate::database::DB;
 use crate::index::IndexManager;
 use crate::write::autocommit::helpers::{
-    register_block_doc_id_mappings, write_branchable_collection_block, write_local_update,
+    register_block_doc_id_mappings, register_piece_owners, write_branchable_collection_block,
+    write_local_update,
 };
 use crate::write::WriteStores;
 
@@ -88,6 +89,7 @@ pub(crate) async fn write_blocks(
     heads: DocHeadsSnapshot,
     context: &RequestContext,
     inputs: Option<&PreparedInputMemo>,
+    cut_roots: &[defra_core::ListRoot],
 ) -> query::error::Result<Updated> {
     let collection = target.collection;
     let built = build_document_blocks(
@@ -125,6 +127,7 @@ pub(crate) async fn write_blocks(
         ))
     })?;
     register_block_doc_id_mappings(stores.systemstore, &built.block_result, target.doc_id).await?;
+    register_piece_owners(stores.systemstore, cut_roots, target.doc_id).await?;
     crate::event::updates::record(
         stores.systemstore,
         collection.resolved_root_id(),

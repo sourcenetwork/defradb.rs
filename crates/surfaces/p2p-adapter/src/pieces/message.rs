@@ -1,0 +1,74 @@
+//! Wire messages of the pinc pieces stream protocol.
+
+use cid::Cid;
+use defra_pinc::{Priority, StreamProtocol, STREAM_PIECES};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// The pinc stream tag a peer asks for part of a large Blob value on.
+pub const PROTOCOL: StreamProtocol = StreamProtocol::new(
+    STREAM_PIECES,
+    Priority::Bulk,
+    4 * 1024,
+    std::time::Duration::from_secs(30),
+);
+
+/// Which part of a field value's stored pieces a peer wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Want {
+    /// The list of stored pieces.
+    List,
+    /// A range of the value's stored bytes.
+    Stored { start: u64, end: u64 },
+}
+
+/// A peer's request for part of the pieces of a field value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PieceRequest {
+    pub doc_id: String,
+    pub block: Cid,
+    pub want: Want,
+}
+
+/// The server's answer to a [`PieceRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PieceReply {
+    Bytes(#[serde(with = "serde_bytes")] Vec<u8>),
+    Refused(String),
+    Missing,
+    BadRange { size: u64 },
+}
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("pieces message: {0}")]
+    Cbor(String),
+}
+
+impl PieceRequest {
+    pub fn new(doc_id: impl Into<String>, block: Cid, want: Want) -> Self {
+        Self {
+            doc_id: doc_id.into(),
+            block,
+            want,
+        }
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        serde_ipld_dagcbor::to_vec(self).map_err(|err| Error::Cbor(err.to_string()))
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        serde_ipld_dagcbor::from_slice(bytes).map_err(|err| Error::Cbor(err.to_string()))
+    }
+}
+
+impl PieceReply {
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        serde_ipld_dagcbor::to_vec(self).map_err(|err| Error::Cbor(err.to_string()))
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        serde_ipld_dagcbor::from_slice(bytes).map_err(|err| Error::Cbor(err.to_string()))
+    }
+}

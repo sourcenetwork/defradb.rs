@@ -12,6 +12,7 @@ use super::config::PincPeerConfig;
 use super::events::spawn_event_handler;
 use super::shutdown::{Consumers, PincPeerShutdown};
 use crate::manage::hooks::ManageHooksCell;
+use crate::pieces;
 use crate::{
     DbBlockClassifier, DbBlockReadGate, DbTransportDocPusher, DbTransportVersionSyncer,
     P2POperations, PincP2PAdapter, TransportDocPusher,
@@ -79,7 +80,7 @@ impl PincPeer {
         config: PincPeerConfig,
     ) -> crate::Result<Self> {
         let PincPeerConfig {
-            endpoint,
+            mut endpoint,
             edge,
             document_acp,
             strict_replicated_doc_access,
@@ -101,8 +102,21 @@ impl PincPeer {
             return Err(crate::Error::ZeroGovernanceSweepInterval);
         }
 
+        let serve_acp = Arc::new(LateBoundServeAcp::new());
+        let classifier = DbBlockClassifier::new_arc(Arc::clone(&database));
+        let piece_replicators = Arc::new(regolith::sync::OnceCell::new());
+        let piece_server = pieces::PieceServer::new(
+            Arc::clone(&database),
+            Arc::clone(&classifier),
+            Arc::clone(&serve_acp),
+            Arc::clone(&piece_replicators),
+        );
+        endpoint
+            .stream_protocols
+            .push(pieces::registration(piece_server));
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
+        let _ = piece_replicators.set(Arc::clone(&replicators));
         let dyn_transport = p2p::DynTransport::from_transport(transport.clone());
         let endpoint_task = p2p::Completion::new(endpoint_task);
         let application_topics = ApplicationTopics::new(transport.clone());
@@ -116,7 +130,6 @@ impl PincPeer {
                 .with_max_txn_retries(database.options().max_txn_retries())
                 .placed_on(database.pool()),
         );
-        let serve_acp = Arc::new(LateBoundServeAcp::new());
         let (mut coordinator, sync_events) =
             match p2p::sync::SyncCoordinator::with_head_provider_and_serve_gate(
                 dyn_transport.clone(),
@@ -134,7 +147,7 @@ impl PincPeer {
                 ),
                 Arc::new(db::merge::create_head_provider(Arc::clone(&database))),
                 Arc::new(replication_filter::QueryReplicationFilterMatcher::new()),
-                DbBlockClassifier::new_arc(Arc::clone(&database)),
+                Arc::clone(&classifier),
                 Arc::clone(&serve_acp),
             )
             .await

@@ -115,7 +115,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
-        name: "register_all_valid / register_serves_each_as_given / reserved_tags_find_nothing / unregistered_tags_find_nothing / a_repeated_tag_is_refused / a_zero_stream_limit_is_refused",
+        name: "register_all_valid / register_serves_each_as_given / reserved_tags_find_nothing / unregistered_tags_find_nothing / a_repeated_tag_is_refused / a_tag_named_by_two_is_refused / the_pieces_tag_is_valid / a_zero_stream_limit_is_refused",
         axis: Lean,
         anchor: "crates/database/pinc/src/stream_protocols.rs StreamProtocol::validate, StreamProtocols::new, StreamProtocols::get",
         model_ref: "StreamProtocols (lake build)",

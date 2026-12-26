@@ -15,6 +15,7 @@ use storage::keys::doc_id_index::{
     BlockCIDToDocIDKey, DocIDToDocRefKey, DocRef, DocShortIDSequenceKey, DocShortIDToDocIDAliasKey,
     DocShortIDToDocIDKey,
 };
+use storage::keys::PieceOwnerKey;
 use storage::stores::Systemstore;
 
 use crate::error::{Error, Result};
@@ -418,6 +419,64 @@ pub async fn get_doc_ids_for_block(
     }
 
     let prefix = BlockCIDToDocIDKey::block_prefix(block_cid);
+    let prefix_len = prefix.len();
+    let mut iter = systemstore
+        .iterator(IterOptions::new().with_prefix(prefix))
+        .await
+        .map_err(Error::from)?;
+
+    let mut doc_ids = Vec::new();
+    while let Some(kv) = iter.next().await.map_err(Error::Storage)? {
+        if kv.key.len() > prefix_len {
+            if let Ok(doc_id) = String::from_utf8(kv.key[prefix_len..].to_vec()) {
+                doc_ids.push(doc_id);
+            }
+        }
+    }
+    Ok(doc_ids)
+}
+
+/// Record that `doc_id` owns the pieces of the Blob list `root` was cut into.
+pub async fn set_piece_owner(
+    systemstore: &NamespaceView,
+    root: &defra_core::ListRoot,
+    doc_id: &str,
+) -> Result<()> {
+    if doc_id.is_empty() {
+        return Ok(());
+    }
+    systemstore
+        .set(
+            &PieceOwnerKey::bytes_for(&root.to_cid().to_string(), doc_id),
+            &[],
+        )
+        .await
+        .map_err(Error::from)
+}
+
+/// Whether `doc_id` owns the pieces of the Blob list `root` here.
+pub async fn owns_pieces(
+    systemstore: &NamespaceView,
+    root: &defra_core::ListRoot,
+    doc_id: &str,
+) -> Result<bool> {
+    Ok(systemstore
+        .get(&PieceOwnerKey::bytes_for(
+            &root.to_cid().to_string(),
+            doc_id,
+        ))
+        .await?
+        .is_some())
+}
+
+/// Return every DocID that owns the pieces of the Blob list `root`.
+pub async fn piece_owners(
+    systemstore: &NamespaceView,
+    root: &defra_core::ListRoot,
+) -> Result<Vec<String>> {
+    use storage::corekv::IterOptions;
+
+    let prefix = PieceOwnerKey::prefix_for(&root.to_cid().to_string());
     let prefix_len = prefix.len();
     let mut iter = systemstore
         .iterator(IterOptions::new().with_prefix(prefix))

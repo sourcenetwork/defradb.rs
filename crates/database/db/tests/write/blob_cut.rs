@@ -2,22 +2,18 @@
 //! keeps `{hash, size, pieces}`, its identity stays `{hash, size}`, and a piece
 //! already stored is not stored again.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
-use async_trait::async_trait;
 use db::{AutoCommitMutator, DB};
 use defra_core::{BlobValue, CrdtDelta, RequestContext};
 use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
 use rapidhash::RapidHashSet;
-use storage::corekv::{
-    intercept_retry_writes, private::Sealed, IterOptions, Iterator as _, RetryAttempt,
-    RetryAttemptError, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryOptions,
-    RetryTxn, Store, Txn,
-};
+use storage::corekv::{IterOptions, Iterator as _, Store as _};
 use storage::RegolithStore;
 
+use crate::common::race_store::RaceStore;
 use crate::common::schema::parsed;
 
 const SDL: &str = "type Recording { title: String audio: Blob }";
@@ -234,131 +230,10 @@ fn two_documents_with_one_value_store_its_pieces_once() {
     .unwrap();
 }
 
-/// A store whose retried attempts stage a race on the document: after the
-/// first attempt that writes a datastore key runs, a competitor writes that
-/// key, so the engine runs the attempt again. The piece and list keys each
-/// attempt stages are kept, so a test can count what the cut wrote.
-#[derive(Clone)]
-struct PieceRaceStore {
-    inner: Arc<RegolithStore>,
-    control: RaceControl,
-}
-
-#[derive(Clone, Default)]
-struct RaceControl {
-    armed: Arc<AtomicBool>,
-    raced: Arc<AtomicBool>,
-    document_attempts: Arc<AtomicUsize>,
-    staged: Arc<Mutex<Vec<Vec<u8>>>>,
-    target: Arc<Mutex<Option<Vec<u8>>>>,
-}
-
-impl PieceRaceStore {
-    fn new() -> Self {
-        Self {
-            inner: Arc::new(RegolithStore::in_memory().unwrap()),
-            control: RaceControl::default(),
-        }
-    }
-}
-
-impl Sealed for PieceRaceStore {}
-
-#[async_trait]
-impl Store for PieceRaceStore {
-    fn crdts(&self) -> &storage::Crdts {
-        self.inner.crdts()
-    }
-
-    async fn allocate(&self, key: &[u8], count: u64) -> storage::Result<std::ops::Range<u64>> {
-        self.inner.allocate(key, count).await
-    }
-
-    async fn new_txn(&self, readonly: bool) -> storage::corekv::Result<Box<dyn Txn>> {
-        self.inner.new_txn(readonly).await
-    }
-
-    async fn transact_retry(
-        &self,
-        options: RetryOptions,
-        attempt: RetryAttempt,
-    ) -> std::result::Result<RetryAttemptValue, RetryAttemptError> {
-        let control = self.control.clone();
-        let busy = Arc::new(AtomicBool::new(false));
-        let attempt = {
-            let staged = Arc::clone(&control.staged);
-            let target = Arc::clone(&control.target);
-            let watched = Arc::clone(&busy);
-            intercept_retry_writes(
-                attempt,
-                Arc::new(move |key: &[u8], value: Option<&[u8]>| {
-                    if value.is_none() {
-                        return Ok(());
-                    }
-                    match key.first() {
-                        Some(b'f') | Some(b'l') => staged.lock().unwrap().push(key.to_vec()),
-                        Some(b'd') => {
-                            watched.store(true, Ordering::SeqCst);
-                            let mut target = target.lock().unwrap();
-                            if target.is_none() {
-                                *target = Some(key.to_vec());
-                            }
-                        }
-                        _ => {}
-                    }
-                    Ok(())
-                }),
-            )
-        };
-        let raced = RaceAttempt {
-            inner: attempt,
-            store: Arc::clone(&self.inner),
-            control,
-            busy,
-        };
-        self.inner.transact_retry(options, Box::new(raced)).await
-    }
-
-    async fn close(&self) -> storage::corekv::Result<()> {
-        self.inner.close().await
-    }
-}
-
-struct RaceAttempt {
-    inner: RetryAttempt,
-    store: Arc<RegolithStore>,
-    control: RaceControl,
-    busy: Arc<AtomicBool>,
-}
-
-impl RetryAttemptFn for RaceAttempt {
-    fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
-        Box::pin(async move {
-            let output = self.inner.run(txn).await?;
-            if self.busy.swap(false, Ordering::SeqCst) {
-                self.control
-                    .document_attempts
-                    .fetch_add(1, Ordering::SeqCst);
-                if self.control.armed.load(Ordering::SeqCst)
-                    && !self.control.raced.swap(true, Ordering::SeqCst)
-                {
-                    let target = self.control.target.lock().unwrap().clone();
-                    if let Some(key) = target {
-                        let mut winner = self.store.new_txn(false).await?;
-                        winner.set(&key, b"{}").await?;
-                        winner.commit().await?;
-                    }
-                }
-            }
-            Ok(output)
-        })
-    }
-}
-
 #[test]
 fn a_retried_create_stores_each_piece_once() {
     workers::block_on(async {
-        let store = PieceRaceStore::new();
+        let store = RaceStore::new();
         let control = store.control.clone();
         let db = Arc::new(DB::new(store).unwrap());
         db.add_collection(&RequestContext::ambient(), SDL)
@@ -378,7 +253,7 @@ fn a_retried_create_stores_each_piece_once() {
             2,
             "the create attempt ran again"
         );
-        let staged = control.staged.lock().unwrap().clone();
+        let staged: Vec<Vec<u8>> = std::iter::from_fn(|| control.staged.pop()).collect();
         let mut unique = staged.clone();
         unique.sort();
         unique.dedup();

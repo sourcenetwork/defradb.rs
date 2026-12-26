@@ -24,6 +24,7 @@ mod kms;
 mod kms_authorization;
 mod kms_request;
 mod large_batch;
+mod piece_owner;
 mod prepare;
 mod request_context;
 mod same_part_reruns;

@@ -623,6 +623,7 @@ impl DocMutator for DbDocMutator {
             &self.prepared_inputs,
         )
         .await?;
+        let cut_roots = doc.cut_roots().to_vec();
         let update_pipeline::Updated {
             cid: doc_cid,
             block: doc_block,
@@ -636,6 +637,7 @@ impl DocMutator for DbDocMutator {
             heads,
             context,
             Some(&self.prepared_inputs),
+            &cut_roots,
         )
         .await?;
 
