@@ -22,6 +22,16 @@ pub struct BM25Node {
     score_index: usize,
     query: String,
     precomputed_scores: RapidHashMap<String, f64>,
+    /// Whether a permission filter below this node hides rows from the reader.
+    /// The score map holds every document the search scored, readable or not,
+    /// so a reader under access control is told only of the scored rows that
+    /// reached this node. Its keys are this collection's documents (a path
+    /// through a relation lifts scores onto them), so a collection without
+    /// access control has none the reader cannot read.
+    reads_gated: bool,
+    /// Rows that reached this node with a score, over every scan the node has
+    /// served: a nested search is scanned once per parent row.
+    scored_rows: u64,
     current_doc: Doc,
     exec_info: ExecInfo,
 }
@@ -33,6 +43,7 @@ impl BM25Node {
         score_index: usize,
         query: String,
         precomputed_scores: RapidHashMap<String, f64>,
+        reads_gated: bool,
     ) -> Self {
         Self {
             source,
@@ -40,6 +51,8 @@ impl BM25Node {
             score_index,
             query,
             precomputed_scores,
+            reads_gated,
+            scored_rows: 0,
             current_doc: Doc::default(),
             exec_info: ExecInfo::default(),
         }
@@ -65,13 +78,14 @@ impl PlanNode for BM25Node {
             return Ok(false);
         }
 
-        let mut doc = self.source.value().deep_clone();
+        let mut doc = self.source.take_value();
 
-        let score = doc
+        let found = doc
             .doc_id()
             .and_then(|id| self.precomputed_scores.get(id))
-            .copied()
-            .unwrap_or(0.0);
+            .copied();
+        self.scored_rows += u64::from(found.is_some());
+        let score = found.unwrap_or(0.0);
 
         let json_score = serde_json::Number::from_f64(score)
             .map(JsonValue::Number)
@@ -84,6 +98,10 @@ impl PlanNode for BM25Node {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -127,6 +145,18 @@ impl PlanNode for BM25Node {
             serde_json::json!(self.exec_info.iterations),
         );
         obj.insert("query".to_string(), serde_json::json!(self.query));
+        // The documents the search scored, which is the work it did: a query
+        // narrowed by its own filter scores that filter's documents, so this
+        // stays flat as the collection grows (#4335). The score map is built
+        // before access control and holds documents the reader cannot read, so
+        // a reader under access control gets the scored rows that reached this
+        // node instead, which are all rows it may read.
+        let docs_scored = if self.reads_gated {
+            self.scored_rows
+        } else {
+            self.precomputed_scores.len() as u64
+        };
+        obj.insert("docsScored".to_string(), serde_json::json!(docs_scored));
 
         let child_explain = self.source.explain_execute();
         if let Some(child_obj) = child_explain.as_object() {

@@ -1,4 +1,5 @@
 //! Context carried while fetching a DAG before merge.
+use std::sync::Arc;
 
 use cid::Cid;
 use defra_core::Block as DefraBlock;
@@ -6,6 +7,15 @@ use defra_core::Block as DefraBlock;
 use crate::sync::manager::SyncEvent;
 use crate::transport::PeerId;
 use crate::ExplicitReplayAuthorization;
+
+#[derive(Clone)]
+struct CollectionResolver(Arc<dyn crate::sync::head_provider::DocumentHeadProvider>);
+
+impl std::fmt::Debug for CollectionResolver {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CollectionResolver")
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct BlockContext {
@@ -25,7 +35,7 @@ pub(crate) fn block_context_from_data(block_data: &[u8]) -> BlockContext {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct DagFetchContext {
     pub(crate) doc_id: String,
     pub(crate) collection_id: String,
@@ -34,14 +44,29 @@ pub(crate) struct DagFetchContext {
     alternate_providers: Vec<PeerId>,
     pub(crate) is_explicit_replicator: bool,
     explicit_replicator_collections: Option<Vec<String>>,
+    collection_resolver: Option<CollectionResolver>,
     pub(crate) explicit_replay_authorization: Option<ExplicitReplayAuthorization>,
     pending_lease: Option<crate::sync::manager::PendingDagLease>,
     peer_permit: crate::sync::DagFetchPeerPermit,
     block_sync_completions: Option<crate::sync::manager::BlockSyncCompletionTracker>,
     rooted_provider_discovery: bool,
-    /// Merged blocks of this document held here, named to providers so
-    /// they leave out history this node already holds.
+    /// How many of the alternates are connected peers discovered from the
+    /// fetch's own walk; they come first.
+    discovered_prefix: usize,
+    /// The tracker a fetch looks providers up in, when its caller has one.
+    peer_state: Option<Arc<crate::sync::peer_state::PeerStateTracker>>,
+    /// Blocks of this document held here with their whole closures, named to
+    /// providers so they leave out history this node already holds.
     haves: Vec<Cid>,
+    /// Blocks of this document held here without their whole closures,
+    /// named so providers walk through them without sending them.
+    present: Vec<Cid>,
+    /// Once a root-named reply lands Complete or Partial, later requests of
+    /// this fetch ask for the missing frontier at a cut instead: a capped
+    /// root-named reply would make them traverse the same prefix again. A
+    /// shed, deferred, size-limited or failed window leaves the flag clear so
+    /// the retry or next provider can still name the root.
+    rooted_frontier_only: bool,
 }
 
 impl DagFetchContext {
@@ -59,12 +84,17 @@ impl DagFetchContext {
             alternate_providers: Vec::new(),
             is_explicit_replicator: false,
             explicit_replicator_collections: None,
+            collection_resolver: None,
             explicit_replay_authorization: None,
             pending_lease: None,
             peer_permit: Default::default(),
             block_sync_completions: None,
             rooted_provider_discovery: false,
+            peer_state: None,
+            discovered_prefix: 0,
             haves: Vec::new(),
+            present: Vec::new(),
+            rooted_frontier_only: false,
         }
     }
 
@@ -73,8 +103,69 @@ impl DagFetchContext {
         self
     }
 
+    pub(crate) fn with_collection_resolver(
+        mut self,
+        provider: Arc<dyn crate::sync::head_provider::DocumentHeadProvider>,
+    ) -> Self {
+        self.collection_resolver = Some(CollectionResolver(provider));
+        self
+    }
+
+    pub(crate) async fn resolve_collection_from_block(
+        &mut self,
+        data: &[u8],
+    ) -> crate::error::Result<()> {
+        let Some(resolver) = self.collection_resolver.as_ref() else {
+            self.fill_missing_from_block(data);
+            return Ok(());
+        };
+        let version = block_context_from_data(data)
+            .collection_id
+            .unwrap_or_default();
+        let stable = if version.is_empty() {
+            None
+        } else {
+            resolver.0.collection_id_for_version(&version).await?
+        };
+        if let Some(stable) = stable.filter(|id| !id.is_empty()) {
+            self.set_collection_id(stable);
+        } else {
+            if self.collection_id.is_empty() {
+                self.collection_id = version;
+            }
+            // An unknown definition can still be merged, but proves no grant.
+            self.is_explicit_replicator = false;
+        }
+        Ok(())
+    }
+
     pub(crate) fn haves(&self) -> &[Cid] {
         &self.haves
+    }
+
+    pub(crate) fn with_held(mut self, held: crate::message::HeldCids) -> Self {
+        self.haves = held.haves;
+        self.present = held.present;
+        self
+    }
+
+    pub(crate) fn present(&self) -> &[Cid] {
+        &self.present
+    }
+
+    pub(crate) fn rooted_frontier_only(&self) -> bool {
+        self.rooted_frontier_only
+    }
+
+    pub(crate) fn set_rooted_frontier_only(&mut self) {
+        self.rooted_frontier_only = true;
+    }
+
+    pub(crate) fn held(&self) -> crate::message::HeldCids {
+        crate::message::HeldCids {
+            haves: self.haves.clone(),
+            present: self.present.clone(),
+        }
     }
 
     pub(crate) fn with_alternate_providers(mut self, providers: Vec<PeerId>) -> Self {
@@ -93,6 +184,66 @@ impl DagFetchContext {
     }
 
     /// Ordered fetch providers: the announcing peer first, then alternates.
+    /// The peer tracker, so the fetch can find providers from its own walk.
+    pub(crate) fn with_peer_state(
+        mut self,
+        peer_state: Arc<crate::sync::peer_state::PeerStateTracker>,
+    ) -> Self {
+        self.peer_state = Some(peer_state);
+        self
+    }
+
+    /// Peers known to hold any of `cids`, from the tracker the caller set.
+    pub(crate) fn providers_for(&self, cids: &[Cid]) -> Vec<PeerId> {
+        let Some(peer_state) = &self.peer_state else {
+            return Vec::new();
+        };
+        let mut seen: Vec<PeerId> = Vec::new();
+        for cid in cids {
+            for peer in peer_state.peers_with_cid(cid) {
+                let peer = PeerId::new(peer);
+                if !seen.contains(&peer) {
+                    seen.push(peer);
+                }
+            }
+        }
+        seen
+    }
+
+    /// Keep one discovered provider as a candidate, after the source peer.
+    pub(crate) fn with_discovered_provider(mut self, peer: PeerId) -> Self {
+        // Live evidence outranks a fallback: a connected peer that advertised
+        // an absent link is kept ahead of an alternate that has not answered,
+        // so a rotation full of offline alternates cannot hide it.
+        let limit = crate::sync::pending_store::MAX_PENDING_DAG_ALTERNATE_PROVIDERS;
+        if peer == self.source_peer {
+            return self;
+        }
+        // Promote a peer already known as a fallback rather than appending it
+        // again: live evidence must not be displaced by an unanswered one.
+        match self
+            .alternate_providers
+            .iter()
+            .position(|known| *known == peer)
+        {
+            Some(index) if index < self.discovered_prefix => {}
+            Some(index) => {
+                let promoted = self.alternate_providers.remove(index);
+                let at = self.discovered_prefix.min(self.alternate_providers.len());
+                self.alternate_providers.insert(at, promoted);
+                self.discovered_prefix = (self.discovered_prefix + 1).min(limit);
+            }
+            None => {
+                let at = self.discovered_prefix.min(self.alternate_providers.len());
+                self.alternate_providers.insert(at, peer);
+                self.discovered_prefix = (self.discovered_prefix + 1).min(limit);
+            }
+        }
+        // Displace the lowest-priority fallback rather than grow the rotation.
+        self.alternate_providers.truncate(limit);
+        self
+    }
+
     pub(crate) fn providers(&self) -> Vec<PeerId> {
         let mut providers = Vec::with_capacity(1 + self.alternate_providers.len());
         providers.push(self.source_peer.clone());
@@ -216,6 +367,11 @@ impl DagFetchContext {
                 self.collection_id = collection_id;
             }
         }
+        self.refresh_explicit_replicator_from_collection();
+    }
+
+    pub(crate) fn set_collection_id(&mut self, collection_id: String) {
+        self.collection_id = collection_id;
         self.refresh_explicit_replicator_from_collection();
     }
 

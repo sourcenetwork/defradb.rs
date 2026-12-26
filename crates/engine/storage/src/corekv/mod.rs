@@ -89,7 +89,11 @@ pub use retry::{
     RetryAttemptFuture, RetryAttemptIO, RetryAttemptValue, RetryOptions, RetryTxn,
     RetryWriteInterceptor,
 };
-pub use shared_failure::{CidFailure, RetryPayloadFailure, SharedFailure};
+#[cfg(not(target_arch = "wasm32"))]
+pub use shared_failure::StoreBackupFailure;
+pub use shared_failure::{
+    CidFailure, PieceFailure, RangeFailure, RetryPayloadFailure, SharedFailure,
+};
 pub use traits::private;
 pub use traits::{
     Dropable, MaybeSend, MaybeSendSync, MaybeSync, Reader, ReaderWriter, Store, Txn, TxnStore,

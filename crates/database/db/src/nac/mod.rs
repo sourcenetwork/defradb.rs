@@ -121,6 +121,14 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         }
         Ok(NodeDecision::Granted)
     }
+    /// [`Self::decide`] while NAC is enabled, `None` while it is off or was
+    /// never set up, both answered from one read of its state: turning NAC off
+    /// during the call never reads as a grant.
+    async fn decide_while_enabled(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<Option<NodeDecision>>;
     /// [`Self::check_permission`] for each of `permissions` in order, up to
     /// and including the first that is not granted, answered from memory
     /// without reading storage: `None` when this provider cannot. A caller
@@ -248,6 +256,11 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
     ) -> crate::Result<Option<NodeDecision>> {
         Ok(None)
     }
+    /// Whether [`Self::decide_bound_in_txn`] reads the transaction it is
+    /// given: false for a provider that cannot bind one.
+    fn binds_transactions(&self) -> bool {
+        false
+    }
     /// Change a source relationship only through the caller's bound store.
     async fn change_source_permission_in_txn(
         &self,
@@ -343,23 +356,18 @@ fn checked(outcomes: Vec<acp::Result<bool>>) -> Vec<Result<bool>> {
 /// - Initialization based on configuration
 /// - Permission checking with config-aware fallbacks
 /// - Admin management with authorization
-pub struct NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
-    nac: Arc<NodeACP<S>>,
+pub struct NacManager {
+    nac: Arc<NodeACP>,
     config: NacConfig,
     transaction_store_bound: bool,
     /// The committed grants edge checks read; see [`edge`].
     edge: Arc<edge::EdgeGrants>,
 }
 
-impl<S> NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NacManager {
     /// Create a new NAC manager with the given store and config.
-    pub fn new(store: Arc<S>, config: NacConfig) -> Self {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub fn new(store: Arc<dyn ZanzibarStore>, config: NacConfig) -> Self {
         Self {
             nac: Arc::new(NodeACP::new(store)),
             config,
@@ -369,7 +377,8 @@ where
     }
 
     /// The caller supplies the same storage engine used by its database transactions.
-    pub fn new_bound(store: Arc<S>, config: NacConfig) -> Self {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub fn new_bound(store: Arc<dyn ZanzibarStore>, config: NacConfig) -> Self {
         Self {
             nac: Arc::new(NodeACP::new(store)),
             config,
@@ -381,10 +390,8 @@ where
     /// A manager over `store` (a transaction or a scope) that shares this
     /// one's policy snapshot. It has no edge snapshot of its own: its checks
     /// read `store`.
-    fn scoped<T>(&self, store: Arc<T>) -> NacManager<T>
-    where
-        T: ZanzibarStore + ?Sized + 'static,
-    {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn scoped(&self, store: Arc<dyn ZanzibarStore>) -> NacManager {
         NacManager {
             nac: Arc::new(self.nac.scoped(store)),
             config: self.config.clone(),
@@ -566,11 +573,26 @@ where
         identity: &Did,
         permissions: &[NodePermission],
     ) -> crate::Result<NodeDecision> {
+        Ok(self
+            .decide_while_enabled(identity, permissions)
+            .await?
+            .unwrap_or(NodeDecision::Granted))
+    }
+
+    /// [`Self::decide`] while NAC is enabled, `None` while it is not: the
+    /// status and the decision come from one snapshot, or one scope.
+    pub async fn decide_while_enabled(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<Option<NodeDecision>> {
+        let decide = |outcomes: Option<Vec<Result<bool>>>| {
+            outcomes
+                .map(|outcomes| NodeDecision::from_outcomes(permissions, outcomes))
+                .transpose()
+        };
         if let Some(grants) = self.edge.current() {
-            return NodeDecision::from_outcomes(
-                permissions,
-                grants.check_all(identity, permissions).await,
-            );
+            return decide(grants.check_all_while_enabled(identity, permissions).await);
         }
         let scope = self
             .nac
@@ -578,9 +600,11 @@ where
             .await
             .map_err(|error| Error::Acp(error.to_string()))?;
         let Some(scope) = scope else {
-            return NodeDecision::from_outcomes(
-                permissions,
-                checked(self.nac.check_in_order(identity, permissions).await),
+            return decide(
+                self.nac
+                    .check_in_order_while_enabled(identity, permissions)
+                    .await
+                    .map(checked),
             );
         };
         let scoped = self.scoped(scope.store());
@@ -589,9 +613,12 @@ where
             .load()
             .await
             .map_err(|error| Error::Acp(error.to_string()))?;
-        let decided = NodeDecision::from_outcomes(
-            permissions,
-            checked(scoped.nac.check_in_order(identity, permissions).await),
+        let decided = decide(
+            scoped
+                .nac
+                .check_in_order_while_enabled(identity, permissions)
+                .await
+                .map(checked),
         );
         drop(scoped);
         // A scope that fails to commit fails the decision, as it does when

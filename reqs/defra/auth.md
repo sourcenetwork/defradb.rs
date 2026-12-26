@@ -73,6 +73,13 @@ A token whose `key_type` claim is missing or is not a string is refused with `au
 
 A token whose `sub` is not a public key of the type `key_type` names, or whose `key_type` names no supported type, is refused with `auth token subject is not a valid public key`.
 
+# `defra.auth.ml_dsa_key_reference`: ML-DSA-65 bearer tokens reference a configured key compactly
+
+- **Parents:** ["defra.auth"]
+- **Scenarios:** ["signature::ml_dsa::ml_dsa_bearer_authenticates_over_http"]
+
+An ML-DSA-65 bearer token minted by `new_token` carries format version 2 and a `kid` in its protected header. The `kid` is the SHA-256 reference of the key type and public key; the token omits `sub` and `iss`, so an `Authorization` header for an ML-DSA-65 key with a `host:port` audience and no `authorized_account` stays within 5 KiB; a longer audience or an `authorized_account` adds its own length. The scenario runs over Rust HTTP; the other surfaces share `authenticate` and `verify_bearer`, which resolve the reference against the process's configured identities before verifying the signature: the resolved key type must match `key_type`, the key bytes must hash back to `kid`, and an unknown reference is refused with `invalid auth token`. Legacy self-contained ML-DSA-65 tokens with the hex public key in `sub` and matching `iss` still authenticate. Other key types keep their existing token format. A token minted for a receiver that cannot resolve an arbitrary client key, including CLI client tokens and P2P identity-challenge or management tokens, keeps the self-contained format. Moving remote CLI and P2P callers to the key reference, so they stop sending the full key, is tracked in #4726.
+
 # `defra.auth.expiry`: An embedded caller's token bounds its requests too
 
 - **Parents:** ["defra.auth"]
@@ -83,7 +90,9 @@ An FFI identity made from a bearer token (`defra_identity_new_from_bearer_token`
 # `defra.auth.pg_session`: A Postgres-wire session lasts as long as its login token
 
 - **Parents:** ["defra.auth"]
-- **Scenarios:** ["a_session_ends_when_its_login_token_expires", "a_session_its_token_ends_drops_its_open_transaction", "a_statement_carries_its_session_expiry_to_dispatch"]
+- **Scenarios:** ["a_session_ends_when_its_login_token_expires", "a_session_its_token_ends_drops_its_open_transaction", "a_statement_carries_its_session_expiry_to_dispatch", "pg_compat::prepared::expired_describe_ends_the_session"]
+
+An expired session also rejects `Describe` for a prepared statement or a bound portal with `FATAL`, SQLSTATE `28000`, `auth token has expired`.
 
 A Postgres-wire login checks its token like any other surface, then keeps the token's `exp` for the session. Every statement checks it first: a statement made at or after `exp` does not run, and the session ends with a `FATAL` error, SQLSTATE `28000`, `auth token has expired`, which closes the connection. A transaction the session had open is dropped with it, uncommitted, as a `ROLLBACK` would. A statement made before `exp` carries it to the database as an HTTP request does: one that reaches dispatch at or after `exp`, after waiting on a collection lookup or a busy worker, is refused with `request authorization expired before dispatch`. A client that keeps a session open for long logs in with a token minted for as long as it needs (`defra.auth.token_command`). An anonymous session has no token and does not expire.
 

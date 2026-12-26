@@ -2,18 +2,13 @@
 //! encryption topic to the KMS transport and pubsub_rpc topic payloads to
 //! the appropriate `TopicHandler`.
 
-use blockstore::Blockstore;
 use tracing::debug;
 
 use super::super::SyncCoordinator;
 use crate::error::Result;
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::PeerId;
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// `publisher` is the peer that published the message, not the neighbour
     /// that relayed it: a request is answered on its publisher's `_response`
     /// topic, and a relay's topic reaches no one waiting for the reply (#2773).

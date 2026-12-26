@@ -17,6 +17,9 @@ pub enum DocumentAcpConfig {
     /// Document ACP via a vera.rs node.
     #[cfg(feature = "vera")]
     Vera(crate::VeraConfig),
+    /// Document ACP with an operator-pinned ML-DSA finality transition.
+    #[cfg(feature = "vera")]
+    VeraTransition(crate::VeraConfig, crate::Mldsa65FinalityConfig),
     /// Document ACP via a provider the host built.
     #[cfg(feature = "vera")]
     Provider(crate::DocumentAcpProvider),
@@ -39,6 +42,8 @@ impl DocumentAcpConfig {
             #[cfg(feature = "vera")]
             Self::Vera(_) => "NodeBuilder::with_vera",
             #[cfg(feature = "vera")]
+            Self::VeraTransition(..) => "NodeBuilder::with_vera_transition",
+            #[cfg(feature = "vera")]
             Self::Provider(_) => "NodeBuilder::with_document_acp_provider",
             #[cfg(feature = "embedded-vera")]
             Self::EmbeddedVera(_) => "NodeBuilder::with_embedded_vera",
@@ -59,6 +64,7 @@ pub struct HttpConfig {
     pub(crate) router_transform: Option<defra_http::RouterTransform>,
     pub(crate) listener: Option<std::net::TcpListener>,
     pub(crate) collection_management: bool,
+    pub(crate) max_backup_size: u64,
 }
 
 #[cfg(feature = "http")]
@@ -83,6 +89,7 @@ impl HttpConfig {
             router_transform: None,
             listener: None,
             collection_management: false,
+            max_backup_size: defra_http::ServerConfig::default().max_backup_size,
         }
     }
 
@@ -113,6 +120,15 @@ impl HttpConfig {
     /// bound passes keeps running.
     pub fn with_commit_timeout(mut self, timeout: Duration) -> Self {
         self.commit_timeout = timeout;
+        self
+    }
+
+    /// Set the largest backup file a backup import over HTTP accepts, in
+    /// bytes.
+    ///
+    /// `0` sets no cap. With a cap, an import must send a Content-Length.
+    pub fn with_max_backup_size(mut self, bytes: u64) -> Self {
+        self.max_backup_size = bytes;
         self
     }
 
@@ -212,7 +228,7 @@ pub enum TransportConfig {
 }
 
 /// The pinc transport's configuration: direct connections, and topics through
-/// the hubs it names.
+/// the hubs it names or directly over those connections when it names none.
 #[cfg(feature = "p2p")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PincConfig {
@@ -236,12 +252,16 @@ pub struct PincConfig {
     /// [`defra_pinc::PincEndpointConfig::max_connections`] for how the hubs
     /// share the table and what a refused peer sees.
     pub max_connections: usize,
+    /// The most topics the endpoint tracks at once (`1..=4096`, default 4096).
+    /// This setting is exposed on the Rust embedder (`defra-node`) builder;
+    /// `defradb start` and FFI keep the default ceiling.
+    pub max_topics: usize,
     /// How long a block sync waits for a provider's blocks, Go's
     /// `P2PBlockSyncTimeout`. Defaults to 30 s.
     pub block_sync_timeout: std::time::Duration,
     /// The pinc hubs topics run through, as `<peer id>@<udp address>`, or
     /// with one stream carrier address (`tcp://`, `ws://`, `wss://`). With
-    /// none, gossip and the KMS key exchange reach no one.
+    /// none, gossip and the KMS key exchange go directly to connected peers.
     pub hubs: Vec<String>,
     /// The certificate the node trusts besides the system's roots when it
     /// dials a `wss://` hub carrier, as a PEM path.
@@ -265,6 +285,31 @@ pub struct PincConfig {
     pub load_persisted_collections: bool,
     /// Sync limits and the replicator retry ladder.
     pub sync: SyncTuning,
+    /// Where each replicator add and removal waits between its durable write
+    /// and its live apply; a test holds one change there.
+    pub replicator_change_gate: Option<ReplicatorChangeGateHandle>,
+}
+
+/// An embedder's [`defra_p2p_adapter::ReplicatorChangeGate`], compared by
+/// identity.
+#[cfg(feature = "p2p")]
+#[derive(Clone)]
+pub struct ReplicatorChangeGateHandle(pub Arc<dyn defra_p2p_adapter::ReplicatorChangeGate>);
+
+#[cfg(feature = "p2p")]
+impl std::fmt::Debug for ReplicatorChangeGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReplicatorChangeGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "p2p")]
+impl PartialEq for ReplicatorChangeGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 #[cfg(feature = "p2p")]
@@ -277,6 +322,7 @@ impl Default for PincConfig {
             secret_key_path: None,
             peer_key: PeerKeySource::default(),
             max_connections: defra_pinc::PincEndpointConfig::DEFAULT_MAX_CONNECTIONS,
+            max_topics: defra_pinc::PincEndpointConfig::DEFAULT_MAX_TOPICS,
             block_sync_timeout: defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT,
             hubs: Vec::new(),
             hub_ca: None,
@@ -286,6 +332,7 @@ impl Default for PincConfig {
             max_merge_depth: db::merge::DEFAULT_MAX_MERGE_DEPTH,
             load_persisted_collections: true,
             sync: SyncTuning::default(),
+            replicator_change_gate: None,
         }
     }
 }
@@ -304,6 +351,11 @@ pub struct SyncTuning {
     /// request past it waits briefly, then is answered busy. Each serve holds
     /// up to 32 MiB. Default: 16.
     pub max_active_car_serves: usize,
+    /// Maximum completion events (fetch completions, replies, peer lifecycle)
+    /// handled at once by the event dispatcher. Values below 1 are normalized
+    /// to 1, values above `regolith::sync::Semaphore::MAX_PERMITS`
+    /// (`usize::MAX >> 6`) to that limit. Default: 16.
+    pub max_active_completions: usize,
     /// Maximum document IDs accepted in a single DocSync request. Default: 1000.
     pub max_doc_sync_request_doc_ids: usize,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
@@ -333,6 +385,14 @@ pub struct SyncTuning {
     /// released. Default: one minute
     /// ([`db::merge::governance::SWEEP_INTERVAL`]).
     pub governance_sweep_interval: std::time::Duration,
+    /// Whether local document broadcasts also publish on per-document topics
+    /// in addition to collection topics. Embedders that replicate by collection
+    /// only set this to `false` so topic count stays bounded by collection
+    /// count; peers that follow only a document topic (without subscribing to
+    /// its collection) will not receive gossip updates when this is `false`.
+    /// This setting is exposed on the Rust embedder (`defra-node`) builder;
+    /// `defradb start` and FFI keep the default (`true`).
+    pub publish_document_topics: bool,
 }
 
 #[cfg(feature = "p2p")]
@@ -343,6 +403,7 @@ impl Default for SyncTuning {
             max_concurrent_dag_fetches: defaults.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: defaults.max_concurrent_push_tasks,
             max_active_car_serves: defaults.max_active_car_serves,
+            max_active_completions: defaults.max_active_completions,
             max_doc_sync_request_doc_ids: defaults.max_doc_sync_request_doc_ids,
             rate_limit_burst: defaults.rate_limit_burst,
             rate_limit_rate: defaults.rate_limit_rate,
@@ -353,6 +414,7 @@ impl Default for SyncTuning {
             gossip_deferral_total_bytes: defaults.gossip_deferral_total_bytes,
             replicator_retry_intervals: None,
             governance_sweep_interval: db::merge::governance::SWEEP_INTERVAL,
+            publish_document_topics: defaults.publish_document_topics,
         }
     }
 }
@@ -364,12 +426,14 @@ impl SyncTuning {
             max_concurrent_dag_fetches: self.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: self.max_concurrent_push_tasks,
             max_active_car_serves: self.max_active_car_serves,
+            max_active_completions: self.max_active_completions,
             max_doc_sync_request_doc_ids: self.max_doc_sync_request_doc_ids,
             rate_limit_burst: self.rate_limit_burst,
             rate_limit_rate: self.rate_limit_rate,
             max_pending_dags: self.max_pending_dags,
             gossip_deferral_peer_bytes: self.gossip_deferral_peer_bytes,
             gossip_deferral_total_bytes: self.gossip_deferral_total_bytes,
+            publish_document_topics: self.publish_document_topics,
             ..Default::default()
         }
     }
@@ -432,6 +496,8 @@ pub struct NodeConfig {
     pub max_txn_retries: Option<u32>,
     /// Interval for the deferred index and owed reindex maintenance sweep.
     pub deferred_index_sweep: Option<Duration>,
+    /// Interval for the vector index rebuild and merge sweep; zero disables it.
+    pub vector_index_sweep: Option<Duration>,
     /// Bytes per block chunk; `None` keeps the database default.
     pub chunk_size: Option<usize>,
     /// Bytes vector indexes may keep in memory between searches, across
@@ -459,18 +525,26 @@ pub struct NodeConfig {
     pub compiled_query_cache_bytes: Option<u64>,
     /// Telling peers the query shapes compiled and preparing theirs; `None` keeps it on.
     pub compiled_query_sharing: Option<bool>,
+    /// The gate every compiled-query round passes before it runs.
+    pub compiled_query_gate: Option<CompiledQueryGateHandle>,
     /// The embedder's check on replicated documents; `None` keeps them all.
     pub replication_filter: Option<ReplicationFilterHandle>,
     /// The gate index backfills pass before each batch; `None` holds none.
     pub index_build_gate: Option<IndexBuildGateHandle>,
     /// The gate collection actions pass after committing their start record.
     pub action_start_gate: Option<ActionStartGateHandle>,
+    /// The gate a backup export passes before it checks each document, and
+    /// tells when its task ends; `None` holds none.
+    pub backup_export_gate: Option<BackupExportGateHandle>,
     /// Documents an index backfill may index in one transaction; `None`
     /// uses the built-in page size.
     pub backfill_batch_docs: Option<usize>,
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner.
     pub commit_gate: Option<CommitGateHandle>,
+    /// The directory store backups go into (`defra.backup.store`); `None`
+    /// refuses them. Unused by a node whose store is in memory.
+    pub backup_dir: Option<std::path::PathBuf>,
 }
 
 impl NodeConfig {
@@ -515,6 +589,24 @@ impl std::fmt::Debug for IndexBuildGateHandle {
 }
 
 impl PartialEq for IndexBuildGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// An embedder's [`db::backup::ExportGate`], compared by identity.
+#[derive(Clone)]
+pub struct BackupExportGateHandle(pub Arc<dyn db::backup::ExportGate>);
+
+impl std::fmt::Debug for BackupExportGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BackupExportGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for BackupExportGateHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -572,5 +664,50 @@ impl std::fmt::Debug for ReplicationFilterHandle {
 impl PartialEq for ReplicationFilterHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// A [`db::compiled_queries::CompiledQueryGate`] the node was built with, compared by identity.
+#[derive(Clone)]
+pub struct CompiledQueryGateHandle(pub Arc<dyn db::compiled_queries::CompiledQueryGate>);
+
+impl std::fmt::Debug for CompiledQueryGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CompiledQueryGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CompiledQueryGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(all(test, feature = "p2p"))]
+mod sync_tuning_tests {
+    use super::SyncTuning;
+
+    #[test]
+    fn default_sync_tuning_sets_max_active_completions() {
+        let tuning = SyncTuning::default();
+        assert_eq!(
+            tuning.max_active_completions,
+            p2p::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS
+        );
+        assert_eq!(tuning.max_active_completions, 16);
+        assert_eq!(tuning.sync_config().max_active_completions, 16);
+    }
+
+    #[test]
+    fn custom_max_active_completions_flows_into_sync_config() {
+        for value in [0, 2, 32] {
+            let tuning = SyncTuning {
+                max_active_completions: value,
+                ..SyncTuning::default()
+            };
+            assert_eq!(tuning.sync_config().max_active_completions, value);
+        }
     }
 }

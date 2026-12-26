@@ -566,7 +566,7 @@ checks:
 // =============================================================================
 
 fn parse_and_run_fixture(yaml: &str) -> TestFixture {
-    serde_yaml::from_str(yaml).expect("Failed to parse YAML fixture")
+    serde_saphyr::from_str(yaml).expect("Failed to parse YAML fixture")
 }
 
 #[test]
@@ -709,9 +709,9 @@ fn test_fixture_cycle_detection() {
 #[test]
 fn test_fixture_roundtrip() {
     let fixture = parse_and_run_fixture(BASIC_OWNERSHIP_YAML);
-    let serialized = serde_yaml::to_string(&fixture).expect("Failed to serialize");
+    let serialized = serde_saphyr::to_string(&fixture).expect("Failed to serialize");
     let deserialized: TestFixture =
-        serde_yaml::from_str(&serialized).expect("Failed to deserialize");
+        serde_saphyr::from_str(&serialized).expect("Failed to deserialize");
 
     assert_eq!(fixture.name, deserialized.name);
     assert_eq!(fixture.policy.id, deserialized.policy.id);

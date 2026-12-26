@@ -5,7 +5,7 @@ use defra_core::RequestContext;
 use query::TransactionHandle;
 
 use super::NodeCore;
-use crate::Result;
+use crate::{run_on_pool, Result};
 
 impl NodeCore<'_> {
     /// Check that block `cid` was signed by `public_key` (hex, of `key_type`),
@@ -48,9 +48,9 @@ impl NodeCore<'_> {
                 .await;
         }
         let (ops, cid) = (self.node.block_ops.clone(), cid.to_owned());
-        self.node
-            .on_pool(move || async move { ops.verified_signer_did(&cid).await })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            ops.verified_signer_did(&cid).await
+        })
     }
 
     /// Load canonical signed-block material for the identity `context`

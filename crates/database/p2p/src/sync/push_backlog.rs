@@ -58,6 +58,24 @@ pub const DEFAULT_PEER_CAPACITY_COOLDOWN_BASE: Duration = Duration::from_secs(2)
 /// Peer-cooldown escalation cap: base << PEER_CAPACITY_COOLDOWN_MAX_SHIFT.
 const PEER_CAPACITY_COOLDOWN_MAX_SHIFT: u32 = 5;
 
+/// The cooldown after a peer's `consecutive`th (1-based) capacity refusal:
+/// `base` doubling per refusal up to a cap, with deterministic jitter in
+/// [1x, 1.5x) keyed on the peer, so peers spread out instead of re-firing
+/// together. Every retry of a receiver's capacity refusal paces itself on
+/// this one policy.
+pub fn capacity_cooldown(base: Duration, consecutive: u32, peer_key: &str) -> Duration {
+    let shift = consecutive
+        .saturating_sub(1)
+        .min(PEER_CAPACITY_COOLDOWN_MAX_SHIFT);
+    let base = base.saturating_mul(1 << shift);
+    let jitter_bp = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&(peer_key, consecutive), &mut hasher);
+        std::hash::Hasher::finish(&hasher) % 500
+    };
+    base + (base * jitter_bp as u32) / 1000
+}
+
 /// Compact description of one outbound push to one peer.
 #[derive(Debug, Clone)]
 pub struct PushJobSpec {
@@ -986,19 +1004,11 @@ impl BacklogOwner {
                 Some(inner.unreachable_spells)
             }
         };
-        let shift = (consecutive - 1).min(PEER_CAPACITY_COOLDOWN_MAX_SHIFT);
-        let base = self
-            .limits
-            .peer_capacity_cooldown_base
-            .saturating_mul(1 << shift);
-        // Deterministic jitter in [base, 1.5*base) keyed on the peer, so peers
-        // spread out instead of re-firing together.
-        let jitter_bp = {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            std::hash::Hash::hash(&(&peer_key, consecutive), &mut hasher);
-            std::hash::Hasher::finish(&hasher) % 500
-        };
-        let jittered = base + (base * jitter_bp as u32) / 1000;
+        let jittered = capacity_cooldown(
+            self.limits.peer_capacity_cooldown_base,
+            consecutive,
+            &peer_key,
+        );
         let cooldown = retry_after.map_or(jittered, |hint| hint.max(jittered));
         let until = (Instant::now() + cooldown).max(
             inner

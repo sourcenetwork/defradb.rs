@@ -6,7 +6,7 @@ use rapidhash::{HashSetExt, RapidHashSet};
 use super::entry::{PendingEntry, PendingOp};
 use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, Neighbor, VectorIndexEngine};
-use defra_core::vector::{Element, Metric};
+use defra_core::vector::Metric;
 
 /// The `k` nearest of the graph and `pending`.
 ///
@@ -14,21 +14,19 @@ use defra_core::vector::{Element, Metric};
 /// nodes are dropped, and the graph is asked for more while that leaves fewer
 /// than `k`; never past `k` plus the pending count, since each pending write
 /// knocks out at most one hit. Pending upserts are then scored exactly.
-pub(crate) async fn merge_pending<E, Q, A>(
+pub(crate) async fn merge_pending<E>(
     engine: &E,
     pending: &[PendingEntry],
     metric: Metric,
-    query: &[Q],
+    query: &[f32],
     k: usize,
     effort: Option<usize>,
-    admit: &A,
+    admit: &dyn Admit,
 ) -> Result<Vec<Neighbor>>
 where
     E: VectorIndexEngine,
-    Q: Element,
-    A: Admit,
 {
-    let mut hits = engine.search_where(query, k, effort, admit).await?;
+    let mut hits = engine.search_prepared(query, k, effort, admit).await?;
     if pending.is_empty() || k == 0 {
         return Ok(hits);
     }
@@ -47,17 +45,16 @@ where
             break kept;
         }
         asked = (asked + (k - kept.len())).min(widest);
-        hits = engine.search_where(query, asked, effort, admit).await?;
+        hits = engine.search_prepared(query, asked, effort, admit).await?;
     };
 
-    let query = metric.prepare(query);
     merged.extend(
         pending
             .iter()
             .filter(|entry| entry.op == PendingOp::Upsert && admit.admits(entry.id))
             .map(|entry| Neighbor {
                 id: entry.id,
-                distance: metric.distance_stored(&query, &entry.vector),
+                distance: metric.distance_stored(query, &entry.vector),
             }),
     );
     merged.sort_by(|a, b| {

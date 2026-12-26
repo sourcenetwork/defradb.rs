@@ -38,6 +38,15 @@ impl CollectionTxnAuth {
         view: datastore::NamespaceView,
         collection_id: &str,
     ) -> Result<()> {
+        self.check_target_in_txn(view, Some(collection_id)).await
+    }
+
+    /// A missing collection needs the node permission before reporting it missing.
+    pub(crate) async fn check_target_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        collection_id: Option<&str>,
+    ) -> Result<()> {
         if self
             .identity
             .as_ref()
@@ -53,12 +62,28 @@ impl CollectionTxnAuth {
                 &wildcard
             }
         };
-        let decision = self
-            .nac
-            .decide_collection_in_txn(view, collection_id, identity, &self.permission.go_order())
-            .await
-            .map_err(|error| Error::Acp(error.to_string()))?;
+        let permissions = self.permission.go_order();
+        let decision = match collection_id {
+            Some(id) => {
+                self.nac
+                    .decide_collection_in_txn(view, id, identity, &permissions)
+                    .await
+            }
+            None => self.nac.decide_in_txn(view, identity, &permissions).await,
+        }
+        .map_err(|error| Error::Acp(error.to_string()))?;
         authorized(decision)
+    }
+
+    pub(crate) async fn clear_relations_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        collection_ids: &[String],
+    ) -> Result<()> {
+        self.nac
+            .clear_collection_relations_in_txn(view, collection_ids)
+            .await?;
+        Ok(())
     }
 }
 
@@ -365,29 +390,6 @@ impl DB {
         Ok(())
     }
 
-    /// Remove every relationship on each of `object_ids` in the transaction
-    /// `view` belongs to, whether or not NAC is enabled, so a collection added
-    /// again under the same ID starts with no relation.
-    pub(crate) async fn clear_collection_relations_in_txn(
-        &self,
-        view: datastore::NamespaceView,
-        object_ids: &[String],
-    ) -> Result<()> {
-        let Some(nac) = self.nac_manager() else {
-            return Ok(());
-        };
-        if object_ids.is_empty() {
-            return Ok(());
-        }
-        // A manager that cannot bind the deleting transaction answers `None`.
-        // It holds no collection relation: the only collection write through
-        // this node is the owner write above, which an unbound manager
-        // refuses, so there is nothing to clear.
-        nac.clear_collection_relations_in_txn(view, object_ids)
-            .await?;
-        Ok(())
-    }
-
     /// Check NAC permission for the identity acting in `context` before
     /// proceeding with a node-level operation. Matches Go's
     /// `db.checkNodeAccess()` pattern.
@@ -406,12 +408,19 @@ impl DB {
     }
 
     /// Check `permissions` in order on the node object for the identity acting
-    /// in `context`, in one evaluation.
+    /// in `context`, in one evaluation. A context that requires node access
+    /// control ([`RequestContext::with_node_acp_required`]) is refused while
+    /// it is off, outside development mode.
     pub async fn check_node_permissions_as(
         &self,
         context: &RequestContext,
         permissions: &[NodePermission],
     ) -> Result<()> {
+        if context.node_acp_required() {
+            return self
+                .check_required_node_permissions(context, permissions)
+                .await;
+        }
         let nac = match self.nac_manager() {
             Some(nac) => nac,
             None => return Ok(()),
@@ -432,6 +441,35 @@ impl DB {
             .await
             .map_err(|error| Error::Acp(error.to_string()))?;
         authorized(decided)
+    }
+
+    /// [`Self::check_node_permissions_as`] for a context that requires node
+    /// access control. Its status and the decision come from one read. The
+    /// node's own identity holds every permission, so only the status is asked
+    /// for it.
+    async fn check_required_node_permissions(
+        &self,
+        context: &RequestContext,
+        permissions: &[NodePermission],
+    ) -> Result<()> {
+        let off = || self.require_development(crate::DevelopmentOperation::P2pManagement);
+        let Some(nac) = self.nac_manager() else {
+            return off();
+        };
+        let resolved = acting_did(context);
+        let asked = match resolved.is_some() && resolved == self.node_did() {
+            true => &[],
+            false => permissions,
+        };
+        let did = resolved.unwrap_or_else(Did::wildcard);
+        let decided = nac
+            .decide_while_enabled(&did, asked)
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        match decided {
+            Some(decided) => authorized(decided),
+            None => off(),
+        }
     }
 
     /// Check [`NodePermission::go_order`] for `permission` against
@@ -513,7 +551,7 @@ impl DB {
 }
 
 /// `decided` as the access it allows: refused names the permission missing.
-fn authorized(decided: NodeDecision) -> Result<()> {
+pub(crate) fn authorized(decided: NodeDecision) -> Result<()> {
     match decided {
         NodeDecision::Granted => Ok(()),
         NodeDecision::Refused(permission) => Err(Error::NotAuthorized {

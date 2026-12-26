@@ -208,7 +208,9 @@ impl Node {
         peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         node_identity: Option<Arc<identity::RawIdentity>>,
+        hardware_owner: Option<&identity::Did>,
         se_key: Option<[u8; 32]>,
+        store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
         edge: &edge::Edge,
     ) -> Result<ServerSetup> {
@@ -225,7 +227,9 @@ impl Node {
             acp_store,
             zanzibar_store,
             node_identity,
+            hardware_owner,
             se_key,
+            store_backups,
             pool,
             edge,
         )
@@ -248,8 +252,17 @@ impl Node {
     /// Create a new node, serving on the network runtime `edge`.
     #[doc(hidden)]
     pub async fn new(
+        config: Config,
+        user_identity: Option<Arc<identity::RawIdentity>>,
+        edge: edge::Edge,
+    ) -> Result<Self> {
+        Self::new_with_owner(config, user_identity, None, edge).await
+    }
+
+    pub(super) async fn new_with_owner(
         mut config: Config,
-        user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
+        user_identity: Option<Arc<identity::RawIdentity>>,
+        hardware_owner: Option<identity::Did>,
         edge: edge::Edge,
     ) -> Result<Self> {
         config.discover_api_certificates();
@@ -311,6 +324,7 @@ impl Node {
                     true,
                 )?;
                 let backend = storage::RegolithStore::open_with_options("memory", options)?;
+                let backups = Arc::new(storage::StoreBackups::in_memory());
                 let store = storage::DynStore::new(Arc::new(backend));
                 let store = Arc::new(store);
                 let acp_store: Arc<dyn acp::AcpStore> =
@@ -326,7 +340,9 @@ impl Node {
                     acp_store,
                     zanzibar_store,
                     node_identity.clone(),
+                    hardware_owner.as_ref(),
                     se_key,
+                    backups,
                     &pool,
                     &edge,
                 )
@@ -345,6 +361,10 @@ impl Node {
                         true,
                     )?,
                 )?;
+                let backups = Arc::new(storage::StoreBackups::on_disk(
+                    &backend,
+                    config.backup_path(),
+                )?);
                 let store = storage::DynStore::new(Arc::new(backend));
                 Self::init_persistent_store_and_server(
                     Arc::new(store),
@@ -352,7 +372,9 @@ impl Node {
                     peer_seed,
                     user_identity.clone(),
                     node_identity.clone(),
+                    hardware_owner.as_ref(),
                     se_key,
+                    backups,
                     &pool,
                     &edge,
                 )
@@ -435,6 +457,34 @@ pub(crate) fn regolith_options(config: &Config) -> Result<storage::RegolithStore
 /// Stores `generated` under `name` unless a key is already there, and returns
 /// the key the keyring then holds: `generated`, or the one another process
 /// (the wizard, another start) stored first, which is never replaced.
+/// The embedding credential, from the environment variable the config
+/// names: a warning when the variable is named, requested by a URL or a
+/// model, and missing or not UTF-8, since requests then carry no credential.
+pub(crate) fn embedding_api_key(config: &Config) -> String {
+    if config.embedding.api_key_env.is_empty() {
+        return String::new();
+    }
+    match std::env::var(&config.embedding.api_key_env) {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => {
+            if !config.embedding.url.is_empty() || !config.embedding.model.is_empty() {
+                warn!(
+                    env_var = %config.embedding.api_key_env,
+                    "embedding API key env var is not set; requests will be sent without Authorization header"
+                );
+            }
+            String::new()
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            warn!(
+                env_var = %config.embedding.api_key_env,
+                "embedding API key env var is not valid Unicode; requests will be sent without Authorization header"
+            );
+            String::new()
+        }
+    }
+}
+
 fn create_or_load(
     keyring: &dyn keyring::Keyring,
     name: &str,

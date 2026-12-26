@@ -4,10 +4,25 @@ use sqlparser::ast::{
 };
 
 use crate::error::PgCompatError;
-use crate::identifier::FoldedIdent as _;
 use crate::metadata::ParsedForeignKey;
 
 use super::{object_name_to_string, table_name_only, SqlStatement};
+
+fn cascade_action(
+    action: &Option<ReferentialAction>,
+    from_columns: usize,
+    to_columns: usize,
+) -> Result<bool, PgCompatError> {
+    let cascade = matches!(action, Some(ReferentialAction::Cascade));
+    // Metadata stores a single pair. Truncating a composite reference here
+    // would delete unrelated families sharing the first column.
+    if cascade && (from_columns != 1 || to_columns > 1) {
+        return Err(PgCompatError::UnsupportedSql(
+            "ON DELETE CASCADE requires a single-column foreign key".into(),
+        ));
+    }
+    Ok(cascade)
+}
 
 pub(super) fn translate_create_table(
     ct: &sqlparser::ast::CreateTable,
@@ -28,7 +43,7 @@ pub(super) fn translate_create_table(
                 ColumnOption::Unique {
                     is_primary: true, ..
                 } => {
-                    pk_columns.push(col.name.folded());
+                    pk_columns.push(col.name.value.clone());
                 }
                 ColumnOption::ForeignKey {
                     foreign_table,
@@ -39,14 +54,14 @@ pub(super) fn translate_create_table(
                     let to_table = table_name_only(foreign_table);
                     let to_column = referred_columns
                         .first()
-                        .map(|c| c.folded())
+                        .map(|c| c.value.clone())
                         .unwrap_or_else(|| "id".to_string());
-                    let cascade = matches!(on_delete, Some(ReferentialAction::Cascade));
+                    let cascade = cascade_action(on_delete, 1, referred_columns.len())?;
                     let constraint_name =
-                        format!("{}_{}_{}_fk", table_name, col.name.folded(), to_table);
+                        format!("{}_{}_{}_fk", table_name, col.name.value, to_table);
                     inline_fks.push(ParsedForeignKey {
                         constraint_name,
-                        from_column: col.name.folded(),
+                        from_column: col.name.value.clone(),
                         to_table,
                         to_column,
                         on_delete_cascade: cascade,
@@ -61,7 +76,7 @@ pub(super) fn translate_create_table(
         match constraint {
             TableConstraint::PrimaryKey { columns, .. } => {
                 for col in columns {
-                    let name = col.folded();
+                    let name = col.value.clone();
                     if !pk_columns.contains(&name) {
                         pk_columns.push(name);
                     }
@@ -79,15 +94,16 @@ pub(super) fn translate_create_table(
                     let to_table = table_name_only(foreign_table);
                     let to_column = referred_columns
                         .first()
-                        .map(|c| c.folded())
+                        .map(|c| c.value.clone())
                         .unwrap_or_else(|| "id".to_string());
-                    let cascade = matches!(on_delete, Some(ReferentialAction::Cascade));
-                    let constraint_name = name.as_ref().map(|n| n.folded()).unwrap_or_else(|| {
-                        format!("{}_{}_{}_fk", table_name, from_col.folded(), to_table)
-                    });
+                    let cascade = cascade_action(on_delete, columns.len(), referred_columns.len())?;
+                    let constraint_name =
+                        name.as_ref().map(|n| n.value.clone()).unwrap_or_else(|| {
+                            format!("{}_{}_{}_fk", table_name, from_col.value, to_table)
+                        });
                     inline_fks.push(ParsedForeignKey {
                         constraint_name,
-                        from_column: from_col.folded(),
+                        from_column: from_col.value.clone(),
                         to_table,
                         to_column,
                         on_delete_cascade: cascade,
@@ -122,7 +138,7 @@ pub(super) fn translate_create_index(
         .columns
         .iter()
         .map(|c| match &c.expr {
-            Expr::Identifier(ident) => ident.folded(),
+            Expr::Identifier(ident) => ident.value.clone(),
             _ => format!("{}", c.expr),
         })
         .collect();
@@ -154,18 +170,18 @@ pub(super) fn translate_alter_table(
                 let to_table = table_name_only(foreign_table);
                 let to_column = referred_columns
                     .first()
-                    .map(|c| c.folded())
+                    .map(|c| c.value.clone())
                     .unwrap_or_else(|| "id".to_string());
-                let cascade = matches!(on_delete, Some(ReferentialAction::Cascade));
+                let cascade = cascade_action(on_delete, columns.len(), referred_columns.len())?;
                 let cname = constraint_name_opt
                     .as_ref()
-                    .map(|n| n.folded())
+                    .map(|n| n.value.clone())
                     .unwrap_or_else(|| {
-                        format!("{}_{}_{}_fk", table_name, from_col.folded(), to_table)
+                        format!("{}_{}_{}_fk", table_name, from_col.value, to_table)
                     });
                 foreign_keys.push(ParsedForeignKey {
                     constraint_name: cname,
-                    from_column: from_col.folded(),
+                    from_column: from_col.value.clone(),
                     to_table,
                     to_column,
                     on_delete_cascade: cascade,
@@ -181,7 +197,7 @@ pub(super) fn translate_alter_table(
 }
 
 fn column_to_sdl_field(col: &ColumnDef) -> Option<String> {
-    let name = col.name.folded();
+    let name = &col.name.value;
     let defra_type = sql_type_to_defra(&col.data_type)?;
     Some(format!("{}: {}", name, defra_type))
 }
