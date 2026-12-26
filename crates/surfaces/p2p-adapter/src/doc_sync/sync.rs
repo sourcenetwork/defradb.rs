@@ -467,6 +467,29 @@ mod tests {
         assert_eq!(outcome.missing, vec!["bae-second".to_string()]);
     }
 
+    #[mantra_macros::req_test("defra.net.sync.documents_complete")]
+    #[nuclei::test]
+    async fn dropped_confirmation_refuses_a_partial_sync() {
+        let bus = Arc::new(events::ChannelBus::with_config(
+            events::ChannelBusConfig::default().with_event_buffer_size(1),
+        ));
+        let dispatch = Arc::new(ReportingDispatch::new(
+            Arc::clone(&bus),
+            &["bae-first", "bae-second"],
+        ));
+        let error = super::sync_documents(
+            dispatch,
+            bus.as_ref(),
+            &p2p::network::Network::on(edge::testing::edge()),
+            vec!["bae-first".to_string(), "bae-second".to_string()],
+            Duration::from_millis(200),
+            1,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("merge reports dropped"));
+    }
+
     #[test]
     fn queued_reports_can_confirm_a_sync_even_after_overflow() {
         use events::Bus;

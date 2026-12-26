@@ -36,7 +36,7 @@
 \* confirmation might have been dropped rather than never sent. The returned
 \* DocSyncOutcome also names every asked document for which no merge was
 \* observed: it is empty on an early complete, and after a timeout it is the
-\* asked documents that did not merge. A peer's refused answer still lets the
+\* asked documents without a confirmation after draining. A peer's refused answer still lets the
 \* sync return Ok, with those documents in missing. The fetches the replies
 \* start are best effort and a failed one is not driven again (the
 \* "Reply-driven DAG fetch" family); the caller can retry the IDs the outcome
@@ -62,7 +62,8 @@
 \*      document was handled and every report was read, when each asked
 \*      document was in some peer's answer - INV_NoWaitOnceEveryAnswerHandled.
 \*   4. the returned missing list differs from the asked documents that had
-\*      not merged when the sync returned - INV_OutcomeNamesMissing.
+\*      no confirmation after draining - INV_OutcomeNamesMissing.
+\*   5. success after loss without every confirmation - INV_LossNeedsEveryReport.
 \* What may happen, shown by a witness configuration: a timeout ends the sync
 \* with documents missing and the caller is told Ok (INV_OkMeansEveryDocMerged
 \* is not promised); the missing list names those documents.
@@ -89,7 +90,7 @@
 \*   Reject        models a terminal refusal that is reported without merging;
 \*                 RejectSpec includes it, while the fixed Spec does not.
 \*   OutcomeMode   "Missing": the returned missing list is the asked documents
-\*                 not merged at return; "Empty": the bug that always returns
+\*                 unconfirmed after draining; "Empty": the bug that always returns
 \*                 an empty list, so a partial timeout looks complete.
 
 EXTENDS Naturals, Sequences, FiniteSets
@@ -117,7 +118,7 @@ VARIABLES
   count,      \* the sync's count of reports it read and kept (the code before)
   state,      \* "waiting", "complete" (its rule said done, before any timeout) or "timedout"
   result,     \* what the caller is told: "none" yet, "ok" or "error" (the timeout error)
-  missing,    \* the asked documents the returned outcome names as not merged
+  missing,    \* the asked documents the returned outcome names as unconfirmed
   lost        \* the subscription dropped at least one report
 
 vars == <<asked, holds, current, answered, arrived, merged, queue, published, seen, count, state, result, missing, lost>>  \* every variable

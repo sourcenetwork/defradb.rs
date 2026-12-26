@@ -55,7 +55,7 @@ impl ChannelBusConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotTaken {
     /// Below no bound: the subscriber's queue is at `event_buffer_size`.
-    Full,
+    Full(u64),
     /// The subscriber's channel closed.
     Closed,
 }
@@ -74,6 +74,7 @@ struct Subscriber {
     /// Shared count of messages dropped due to buffer overflow.
     /// Used to signal clients that they may need to resync.
     dropped_count: Arc<AtomicU64>,
+    overflow: Arc<std::sync::Mutex<()>>,
     close_on_overflow: bool,
 }
 
@@ -97,7 +98,12 @@ impl Subscriber {
             })
             .is_err()
         {
-            return Err(NotTaken::Full);
+            // Order lost reports with unsubscribe, without locking ordinary sends.
+            let _guard = self.overflow.lock().unwrap_or_else(|e| e.into_inner());
+            if self.queue.is_closed() {
+                return Err(NotTaken::Closed);
+            }
+            return Err(NotTaken::Full(self.record_overflow()));
         }
         if let Err(TrySendError::Closed(_)) = self.queue.try_send(msg) {
             // The receiver is gone: the slot reserved above will never be
@@ -110,6 +116,11 @@ impl Subscriber {
             return Err(NotTaken::Closed);
         }
         Ok(())
+    }
+
+    fn close(&self) {
+        let _guard = self.overflow.lock().unwrap_or_else(|e| e.into_inner());
+        self.queue.close();
     }
 
     fn record_overflow(&self) -> u64 {
@@ -231,7 +242,7 @@ impl Bus for ChannelBus {
         // before dropping the maps that held them.
         let old_subscribers = self.subscribers.swap(RapidHashMap::new());
         for subscriber in old_subscribers.values() {
-            subscriber.queue.close();
+            subscriber.close();
         }
         let old_observers = self.document_observers.swap(RapidHashMap::new());
         for observer in old_observers.values() {
@@ -338,9 +349,8 @@ impl ChannelBus {
 
             match subscriber.try_send(msg.clone(), self.config.event_buffer_size) {
                 Ok(()) => delivered += 1,
-                Err(NotTaken::Full) => {
+                Err(NotTaken::Full(prev_dropped)) => {
                     // Buffer full - track dropped count for resync signaling
-                    let prev_dropped = subscriber.record_overflow();
                     tracing::warn!(
                         sub_id = *id,
                         event = %msg.name,
@@ -417,6 +427,7 @@ impl ChannelBus {
             queued: queued.clone(),
             events: events.to_vec(),
             dropped_count: dropped_count.clone(),
+            overflow: Arc::default(),
             close_on_overflow,
         };
 
@@ -465,7 +476,7 @@ impl Unregister for Atom<RapidHashMap<u64, Subscriber>> {
         self.rcu(|old| {
             let mut m = old.clone();
             if let Some(subscriber) = m.remove(&id) {
-                subscriber.queue.close();
+                subscriber.close();
             }
             m
         });

@@ -99,6 +99,15 @@ fn a_rate_limited_sync_reports_the_requested_document_missing() {
         }
         .into(),
     );
+    actions.push(
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({"Users":[]}),
+            common: on(RECEIVER),
+            ..Default::default()
+        }
+        .into(),
+    );
     TestCase::from_actions(actions).execute();
 }
 
