@@ -36,5 +36,6 @@ mod txn;
 mod vector_codes_only;
 mod vector_diskann_settings;
 mod vector_drop_pending;
+mod vector_epoch;
 mod vector_merge;
 mod view;

@@ -17,7 +17,7 @@ use defra_core::vector::Metric;
 use document::DocID;
 use query::mutator::DocMutator;
 use query::{QueryExecutor, QueryRequest, QueryRunner};
-use storage::corekv::Store;
+use storage::corekv::{IterOptions, Store};
 use storage::RegolithStore;
 
 const COLLECTION: &str = "User";
@@ -137,6 +137,25 @@ impl Node {
         (pending, nodes)
     }
 
+    async fn count_prefix(&self, prefix: Vec<u8>) -> usize {
+        let txn = self.db.new_txn(true).await.unwrap();
+        let datastore = txn.datastore().unwrap();
+        let mut iter = datastore
+            .iterator(
+                IterOptions::default()
+                    .with_prefix(prefix)
+                    .with_keys_only(true),
+            )
+            .await
+            .unwrap();
+        let mut count = 0;
+        while iter.next().await.unwrap().is_some() {
+            count += 1;
+        }
+        iter.close().await.unwrap();
+        count
+    }
+
     /// The `k` nearest the index itself returns. A query's results stay right
     /// even when the index returns too few, so they alone cannot show that the
     /// index found its pending writes.
@@ -170,6 +189,51 @@ impl Node {
     async fn drain(&self) {
         self.db.drain_deferred_indexes().await.unwrap();
     }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection.truncate.vector-epoch")]
+fn truncating_a_collection_retires_the_vector_epoch_and_keeps_later_writes() {
+    workers::block_on(async {
+        let node = Node::deferred().await;
+        node.create("old", [1.0, 0.0, 0.0]).await;
+        node.drain().await;
+        assert_eq!(node.found_by_index(10).await.len(), 1);
+
+        node.db
+            .truncate_collection_as(&defra_core::RequestContext::ambient(), COLLECTION, None)
+            .await
+            .unwrap();
+
+        let (short_id, index_id) = node.index();
+        assert_eq!(
+            node.count_prefix(storage::keys::datastore::vector_epoch_prefix(
+                short_id, index_id, 0
+            ))
+            .await,
+            0,
+            "the retired graph is gone"
+        );
+        let txn = node.db.new_txn(true).await.unwrap();
+        let epoch = txn
+            .datastore()
+            .unwrap()
+            .get(&storage::keys::datastore::vector_live_epoch_key(
+                short_id, index_id,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(epoch.as_ref(), 1u32.to_be_bytes());
+        txn.discard().unwrap();
+        let doc = node.create("new", [1.0, 0.0, 0.0]).await;
+        assert_eq!(node.found_by_index(1).await.len(), 1);
+        node.drain().await;
+        let hits = node.found_by_index(1).await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, NodeId(node.short_id(&doc).await));
+    })
+    .unwrap();
 }
 
 #[test]

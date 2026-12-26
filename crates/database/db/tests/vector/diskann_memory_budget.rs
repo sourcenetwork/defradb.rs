@@ -315,6 +315,7 @@ fn a_code_reload_clears_the_pending_copy() {
     let cache = CodeCache::with_budget(budget.clone());
     cache.pending.publish(Arc::new(Copy::loaded(
         Tag {
+            epoch: 0,
             generation: 1,
             position: 10,
         },
@@ -430,6 +431,7 @@ fn segment(base: u64, count: u64) -> Segment {
 #[test]
 fn a_pending_copy_is_kept_only_where_the_budget_has_room() {
     let tag = |position| Tag {
+        epoch: 0,
         generation: 1,
         position,
     };
@@ -459,6 +461,7 @@ fn a_pending_copy_is_kept_only_where_the_budget_has_room() {
 #[test]
 fn a_folded_pending_copy_replaces_the_room_it_held() {
     let tag = |position| Tag {
+        epoch: 0,
         generation: 1,
         position,
     };
@@ -484,6 +487,7 @@ fn a_pending_copy_refused_by_the_budget_does_not_poison_the_generation() {
     let cache = PendingCache::with_budget(MemoryBudget::new(0));
     cache.publish(Arc::new(Copy::loaded(
         Tag {
+            epoch: 0,
             generation: 1,
             position: 10,
         },

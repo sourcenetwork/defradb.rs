@@ -196,6 +196,7 @@ fn a_newer_copy_wins_and_an_oversized_one_leaves_a_marker() {
             segment.push(position, NodeId(*id), &[0]);
         }
         let tag = Tag {
+            epoch: 0,
             generation,
             position,
         };
@@ -226,6 +227,7 @@ fn a_newer_copy_wins_and_an_oversized_one_leaves_a_marker() {
     let mut big = Segment::default();
     big.push(1, NodeId(5), &vec![0; MAX_PENDING_CACHE_BYTES]);
     let tag = Tag {
+        epoch: 0,
         generation: 3,
         position: 0,
     };
@@ -258,6 +260,7 @@ fn a_catch_up_past_the_cap_is_refused() {
     let mut segment = Segment::default();
     segment.push(1, NodeId(1), &[0; 8]);
     let tag = Tag {
+        epoch: 0,
         generation: 0,
         position: 1,
     };
@@ -412,6 +415,7 @@ fn segment(entries: &[(u64, u64, u8)]) -> Segment {
 #[test]
 fn a_superseded_marker_respects_the_readers_head() {
     let tag = Tag {
+        epoch: 0,
         generation: 0,
         position: 3,
     };
@@ -434,6 +438,7 @@ fn a_superseded_marker_respects_the_readers_head() {
 #[test]
 fn racing_catch_ups_agree_on_markers() {
     let tag = Tag {
+        epoch: 0,
         generation: 0,
         position: 1,
     };
@@ -450,6 +455,7 @@ fn racing_catch_ups_agree_on_markers() {
 #[test]
 fn a_folded_copy_keeps_one_entry_per_vector() {
     let tag = Tag {
+        epoch: 0,
         generation: 0,
         position: 1,
     };

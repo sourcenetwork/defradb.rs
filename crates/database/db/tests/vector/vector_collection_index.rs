@@ -555,6 +555,124 @@ fn remove_all_removes_the_pending_log() {
     .unwrap()
 }
 
+fn epoch_prefix(index: &VectorIndex, epoch: u32) -> Vec<u8> {
+    storage::keys::datastore::vector_epoch_prefix(COLLECTION, index.description().id, epoch)
+}
+
+fn pending_prefix(index: &VectorIndex, epoch: u32) -> Vec<u8> {
+    storage::keys::datastore::vector_pending_log(COLLECTION, index.description().id, epoch)
+        .entry_prefix()
+        .to_vec()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection.truncate.vector-epoch")]
+fn epoch_cleanup_is_bounded_resumes_and_preserves_new_writes() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let index = index();
+        for id in 1..=12u64 {
+            let mut write = txn(&store).await;
+            {
+                let mut build = KvNodeStore::new(&mut write, COLLECTION, index.description().id, 0);
+                build.put_aux(1, &id.to_be_bytes(), b"old").await.unwrap();
+                build.append_pending_log(&[id as u8]).await.unwrap();
+            }
+            write.commit().await.unwrap();
+        }
+
+        let mut write = txn(&store).await;
+        assert!(index.begin_epoch_cleanup(&mut write).await.unwrap());
+        write.commit().await.unwrap();
+
+        let mut write = txn(&store).await;
+        index
+            .save(&mut write, 100, &wide(&[1.0, 0.0, 0.0, 0.0]))
+            .await
+            .unwrap();
+        write.commit().await.unwrap();
+
+        let mut write = txn(&store).await;
+        assert!(
+            !index.cleanup_page(&mut write, 3).await.unwrap(),
+            "the first page leaves the old epoch for a later attempt"
+        );
+        write.commit().await.unwrap();
+
+        let mut write = txn(&store).await;
+        assert!(
+            !index.begin_epoch_cleanup(&mut write).await.unwrap(),
+            "a resumed cleanup does not move the live pointer again"
+        );
+        write.commit().await.unwrap();
+
+        loop {
+            let mut write = txn(&store).await;
+            let done = index.cleanup_page(&mut write, 3).await.unwrap();
+            write.commit().await.unwrap();
+            if done {
+                break;
+            }
+        }
+
+        assert_eq!(count_keys(&store, epoch_prefix(&index, 0)).await, 0);
+        assert_eq!(count_keys(&store, pending_prefix(&index, 0)).await, 0);
+        assert!(count_keys(&store, epoch_prefix(&index, 1)).await >= 1);
+        let mut read = txn(&store).await;
+        let live = KvNodeStore::new(&mut read, COLLECTION, index.description().id, 1);
+        assert!(live.get_node(NodeId(100)).await.unwrap().is_some());
+        read.discard();
+
+        let mut write = txn(&store).await;
+        assert!(
+            index.begin_epoch_cleanup(&mut write).await.unwrap(),
+            "a completed resume can retire the next live epoch"
+        );
+        write.commit().await.unwrap();
+        loop {
+            let mut write = txn(&store).await;
+            let done = index.cleanup_page(&mut write, 3).await.unwrap();
+            write.commit().await.unwrap();
+            if done {
+                break;
+            }
+        }
+        assert_eq!(count_keys(&store, epoch_prefix(&index, 1)).await, 0);
+        assert_eq!(count_keys(&store, pending_prefix(&index, 1)).await, 0);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection.truncate.vector-epoch")]
+fn a_discarded_epoch_switch_leaves_the_live_graph_in_place() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let index = index();
+        let mut write = txn(&store).await;
+        index
+            .save(&mut write, 1, &wide(&[1.0, 0.0, 0.0, 0.0]))
+            .await
+            .unwrap();
+        write.commit().await.unwrap();
+
+        let mut write = txn(&store).await;
+        assert!(index.begin_epoch_cleanup(&mut write).await.unwrap());
+        write.discard();
+
+        let mut write = txn(&store).await;
+        index
+            .save(&mut write, 2, &wide(&[0.0, 1.0, 0.0, 0.0]))
+            .await
+            .unwrap();
+        write.commit().await.unwrap();
+
+        assert!(count_keys(&store, epoch_prefix(&index, 0)).await >= 2);
+        assert_eq!(count_keys(&store, epoch_prefix(&index, 1)).await, 0);
+    })
+    .unwrap();
+}
+
 /// IVF_FLAT's aux keyspace is a second full copy of the corpus, since a list
 /// entry holds the vector rather than a small code, so leaking it on drop
 /// would leak the whole corpus again rather than a handful of centroids.

@@ -299,6 +299,12 @@ pub enum Error {
     #[error("serialization error: {0}")]
     Serialization(String),
 
+    #[error("vector index: {operation}: {source}")]
+    VectorEpochJson {
+        operation: &'static str,
+        source: serde_json::Error,
+    },
+
     #[error("{context}: {source}")]
     CollectionSchemaJson {
         context: String,

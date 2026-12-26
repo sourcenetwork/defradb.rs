@@ -1,50 +1,72 @@
-//! Truncating what a deferred index keeps besides its entries: its position
-//! records and its pending log.
+//! Retiring vector builds and reclaiming orphaned deferred state, one page at a time.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use schema::IndexDescription;
+use storage::corekv::IterOptions;
 
 use super::*;
 use crate::index::pages::{Page, PAGE_ITEMS};
+use crate::index::vector::epoch_cleanup::{self, CleanupPage};
 
 impl crate::database::DB {
-    /// Removes the position records and the pending log of every index
-    /// `collection` ever declared, one page per transaction.
+    /// Cleans every retained definition's indexes without removing surviving documents' work.
     pub(super) async fn truncate_deferred_indexes(
         self: &Arc<Self>,
         collection: &Collection,
     ) -> Result<()> {
         let short_id = collection.resolved_root_id();
-        // The truncated collection's cached definition holds only the indexes
-        // it takes writes for: a retained version can declare an index the
-        // active one dropped, or a build that failed, and either can still
-        // have records. The versions are read after the purge chunks, so an
-        // index the read does not see was defined after them.
-        let txn = self.new_txn(true).await?;
-        let index_ids = {
-            let systemstore = txn.systemstore()?;
-            let versions = crate::definition::loader::get_collections_by_collection_id(
-                &systemstore,
-                collection.collection_id(),
-            )
-            .await?;
-            let mut ids: Vec<u32> = versions
-                .iter()
-                .flat_map(|version| version.indexes.iter())
-                .map(|index| index.id)
-                .collect();
-            ids.sort_unstable();
-            ids.dedup();
-            ids
-        };
-        txn.discard()?;
-        for index_id in index_ids {
+        let indexes = self.indexes_for_cleanup(collection).await?;
+        'indexes: for index in indexes.iter().filter(|index| index.is_vector()) {
+            let mut size = PAGE_ITEMS;
+            loop {
+                let start = self
+                    .run_page(
+                        VectorEpochStartPage {
+                            short_id,
+                            index_id: index.id,
+                            collection: collection.clone(),
+                        },
+                        &mut size,
+                    )
+                    .await?;
+                match start {
+                    EpochStart::Published => {
+                        break;
+                    }
+                    EpochStart::Surviving | EpochStart::Absent => continue 'indexes,
+                    EpochStart::Cleanup => {
+                        while !self
+                            .run_page(
+                                CleanupPage {
+                                    collection: short_id,
+                                    index: index.id,
+                                },
+                                &mut size,
+                            )
+                            .await?
+                        {}
+                    }
+                }
+            }
+            while !self
+                .run_page(
+                    CleanupPage {
+                        collection: short_id,
+                        index: index.id,
+                    },
+                    &mut size,
+                )
+                .await?
+            {}
+        }
+        for index in indexes {
             let (mut size, mut after) = (PAGE_ITEMS, None);
             loop {
                 let page = DeferredPage {
                     short_id,
-                    index_id,
+                    index_id: index.id,
                     after: after.take(),
                     collection: collection.clone(),
                 };
@@ -57,15 +79,32 @@ impl crate::database::DB {
         }
         Ok(())
     }
+
+    async fn indexes_for_cleanup(&self, collection: &Collection) -> Result<Vec<IndexDescription>> {
+        let txn = self.new_txn(true).await?;
+        let versions = {
+            let systemstore = txn.systemstore()?;
+            crate::definition::loader::get_collections_by_collection_id(
+                &systemstore,
+                collection.collection_id(),
+            )
+            .await?
+        };
+        txn.discard()?;
+        let mut indexes: Vec<_> = versions
+            .into_iter()
+            .flat_map(|version| version.indexes)
+            .collect();
+        indexes.sort_by_key(|index| index.id);
+        indexes.dedup_by_key(|index| index.id);
+        Ok(indexes)
+    }
 }
 
-/// One page of position records after `after`, and the log once none is left.
 struct DeferredPage {
     short_id: u32,
     index_id: u32,
     after: Option<Vec<u8>>,
-    /// The collection the documents belong to: each page asks, in its own
-    /// transaction, whether a document still exists.
     collection: Collection,
 }
 
@@ -74,11 +113,7 @@ struct DeferredPage {
 impl Page for DeferredPage {
     type Output = (bool, Option<Vec<u8>>);
 
-    async fn run(
-        &mut self,
-        txn: &mut datastore::BasicTxn,
-        size: usize,
-    ) -> Result<(bool, Option<Vec<u8>>)> {
+    async fn run(&mut self, txn: &mut datastore::BasicTxn, size: usize) -> Result<Self::Output> {
         let (visited, last) = crate::index::deferred::remove_page(
             &txn.datastore(),
             self.short_id,
@@ -89,5 +124,114 @@ impl Page for DeferredPage {
         )
         .await?;
         Ok((visited < size, last))
+    }
+}
+
+enum EpochStart {
+    Published,
+    Cleanup,
+    Surviving,
+    Absent,
+}
+
+struct VectorEpochStartPage {
+    short_id: u32,
+    index_id: u32,
+    collection: Collection,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl Page for VectorEpochStartPage {
+    type Output = EpochStart;
+
+    async fn run(&mut self, txn: &mut datastore::BasicTxn, _size: usize) -> Result<Self::Output> {
+        let mut data = txn.datastore();
+        let options = IterOptions::new()
+            .with_prefix(self.collection.collection_key_prefix())
+            .with_keys_only(true)
+            .with_validation(true);
+        let surviving = {
+            let mut iter = data.iterator(options).await?;
+            let surviving = iter.next().await?.is_some();
+            iter.close().await?;
+            surviving
+        };
+        if data
+            .get(&storage::keys::datastore::vector_epoch_cleanup_key(
+                self.short_id,
+                self.index_id,
+            ))
+            .await?
+            .is_some()
+        {
+            return Ok(EpochStart::Cleanup);
+        }
+        if surviving {
+            return Ok(EpochStart::Surviving);
+        }
+        use storage::keys::datastore::{vector_epoch_prefix, vector_pending_log};
+        let epoch =
+            crate::index::vector::index::read_live_epoch(&data, self.short_id, self.index_id)
+                .await?;
+        let log = vector_pending_log(self.short_id, self.index_id, epoch);
+        let mut present = false;
+        for prefix in [
+            vector_epoch_prefix(self.short_id, self.index_id, epoch),
+            log.entry_prefix().to_vec(),
+        ] {
+            let mut keys = data
+                .iterator(
+                    IterOptions::new()
+                        .with_prefix(prefix)
+                        .with_keys_only(true)
+                        .with_validation(true),
+                )
+                .await?;
+            present = keys.next().await?.is_some();
+            keys.close().await?;
+            if present {
+                break;
+            }
+        }
+        if !present {
+            return Ok(EpochStart::Absent);
+        }
+        if epoch_cleanup::begin(&mut data, self.short_id, self.index_id).await? {
+            Ok(EpochStart::Published)
+        } else {
+            Ok(EpochStart::Cleanup)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.collection.truncate.vector-epoch")]
+    fn a_surviving_document_keeps_the_live_epoch() {
+        workers::block_on(async {
+            let db = Arc::new(crate::DB::from_arc(Arc::new(storage::RegolithStore::in_memory().unwrap())).unwrap());
+            db.add_collection(&RequestContext::ambient(), "type Item { vector: [Float32!] @index(vector: {dimensions: 4, hnsw: {metric: COSINE}}) }").await.unwrap();
+            let collection = db.get_collection("Item").unwrap().unwrap();
+            let short_id = collection.resolved_root_id();
+            let index_id = collection.schema().indexes.iter().find(|i| i.is_vector()).unwrap().id;
+            let mut key = collection.collection_key_prefix();
+            key.extend_from_slice(b"survivor");
+            let txn = db.new_txn(false).await.unwrap();
+            txn.datastore().unwrap().set(&key, b"live").await.unwrap();
+            txn.commit().await.unwrap();
+            let mut size = PAGE_ITEMS;
+            let result = db.run_page(VectorEpochStartPage {short_id,index_id,collection}, &mut size).await.unwrap();
+            assert!(matches!(result,EpochStart::Surviving));
+            let txn = db.new_txn(true).await.unwrap();
+            let data = txn.datastore().unwrap();
+            assert!(data.get(&storage::keys::datastore::vector_live_epoch_key(short_id,index_id)).await.unwrap().is_none());
+            assert!(data.get(&key).await.unwrap().is_some());
+            drop(data);
+            txn.discard().unwrap();
+        }).unwrap();
     }
 }

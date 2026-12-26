@@ -36,6 +36,8 @@ struct Round {
 /// abort it. Whatever they add waits for the next plan.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergePlan {
+    /// The durable build this plan read, independent of graph training state.
+    pub epoch: u32,
     /// Pending inserts to link in, in log order, at most [`MAX_PLAN_PENDING`].
     pub pending: Vec<NodeId>,
     /// For each of `pending`, the position of the last log entry before that
@@ -188,6 +190,7 @@ where
         let threshold = Self::consolidation_threshold(&self.graph_state().await?);
         if !self.aux_at_least(codec::DELETED, threshold).await? {
             return Ok(MergePlan {
+                epoch: self.store().epoch(),
                 pending,
                 before,
                 through,
@@ -217,6 +220,7 @@ where
         // affected node, a deleted entry's replacement, what it was.
         affected.sort();
         Ok(MergePlan {
+            epoch: self.store().epoch(),
             pending,
             before,
             through,
@@ -247,6 +251,9 @@ where
             complete: true,
             ..MergeOutcome::default()
         };
+        if plan.epoch != self.store().epoch() {
+            return Ok(nothing);
+        }
         let Some(trained) = self.trained().await? else {
             return Ok(nothing);
         };
