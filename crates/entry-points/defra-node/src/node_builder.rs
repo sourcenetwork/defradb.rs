@@ -1007,12 +1007,12 @@ impl NodeBuilder {
         let http_config = self.http_config.take();
         // Borrowing the builder across assembly would require the one-shot
         // stream factories to be Sync for the build future to be Send.
-        let node = assemble(
+        let node = Box::pin(assemble(
             move |pool| self.open_store(pool, crdts),
             config,
             workers,
             extras,
-        )
+        ))
         .await?;
         #[cfg(feature = "p2p")]
         let node = if deferred_stream_protocols.is_empty() {

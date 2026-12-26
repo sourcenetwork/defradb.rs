@@ -107,6 +107,10 @@ impl AcpTransport for Home {
                 }
                 .boxed()
             }
+            // The double certifies no term change, so it holds no history.
+            "vera_getTermHistory" | "vera_getTermCertificate" | "vera_getHybridTermCertificate" => {
+                async move { Ok(Value::Null) }.boxed()
+            }
             _ => async move { Err(TransportError::other(method)) }.boxed(),
         }
     }
@@ -401,12 +405,12 @@ async fn a_home_that_changes_history_during_a_read_refuses_the_answer() {
     );
 }
 
-/// An answer at a revision of another term than the one the light client
-/// holds is overtaken: asked again, at most `REVISION_ATTEMPTS` times, and never
-/// counted.
+/// An answer at a revision of a later term the home does not certify is
+/// refused and never counted: Vera takes a home's block only under its term's
+/// certificate.
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
-async fn an_answer_in_another_term_is_asked_again_and_never_counts() {
+async fn an_answer_in_an_uncertified_term_is_refused_and_never_counts() {
     let deployment = TestHome::new(7);
     let fresh = now();
     let configured = history_of(&deployment, 0x0a, &[(0, fresh), (1, fresh), (1, fresh)]);
@@ -416,10 +420,11 @@ async fn an_answer_in_another_term_is_asked_again_and_never_counts() {
 
     let (outcome, asked) = fixture.read_at(revision_of(&configured[2])).await;
     assert!(
-        matches!(outcome, Err(ProviderError::ProofsOvertaken(_))),
+        matches!(&outcome, Err(ProviderError::Unavailable(message))
+            if message.contains("no certificate of term 1")),
         "{outcome:?}"
     );
-    assert_eq!(asked, REVISION_ATTEMPTS);
+    assert_eq!(asked, 1, "a refused answer is not asked again");
 }
 
 /// A proof at an older root in the current term cannot answer a read.
