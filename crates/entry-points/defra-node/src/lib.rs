@@ -218,7 +218,7 @@ pub use start_peer_key::StartPeerKey;
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage::WipeTarget;
 #[cfg(feature = "p2p")]
-pub use stream_protocols::{NodeHandle, StreamContext};
+pub use stream_protocols::{MakeHandler, NodeHandle, StreamContext};
 pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};

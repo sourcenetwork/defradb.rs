@@ -170,12 +170,16 @@ impl StreamHandler for PendingStreamHandler {
     }
 }
 
+/// Builds a stream handler once the serving node is available.
+pub trait MakeHandler: FnOnce(StreamContext) -> Arc<dyn StreamHandler> + Send + 'static {}
+impl<F> MakeHandler for F where F: FnOnce(StreamContext) -> Arc<dyn StreamHandler> + Send + 'static {}
+
 pub(crate) enum BuilderStreamProtocol {
     Ready(StreamRegistration),
     With {
         protocol: StreamProtocol,
         pending: Arc<PendingStreamHandler>,
-        make: Box<dyn FnOnce(StreamContext) -> Arc<dyn StreamHandler> + Send>,
+        make: Box<dyn MakeHandler>,
     },
 }
 
@@ -186,7 +190,7 @@ impl BuilderStreamProtocol {
 
     pub(crate) fn with<F>(protocol: StreamProtocol, make: F) -> Self
     where
-        F: FnOnce(StreamContext) -> Arc<dyn StreamHandler> + Send + 'static,
+        F: MakeHandler,
     {
         Self::With {
             protocol,
@@ -198,7 +202,7 @@ impl BuilderStreamProtocol {
 
 pub(crate) struct DeferredStreamProtocol {
     pending: Arc<PendingStreamHandler>,
-    make: Box<dyn FnOnce(StreamContext) -> Arc<dyn StreamHandler> + Send>,
+    make: Box<dyn MakeHandler>,
 }
 
 impl DeferredStreamProtocol {

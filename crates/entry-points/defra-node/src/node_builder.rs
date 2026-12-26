@@ -818,7 +818,7 @@ impl NodeBuilder {
 
     /// Serve `protocol` with a handler built from [`StreamContext`], once the
     /// node is assembled. The context holds the node weakly and names the
-    /// serving node's peer ID; [`StreamContext::node`] returns a handle to the
+    /// serving node's peer ID; [`crate::StreamContext::node`] returns a handle to the
     /// node's request path while it is live, and `None` after shutdown or
     /// drop. The handler is freed when the node is shut down or dropped, on
     /// a runtime the node owns and on one given with
@@ -830,7 +830,7 @@ impl NodeBuilder {
     ///
     /// `make` runs once, synchronously inside `build` on the caller's thread,
     /// after the P2P endpoint has started and before `build` returns; it may
-    /// call [`StreamContext::node`]. Keep it quick, and do not panic in it: a
+    /// call [`crate::StreamContext::node`]. Keep it quick, and do not panic in it: a
     /// panic unwinds out of `build` and drops the assembled node without
     /// [`Node::shutdown`].
     ///
@@ -842,7 +842,7 @@ impl NodeBuilder {
         make: F,
     ) -> Self
     where
-        F: FnOnce(crate::StreamContext) -> Arc<dyn defra_pinc::StreamHandler> + Send + 'static,
+        F: crate::MakeHandler,
     {
         self.stream_protocols
             .push(crate::stream_protocols::BuilderStreamProtocol::with(
