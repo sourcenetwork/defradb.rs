@@ -22,12 +22,13 @@ impl DbDocFetcher {
 
         // Get the index
         let index = index_manager
-            .read_index(
+            .read_index_for_scan(
                 &datastore,
                 &systemstore,
                 None,
                 &collection,
                 &params.index_name,
+                params.cursor_seek.as_ref(),
             )
             .await
             .map_err(|e| index_read_query_error(e, None))?
@@ -95,6 +96,9 @@ impl DbDocFetcher {
                 }
             }
 
+            iter.close()
+                .await
+                .map_err(|e| index_read_query_error(e.into(), Some("index close error")))?;
             Ok((entries, total_iterated))
         }
 

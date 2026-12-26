@@ -121,12 +121,13 @@ impl LensedAutoCommitFetcher {
         })?;
 
         let index = index_manager
-            .read_index(
+            .read_index_for_scan(
                 &datastore,
                 &systemstore,
                 Some(self.db.lens_store()),
                 &collection,
                 &params.index_name,
+                params.cursor_seek.as_ref(),
             )
             .await
             .map_err(|e| index_read_query_error(e, None))?
@@ -187,6 +188,9 @@ impl LensedAutoCommitFetcher {
                 }
             }
 
+            iter.close()
+                .await
+                .map_err(|e| index_read_query_error(e.into(), Some("index close error")))?;
             Ok((entries, total_iterated))
         }
 

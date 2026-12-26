@@ -838,8 +838,13 @@ impl Writer for NamespaceView {
             .await
     }
 
-    async fn appended(&self, log: &storage::corekv::AppendLog) -> Result<Vec<Vec<u8>>> {
-        self.txn.appended_engine(self.namespace, log).await
+    fn visit_appended(
+        &self,
+        log: &storage::corekv::AppendLog,
+        visit: &mut storage::corekv::traits::AppendVisitor<'_>,
+    ) -> Result<()> {
+        let log = log.prefixed(&[self.namespace.prefix()]);
+        self.txn.txn()?.visit_appended(&log, visit)
     }
 
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> Result<()> {

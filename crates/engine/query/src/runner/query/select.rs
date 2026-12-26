@@ -20,9 +20,10 @@ impl QueryRunner {
     ///
     /// The select plans its indexes from the cached collections, and each index
     /// scan reads in a transaction of its own. A scan that finds a reindex owed
-    /// since the plan answers [`QueryError::IndexOwed`]; the select then runs
-    /// once more planned without indexes, so it scans its collections and reads
-    /// what queries read. A select writes nothing, so running it again is safe.
+    /// since the plan or an oversized deferred overlay answers
+    /// [`QueryError::IndexOwed`]; the select then runs once more planned
+    /// without indexes, so it scans its collections and reads what queries read.
+    /// A select writes nothing, so running it again is safe.
     pub(crate) async fn execute_select_internal(
         &self,
         select: &Select,
@@ -44,7 +45,7 @@ impl QueryRunner {
             .await
         {
             Err(QueryError::IndexOwed(collection)) => {
-                tracing::debug!(%collection, "index owes a reindex since planning; scanning instead");
+                tracing::debug!(%collection, "index has pending work; scanning instead");
                 warnings.truncate(warnings_before);
                 let unindexed = super::super::fetcher::FetcherWrapper::without_indexes(fetcher);
                 self.execute_select_attempt(select, &unindexed, caller_identity, warnings)

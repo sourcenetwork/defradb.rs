@@ -13,7 +13,7 @@ default = ["native", "wasmtime-runtime", "machine-code", "car-backup"]
 native = ["acp/native", "embedding-http"]
 embedding-http = ["inputs/embedding-http"]
 # Portable block archives (CAR export, import and offline verification).
-car-backup = ["dep:car", "dep:age", "dep:nuclei", "dep:tempfile"]
+car-backup = ["dep:car", "dep:age", "dep:nuclei"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
 # Compile hot queries to machine code. Default-on; without it they run vectorized.
 machine-code = ["query/machine-code"]
@@ -121,7 +121,7 @@ nuclei = { workspace = true, optional = true }
 # The scratch files an incremental export spools a parent chain to, and a
 # compaction spools blocks to (`defra.backup.car.incremental`,
 # `defra.backup.car.compact`).
-tempfile = { version = "3", optional = true }
+tempfile = "3"
 # Encrypting a backup file, and reading one back
 # (`defra.backup.car.encrypt`).
 age = { workspace = true, optional = true }

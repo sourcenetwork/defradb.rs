@@ -246,6 +246,18 @@ pub enum Error {
         source: Box<Error>,
     },
 
+    /// A deferred index owes more documents than a read overlay may resolve.
+    /// The read falls back to the collection so its cost stays bounded.
+    #[error(
+        "deferred index overlay for collection '{collection}' has {count} owed documents, \
+         above the limit of {limit}"
+    )]
+    DeferredIndexOverlayOutgrown {
+        collection: String,
+        count: usize,
+        limit: usize,
+    },
+
     #[error("document {doc}: {source}")]
     DeferredDrainDocument { doc: String, source: Box<Error> },
 
@@ -711,6 +723,9 @@ where
 {
     match error {
         Error::QueryBoundary(source) => source,
+        Error::DeferredIndexOverlayOutgrown { collection, .. } => {
+            query::error::QueryError::IndexOwed(collection)
+        }
         Error::Storage(storage::Error::VectorPendingLimit(message))
         | Error::SeArtifactStorage(storage::Error::VectorPendingLimit(message))
         | Error::Datastore(datastore::Error::Storage(storage::Error::VectorPendingLimit(

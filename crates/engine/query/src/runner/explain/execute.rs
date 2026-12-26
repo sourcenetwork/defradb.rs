@@ -185,6 +185,35 @@ impl QueryRunner {
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<(JsonValue, usize, u64)> {
+        let before = warnings.len();
+        match self
+            .execute_metrics_attempt(
+                select,
+                collection.clone(),
+                fetcher,
+                caller_identity.clone(),
+                warnings,
+            )
+            .await
+        {
+            Err(QueryError::IndexOwed(_)) => {
+                warnings.truncate(before);
+                let scan = FetcherWrapper::without_indexes(fetcher);
+                self.execute_metrics_attempt(select, collection, &scan, caller_identity, warnings)
+                    .await
+            }
+            outcome => outcome,
+        }
+    }
+
+    async fn execute_metrics_attempt(
+        &self,
+        select: &Select,
+        collection: Option<Arc<CollectionVersion>>,
+        fetcher: &dyn DocFetcher,
+        caller_identity: Option<Did>,
+        warnings: &mut Vec<GqlWarning>,
+    ) -> Result<(JsonValue, usize, u64)> {
         let Some(collection) = collection else {
             // Actually execute the commits query to get real metrics
             let results = self

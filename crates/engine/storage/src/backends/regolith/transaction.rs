@@ -347,12 +347,16 @@ impl Writer for RegolithTxn {
     }
 
     /// A read-only transaction appends nothing, so it has none.
-    async fn appended(&self, log: &crate::corekv::AppendLog) -> Result<Vec<Vec<u8>>> {
+    fn visit_appended(
+        &self,
+        log: &crate::corekv::AppendLog,
+        visit: &mut crate::corekv::traits::AppendVisitor<'_>,
+    ) -> Result<()> {
         let layout: Arc<dyn regolith::LogLayout> = log.keys().clone();
-        match self.handle()?.as_ref() {
-            Handle::Writable(txn) => Ok(txn.appended(&layout)),
-            Handle::ReadOnly(_) => Ok(Vec::new()),
+        if let Handle::Writable(txn) = self.handle()?.as_ref() {
+            txn.with_appended(&layout, visit);
         }
+        Ok(())
     }
 
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> Result<()> {

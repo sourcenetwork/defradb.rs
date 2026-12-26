@@ -23,6 +23,7 @@ use storage::index::FullTextIndex;
 mod deferred;
 mod index_type;
 mod live;
+mod live_keys;
 mod read;
 mod rebuild;
 mod unique;

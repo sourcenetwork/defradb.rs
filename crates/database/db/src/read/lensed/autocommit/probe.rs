@@ -55,7 +55,7 @@ impl LensedAutoCommitFetcher {
             )
             .await
             .map(Some),
-            Ok(None) => Ok(None),
+            Ok(None) | Err(crate::Error::DeferredIndexOverlayOutgrown { .. }) => Ok(None),
             Err(e) => Err(e),
         };
         let _ = txn.discard();
