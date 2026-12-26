@@ -14,12 +14,12 @@ use storage::corekv::{IterOptions, Iterator as _, Store};
 
 use crate::common::fixture::make_test_db_with_bus;
 
-const SDL: &str = "type Recording { title: String audio: Blob }";
+pub(crate) const SDL: &str = "type Recording { title: String audio: Blob }";
 /// Past the inline limit, so the value is cut.
-const LARGE: usize = 200 * 1024;
+pub(crate) const LARGE: usize = 200 * 1024;
 
 /// `len` deterministic, varied bytes, so the cutter finds boundaries in them.
-fn bytes(len: usize) -> Vec<u8> {
+pub(crate) fn bytes(len: usize) -> Vec<u8> {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     (0..len)
         .map(|_| {
@@ -53,7 +53,7 @@ async fn node(cap: u64) -> (Arc<DB>, Arc<dyn QueryExecutor>) {
 }
 
 /// The data and the error messages `request` answers.
-async fn run(executor: &dyn QueryExecutor, request: &str) -> (Value, Vec<String>) {
+pub(crate) async fn run(executor: &dyn QueryExecutor, request: &str) -> (Value, Vec<String>) {
     let response = executor
         .execute_prepared(QueryRequest::new(request), None)
         .await;
@@ -91,7 +91,7 @@ async fn drop_keys(db: &Arc<DB>, prefix: &[u8]) -> usize {
     keys.len()
 }
 
-fn decoded(value: &Value) -> Vec<u8> {
+pub(crate) fn decoded(value: &Value) -> Vec<u8> {
     STANDARD
         .decode(value.as_str().expect("bytes answer a string"))
         .unwrap()
@@ -317,7 +317,11 @@ async fn related_node(cap: u64) -> (Arc<DB>, Arc<dyn QueryExecutor>) {
     (db, runner)
 }
 
-async fn add_recording(executor: &dyn QueryExecutor, title: &str, audio: &[u8]) -> String {
+pub(crate) async fn add_recording(
+    executor: &dyn QueryExecutor,
+    title: &str,
+    audio: &[u8],
+) -> String {
     let request = format!(
         r#"mutation {{ add_Recording(input: {{title: "{title}", audio: "{}"}}) {{ _docID }} }}"#,
         STANDARD.encode(audio)
@@ -549,7 +553,7 @@ fn a_json_object_shaped_like_a_placeholder_comes_back_unchanged() {
 }
 
 /// The list root of `doc_id`'s `audio` value, from its ownership record.
-async fn owned_root(db: &Arc<DB>, doc_id: &str) -> defra_core::ListRoot {
+pub(crate) async fn owned_root(db: &Arc<DB>, doc_id: &str) -> defra_core::ListRoot {
     let prefix = b"s/blob/owner/".to_vec();
     let txn = db.store().new_txn(false).await.unwrap();
     let mut keys = Vec::new();
@@ -672,7 +676,7 @@ fn a_piece_fetched_for_one_document_is_not_anothers() {
 }
 
 /// The ownership record of `doc_id`, for every root, is deleted.
-async fn disown(db: &Arc<DB>, doc_id: &str) -> usize {
+pub(crate) async fn disown(db: &Arc<DB>, doc_id: &str) -> usize {
     let mut txn = db.store().new_txn(false).await.unwrap();
     let mut keys = Vec::new();
     {

@@ -165,7 +165,7 @@ impl QueryRunner {
             while plan.next().await? {
                 let mut json =
                     plan::doc_to_json_with_refusals(plan.take_value(), &mapping, refusals)?;
-                crate::document::fill(&mut json, fetcher, refusals).await;
+                crate::document::fill(&mut json, fetcher, self.piece_inputs(), refusals).await;
                 results.push(json)?;
             }
 

@@ -9,7 +9,10 @@ use regolith::sync::Lazy;
 use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
-use crate::fetcher::{BlobReadError, BlobRequest, BlobSource, DocFetcher};
+use crate::fetcher::{
+    BlobFetch, BlobFetched, BlobMissing, BlobReadError, BlobRequest, BlobSource, DocFetcher,
+};
+use crate::prepared::PreparedInputMemo;
 
 /// A key user JSON cannot carry, so nobody can forge a placeholder.
 pub(crate) static TOKEN: Lazy<String> = Lazy::new(|| {
@@ -71,6 +74,7 @@ pub(crate) fn slice_of(value: &JsonValue, start: u64, end: u64) -> Option<JsonVa
 pub(crate) async fn fill(
     row: &mut JsonValue,
     fetcher: &dyn DocFetcher,
+    inputs: Option<&PreparedInputMemo>,
     refusals: &mut Vec<QueryError>,
 ) {
     let mut answered: RapidHashMap<(String, String, bool, u64, u64), JsonValue> =
@@ -96,17 +100,7 @@ pub(crate) async fn fill(
             *value = answer.clone();
             continue;
         }
-        match read_bytes(
-            fetcher,
-            &deferred.doc_id,
-            &deferred.source,
-            deferred.sealed,
-            deferred.start,
-            deferred.end,
-            &deferred.field,
-        )
-        .await
-        {
+        match read_bytes(fetcher, &deferred, inputs).await {
             Ok(answer) => {
                 answered.insert(key, answer.clone());
                 *value = answer;
@@ -137,51 +131,65 @@ fn parse(value: &JsonValue) -> Option<Deferred> {
 
 async fn read_bytes(
     fetcher: &dyn DocFetcher,
-    doc_id: &str,
-    source: &str,
-    sealed: bool,
-    start: u64,
-    end: u64,
-    field: &str,
+    deferred: &Deferred,
+    inputs: Option<&PreparedInputMemo>,
 ) -> Result<JsonValue> {
     let refused = |source: storage::Error| QueryError::BlobPieceRead {
-        field: field.to_string(),
+        field: deferred.field.clone(),
         source,
     };
-    let source = if sealed {
-        let seal = source
-            .parse::<defra_core::SealRef>()
-            .map_err(|error| refused(storage::Error::Other(error.to_string())))?;
-        BlobSource::Sealed(seal)
-    } else {
-        let cid: cid::Cid = source
-            .parse()
-            .map_err(|error: cid::Error| refused(storage::Error::from(error)))?;
-        let list = defra_core::ListRoot::from_cid(&cid).map_err(|_| {
-            refused(storage::stores::piece_store::PieceStore::not_list_error(
-                &cid,
-            ))
-        })?;
-        BlobSource::Clear(list)
-    };
+    let source = BlobSource::parse(&deferred.source, deferred.sealed).map_err(refused)?;
     let request = BlobRequest {
-        doc_id: doc_id.to_string(),
+        doc_id: deferred.doc_id.clone(),
         source,
-        offset: start,
-        len: end - start,
+        offset: deferred.start,
+        len: deferred.end - deferred.start,
     };
     let bytes = fetcher
         .blob_bytes(&request)
         .await
         .map_err(|error| match error {
-            BlobReadError::NotHere(_) => QueryError::BlobNotLocal {
-                field: field.to_string(),
-            },
+            BlobReadError::NotHere(missing) => not_here(deferred, missing, inputs),
             BlobReadError::Storage(source) => refused(source),
         })?;
     Ok(JsonValue::String(
         base64::engine::general_purpose::STANDARD.encode(&bytes),
     ))
+}
+
+/// The refusal for missing bytes, or the request for them when this attempt can
+/// run again.
+fn not_here(
+    deferred: &Deferred,
+    missing: BlobMissing,
+    inputs: Option<&PreparedInputMemo>,
+) -> QueryError {
+    let refused = |version| QueryError::BlobNotLocal {
+        field: deferred.field.clone(),
+        version,
+    };
+    let Some(inputs) = inputs else {
+        return refused(None);
+    };
+    let request = BlobFetch {
+        doc_id: deferred.doc_id.clone(),
+        field: deferred.field.clone(),
+        source: deferred.source.clone(),
+        sealed: deferred.sealed,
+        offset: deferred.start,
+        len: deferred.end - deferred.start,
+        missing,
+    }
+    .request();
+    let Some(answer) = inputs.get_or_want(&request) else {
+        return QueryError::NeedsInput(request);
+    };
+    match serde_json::from_slice(&answer) {
+        Ok(BlobFetched::Unavailable { version }) => refused(version),
+        // Brought, and gone again before this attempt read it.
+        Ok(BlobFetched::Here) => refused(None),
+        Err(error) => QueryError::execution(format!("invalid answer to a Blob fetch: {error}")),
+    }
 }
 
 #[cfg(test)]

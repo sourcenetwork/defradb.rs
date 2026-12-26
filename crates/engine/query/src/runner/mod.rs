@@ -96,8 +96,8 @@ use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, Transaction
 
 // Re-export for backwards compatibility
 pub use crate::fetcher::{
-    BlobMissing, BlobReadError, BlobRequest, BlobSource, DocFetcher, FetchByIdsResult,
-    IndexScanResult,
+    BlobFetch, BlobFetched, BlobMissing, BlobReadError, BlobRequest, BlobSource, DocFetcher,
+    FetchByIdsResult, IndexScanResult,
 };
 
 struct NoOpDocumentAcp;
@@ -206,8 +206,11 @@ pub struct QueryRunner {
     /// replicators (Go semantics). `None` means searchable encryption is off,
     /// so `encrypted_<Collection>` does not exist, as in Go.
     pub(crate) se_transport: Option<Arc<dyn SeQueryTransport>>,
-    /// App read validator, checked after ACP on every read path.
     pub(crate) retry_inputs: Option<crate::prepared::PreparedInputMemo>,
+    /// The memo a read of missing Blob pieces asks through. Set only where the
+    /// request runs again once the pieces are here.
+    pub(crate) piece_inputs: Option<crate::prepared::PreparedInputMemo>,
+    /// App read validator, checked after ACP on every read path.
     pub(crate) read_validator: Option<Arc<dyn crate::access_hooks::ReadValidator>>,
     /// App write validator, checked before ACP on every mutation.
     pub(crate) write_validator: Option<Arc<dyn crate::access_hooks::WriteValidator>>,
@@ -279,6 +282,7 @@ impl QueryRunner {
             read_validator: None,
             write_validator: None,
             retry_inputs: None,
+            piece_inputs: None,
             #[cfg(feature = "testing")]
             plan_ready: None,
             se_transport: None,
@@ -597,6 +601,10 @@ impl QueryRunner {
     ) -> Option<crate::access_hooks::AppReadCheck> {
         crate::access_hooks::AppReadCheck::bind(self.read_validator.as_ref(), identity, collection)
             .map(|check| check.with_retry_inputs(self.retry_inputs.clone()))
+    }
+
+    pub(crate) fn piece_inputs(&self) -> Option<&crate::prepared::PreparedInputMemo> {
+        self.piece_inputs.as_ref().or(self.retry_inputs.as_ref())
     }
 
     /// Set the searchable-encryption remote query transport.

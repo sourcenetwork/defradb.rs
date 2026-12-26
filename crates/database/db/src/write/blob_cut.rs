@@ -119,6 +119,7 @@ pub(crate) async fn cut_blobs(
                         query::fetcher::BlobReadError::NotHere(_) => {
                             query::error::QueryError::BlobNotLocal {
                                 field: format!("{}.{}", collection.schema().name, field.name),
+                                version: None,
                             }
                         }
                         query::fetcher::BlobReadError::Storage(error) => {

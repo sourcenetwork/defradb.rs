@@ -2,11 +2,21 @@
 
 use std::ops::Range;
 
+use async_trait::async_trait;
 use pieces::{ListRoot, PieceList};
-use query::fetcher::{BlobMissing, BlobReadError, BlobRequest};
+use query::fetcher::{BlobFetch, BlobFetched, BlobMissing, BlobReadError, BlobRequest};
+use storage::corekv::MaybeSendSync;
 use storage::stores::piece_store::{places_under, PieceStore};
 
 use crate::DB;
+
+/// Brings the pieces a read found missing, from wherever the node can get them.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait BlobSupply: MaybeSendSync {
+    /// Stores what `wanted` lacks, recorded as its document's.
+    async fn bring(&self, wanted: &BlobFetch) -> BlobFetched;
+}
 
 /// Whether `doc_id` owns the pieces of `root` here.
 async fn owns(

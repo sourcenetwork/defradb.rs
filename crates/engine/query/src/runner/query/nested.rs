@@ -213,7 +213,7 @@ impl QueryRunner {
         // Row by row, so the memory budget stops the read before every value is loaded.
         let mut checked = crate::limits::ResultRows::new(self.context().result_memory_bytes());
         for mut row in results {
-            crate::document::fill(&mut row, fetcher, refusals).await;
+            crate::document::fill(&mut row, fetcher, self.piece_inputs(), refusals).await;
             checked.push(row)?;
         }
         let results = checked.into_rows();

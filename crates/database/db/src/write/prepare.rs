@@ -458,6 +458,16 @@ pub(crate) async fn resolve_input(
             };
             Ok(std::sync::Arc::from(allocated.to_be_bytes().as_slice()))
         }
+        query::prepared::PreparedInputKind::BlobPieces => {
+            let wanted = query::fetcher::BlobFetch::from_request(request)?;
+            let fetched = match db.blob_supply() {
+                Some(supply) => supply.bring(&wanted).await,
+                None => query::fetcher::BlobFetched::Unavailable { version: None },
+            };
+            let answer = serde_json::to_vec(&fetched)
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+            Ok(Arc::from(answer))
+        }
         kind => Err(query::error::QueryError::execution(format!(
             "prepared {kind:?} input resolution is not available"
         ))),

@@ -5,6 +5,14 @@ use thiserror::Error;
 /// Result type alias for query operations
 pub type Result<T> = std::result::Result<T, QueryError>;
 
+/// The `, Version: <v>` suffix of a refusal, when it names a commit.
+fn named_version(version: &Option<String>) -> String {
+    match version {
+        Some(version) => format!(", Version: {version}"),
+        None => String::new(),
+    }
+}
+
 /// Error type for transaction operations.
 ///
 /// This provides structured errors for transaction lifecycle operations
@@ -263,8 +271,11 @@ pub enum QueryError {
     #[error("cut blob: {0}")]
     BlobCut(#[source] pieces::Error),
 
-    #[error("not available offline. Field: {field}")]
-    BlobNotLocal { field: String },
+    #[error("not available offline. Field: {field}{}", named_version(.version))]
+    BlobNotLocal {
+        field: String,
+        version: Option<String>,
+    },
 
     #[error("reading bytes from pieces failed. Field: {field}: {source}")]
     BlobPieceRead {
