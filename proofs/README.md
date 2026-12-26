@@ -345,6 +345,22 @@ reconnect, or honor the stepped-back deadline.
 `RetrySchedule.Delivery` proves the restart's arithmetic in Lean. Time is
 abstract and which marker a bounded pass reaches first is out of scope.
 
+## Pinc dependency
+
+DefraDB patches `pinc` 0.1.0 via `vendor/pinc` to add `Identity::from_seed_alg`.
+These upstream proofs are pinned to the base revision in `vendor/pinc/.cargo_vcs_info.json`,
+not a proof of the local patch:
+[`Handshake.tla`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/Handshake.tla)
+with `Handshake_xbroken.cfg`, `Handshake_pskleak.cfg` and
+`Handshake_bothbroken.cfg`, [`TraceHandshake.tla`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/TraceHandshake.tla),
+[`CryptoIdentity.tla`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/tla/CryptoIdentity.tla),
+and [`HandshakeHybrid.lean`](https://github.com/sourcenetwork/pinc/blob/21e83b64b877ef3ee2489629b4827963a91b5316/proofs/lean/Pinc/HandshakeHybrid.lean).
+`PincHybridIdentity.tla` and `PincHybridIdentity.lean` therefore model
+DefraDB's checks around `pinc_crypto::verify_node` and `NodeId::matches`: exact
+lengths, mismatch-first binding, both hybrid signature halves, the `04.` plus
+64-hex node-id text, and legacy local-link/proof acceptance. Cryptographic
+primitive soundness and the pinned pinc handshake remain upstream boundaries.
+
 The adapter-owned `Ssi.tla` and `SsiRange.tla` families and their eight TLC
 configurations are retired. They modeled the removed `ConflictTracker`, including
 its old document-scan carve-out. The real point-read write-skew regression remains
