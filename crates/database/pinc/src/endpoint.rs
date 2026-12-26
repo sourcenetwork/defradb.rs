@@ -27,7 +27,7 @@ use p2p::transport::{MessageId, PeerAddr, PeerConnectionInfo, PeerId, TransportE
 
 use super::addr::{advertised, node_id, node_to_peer_id, socket_addrs};
 use super::admission::Allowlist;
-use super::admission_probe::{confirm_serving, AdmissionCheck};
+use super::admission_probe::{confirm_serving, AdmissionCheck, Unconnected};
 use super::carrier_stream::CarrierStream;
 use super::command::{Command, Reply};
 use super::config::PincEndpointConfig;
@@ -742,7 +742,7 @@ where
         self: &Rc<Self>,
         peer: &NodeId,
         direct: Vec<SocketAddr>,
-    ) -> Result<Connection<H>> {
+    ) -> std::result::Result<Connection<H>, Unconnected> {
         self.connection_checked(peer, direct, AdmissionCheck::Answered)
             .await
     }
@@ -752,19 +752,21 @@ where
         peer: &NodeId,
         direct: Vec<SocketAddr>,
         check: AdmissionCheck,
-    ) -> Result<Connection<H>> {
+    ) -> std::result::Result<Connection<H>, Unconnected> {
         if !self.gate.may_dial(peer) {
-            return Err(Error::Transport(format!(
+            return Err(Unconnected::Here(Error::Transport(format!(
                 "peer {} was explicitly disconnected",
                 node_to_peer_id(peer)
-            )));
+            ))));
         }
         if let Some(connection) = self.link(peer) {
             if matches!(check, AdmissionCheck::Serving) {
                 // A failed probe never closes a held link: the peer's refusal
                 // already ended it, and any other failure says nothing
                 // against a link already carrying traffic.
-                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await?;
+                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str())
+                    .await
+                    .map_err(Unconnected::There)?;
             }
             return Ok(connection);
         }
@@ -785,17 +787,16 @@ where
         };
         let connection = p2p::rt::time::timeout(CONNECT_TIMEOUT, dial)
             .await
-            .map_err(|_| Error::ConnectionTimeout(node_to_peer_id(peer).to_string()))?
-            .map_err(|error| match check {
-                AdmissionCheck::Serving => super::admission_probe::dial_error(error),
-                AdmissionCheck::Answered => pinc_error("dial", error),
-            })?;
+            .map_err(|_| {
+                Unconnected::There(Error::ConnectionTimeout(node_to_peer_id(peer).to_string()))
+            })?
+            .map_err(|error| Unconnected::of_dial(error, check))?;
         if matches!(check, AdmissionCheck::Serving) {
             if let Err(error) =
                 confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await
             {
                 connection.close(0).await;
-                return Err(error);
+                return Err(Unconnected::There(error));
             }
         }
         self.connected(connection.clone()).await;
@@ -825,7 +826,7 @@ where
                 reply,
             } => {
                 let opener = Rc::clone(&self);
-                self.run_or_busy(reply, async move {
+                self.run_or_busy(reply, super::Error::EndpointBusy, async move {
                     opener
                         .open_protocol_stream(&peer_id, addrs, protocol, request)
                         .await
@@ -838,7 +839,8 @@ where
                 reply,
             } => {
                 let dialer = Rc::clone(&self);
-                self.run_or_busy(reply, async move {
+                let busy = Error::Transport("the pinc endpoint is busy".to_owned());
+                self.run_or_busy(reply, busy, async move {
                     let peer = node_id(&peer_id)?;
                     if explicit {
                         if dialer.gate.lift(&peer) {
@@ -1053,12 +1055,12 @@ where
         }
     }
 
-    /// Run `work` as a task and answer `reply` with its result, or answer
-    /// busy when there is no room for the task.
-    fn run_or_busy<T, E, F>(&self, reply: oneshot::Sender<PincResult<T, E>>, work: F)
+    /// Run `work` as a task and answer `reply` with its result, or with `busy`
+    /// when there is no room for the task.
+    fn run_or_busy<T, E, F>(&self, reply: oneshot::Sender<PincResult<T, E>>, busy: E, work: F)
     where
         T: 'static,
-        E: From<Error> + 'static,
+        E: 'static,
         F: Future<Output = PincResult<T, E>> + 'static,
     {
         let reply = Rc::new(Cell::new(Some(reply)));
@@ -1071,10 +1073,7 @@ where
         });
         if spawned.is_none() {
             if let Some(reply) = reply.take() {
-                let _ = reply.send(Err(Error::Transport(
-                    "the pinc endpoint is busy".to_owned(),
-                )
-                .into()));
+                let _ = reply.send(Err(busy));
             }
         }
     }

@@ -58,7 +58,10 @@ pub fn parse_public_peer_addr(addr: &str) -> Result<(PeerId, Vec<PeerAddr>)> {
 
 pub fn parse_node_addr(addr: &str) -> Result<NodeAddr> {
     let trimmed = addr.trim();
-    let text = trimmed.strip_prefix(SCHEME).unwrap_or(trimmed);
+    let text = match trimmed.get(..SCHEME.len()) {
+        Some(scheme) if scheme.eq_ignore_ascii_case(SCHEME) => &trimmed[SCHEME.len()..],
+        _ => trimmed,
+    };
     if text.is_empty() {
         return Err(Error::EmptyAddress);
     }

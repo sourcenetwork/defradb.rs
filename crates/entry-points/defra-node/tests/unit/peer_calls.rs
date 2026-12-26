@@ -580,7 +580,7 @@ fn a_call_without_an_answer_says_what_became_of_a_write() {
             };
             assert_eq!(refusal, Failure::new(503, "node is shutting down"));
             target.shutdown().await.unwrap();
-            no_answer(&client, query::txn::WriteOutcome::Aborted).await;
+            unreachable(&client).await;
             caller.shutdown().await.unwrap();
         })
         .unwrap()
@@ -649,11 +649,13 @@ fn a_token_past_its_end_begins_no_transaction() {
         .unwrap()
 }
 
-async fn no_answer(client: &RpcClient, of_write: query::txn::WriteOutcome) {
+/// A peer that is gone is never reached: a write is ruled out, a read has no
+/// outcome.
+async fn unreachable(client: &RpcClient) {
     for (query, outcome) in [
         (
             "mutation { add_Users(input: []) { _docID } }",
-            Some(of_write),
+            Some(query::txn::WriteOutcome::Aborted),
         ),
         ("query { __typename }", None),
     ] {
@@ -662,10 +664,10 @@ async fn no_answer(client: &RpcClient, of_write: query::txn::WriteOutcome) {
             .await
             .unwrap_err();
         assert!(
-            matches!(&error, CallError::NoAnswer { outcome: found, .. } if *found == outcome),
+            matches!(&error, CallError::Unreachable { outcome: found, .. } if *found == outcome),
             "{error:?}"
         );
-        assert!(error.to_string().starts_with("no answer from peer "));
+        assert!(error.to_string().starts_with("could not reach peer "));
     }
 }
 

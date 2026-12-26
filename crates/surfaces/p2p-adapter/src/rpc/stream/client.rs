@@ -7,13 +7,13 @@
     )
 )]
 
-use defra_pinc::{DefraProtocol, ProtocolSendStream, RESET_BUSY};
+use defra_pinc::{DefraProtocol, ProtocolSendStream};
 use query::executor::QueryRequest;
 
 use super::StreamOperation;
 use crate::rpc::assembly::{Pieces, TooLong};
-use crate::rpc::client::{is_reset, CallError, RpcClient};
-use crate::rpc::frame::{self, Call, Reply, VERSION};
+use crate::rpc::client::{CallError, RpcClient};
+use crate::rpc::frame::{self, Call, FrameError, Reply, VERSION};
 
 /// One item of an open stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,12 +76,20 @@ impl RpcClient {
                 body,
             )
             .await
-            .map_err(|error| match error {
-                error if is_reset(&error, RESET_BUSY) => self.busy(),
-                error => self.no_answer(error, None),
-            })?;
+            .map_err(|error| self.open_failed(error, false, None))?;
         let mut replies = frame::Reader::new(recv);
-        match replies.read().await {
+        let read = replies.read().await;
+        self.opened(send, replies, read)
+    }
+
+    /// What the peer's first reply to an opened subscription comes to.
+    fn opened(
+        &self,
+        send: ProtocolSendStream,
+        replies: frame::Reader,
+        read: Result<Reply, FrameError>,
+    ) -> Result<RpcSubscription, CallError> {
+        match read {
             Ok(Reply::Ready) => Ok(RpcSubscription {
                 peer: self.peer.to_string(),
                 streams: Some((send, replies)),
@@ -91,7 +99,7 @@ impl RpcClient {
             }),
             Ok(Reply::Error(failure)) => Err(CallError::Refused(failure)),
             Ok(_) => Err(self.no_answer("a malformed message", None)),
-            Err(error) => Err(self.lost(error, false)),
+            Err(error) => Err(self.lost_reading(error, false, false, &replies)),
         }
     }
 }
@@ -264,6 +272,48 @@ mod tests {
                 other => panic!("{other:?}"),
             }
             assert!(stream.next().await.is_none(), "the stream went on");
+        });
+        run.unwrap();
+    }
+
+    /// A subscription whose peer reset the stream for want of a place, after
+    /// part of a message, was not refused for want of one: it says what the
+    /// peer already did.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.lost_answer")]
+    fn a_subscription_reset_after_part_of_a_message_is_no_refusal() {
+        use crate::rpc::client::refusal_tests::reader_holding;
+        use crate::rpc::client::tests::hearing;
+        let run = edge::testing::edge().block_on(async {
+            let client = hearing(DefraProtocol::RpcStream, Vec::new(), 64).await;
+            let busy = || {
+                FrameError::Stream(defra_pinc::Error::StreamReset {
+                    code: defra_pinc::RESET_BUSY,
+                    source: pinc::Error::new(
+                        pinc::ErrorKind::Reset(defra_pinc::RESET_BUSY),
+                        "reset",
+                    ),
+                })
+            };
+            for (bytes, is_busy) in [(&[0, 0, 0, 9][..], false), (&[][..], true)] {
+                let (send, _) = client
+                    .transport
+                    .open_defra_stream(
+                        &client.peer,
+                        client.addrs.clone(),
+                        DefraProtocol::RpcStream,
+                        vec![1],
+                    )
+                    .await
+                    .unwrap();
+                let replies = reader_holding(bytes).await;
+                let error = client.opened(send, replies, Err(busy())).err().unwrap();
+                assert_eq!(
+                    matches!(error, CallError::Busy { .. }),
+                    is_busy,
+                    "{error:?}"
+                );
+            }
         });
         run.unwrap();
     }
