@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use defra_core::{KeyId, PieceKey, SealRef};
-use pieces::{ListRoot, PieceHash, PieceList};
+use pieces::{ListRoot, PieceHash, PieceList, ValueId};
 use rapidhash::RapidHashSet;
 use thiserror::Error;
 
@@ -22,7 +22,7 @@ use crate::corekv::{
     RetryTxn, Store, Txn,
 };
 use crate::dyn_store::DynStore;
-use crate::keys::PieceHeldKey;
+use crate::keys::{BlobUploadKey, PieceHeldKey};
 use crate::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, decode_whole, encode_whole, place, LayoutError, Placement, CAP,
@@ -218,13 +218,25 @@ impl PieceStore {
     /// [`Self::put_list`] for a list fetched for `doc_id`, recorded as that document's.
     pub async fn put_list_for(&self, doc_id: &str, list: &PieceList) -> crate::Result<ListRoot> {
         let record = held_key(PieceHeldKey::list(&list.root_cid().to_string(), doc_id));
-        self.write_list(list, Some(record)).await
+        self.write_list(list, Some((record, Vec::new()))).await
+    }
+
+    /// [`Self::put_list`] for a value `uploader` sent, recorded so that writer may name it.
+    pub async fn put_list_uploaded(
+        &self,
+        uploader: &str,
+        id: ValueId,
+        list: &PieceList,
+    ) -> crate::Result<ListRoot> {
+        let record = held_key(BlobUploadKey::bytes_for(&id.to_cid().to_string(), uploader));
+        self.write_list(list, Some((record, list.root_cid().to_bytes())))
+            .await
     }
 
     async fn write_list(
         &self,
         list: &PieceList,
-        record: Option<Vec<u8>>,
+        record: Option<(Vec<u8>, Vec<u8>)>,
     ) -> crate::Result<ListRoot> {
         let root = list.root();
         let attempt = Box::new(PutList {
@@ -593,8 +605,9 @@ fn verify(hash: PieceHash, bytes: &[u8]) -> PieceResult<()> {
 struct PutList {
     key: Vec<u8>,
     bytes: Vec<u8>,
-    /// The raw key recording the list as fetched for a document, if any.
-    record: Option<Vec<u8>>,
+    /// The raw key and the value recording the list as fetched for a document or
+    /// uploaded by an identity, if any.
+    record: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 impl RetryAttemptFn for PutList {
@@ -603,8 +616,8 @@ impl RetryAttemptFn for PutList {
             if !txn.has(&self.key).await? {
                 txn.set(&self.key, &self.bytes).await?;
             }
-            if let Some(record) = &self.record {
-                txn.set(record, &[]).await?;
+            if let Some((key, value)) = &self.record {
+                txn.set(key, value).await?;
             }
             Ok(Box::new(()) as RetryAttemptValue)
         })

@@ -47,15 +47,28 @@ impl BlobWriter {
         Ok(())
     }
 
+    /// Ends the value and stores its list, recording that whoever uploaded it
+    /// sent it so that writer may name it.
+    pub async fn finish_upload(self, uploader: &str) -> crate::error::Result<WrittenBlob> {
+        self.end(Some(uploader)).await
+    }
+
     /// Ends the value and stores its list.
-    pub async fn finish(mut self) -> crate::error::Result<WrittenBlob> {
+    pub async fn finish(self) -> crate::error::Result<WrittenBlob> {
+        self.end(None).await
+    }
+
+    async fn end(mut self, uploader: Option<&str>) -> crate::error::Result<WrittenBlob> {
         self.store_closed().await?;
         let (id, _, list, mut closed) = self
             .writer
             .finish_with_sink()
             .map_err(|error| crate::error::Error::Query(QueryError::BlobCut(error)))?;
         store_all(&self.store, &mut closed).await?;
-        let root = self.store.put_list(&list).await?;
+        let root = match uploader {
+            Some(uploader) => self.store.put_list_uploaded(uploader, id, &list).await?,
+            None => self.store.put_list(&list).await?,
+        };
         Ok(WrittenBlob { id, root })
     }
 

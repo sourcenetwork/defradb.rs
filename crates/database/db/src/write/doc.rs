@@ -386,6 +386,8 @@ impl DocMutator for DbDocMutator {
 
         let inputs = Some(&self.prepared_inputs);
         pipeline::embed(&self.db, &collection, &mut doc, inputs).await?;
+        crate::write::blob_claim::claim_blobs(&self.db, &collection, &mut doc, context, None)
+            .await?;
         let sealed = crate::write::blob_cut::sealed_on_create(&collection, &doc, context);
         crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, None).await?;
         // The short ID comes from the memo, so a statement run again keeps
@@ -595,6 +597,14 @@ impl DocMutator for DbDocMutator {
             headstore: &headstore,
             staged_downsamples: &staged_downsamples,
         };
+        crate::write::blob_claim::claim_blobs(
+            &self.db,
+            &collection,
+            &mut doc,
+            context,
+            Some(&modified_fields),
+        )
+        .await?;
         let sealed = crate::write::blob_cut::sealed_on_update(
             &collection,
             &doc,

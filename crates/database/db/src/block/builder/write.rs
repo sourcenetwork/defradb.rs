@@ -688,6 +688,7 @@ pub(crate) async fn build_document_blocks(
             };
 
             let crdt = field_crdt_of(blockstore.crdts(), doc, field_name)?;
+            guard_named_blob(field_value.value())?;
             if is_create {
                 crdt.op(field_value.value().clone(), true)
                     .map_err(|error| error.to_string())?;

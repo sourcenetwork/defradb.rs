@@ -203,6 +203,8 @@ impl AutoCommitMutator {
             return Err(query::error::QueryError::NeedsInput(request));
         }
         for doc in &mut prepared {
+            crate::write::blob_claim::claim_blobs(&self.db, &collection, doc, context, None)
+                .await?;
             let sealed = crate::write::blob_cut::sealed_on_create(&collection, doc, context);
             crate::write::blob_cut::cut_blobs(&self.db, &collection, doc, &sealed, None).await?;
         }

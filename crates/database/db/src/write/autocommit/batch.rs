@@ -503,6 +503,8 @@ impl DocMutator for BatchMutator {
         self.validate_collection_for_write(&collection).await?;
         ensure_collection_is_active(&self.db, collection_name, &collection)?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
+        crate::write::blob_claim::claim_blobs(&self.db, &collection, &mut doc, context, None)
+            .await?;
         let sealed = crate::write::blob_cut::sealed_on_create(&collection, &doc, context);
         crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, None).await?;
         let chunk_plans = crate::chunk::sync::plan_chunks(
@@ -711,6 +713,14 @@ impl DocMutator for BatchMutator {
             headstore: &headstore,
             staged_downsamples: &staged_downsamples,
         };
+        crate::write::blob_claim::claim_blobs(
+            &self.db,
+            &collection,
+            &mut doc,
+            context,
+            Some(&modified_fields),
+        )
+        .await?;
         let sealed = crate::write::blob_cut::sealed_on_update(
             &collection,
             &doc,

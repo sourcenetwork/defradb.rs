@@ -5,6 +5,7 @@ mod common;
 mod batch;
 mod batch_retry;
 mod batch_signing;
+mod blob_claim;
 mod blob_cut;
 mod blob_fetch;
 mod blob_filter;

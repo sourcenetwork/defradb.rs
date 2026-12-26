@@ -106,13 +106,28 @@ fn a_blob_default_map_holding_bytes_converts_as_the_write_form() {
 }
 
 #[test]
-fn a_blob_default_map_holding_no_bytes_names_its_field() {
+fn a_blob_map_naming_no_bytes_converts_to_that_identity() {
     let hello = defra_core::BlobValue::inline(b"hello".to_vec());
     let default = json!({
         "hash": hello.id().to_cid().to_string(),
         "size": 5,
     });
-    let error = json_to_normal_value_for_field(&default, "Recording", Some(&audio_field()), None)
+    let value =
+        json_to_normal_value_for_field(&default, "Recording", Some(&audio_field()), None).unwrap();
+    let blob = value.as_blob().expect("a blob value");
+    assert_eq!(blob.id(), hello.id());
+    assert_eq!(blob.body(), &defra_core::BlobBody::Identity);
+}
+
+#[test]
+fn a_blob_map_with_a_wrong_hash_names_its_field() {
+    let hello = defra_core::BlobValue::inline(b"hello".to_vec());
+    let input = json!({
+        "hash": hello.id().to_cid().to_string(),
+        "size": 5,
+        "bytes": "b3RoZXI=",
+    });
+    let error = json_to_normal_value_for_field(&input, "Recording", Some(&audio_field()), None)
         .unwrap_err();
     assert_eq!(
         error.to_string(),

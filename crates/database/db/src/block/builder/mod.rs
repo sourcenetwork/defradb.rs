@@ -94,6 +94,21 @@ fn guard_sealed_blob(field_name: &str, value: &NormalValue) -> Result<(), BuildE
     Ok(())
 }
 
+/// A `Blob` field that names its bytes by identity alone must not be stored:
+/// nothing here holds them.
+fn guard_named_blob(value: &NormalValue) -> Result<(), BuildError> {
+    let NormalValue::Blob(blob) = value else {
+        return Ok(());
+    };
+    if matches!(blob.body(), defra_core::BlobBody::Identity) {
+        return Err(BuildError::Message(format!(
+            "value not held by this writer. Hash: {}",
+            blob.id().to_cid()
+        )));
+    }
+    Ok(())
+}
+
 impl From<String> for BuildError {
     fn from(value: String) -> Self {
         Self::Message(value)
@@ -777,5 +792,30 @@ mod prepared_signature_tests {
         assert_eq!(next_block_priority(u64::MAX - 1), None);
         assert_eq!(next_block_priority(u64::MAX - 2), Some(u64::MAX - 1));
         assert_eq!(next_block_priority(0), Some(1));
+    }
+}
+
+#[cfg(test)]
+mod named_blob_tests {
+    use super::*;
+
+    #[test]
+    fn a_blob_naming_only_its_identity_does_not_build() {
+        let id = defra_core::BlobValue::inline(b"never held here".to_vec()).id();
+        let value = NormalValue::Blob(
+            defra_core::BlobValue::with_body(id, defra_core::BlobBody::Identity).unwrap(),
+        );
+        let error = guard_named_blob(&value).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("value not held by this writer. Hash: {}", id.to_cid())
+        );
+    }
+
+    #[test]
+    fn a_blob_holding_its_bytes_builds() {
+        let value = NormalValue::Blob(defra_core::BlobValue::inline(b"held".to_vec()));
+        assert!(guard_named_blob(&value).is_ok());
+        assert!(guard_named_blob(&NormalValue::Null).is_ok());
     }
 }

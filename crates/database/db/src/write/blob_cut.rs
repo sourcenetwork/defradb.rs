@@ -190,7 +190,8 @@ fn cut_or_large(
         .collect()
 }
 
-/// The Blob fields of `doc` holding inline bytes over the inline limit.
+/// The Blob fields of `doc` holding inline bytes over the inline limit, or
+/// pieces already cut: a claimed upload arrives as pieces.
 fn large_blobs(collection: &Collection, doc: &Document) -> Vec<String> {
     collection
         .schema()
@@ -198,8 +199,9 @@ fn large_blobs(collection: &Collection, doc: &Document) -> Vec<String> {
         .iter()
         .filter(|field| field.kind.is_blob())
         .filter(|field| {
-            matches!(doc.get(&field.name), Some(NormalValue::Blob(blob))
-                if blob.inline_bytes().is_some_and(|bytes| !pieces::is_inline(bytes.len() as u64)))
+            matches!(doc.get(&field.name), Some(NormalValue::Blob(blob)) if
+                blob.inline_bytes().is_some_and(|bytes| !pieces::is_inline(bytes.len() as u64))
+                    || matches!(blob.body(), BlobBody::Pieces(_)))
         })
         .map(|field| field.name.clone())
         .collect()
@@ -352,7 +354,7 @@ async fn cut(
 }
 
 /// The cutter error is already a query error; a store error takes the put's context.
-fn cut_error(error: crate::error::Error) -> query::error::QueryError {
+pub(crate) fn cut_error(error: crate::error::Error) -> query::error::QueryError {
     match error {
         crate::error::Error::Query(error) => error,
         error => crate::error::storage_query_error(error, "write blob piece"),
