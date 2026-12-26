@@ -561,11 +561,11 @@ A node holding none of a document with 31 updates hears of five new heads of it 
 # `defra.net.sync.documents_complete`: A document sync returns once every asked document merged
 
 - **Parents:** ["go.net.sync.documents"]
-- **Scenarios:** ["net::sync::documents_complete::a_document_sync_returns_once_every_asked_document_merged"]
+- **Scenarios:** ["net::sync::documents_complete::a_document_sync_returns_once_every_asked_document_merged", "net::sync::documents_complete::a_partial_document_sync_reports_the_missing_ids", "net::sync::documents_complete::a_rate_limited_sync_reports_the_requested_document_missing"]
 
 `SyncDocuments` on a node, asking one peer over pinc for six documents the node lacks, returns only after all six have merged: a query on the node right after the call returns all six. A merge reported more than once does not stand in for another document, and once every asked document has merged the call does not wait for more reports. A composite terminally refused without being applied is not reported as merged, so it cannot complete the sync early.
 
-The wait is per document, not per head, and in that it differs from Go. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync returns once each asked document has merged at least one head, so when two peers hold different heads of one document it can return after the first merges, with the second still on its way. A sync that ends on its timeout returns `Ok` with documents still missing, as before.
+The wait is per document, not per head. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync can return after the first head of each requested document merges. At timeout, `DocSyncOutcome::missing` lists each requested ID without a merge report once, in request order, including when a peer refused the request. Reports queued when the subscription closes count. If the subscription dropped reports and any requested ID remains unconfirmed, the sync fails with `merge reports dropped while syncing documents` rather than guessing which IDs are missing. The HTTP, CLI and C APIs keep their existing reply shapes.
 
 # `defra.net.sync.documents_remerge_collection`: A DocSync re-merge names the stable collection
 

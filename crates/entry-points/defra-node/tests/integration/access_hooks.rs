@@ -330,6 +330,7 @@ async fn sync(node: &Node, collection: &str, doc_ids: Vec<String>) -> Result<()>
         .ops()
         .sync_documents(collection, doc_ids, None)
         .await
+        .map(|_| ())
         .map_err(Into::into)
 }
 

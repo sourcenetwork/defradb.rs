@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::P2PResult;
+use crate::{DocSyncOutcome, P2PResult};
 use rapidhash::RapidHashSet;
 
 use crate::doc_sync::dispatch::DocSyncDispatch;
@@ -16,9 +16,11 @@ type DocSyncRequestObserver<P> = dyn Fn(&P, &p2p::message::DocSyncRequest) + Sen
 /// default. A send confirms a reply, so a silent peer with nothing merged is
 /// reported as a timeout.
 ///
-/// `Ok` returned before the timeouts means every asked document merged. `Ok`
-/// after the idle or overall timeout means only that the sync stopped
-/// waiting.
+/// The returned [`DocSyncOutcome`] names every asked document for which no
+/// merge was observed before the call stopped waiting. `missing` is empty only
+/// when every asked document merged. A peer that answers with an error, such
+/// as a rate-limit refusal, produces no merge events, so its documents appear
+/// in `missing`.
 #[cfg(test)]
 pub(crate) async fn sync_documents<D>(
     dispatch: Arc<D>,
@@ -27,7 +29,7 @@ pub(crate) async fn sync_documents<D>(
     doc_ids: Vec<String>,
     overall_timeout: std::time::Duration,
     parallelism: usize,
-) -> P2PResult<()>
+) -> P2PResult<DocSyncOutcome>
 where
     D: DocSyncDispatch + 'static,
     D::Peer: Clone + std::fmt::Display + 'static,
@@ -54,7 +56,7 @@ pub(crate) async fn sync_documents_tracked<D>(
     overall_timeout: std::time::Duration,
     parallelism: usize,
     on_request: Arc<DocSyncRequestObserver<D::Peer>>,
-) -> P2PResult<()>
+) -> P2PResult<DocSyncOutcome>
 where
     D: DocSyncDispatch + 'static,
     D::Peer: Clone + std::fmt::Display + 'static,
@@ -154,11 +156,40 @@ where
     }
 
     event_bus.unsubscribe(sub.id());
+    finish_reports(&mut sub, &doc_set, &mut merged)?;
 
     // Go errors when a peer it was waiting on never answered and nothing came
     // back (`sync_doc.go:155-158`).
     if last_unanswered > 0 && merged.is_empty() {
         return Err(P2PError::transport("timeout while syncing doc"));
+    }
+    let mut missing_seen = RapidHashSet::default();
+    let missing = doc_ids
+        .into_iter()
+        .filter(|doc_id| !merged.contains(doc_id) && missing_seen.insert(doc_id.clone()))
+        .collect();
+    Ok(DocSyncOutcome { missing })
+}
+
+// Unsubscribe first so concurrent publishers cannot extend the drain.
+fn finish_reports(
+    sub: &mut events::Subscription,
+    asked: &RapidHashSet<String>,
+    merged: &mut RapidHashSet<String>,
+) -> P2PResult<()> {
+    while merged.len() < asked.len() {
+        let Ok(message) = sub.try_recv() else { break };
+        if let Some(data) = message
+            .as_merge_complete()
+            .filter(|data| asked.contains(&data.doc_id))
+        {
+            merged.insert(data.doc_id.clone());
+        }
+    }
+    if merged.len() < asked.len() && sub.dropped_count() != 0 {
+        return Err(P2PError::transport(
+            "merge reports dropped while syncing documents",
+        ));
     }
     Ok(())
 }
@@ -407,9 +438,105 @@ mod tests {
 
         bus.publish(merge_report("bae-second"));
         match select(sync, window()).await {
-            Either::Left((result, _)) => result.expect("both documents merged"),
+            Either::Left((result, _)) => {
+                let outcome = result.expect("both documents merged");
+                assert!(outcome.missing.is_empty());
+            }
             Either::Right(_) => panic!("the sync kept waiting after both documents merged"),
         }
+    }
+
+    /// A sync that gets one of two asked documents back reports only the one
+    /// that did not merge.
+    #[nuclei::test]
+    async fn partial_merge_reports_only_the_missing_document() {
+        let bus = Arc::new(events::ChannelBus::default());
+        let dispatch = Arc::new(ReportingDispatch::new(Arc::clone(&bus), &["bae-first"]));
+
+        let outcome = super::sync_documents(
+            Arc::clone(&dispatch),
+            bus.as_ref(),
+            &p2p::network::Network::on(edge::testing::edge()),
+            vec!["bae-first".to_string(), "bae-second".to_string()],
+            Duration::from_millis(200),
+            1,
+        )
+        .await
+        .expect("one document merged");
+
+        assert_eq!(outcome.missing, vec!["bae-second".to_string()]);
+    }
+
+    #[mantra_macros::req_test("defra.net.sync.documents_complete")]
+    #[nuclei::test]
+    async fn dropped_confirmation_refuses_a_partial_sync() {
+        let bus = Arc::new(events::ChannelBus::with_config(
+            events::ChannelBusConfig::default().with_event_buffer_size(1),
+        ));
+        let dispatch = Arc::new(ReportingDispatch::new(
+            Arc::clone(&bus),
+            &["bae-first", "bae-second"],
+        ));
+        let error = super::sync_documents(
+            dispatch,
+            bus.as_ref(),
+            &p2p::network::Network::on(edge::testing::edge()),
+            vec!["bae-first".to_string(), "bae-second".to_string()],
+            Duration::from_millis(200),
+            1,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("merge reports dropped"));
+    }
+
+    #[test]
+    fn queued_reports_can_confirm_a_sync_even_after_overflow() {
+        use events::Bus;
+        for first in ["asked", "unrelated"] {
+            let bus = events::ChannelBus::with_config(
+                events::ChannelBusConfig::default().with_event_buffer_size(1),
+            );
+            let mut sub = bus.subscribe(&[events::EventName::MergeComplete]);
+            bus.publish(merge_report(first));
+            bus.publish(merge_report("asked"));
+            bus.unsubscribe(sub.id());
+            assert_eq!(sub.dropped_count(), 1);
+            let asked = ["asked".to_owned()].into_iter().collect();
+            let mut merged = super::RapidHashSet::default();
+            let result = super::finish_reports(&mut sub, &asked, &mut merged);
+            if first == "asked" {
+                result.unwrap();
+                assert_eq!(merged, asked);
+            } else {
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("merge reports dropped"));
+            }
+        }
+    }
+
+    #[nuclei::test]
+    async fn an_answer_without_reports_leaves_every_requested_document_missing() {
+        let dispatch = Arc::new(MixedDispatch::new(1, 0));
+        let bus = Arc::new(events::ChannelBus::default());
+
+        let outcome = super::sync_documents(
+            Arc::clone(&dispatch),
+            bus.as_ref(),
+            &p2p::network::Network::on(edge::testing::edge()),
+            vec!["bae-first".to_string(), "bae-second".to_string()],
+            Duration::from_millis(200),
+            1,
+        )
+        .await
+        .expect("the peer answered the request");
+
+        assert_eq!(
+            outcome.missing,
+            vec!["bae-first".to_string(), "bae-second".to_string()]
+        );
     }
 
     /// #1314 review: `timeout: "0"` is valid Go input. With peers and
@@ -446,7 +573,7 @@ mod tests {
         let dispatch = Arc::new(MixedDispatch::new(1, 0));
         let bus = Arc::new(events::ChannelBus::default());
 
-        super::sync_documents(
+        let outcome = super::sync_documents(
             Arc::clone(&dispatch),
             bus.as_ref(),
             &p2p::network::Network::on(edge::testing::edge()),
@@ -456,6 +583,7 @@ mod tests {
         )
         .await
         .expect("nothing was asked for, so nothing failed");
+        assert!(outcome.missing.is_empty());
     }
 
     /// The benign case the narrow rule protects: requests went out, peers had
@@ -467,7 +595,7 @@ mod tests {
         let dispatch = Arc::new(MixedDispatch::new(1, 0));
         let bus = Arc::new(events::ChannelBus::default());
 
-        super::sync_documents(
+        let outcome = super::sync_documents(
             Arc::clone(&dispatch),
             bus.as_ref(),
             &p2p::network::Network::on(edge::testing::edge()),
@@ -477,5 +605,6 @@ mod tests {
         )
         .await
         .expect("dispatch succeeded and the peer had nothing to send");
+        assert_eq!(outcome.missing, vec!["bae-does-not-matter".to_string()]);
     }
 }

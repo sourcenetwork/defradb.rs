@@ -362,8 +362,9 @@ mod tests {
         MockRestOperations,
     };
     use crate::router::{
-        ManageRequester, P2POperations, P2PResult, P2pDocumentInfo, P2pDocumentRequest,
-        RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult, ReplicatorInfo,
+        DocSyncOutcome, ManageRequester, P2POperations, P2PResult, P2pDocumentInfo,
+        P2pDocumentRequest, RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult,
+        ReplicatorInfo,
     };
     use axum::{
         body::{to_bytes, Body},
@@ -454,8 +455,8 @@ mod tests {
             _collection_name: &str,
             _doc_ids: Vec<String>,
             _timeout: Option<std::time::Duration>,
-        ) -> P2PResult<()> {
-            Ok(())
+        ) -> P2PResult<DocSyncOutcome> {
+            Ok(DocSyncOutcome::default())
         }
 
         async fn sync_branchable_collection(&self, _collection_id: &str) -> P2PResult<()> {

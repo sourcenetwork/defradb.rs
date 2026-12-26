@@ -663,14 +663,14 @@ async fn assert_sync_asks_within_the_limit(kind: SyncKind) {
         let ops = Arc::clone(&peer.ops);
         let sync = p2p::rt::spawn(async move {
             match kind {
-                SyncKind::Documents => {
-                    ops.sync_documents(
+                SyncKind::Documents => ops
+                    .sync_documents(
                         "Users",
                         vec!["bae-nobody-has-it".to_owned()],
                         Some(Duration::from_secs(20)),
                     )
                     .await
-                }
+                    .map(|_| ()),
                 SyncKind::Branchable => ops.sync_branchable_collection(&collection_id).await,
             }
         });
