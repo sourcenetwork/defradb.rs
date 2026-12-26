@@ -7,7 +7,7 @@ use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::support::{add, blob_hash, bytes_of, reads, recording, LARGE};
+use super::support::{add, blob_hash, bytes_of, reads, recording, LARGE, LARGE_UPDATE};
 
 fn encrypted_doc(encoded: &str) -> AddDoc {
     AddDoc {
@@ -92,11 +92,11 @@ fn an_encrypted_field_and_a_clear_one_report_one_identity() {
 #[mantra_macros::req_test("defra.piece.access.encrypted")]
 fn an_update_of_an_encrypted_large_value_survives_a_restart() {
     let first = bytes_of(LARGE);
-    let second: Vec<u8> = (0..LARGE).map(|i| ((i * 7) % 251) as u8).collect();
+    let second: Vec<u8> = (0..LARGE_UPDATE).map(|i| ((i * 7) % 251) as u8).collect();
     let second_encoded = STANDARD.encode(&second);
     let expected = json!({
         "Recording": [{
-            "audio": { "hash": blob_hash(&second), "size": LARGE, "bytes": second_encoded }
+            "audio": { "hash": blob_hash(&second), "size": LARGE_UPDATE, "bytes": second_encoded }
         }]
     });
     let query = "query { Recording { audio { hash size bytes } } }";
