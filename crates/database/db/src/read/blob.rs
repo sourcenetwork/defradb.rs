@@ -19,6 +19,11 @@ pub trait BlobSupply: MaybeSendSync {
     async fn bring(&self, wanted: &BlobFetch) -> BlobFetched;
 }
 
+/// Names the stored ranges a read wants, once the value's stored length is known.
+pub trait WantedRanges: FnOnce(u64) -> Vec<Range<u64>> {}
+
+impl<F> WantedRanges for F where F: FnOnce(u64) -> Vec<Range<u64>> {}
+
 /// The piece list `root`, when `doc_id` has it and every piece under the ranges
 /// `wanted` names for a value of that many stored bytes.
 pub async fn held_list<F>(
@@ -29,7 +34,7 @@ pub async fn held_list<F>(
     wanted: F,
 ) -> Result<BlobHeld<PieceList>>
 where
-    F: FnOnce(u64) -> Vec<Range<u64>>,
+    F: WantedRanges,
 {
     if crate::docid::map::owns_pieces(systemstore, &root, doc_id).await? {
         return Ok(match pieces.get_list(root).await? {
@@ -49,7 +54,7 @@ async fn fetched_list<F>(
     wanted: F,
 ) -> Result<BlobHeld<PieceList>>
 where
-    F: FnOnce(u64) -> Vec<Range<u64>>,
+    F: WantedRanges,
 {
     if !pieces.fetched_list(doc_id, root).await? {
         return Ok(BlobHeld::NotHere(BlobMissing::List));
