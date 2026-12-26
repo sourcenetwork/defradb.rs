@@ -118,6 +118,12 @@ impl Heartbeat {
         Some(self.word.load(Ordering::Relaxed)).filter(|word| *word != IDLE)
     }
 
+    /// Whether the worker is in a task poll now. The I/O hook is not one: a
+    /// worker with nothing to do polls it too.
+    pub(crate) fn in_task(&self) -> bool {
+        self.word().is_some_and(|word| word & HOOK_BIT == 0)
+    }
+
     /// The poll running now, if the worker is in one and was not mid-write.
     pub(crate) fn read(&self) -> Option<Beat> {
         let before = self.seq.load(Ordering::Acquire);

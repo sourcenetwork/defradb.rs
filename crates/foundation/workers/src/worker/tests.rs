@@ -73,6 +73,17 @@ where
 }
 
 #[test]
+fn a_worker_with_a_task_of_its_own_ready_to_run_is_not_free() {
+    let (mut worker, shared) = worker();
+    assert!(shared.free());
+    let _done = spawn_local(yield_now()).unwrap();
+    assert_eq!(shared.load(), 0, "its own task holds no admission");
+    assert!(!shared.free());
+    settle(&mut worker);
+    assert!(shared.free());
+}
+
+#[test]
 fn a_local_task_runs_to_its_completion_on_this_thread() {
     let (mut worker, _) = worker();
     assert!(on_worker());
