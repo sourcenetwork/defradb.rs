@@ -1,7 +1,7 @@
 //! A peer whose node identity the embedding host registered in the signing
 //! registry, as the FFI's `identity_ptr` does, fetches the key of an encrypted
-//! `@branchable` document it was granted from a node that has no node identity
-//! of its own, the same as a peer that loaded its identity from a key
+//! `@branchable` document it was granted, the same as a peer that loaded its
+//! identity from a key
 //! (`defra.encryption.peer.registered_identity`).
 
 use integration_test::actions::{
@@ -11,6 +11,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 use testo::action::ActionInstance;
 
@@ -127,12 +128,12 @@ fn private_users_on(node: &str) -> Vec<ActionInstance<Actions>> {
 
 #[test]
 #[mantra_macros::req_test("defra.encryption.peer.registered_identity")]
-fn a_registered_identity_peer_fetches_an_encrypted_doc_from_a_node_with_no_identity() {
+fn a_registered_identity_peer_fetches_an_encrypted_doc_it_was_granted() {
     let mut actions = vec![
         NewNode {
             network: true,
+            enable_signing: true,
             kms: true,
-            without_node_identity: true,
             common: on("db0"),
             ..Default::default()
         }
@@ -169,7 +170,7 @@ fn a_registered_identity_peer_fetches_an_encrypted_doc_from_a_node_with_no_ident
             common: Common {
                 retry: true,
                 capture: captures([("doc", "/docID")]),
-                ..on("db0")
+                ..as_owner_on("db0")
             },
             ..Default::default()
         }
@@ -183,6 +184,16 @@ fn a_registered_identity_peer_fetches_an_encrypted_doc_from_a_node_with_no_ident
                 capture: captures([("docHead", "/cids/0"), ("collectionHead", "/cids/1")]),
                 ..on("db0")
             },
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            relation: "reader".into(),
+            target_identity_node: Some("db1".into()),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_owner_on("db0"),
             ..Default::default()
         }
         .into(),
@@ -211,6 +222,8 @@ fn a_registered_identity_peer_fetches_an_encrypted_doc_from_a_node_with_no_ident
     TestCase {
         id: integration_test::scenario_id!(),
         actions,
+        // Only the in-process client signs with the requester's own key.
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }

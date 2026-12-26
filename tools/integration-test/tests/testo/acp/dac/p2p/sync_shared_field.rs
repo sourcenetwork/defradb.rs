@@ -8,6 +8,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 #[test]
@@ -18,6 +19,7 @@ fn acp_p2_p_sync_shared_field_block_access_to_first_doc() {
         actions: vec![
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db0".into()),
@@ -28,6 +30,7 @@ fn acp_p2_p_sync_shared_field_block_access_to_first_doc() {
             .into(),
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db1".into()),
@@ -344,7 +347,19 @@ resources:
                 ..Default::default()
             }
             .into(),
+            Request {
+                request: r#"query { Users { name age } }"#.into(),
+                expected_data: json!({ "Users": [] }),
+                common: Common {
+                    node: Some("db1".into()),
+                    identity_seed: Some(3),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
         ],
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }
@@ -359,6 +374,7 @@ fn acp_p2_p_sync_shared_field_block_access_to_second_doc() {
         actions: vec![
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db0".into()),
@@ -369,6 +385,7 @@ fn acp_p2_p_sync_shared_field_block_access_to_second_doc() {
             .into(),
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db1".into()),
@@ -685,7 +702,19 @@ resources:
                 ..Default::default()
             }
             .into(),
+            Request {
+                request: r#"query { Users { name age } }"#.into(),
+                expected_data: json!({ "Users": [] }),
+                common: Common {
+                    node: Some("db1".into()),
+                    identity_seed: Some(3),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
         ],
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }

@@ -135,11 +135,36 @@ pub(crate) async fn load_update_heads(
     })
 }
 
+fn signing_did(
+    signing: &defra_core::signing::SigningConfig,
+) -> query::error::Result<identity::Did> {
+    use defra_core::signing::SigningKeyType;
+
+    let key_type = match signing.key_type {
+        SigningKeyType::Ed25519 => crypto::KeyType::Ed25519,
+        SigningKeyType::Secp256k1 => crypto::KeyType::Secp256k1,
+        SigningKeyType::Secp256r1 => crypto::KeyType::Secp256r1,
+        SigningKeyType::BlsAugV1 => crypto::KeyType::Bls12381,
+        SigningKeyType::MlDsa65 => crypto::KeyType::MlDsa65,
+        other => {
+            return Err(query::error::QueryError::execution(format!(
+                "unsupported signing key type for document ownership: {other}"
+            )))
+        }
+    };
+    let public = crypto::public_key_from_string(key_type, &signing.public_key_hex)
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    let did = crypto::PublicKey::did(public.as_ref())
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    identity::Did::new(did).map_err(|error| query::error::QueryError::execution(error.to_string()))
+}
+
 /// Register the identity of a freshly created document (Go `save()` isAdd):
 /// duplicate-check the derived DocID against the mapping, persist the
-/// short-ID <-> DocID mapping, register `creator` as the document's ACP owner,
-/// and record block ownership for the genesis composite, field, and
-/// encryption blocks. Returns the parsed DocID.
+/// short-ID <-> DocID mapping, register `creator` as the document's ACP owner
+/// (or, for a signed local create with no creator, its signing identity), and
+/// record block ownership for the genesis composite, field, and encryption
+/// blocks. Returns the parsed DocID.
 ///
 /// A provider that cannot join the transaction is owed the registration.
 /// Its record keeps what lets the node send it as the creator once the
@@ -200,16 +225,18 @@ pub(crate) async fn register_created_doc(
     .await
     .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
 
+    let first_block = defra_core::Block::from_dag_cbor(&block_result.block).ok();
+    let states_no_owner = first_block
+        .as_ref()
+        .is_some_and(defra_core::Block::states_no_owner);
+
     // A document added without an identity on a node in Vera mode says so
     // in its signed first block. The statement is recorded with the block,
     // so the document is public here from this commit on. A block that
     // makes the statement for a document somebody creates would tell every
     // peer a document with an owner is public: it is never committed.
     if let (Some(provider), Some(policy)) = (acp, collection.schema().policy.as_ref()) {
-        if provider.vera_mode()
-            && defra_core::Block::from_dag_cbor(&block_result.block)
-                .is_ok_and(|block| block.states_no_owner())
-        {
+        if provider.vera_mode() && states_no_owner {
             if let Some(creator) = context.creator() {
                 return Err(query::error::QueryError::execution(format!(
                     "the first block of document {doc_id_str} states it has no owner, but {creator} creates it"
@@ -227,13 +254,32 @@ pub(crate) async fn register_created_doc(
         }
     }
 
-    // Registration happens only here, on the create branch. A local provider
-    // registers in this transaction; an external one cannot join it, so the
-    // registration it is owed is recorded here and settled after the commit.
-    if let (Some(provider), Some(policy), Some(creator)) =
-        (acp, collection.schema().policy.as_ref(), context.creator())
+    // Registration happens only here, on the create branch. A signed local
+    // genesis without an explicit creator is owned by its verified signer on
+    // replicas, so register that same signer here. An external provider cannot
+    // join this transaction, so the registration it is owed is recorded here
+    // and settled after the commit.
+    let signed_creator = if context.creator().is_none()
+        && !states_no_owner
+        && acp.is_some_and(|provider| provider.supports_transactions())
+        && first_block
+            .as_ref()
+            .is_some_and(|block| block.signature.is_some())
     {
-        let creator = identity::Did::new(creator)
+        context
+            .signing()
+            .map(signing_did)
+            .transpose()?
+            .map(|did| did.to_string())
+    } else {
+        None
+    };
+    if let (Some(provider), Some(policy), Some(creator)) = (
+        acp,
+        collection.schema().policy.as_ref(),
+        context.creator().map(str::to_owned).or(signed_creator),
+    ) {
+        let creator = identity::Did::new(&creator)
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
         // Under a policy another deployment owns, the owner's home is the
         // only one that registers: nothing is owed to this node's provider.

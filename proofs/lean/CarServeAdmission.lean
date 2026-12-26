@@ -179,4 +179,47 @@ theorem releaseAt_grants_no_late_waiter (l : Lane) (late : Nat) (none : l.waitin
     omega
   simp [releaseAt, release, empty]
 
+-- A protected block has two facts that decide whether a peer may receive it:
+-- whether the block is protected, and whether the peer's identity may read it.
+structure Delivery where
+  -- Whether the block belongs to a document under an access policy.
+  isProtected : Bool
+  -- Whether the receiving identity passes the document read decision.
+  mayRead : Bool
+  -- Whether the block has already been delivered.
+  delivered : Bool
+
+-- Deliver one protected-aware block. An unprotected block or a readable peer
+-- receives it; a protected block is withheld from a peer that cannot read it.
+-- This is the common rule behind both head pushes and CAR descendant serving.
+def deliver (d : Delivery) : Delivery :=
+  if d.delivered then d
+  else if d.isProtected && !d.mayRead then d
+  else { d with delivered := true }
+
+-- A protected block is never handed to a peer that cannot read it: withholding
+-- preserves the peer's previous delivery state.
+theorem deliver_refuses_non_reader (d : Delivery) (is_protected : d.isProtected = true)
+    (nonreader : d.mayRead = false) : (deliver d).delivered = d.delivered := by
+  -- Simplify the delivery guard with both facts.
+  simp [deliver, is_protected, nonreader]
+
+-- A peer that may read the document receives a protected block.
+theorem deliver_admits_reader (d : Delivery) (reader : d.mayRead = true) :
+    (deliver d).delivered = true := by
+  -- Reading the document removes the only withholding condition.
+  unfold deliver
+  by_cases delivered : d.delivered = true
+  · simp [delivered]
+  · simp [delivered, reader]
+
+-- An unprotected block is delivered without consulting document read access.
+theorem deliver_admits_unprotected (d : Delivery) (unprotected : d.isProtected = false) :
+    (deliver d).delivered = true := by
+  -- With no policy, the protected-block guard is false.
+  unfold deliver
+  by_cases delivered : d.delivered = true
+  · simp [delivered]
+  · simp [delivered, unprotected]
+
 end CarServeAdmission

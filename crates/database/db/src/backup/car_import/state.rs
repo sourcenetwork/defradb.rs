@@ -18,7 +18,7 @@ use defra_core::{LensWasmBlock, RequestContext};
 use ipld_core::ipld::Ipld;
 use query::error::QueryError;
 use query::prepared::PreparedInputMemo;
-use rapidhash::RapidHashSet;
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use schema::{
     CType, CollectionSetDescription, CollectionVersion, FieldDescription, FieldKind,
     FullTextIndexDescription, IndexedFieldDescription, OrderedIndexDescription, PolicyDescription,
@@ -1007,6 +1007,95 @@ async fn created(
     Ok(false)
 }
 
+/// Removes every owner `store` holds for the document `object_id`.
+async fn remove_owners<S>(
+    store: &S,
+    policy_id: &str,
+    resource: &str,
+    object_id: &str,
+) -> Result<(), zanzibar::error::Error>
+where
+    S: ZanzibarStore,
+{
+    let owners = store
+        .get_relation_subjects(policy_id, resource, object_id, acp::OWNER_RELATION)
+        .await?;
+    for owner in owners {
+        let relationship =
+            zanzibar::types::Relationship::new(resource, object_id, acp::OWNER_RELATION, owner);
+        store.delete_relationship(policy_id, &relationship).await?;
+    }
+    Ok(())
+}
+
+/// Release provisional owners in the completion transaction. A retry may be
+/// completed by another authorized importer, but only this header's created
+/// documents are candidates. The original caller's marks remain unchanged.
+pub(super) async fn release_unowned(
+    database: &DB,
+    systemstore: &datastore::NamespaceView,
+    store: &impl ZanzibarStore,
+    header: Cid,
+    relationships: &[RelationshipState],
+) -> crate::Result<()> {
+    if !database
+        .document_acp()
+        .is_some_and(|p| p.supports_transactions())
+    {
+        return Ok(());
+    }
+    let mut policies = RapidHashMap::new();
+    for name in database.list_collections()? {
+        let Some(collection) = database.get_collection(&name)? else {
+            continue;
+        };
+        if let Some(policy) = &collection.schema().policy {
+            policies.insert(
+                collection.resolved_root_id(),
+                (policy.id.clone(), policy.resource_name.clone()),
+            );
+        }
+    }
+    if policies.is_empty() {
+        return Ok(());
+    }
+    let owned: RapidHashSet<_> = relationships
+        .iter()
+        .filter(|r| r.relation == acp::OWNER_RELATION)
+        .map(|r| r.object.as_str())
+        .collect();
+    for prefix in [
+        super::record::doc_marks(&header),
+        super::record::release_mark(&header, ""),
+    ] {
+        let mut marks = systemstore
+            .iterator(
+                datastore::IterOptions::new()
+                    .with_prefix(prefix.clone())
+                    .with_keys_only(true)
+                    .with_validation(true),
+            )
+            .await?;
+        while let Some(mark) = marks.next().await? {
+            let id = std::str::from_utf8(&mark.key[prefix.len()..])
+                .map_err(|e| BackupError::Corrupt(e.to_string()))?;
+            if owned.contains(id) {
+                continue;
+            }
+            let Some(doc) = crate::docid::map::get_doc_ref(systemstore, id).await? else {
+                continue;
+            };
+            if let Some((policy_id, resource)) = policies.get(&doc.collection_short_id) {
+                remove_owners(store, policy_id, resource, id)
+                    .await
+                    .map_err(|e| BackupError::Corrupt(e.to_string()))?;
+            }
+        }
+        marks.close().await?;
+    }
+    Ok(())
+}
+
 /// Adds `relationships` to the node's document access control, in one
 /// transaction that first checks the caller may still import. Each must be
 /// on a document the backup `header` created, or on one an earlier file of
@@ -1114,6 +1203,16 @@ pub(super) async fn store_relationships(
                     // As a relationship added on the node: a relation its
                     // policy does not declare is refused too.
                     relationship.validate(&policy).map_err(corrupt)?;
+                    if relationship.relation == acp::OWNER_RELATION {
+                        remove_owners(
+                            &store,
+                            policy_id,
+                            &relationship.resource,
+                            &relationship.object_id,
+                        )
+                        .await
+                        .map_err(corrupt)?;
+                    }
                     store
                         .store_relationship(policy_id, relationship)
                         .await

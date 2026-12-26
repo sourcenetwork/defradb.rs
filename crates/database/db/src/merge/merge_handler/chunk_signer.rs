@@ -3,7 +3,7 @@
 //! checks this.
 
 use super::composite::{CompositeMergeContext, CompositeMergePreparation};
-use super::protected_update::Refusal;
+use super::protected_update::{CheckScope, Refusal};
 use super::*;
 use crate::merge::governance::{Deferral, WaitKey};
 use schema::CHUNK_SOURCE_ID_FIELD;
@@ -80,7 +80,10 @@ impl DbMergeHandler {
                 UPDATE_STATUS,
                 &parent_id,
                 parent.schema(),
-                Some(view),
+                CheckScope {
+                    view: Some(view),
+                    is_restore: context.metadata.is_restore,
+                },
             )
             .await?;
         match refusal.map(Refusal::into_outcome) {
@@ -224,7 +227,17 @@ impl DbMergeHandler {
             return Ok(None);
         }
         let refusal = self
-            .check_signed_update(cid, block, UPDATE_STATUS, &parent_id, parent.schema(), None)
+            .check_signed_update(
+                cid,
+                block,
+                UPDATE_STATUS,
+                &parent_id,
+                parent.schema(),
+                CheckScope {
+                    view: None,
+                    is_restore: metadata.is_restore,
+                },
+            )
             .await?;
         Ok(refusal.map(|refusal| match refusal {
             Refusal::Outcome(outcome) => CompositeMergePreparation::Complete(outcome),

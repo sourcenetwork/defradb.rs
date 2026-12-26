@@ -314,6 +314,22 @@ impl DbMergeHandler {
             .creator
             .map(str::to_owned)
             .or_else(|| recovered.as_ref().map(|value| value.creator.clone()));
+        let decoded_block = Block::from_dag_cbor(block_data).ok();
+        if let (Some(doc_id), Some(block)) = (doc_id.as_deref(), decoded_block.as_ref()) {
+            if matches!(&block.delta, defra_core::block::CrdtDelta::Composite(_)) {
+                if let Some(outcome) = self
+                    .recover_local_owner_before_update(
+                        block,
+                        doc_id,
+                        collection_id.as_deref(),
+                        metadata.is_restore,
+                    )
+                    .await?
+                {
+                    return Ok(outcome);
+                }
+            }
+        }
         let mut retry_deks = super::retry_decryption_keys();
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
@@ -335,15 +351,15 @@ impl DbMergeHandler {
             is_restore: metadata.is_restore,
         };
         let kms_context = Self::kms_request_context(Some(&retry_metadata));
-        if let Ok(block) = Block::from_dag_cbor(block_data) {
-            let cids = self.merge_key_cids(&block).await;
+        if let Some(block) = decoded_block.as_ref() {
+            let cids = self.merge_key_cids(block).await;
             self.prefill_retry_keys(&kms_context, &cids, &retry_deks)
                 .await;
         }
         let result = loop {
             if prepare_history_keys && history_rejection.is_none() {
-                if let Ok(block) = Block::from_dag_cbor(block_data) {
-                    let cids = self.history_key_cids(&block, cid).await?;
+                if let Some(block) = decoded_block.as_ref() {
+                    let cids = self.history_key_cids(block, cid).await?;
                     self.prefill_retry_keys(&kms_context, &cids, &retry_deks)
                         .await;
                 }

@@ -71,6 +71,7 @@ fn doc_encryption_peer_fetches_key_two_hops_away_through_a_peer_without_it() {
             NewNode {
                 node_identity_seed: Some(seed),
                 network: true,
+                enable_signing: true,
                 kms: true,
                 common: on(node),
                 ..Default::default()

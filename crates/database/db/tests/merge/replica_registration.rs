@@ -6,7 +6,9 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use crate::replica_support::{is_retry, key, Chain, Embedder, Receiver, Source, POLICY, RESOURCE};
+use crate::replica_support::{
+    is_retry, key, Chain, Embedder, Receiver, Source, POLICY, RESOURCE, USERS_SDL,
+};
 use defra_core::merge::MergeOutcome;
 
 fn embedder(own: Vec<identity::Did>, nodes: Vec<identity::Did>) -> Arc<Embedder> {
@@ -431,11 +433,13 @@ async fn local_receiver(access: Option<db::GenesisReadAccess>) -> Receiver {
     receiver
 }
 
-/// With a local provider a replicated genesis of a collection the host did
-/// not opt into genesis read access is not registered on the receiver: its
-/// ownership stays with the creating node, and the replica is public here.
+/// With a local provider every signed genesis of a protected collection
+/// registers its signer as owner, whether or not the host opted the
+/// collection into genesis read access. The opt-in only decides the initial
+/// reader.
 #[test]
-fn a_local_provider_leaves_a_replica_it_was_not_opted_into_unregistered() {
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_local_provider_registers_a_replica_without_opting_it_in() {
     workers::block_on(async {
         let receiver = local_receiver(None).await;
         let source = Source::open().await;
@@ -452,17 +456,266 @@ fn a_local_provider_leaves_a_replica_it_was_not_opted_into_unregistered() {
                 .get_doc_owner(POLICY, RESOURCE, &doc)
                 .await
                 .unwrap(),
-            None
+            Some(creator.did.clone())
         );
         assert_eq!(receiver.owed(&doc).await, acp::ReplicaOwed::default());
+        assert!(reads(&receiver, &doc, acp::Identity::Authenticated(creator.did)).await);
+        assert!(!reads(&receiver, &doc, acp::Identity::Anonymous).await);
     })
     .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_local_provider_registers_an_existing_unregistered_replica_before_judging_an_update() {
+    workers::block_on(async {
+        let receiver = Receiver::open_collection_without_acp(USERS_SDL).await;
+        let source = Source::open().await;
+        let owner = key();
+        let attacker = key();
+        let (doc, genesis) = source.create(&owner, "Alice").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+
+        let acp = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(receiver.db.store().clone()),
+        )));
+        receiver.set_document_acp(acp);
+
+        let refused = source.update(&attacker, &doc, "Mallory").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &refused).await,
+            MergeOutcome::rejected(format!(
+                "signer {} lacks update permission on protected document {doc}",
+                attacker.did
+            ))
+        );
+        assert_eq!(
+            receiver
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            Some(owner.did)
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_signing_local_provider_registers_the_signer_of_a_create_without_a_creator() {
+    workers::block_on(async {
+        let receiver = local_receiver(None).await;
+        let source = Source::in_local_mode().await;
+        let signer = key();
+
+        let (doc, genesis) = source.create(&signer, "Alice").await;
+        assert_eq!(
+            source
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            Some(signer.did.clone()),
+            "the creating node registers the signing identity"
+        );
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        assert_eq!(
+            receiver
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            Some(signer.did.clone()),
+            "the receiver registers the same verified signer"
+        );
+        assert!(reads(&receiver, &doc, acp::Identity::Authenticated(signer.did)).await);
+        assert!(!reads(&receiver, &doc, acp::Identity::Anonymous).await);
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_local_provider_checks_replicated_updates_against_the_owner_policy() {
+    workers::block_on(async {
+        let receiver = local_receiver(None).await;
+        let source = Source::open().await;
+        let owner = key();
+        let attacker = key();
+
+        let (doc, genesis) = source.create(&owner, "Alice").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        let allowed = source.update(&owner, &doc, "Alicia").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &allowed).await,
+            MergeOutcome::Merged
+        );
+        let refused = source.update(&attacker, &doc, "Mallory").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &refused).await,
+            MergeOutcome::rejected(format!(
+                "signer {} lacks update permission on protected document {doc}",
+                attacker.did
+            ))
+        );
+
+        receiver
+            .acp()
+            .add_actor_relationship(
+                &identity::Did::new(owner.did.clone()).unwrap(),
+                &identity::Did::new(attacker.did.clone()).unwrap(),
+                POLICY,
+                RESOURCE,
+                &doc,
+                "reader",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(reads(&receiver, &doc, acp::Identity::Authenticated(attacker.did)).await);
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_local_provider_waits_for_a_genesis_and_refuses_unsigned_changes() {
+    workers::block_on(async {
+        let receiver = local_receiver(None).await;
+        let source = Source::open().await;
+        let owner = key();
+
+        let (doc, genesis) = source.create(&owner, "Alice").await;
+        let update = source.update(&owner, &doc, "Alicia").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &update).await,
+            MergeOutcome::retryable_skip(
+                "replicated protected document is not yet registered; its genesis registers it first"
+            )
+        );
+        assert_eq!(
+            receiver.receive(&source, &doc, &update).await,
+            MergeOutcome::Merged
+        );
+
+        let unsigned = source.unsigned(vec![genesis.0], 3).await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &unsigned).await,
+            MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_LOCAL_POLICY)
+        );
+        let (unsigned_doc, unsigned_genesis) = source.create_unsigned("Unsigned").await;
+        assert_eq!(
+            receiver
+                .receive_anonymous(&source, &unsigned_doc, &unsigned_genesis)
+                .await,
+            MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_LOCAL_POLICY)
+        );
+        assert!(!receiver.holds(&unsigned_doc).await);
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_local_provider_registers_an_empty_signed_genesis() {
+    workers::block_on(async {
+        let receiver = local_receiver(None).await;
+        let source = Source::open().await;
+        let owner = key();
+        let (doc, genesis) = source.create_empty(&owner).await;
+
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        assert_eq!(
+            receiver
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            Some(owner.did)
+        );
+        assert!(receiver.holds(&doc).await);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_local_provider_keeps_a_restored_owner_instead_of_registering_the_genesis_signer() {
+    workers::block_on(async {
+        let receiver = local_receiver(None).await;
+        let source = Source::open().await;
+        let signer = key();
+        let restored_owner = key();
+        let (doc, genesis) = source.create(&signer, "Alice").await;
+        receiver
+            .acp()
+            .register_doc_object(&restored_owner.did, POLICY, RESOURCE, &doc, &[])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            receiver
+                .receive_restore(&source, &doc, &genesis, signer.did.as_str())
+                .await,
+            MergeOutcome::Merged
+        );
+        assert_eq!(
+            receiver
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            Some(restored_owner.did)
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_local_provider_registers_the_signer_when_a_restore_carries_no_owner() {
+    workers::block_on(async {
+        let receiver = local_receiver(None).await;
+        let source = Source::open().await;
+        let signer = key();
+        let (doc, genesis) = source.create(&signer, "Alice").await;
+
+        assert_eq!(
+            receiver
+                .receive_restore(&source, &doc, &genesis, signer.did.as_str())
+                .await,
+            MergeOutcome::Merged
+        );
+        assert_eq!(
+            receiver
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            Some(signer.did)
+        );
+    })
+    .unwrap();
 }
 
 /// With a local provider a collection the host opted into genesis read
 /// access behaves as before: the replicated genesis registers its signer
 /// inside the merge.
 #[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
 fn a_local_provider_registers_an_opted_in_genesis_signer() {
     workers::block_on(async {
         let receiver = local_receiver(Some(db::GenesisReadAccess::AddressedBy(
@@ -531,6 +784,13 @@ fn a_local_provider_registers_nobody_for_a_no_owner_genesis_and_reads_it_publicl
             assert_eq!(receiver.owed(&doc).await, acp::ReplicaOwed::default());
             assert!(reads(&receiver, &doc, acp::Identity::Authenticated(key().did)).await);
             assert!(reads(&receiver, &doc, acp::Identity::Anonymous).await);
+
+            let update = source.update(&key(), &doc, "Alicia").await;
+            assert_eq!(
+                receiver.receive(&source, &doc, &update).await,
+                MergeOutcome::Merged,
+                "a no-owner document stays public for later signed updates"
+            );
         }
     })
     .unwrap()
@@ -553,6 +813,7 @@ async fn reads(receiver: &Receiver, doc: &str, identity: acp::Identity) -> bool 
 /// A public opt-in grants everyone read access with the registration even
 /// when the genesis carries no Immutable block, as the source's does not.
 #[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
 fn a_local_provider_grants_a_public_opt_in_to_everyone_without_an_immutable_block() {
     workers::block_on(async {
         let receiver = local_receiver(Some(db::GenesisReadAccess::Public)).await;
@@ -648,4 +909,225 @@ fn an_unavailable_membership_lookup_never_authorizes_replica_registration() {
         assert!(chain.holds(&doc, "writer", &foreign.did));
     })
     .unwrap()
+}
+
+const BRANCHABLE_USERS_SDL: &str =
+    r#"type Users @branchable @policy(id: "replica-policy", resource: "users") { name: String }"#;
+
+fn install_local_acp(receiver: &Receiver) {
+    receiver.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+        acp::PersistentZanzibarStore::from_store(receiver.db.store().clone()),
+    ))));
+}
+
+async fn owner_of(receiver: &Receiver, doc: &str) -> Option<identity::Did> {
+    receiver
+        .acp()
+        .get_doc_owner(POLICY, RESOURCE, doc)
+        .await
+        .unwrap()
+}
+
+fn lacks_update(by: &identity::Did, doc: &str) -> MergeOutcome {
+    MergeOutcome::rejected(format!(
+        "signer {by} lacks update permission on protected document {doc}"
+    ))
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_restore_judges_a_change_to_a_held_unregistered_document_as_a_peers() {
+    workers::block_on(async {
+        let receiver = Receiver::open_collection_without_acp(USERS_SDL).await;
+        let source = Source::open().await;
+        let (owner, stranger) = (key(), key());
+        let (doc, genesis) = source.create(&owner, "Alice").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        install_local_acp(&receiver);
+
+        let unsigned = source.unsigned(vec![genesis.0], 2).await;
+        assert_eq!(
+            receiver
+                .receive_restore(&source, &doc, &unsigned, owner.did.as_str())
+                .await,
+            MergeOutcome::rejected(format!(
+                "signer unsigned lacks update permission on protected document {doc}"
+            ))
+        );
+        let refused = source.update(&stranger, &doc, "Mallory").await;
+        assert_eq!(
+            receiver
+                .receive_restore(&source, &doc, &refused, owner.did.as_str())
+                .await,
+            lacks_update(&stranger.did, &doc)
+        );
+        assert_eq!(owner_of(&receiver, &doc).await, Some(owner.did));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_genesis_in_a_batch_does_not_stand_for_the_later_change_to_its_document() {
+    workers::block_on(async {
+        let receiver = Receiver::open_collection_without_acp(USERS_SDL).await;
+        let source = Source::open().await;
+        let (owner, stranger) = (key(), key());
+        let (doc, genesis) = source.create(&owner, "Alice").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        install_local_acp(&receiver);
+
+        let refused = source.update(&stranger, &doc, "Mallory").await;
+        let outcomes = receiver
+            .receive_changes(&source, &doc, &[genesis, refused])
+            .await;
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(outcomes[1], lacks_update(&stranger.did, &doc));
+        assert_eq!(owner_of(&receiver, &doc).await, Some(owner.did));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_change_a_collection_block_carries_is_judged_by_the_stored_owner() {
+    workers::block_on(async {
+        let receiver = Receiver::open_collection_without_acp(BRANCHABLE_USERS_SDL).await;
+        let source = Source::with_sdl(BRANCHABLE_USERS_SDL).await;
+        let (owner, stranger) = (key(), key());
+        let (doc, genesis) = source.create(&owner, "Alice").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        install_local_acp(&receiver);
+
+        let refused = source.composite(&stranger, vec![genesis.0], 2, 1).await;
+        let outcome = receiver.receive_linked(&source, &refused).await;
+        assert_ne!(outcome, MergeOutcome::Merged, "the carried change merged");
+        assert!(!receiver.has_head(&doc, &refused).await);
+
+        let allowed = source.composite(&owner, vec![genesis.0], 2, 1).await;
+        assert_eq!(
+            receiver.receive_linked(&source, &allowed).await,
+            MergeOutcome::Merged
+        );
+        assert!(receiver.has_head(&doc, &allowed).await);
+        assert_eq!(owner_of(&receiver, &doc).await, Some(owner.did));
+    })
+    .unwrap();
+}
+
+/// A signature block the node cannot read says nothing about the genesis's
+/// signer, so the change is tried again rather than refused for good.
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_change_is_tried_again_while_the_stored_signature_cannot_be_read() {
+    workers::block_on(async {
+        let receiver = Receiver::open_collection_without_acp(USERS_SDL).await;
+        let source = Source::open().await;
+        let owner = key();
+        let (doc, genesis) = source.create(&owner, "Alice").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        install_local_acp(&receiver);
+        let signature = receiver.lose_signature(&genesis).await;
+
+        let update = source.update(&owner, &doc, "Alicia").await;
+        assert!(matches!(
+            receiver.try_receive(&source, &doc, &update).await,
+            Err(db::merge::merge_handler::MergeError::Storage(_))
+        ));
+        receiver.put_block(&signature).await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &update).await,
+            MergeOutcome::Merged
+        );
+        assert_eq!(owner_of(&receiver, &doc).await, Some(owner.did));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn the_owner_of_a_history_longer_than_one_merge_turn_is_registered() {
+    workers::block_on(async {
+        let receiver = Receiver::open_without_acp_at_merge_depth(2).await;
+        let source = Source::open().await;
+        let (owner, stranger) = (key(), key());
+        let (doc, genesis) = source.create(&owner, "Alice").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        for revision in 0..5 {
+            let update = source
+                .update(&owner, &doc, &format!("Alice {revision}"))
+                .await;
+            assert_eq!(
+                receiver.receive(&source, &doc, &update).await,
+                MergeOutcome::Merged
+            );
+        }
+        install_local_acp(&receiver);
+
+        let refused = source.update(&stranger, &doc, "Mallory").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &refused).await,
+            lacks_update(&stranger.did, &doc)
+        );
+        assert_eq!(owner_of(&receiver, &doc).await, Some(owner.did));
+    })
+    .unwrap();
+}
+
+/// A held document of a registered `@branchable` collection gets its signer as
+/// owner, as a genesis that arrives after the registration does.
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_registered_branchable_collection_keeps_no_held_document_unowned() {
+    workers::block_on(async {
+        let receiver = Receiver::open_collection_without_acp(BRANCHABLE_USERS_SDL).await;
+        let source = Source::with_sdl(BRANCHABLE_USERS_SDL).await;
+        let (owner, collection_owner) = (key(), key());
+        let (held, held_genesis) = source.create(&owner, "Alice").await;
+        assert_eq!(
+            receiver.receive(&source, &held, &held_genesis).await,
+            MergeOutcome::Merged
+        );
+        install_local_acp(&receiver);
+        receiver
+            .acp()
+            .register_doc_object(
+                &collection_owner.did,
+                POLICY,
+                RESOURCE,
+                receiver.collection_id(),
+                &[],
+            )
+            .await
+            .unwrap();
+
+        let (fresh, fresh_genesis) = source.create(&owner, "Bob").await;
+        assert_eq!(
+            receiver.receive(&source, &fresh, &fresh_genesis).await,
+            MergeOutcome::Merged
+        );
+        let update = source.update(&owner, &held, "Alicia").await;
+        assert_eq!(
+            receiver.receive(&source, &held, &update).await,
+            MergeOutcome::Merged
+        );
+        assert_eq!(owner_of(&receiver, &fresh).await, Some(owner.did.clone()));
+        assert_eq!(owner_of(&receiver, &held).await, Some(owner.did));
+    })
+    .unwrap();
 }

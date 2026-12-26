@@ -7,8 +7,9 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
+use cid::Cid;
 use defra_pinc::{generate_seed, spawn_endpoint, PincEndpointConfig, PincTransport};
-use p2p::transport::{P2PTransport, PeerId};
+use p2p::transport::{P2PTransport, PeerId, TransportEvent};
 use p2p::{PushLogReply, PushLogRequest};
 
 use super::blocks::Fragment;
@@ -29,6 +30,18 @@ impl HostilePeer {
     /// a fetch for blocks it is missing, stays open and unanswered until the
     /// peer drops, so a fetch from it runs to its own timeout.
     pub async fn dial(p2p_addrs: &[String]) -> Self {
+        Self::dial_with(p2p_addrs, None).await
+    }
+
+    /// Connect to the node and hold only `blocks`, one root and what it links
+    /// to. A CAR fetch that names one of them is answered with `blocks`, one
+    /// that names none with nothing, as a node that lacks a block answers.
+    /// Other requests stay open until the peer drops.
+    pub async fn dial_serving(p2p_addrs: &[String], blocks: Vec<(Cid, Vec<u8>)>) -> Self {
+        Self::dial_with(p2p_addrs, Some(blocks)).await
+    }
+
+    async fn dial_with(p2p_addrs: &[String], blocks: Option<Vec<(Cid, Vec<u8>)>>) -> Self {
         // On loopback, where the harness binds its nodes.
         let config = PincEndpointConfig::new(
             generate_seed().expect("seed"),
@@ -41,11 +54,22 @@ impl HostilePeer {
 
         // A held request keeps its reply stream open until the drain stops,
         // and the queue must keep moving or the endpoint stalls.
+        let serving_transport = transport.clone();
         let drain = edge.spawn_service(async move {
             let mut held = Vec::new();
             while let Some(event) = events.recv().await {
-                if held.len() < HELD_REQUESTS {
-                    held.push(event);
+                match event {
+                    TransportEvent::CarFetchRequest {
+                        request,
+                        token: Some(token),
+                        ..
+                    } if blocks.is_some() => {
+                        let roots = request.response_roots();
+                        let car = held_car(&roots, blocks.as_deref().unwrap_or_default());
+                        let _ = serving_transport.send_car_response_token(token, car).await;
+                    }
+                    event if held.len() < HELD_REQUESTS => held.push(event),
+                    _ => {}
                 }
             }
         });
@@ -100,7 +124,7 @@ impl HostilePeer {
     pub async fn push_root(
         &self,
         fragment: &Fragment,
-        announced: cid::Cid,
+        announced: Cid,
         collection_id: &str,
     ) -> PushLogReply {
         let bytes = fragment
@@ -121,4 +145,39 @@ impl HostilePeer {
             .await
             .expect("the node answers the push")
     }
+}
+
+/// `blocks` as a CAR when `roots` names one of them, else no bytes.
+fn held_car(roots: &[Cid], blocks: &[(Cid, Vec<u8>)]) -> Vec<u8> {
+    if blocks.iter().any(|(cid, _)| roots.contains(cid)) {
+        encode_car(roots, blocks)
+    } else {
+        Vec::new()
+    }
+}
+
+fn encode_car(roots: &[Cid], blocks: &[(Cid, Vec<u8>)]) -> Vec<u8> {
+    use ciborium::Value;
+
+    let roots = roots
+        .iter()
+        .map(|root| Value::Bytes(root.to_bytes()))
+        .collect();
+    let header = Value::Map(vec![
+        (Value::Text("roots".into()), Value::Array(roots)),
+        (Value::Text("version".into()), Value::Integer(1.into())),
+    ]);
+    let mut header_bytes = Vec::new();
+    ciborium::into_writer(&header, &mut header_bytes).expect("CAR header encodes");
+
+    let mut car = Vec::new();
+    car::encode_varint(header_bytes.len() as u64, &mut car);
+    car.extend_from_slice(&header_bytes);
+    for (cid, data) in blocks {
+        let mut section = cid.to_bytes();
+        section.extend_from_slice(data);
+        car::encode_varint(section.len() as u64, &mut car);
+        car.extend_from_slice(&section);
+    }
+    car
 }

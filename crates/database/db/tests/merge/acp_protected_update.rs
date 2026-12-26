@@ -69,6 +69,25 @@ struct Fixture {
     genesis: Cid,
 }
 
+async fn signed(mut block: Block, signer: &Signer, blockstore: &Blocks) -> (Cid, Vec<u8>) {
+    let value = signer.key.sign(&block.to_dag_cbor().unwrap()).unwrap();
+    let signature = Signature::new(
+        SignatureHeader::new(
+            SignatureType::EdDSA,
+            hex::encode(signer.key.public_key().raw()).into_bytes(),
+        ),
+        value,
+    );
+    let signature_cid = signature.generate_cid().unwrap();
+    blockstore
+        .put(&signature_cid, &signature.to_dag_cbor().unwrap())
+        .await
+        .unwrap();
+    block.signature = Some(signature_cid);
+    let bytes = block.to_dag_cbor().unwrap();
+    (block.generate_cid().unwrap(), bytes)
+}
+
 impl Fixture {
     /// A replicated document registered to `owner` in the node's ACP.
     async fn new(owner: &Signer, strict: bool) -> Self {
@@ -86,7 +105,7 @@ impl Fixture {
         let mut doc = Document::new(users);
         doc.set("name", NormalValue::String("Alice".to_string()))
             .unwrap();
-        let genesis = db::block::builder::build_blocks_from_document(
+        let built = db::block::builder::build_blocks_from_document(
             &storage::Crdts::default(),
             &doc,
             &users_collection(),
@@ -94,27 +113,39 @@ impl Fixture {
         )
         .await
         .unwrap();
+        let mut composite = Block::from_dag_cbor(&built.block).unwrap();
+        let mut links = Vec::new();
+        for link in composite.links.take().unwrap() {
+            let bytes = blockstore.get(&link.link).await.unwrap().unwrap();
+            let field = Block::from_dag_cbor(&bytes).unwrap();
+            let (cid, bytes) = signed(field, owner, &blockstore).await;
+            blockstore.put(&cid, &bytes).await.unwrap();
+            links.push(DAGLink::new(link.name, cid));
+        }
+        composite.links = Some(links);
+        let (genesis, genesis_bytes) = signed(composite, owner, &blockstore).await;
+        blockstore.put(&genesis, &genesis_bytes).await.unwrap();
+        let genesis_block = Block::from_dag_cbor(&genesis_bytes).unwrap();
+        let doc_id = handler
+            .inner()
+            .resolve_composite_doc_id(&genesis, &genesis_block, 0)
+            .await
+            .unwrap();
         // Strict mode must see registration before accepting replicated history.
         acp.register_doc_object(
             &Did::new(owner.did.clone()).unwrap(),
             "policy-1",
             "users",
-            &genesis.doc_id,
+            &doc_id,
             &[],
         )
         .await
         .unwrap();
         let outcome = handler
             .handle_block(
-                &genesis.cid,
-                &genesis.block,
-                BlockMetadata::normal(
-                    &genesis.doc_id,
-                    users_collection_id(),
-                    &owner.did,
-                    None,
-                    false,
-                ),
+                &genesis,
+                &genesis_bytes,
+                BlockMetadata::normal(&doc_id, users_collection_id(), &owner.did, None, false),
             )
             .await
             .unwrap();
@@ -127,8 +158,8 @@ impl Fixture {
             handler,
             strict,
             blockstore,
-            doc_id: genesis.doc_id,
-            genesis: genesis.cid,
+            doc_id,
+            genesis,
         }
     }
 
@@ -144,7 +175,7 @@ impl Fixture {
         status: u8,
         signer: &Signer,
     ) -> (Cid, Vec<u8>) {
-        let mut block = Block::new(
+        let block = Block::new(
             CrdtDelta::Composite(CompositeDeltaPayload {
                 collection_version_id: users_version_id().to_string(),
                 priority,
@@ -153,22 +184,7 @@ impl Fixture {
             heads,
             vec![],
         );
-        let value = signer.key.sign(&block.to_dag_cbor().unwrap()).unwrap();
-        let signature = Signature::new(
-            SignatureHeader::new(
-                SignatureType::EdDSA,
-                hex::encode(signer.key.public_key().raw()).into_bytes(),
-            ),
-            value,
-        );
-        let signature_cid = signature.generate_cid().unwrap();
-        self.blockstore
-            .put(&signature_cid, &signature.to_dag_cbor().unwrap())
-            .await
-            .unwrap();
-        block.signature = Some(signature_cid);
-        let cid = block.generate_cid().unwrap();
-        let bytes = block.to_dag_cbor().unwrap();
+        let (cid, bytes) = signed(block, signer, &self.blockstore).await;
         self.blockstore.put(&cid, &bytes).await.unwrap();
         (cid, bytes)
     }
@@ -334,30 +350,32 @@ fn batch_ancestor_is_judged_by_its_own_signer() {
 }
 
 #[test]
-fn strict_unsigned_update_and_delete_are_refused() {
+fn unsigned_update_and_delete_are_refused() {
     workers::block_on(async {
-        for status in [1, 2] {
-            let owner = signer();
-            let fixture = Fixture::new(&owner, true).await;
-            let block = Block::new(
-                CrdtDelta::Composite(CompositeDeltaPayload {
-                    collection_version_id: users_version_id().to_string(),
-                    priority: 2,
-                    status,
-                }),
-                vec![fixture.genesis],
-                vec![],
-            );
-            assert_eq!(
-                fixture
-                    .merge(
-                        &(block.generate_cid().unwrap(), block.to_dag_cbor().unwrap()),
-                        &owner.did,
-                        true,
-                    )
-                    .await,
-                MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_POLICY)
-            );
+        for strict in [false, true] {
+            for status in [1, 2] {
+                let owner = signer();
+                let fixture = Fixture::new(&owner, strict).await;
+                let block = Block::new(
+                    CrdtDelta::Composite(CompositeDeltaPayload {
+                        collection_version_id: users_version_id().to_string(),
+                        priority: 2,
+                        status,
+                    }),
+                    vec![fixture.genesis],
+                    vec![],
+                );
+                assert_eq!(
+                    fixture
+                        .merge(
+                            &(block.generate_cid().unwrap(), block.to_dag_cbor().unwrap()),
+                            &owner.did,
+                            true,
+                        )
+                        .await,
+                    MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_POLICY)
+                );
+            }
         }
     })
     .unwrap()

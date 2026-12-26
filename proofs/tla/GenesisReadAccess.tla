@@ -1,56 +1,50 @@
 -------------------------- MODULE GenesisReadAccess --------------------------
 \* The story. A remote author signs the genesis of a document and replicates it
-\* to this node, whose document ACP is its own (Local ACP). The host may have
-\* asked, for the document's collection, that such a genesis also grants read
-\* access: to everyone (a public discovery collection), or to this node when
-\* the genesis names this node in an immutable field (an addressed
-\* instruction). Only for such an opted-in collection does this node register
-\* the document: the first time, it stores the author as owner and the
-\* initial reader. A collection the host did not opt in is never registered
-\* here: its ownership stays with the node that created it, and no owner or
-\* reader tuple gates the replica on this node. Whether a caller can read it is
-\* then the collection's own rule, not this one: a branchable collection still
-\* checks its access decision for an unregistered document
-\* (check_doc_read_access), so "no tuple" is not the same as "public".
-\* Afterwards the owner may revoke the reader, and
-\* the same genesis may arrive again at any time.
+\* to a Local ACP node. A signed genesis that does not state it has no owner
+\* registers its signer as the document's owner on this node, whether or not
+\* the host opted the collection into genesis read access. The opt-in decides
+\* only whether the first registration also grants an initial reader: everyone
+\* for a public collection, or this node when the genesis names it in an
+\* immutable field. A collection the host did not opt in therefore still has
+\* an owner and is private to that owner; it is not public by absence.
 \*
-\* What must never happen: an unsigned genesis grants anything; a grant goes
-\* to a node the genesis did not address; a collection the host did not opt in
-\* grants anything or is registered; a signed genesis of an opted-in
-\* collection that does not state it has no owner arrives and leaves no owner;
-\* a genesis that arrives again brings back a reader the owner revoked. A signed
-\* public genesis must grant its initial reader even when it names no address;
-\* an addressed opt-in naming this node must grant it as its initial reader.
-\* A signed genesis that states it has no owner registers nobody, so no owner or
-\* reader tuple gates the replica here; a branchable collection's own access
-\* decision still applies to it.
+\* What must never happen: an unsigned genesis registers or grants anything; a
+\* reader grant goes to a node the genesis did not address; a signed protected
+\* genesis arrives and leaves no owner; a genesis that states it has no owner
+\* registers anyone; a replay restores a revoked reader; a non-owner write is
+\* applied to a registered protected document.
 \*
 \* The code: genesis_reader and register_signed_genesis in
-\* `crates/database/db/src/merge/merge_handler/genesis_access.rs`; the opt-in
-\* check before register_signed_genesis in persist_merged_document.
-\* process_linked_field_blocks is in
-\* `crates/database/db/src/merge/merge_handler/composite_fields.rs`.
-\* persist_merged_document is in
-\* `crates/database/db/src/merge/merge_handler/composite_persist.rs`.
+\* `crates/database/db/src/merge/merge_handler/genesis_access.rs`; the default
+\* registration in persist_merged_document in
+\* `crates/database/db/src/merge/merge_handler/composite_persist.rs`; the write
+\* check in `crates/database/db/src/merge/acp_merge_handler.rs`.
 \* Only the standard operators on numbers are used.
 EXTENDS Naturals
 
 \* Bug names the one guard a RED configuration breaks; "none" breaks nothing.
 CONSTANT Bug
 
+\* The two possible later writers: the genesis author or another actor.
+Writers == {"author", "other"}
+
 \* signed: the genesis carries a valid signature of its author.
 \* address: whom the genesis names in its addressed field.
-\* config: what the host asked for this collection.
+\* config: what the host asked for this collection's initial reader.
 \* no_owner: the signed genesis states that the document has no owner.
 \* registered: this node holds an owner for the document.
 \* reader: this node holds the initial reader relationship.
 \* revoked: the owner has revoked that reader at least once.
 \* arrivals: how often the genesis arrived, bounded to keep the model small.
-VARIABLES signed, address, config, no_owner, registered, reader, revoked, arrivals
+\* writer: who attempts a later write.
+\* write_attempted: whether that write was attempted.
+\* waiting: whether that write is waiting for its document's genesis.
+\* write_applied: whether the attempted later write was applied.
+\* held: the node stored the genesis before it had a provider to register with.
+VARIABLES signed, address, config, no_owner, registered, reader, revoked, arrivals, writer, write_attempted, waiting, write_applied, held
 
 \* Every variable, for stuttering steps.
-vars == <<signed, address, config, no_owner, registered, reader, revoked, arrivals>>
+vars == <<signed, address, config, no_owner, registered, reader, revoked, arrivals, writer, write_attempted, waiting, write_applied, held>>
 
 \* Any genesis, any address, any host configuration; nothing is stored yet.
 Init == /\ signed \in BOOLEAN
@@ -59,10 +53,11 @@ Init == /\ signed \in BOOLEAN
         /\ no_owner \in BOOLEAN
         /\ registered = FALSE /\ reader = FALSE /\ revoked = FALSE
         /\ arrivals = 0
+        /\ writer = "author" /\ write_attempted = FALSE /\ waiting = FALSE /\ write_applied = FALSE
+        /\ held \in BOOLEAN
 
 \* The genesis names this node in the field the host chose.
-\* The "address" bug grants to any address, the "config" bug ignores an
-\* opted-out collection that names this node.
+\* The "address" bug grants to any address.
 Addressed == \/ address = "this"
              \/ Bug = "address"
 
@@ -70,6 +65,7 @@ Addressed == \/ address = "this"
 \* a valid signature (the "unsigned" bug drops it), and the host's choice.
 \* The "publicaddr" bug makes a public grant require an address.
 \* The "addressedoff" bug makes an addressed opt-in grant nothing.
+\* The "config" bug lets an opted-out collection grant an addressed reader.
 Grantable == /\ (signed \/ Bug = "unsigned")
              /\ \/ config = "public" /\ (Bug # "publicaddr" \/ address # "absent")
                 \/ config = "addressed" /\ Addressed /\ Bug # "addressedoff"
@@ -81,31 +77,63 @@ Grantable == /\ (signed \/ Bug = "unsigned")
 \* before registering. The "replay" bug grants on every arrival.
 First == ~registered \/ Bug = "replay"
 
-\* Whether this arrival registers the author: a signed genesis of an
-\* opted-in collection that does not state it has no owner. The "registeroff"
-\* bug registers every signed genesis, opted in or not; the "neverregister"
-\* bug registers none; the "ignorenonowner" bug registers a no-owner genesis.
-Registers == IF Bug = "registeroff" THEN signed
-             ELSE IF Bug = "neverregister" THEN FALSE
-             ELSE IF Bug = "ignorenonowner" THEN signed /\ config # "off"
-             ELSE signed /\ config # "off" /\ ~no_owner
+\* Whether this arrival registers the author as owner. Correctly every signed
+\* protected genesis registers, regardless of the host's reader opt-in. The
+\* "neverregister" bug skips registration, the "registerunsigned" bug accepts
+\* an unsigned genesis, and the "ignorenonowner" bug registers a no-owner one.
+Registers == IF Bug = "neverregister" THEN FALSE
+             ELSE IF Bug = "registerunsigned" THEN ~no_owner
+             ELSE IF Bug = "ignorenonowner" THEN signed
+             ELSE signed /\ ~no_owner
 
-\* The genesis arrives (again). A signed genesis of an opted-in collection
-\* registers its author; the initial reader is granted only by the first
-\* registration.
+\* The genesis arrives (again). A signed protected genesis registers its author;
+\* the initial reader is granted only by the first registration. A genesis the
+\* node already holds is skipped as merged, so it changes nothing.
 Arrive == /\ arrivals < 3
+          /\ ~held
           /\ arrivals' = arrivals + 1
           /\ registered' = (registered \/ Registers)
           /\ reader' = (reader \/ (First /\ Grantable))
-          /\ UNCHANGED <<signed, address, config, no_owner, revoked>>
+          /\ UNCHANGED <<held, signed, address, config, no_owner, revoked, writer, write_attempted, waiting, write_applied>>
 
 \* The owner revokes the initial reader.
 Revoke == /\ reader
           /\ reader' = FALSE /\ revoked' = TRUE
-          /\ UNCHANGED <<signed, address, config, no_owner, registered, arrivals>>
+          /\ UNCHANGED <<held, signed, address, config, no_owner, registered, arrivals, writer, write_attempted, waiting, write_applied>>
 
-\* Arrivals and revocations interleave in any order.
-Next == Arrive \/ Revoke
+\* The document is stored here, by an arrival or from before the provider.
+Stored == held \/ arrivals > 0
+
+\* The registration a change is judged by. A change to a stored document that
+\* has none first registers the owner its stored genesis names. The
+\* "norecovery" bug judges it by the registration as it stands.
+JudgedRegistered == registered \/ (Stored /\ Registers /\ Bug # "norecovery")
+
+\* A later write arrives. Before its genesis it waits to be retried, unless the
+\* "latewrite" bug applies it without a registration. Once the document is
+\* stored, one that names no owner is treated as public, so the write applies;
+\* a registered protected document accepts only its owner's write. The
+\* "neverregister" bug therefore applies every non-owner write for want of the
+\* owner the genesis should have registered.
+Write(signer) == /\ ~write_attempted
+                 /\ writer' = signer
+                 /\ write_attempted' = TRUE
+                 /\ waiting' = (~Stored /\ Bug # "latewrite")
+                 /\ registered' = JudgedRegistered
+                 /\ write_applied' = (Stored \/ Bug = "latewrite")
+                                      /\ (~JudgedRegistered \/ signer = "author")
+                 /\ UNCHANGED <<held, signed, address, config, no_owner, reader, revoked, arrivals>>
+
+\* Once the genesis has registered the document, a write that was waiting is
+\* tried again and judged by the registered policy.
+Retry == /\ waiting
+         /\ arrivals > 0
+         /\ waiting' = FALSE
+         /\ write_applied' = IF ~registered THEN TRUE ELSE writer = "author"
+         /\ UNCHANGED <<held, signed, address, config, no_owner, registered, reader, revoked, arrivals, writer, write_attempted>>
+
+\* Arrivals, revocations and later writes interleave in any order.
+Next == Arrive \/ Revoke \/ Retry \/ \E signer \in Writers : Write(signer)
 
 \* Steps may also wait.
 Spec == Init /\ [][Next]_vars
@@ -119,14 +147,11 @@ INV_OptedIn == reader => (config = "public" \/ (config = "addressed" /\ address 
 \* A reader the owner revoked never comes back by a genesis arriving again.
 INV_RevocationStands == revoked => ~reader
 
-\* A collection the host did not opt in is never registered on this node: the
-\* replica's ownership stays with the node that created it.
-INV_OptOutUnregistered == config = "off" => ~registered
+\* Every signed protected genesis registers its signer as owner here.
+INV_ProtectedRegistered == (signed /\ ~no_owner /\ arrivals > 0) => registered
 
-\* Once a signed genesis of an opted-in collection that does not state it has
-\* no owner arrived, this node holds its owner, which the reader rule and
-\* hidden history rest on.
-INV_OptInRegistered == (signed /\ config # "off" /\ ~no_owner /\ arrivals > 0) => registered
+\* An unsigned genesis never registers anyone.
+INV_UnsignedUnregistered == registered => signed
 
 \* A genesis that states it has no owner never leaves this node holding one.
 INV_NoOwnerUnregistered == (no_owner /\ arrivals > 0) => ~registered
@@ -137,10 +162,13 @@ INV_PublicGranted == (signed /\ config = "public" /\ ~no_owner /\ arrivals > 0 /
 \* An addressed opt-in naming this node grants it as the initial reader.
 INV_AddressedGranted == (signed /\ config = "addressed" /\ address = "this" /\ ~no_owner /\ arrivals > 0 /\ ~revoked) => reader
 
-\* A genesis that states it has no owner never receives the initial reader
-\* tuple: no owner or reader relationship is registered for it, so nothing this
-\* model checks gates it. This is about the tuple's absence, not about every
-\* caller being able to read it: a branchable collection keeps checking its own
-\* access decision for an unregistered document.
+\* A genesis that states it has no owner never receives an initial reader.
 INV_NoOwnerNoReader == (no_owner /\ arrivals > 0) => ~reader
+
+\* A non-owner write to a signed protected document is never applied.
+INV_NonOwnerWriteNotApplied ==
+    (signed /\ ~no_owner /\ Stored /\ write_attempted /\ writer = "other") => ~write_applied
+
+\* A write that arrives before its document's genesis waits instead of applying.
+INV_LateWriteWaits == (~Stored /\ write_attempted) => (~write_applied /\ waiting)
 =============================================================================

@@ -59,6 +59,10 @@
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_embedding_switch.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/dispatch_retry.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/batch_retry.rs" },
+            // The replica tests build a receiver over a block chain, with a
+            // provider and stored states no testo client can set up.
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/replica_registration.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/registration_lag.rs" },
             // The governed-root policy clauses: testo cannot install the merge
             // validator or drive the local and peer policy-CID patch paths.
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/governance/rooted.rs" },

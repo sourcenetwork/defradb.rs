@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -820,6 +820,118 @@ fn a_filtered_replicator_reads_a_merged_head_its_node_received() {
         coordinator.shutdown().await;
     })
     .unwrap();
+}
+
+/// A live push withholds a protected head from a replicator whose identity
+/// cannot read it, counts it separately from an unsigned refusal, and sends
+/// the same head once the read gate admits that identity.
+#[nuclei::test]
+async fn protected_head_is_withheld_from_a_non_reader_and_counted() {
+    use super::super::access_tests::NoopTransport;
+    use crate::access::{
+        AccessMode, BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate, LateBoundServeAcp,
+        ReplicatorRegistry, ServeAcp,
+    };
+    use crate::replicator::EqOnlyFilterMatcher;
+    use crate::sync::collection_store::MemoryCollectionStorage;
+
+    struct ProtectedClassifier;
+
+    #[async_trait]
+    impl BlockClassifier for ProtectedClassifier {
+        async fn classify(&self, _cid: &Cid, _data: &[u8]) -> BlockClass {
+            BlockClass::Data(BlockAcpMeta {
+                collection_id: "collection1".to_string(),
+                is_branchable: false,
+                policy: Some(("policy1".to_string(), "users".to_string())),
+                doc_ids: vec!["doc1".to_string()],
+            })
+        }
+    }
+
+    struct FixedResolver(identity::Did);
+
+    #[async_trait]
+    impl crate::PeerIdentityResolver for FixedResolver {
+        async fn resolve(&self, _peer_id: &PeerId) -> Option<identity::Did> {
+            Some(self.0.clone())
+        }
+    }
+
+    struct ToggleGate(AtomicBool);
+
+    #[async_trait]
+    impl BlockReadGate for ToggleGate {
+        async fn may_read(&self, _identity: &acp::Identity, _meta: &BlockAcpMeta) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    let transport = NoopTransport::new();
+    let blockstore = Arc::new(blockstore::DefraBlockstore::new(
+        Arc::new(storage::RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer = PeerId::new("protected-replicator".to_string());
+    transport
+        .create_replicator(&peer, vec!["collection1".to_string()])
+        .await
+        .unwrap();
+    let replicators = Arc::new(ReplicatorRegistry::new());
+    replicators.add_replicator("collection1", peer.as_str());
+    let reader =
+        identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
+    let gate = Arc::new(ToggleGate(AtomicBool::new(false)));
+    let serve_acp = Arc::new(LateBoundServeAcp::new());
+    serve_acp.set(ServeAcp {
+        resolver: Arc::new(FixedResolver(reader)),
+        gate: gate.clone(),
+    });
+    let (coordinator, _events) = SyncCoordinator::with_access_control_and_serve_gate(
+        transport,
+        blockstore,
+        crate::network::test_network(),
+        crate::sync::SyncConfig::default(),
+        AccessMode::Controlled,
+        replicators,
+        Arc::new(MemoryCollectionStorage::default()),
+        Arc::new(EqOnlyFilterMatcher),
+        Arc::new(ProtectedClassifier),
+        serve_acp,
+    )
+    .await
+    .unwrap();
+    let data = Bytes::from_static(b"protected head");
+    let cid = Cid::new_v1(0x71, Code::Sha2_256.digest(&data));
+    let push = || PendingPush {
+        cid,
+        block: data.clone(),
+        doc_id: "doc1".to_string(),
+        collection_id: "collection1".to_string(),
+        decided_in: "collection1".to_string(),
+        creator: "owner".to_string(),
+        document: None,
+    };
+
+    assert!(coordinator.push_jobs(&push()).await.unwrap().is_empty());
+    let snapshot = coordinator.sync_status().await.push_backlog;
+    assert_eq!(snapshot.head_hints_withheld, 1);
+    assert_eq!(snapshot.head_hints_refused_unsigned, 0);
+    assert_eq!(snapshot.enqueued_total, 0);
+
+    gate.0.store(true, Ordering::Relaxed);
+    let jobs = coordinator.push_jobs(&push()).await.unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        coordinator
+            .sync_status()
+            .await
+            .push_backlog
+            .head_hints_withheld,
+        1
+    );
+
+    coordinator.shutdown().await;
 }
 
 #[test]

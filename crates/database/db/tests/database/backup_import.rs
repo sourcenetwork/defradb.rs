@@ -919,3 +919,71 @@ fn an_aborted_import_settles_completed_spans_and_leaves_the_archive_unrecorded()
     })
     .unwrap();
 }
+
+#[test]
+fn another_importer_finishes_without_granting_the_genesis_signer_ownership() {
+    use acp::ZanzibarStore;
+    use crypto::{Key as _, PrivateKey as _};
+    use defra_core::RequestContext;
+    use query::mutator::DocMutator;
+    workers::block_on(async {
+        let options = || db::DbOptions::new().with_development(true);
+        let (_, source, _) = node_in(
+            r#"type Users @policy(id: "replica-policy", resource: "users") { name: String }"#,
+            options(),
+        )
+        .await;
+        let key = crypto::generate_ed25519().unwrap();
+        let public_key = key.public_key();
+        let signing =
+            RequestContext::ambient().with_signing(Some(defra_core::signing::SigningConfig {
+                key_type: defra_core::signing::SigningKeyType::Ed25519,
+                private_key_bytes: key.raw_owned(),
+                public_key_bytes: public_key.raw_owned(),
+                public_key_hex: hex::encode(public_key.raw()),
+                remote_signer: None,
+                signing_authorization: None,
+            }));
+        let mut doc = document::Document::new(
+            source
+                .get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema_arc(),
+        );
+        doc.set("name", document::NormalValue::String("Ada".into()))
+            .unwrap();
+        let id = db::write::autocommit::AutoCommitMutator::new(source.clone())
+            .create_as(&signing, "Users", doc)
+            .await
+            .unwrap()
+            .doc_id;
+        let file = export(&source, false).await.unwrap();
+        let (store, target, _) = node_in("type Other { x: Int }", options()).await;
+        let acl = Arc::new(acp::PersistentZanzibarStore::from_store(store));
+        target.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(acl.clone())));
+        let frames = by_event(&file);
+        let mut first = db::backup::import_backup(&target).await.unwrap();
+        for (_, bytes) in &frames[..frames.len() - 1] {
+            first.push(bytes.clone()).await.unwrap();
+        }
+        first.stop().await;
+        let caller = RequestContext::default().with_identity(Some("did:key:z6Mkother".into()));
+        let mut second = db::backup::import_backup_as(&caller, &target)
+            .await
+            .unwrap();
+        second.push(file).await.unwrap();
+        second.finish().await.unwrap();
+        assert!(acl
+            .get_relation_subjects(
+                "replica-policy",
+                "users",
+                &id.to_string(),
+                acp::OWNER_RELATION
+            )
+            .await
+            .unwrap()
+            .is_empty());
+    })
+    .unwrap();
+}

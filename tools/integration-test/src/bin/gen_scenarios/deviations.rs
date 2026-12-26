@@ -30,6 +30,15 @@ enum Edit {
     /// Every `query.benchmarkIndex` step expects the indexed query to beat the
     /// base one by `factor` rather than Go's factor.
     BenchmarkFactor { factor: u64 },
+    /// Before the `peer.awaitMerge` for `block_ref` on `merge_node`, grant that
+    /// node's identity reader access to the awaited document.
+    GrantReadBeforeMerge {
+        merge_node: &'static str,
+        block_ref: &'static str,
+        request_node: &'static str,
+        request_seed: u64,
+        collection: &'static str,
+    },
 }
 
 const BRANCHABLE: &[Edit] = &[
@@ -72,6 +81,18 @@ const GRANT_RACE_SIGNING_REASON: &str = "The source node signs the protected doc
      protected document; the scenario still checks that a non-creator reads the multi-block \
      document once the grant race settles.";
 
+const REMOTE_DAC_PEER_READ: &[Edit] = &[Edit::GrantReadBeforeMerge {
+    merge_node: "db1",
+    block_ref: "head0",
+    request_node: "db0",
+    request_seed: 2,
+    collection: "Users",
+}];
+
+const REMOTE_DAC_PEER_READ_REASON: &str = "Go lets a registered replicator receive a protected \
+     document without checking the read policy; defradb.rs withholds it until the peer identity \
+     is a reader, so the scenario grants the target node access before the sync it checks.";
+
 const INDEX_SPEEDUP: &[Edit] = &[Edit::BenchmarkFactor { factor: 1 }];
 
 const INDEX_SPEEDUP_REASON: &str = "Go requires the indexed query to run at least twice as fast. \
@@ -83,6 +104,26 @@ const ENTRIES: &[(&str, &[Edit], &str)] = &[
         "acp.dac.p2p.subscribe_grant_race.acp_p2_p_subscribe_multi_block_doc_non_creator_reads_after_grants_land_remote_dac",
         GRANT_RACE_SIGNING,
         GRANT_RACE_SIGNING_REASON,
+    ),
+    (
+        "acp.dac.p2p.delete.acp_p2_p_delete_private_documents_on_different_nodes_remote_dac",
+        REMOTE_DAC_PEER_READ,
+        REMOTE_DAC_PEER_READ_REASON,
+    ),
+    (
+        "acp.dac.p2p.replicator.acp_p2_p_one_to_one_replicator_with_permissioned_collection_remote_dac",
+        REMOTE_DAC_PEER_READ,
+        REMOTE_DAC_PEER_READ_REASON,
+    ),
+    (
+        "acp.dac.p2p.replicator_with_doc_actor_relationship.acp_p2_p_replicator_with_permissioned_collection_add_doc_actor_relationship_remote_dac",
+        REMOTE_DAC_PEER_READ,
+        REMOTE_DAC_PEER_READ_REASON,
+    ),
+    (
+        "acp.dac.p2p.update.acp_p2_p_update_private_documents_on_different_nodes_remote_dac",
+        REMOTE_DAC_PEER_READ,
+        REMOTE_DAC_PEER_READ_REASON,
     ),
     (
         "query.simple.query-simple-with-similarity-on-vector-index-returns-k-nearest",
@@ -118,7 +159,7 @@ const BY_OP: &[(&str, &[Edit], &str)] =
 /// Applies the deviation of scenario `id`, or of an op its `steps` run, to
 /// `steps`, the corpus steps in wire form, and returns its reason; `None`, and
 /// `steps` untouched, when there is none.
-pub fn apply(id: &str, steps: &mut [Value]) -> Option<&'static str> {
+pub fn apply(id: &str, steps: &mut Vec<Value>) -> Option<&'static str> {
     let (_, edits, reason) = ENTRIES
         .iter()
         .find(|(entry, _, _)| *entry == id)
@@ -128,6 +169,24 @@ pub fn apply(id: &str, steps: &mut [Value]) -> Option<&'static str> {
                 .find(|(op, _, _)| steps.iter().any(|step| has_op(step, op)))
         })?;
     for edit in *edits {
+        if let Edit::GrantReadBeforeMerge {
+            merge_node,
+            block_ref,
+            request_node,
+            request_seed,
+            collection,
+        } = edit
+        {
+            grant_read_before_merge(
+                steps,
+                merge_node,
+                block_ref,
+                request_node,
+                *request_seed,
+                collection,
+            );
+            continue;
+        }
         for step in steps.iter_mut() {
             edit_step(edit, step);
         }
@@ -137,6 +196,71 @@ pub fn apply(id: &str, steps: &mut [Value]) -> Option<&'static str> {
 
 fn has_op(step: &Value, op: &str) -> bool {
     step.get("op").and_then(Value::as_str) == Some(op)
+}
+
+fn grant_read_before_merge(
+    steps: &mut Vec<Value>,
+    merge_node: &str,
+    block_ref: &str,
+    request_node: &str,
+    request_seed: u64,
+    collection: &str,
+) {
+    let Some(index) = steps.iter().position(|step| {
+        has_op(step, "peer.awaitMerge")
+            && step
+                .get("args")
+                .and_then(Value::as_object)
+                .is_some_and(|args| {
+                    args.get("node").and_then(Value::as_str) == Some(merge_node)
+                        && args
+                            .get("blockCID")
+                            .and_then(|cid| cid.get("$ref"))
+                            .and_then(Value::as_str)
+                            == Some(block_ref)
+                })
+    }) else {
+        return;
+    };
+    let Some(doc_id) = steps[index]
+        .get("args")
+        .and_then(|args| args.get("docID"))
+        .cloned()
+    else {
+        return;
+    };
+    const CAPTURE: &str = "readGrantHead";
+    let await_update = serde_json::json!({
+        "op": "peer.awaitUpdate",
+        "args": {
+            "node": request_node,
+            "docID": doc_id.clone(),
+        },
+        "capture": { "readGrantHead": "/cid" },
+    });
+    steps.insert(
+        index,
+        serde_json::json!({
+            "op": "dac.addActorRelationship",
+            "args": {
+                "collection": collection,
+                "docID": doc_id,
+                "relation": "reader",
+                "targetIdentityNode": merge_node,
+                "node": request_node,
+                "identitySeed": request_seed,
+            },
+            "expect": { "existedAlready": false },
+        }),
+    );
+    steps.insert(index + 1, await_update);
+    if let Some(Value::String(reference)) = steps[index + 2]
+        .get_mut("args")
+        .and_then(|args| args.get_mut("blockCID"))
+        .and_then(|cid| cid.get_mut("$ref"))
+    {
+        *reference = CAPTURE.to_owned();
+    }
 }
 
 fn edit_step(edit: &Edit, step: &mut Value) {

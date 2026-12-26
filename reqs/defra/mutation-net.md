@@ -640,6 +640,15 @@ For a new root received over a two-stream push, the receiver checks whether the 
 
 The public scenario covers delivery within the same registered scope after a schema patch. `two_stream_registration_applies_only_to_the_registered_collection` checks the receiving node's registration on a new push. The supplemental merge predicate test `a_grant_does_not_cross_collections` checks matching, different, and absent scopes directly. The P2P tests for blank reply and collection-ID recovery check metadata propagation, not the access decision.
 
+# `defra.net.replicator.read_gate`: A replicator receives only protected documents its identity may read
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["acp::dac::p2p::protected_replication::a_protected_document_is_withheld_until_the_replicator_can_read_it", "p2p::sync::coordinator::access_tests::protected_car_descendants_require_read_access_for_replicators_and_rooted_grants", "p2p::sync::coordinator::broadcast_tests::protected_head_is_withheld_from_a_non_reader_and_counted", "db::merge::push_docs_replay::a_protected_head_is_withheld_from_a_non_reader_and_sent_after_admission"]
+
+On a node with document ACP, a protected document's composite head is sent to a replicator only when the replicator's authenticated identity may read the document. The same read decision applies to live pushes, initial replay and retries; an identity that cannot be resolved is treated as anonymous. A withheld live push adds no retry marker, and a withheld replay, retry or selected transfer sends nothing and leaves no retry marker behind. The sync status counts withheld live pushes in `push_backlog.head_hints_withheld` and withheld replays or retries in `push_backlog.replays_withheld`, separately from unsigned refusals.
+
+The CAR serve path applies the document read decision to every protected data block, including to registered replicators and blocks reached under an active rooted grant. Signature, definition and lens blocks remain exempt. When a relationship change grants a replicator read access, the document's current head is re-queued through the normal committed-write broadcaster so the replicator receives it. Go treats a replicator grant as sufficient to receive a protected document; Rust withholds it until the replicator's identity can read it (`.github/testo/divergences.txt`).
+
 # `defra.net.replicator.list_shape`: Replicator list response shape
 
 - **Parents:** ["defra.net"]

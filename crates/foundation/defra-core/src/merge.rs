@@ -144,6 +144,10 @@ impl MergeOutcome {
     /// it could wait for.
     pub const UNSIGNED_UNDER_POLICY: &'static str =
         "unsigned document refused: its collection is under an access policy and this node, in Vera mode, takes only signed blocks";
+    /// Rejection reason for an unsigned document in a collection under a
+    /// policy on a node with local document ACP.
+    pub const UNSIGNED_UNDER_LOCAL_POLICY: &'static str =
+        "unsigned document refused: its collection is under an access policy and this node, with local ACP, takes only signed blocks";
 
     /// Whether a terminal skip for `reason` means this node already holds the
     /// block's content, as opposed to refusing or deferring it.

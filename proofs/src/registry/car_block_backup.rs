@@ -224,4 +224,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/backup/relations.rs a_circular_pair_is_described_the_same_after_an_empty_node_import, a_one_to_many_is_described_the_same_after_an_empty_node_import, a_patched_one_to_many_is_described_the_same_after_an_empty_node_import, a_patched_self_reference_is_described_the_same_after_an_empty_node_import, a_primary_array_relation_round_trips_as_a_list, an_import_into_a_node_that_declared_the_sdl_leaves_it_as_it_served; crates/building-blocks/car/tests/version.rs a_collection_set_and_a_versions_relations_round_trip_and_read_absent, a_targets_and_uncarried_fields_inner_keys_are_lower_camel_case; crates/database/db/src/backup/car_import/state.rs a_relation_field_no_block_carries_is_refused_by_name, a_carried_field_is_restored_in_the_stated_order",
     },
+    Property {
+        family: "CAR block backup",
+        name: "INV_NeverPublicMeanwhile / INV_OwnerAsBackup / INV_StrangerChangeRefused: a document an import creates is owned by its genesis's signer until the whole file has checked out, across a cut-off import and its retry, so it is never public before the backup's owners were read; the owner the backup names then stands, a document it gives none ends with none, and a stranger's later change is still judged against the signer",
+        axis: Tla,
+        anchor: "crates/database/db/src/backup/car_import/state.rs store_relationships, release_unowned, remove_owners; crates/database/db/src/backup/car_import/restore.rs Restore::end",
+        model_ref: "MC_BackupRestoreOwner_{Green,Red_Public,Red_Keep,Red_Early,Red_NoRecovery}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/convert.rs a_restored_policy_shows_each_identity_what_the_go_node_showed_it, a_converted_backup_restores_the_go_nodes_documents_and_their_history; tools/integration-test/tests/testo/backup/car_import.rs an_import_restores_owners_and_relationships; crates/database/db/tests/merge/replica_registration.rs a_local_provider_registers_the_signer_when_a_restore_carries_no_owner",
+    },
+    Property {
+        family: "CAR block backup",
+        name: "never_public_before_the_end / owner_is_the_backups / others_keep_their_owner / finishing_again_changes_nothing: a signed document is owned before the import ends, ends with exactly the owner the backup names, a document the import did not create keeps its own, and ending twice is ending once",
+        axis: Lean,
+        anchor: "crates/database/db/src/backup/car_import/state.rs store_relationships, release_unowned, remove_owners",
+        model_ref: "BackupRestoreOwner (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];

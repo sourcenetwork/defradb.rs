@@ -7,7 +7,7 @@ use testo::prelude::*;
 
 use crate::actions::peer::support::addresses_of;
 use crate::actions::BlocksAbsent;
-use crate::hostile::blocks::{author, genesis, Fields};
+use crate::hostile::blocks::{author, empty_update, genesis, identity_author, Fields, Fragment};
 use crate::hostile::peer::HostilePeer;
 use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
@@ -41,6 +41,15 @@ pub struct PushCommit {
     /// Check that neither the actual nor the announced root was stored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expect_root_absent: bool,
+    /// Sign the genesis as this scenario identity, so a test can read the
+    /// document as its owner, and serve its blocks to the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_seed: Option<u64>,
+    /// Push a change on top of that genesis, signed by this scenario
+    /// identity, and withhold the genesis. The pusher serves the change's
+    /// own blocks and answers a fetch of the genesis with nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_seed: Option<u64>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,12 +113,18 @@ impl Op for PushCommit {
     fn run(&self, state: &State) -> Result<Value, Failure> {
         self.common.plain(Self::name())?;
         let addresses = addresses_of(state, &[self.target.as_str()])?;
+        let signer = self
+            .owner_seed
+            .map_or_else(|| author(0x11), identity_author);
         let fragment = genesis(
             &self.fields()?,
             self.version_id.as_str(),
-            &author(0x11),
+            &signer,
             self.priority.unwrap_or(1),
         );
+        if self.owner_seed.is_some() || self.update_seed.is_some() {
+            return self.push_served(state, &addresses, &fragment);
+        }
         let root = fragment.root;
         let announced = if self.mismatch_cid {
             fragment.signature
@@ -148,6 +163,41 @@ impl Op for PushCommit {
         match reply.err_message {
             Some(refusal) => Err(Failure::operation(refusal)),
             None => Ok(json!({ "peerID": peer_id })),
+        }
+    }
+}
+
+impl PushCommit {
+    /// Pushes the genesis, or a change on top of it, from a peer that serves
+    /// the pushed fragment's blocks and nothing else.
+    fn push_served(
+        &self,
+        state: &State,
+        addresses: &[String],
+        genesis: &Fragment,
+    ) -> Result<Value, Failure> {
+        let update = self
+            .update_seed
+            .map(|seed| empty_update(genesis, self.version_id.as_str(), &identity_author(seed), 2));
+        let pushed = update.as_ref().unwrap_or(genesis);
+        let (peer, reply) = edge::testing::edge()
+            .block_on(async {
+                let peer = HostilePeer::dial_serving(addresses, pushed.blocks.clone()).await;
+                let reply = peer
+                    .push_root(pushed, pushed.root, self.collection_id.as_str())
+                    .await;
+                (peer, reply)
+            })
+            .map_err(|error| Failure::operation(format!("push did not run: {error}")))?;
+        let peer_id = peer.peer_id();
+        state.pushers.keep(peer);
+        match reply.err_message {
+            Some(refusal) => Err(Failure::operation(refusal)),
+            None => Ok(json!({
+                "peerID": peer_id,
+                "docID": genesis.doc_id,
+                "cid": pushed.root.to_string(),
+            })),
         }
     }
 }

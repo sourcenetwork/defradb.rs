@@ -1396,6 +1396,7 @@ impl SyncCoordinator {
         let mut push_backlog = self.runtime.push_backlog.snapshot().await;
         push_backlog.replays_refused_unsigned =
             self.runtime.selective_car_access.replays_refused_unsigned();
+        push_backlog.replays_withheld = self.runtime.selective_car_access.replays_withheld();
         let inbound_budget = self.transport().inbound_budget().await.unwrap_or_default();
         let disconnect_gate = self.transport().disconnect_gate().await.ok().flatten();
         let peer_fetches = self.transport().fetch_stats().await.unwrap_or_default();

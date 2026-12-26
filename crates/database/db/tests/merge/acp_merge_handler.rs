@@ -230,6 +230,24 @@ async fn judge(hook: &AcpCompositeMergeHook, frame: CompositeFrame<'_>) -> Optio
 }
 
 #[test]
+fn transactional_local_acp_waits_for_genesis() {
+    workers::block_on(async {
+        let store = acp::PersistentZanzibarStore::from_store(Arc::new(
+            storage::RegolithStore::in_memory().unwrap(),
+        ));
+        let local = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(store)));
+        let hook =
+            AcpCompositeMergeHook::new(Some(Identity::Authenticated(Did::new(NODE).unwrap())));
+        hook.set_document_acp(local);
+        assert!(hook
+            .awaits_genesis("doc1", &protected_collection())
+            .await
+            .unwrap());
+    })
+    .unwrap()
+}
+
+#[test]
 fn local_acp_allows_unregistered_encrypted_document() {
     workers::block_on(async {
         let result = hook(false)
@@ -283,7 +301,7 @@ fn strict_acp_retries_unregistered_encrypted_document() {
 }
 
 #[test]
-fn update_to_unregistered_document_is_not_judged() {
+fn local_acp_update_to_public_document_is_not_judged() {
     workers::block_on(async {
         assert_eq!(
             judge(&hook(false), update(Some(&did(ATTACKER)))).await,
@@ -349,7 +367,9 @@ fn update_signed_by_grantee_merges() {
 #[test]
 fn update_signed_by_node_identity_merges() {
     workers::block_on(async {
-        let hook = hook_with_acp(false, registered_acp().await);
+        let acp = registered_acp().await;
+        grant(&acp, NODE, "updater").await;
+        let hook = hook_with_acp(false, acp);
 
         assert_eq!(judge(&hook, update(Some(&did(NODE)))).await, None);
     })
@@ -720,18 +740,40 @@ fn metadata() -> BlockMetadata<'static> {
     )
 }
 
-/// A node in Vera mode takes only signed documents into a collection under a
-/// policy; a node that is not strict, and a collection under no policy, take
-/// unsigned ones.
+/// A node with document ACP takes only signed documents into a collection
+/// under a policy, in Vera mode and with local ACP alike. A collection under
+/// no policy, or a node without document ACP, takes unsigned ones.
 #[test]
-fn only_a_strict_node_refuses_unsigned_documents_of_a_policy_collection() {
+fn a_node_with_document_acp_refuses_unsigned_documents_of_a_policy_collection() {
     let collection = protected_collection();
     let mut open = protected_collection();
     open.policy = None;
     assert!(hook(true).refuses_unsigned(&collection));
     assert!(!hook(true).refuses_unsigned(&open));
-    assert!(!hook(false).refuses_unsigned(&collection));
+    assert!(hook(false).refuses_unsigned(&collection));
+    assert!(!hook(false).refuses_unsigned(&open));
     assert!(!AcpCompositeMergeHook::new(None).refuses_unsigned(&collection));
+}
+
+#[test]
+fn local_acp_requires_the_signers_permission_even_for_the_local_node() {
+    workers::block_on(async {
+        let acp = registered_acp().await;
+        grant(&acp, NODE, "reader").await;
+        let hook = hook_with_acp(false, acp);
+        for (frame, permission) in [
+            (update(Some(&did(NODE))), "update"),
+            (delete(Some(&did(NODE))), "delete"),
+        ] {
+            assert_eq!(
+                judge(&hook, frame).await,
+                Some(MergeOutcome::rejected(format!(
+                    "signer {NODE} lacks {permission} permission on protected document doc1"
+                )))
+            );
+        }
+    })
+    .unwrap()
 }
 
 /// A branchable collection whose own object `NODE` registered.

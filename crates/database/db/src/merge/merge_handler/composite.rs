@@ -3,7 +3,7 @@ use super::batch::{
     PendingPostCommitAction,
 };
 use super::frame_source::FrameSource;
-use super::protected_update::Refusal;
+use super::protected_update::{CheckScope, Refusal};
 use super::*;
 use crate::merge::governance::{Deferral, GovernedFrame, Judgement, WaitKey};
 use crate::merge::replica::ReplicaStep;
@@ -325,22 +325,31 @@ impl DbMergeHandler {
                 ));
             }
 
-            if self.composite_merge_hook().is_some_and(|hook| {
-                crate::merge::unsigned::refuses_unsigned(
-                    hook.refuses_unsigned(collection.schema()),
-                    collection.schema(),
-                    block,
-                )
-            }) {
-                tracing::warn!(
-                    %cid,
-                    %doc_id,
-                    collection = %collection.name(),
-                    "Refusing an unsigned document of a collection under a policy"
-                );
-                return Ok(CompositeMergePreparation::Complete(MergeOutcome::rejected(
-                    MergeOutcome::UNSIGNED_UNDER_POLICY,
-                )));
+            if let Some(hook) = self.composite_merge_hook() {
+                // A restore gives back a backup's unsigned documents; an
+                // unsigned change to a document with an owner is refused below.
+                if !metadata.is_restore
+                    && crate::merge::unsigned::refuses_unsigned(
+                        hook.refuses_unsigned(collection.schema()),
+                        collection.schema(),
+                        block,
+                    )
+                {
+                    tracing::warn!(
+                        %cid,
+                        %doc_id,
+                        collection = %collection.name(),
+                        "Refusing an unsigned document of a collection under a policy"
+                    );
+                    let reason = if hook.supports_transactions() {
+                        MergeOutcome::UNSIGNED_UNDER_LOCAL_POLICY
+                    } else {
+                        MergeOutcome::UNSIGNED_UNDER_POLICY
+                    };
+                    return Ok(CompositeMergePreparation::Complete(MergeOutcome::rejected(
+                        reason,
+                    )));
+                }
             }
 
             // A restore is not a replicated write: a downsample source's
@@ -402,7 +411,10 @@ impl DbMergeHandler {
                                 payload,
                                 doc_id,
                                 collection.schema(),
-                                None,
+                                CheckScope {
+                                    view: None,
+                                    is_restore: metadata.is_restore,
+                                },
                             )
                             .await?
                         {

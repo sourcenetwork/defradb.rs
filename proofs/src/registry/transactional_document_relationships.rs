@@ -123,12 +123,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Transactional document relationships",
-        name: "INV_SignedOnly / INV_OptedIn / INV_RevocationStands / INV_OptOutUnregistered / INV_OptInRegistered / INV_PublicGranted / INV_AddressedGranted / INV_NoOwnerUnregistered / INV_NoOwnerNoReader for genesis read access",
+        name: "INV_SignedOnly / INV_OptedIn / INV_RevocationStands / INV_ProtectedRegistered / INV_UnsignedUnregistered / INV_PublicGranted / INV_AddressedGranted / INV_NoOwnerUnregistered / INV_NoOwnerNoReader / INV_NonOwnerWriteNotApplied / INV_LateWriteWaits for genesis read access",
         axis: Tla,
-        anchor: "crates/database/db/src/merge/merge_handler/genesis_access.rs register_signed_genesis; crates/database/db/src/merge/merge_handler/composite_fields.rs process_linked_field_blocks; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document",
+        anchor: "crates/database/db/src/merge/merge_handler/genesis_access.rs register_signed_genesis; crates/database/db/src/merge/merge_handler/composite_fields.rs process_linked_field_blocks; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document; crates/database/db/src/merge/merge_handler/protected_update.rs recover_local_owner_before_update, register_held_owner",
         model_ref: "MC_GenesisReadAccess_{Green,Red_*}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/merge/genesis_access.rs a_revoked_initial_reader_stays_revoked_when_the_genesis_arrives_again, a_genesis_without_a_reader_registers_only_its_owner; crates/database/db/tests/merge/replica_registration.rs a_local_provider_leaves_a_replica_it_was_not_opted_into_unregistered, a_local_provider_registers_an_opted_in_genesis_signer, a_local_provider_grants_a_public_opt_in_to_everyone_without_an_immutable_block, a_local_provider_registers_nobody_for_a_no_owner_genesis_and_reads_it_publicly; tools/integration-test/tests/testo/acp/dac/p2p/incoming_genesis.rs an_addressed_replica_is_read_only_by_its_owner_and_the_addressed_node",
+        bound_by: "crates/database/db/tests/merge/genesis_access.rs a_revoked_initial_reader_stays_revoked_when_the_genesis_arrives_again, a_genesis_without_a_reader_registers_only_its_owner; crates/database/db/tests/merge/replica_registration.rs a_local_provider_registers_a_replica_without_opting_it_in, a_signing_local_provider_registers_the_signer_of_a_create_without_a_creator, a_local_provider_checks_replicated_updates_against_the_owner_policy, a_local_provider_waits_for_a_genesis_and_refuses_unsigned_changes, a_local_provider_registers_an_empty_signed_genesis, a_local_provider_registers_an_existing_unregistered_replica_before_judging_an_update, a_restore_judges_a_change_to_a_held_unregistered_document_as_a_peers, a_genesis_in_a_batch_does_not_stand_for_the_later_change_to_its_document, a_change_a_collection_block_carries_is_judged_by_the_stored_owner, a_change_is_tried_again_while_the_stored_signature_cannot_be_read, the_owner_of_a_history_longer_than_one_merge_turn_is_registered, a_registered_branchable_collection_keeps_no_held_document_unowned, a_local_provider_keeps_a_restored_owner_instead_of_registering_the_genesis_signer, a_local_provider_registers_an_opted_in_genesis_signer, a_local_provider_grants_a_public_opt_in_to_everyone_without_an_immutable_block, a_local_provider_registers_nobody_for_a_no_owner_genesis_and_reads_it_publicly; tools/integration-test/tests/testo/acp/dac/p2p/incoming_genesis.rs an_addressed_replica_is_read_only_by_its_owner_and_the_addressed_node, a_replica_refuses_a_replicated_non_owner_update",
     },
     Property {
         family: "Transactional document relationships",
@@ -141,7 +141,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Transactional document relationships",
-        name: "genesisReader / addressed_names_only_receiver / cleared_receiver_grants_nobody / current_receiver_granted / replay_keeps_revocation / no_owner_never_answers / creatorReader / creator_addressed_names_only_address / creator_matches_addressed_receiver / registersReplica / off_never_registers / opted_in_registers / no_owner_never_registers",
+        name: "genesisReader / addressed_names_only_receiver / cleared_receiver_grants_nobody / current_receiver_granted / replay_keeps_revocation / no_owner_never_answers / creatorReader / creator_addressed_names_only_address / creator_matches_addressed_receiver / registersReplica / every_access_registers / off_registers / no_owner_never_registers",
         axis: Lean,
         anchor: "crates/database/db/src/merge/merge_handler/genesis_access.rs genesis_reader, creator_reader; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document",
         model_ref: "EnrollmentGenesis (lake build)",

@@ -1,4 +1,5 @@
 use super::composite::{CompositeMergeContext, CompositeMergeState};
+use super::protected_update::CheckScope;
 use super::*;
 use crate::collection::value::same_register_field;
 use crate::merge::replica::ReplicaStep;
@@ -68,6 +69,109 @@ impl DbMergeHandler {
         })
     }
 
+    /// In the genesis merge's transaction, record what the genesis says about
+    /// the document's owner: its signer, or that it has none.
+    async fn register_genesis_owner(
+        &self,
+        datastore: &NamespaceView,
+        systemstore: &NamespaceView,
+        context: &CompositeMergeContext<'_, '_>,
+        state: &mut CompositeMergeState,
+        collection: &crate::collection::Collection,
+    ) -> std::result::Result<(), MergeError> {
+        let (Some(provider), Some(policy)) =
+            (self.db.document_acp(), collection.schema().policy.as_ref())
+        else {
+            return Ok(());
+        };
+        let deleted = build_deleted_key(collection.collection_id(), context.doc_short_id);
+        if datastore
+            .has(&deleted)
+            .await
+            .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?
+        {
+            return Ok(());
+        }
+        let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
+        if context.block.states_no_owner() {
+            if self
+                .verify_block_signature_merge(context.cid, context.block, &[])
+                .await?
+                .is_some()
+            {
+                // The genesis says, under the signature verified above, that
+                // the document has no owner: nobody is registered, and a
+                // provider in Vera mode records the statement with the block.
+                provider
+                    .record_unowned(
+                        &acpstore,
+                        &policy.id,
+                        &policy.resource_name,
+                        context.doc_id_str,
+                    )
+                    .await
+                    .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+            }
+            return Ok(());
+        }
+        let Some(scoped) = provider.bind_transaction(acpstore) else {
+            return Ok(());
+        };
+        if scoped
+            .is_doc_registered(&policy.id, &policy.resource_name, context.doc_id_str)
+            .await
+            .map_err(|error| {
+                MergeError::MergeFailed(format!("ACP registration lookup failed: {error}"))
+            })?
+        {
+            return Ok(());
+        }
+        let Some(signer) = self
+            .verify_block_signature_merge(context.cid, context.block, &[])
+            .await?
+        else {
+            return Ok(());
+        };
+        // A local provider registers every signed protected genesis's signer as
+        // owner in this transaction. A host opt-in still decides the initial
+        // reader.
+        let access = crate::document_projection::genesis_read_access(
+            datastore,
+            collection.name(),
+            &policy.id,
+            &policy.resource_name,
+        )
+        .map_err(MergeError::Database)?;
+        let local_default =
+            provider.supports_transactions() && !provider.is_foreign_policy(&policy.id);
+        if access.is_none() && !local_default {
+            return Ok(());
+        }
+        let signer = identity::Did::new(signer)
+            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+        // A public opt-in names everyone whether or not the genesis carries an
+        // Immutable block; an addressed one names nobody without it. A restore
+        // restores readers from the backup's relationships.
+        let reader = if context.metadata.is_restore {
+            None
+        } else {
+            state
+                .genesis_reader
+                .take()
+                .or_else(|| super::genesis_access::genesis_reader(access, |_| None, None))
+        };
+        super::genesis_access::register_signed_genesis(
+            &*scoped,
+            &signer,
+            &policy.id,
+            &policy.resource_name,
+            context.doc_id_str,
+            reader.as_ref(),
+        )
+        .await
+        .map_err(MergeError::SignedGenesisRegistration)
+    }
+
     pub(crate) async fn persist_merged_document(
         &self,
         datastore: &mut NamespaceView,
@@ -97,7 +201,10 @@ impl DbMergeHandler {
                     context.payload,
                     context.doc_id_str,
                     collection.schema(),
-                    Some(systemstore.sibling(storage::namespace::Namespace::Acpstore)),
+                    CheckScope {
+                        view: Some(systemstore.sibling(storage::namespace::Namespace::Acpstore)),
+                        is_restore: context.metadata.is_restore,
+                    },
                 )
                 .await?
             {
@@ -146,7 +253,13 @@ impl DbMergeHandler {
             return Ok(None);
         }
 
+        let is_genesis_block = context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
         if state.field_values.is_empty() && !state.parked_fields {
+            // Nothing to store, but a signed genesis still names the owner.
+            if is_genesis_block {
+                self.register_genesis_owner(datastore, systemstore, context, state, collection)
+                    .await?;
+            }
             return Ok(None);
         }
 
@@ -285,67 +398,13 @@ impl DbMergeHandler {
             .await
             .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
+        if is_genesis_block {
+            self.register_genesis_owner(datastore, systemstore, context, state, collection)
+                .await?;
+        }
+
         if old_doc.is_none() && !doc_is_tombstoned {
-            if context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
-                if let (Some(provider), Some(policy), Some(signer)) = (
-                    self.db.document_acp(),
-                    collection.schema().policy.as_ref(),
-                    self.verify_block_signature_merge(context.cid, context.block, &[])
-                        .await?,
-                ) {
-                    let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
-                    if context.block.states_no_owner() {
-                        // The genesis says, under the signature verified
-                        // above, that the document has no owner: nobody is
-                        // registered, and a provider in Vera mode records
-                        // the statement with the block.
-                        provider
-                            .record_unowned(
-                                &acpstore,
-                                &policy.id,
-                                &policy.resource_name,
-                                context.doc_id_str,
-                            )
-                            .await
-                            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
-                    } else {
-                        // Only a collection the host opted into genesis read
-                        // access registers a replicated genesis's signer here:
-                        // its addressed or public reader, and its deleted
-                        // history, rest on that owner. Elsewhere ownership
-                        // stays with the creating node, and the replica is
-                        // unregistered on this node, as in Go.
-                        let access = crate::document_projection::genesis_read_access(
-                            datastore,
-                            collection.name(),
-                            &policy.id,
-                            &policy.resource_name,
-                        )
-                        .map_err(MergeError::Database)?;
-                        if access.is_some() {
-                            if let Some(scoped) = provider.bind_transaction(acpstore) {
-                                let signer = identity::Did::new(signer)
-                                    .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
-                                // A public opt-in names everyone whether or not
-                                // the genesis carries an Immutable block; an
-                                // addressed one names nobody without it.
-                                let reader = state.genesis_reader.take().or_else(|| {
-                                    super::genesis_access::genesis_reader(access, |_| None, None)
-                                });
-                                super::genesis_access::register_signed_genesis(
-                                    &*scoped,
-                                    &signer,
-                                    &policy.id,
-                                    &policy.resource_name,
-                                    context.doc_id_str,
-                                    reader.as_ref(),
-                                )
-                                .await
-                                .map_err(MergeError::SignedGenesisRegistration)?;
-                            }
-                        }
-                    }
-                }
+            if is_genesis_block {
                 self.record_replica(systemstore, context, collection.schema())
                     .await?;
             }

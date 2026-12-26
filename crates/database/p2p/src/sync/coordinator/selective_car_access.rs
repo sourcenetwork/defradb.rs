@@ -18,6 +18,9 @@ use kovan::Atom;
 use kovan_map::HopscotchMap;
 use regolith::sync::OnceCell;
 
+use crate::access::{
+    BlockAcpMeta, BlockClass, BlockClassifier, DefaultBlockClassifier, LateBoundServeAcp,
+};
 use crate::transport::PeerId;
 
 /// Covers the receiver's worst-case bounded DAG fetch retry budget (roughly
@@ -73,6 +76,9 @@ pub(in crate::sync) struct SelectiveCarAccess {
     /// Replayed heads a receiver in Vera mode refused for being unsigned
     /// documents of a collection under a policy.
     replays_refused_unsigned: AtomicU64,
+    /// Replayed or retried heads withheld because the peer may not read the
+    /// protected document.
+    replays_withheld: AtomicU64,
     recovery_window: Duration,
     /// A peer's map is never removed once created: removing it races with a
     /// grant registering into that same map. A departed peer leaves one empty
@@ -92,6 +98,7 @@ impl SelectiveCarAccess {
             durable: OnceCell::new(),
             next_id: AtomicU64::new(0),
             replays_refused_unsigned: AtomicU64::new(0),
+            replays_withheld: AtomicU64::new(0),
             recovery_window,
             grants: rapid_map(),
         }
@@ -100,6 +107,10 @@ impl SelectiveCarAccess {
     /// Replayed heads counted by [`HeadHintCarAuthority::record_reply`].
     pub(super) fn replays_refused_unsigned(&self) -> u64 {
         self.replays_refused_unsigned.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn replays_withheld(&self) -> u64 {
+        self.replays_withheld.load(Ordering::Relaxed)
     }
 
     pub(super) fn register(
@@ -239,6 +250,8 @@ impl SelectiveCarAccess {
 #[derive(Clone)]
 pub struct HeadHintCarAuthority {
     access: Arc<SelectiveCarAccess>,
+    serve_acp: Arc<LateBoundServeAcp>,
+    classifier: Arc<dyn BlockClassifier>,
 }
 
 impl Default for HeadHintCarAuthority {
@@ -247,6 +260,8 @@ impl Default for HeadHintCarAuthority {
             // WASM readers are thread-local; keep the coordinator's shared API.
             #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
             access: Arc::new(SelectiveCarAccess::default()),
+            serve_acp: Arc::new(LateBoundServeAcp::new()),
+            classifier: Arc::new(DefaultBlockClassifier),
         }
     }
 }
@@ -281,8 +296,78 @@ impl HeadHintCarAuthority {
         self.access.replays_refused_unsigned()
     }
 
+    /// Replayed or retried heads withheld because the peer may not read the
+    /// protected document.
+    pub fn replays_withheld(&self) -> u64 {
+        self.access.replays_withheld()
+    }
+
+    /// Count one replayed or retried head withheld by the read gate.
+    pub fn record_withheld_replay(&self) {
+        self.access.replays_withheld.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether `peer_id` may read the protected document described by `meta`.
+    /// A missing or unresolved peer identity is anonymous.
+    pub async fn peer_may_read(&self, peer_id: &PeerId, meta: &BlockAcpMeta) -> bool {
+        let Some(serve) = self.serve_acp.get() else {
+            return true;
+        };
+        let identity = match serve.resolver.resolve(peer_id).await {
+            Some(did) => acp::Identity::Authenticated(did),
+            None => acp::Identity::Anonymous,
+        };
+        serve.gate.may_read(&identity, meta).await
+    }
+
+    /// Whether `peer_id` may receive the protected data block `(cid, block)`.
+    /// Signature and definition blocks stay readable; a block the classifier
+    /// cannot attribute fails closed.
+    pub async fn peer_may_read_block(&self, peer_id: &PeerId, cid: &Cid, block: &[u8]) -> bool {
+        if self.serve_acp.get().is_none() {
+            return true;
+        }
+        let meta = match self.classifier.classify(cid, block).await {
+            BlockClass::Allow => return true,
+            BlockClass::Data(meta) if meta.policy.is_some() => meta,
+            BlockClass::Data(_) => return true,
+            BlockClass::Deny => return false,
+        };
+        self.peer_may_read(peer_id, &meta).await
+    }
+
+    #[cfg(test)]
     pub(super) fn new(access: Arc<SelectiveCarAccess>) -> Self {
-        Self { access }
+        Self {
+            access,
+            serve_acp: Arc::new(LateBoundServeAcp::new()),
+            classifier: Arc::new(DefaultBlockClassifier),
+        }
+    }
+
+    /// Build an authority bound to the node's ACP read gate and block
+    /// classifier so push paths apply the same per-block decision as CAR.
+    pub fn with_read_gate(
+        serve_acp: Arc<LateBoundServeAcp>,
+        classifier: Arc<dyn BlockClassifier>,
+    ) -> Self {
+        Self {
+            access: Arc::new(SelectiveCarAccess::default()),
+            serve_acp,
+            classifier,
+        }
+    }
+
+    pub(super) fn with_parts(
+        access: Arc<SelectiveCarAccess>,
+        serve_acp: Arc<LateBoundServeAcp>,
+        classifier: Arc<dyn BlockClassifier>,
+    ) -> Self {
+        Self {
+            access,
+            serve_acp,
+            classifier,
+        }
     }
 
     pub fn register(&self, peer_id: PeerId, root_cid: Cid) -> Option<HeadHintCarGrant> {

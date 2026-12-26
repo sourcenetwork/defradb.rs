@@ -27,7 +27,7 @@ blocks already merged and a recorded backup whole.
 ## Models
 `BackupAccess.tla` (who may export or import), `BackupSnapshot.tla`,
 `BackupRestoreOrder.tla`, `BackupRestoreResume.tla`, `BackupIncremental.tla`,
-`BackupCreatedMarks.tla`,
+`BackupCreatedMarks.tla`, `BackupRestoreOwner.tla`, `BackupRestoreOwner.lean`,
 `CarSection.lean`, `BackupFrames.lean`, `BackupRecordKind.lean` and
 `Cid/SignedGenesis.lean` (`restore_keeps_the_creators_id`); registry entries in
 `proofs/src/registry/car_block_backup.rs` and `backup_access.rs`.

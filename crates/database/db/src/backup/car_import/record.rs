@@ -53,6 +53,16 @@ pub(super) fn doc_mark(header: &Cid, doc_id: &str) -> Vec<u8> {
     format!("{CREATED}{header}/doc/{doc_id}").into_bytes()
 }
 
+/// Completion may release a provisional signer without acquiring the creator's grant rights.
+pub(super) fn release_mark(header: &Cid, doc_id: &str) -> Vec<u8> {
+    format!("{CREATED}{header}/release/{doc_id}").into_bytes()
+}
+
+/// What the marks of every document the backup `header` created begin with.
+pub(super) fn doc_marks(header: &Cid) -> Vec<u8> {
+    doc_mark(header, "")
+}
+
 /// The mark that the backup `header` created the collection `collection_id`.
 pub(super) fn collection_mark(header: &Cid, collection_id: &str) -> Vec<u8> {
     format!("{CREATED}{header}/collection/{collection_id}").into_bytes()
@@ -231,6 +241,14 @@ pub(super) async fn record(
                     systemstore.set(key.as_bytes(), &bytes).await?;
                 }
                 let store = acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
+                super::state::release_unowned(
+                    &checking,
+                    &systemstore,
+                    &store,
+                    header,
+                    &relationships,
+                )
+                .await?;
                 for (policy_id, relationship) in revocations.iter() {
                     store
                         .delete_relationship(policy_id, relationship)
