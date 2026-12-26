@@ -9,8 +9,9 @@ repository.workspace = true
 description = "DefraDB database and collection management"
 
 [features]
-default = ["native", "wasmtime-runtime", "machine-code", "car-backup"]
-native = ["acp/native", "embedding-http"]
+default = ["native", "wasmtime-runtime", "machine-code", "car-backup", "graphql-introspection"]
+native = ["acp/native", "embedding-http", "graphql-introspection"]
+graphql-introspection = ["query/introspection"]
 embedding-http = ["inputs/embedding-http"]
 # Portable block archives (CAR export, import and offline verification).
 car-backup = ["dep:car", "dep:age", "dep:nuclei", "dep:tempfile"]
@@ -89,7 +90,7 @@ chunk-split = { path = "../../building-blocks/chunk-split" }
 document = { path = "../../building-blocks/document" }
 # The tree each sync query keeps of its documents.
 prolly = { path = "../../foundation/prolly" }
-query = { path = "../../engine/query" }
+query = { path = "../../engine/query", default-features = false }
 blockstore = { path = "../../engine/blockstore" }
 crypto = { path = "../../foundation/crypto" }
 defra-core = { path = "../../foundation/defra-core" }

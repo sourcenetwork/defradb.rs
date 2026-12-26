@@ -70,6 +70,7 @@ assert_present defra-node wasmtime
 assert_present defra-node cranelift-codegen
 # The CLI always runs P2P, over pinc.
 assert_present cli pinc
+assert_feature_absent defra-wasm query introspection --target wasm32-unknown-unknown
 
 # Default defra-node (no p2p feature) and the isolated db native graph carry no
 # transport or p2p sync engine.

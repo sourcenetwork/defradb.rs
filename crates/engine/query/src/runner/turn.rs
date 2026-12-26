@@ -782,8 +782,18 @@ impl QueryRunner {
                     }
                 }
                 ParsedOperation::Subscription { .. } => Err(QueryError::SubscriptionNeedsSse),
-                ParsedOperation::Introspection { query } => {
-                    scoped_runner.execute_introspection(&query).await
+                ParsedOperation::Introspection {
+                    query,
+                    variables,
+                    operation_name,
+                } => {
+                    scoped_runner
+                        .execute_introspection(
+                            &query,
+                            variables.as_ref(),
+                            operation_name.as_deref(),
+                        )
+                        .await
                 }
             }
         };

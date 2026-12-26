@@ -12,18 +12,20 @@ mod commits;
 mod descriptions;
 mod eval;
 mod executor;
+pub(super) use executor::execute_introspection_query;
 mod input_types;
 mod mutations;
 mod operators;
 pub(crate) mod schema_builder;
 pub(crate) mod schema_model;
 
-use rapidhash::RapidHashMap;
-use schema::{CollectionVersion, FieldDescription};
+use schema::CollectionVersion;
+#[cfg(test)]
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
 use crate::error::Result;
+use crate::schema_targets::{similarity_targets, RelationNames};
 
 use descriptions as d;
 pub(crate) use schema_builder::IntrospectionSchema;
@@ -58,52 +60,11 @@ use operators::{
     build_string_filter_arg, build_string_list_operator_block, build_string_operator_block,
 };
 
-/// The fields a `SIMILARITY` on `collection` may target: its own, and the
-/// embeddings over its `@chunk` fields, which live on its chunk collections.
-fn similarity_targets<'a>(
-    collection: &'a CollectionVersion,
-    collections: &'a [Arc<CollectionVersion>],
-) -> Vec<&'a FieldDescription> {
-    let mut targets: Vec<&FieldDescription> = collection.fields.iter().collect();
-    for chunks in collections.iter().map(Arc::as_ref) {
-        for embedding in &chunks.vector_embeddings {
-            let name = &embedding.field_name;
-            if collection.chunk_embedding(name, [chunks]).is_some() {
-                targets.extend(chunks.field_by_name(name));
-            }
-        }
-    }
-    targets
-}
-
 /// Build an introspection schema from collections.
 pub fn build_introspection_schema(
     collections: &[Arc<CollectionVersion>],
 ) -> Result<Arc<IntrospectionSchema>> {
-    // Build a mapping from collection ID to collection name for relation resolution
-    let mut id_to_name: RapidHashMap<String, String> = collections
-        .iter()
-        .map(|c| (c.collection_id.clone(), c.name.clone()))
-        .collect();
-
-    // Add version_id → name entries so that CID-based relation references
-    // (common in views with embedded schemas) can resolve to collection names.
-    for c in collections {
-        if !c.version_id.is_empty() {
-            id_to_name
-                .entry(c.version_id.clone())
-                .or_insert_with(|| c.name.clone());
-        }
-    }
-
-    // Add relative_id → name entries for collections in collection sets.
-    // This allows SelfRef fields (which use relative_id as their identifier)
-    // to resolve to the correct collection name during introspection.
-    for c in collections {
-        if let Some(ref set) = c.collection_set {
-            id_to_name.insert(set.relative_id.to_string(), c.name.clone());
-        }
-    }
+    let relation_names = RelationNames::new(collections);
 
     // Start with basic scalar types
     // Register Mutation root when collections exist so MutationInputArg types are reachable
@@ -123,16 +84,16 @@ pub fn build_introspection_schema(
     // Create object types for each collection and add query fields
     for collection in collections {
         // Create object type for this collection (always register for type system)
-        let targets = similarity_targets(collection, collections);
-        let obj_type = build_collection_type(collection, &id_to_name, &targets);
+        let targets: Vec<_> = similarity_targets(collection, collections).collect();
+        let obj_type = build_collection_type(collection, &relation_names, &targets);
         schema_builder = schema_builder.register(obj_type);
 
         // Create filter input type
-        let filter_type = build_filter_input_type(collection, &id_to_name);
+        let filter_type = build_filter_input_type(collection, &relation_names);
         schema_builder = schema_builder.register(filter_type);
 
         // Create order input type
-        let order_type = build_order_input_type(collection, &id_to_name);
+        let order_type = build_order_input_type(collection, &relation_names);
         schema_builder = schema_builder.register(order_type);
 
         // Create Field enum for this collection (e.g., UserField)
@@ -372,8 +333,9 @@ pub(crate) async fn execute_introspection(
 }
 
 /// Execute an introspection query against an already-built schema.
+#[cfg(test)]
 pub(crate) fn execute_against(schema: &IntrospectionSchema, query: &str) -> Result<JsonValue> {
-    executor::execute_introspection_query(schema, query)
+    executor::execute_introspection_query(schema, query, None, None)
 }
 
 /// The arguments of a collection select, on the query and subscription roots.

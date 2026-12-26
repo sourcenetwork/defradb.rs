@@ -34,12 +34,18 @@ next starts at the same `d`, not at the depth its sibling reached.
 
 Rust anchors: `FragmentPath::check_nesting` and its callers in
 `parse_selection_to_selects`, `parse_selection_to_mutations` and
-`parse_selection_set` (`crates/engine/query/src/query_parse/limits.rs`,
-`crates/engine/query/src/query_parse/parser.rs`), and `collect_root_fields`
+`SelectionCollector::collect` (`crates/engine/query/src/query_parse/limits.rs`,
+`crates/engine/query/src/query_parse/parser.rs`,
+`crates/engine/query/src/query_parse/selection_collection.rs`), and `collect_root_fields`
 (`crates/engine/query/src/subscription/root_fields.rs`) keep the same bound.
+Inline wrappers in check_selected are transparent, like fields in this model.
+The browser check separately counts inline wrappers using BrowserIntrospection.depth.
 In `crates/engine/query/src/query_parse/cursor.rs`, `parse_cursor_wrapper`
 and `parse_page_info_selection` forward the same path to `collect_fields`,
 which checks before entering a spread and removes it on return.
+The preflight in query_parse/fragment_depth.rs check_selected obeys the same bound.
+It delegates cursor subtrees to parse_cursor_wrapper, whose separate flattened
+wrapper, collection and page-info walks each start at the enclosing depth.
 -/
 
 namespace FragmentNesting

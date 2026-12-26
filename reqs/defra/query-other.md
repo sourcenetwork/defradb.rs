@@ -711,6 +711,17 @@ A secondary relation ID condition (`_publisherID` on `Book` where `Publisher { b
 
 `Book(filter: {publisher: {rank: {_gt: 0}}}, order: {publisher: {score: ASC|DESC}})` returns the books whose related object passes the filter, ordered by the related `score`, whether or not the relation is selected, for a one-to-one relation and for the single side of a one-to-many one, with or without indexes on those fields. A `limit` takes the first rows of that order, and a selected relation renders only its selected fields.
 
+# `defra.request.operation_routing`: Operation validation precedes routing
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["query::operation_routing::duplicate_mutations_are_refused_before_writing", "query::operation_routing::shared_root_fragments_are_bounded", "query::operation_routing::nested_fragments_keep_each_aliased_parent"]
+
+Duplicate operation names fail with `introspection error: operation <name> is defined twice` before dispatch, including export planning and when an unselected operation contains `__typename`. No mutation in the refused document runs. Duplicate fragment names fail with `introspection error: fragment <name> is defined twice` before ordinary query depth analysis. Ordinary query fragment nesting counts named spreads, not inline wrappers. Multiple fields in one uniquely named mutation remain valid. Shared ordinary query root fragments expand once per root selection scope, without losing aliases or bypassing the selected operation's fragment depth limit.
+
+Nested ordinary selections also expand each fragment once per effective parent. Child fields and aliased parents each have a fresh expansion cache; a fragment used under one parent cannot suppress another parent's fields. Circular references are checked before cache hits. Collection preserves depth-first source order and the first parse error; errors in earlier fields precede errors in later fragments. Positive depth and width limits apply after semantic field deduplication, not to raw spread occurrences; zero keeps those limits unlimited. A deterministic AST-visit counter checks a small shared-fragment diamond independently of elapsed time and final field count.
+
+An invalid integer argument before a missing fragment reports `parse error: expected integer value`; reversing their order reports `parse error: Unknown fragment "Missing".` The later error cannot replace the earlier one.
+
 # `defra.query.unselected_fields`: A scan decodes only the fields its query uses
 
 - **Parents:** ["defra"]

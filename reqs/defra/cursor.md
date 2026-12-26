@@ -38,6 +38,8 @@ Under an `order`, the order of the values in an `_in` filter never decides the o
 - **Scenarios:** ["cursor::fragment_path::cursor_fragments_can_be_reused_on_separate_paths", "cursor::fragment_path::cursor_nesting_uses_the_configured_limit", "query_parse::cursor::tests::cursor_fragment_nesting_uses_the_active_path"]
 - **Scope:** "Rust `_cursor`; Testo checks fragment reuse and both sides of a configured one-spread limit."
 
+Cursor wrapper fragments and the fragments inside their collection or page-info selections use separate expansion paths. With a limit of one, a wrapper fragment selecting a page-info fragment is valid when neither individual path contains two named spreads.
+
 Named fragments used under `_cursor` and `_pageInfo` expand on each path where they are spread. Reusing the same fragments in separate cursor selections returns each page's own documents and its selected page info. The node's fragment nesting limit counts named fragments on the active expansion path, not the total number of spreads in the query. If a spread would put more than the configured limit on that path, the parser rejects the query with `parse error: query nests fragments more than <limit> deep; raise the node's api.query_max_fragment_nesting (--query-max-fragment-nesting) to allow it`, where `<limit>` is the configured limit.
 
 # `defra.cursor.errors`: A cursor query the engine cannot serve fails with a named error

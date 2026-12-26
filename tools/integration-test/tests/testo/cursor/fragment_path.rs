@@ -73,6 +73,10 @@ fn cursor_nesting_uses_the_configured_limit() {
         .into(),
         super::collection(super::USERS),
         super::query(
+            "query { _cursor { ...Page } } fragment Page on CursorQuery { User(first: 1) { name } _pageInfo { ...Status } } fragment Status on PageInfo { hasNext }",
+            json!({"_cursor": {"User": [], "_pageInfo": {"hasNext": false}}}),
+        ).into(),
+        super::query(
             "query { _cursor { ...Page } } fragment Page on CursorQuery { User(first: 1) { name } }",
             json!({"_cursor": {"User": []}}),
         )

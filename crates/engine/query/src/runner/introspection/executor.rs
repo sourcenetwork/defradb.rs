@@ -23,6 +23,8 @@ pub(super) type GroupedFields<'exec, 'src> = Vec<(String, Vec<&'exec Field<'src,
 pub(crate) fn execute_introspection_query(
     schema: &IntrospectionSchema,
     query: &str,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    operation_name: Option<&str>,
 ) -> Result<JsonValue> {
     let document = graphql_parser::parse_query::<String>(query)
         .map_err(|err| QueryError::introspection(err.to_string()))?;
@@ -55,113 +57,161 @@ pub(crate) fn execute_introspection_query(
         }
     }
 
-    let operation = match operations.as_slice() {
-        [] => return Err(QueryError::introspection("No operation found in query.")),
-        [single] => *single,
-        _ => {
-            return Err(QueryError::introspection(
-                "Must provide operation name if query contains multiple operations.",
-            ));
+    let selected = if let Some(name) = operation_name {
+        operations
+            .iter()
+            .copied()
+            .find(|op| op_name(op) == Some(name))
+            .ok_or_else(|| {
+                QueryError::introspection(format!("Unknown operation named \"{name}\"."))
+            })?
+    } else {
+        match operations.as_slice() {
+            [] => return Err(QueryError::introspection("No operation found in query.")),
+            [single] => *single,
+            _ => {
+                return Err(QueryError::introspection(
+                    "Must provide operation name if query contains multiple operations.",
+                ));
+            }
         }
     };
 
-    let (root_type_name, is_query_root, op_location, op_directives, var_defs, selection_set) =
-        match operation {
-            OperationDefinition::SelectionSet(set) => (
-                schema.query_type.as_str(),
-                true,
-                DirectiveLocation::Query,
-                &[][..],
-                &[][..],
-                set,
-            ),
-            OperationDefinition::Query(query_op) => (
-                schema.query_type.as_str(),
-                true,
-                DirectiveLocation::Query,
-                query_op.directives.as_slice(),
-                query_op.variable_definitions.as_slice(),
-                &query_op.selection_set,
-            ),
-            OperationDefinition::Mutation(mutation_op) => {
-                let root = schema.mutation_type.as_deref().ok_or_else(|| {
-                    QueryError::introspection("Schema is not configured for mutations.")
-                })?;
-                (
-                    root,
-                    false,
-                    DirectiveLocation::Mutation,
-                    mutation_op.directives.as_slice(),
-                    mutation_op.variable_definitions.as_slice(),
-                    &mutation_op.selection_set,
-                )
-            }
-            OperationDefinition::Subscription(sub_op) => {
-                let root = schema.subscription_type.as_deref().ok_or_else(|| {
-                    QueryError::introspection("Schema is not configured for subscriptions.")
-                })?;
-                (
-                    root,
-                    false,
-                    DirectiveLocation::Subscription,
-                    sub_op.directives.as_slice(),
-                    sub_op.variable_definitions.as_slice(),
-                    &sub_op.selection_set,
-                )
-            }
-        };
-    let selections = &selection_set.items;
-
-    validate_selection_depth(selections, &fragments)?;
-
-    let operation_name = op_name(operation);
-    let resolved_vars = resolve_variables(schema, var_defs)?;
-    let ctx = ExecContext {
-        schema,
-        fragments: &fragments,
-        variables: &resolved_vars,
-        operation_name,
-    };
-
-    let mut validated_fragments = RapidHashSet::new();
-    let mut used_variables = RapidHashSet::new();
-    ctx.validate_directives(op_directives, op_location, &mut used_variables)?;
-    for definition in &document.definitions {
-        if let Definition::Fragment(fragment) = definition {
-            ctx.validate_directives(
-                &fragment.directives,
-                DirectiveLocation::FragmentDefinition,
-                &mut used_variables,
-            )?;
-        }
+    if operations.len() > 1 && operations.iter().any(|op| op_name(op).is_none()) {
+        return Err(QueryError::introspection(
+            "Anonymous operation must be named when document contains multiple operations.",
+        ));
     }
-    ctx.validate_selections(
-        selections,
-        root_type_name,
-        &mut validated_fragments,
-        &mut used_variables,
-    )?;
-    let mut conflict_validator = ConflictValidator::new(schema, &fragments);
-    let root_id = conflict_validator.intern_selection_set(selection_set)?;
-    conflict_validator.check_selection_set(root_id, root_type_name)?;
-
-    for def in var_defs {
-        if !used_variables.contains(def.name.as_str()) {
-            return match operation_name {
-                Some(name) => Err(QueryError::introspection(format!(
-                    "Variable \"${}\" is not used by operation \"{name}\".",
-                    def.name
-                ))),
-                None => Err(QueryError::introspection(format!(
-                    "Variable \"${}\" is not used.",
-                    def.name
-                ))),
+    let mut used_fragments = RapidHashSet::new();
+    let mut result = None;
+    for operation in operations {
+        let is_selected = std::ptr::eq(operation, selected);
+        let (root_type_name, is_query_root, op_location, op_directives, var_defs, selection_set) =
+            match operation {
+                OperationDefinition::SelectionSet(set) => (
+                    schema.query_type.as_str(),
+                    true,
+                    DirectiveLocation::Query,
+                    &[][..],
+                    &[][..],
+                    set,
+                ),
+                OperationDefinition::Query(query_op) => (
+                    schema.query_type.as_str(),
+                    true,
+                    DirectiveLocation::Query,
+                    query_op.directives.as_slice(),
+                    query_op.variable_definitions.as_slice(),
+                    &query_op.selection_set,
+                ),
+                OperationDefinition::Mutation(mutation_op) => {
+                    let root = schema.mutation_type.as_deref().ok_or_else(|| {
+                        QueryError::introspection("Schema is not configured for mutations.")
+                    })?;
+                    (
+                        root,
+                        false,
+                        DirectiveLocation::Mutation,
+                        mutation_op.directives.as_slice(),
+                        mutation_op.variable_definitions.as_slice(),
+                        &mutation_op.selection_set,
+                    )
+                }
+                OperationDefinition::Subscription(sub_op) => {
+                    let root = schema.subscription_type.as_deref().ok_or_else(|| {
+                        QueryError::introspection("Schema is not configured for subscriptions.")
+                    })?;
+                    (
+                        root,
+                        false,
+                        DirectiveLocation::Subscription,
+                        sub_op.directives.as_slice(),
+                        sub_op.variable_definitions.as_slice(),
+                        &sub_op.selection_set,
+                    )
+                }
             };
+        let selections = &selection_set.items;
+
+        validate_selection_depth(selections, &fragments)?;
+
+        let operation_name = op_name(operation);
+        let mut resolved_vars = resolve_variables(schema, var_defs)?;
+        if let Some(variables) = variables.filter(|_| is_selected) {
+            for (name, resolved) in &mut resolved_vars {
+                if let Some(value) = variables.get(*name) {
+                    if !accepts_variable(schema, &resolved.ty, value) {
+                        return Err(QueryError::introspection(format!(
+                            "Variable \"${name}\" has an invalid value for type \"{}\".",
+                            resolved.ty.to_graphql_string()
+                        )));
+                    }
+                    resolved.value = Some(value.clone());
+                }
+            }
         }
+        let ctx = ExecContext {
+            schema,
+            fragments: &fragments,
+            variables: &resolved_vars,
+            operation_name,
+        };
+
+        let mut validated_fragments = RapidHashSet::new();
+        let mut used_variables = RapidHashSet::new();
+        ctx.validate_directives(op_directives, op_location, &mut used_variables)?;
+        for definition in &document.definitions {
+            if let Definition::Fragment(fragment) = definition {
+                ctx.validate_directives(
+                    &fragment.directives,
+                    DirectiveLocation::FragmentDefinition,
+                    &mut used_variables,
+                )?;
+            }
+        }
+        ctx.validate_selections(
+            selections,
+            root_type_name,
+            &mut validated_fragments,
+            &mut used_variables,
+        )?;
+        let mut conflict_validator = ConflictValidator::new(schema, &fragments);
+        let root_id = conflict_validator.intern_selection_set(selection_set)?;
+        conflict_validator.check_selection_set(root_id, root_type_name)?;
+
+        for def in var_defs {
+            if !used_variables.contains(def.name.as_str()) {
+                return match operation_name {
+                    Some(name) => Err(QueryError::introspection(format!(
+                        "Variable \"${}\" is not used by operation \"{name}\".",
+                        def.name
+                    ))),
+                    None => Err(QueryError::introspection(format!(
+                        "Variable \"${}\" is not used.",
+                        def.name
+                    ))),
+                };
+            }
+        }
+        used_fragments.extend(validated_fragments.into_iter().map(str::to_owned));
+        if !is_selected {
+            continue;
+        }
+        for def in var_defs {
+            let resolved = &resolved_vars[def.name.as_str()];
+            if resolved.value.is_none() && matches!(resolved.ty, TypeRef::NonNull(_)) {
+                return Err(QueryError::introspection(format!(
+                    "Variable \"${}\" of required type was not provided.",
+                    def.name
+                )));
+            }
+        }
+
+        result = Some(ctx.execute_root(root_type_name, is_query_root, selections)?);
     }
     for definition in &document.definitions {
         if let Definition::Fragment(fragment) = definition {
-            if !validated_fragments.contains(fragment.name.as_str()) {
+            if !used_fragments.contains(fragment.name.as_str()) {
                 return Err(QueryError::introspection(format!(
                     "Fragment \"{}\" is never used.",
                     fragment.name
@@ -170,17 +220,7 @@ pub(crate) fn execute_introspection_query(
         }
     }
 
-    for def in var_defs {
-        let resolved = &resolved_vars[def.name.as_str()];
-        if !resolved.has_default && matches!(resolved.ty, TypeRef::NonNull(_)) {
-            return Err(QueryError::introspection(format!(
-                "Variable \"${}\" of required type was not provided.",
-                def.name
-            )));
-        }
-    }
-
-    ctx.execute_root(root_type_name, is_query_root, selections)
+    result.ok_or_else(|| QueryError::introspection("No operation found in query."))
 }
 
 fn op_name<'doc>(op: &'doc OperationDefinition<'_, String>) -> Option<&'doc str> {
@@ -232,6 +272,41 @@ fn type_ref_is_subtype(actual: &TypeRef, expected: &TypeRef) -> bool {
         (TypeRef::List(a), TypeRef::List(e)) => type_ref_is_subtype(a, e),
         (TypeRef::Named(a), TypeRef::Named(e)) => a == e,
         _ => false,
+    }
+}
+
+fn accepts_variable(schema: &IntrospectionSchema, ty: &TypeRef, value: &JsonValue) -> bool {
+    match ty {
+        TypeRef::NonNull(inner) => !value.is_null() && accepts_variable(schema, inner, value),
+        _ if value.is_null() => true,
+        TypeRef::List(inner) => match value {
+            JsonValue::Array(items) => items
+                .iter()
+                .all(|item| accepts_variable(schema, inner, item)),
+            _ => accepts_variable(schema, inner, value),
+        },
+        TypeRef::Named(name) => match schema.get_type(name) {
+            Some(TypeDef::Scalar(_)) => match name.as_str() {
+                TypeRef::BOOLEAN => value.is_boolean(),
+                TypeRef::STRING => value.is_string(),
+                TypeRef::INT => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
+                TypeRef::FLOAT | "Float32" | "Float64" => value.is_number(),
+                TypeRef::ID => value.is_string() || value.is_i64() || value.is_u64(),
+                _ => true,
+            },
+            Some(TypeDef::Enum(def)) => value.as_str().is_some_and(|s| def.contains_value(s)),
+            Some(TypeDef::InputObject(def)) => value.as_object().is_some_and(|entries| {
+                entries.iter().all(|(key, v)| {
+                    def.input_field(key)
+                        .is_some_and(|field| accepts_variable(schema, &field.ty, v))
+                }) && def.input_fields.iter().all(|field| {
+                    !matches!(field.ty, TypeRef::NonNull(_))
+                        || field.default_value.is_some()
+                        || entries.contains_key(&field.name)
+                })
+            }),
+            _ => false,
+        },
     }
 }
 
@@ -1291,6 +1366,11 @@ impl<'exec, 'src> ExecContext<'exec, 'src> {
                                     "Unknown type \"{cond}\"."
                                 )));
                             }
+                            if !matches!(self.schema.get_type(cond), Some(TypeDef::Object(_))) {
+                                return Err(QueryError::introspection(format!(
+                                    "Fragment cannot condition non composite type \"{cond}\""
+                                )));
+                            }
                             if cond != parent_type {
                                 return Err(QueryError::introspection(format!(
                                     "Fragment cannot be spread here as objects of type \"{parent_type}\" can never be of type \"{cond}\"."
@@ -1323,6 +1403,11 @@ impl<'exec, 'src> ExecContext<'exec, 'src> {
                     if self.schema.get_type(cond).is_none() {
                         return Err(QueryError::introspection(format!(
                             "Unknown type \"{cond}\"."
+                        )));
+                    }
+                    if !matches!(self.schema.get_type(cond), Some(TypeDef::Object(_))) {
+                        return Err(QueryError::introspection(format!(
+                            "Fragment cannot condition non composite type \"{cond}\""
                         )));
                     }
                     if cond != parent_type {
