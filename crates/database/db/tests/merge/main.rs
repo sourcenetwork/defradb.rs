@@ -93,3 +93,5 @@ mod synced_docid_bitmap;
 mod text_merge;
 mod update_journal;
 mod vector_codes_only;
+#[cfg(feature = "p2p")]
+mod version_identity;

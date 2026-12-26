@@ -9,6 +9,8 @@ mod follow;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod header_catchup;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod later_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod outcome_note;
 #[cfg(not(target_arch = "wasm32"))]
@@ -67,6 +69,8 @@ pub use vera_client::HybridRpcEndpoint;
 mod foreign_home_trust;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test_home;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod test_home_state;
 #[cfg(not(target_arch = "wasm32"))]
 pub use foreign_home_trust::ForeignHomeTrust;
 #[cfg(not(target_arch = "wasm32"))]

@@ -13,7 +13,8 @@ use crate::error::Result;
 use crate::mapper::{AggregateType, Filter, FilterOp, OrderDirection, Requestable, Select};
 use crate::planner::index_selection::{
     can_be_ordered_by_filtered_index, can_be_ordered_by_index, filter_to_index_scan,
-    or_filter_to_index_scan, select_best_index, IndexScanParams, IndexScanType,
+    or_filter_to_index_scan, prefer_ordered_sibling, select_best_index, IndexEstimates,
+    IndexScanParams, IndexScanType,
 };
 
 use super::binding::CollectionBinding;
@@ -1443,7 +1444,9 @@ fn select_index_plan(
     };
 
     if let Some(ref filter) = select.filter {
-        if let Some(best_index) = select_best_index(filter, &collection.indexes) {
+        if let Some(best_index) =
+            prefer_ordered_sibling(select, collection, &IndexEstimates::default())
+        {
             if let Some(params) = filter_to_index_scan(
                 filter,
                 best_index,
