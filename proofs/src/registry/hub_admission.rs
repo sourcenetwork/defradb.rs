@@ -14,5 +14,5 @@ pub(super) const PROPERTIES: &[Property] = &[Property {
     anchor: "crates/database/pinc/src/hub_members.rs HubMembers; crates/database/pinc/src/hub.rs spawn_hub",
     model_ref: "MC_HubAdmission_{Green_Closed,Green_Empty,Green_Open,Red_NoSessionCheck,Red_NoCarrierCheck}.cfg",
     tiers: &[Boundary],
-    bound_by: "tools/integration-test/tests/testo/net/hub_members.rs a_closed_hub_relays_only_between_its_members, a_closed_hub_carries_no_document_to_a_node_it_does_not_list, members_replicate_a_document_through_a_closed_hub, a_node_naming_only_a_hub_that_does_not_list_it_does_not_start; crates/database/pinc/src/tests/hub_members.rs a_closed_hub_confirms_its_members_join_and_a_node_it_refuses_hears_why_its_join_failed",
+    bound_by: "tools/integration-test/tests/testo/net/hub_members.rs a_closed_hub_relays_only_between_its_members, a_closed_hub_carries_no_document_to_a_node_it_does_not_list, members_replicate_a_document_through_a_closed_hub, a_node_naming_only_a_hub_that_does_not_list_it_serves_local_queries; crates/database/pinc/src/tests/hub_members.rs a_closed_hub_confirms_its_members_join_and_a_node_it_refuses_hears_why_its_join_failed",
 }];

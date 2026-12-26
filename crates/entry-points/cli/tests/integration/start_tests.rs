@@ -87,6 +87,8 @@ fn default_start_args() -> StartArgs {
         #[cfg(feature = "postgres")]
         pg_address: None,
         #[cfg(feature = "postgres")]
+        pg_require_tls: None,
+        #[cfg(feature = "postgres")]
         pg_join_memory_bytes: None,
         acp_request_timeout: None,
         acp_receipt_timeout: None,
@@ -352,6 +354,8 @@ fn test_apply_to_config_all_flags() {
         #[cfg(feature = "postgres")]
         pg_address: Some("127.0.0.1:5433".to_string()),
         #[cfg(feature = "postgres")]
+        pg_require_tls: Some(true),
+        #[cfg(feature = "postgres")]
         pg_join_memory_bytes: Some(4096),
         acp_request_timeout: Some(10),
         acp_receipt_timeout: Some(90),
@@ -586,6 +590,8 @@ const HTTP_START_FLAGS: &[&str] = &[
     #[cfg(feature = "postgres")]
     "pg-address",
     #[cfg(feature = "postgres")]
+    "pg-require-tls",
+    #[cfg(feature = "postgres")]
     "pg-join-memory-bytes",
 ];
 
@@ -665,6 +671,23 @@ fn identity_flag_selects_signing_key() {
         panic!("expected start command");
     };
     assert!(args.parse_user_identity().is_err());
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn pg_require_tls_flag_accepts_bare_and_optional_value() {
+    for (flag, expected) in [
+        ("--pg-require-tls", Some(true)),
+        ("--pg-require-tls=false", Some(false)),
+    ] {
+        let Command::Start(args) = Cli::try_parse_from(["defra", "start", flag])
+            .unwrap()
+            .command
+        else {
+            panic!("expected start command");
+        };
+        assert_eq!(args.pg_require_tls, expected, "{flag}");
+    }
 }
 
 #[test]
