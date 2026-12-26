@@ -968,7 +968,15 @@ impl NodeBuilder {
         let node_acp_enabled = config.node_acp_enabled;
         query_limits.check_fragment_nesting()?;
         let workers = self.workers.take();
-        let node = assemble(|pool| self.open_store(pool, crdts), config, workers, extras).await?;
+        // Keep the full set of startup futures out of the caller's stack,
+        // particularly when opening several embedded Vera nodes.
+        let node = Box::pin(assemble(
+            |pool| self.open_store(pool, crdts),
+            config,
+            workers,
+            extras,
+        ))
+        .await?;
 
         // Spawn the HTTP server if configured.
         #[cfg(feature = "http")]
