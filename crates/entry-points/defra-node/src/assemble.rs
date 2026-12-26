@@ -657,7 +657,7 @@ where
     let prolly_reclaim = Arc::new(crate::background_tasks::ReclaimLifecycle::default());
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP};
+        use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_PAGE, RECLAIM_PERIOD};
         let store = Arc::clone(database.store());
         #[cfg(test)]
         let lifecycle = Arc::clone(&prolly_reclaim);
@@ -667,8 +667,8 @@ where
             move || async move {
                 #[cfg(test)]
                 let _lifetime = lifecycle.start();
-                let _ =
-                    reclaim_every(store, std::time::Duration::from_secs(60), NODES_PER_SWEEP).await;
+                // NODES_PER_SWEEP keys a minute, in short pages.
+                let _ = reclaim_every(store, RECLAIM_PERIOD, NODES_PER_PAGE).await;
             },
         ));
     }

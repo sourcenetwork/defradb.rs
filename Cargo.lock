@@ -8433,8 +8433,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "regolith"
 version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7aee2eb070b77eed753efc2c109e23988961b821242ae8f8fb2b87c267be9719"
+source = "git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665#f09c17d2bdb143795d18025c333351c35e5a7665"
 dependencies = [
  "aes-gcm-siv",
  "getrandom 0.4.3",

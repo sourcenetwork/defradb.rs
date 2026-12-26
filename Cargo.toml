@@ -617,6 +617,10 @@ opt-level = "z"
 opt-level = "z"
 
 [patch.crates-io]
+# regolith #322 (on v0.2.6: the typed WAL-latch refusal, and the seek past a
+# rewritten key's versions that reclaim pages need); use crates.io once
+# published.
+regolith = { git = "https://github.com/sourcenetwork/regolith", rev = "f09c17d2bdb143795d18025c333351c35e5a7665" }
 # Use one Vera revision for the client and embedded node.
 vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
 vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
