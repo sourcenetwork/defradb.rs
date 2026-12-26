@@ -45,29 +45,32 @@ pub enum DefraProtocol {
 }
 
 impl DefraProtocol {
-    /// The most streams all peers together may hold open at once.
-    const fn max_streams(self) -> usize {
+    /// The most streams all peers together may hold open at once. A per-peer
+    /// limit above it could never be reached.
+    pub const fn max_streams_in_all(self) -> usize {
         match self {
             Self::Rpc | Self::RpcStream => 1024,
+        }
+    }
+
+    /// The most streams one peer may hold open at once unless the node's
+    /// operator says otherwise.
+    pub const fn default_max_streams_per_peer(self) -> usize {
+        match self {
+            Self::Rpc => 32,
+            Self::RpcStream => 16,
         }
     }
 
     /// The protocol as it is served and opened. An opener's deadline is not
     /// sent.
     pub(super) const fn protocol(self, deadline: Duration) -> StreamProtocol {
-        match self {
-            Self::Rpc => {
-                StreamProtocol::new(b"/defra/rpc/0.1", Priority::Sync, RPC_MAX_MESSAGE, deadline)
-                    .with_max_streams_per_peer(32)
-            }
-            Self::RpcStream => StreamProtocol::new(
-                b"/defra/rpc-stream/0.1",
-                Priority::Sync,
-                RPC_MAX_MESSAGE,
-                deadline,
-            )
-            .with_max_streams_per_peer(16),
-        }
+        let tag: &[u8] = match self {
+            Self::Rpc => b"/defra/rpc/0.1",
+            Self::RpcStream => b"/defra/rpc-stream/0.1",
+        };
+        StreamProtocol::new(tag, Priority::Sync, RPC_MAX_MESSAGE, deadline)
+            .with_max_streams_per_peer(self.default_max_streams_per_peer())
     }
 }
 
@@ -78,6 +81,31 @@ pub struct DefraRegistration {
     /// See [`StreamProtocol::deadline`].
     pub deadline: Duration,
     pub handler: Arc<dyn StreamHandler>,
+    /// The most streams one peer may hold open for this protocol: at least
+    /// one and at most [`DefraProtocol::max_streams_in_all`].
+    pub max_streams_per_peer: usize,
+}
+
+impl DefraRegistration {
+    /// A registration with the protocol's default limit per peer.
+    pub fn new(
+        protocol: DefraProtocol,
+        deadline: Duration,
+        handler: Arc<dyn StreamHandler>,
+    ) -> Self {
+        Self {
+            protocol,
+            deadline,
+            handler,
+            max_streams_per_peer: protocol.default_max_streams_per_peer(),
+        }
+    }
+
+    /// Sets [`max_streams_per_peer`](Self::max_streams_per_peer).
+    pub fn with_max_streams_per_peer(mut self, max_streams_per_peer: usize) -> Self {
+        self.max_streams_per_peer = max_streams_per_peer;
+        self
+    }
 }
 
 /// The most peer-opened streams one connection may have open at once,
@@ -478,17 +506,27 @@ impl StreamProtocols {
             protocol: defra,
             deadline,
             handler,
+            max_streams_per_peer,
         } in defra
         {
-            let protocol = defra.protocol(deadline);
+            let protocol = defra
+                .protocol(deadline)
+                .with_max_streams_per_peer(max_streams_per_peer);
             protocol.validate_limits()?;
+            let in_all = defra.max_streams_in_all();
+            if max_streams_per_peer > in_all {
+                protocol.refuse(format!(
+                    "allows {max_streams_per_peer} streams per peer, above the {in_all} all peers \
+                     together may hold"
+                ))?;
+            }
             refuse_a_second(&registered, protocol.tag)?;
             registered.push(Registered {
                 service: protocol.service(),
                 protocol,
                 handler,
                 streams: ProtocolStreams::default(),
-                total: Some((Arc::new(StreamCount::new()), defra.max_streams())),
+                total: Some((Arc::new(StreamCount::new()), in_all)),
             });
         }
         Ok(Self(registered.into()))
@@ -559,11 +597,11 @@ mod tests {
     fn rpc() -> StreamProtocols {
         StreamProtocols::new(
             Vec::new(),
-            vec![DefraRegistration {
-                protocol: DefraProtocol::Rpc,
-                deadline: Duration::from_secs(1),
-                handler: Arc::new(Nothing),
-            }],
+            vec![DefraRegistration::new(
+                DefraProtocol::Rpc,
+                Duration::from_secs(1),
+                Arc::new(Nothing),
+            )],
         )
         .unwrap()
     }
@@ -605,10 +643,8 @@ mod tests {
             Vec::new(),
             [DefraProtocol::Rpc, DefraProtocol::RpcStream]
                 .into_iter()
-                .map(|protocol| DefraRegistration {
-                    protocol,
-                    deadline: MAX_STREAM_DEADLINE,
-                    handler: Arc::new(Nothing),
+                .map(|protocol| {
+                    DefraRegistration::new(protocol, MAX_STREAM_DEADLINE, Arc::new(Nothing))
                 })
                 .collect(),
         )
@@ -640,6 +676,60 @@ mod tests {
             "calls count apart"
         );
         drop(own);
+    }
+
+    fn limited(protocol: DefraProtocol, per_peer: usize) -> Result<StreamProtocols> {
+        StreamProtocols::new(
+            Vec::new(),
+            vec![
+                DefraRegistration::new(protocol, MAX_STREAM_DEADLINE, Arc::new(Nothing))
+                    .with_max_streams_per_peer(per_peer),
+            ],
+        )
+    }
+
+    /// What an operator sets is what a node enforces, for each protocol, and
+    /// the other protocol keeps its own.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.limits.settings")]
+    fn a_limit_an_operator_sets_is_the_limit_a_peer_meets() {
+        for (protocol, tag, set) in [
+            (DefraProtocol::Rpc, &b"/defra/rpc/0.1"[..], 3),
+            (DefraProtocol::RpcStream, &b"/defra/rpc-stream/0.1"[..], 2),
+        ] {
+            let table = limited(protocol, set).unwrap();
+            let served = table.get(tag).unwrap();
+            assert_eq!(served.protocol.max_streams_per_peer, set);
+            let peer = PeerId::new("peer".to_owned());
+            let held: Vec<_> = (0..set)
+                .map(|_| served.acquire_stream(&peer).unwrap())
+                .collect();
+            assert!(served.acquire_stream(&peer).is_none(), "{protocol:?}");
+            drop(held);
+            assert!(served.acquire_stream(&peer).is_some());
+        }
+    }
+
+    /// Zero would serve no peer at all, and a limit above the total could
+    /// never be reached: neither starts, and each says what it broke.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.limits.settings")]
+    fn a_limit_of_zero_or_above_the_total_is_refused_at_start() {
+        for protocol in [DefraProtocol::Rpc, DefraProtocol::RpcStream] {
+            let in_all = protocol.max_streams_in_all();
+            assert!(limited(protocol, in_all).is_ok());
+            let zero = limited(protocol, 0).err().expect("zero is refused");
+            assert!(zero.to_string().contains("at least 1"), "{zero}");
+            let above = limited(protocol, in_all + 1)
+                .err()
+                .expect("a limit above the total is refused");
+            let text = above.to_string();
+            assert!(
+                text.contains(&format!("allows {} streams per peer", in_all + 1))
+                    && text.contains(&format!("above the {in_all} all peers together may hold")),
+                "{text}"
+            );
+        }
     }
 
     #[test]

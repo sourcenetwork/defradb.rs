@@ -11,6 +11,7 @@ use defra_pinc::{DefraProtocol, ProtocolSendStream, RESET_BUSY};
 use query::executor::QueryRequest;
 
 use super::StreamOperation;
+use crate::rpc::assembly::{Pieces, TooLong};
 use crate::rpc::client::{is_reset, CallError, RpcClient};
 use crate::rpc::frame::{self, Call, Reply, VERSION};
 
@@ -29,11 +30,14 @@ pub enum Item {
 /// subscription, and the peer frees its place.
 pub struct RpcSubscription {
     peer: String,
-    // Open, never written: the peer ends the stream when this half closes.
-    _send: ProtocolSendStream,
-    replies: frame::Reader,
+    /// Open, never written: the peer ends the stream when its send half
+    /// closes. Both are let go when the stream ends or an item is too long,
+    /// which resets it, so nothing is held for a subscription that is over.
+    streams: Option<(ProtocolSendStream, frame::Reader)>,
     /// The pieces of the next item that arrived.
-    pieces: Option<Vec<u8>>,
+    pieces: Option<Pieces>,
+    /// The most bytes of one item sent in pieces the subscription holds.
+    max_answer: usize,
     over: bool,
 }
 
@@ -80,9 +84,9 @@ impl RpcClient {
         match replies.read().await {
             Ok(Reply::Ready) => Ok(RpcSubscription {
                 peer: self.peer.to_string(),
-                _send: send,
-                replies,
+                streams: Some((send, replies)),
                 pieces: None,
+                max_answer: self.max_answer,
                 over: false,
             }),
             Ok(Reply::Error(failure)) => Err(CallError::Refused(failure)),
@@ -104,25 +108,40 @@ impl RpcSubscription {
         let item = self.read().await;
         if !matches!(item, Some(Ok(_))) {
             self.over = true;
+            self.streams = None;
+            self.pieces = None;
         }
         item
     }
 
     async fn read(&mut self) -> Option<Result<Item, CallError>> {
         loop {
-            let reply = match self.replies.read().await {
+            let (_, replies) = self.streams.as_mut()?;
+            let reply = match replies.read().await {
                 Ok(reply) => reply,
                 Err(error) => return Some(Err(self.cut(error))),
             };
             let chunked = self.pieces.is_some();
             match reply {
-                Reply::Data(body) if !chunked => return Some(Ok(Item::Data(body.into_vec()))),
+                Reply::Data(body) if !chunked => {
+                    return Some(match TooLong::past(self.max_answer, body.len()) {
+                        Ok(()) => Ok(Item::Data(body.into_vec())),
+                        Err(error) => Err(self.cut(error)),
+                    });
+                }
                 Reply::Chunk(chunk) => {
-                    let pieces = self.pieces.get_or_insert_default();
-                    pieces.extend_from_slice(&chunk);
+                    let pieces = self
+                        .pieces
+                        .get_or_insert_with(|| Pieces::new(self.max_answer));
+                    if let Err(error) = pieces.push(&chunk) {
+                        return Some(Err(self.cut(error)));
+                    }
                 }
                 Reply::End if chunked => {
-                    return self.pieces.take().map(|item| Ok(Item::Data(item)));
+                    return self
+                        .pieces
+                        .take()
+                        .map(|item| Ok(Item::Data(item.into_bytes())));
                 }
                 Reply::ResyncRequired if !chunked => return Some(Ok(Item::Resync)),
                 Reply::Complete if !chunked => return None,
@@ -183,11 +202,11 @@ mod tests {
     fn a_read_that_is_dropped_halfway_loses_nothing() {
         let run = edge::testing::edge().block_on(async {
             let dropped = Arc::new(p2p::rt::Semaphore::new(0));
-            let target = endpoint(vec![DefraRegistration {
-                protocol: DefraProtocol::RpcStream,
-                deadline: Duration::from_secs(30),
-                handler: Arc::new(Slowly(dropped.clone())),
-            }])
+            let target = endpoint(vec![DefraRegistration::new(
+                DefraProtocol::RpcStream,
+                Duration::from_secs(30),
+                Arc::new(Slowly(dropped.clone())),
+            )])
             .await;
             let addrs = target.listen_addresses().await.unwrap();
             let peer = target.local_peer_id().clone();
@@ -207,6 +226,116 @@ mod tests {
                 .expect("the item arrives");
             assert_eq!(item.unwrap().unwrap(), Item::Data(b"first,second".to_vec()));
             assert!(end.is_none(), "{end:?}");
+        });
+        run.unwrap();
+    }
+
+    /// An item past what the caller holds ends the stream at the piece that
+    /// passes the bound, naming it, though the peer is still sending; the
+    /// bound is of one item, so items that each fit go on arriving.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.message_size.answer")]
+    fn a_subscription_item_past_the_callers_bound_ends_the_stream_naming_it() {
+        use crate::rpc::client::tests::{chunk, hearing};
+        let run = edge::testing::edge().block_on(async {
+            let fits = vec![chunk(30), chunk(30), Reply::End];
+            let replies = [
+                vec![Reply::Ready],
+                fits.clone(),
+                fits,
+                vec![chunk(40), chunk(40)],
+            ];
+            let client = hearing(DefraProtocol::RpcStream, replies.concat(), 64).await;
+            let mut stream = client.events(None).await.unwrap();
+            let wait = Duration::from_secs(10);
+            for _ in 0..2 {
+                let item = p2p::rt::time::timeout(wait, stream.next())
+                    .await
+                    .expect("an item arrives");
+                assert_eq!(item.unwrap().unwrap(), Item::Data(vec![b'x'; 60]));
+            }
+            let item = p2p::rt::time::timeout(wait, stream.next())
+                .await
+                .expect("the stream ends at the piece that passes the bound");
+            match item {
+                Some(Err(CallError::NoAnswer { reason, .. })) => {
+                    assert_eq!(reason, "answer is larger than max_answer: 64 bytes")
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(stream.next().await.is_none(), "the stream went on");
+        });
+        run.unwrap();
+    }
+
+    /// Sends the stream open, then pieces without end, and says when its send
+    /// half was reset: a caller that gave up on an item has reset the stream.
+    struct Floods {
+        reset: Arc<regolith::sync::Event>,
+    }
+
+    #[async_trait::async_trait]
+    impl StreamHandler for Floods {
+        async fn handle(&self, stream: &mut InboundStream) {
+            frame::write(&mut stream.send, &Reply::Ready).await.unwrap();
+            while frame::write(&mut stream.send, &crate::rpc::client::tests::chunk(40))
+                .await
+                .is_ok()
+            {}
+            self.reset.set();
+        }
+    }
+
+    /// An item past the bound is the stream's last: the caller resets the
+    /// stream at once, while it still holds the subscription, and an item in one
+    /// frame is held to the bound as pieces are.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.message_size.answer")]
+    fn an_item_past_the_bound_resets_the_stream_at_once_whether_whole_or_in_pieces() {
+        use crate::rpc::client::tests::hearing;
+        let run = edge::testing::edge().block_on(async {
+            let wait = Duration::from_secs(10);
+            let reset = Arc::new(regolith::sync::Event::new());
+            let target = endpoint(vec![DefraRegistration::new(
+                DefraProtocol::RpcStream,
+                wait,
+                Arc::new(Floods {
+                    reset: Arc::clone(&reset),
+                }),
+            )])
+            .await;
+            let addrs = target.listen_addresses().await.unwrap();
+            let peer = target.local_peer_id().clone();
+            let client =
+                RpcClient::new(endpoint(Vec::new()).await, peer, addrs, None).with_max_answer(64);
+            let mut stream = client.events(None).await.unwrap();
+            let item = p2p::rt::time::timeout(wait, stream.next())
+                .await
+                .expect("the stream ends at the piece that passes the bound");
+            assert!(
+                matches!(item, Some(Err(CallError::NoAnswer { .. }))),
+                "{item:?}"
+            );
+            p2p::rt::time::timeout(wait, reset.wait())
+                .await
+                .expect("the peer is told the stream is reset while the caller holds it");
+            assert!(stream.next().await.is_none());
+
+            let whole = vec![
+                Reply::Ready,
+                Reply::Data(serde_bytes::ByteBuf::from(vec![b'x'; 65])),
+            ];
+            let mut stream = hearing(DefraProtocol::RpcStream, whole, 64)
+                .await
+                .events(None)
+                .await
+                .unwrap();
+            match p2p::rt::time::timeout(wait, stream.next()).await.unwrap() {
+                Some(Err(CallError::NoAnswer { reason, .. })) => {
+                    assert_eq!(reason, "answer is larger than max_answer: 64 bytes")
+                }
+                other => panic!("{other:?}"),
+            }
         });
         run.unwrap();
     }

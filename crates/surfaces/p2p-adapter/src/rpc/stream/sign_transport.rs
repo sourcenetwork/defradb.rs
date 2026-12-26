@@ -18,6 +18,7 @@ use serde_bytes::ByteBuf;
 use super::writing::{finish, write, write_answer, Dropped};
 use crate::rpc::dispatch::answered;
 use crate::rpc::frame::{Failure, FrameError, Reader, Reply};
+use crate::rpc::places::Place;
 use crate::rpc::sign_wire::{Ask, Wave};
 
 /// What a caller's message may hold besides its signatures: the wave's number
@@ -94,15 +95,19 @@ impl Seen {
 
 /// The frames the session sends, written to `send`. A wave larger than one
 /// message is refused as too large and never cut; the result is the last frame
-/// and ends the stream.
+/// and ends the stream. The session's `place` among the node's signing
+/// sessions goes back before the result is written, which a peer that reads
+/// slowly may hold for a minute: the session has done its work by then.
 pub(super) fn sink<'a>(
     edge: &'a edge::Edge,
     send: &'a mut ProtocolSendStream,
     seen: &'a Seen,
+    place: Option<Place>,
 ) -> Pin<Box<dyn Sink<ServerFrame, Error = SessionFrameError> + Send + 'a>> {
     Box::pin(Frames {
         edge,
         seen,
+        place,
         idle: Some(send),
         writing: None,
     })
@@ -122,6 +127,8 @@ type Writing<'a> = Pin<
 struct Frames<'a> {
     edge: &'a edge::Edge,
     seen: &'a Seen,
+    /// The session's place, until the result is handed to its write.
+    place: Option<Place>,
     /// The stream, while no write holds it.
     idle: Option<&'a mut ProtocolSendStream>,
     writing: Option<Writing<'a>>,
@@ -141,8 +148,12 @@ impl Sink<ServerFrame> for Frames<'_> {
             ));
         };
         let (edge, seen) = (self.edge, self.seen);
+        let place = match frame {
+            ServerFrame::Response(_) => self.place.take(),
+            _ => None,
+        };
         self.writing = Some(Box::pin(async move {
-            let result = emit(edge, send, seen, frame).await;
+            let result = emit(edge, send, seen, frame, place).await;
             (send, result)
         }));
         Ok(())
@@ -168,6 +179,7 @@ async fn emit(
     send: &mut ProtocolSendStream,
     seen: &Seen,
     frame: ServerFrame,
+    place: Option<Place>,
 ) -> Result<(), SessionFrameError> {
     match frame {
         ServerFrame::Wave { wave, blocks } => {
@@ -187,6 +199,7 @@ async fn emit(
             }
         }
         ServerFrame::Response(response) => {
+            drop(place);
             seen.answered.store(true, Ordering::Relaxed);
             let sent = match answered(response, true) {
                 Ok(body) => write_answer(edge, send, body).await,

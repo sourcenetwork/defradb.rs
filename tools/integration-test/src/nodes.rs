@@ -52,6 +52,8 @@ pub struct NodeSpec {
     pub development: Option<bool>,
     /// The node's admission limits, if not the defaults.
     pub admission: Option<crate::actions::AdmissionSpec>,
+    /// The limits a peer meets on the node's API over P2P, if not the defaults.
+    pub rpc_limits: Option<crate::actions::RpcLimitsSpec>,
     /// The node's initial-replay pacing, if not the default.
     pub replay_pacing: Option<crate::actions::ReplayPacing>,
     /// The collection whose reads the node's app read validator refuses; the
@@ -334,6 +336,7 @@ impl NodeSpec {
     /// does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
+            || self.rpc_limits.is_some()
             || self.replicator_gate.is_some()
             || self.replay_pacing.is_some()
             || self.go_config
@@ -1003,6 +1006,23 @@ fn pinc_transport(
     }
     if let Some(sweep) = spec.orphan_sweep {
         config.orphan_sweep = sweep;
+    }
+    if let Some(limits) = &spec.rpc_limits {
+        let rpc = &mut config.rpc_limits;
+        let set = |field: &mut usize, value: Option<usize>| {
+            if let Some(value) = value {
+                *field = value;
+            }
+        };
+        set(&mut rpc.calls_per_peer, limits.calls_per_peer);
+        set(&mut rpc.streams_per_peer, limits.streams_per_peer);
+        set(&mut rpc.transactions_per_peer, limits.transactions_per_peer);
+        set(&mut rpc.signing_per_peer, limits.signing_per_peer);
+        set(&mut rpc.backups_per_peer, limits.backups_per_peer);
+        set(&mut rpc.max_list_items, limits.max_list_items);
+        if let Some(bytes) = limits.chain_spool_bytes {
+            rpc.chain_spool_bytes = bytes;
+        }
     }
     if let Some(limits) = &spec.admission {
         config.sync.max_pending_dags = limits.max_pending_dags;

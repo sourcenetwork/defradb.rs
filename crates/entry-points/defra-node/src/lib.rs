@@ -164,7 +164,10 @@ pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
 pub use db::{ActionStartGate, ActionStartWait};
 pub use db::{CommitGate, CommitWait, TxnOwnership};
 #[cfg(feature = "p2p")]
-pub use defra_p2p_adapter::rpc::{CallError as PeerCallError, RpcClient as PeerClient};
+pub use defra_p2p_adapter::rpc::{
+    CallError as PeerCallError, RpcClient as PeerClient, RpcLimits, RpcLimitsError,
+    DEFAULT_MAX_ANSWER,
+};
 #[cfg(feature = "p2p")]
 pub use defra_p2p_adapter::{
     ApplicationTopicMessage as P2pTopicMessage,

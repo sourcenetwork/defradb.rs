@@ -3,14 +3,19 @@
 
 pub mod access;
 mod access_client;
+mod admission;
+mod assembly;
 mod client;
 mod dispatch;
 mod exact;
 pub mod frame;
+mod limits;
+mod lists;
 pub mod network;
 mod network_client;
 pub mod node;
 mod node_client;
+mod places;
 mod schema;
 mod schema_client;
 mod serve;
@@ -19,8 +24,13 @@ mod store_backup;
 mod store_backup_client;
 mod stream;
 
+pub use assembly::DEFAULT_MAX_ANSWER;
 pub use client::{CallError, RpcClient};
 pub use dispatch::{RpcService, NODE_DOES_NOT_SIGN, VERA_NEEDS_SIGNATURE};
+pub use limits::{
+    RpcLimits, RpcLimitsError, BACKUPS_IN_ALL, DEFAULT_BACKUPS_PER_PEER, DEFAULT_CHAIN_SPOOL_BYTES,
+    DEFAULT_MAX_LIST_ITEMS, DEFAULT_SIGNING_PER_PEER, SIGNING_IN_ALL,
+};
 pub use schema_client::CollectionSelection;
 pub(crate) use serve::registrations;
 pub use serve::{call_deadline, RpcSlot, DEFAULT_CALL_DEADLINE};

@@ -15,6 +15,7 @@ use super::ending::TOKEN_EXPIRED;
 use super::peer::{NodeCollections, PeerEvents, PeerQueries};
 use super::sign_serve::{SignSession, Terms};
 use super::StreamOperation;
+use crate::rpc::admission::Admission;
 use crate::rpc::dispatch::{failed, refused, txn_id, RpcService};
 use crate::rpc::frame::{Call, Failure};
 
@@ -102,14 +103,18 @@ impl RpcService {
             .map_err(|error| refused(error.to_string()))
     }
 
-    /// The call `body` holds, sent by `peer`, once the node serves `peer`.
+    /// The call `body` holds, sent by `peer`, once the node serves `peer`, and
+    /// once its lists are within the limit.
     pub(super) async fn begin_stream(
         &self,
         peer: &PeerId,
         body: &[u8],
+        admission: &Admission,
     ) -> Result<Call<StreamOperation>, Failure> {
         self.serves_peer(peer).await?;
-        Call::decode(body)
+        let call = Call::<StreamOperation>::decode(body)?;
+        admission.list(call.operation.longest_list(), call.operation.may_write())?;
+        Ok(call)
     }
 
     /// Checks `call`, sent by `peer`, and subscribes. The

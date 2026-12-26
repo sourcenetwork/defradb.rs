@@ -28,10 +28,13 @@ impl Node {
         se_transport: Option<Arc<dyn query::SeQueryTransport>>,
     ) -> Result<QueryRunnerSetup> {
         let fetcher = db::LensedAutoCommitFetcher::new(database.clone());
-        let registry = Arc::new(match txn_broadcaster {
-            Some(b) => db::DbTransactionRegistry::with_broadcaster(database.clone(), b),
-            None => db::DbTransactionRegistry::new(database.clone()),
-        });
+        let registry = Arc::new(
+            match txn_broadcaster {
+                Some(b) => db::DbTransactionRegistry::with_broadcaster(database.clone(), b),
+                None => db::DbTransactionRegistry::new(database.clone()),
+            }
+            .with_peer_transactions(config.net.p2p_rpc_max_transactions_per_peer),
+        );
         let collection_provider: Arc<dyn query::CollectionProvider> =
             db::DbCollectionProvider::new_arc(database.clone());
         info!(
