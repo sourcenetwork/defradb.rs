@@ -33,6 +33,9 @@ pub struct FieldMergeResult {
     /// though the block named another version. Its composite must store it
     /// there instead of running the migration again.
     pub(crate) active_result: bool,
+    /// The schema version the composite stores the document under when that is
+    /// not the version its block names.
+    pub(crate) lands_on: Option<String>,
 }
 
 impl FieldMergeResult {
@@ -179,9 +182,47 @@ impl DbMergeHandler {
         let collection = self
             .block_collection(field_delta.collection_version_id, fallback_collection_id)
             .await?;
-        let declared = collection
+        let active_declared = collection
             .as_ref()
             .and_then(|collection| collection.schema().field_by_name(field_delta.field_name));
+        // A set block is judged by the declaration of the version that wrote
+        // it when this node holds that version. A version it does not hold is
+        // judged by the active declaration, where a conflict can disappear
+        // once the block's own definition arrives.
+        let set_version = if matches!(delta, CrdtDelta::Set(_)) {
+            let systemstore = datastore.sibling(storage::namespace::Namespace::Systemstore);
+            self.exact_collection_version(field_delta.collection_version_id, Some(&systemstore))
+                .await?
+                .filter(|schema| {
+                    !schema.is_placeholder
+                        && collection.as_ref().is_none_or(|collection| {
+                            schema.collection_id == collection.collection_id()
+                        })
+                })
+        } else {
+            None
+        };
+        let declared = match &set_version {
+            Some(schema) => schema.field_by_name(field_delta.field_name),
+            None => active_declared,
+        };
+        // A relation is declared with no CRDT type. For a set block that is a
+        // field of another type, not one nothing is known about.
+        if let (CrdtDelta::Set(_), Some(field)) = (delta, declared) {
+            if field.crdt_type == CType::None {
+                let error = crdt::FieldCrdtError::MismatchedBlock {
+                    field: field.name.clone(),
+                    declared: CType::None,
+                    block: "set",
+                }
+                .to_string();
+                return Err(if set_version.is_some() {
+                    MergeError::UnsupportedDelta(error)
+                } else {
+                    MergeError::MergeFailed(error)
+                });
+            }
+        }
         let crdt = match self
             .db
             .crdts()
@@ -198,7 +239,13 @@ impl DbMergeHandler {
                     parked: Some(crdt),
                     superseded: false,
                     active_result: false,
+                    lands_on: None,
                 })
+            }
+            Err(error @ crdt::FieldCrdtError::MismatchedBlock { .. })
+                if matches!(delta, CrdtDelta::Set(_)) && set_version.is_none() =>
+            {
+                return Err(MergeError::MergeFailed(error.to_string()))
             }
             Err(error) => return Err(MergeError::UnsupportedDelta(error.to_string())),
         };
@@ -234,14 +281,35 @@ impl DbMergeHandler {
                 field_delta.collection_version_id
             ))
         })?;
-        let field = declared.ok_or_else(|| {
+        let missing = || {
             MergeError::MissingMetadata(format!(
                 "Field '{}' not found in collection",
                 field_delta.field_name
             ))
-        })?;
+        };
+        let field = declared.ok_or_else(missing)?;
         if let Some(tagged) = crdt.tagged() {
             debug_assert!(!standalone, "a tagged field block merges via its composite");
+            // The active version renamed, removed or redeclared the field, so
+            // it has no place to land. A block that can never land is still
+            // refused for good.
+            if !active_declared.is_some_and(|active| {
+                active.crdt_type == field.crdt_type && active.kind == field.kind
+            }) {
+                tagged
+                    .effect(
+                        field,
+                        None,
+                        field_delta.data,
+                        &[],
+                        field_delta.priority,
+                        &|_| true,
+                    )
+                    .map_err(|error| {
+                        Self::tagged_effect_error(field, set_version.is_some(), error)
+                    })?;
+                return Err(missing());
+            }
             return self
                 .merge_field_tagged(
                     datastore,
@@ -250,6 +318,7 @@ impl DbMergeHandler {
                     tagged,
                     collection,
                     field,
+                    set_version.is_some(),
                     &field_delta,
                     doc_short_id,
                     parents,

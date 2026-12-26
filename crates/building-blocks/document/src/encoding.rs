@@ -325,7 +325,7 @@ pub fn json_to_normal_value_for_array_kind(
         ScalarArrayKind::DateTimeArray => values
             .iter()
             .map(|value| match value {
-                JsonValue::String(value) => DateTime::parse_from_rfc3339(value).ok(),
+                JsonValue::String(value) => crate::rfc3339::parse_rfc3339_or_signed_year_utc(value),
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()
@@ -333,7 +333,9 @@ pub fn json_to_normal_value_for_array_kind(
         ScalarArrayKind::NillableDateTimeArray => values
             .iter()
             .map(|value| match value {
-                JsonValue::String(value) => DateTime::parse_from_rfc3339(value).ok().map(Some),
+                JsonValue::String(value) => {
+                    crate::rfc3339::parse_rfc3339_or_signed_year_utc(value).map(Some)
+                }
                 JsonValue::Null => Some(None),
                 _ => None,
             })
@@ -461,7 +463,7 @@ pub fn retype_stored_value(value: NormalValue, kind: &schema::FieldKind) -> Norm
         _ => return retype_float32(value, kind),
     };
 
-    let parse = |s: &str| DateTime::parse_from_rfc3339(s).ok();
+    let parse = crate::rfc3339::parse_rfc3339_or_signed_year_utc;
     let retyped = match &value {
         NormalValue::StringArray(items) => items
             .iter()

@@ -440,18 +440,22 @@ pub struct BlockResult {
     pub encryption_cids: Vec<Cid>,
 }
 
-/// The CRDT type of a document field, which decides what its block carries.
-pub(crate) fn field_crdt_of<'crdts>(
+/// A document field's declaration and CRDT type, which decide what its block
+/// carries.
+pub(crate) fn field_crdt_of<'crdts, 'doc>(
     crdts: &'crdts crdt::Crdts,
-    doc: &Document,
+    doc: &'doc Document,
     field_name: &str,
-) -> Result<crdt::CrdtRef<'crdts>, String> {
-    let ctype = doc
-        .crdt_type(field_name)
+) -> Result<(&'doc schema::FieldDescription, crdt::CrdtRef<'crdts>), String> {
+    let field = doc
+        .collection()
+        .field_by_name(field_name)
         .ok_or_else(|| format!("field {field_name} is not in the collection definition"))?;
-    crdts
-        .field(ctype)
-        .ok_or_else(|| format!("field {field_name} has no CRDT type that writes blocks ({ctype})"))
+    let ctype = field.crdt_type;
+    let crdt = crdts.field(ctype).ok_or_else(|| {
+        format!("field {field_name} has no CRDT type that writes blocks ({ctype})")
+    })?;
+    Ok((field, crdt))
 }
 
 /// Encode a NormalValue as CBOR bytes.

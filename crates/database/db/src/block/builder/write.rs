@@ -687,13 +687,13 @@ pub(crate) async fn build_document_blocks(
                 .ok_or_else(|| BuildError::Message("field priority overflow".into()))?
             };
 
-            let crdt = field_crdt_of(blockstore.crdts(), doc, field_name)?;
+            let (field, crdt) = field_crdt_of(blockstore.crdts(), doc, field_name)?;
             if is_create {
                 crdt.op(field_value.value().clone(), true)
                     .map_err(|error| error.to_string())?;
             }
             let Some(value_bytes) = crdt
-                .block_data(field_value.value(), doc.pending_op(field_name))
+                .block_data(field, field_value.value(), doc.pending_op(field_name))
                 .map_err(|error| error.to_string())?
             else {
                 continue;

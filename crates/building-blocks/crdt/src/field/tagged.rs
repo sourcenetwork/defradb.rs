@@ -90,6 +90,13 @@ pub trait TaggedCrdt: FieldCrdt {
         in_past: &InPast<'_>,
     ) -> crate::Result<StoredField>;
 
+    /// Whether [`effect`](Self::effect) reads `in_past` at all. A type whose
+    /// operand never consults the causal past answers `false`, so the merge
+    /// caller skips walking the block's ancestors for tags it will not use.
+    fn needs_past(&self) -> bool {
+        true
+    }
+
     /// Drop from `state`, now a stored value rather than an operand on one,
     /// what only an operand needs. `None` when `state` is malformed.
     fn settle(&self, state: &mut StoredField) -> Option<()>;

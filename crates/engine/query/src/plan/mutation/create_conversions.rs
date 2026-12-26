@@ -1,7 +1,7 @@
 //! JSON-to-NormalValue conversion utilities for document mutations.
 
 use chrono::{DateTime, FixedOffset, Utc};
-use schema::{FieldKind, ScalarArrayKind, ScalarKind};
+use schema::{CType, FieldDescription, FieldKind, ScalarArrayKind, ScalarKind};
 use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
@@ -123,12 +123,45 @@ pub fn json_to_normal_value_with_kind(
     json_to_normal_value_with_kind_and_time(value, field_kind, None)
 }
 
+/// Convert a JSON value for `field`. A set field passes a leap second to the
+/// set CRDT, which reports its own field-aware refusal. When the generic array
+/// conversion refuses any other element, the set field falls back to the
+/// value's schema-free shape so the set CRDT reports that refusal in its own
+/// terms.
+pub fn json_to_normal_value_for_field(
+    value: &JsonValue,
+    field: Option<&FieldDescription>,
+    request_time: Option<DateTime<FixedOffset>>,
+) -> Result<document::NormalValue> {
+    let set_field = field.is_some_and(|field| field.crdt_type == CType::Set);
+    match json_to_normal_value_with_kind_and_time_inner(
+        value,
+        field.map(|field| &field.kind),
+        request_time,
+        set_field,
+    ) {
+        Ok(value) => Ok(value),
+        Err(_) if set_field => document::encoding::json_to_normal_value(value.clone())
+            .map_err(|error| QueryError::execution(error.to_string())),
+        Err(error) => Err(error),
+    }
+}
+
 /// Convert a JSON value to a document NormalValue with schema-aware type coercion
 /// and an optional pre-computed request time for UTC_NOW resolution.
 pub fn json_to_normal_value_with_kind_and_time(
     value: &JsonValue,
     field_kind: Option<&FieldKind>,
     request_time: Option<DateTime<FixedOffset>>,
+) -> Result<document::NormalValue> {
+    json_to_normal_value_with_kind_and_time_inner(value, field_kind, request_time, false)
+}
+
+fn json_to_normal_value_with_kind_and_time_inner(
+    value: &JsonValue,
+    field_kind: Option<&FieldKind>,
+    request_time: Option<DateTime<FixedOffset>>,
+    set_field: bool,
 ) -> Result<document::NormalValue> {
     use document::NormalValue;
 
@@ -222,7 +255,7 @@ pub fn json_to_normal_value_with_kind_and_time(
             // ScalarArray fields
             FieldKind::ScalarArray(array_kind) => match value {
                 JsonValue::Array(arr) => {
-                    json_array_to_normal_value_with_kind(arr, *array_kind, request_time)
+                    json_array_to_normal_value_with_kind(arr, *array_kind, request_time, set_field)
                 }
                 _ => Err(QueryError::execution(format!(
                     "Expected array, got: {:?}",
@@ -245,20 +278,31 @@ fn utc_now(request_time: Option<DateTime<FixedOffset>>) -> DateTime<FixedOffset>
 }
 
 /// One `[DateTime]` element: `UTC_NOW` or RFC 3339. As in Go, the error names
-/// the value it could not parse.
+/// the value it could not parse. A set field admits a leap second so the set
+/// CRDT refuses it with the field's name.
 fn array_date_time(
     value: &str,
     request_time: Option<DateTime<FixedOffset>>,
+    allow_leap_second: bool,
 ) -> Result<DateTime<FixedOffset>> {
     if value == UTC_NOW {
         return Ok(utc_now(request_time));
     }
-    DateTime::parse_from_rfc3339(value).map_err(|_| {
-        QueryError::execution(format!(
-            "Invalid DateTime format '{}': expected RFC 3339 (e.g., '2024-01-15T10:30:00Z')",
-            value
-        ))
-    })
+    if let Some(time) = document::rfc3339::parse_rfc3339_or_signed_year_utc(value) {
+        return Ok(time);
+    }
+    if allow_leap_second {
+        let leap = DateTime::parse_from_rfc3339(value)
+            .ok()
+            .filter(document::rfc3339::is_leap_second);
+        if let Some(time) = leap {
+            return Ok(time);
+        }
+    }
+    Err(QueryError::execution(format!(
+        "Invalid DateTime format '{}': expected RFC 3339 (e.g., '2024-01-15T10:30:00Z')",
+        value
+    )))
 }
 
 /// Convert a JSON array to NormalValue using schema-aware type coercion.
@@ -266,6 +310,7 @@ fn json_array_to_normal_value_with_kind(
     arr: &[JsonValue],
     array_kind: ScalarArrayKind,
     request_time: Option<DateTime<FixedOffset>>,
+    set_field: bool,
 ) -> Result<document::NormalValue> {
     use document::NormalValue;
 
@@ -438,7 +483,7 @@ fn json_array_to_normal_value_with_kind(
                 .iter()
                 .enumerate()
                 .map(|(i, value)| match value {
-                    JsonValue::String(value) => array_date_time(value, request_time),
+                    JsonValue::String(value) => array_date_time(value, request_time, set_field),
                     _ => Err(QueryError::execution(format!(
                         "Array element at index {} is not a DateTime string (found {:?})",
                         i, value
@@ -452,7 +497,9 @@ fn json_array_to_normal_value_with_kind(
                 .iter()
                 .enumerate()
                 .map(|(i, value)| match value {
-                    JsonValue::String(value) => array_date_time(value, request_time).map(Some),
+                    JsonValue::String(value) => {
+                        array_date_time(value, request_time, set_field).map(Some)
+                    }
                     JsonValue::Null => Ok(None),
                     _ => Err(QueryError::execution(format!(
                         "Array element at index {} is not a DateTime string (found {:?})",
@@ -643,4 +690,16 @@ pub fn normal_value_to_json(value: &document::NormalValue) -> Result<JsonValue> 
             JsonValue::Null
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_time_array_accepts_the_signed_year_utc_spelling() {
+        let early = document::rfc3339::parse_rfc3339("0000-01-01T00:00:00+01:00").unwrap();
+        let text = document::encoding::format_time_rfc3339_nano(&early.to_utc().fixed_offset());
+        assert_eq!(array_date_time(&text, None, false).unwrap(), early);
+    }
 }

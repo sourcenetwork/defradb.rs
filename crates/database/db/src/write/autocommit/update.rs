@@ -283,7 +283,9 @@ impl AutoCommitMutator {
         // A field that already holds the written value needs no block: its
         // LWW priority would only re-assert the current state. Counter inputs
         // are deltas, an explicit encryption config re-keys every field, and a
-        // downsample source records every write as a sample. Only a field this
+        // downsample source records every write as a sample. A set
+        // replacement stamps every element it names, so it writes even when it
+        // names exactly what the set holds. Only a field this
         // attempt read is compared: that read is validated, so a concurrent
         // change of the field conflicts and the comparison runs again.
         let mut modified_fields = attempt.modified_fields.clone();
@@ -297,6 +299,7 @@ impl AutoCommitMutator {
                 attempt.input.pending_op(field).is_some()
                     || (projected && !dependencies.contains(field))
                     || !same_register_field(&attempt.input, &current_doc, field)
+                    || collection.is_set(field)
             });
         }
         for field in &modified_fields {

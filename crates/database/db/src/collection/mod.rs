@@ -667,6 +667,14 @@ impl Collection {
         &self.def
     }
 
+    /// Whether `field` is declared as a set CRDT.
+    pub(crate) fn is_set(&self, field: &str) -> bool {
+        self.def
+            .fields
+            .iter()
+            .any(|f| f.name == field && f.crdt_type == schema::CType::Set)
+    }
+
     /// The collection definition, shared without copying.
     pub fn schema_arc(&self) -> Arc<CollectionVersion> {
         self.def.clone()

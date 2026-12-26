@@ -97,6 +97,14 @@ impl FieldValue {
                     });
                 }
             }
+            CType::Set => {
+                if !value.is_array() && !value.is_nil() {
+                    return Err(Error::IncompatibleCrdtType {
+                        crdt_type,
+                        value_type: Self::value_type_name(value),
+                    });
+                }
+            }
             CType::Unknown(_) | _ => {
                 return Err(Error::IncompatibleCrdtType {
                     crdt_type,

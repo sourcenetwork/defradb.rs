@@ -111,6 +111,13 @@
             // no testo client constructs a piece store yet, and none configures
             // a store's value ceiling, so the tests drive the store directly.
             { path: "crates/engine/storage/src/stores/", source: "content", pattern: "*/piece_*.rs" },
+            // The set CRDT's peer-operation element guards and zero fold: no
+            // testo client can submit a peer operation's raw CBOR, so the
+            // crate contract tests drive `TaggedCrdt::effect` directly.
+            { path: "crates/building-blocks/crdt/", source: "content", pattern: "*/integration/field_contract.rs" },
+            // Set CRDT merge dispositions: no testo client sends raw peer CBOR
+            // or installs a mismatched stored set state.
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/merge_handler_tests.rs" },
         ],
     }],
 }

@@ -148,16 +148,32 @@ fn json(item: Value) -> Option<serde_json::Value> {
     })
 }
 
+fn parse_rfc3339_time(text: &str) -> Option<NormalValue> {
+    document::rfc3339::parse_rfc3339(text).map(NormalValue::Time)
+}
+
+fn parse_signed_year_time(text: &str) -> Option<NormalValue> {
+    document::rfc3339::parse_rfc3339_or_signed_year_utc(text).map(NormalValue::Time)
+}
+
 fn time(text: &str) -> Option<NormalValue> {
-    if let Some(time) = document::parse_rfc3339(text) {
-        return Some(NormalValue::Time(time));
+    time_with(text, parse_rfc3339_time)
+}
+
+fn array_time(text: &str) -> Option<NormalValue> {
+    time_with(text, parse_signed_year_time)
+}
+
+fn time_with(text: &str, parse: fn(&str) -> Option<NormalValue>) -> Option<NormalValue> {
+    if let Some(time) = parse(text) {
+        return Some(time);
     }
     // Legacy leap seconds read as the last representable second, preserving
     // the original fraction and offset. Do not rewrite an offset or minute.
     if text.get(16..19) != Some(":60") {
         return None;
     }
-    document::parse_rfc3339(&format!("{}:59{}", &text[..16], &text[19..])).map(NormalValue::Time)
+    parse(&format!("{}:59{}", &text[..16], &text[19..]))
 }
 
 type Convert<T> = fn(Value) -> Option<T>;
@@ -202,7 +218,7 @@ fn array(kind: ScalarArrayKind, item: Value) -> Option<NormalValue> {
     let int = |item: Value| i64::try_from(i128::from(item.as_integer()?)).ok();
     let single = |item: Value| float(item).map(|n| n as f32);
     let string = |item: Value| item.into_text().ok();
-    let date = |item: Value| time(item.as_text()?)?.as_time().copied();
+    let date = |item: Value| array_time(item.as_text()?)?.as_time().copied();
     let items = items.into_iter();
     Some(match kind {
         Kind::BoolArray => NormalValue::BoolArray(items.map(boolean).collect::<Option<_>>()?),

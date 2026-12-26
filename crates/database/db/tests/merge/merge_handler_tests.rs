@@ -20,6 +20,7 @@ use defra_core::block::CrdtDelta;
 use defra_core::block::DAGLink;
 use defra_core::block::Encryption;
 use defra_core::block::LwwDeltaPayload;
+use defra_core::block::SetDeltaPayload;
 use defra_core::block::Signature;
 use defra_core::block::SignatureHeader;
 use defra_core::block::SignatureType;
@@ -36,8 +37,13 @@ use document::NormalValue;
 use events::Bus;
 use events::ChannelBus;
 use events::EventName;
+use futures::StreamExt;
+use lens::{
+    LensConfig, LensDoc, LensDocResultStream, LensDocStream, LensModule, MemoryTransformStore,
+    TransformId, TransformStore,
+};
 use query::txn::TransactionRegistry;
-use rapidhash::{HashSetExt, RapidHashSet};
+use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -5141,4 +5147,1171 @@ async fn assert_remote_merge_invalidates_stable_scope_after_schema_patch(batch: 
     assert_eq!(batch.changes[0].doc_id, built.doc_id);
     assert!(!batch.changes[0].has_local_write);
     assert!(!batch.resync_required);
+}
+
+fn set_peer_operation(kind: &str, add: Vec<ciborium::Value>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(
+        &ciborium::Value::Map(vec![
+            (
+                ciborium::Value::Text("kind".into()),
+                ciborium::Value::Text(kind.into()),
+            ),
+            (
+                ciborium::Value::Text("add".into()),
+                ciborium::Value::Array(add),
+            ),
+            (
+                ciborium::Value::Text("remove".into()),
+                ciborium::Value::Array(vec![]),
+            ),
+            (
+                ciborium::Value::Text("nonce".into()),
+                ciborium::Value::Integer(0.into()),
+            ),
+        ]),
+        &mut bytes,
+    )
+    .unwrap();
+    bytes
+}
+
+async fn prepare_set_items(handler: &DbMergeHandler) -> (Collection, String, u64, Cid) {
+    handler
+        .db()
+        .add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Items { floats: [Float64!] @crdt(type: set) }",
+        )
+        .await
+        .unwrap();
+    let collection = handler.db().get_collection("Items").unwrap().unwrap();
+    let version = collection.version_id().to_string();
+    let mut doc = Document::new(collection.schema_arc());
+    doc.set("floats", NormalValue::Float64Array(vec![1.0]))
+        .unwrap();
+    doc.set_collection_version_id(version);
+    let (doc_id, short_id, created) = create_doc_locally(handler, &collection, &mut doc).await;
+    (collection, doc_id.to_string(), short_id, created.cid)
+}
+
+async fn add_set_peer(
+    blockstore: &Arc<DefraBlockstore>,
+    collection_version_id: String,
+    parent: Cid,
+    priority: u64,
+    data: Vec<u8>,
+) -> (Cid, Block, CompositeDeltaPayload) {
+    let field = Block::new(
+        CrdtDelta::Set(SetDeltaPayload {
+            field_name: "floats".into(),
+            priority,
+            collection_version_id: collection_version_id.clone(),
+            data,
+        }),
+        vec![parent],
+        vec![],
+    );
+    let field_cid = field.generate_cid().unwrap();
+    blockstore
+        .put(&field_cid, &field.to_dag_cbor().unwrap())
+        .await
+        .unwrap();
+    let payload = CompositeDeltaPayload {
+        collection_version_id,
+        priority,
+        status: 1,
+    };
+    let composite = Block::new(
+        CrdtDelta::Composite(payload.clone()),
+        vec![parent],
+        vec![DAGLink::new("floats", field_cid)],
+    );
+    let cid = composite.generate_cid().unwrap();
+    let bytes = composite.to_dag_cbor().unwrap();
+    blockstore.put(&cid, &bytes).await.unwrap();
+    (cid, composite, payload)
+}
+
+/// A peer's set block with malformed bytes, an invalid element, or a kind
+/// mismatch against the held schema version fails the same way on every
+/// replay, so its merge error is terminal.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn invalid_peer_set_operation_is_terminal_while_state_mismatch_is_retryable() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        let (collection, doc_id_string, short_id, created_cid) =
+            prepare_set_items(&handler).await;
+        let version = collection.version_id().to_string();
+        let metadata = BlockMetadata::normal(
+            &doc_id_string,
+            collection.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+
+        for data in [
+            vec![0xff],
+            set_peer_operation(
+                "Float64",
+                vec![ciborium::Value::Map(vec![(
+                    ciborium::Value::Text("Float64".into()),
+                    ciborium::Value::Float(f64::NAN),
+                )])],
+            ),
+            set_peer_operation(
+                "Int",
+                vec![ciborium::Value::Map(vec![(
+                    ciborium::Value::Text("Int".into()),
+                    ciborium::Value::Integer(1.into()),
+                )])],
+            ),
+        ] {
+            let (cid, block, payload) =
+                add_set_peer(&blockstore, version.clone(), created_cid, 2, data).await;
+            let error = MergeError::from(
+                handler
+                    .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                    .await
+                    .unwrap_err(),
+            );
+            assert!(matches!(error, MergeError::BlockDecode(_)), "{error}");
+            assert_eq!(
+                handler.error_disposition(&error),
+                MergeErrorDisposition::Terminal
+            );
+        }
+
+        let mut stored_state = Vec::new();
+        ciborium::into_writer(
+            &serde_json::json!({
+                "kind": "String",
+                "ops": [vec![0u8; 32]],
+                "winners": [{
+                    "priority": 1,
+                    "op": 0,
+                    "present": false,
+                    "element": {"String": "a"},
+                }],
+            }),
+            &mut stored_state,
+        )
+        .unwrap();
+        let txn = handler.db().new_txn(false).await.unwrap();
+        {
+            let datastore = txn.datastore().unwrap();
+            let key = collection.doc_key(short_id);
+            let bytes = datastore.get(&key).await.unwrap().unwrap();
+            let mut stored = crdt::stored::StoredDocument::decode(&bytes).unwrap();
+            let part = stored
+                .fields
+                .values_mut()
+                .find(|field| field.name == "floats")
+                .unwrap();
+            part.value = stored_state;
+            datastore
+                .set(&key, &stored.encode().unwrap())
+                .await
+                .unwrap();
+        }
+        txn.force_commit().await.unwrap();
+
+        let finite = ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Float64".into()),
+            ciborium::Value::Float(1.0),
+        )]);
+        let (cid, block, payload) = add_set_peer(
+            &blockstore,
+            version,
+            created_cid,
+            3,
+            set_peer_operation("Float64", vec![finite]),
+        )
+        .await;
+        let error = MergeError::from(
+            handler
+                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                .await
+                .unwrap_err(),
+        );
+        assert!(
+            matches!(&error, MergeError::MergeFailed(message) if message.contains("floats set element type changed")),
+            "{error}"
+        );
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Retryable
+        );
+    })
+    .unwrap();
+}
+
+/// A set operation from a schema version this node does not hold yet is a
+/// declaration conflict, not an invalid block, so its merge stays retryable.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_operation_from_an_unloaded_schema_version_stays_retryable() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        let (collection, doc_id_string, _short_id, created_cid) =
+            prepare_set_items(&handler).await;
+        let metadata = BlockMetadata::normal(
+            &doc_id_string,
+            collection.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+        let element = ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Int".into()),
+            ciborium::Value::Integer(1.into()),
+        )]);
+        let (cid, block, payload) = add_set_peer(
+            &blockstore,
+            "unknown-schema-version".into(),
+            created_cid,
+            2,
+            set_peer_operation("Int", vec![element]),
+        )
+        .await;
+        let error = MergeError::from(
+            handler
+                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                .await
+                .unwrap_err(),
+        );
+        assert!(
+            matches!(&error, MergeError::MergeFailed(message) if message.contains("floats set elements have the wrong type")),
+            "{error}"
+        );
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Retryable
+        );
+    })
+    .unwrap();
+}
+
+/// A wrong-kind set operation naming a schema version this node still holds,
+/// even though that version is no longer active, is terminal.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_wrong_kind_set_operation_for_a_held_inactive_version_is_terminal() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        let (old_collection, doc_id_string, _short_id, created_cid) =
+            prepare_set_items(&handler).await;
+        let old_version = old_collection.version_id().to_string();
+        handler
+            .db()
+            .patch_collection(
+                &defra_core::RequestContext::ambient(),
+                r#"[{"op":"add","path":"/Items/Fields/-","value":{"Name":"extra","Kind":"Int"}}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        let active = handler.db().get_collection("Items").unwrap().unwrap();
+        assert_ne!(active.version_id(), old_version);
+        assert_eq!(active.collection_id(), old_collection.collection_id());
+        let metadata = BlockMetadata::normal(
+            &doc_id_string,
+            old_collection.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+        let element = ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Int".into()),
+            ciborium::Value::Integer(1.into()),
+        )]);
+        let (cid, block, payload) = add_set_peer(
+            &blockstore,
+            old_version,
+            created_cid,
+            2,
+            set_peer_operation("Int", vec![element]),
+        )
+        .await;
+        let error = MergeError::from(
+            handler
+                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                .await
+                .unwrap_err(),
+        );
+        assert!(matches!(error, MergeError::BlockDecode(_)), "{error}");
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Terminal
+        );
+    })
+    .unwrap();
+}
+
+/// A set block from a schema version this node does not hold yet may belong
+/// to a future declaration, even when the active declaration has another CRDT
+/// family, so the merge stays retryable.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_operation_from_an_unheld_version_with_another_family_stays_retryable() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        handler
+            .db()
+            .add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type Items { floats: [Float64!] }",
+            )
+            .await
+            .unwrap();
+        let collection = handler.db().get_collection("Items").unwrap().unwrap();
+        let version = collection.version_id().to_string();
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set("floats", NormalValue::Float64Array(vec![1.0]))
+            .unwrap();
+        doc.set_collection_version_id(version);
+        let (doc_id, _short_id, created) =
+            create_doc_locally(&handler, &collection, &mut doc).await;
+        let doc_id = doc_id.to_string();
+        let metadata = BlockMetadata::normal(
+            &doc_id,
+            collection.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+        let element = ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Float64".into()),
+            ciborium::Value::Float(1.0),
+        )]);
+        let (cid, block, payload) = add_set_peer(
+            &blockstore,
+            "unknown-schema-version".into(),
+            created.cid,
+            2,
+            set_peer_operation("Float64", vec![element]),
+        )
+        .await;
+        let error = MergeError::from(
+            handler
+                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                .await
+                .unwrap_err(),
+        );
+        assert!(
+            matches!(&error, MergeError::MergeFailed(message)
+                if message.contains("'floats'") && message.contains("LwwRegister")),
+            "{error}"
+        );
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Retryable
+        );
+    })
+    .unwrap();
+}
+
+/// A lens that follows the rename `hits` -> `total` in both directions.
+#[derive(Default)]
+struct RenamingHitsLensStore {
+    inner: MemoryTransformStore,
+}
+
+#[async_trait]
+impl TransformStore for RenamingHitsLensStore {
+    fn new_isolated_store(&self) -> Arc<dyn TransformStore> {
+        Arc::new(MemoryTransformStore::new())
+    }
+
+    async fn add(&self, config: LensConfig) -> lens::Result<TransformId> {
+        self.inner.add(config).await
+    }
+
+    async fn add_with_id(&self, id: TransformId, config: LensConfig) -> lens::Result<()> {
+        self.inner.add_with_id(id, config).await
+    }
+
+    async fn list(&self) -> lens::Result<RapidHashMap<String, Vec<LensModule>>> {
+        self.inner.list().await
+    }
+
+    fn transform(
+        &self,
+        _id: &TransformId,
+        docs: LensDocStream,
+    ) -> lens::Result<LensDocResultStream> {
+        Ok(Box::pin(docs.map(|mut doc: LensDoc| {
+            if let Some(value) = doc.remove("hits") {
+                doc.insert("total".to_string(), value);
+            }
+            Ok(doc)
+        })))
+    }
+
+    fn inverse(&self, id: &TransformId, docs: LensDocStream) -> lens::Result<LensDocResultStream> {
+        let _ = id;
+        Ok(Box::pin(docs.map(|mut doc: LensDoc| {
+            if let Some(value) = doc.remove("total") {
+                doc.insert("hits".to_string(), value);
+            }
+            Ok(doc)
+        })))
+    }
+
+    fn has_transform(&self, id: &TransformId) -> bool {
+        self.inner.has_transform(id)
+    }
+
+    async fn remove(&self, id: &TransformId) -> lens::Result<()> {
+        self.inner.remove(id).await
+    }
+}
+
+/// A counter increment from a held schema version must not merge silently when
+/// the field was renamed afterwards: the old field cannot land on the active
+/// document, and dropping it would lose the increment.
+#[test]
+fn a_counter_increment_after_a_field_rename_does_not_merge_silently() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let mut raw = DB::from_arc(store.clone()).unwrap();
+        raw.set_lens_store(Arc::new(RenamingHitsLensStore::default()));
+        let db = Arc::new(raw);
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            r#"type Counters { hits: Int @crdt(type: "pncounter") }"#,
+        )
+        .await
+        .unwrap();
+        let v1 = db.get_collection("Counters").unwrap().unwrap();
+        let v1_id = v1.version_id().to_string();
+        db.patch_collection(
+            &defra_core::RequestContext::default(),
+            r#"[{"op":"replace","path":"/Counters/Fields/hits/Name","value":"total"}]"#,
+            Some(LensConfig::new(
+                "",
+                "",
+                LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
+            )),
+        )
+        .await
+        .unwrap();
+        let v2 = db.get_collection("Counters").unwrap().unwrap();
+        assert_ne!(v2.version_id(), v1.version_id());
+
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let handler = DbMergeHandler::new(db.clone(), blockstore.clone());
+        let mut doc = Document::new(v2.schema_arc());
+        doc.set("total", NormalValue::Int(10)).unwrap();
+        doc.set_collection_version_id(v2.version_id());
+        let (doc_id, _short_id, created) = create_doc_locally(&handler, &v2, &mut doc).await;
+        let doc_id_string = doc_id.to_string();
+
+        let mut data = Vec::new();
+        ciborium::into_writer(&5_i64, &mut data).unwrap();
+        let field = Block::new(
+            CrdtDelta::Counter(CounterDeltaPayload {
+                field_name: "hits".into(),
+                collection_version_id: v1_id.clone(),
+                priority: 2,
+                data,
+                nonce: 1,
+            }),
+            vec![created.cid],
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        blockstore
+            .put(&field_cid, &field.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let payload = CompositeDeltaPayload {
+            collection_version_id: v1_id,
+            priority: 2,
+            status: 1,
+        };
+        let composite = Block::new(
+            CrdtDelta::Composite(payload.clone()),
+            vec![created.cid],
+            vec![DAGLink::new("hits", field_cid)],
+        );
+        let cid = composite.generate_cid().unwrap();
+        blockstore
+            .put(&cid, &composite.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let metadata = BlockMetadata::normal(
+            &doc_id_string,
+            v2.collection_id(),
+            "did:key:z6MkrCounterRename",
+            Some("peer"),
+            false,
+        );
+
+        let result = handler
+            .process_composite_delta(&cid, &composite, &payload, &metadata, false, 0)
+            .await;
+        let error = match result {
+            Ok(outcome) => {
+                panic!("a v1 counter increment after a field rename merged silently: {outcome:?}")
+            }
+            Err(error) => MergeError::from(error),
+        };
+        assert!(
+            matches!(&error, MergeError::MissingMetadata(message) if message.contains("'hits'")),
+            "{error}"
+        );
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Retryable
+        );
+
+        let reader = db.new_txn(true).await.unwrap();
+        let stored = v2
+            .get_by_doc_id(
+                &reader.datastore().unwrap(),
+                &reader.systemstore().unwrap(),
+                &DocID::from_string(&doc_id_string).unwrap(),
+            )
+            .await
+            .unwrap()
+            .expect("the document exists");
+        assert_eq!(stored.get("total"), Some(&NormalValue::Int(10)));
+    })
+    .unwrap();
+}
+
+async fn assert_set_block_on_lww_field_is_terminal(inactive: bool) {
+    let (handler, blockstore) = make_handler();
+    handler
+        .db()
+        .add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Items { floats: [Float64!] }",
+        )
+        .await
+        .unwrap();
+    let original = handler.db().get_collection("Items").unwrap().unwrap();
+    let collection_id = original.collection_id().to_string();
+    let version = original.version_id().to_string();
+    let mut doc = Document::new(original.schema_arc());
+    doc.set("floats", NormalValue::Float64Array(vec![1.0]))
+        .unwrap();
+    doc.set_collection_version_id(version.clone());
+    let (doc_id, _short_id, created) = create_doc_locally(&handler, &original, &mut doc).await;
+    let doc_id = doc_id.to_string();
+
+    if inactive {
+        handler
+            .db()
+            .patch_collection(
+                &defra_core::RequestContext::default(),
+                r#"[{"op":"add","path":"/Items/Fields/-","value":{"Name":"extra","Kind":"Int"}}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        let active = handler.db().get_collection("Items").unwrap().unwrap();
+        assert_ne!(active.version_id(), version);
+        assert_eq!(active.collection_id(), collection_id);
+    }
+
+    let metadata = BlockMetadata::normal(
+        &doc_id,
+        &collection_id,
+        "did:key:z6MkrSetMerge",
+        Some("peer"),
+        false,
+    );
+    let element = ciborium::Value::Map(vec![(
+        ciborium::Value::Text("Float64".into()),
+        ciborium::Value::Float(1.0),
+    )]);
+    let (cid, block, payload) = add_set_peer(
+        &blockstore,
+        version,
+        created.cid,
+        2,
+        set_peer_operation("Float64", vec![element]),
+    )
+    .await;
+    let error = MergeError::from(
+        handler
+            .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+            .await
+            .unwrap_err(),
+    );
+    assert!(
+        matches!(&error, MergeError::UnsupportedDelta(message)
+            if message.contains("'floats'")
+                && message.contains("LwwRegister")
+                && message.contains("set")),
+        "{error}"
+    );
+    assert_eq!(
+        handler.error_disposition(&error),
+        MergeErrorDisposition::Terminal
+    );
+}
+
+/// A Set block against a held active LWW declaration is a terminal family
+/// conflict.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_block_on_a_held_active_lww_field_is_terminal() {
+    workers::block_on(assert_set_block_on_lww_field_is_terminal(false)).unwrap();
+}
+
+/// A Set block against a held inactive LWW declaration is a terminal family
+/// conflict.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_block_on_a_held_inactive_lww_field_is_terminal() {
+    workers::block_on(assert_set_block_on_lww_field_is_terminal(true)).unwrap();
+}
+
+/// How a set block fared: applied, retried because the field is missing or
+/// because it conflicts, or refused for good as a bad block or as a block of
+/// another CRDT family.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SetVerdict {
+    Apply,
+    RetryMissing,
+    RetryConflict,
+    TerminalBlock,
+    TerminalFamily,
+}
+
+const SAME: &str = "floats: [Float64!] @crdt(type: set)";
+const WRONG_KIND: &str = "floats: [Int!] @crdt(type: set)";
+const WRONG_FAMILY: &str = "floats: [Float64!]";
+const RELATION: &str = "floats: Other @primary";
+const ABSENT: &str = "";
+
+fn items_sdl(declaration: &str) -> String {
+    format!("type Items {{ amount: Int {declaration} }} type Other {{ name: String }}")
+}
+
+/// Add `Items` with `declaration`, then, for a held inactive version, replace
+/// the field by what `active` declares. Returns the version a block names.
+async fn declare_set_items(handler: &DbMergeHandler, declaration: &str, active: &str) -> String {
+    let ambient = defra_core::RequestContext::ambient();
+    handler
+        .db()
+        .add_collection(&ambient, &items_sdl(declaration))
+        .await
+        .unwrap();
+    let first = handler.db().get_collection("Items").unwrap().unwrap();
+    // Only the last field can be removed, and one patch cannot add it again,
+    // so `amount` sorts before `floats` and each change is its own version.
+    let mut patches = Vec::new();
+    if declaration == active {
+        patches.push(serde_json::json!([{
+            "op": "add", "path": "/Items/Fields/-", "value": {"Name": "extra", "Kind": "Int"},
+        }]));
+    } else {
+        if declaration != ABSENT {
+            patches.push(serde_json::json!([{"op": "remove", "path": "/Items/Fields/floats"}]));
+        }
+        let field = match active {
+            SAME => Some(("[Float64!]", "set")),
+            WRONG_KIND => Some(("[Int!]", "set")),
+            WRONG_FAMILY => Some(("[Float64!]", "lww")),
+            _ => None,
+        };
+        if let Some((kind, crdt)) = field {
+            patches.push(serde_json::json!([{
+                "op": "add", "path": "/Items/Fields/-",
+                "value": {"Name": "floats", "Kind": kind, "Typ": crdt},
+            }]));
+        }
+    }
+    for patch in patches {
+        handler
+            .db()
+            .patch_collection(&ambient, &patch.to_string(), None)
+            .await
+            .unwrap_or_else(|error| panic!("{declaration:?} -> {active:?}: {error}"));
+    }
+    let second = handler.db().get_collection("Items").unwrap().unwrap();
+    assert_ne!(second.version_id(), first.version_id());
+    first.version_id().to_string()
+}
+
+fn float_element(value: f64) -> ciborium::Value {
+    ciborium::Value::Map(vec![(
+        ciborium::Value::Text("Float64".into()),
+        ciborium::Value::Float(value),
+    )])
+}
+
+/// A stored `Items` document and the schema version it is stored under.
+async fn read_items(
+    handler: &DbMergeHandler,
+    collection: &Collection,
+    doc_id: &DocID,
+    short_id: u64,
+) -> (Document, String) {
+    let txn = handler.db().new_txn(true).await.unwrap();
+    let datastore = txn.datastore().unwrap();
+    let doc = collection
+        .get_by_doc_id(&datastore, &txn.systemstore().unwrap(), doc_id)
+        .await
+        .unwrap()
+        .expect("the document exists");
+    let mut key = format!("/v/{}/", collection.collection_id()).into_bytes();
+    key.extend_from_slice(&storage::keys::encode_doc_short_id(short_id));
+    let version = datastore.get(&key).await.unwrap().unwrap();
+    (doc, String::from_utf8(version.to_vec()).unwrap())
+}
+
+/// Replace the stored `floats` state by a set of strings.
+async fn store_string_set(handler: &DbMergeHandler, collection: &Collection, short_id: u64) {
+    let mut state = Vec::new();
+    ciborium::into_writer(
+        &serde_json::json!({
+            "kind": "String",
+            "ops": [vec![0u8; 32]],
+            "winners": [{
+                "priority": 1,
+                "op": 0,
+                "present": false,
+                "element": {"String": "a"},
+            }],
+        }),
+        &mut state,
+    )
+    .unwrap();
+    let txn = handler.db().new_txn(false).await.unwrap();
+    {
+        let datastore = txn.datastore().unwrap();
+        let key = collection.doc_key(short_id);
+        let bytes = datastore.get(&key).await.unwrap().unwrap();
+        let mut stored = crdt::stored::StoredDocument::decode(&bytes).unwrap();
+        stored
+            .fields
+            .values_mut()
+            .find(|field| field.name == "floats")
+            .unwrap()
+            .value = state;
+        datastore
+            .set(&key, &stored.encode().unwrap())
+            .await
+            .unwrap();
+    }
+    txn.force_commit().await.unwrap();
+}
+
+/// Every combination of the version a set block names, how that version and
+/// the active one declare the field, whether the operation is valid, and
+/// whether the stored set state holds another element kind. An applied block
+/// leaves the document on the active version with its other fields.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_block_is_judged_by_its_own_version_and_lands_in_the_active_one() {
+    use SetVerdict::*;
+    // The block's own declaration, the active one when it differs in version,
+    // whether the stored state conflicts, and the verdict on a valid, a
+    // malformed and an invalid operation. An unheld version has no declaration
+    // of its own.
+    let refused = [TerminalBlock; 3];
+    let other_family = [TerminalFamily; 3];
+    let missing = [RetryMissing; 3];
+    let applied = [Apply, TerminalBlock, TerminalBlock];
+    let conflict = [RetryConflict, TerminalBlock, RetryConflict];
+    let nowhere_to_land = [RetryMissing, TerminalBlock, TerminalBlock];
+    let mut cases = vec![
+        ("active", SAME, SAME, false, applied),
+        ("active", SAME, SAME, true, conflict),
+        ("active", WRONG_KIND, WRONG_KIND, false, refused),
+        ("active", WRONG_FAMILY, WRONG_FAMILY, false, other_family),
+        ("active", RELATION, RELATION, false, other_family),
+        ("active", ABSENT, ABSENT, false, missing),
+        ("unheld", SAME, SAME, false, applied),
+        ("unheld", SAME, SAME, true, conflict),
+        ("unheld", WRONG_KIND, WRONG_KIND, false, conflict),
+        (
+            "unheld",
+            WRONG_FAMILY,
+            WRONG_FAMILY,
+            false,
+            [RetryConflict; 3],
+        ),
+        ("unheld", RELATION, RELATION, false, [RetryConflict; 3]),
+        ("unheld", ABSENT, ABSENT, false, missing),
+        ("inactive", SAME, SAME, false, applied),
+        ("inactive", SAME, SAME, true, conflict),
+        ("inactive", SAME, WRONG_KIND, false, nowhere_to_land),
+        ("inactive", SAME, WRONG_KIND, true, nowhere_to_land),
+        ("inactive", SAME, WRONG_FAMILY, false, nowhere_to_land),
+        ("inactive", SAME, ABSENT, false, nowhere_to_land),
+        ("inactive", RELATION, RELATION, false, other_family),
+    ];
+    for active in [SAME, WRONG_KIND, WRONG_FAMILY, ABSENT] {
+        cases.push(("inactive", WRONG_KIND, active, false, refused));
+        cases.push(("inactive", WRONG_FAMILY, active, false, other_family));
+        cases.push(("inactive", ABSENT, active, false, missing));
+    }
+    let operations = [
+        set_peer_operation("Float64", vec![float_element(2.0)]),
+        vec![0xff],
+        set_peer_operation("Float64", vec![float_element(f64::NAN)]),
+    ];
+    workers::block_on(async {
+        for (version, exact, active, conflicting, verdicts) in cases {
+            for (operation, expected) in operations.iter().zip(verdicts) {
+                let case = format!(
+                    "{version} block, own {exact:?}, active {active:?}, \
+                     conflicting state {conflicting}, {operation:x?}"
+                );
+                let (handler, blockstore) = make_handler();
+                let named = if version == "inactive" {
+                    declare_set_items(&handler, exact, active).await
+                } else {
+                    handler
+                        .db()
+                        .add_collection(&defra_core::RequestContext::ambient(), &items_sdl(active))
+                        .await
+                        .unwrap();
+                    let held = handler.db().get_collection("Items").unwrap().unwrap();
+                    match version {
+                        "unheld" => "unknown-schema-version".to_string(),
+                        _ => held.version_id().to_string(),
+                    }
+                };
+                let collection = handler.db().get_collection("Items").unwrap().unwrap();
+                let has_extra = collection.schema().field_by_name("extra").is_some();
+                let mut doc = Document::new(collection.schema_arc());
+                doc.set("amount", NormalValue::Int(1)).unwrap();
+                if has_extra {
+                    doc.set("extra", NormalValue::Int(7)).unwrap();
+                }
+                if conflicting {
+                    let value = if active == SAME {
+                        NormalValue::Float64Array(vec![1.0])
+                    } else {
+                        NormalValue::IntArray(vec![1])
+                    };
+                    doc.set("floats", value).unwrap();
+                }
+                doc.set_collection_version_id(collection.version_id());
+                let (doc_id, short_id, created) =
+                    create_doc_locally(&handler, &collection, &mut doc).await;
+                if conflicting {
+                    store_string_set(&handler, &collection, short_id).await;
+                }
+                let doc_id_string = doc_id.to_string();
+                let metadata = BlockMetadata::normal(
+                    &doc_id_string,
+                    collection.collection_id(),
+                    "did:key:z6MkrSetMerge",
+                    Some("peer"),
+                    false,
+                );
+                let (cid, block, payload) = add_set_peer(
+                    &blockstore,
+                    named.clone(),
+                    created.cid,
+                    2,
+                    operation.clone(),
+                )
+                .await;
+                let verdict = match handler
+                    .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                    .await
+                {
+                    Ok(MergeOutcome::Merged) => Apply,
+                    Ok(outcome) => panic!("{case}: {outcome:?}"),
+                    Err(error) => {
+                        let error = MergeError::from(error);
+                        match (handler.error_disposition(&error), &error) {
+                            (MergeErrorDisposition::Retryable, MergeError::MissingMetadata(_)) => {
+                                RetryMissing
+                            }
+                            (MergeErrorDisposition::Retryable, MergeError::MergeFailed(_)) => {
+                                RetryConflict
+                            }
+                            (MergeErrorDisposition::Terminal, MergeError::BlockDecode(_)) => {
+                                TerminalBlock
+                            }
+                            (MergeErrorDisposition::Terminal, MergeError::UnsupportedDelta(_)) => {
+                                TerminalFamily
+                            }
+                            _ => panic!("{case}: {error}"),
+                        }
+                    }
+                };
+                assert_eq!(verdict, expected, "{case}");
+                if verdict != Apply {
+                    continue;
+                }
+
+                let assert_stored = async |floats: Vec<f64>| {
+                    let (stored, stored_version) =
+                        read_items(&handler, &collection, &doc_id, short_id).await;
+                    assert_eq!(stored_version, collection.version_id(), "{case}");
+                    assert_eq!(stored.get("amount"), Some(&NormalValue::Int(1)), "{case}");
+                    assert_eq!(
+                        stored.get("extra"),
+                        has_extra.then_some(&NormalValue::Int(7)),
+                        "{case}"
+                    );
+                    assert_eq!(
+                        stored.get("floats"),
+                        Some(&NormalValue::Float64Array(floats)),
+                        "{case}"
+                    );
+                };
+                assert_stored(vec![2.0]).await;
+
+                let (next_cid, next, next_payload) = add_set_peer(
+                    &blockstore,
+                    named,
+                    created.cid,
+                    3,
+                    set_peer_operation("Float64", vec![float_element(3.0)]),
+                )
+                .await;
+                handler
+                    .process_composite_delta(&next_cid, &next, &next_payload, &metadata, false, 0)
+                    .await
+                    .unwrap();
+                assert_stored(vec![2.0, 3.0]).await;
+
+                handler
+                    .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                    .await
+                    .unwrap();
+                assert_stored(vec![2.0, 3.0]).await;
+            }
+        }
+    })
+    .unwrap();
+}
+
+/// A document stored under an older version stays there when a set block names
+/// that version or one this node does not hold, keeps what the block wrote, and
+/// a replay changes nothing.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_block_lands_on_a_document_stored_under_an_older_version() {
+    workers::block_on(async {
+        for held in [true, false] {
+            let (handler, blockstore) = make_handler();
+            let older = declare_set_items(&handler, SAME, SAME).await;
+            let collection = handler.db().get_collection("Items").unwrap().unwrap();
+            let first = handler
+                .db()
+                .get_collection_by_version_id_full(&older)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut doc = Document::new(first.schema_arc());
+            doc.set("amount", NormalValue::Int(1)).unwrap();
+            doc.set_collection_version_id(older.clone());
+            let (doc_id, short_id, created) = create_doc_locally(&handler, &first, &mut doc).await;
+            let (_, version) = read_items(&handler, &collection, &doc_id, short_id).await;
+            assert_eq!(version, older);
+            let named = if held {
+                older.clone()
+            } else {
+                "unknown-schema-version".into()
+            };
+            let doc_id_string = doc_id.to_string();
+            let metadata = BlockMetadata::normal(
+                &doc_id_string,
+                collection.collection_id(),
+                "did:key:z6MkrSetMerge",
+                Some("peer"),
+                false,
+            );
+            for (priority, element, expected) in [(2, 2.0, vec![2.0]), (3, 3.0, vec![2.0, 3.0])] {
+                let (cid, block, payload) = add_set_peer(
+                    &blockstore,
+                    named.clone(),
+                    created.cid,
+                    priority,
+                    set_peer_operation("Float64", vec![float_element(element)]),
+                )
+                .await;
+                for _ in 0..2 {
+                    handler
+                        .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                        .await
+                        .unwrap();
+                    let (stored, version) =
+                        read_items(&handler, &collection, &doc_id, short_id).await;
+                    assert_eq!(version, older, "held: {held}");
+                    assert_eq!(stored.get("amount"), Some(&NormalValue::Int(1)));
+                    assert_eq!(
+                        stored.get("floats"),
+                        Some(&NormalValue::Float64Array(expected.clone())),
+                        "held: {held}"
+                    );
+                }
+            }
+        }
+    })
+    .unwrap();
+}
+
+/// A composite from an older version that writes a set and a last-write-wins
+/// field leaves the document on the active version, with both writes and the
+/// field the older version does not declare.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn an_older_composite_with_a_set_and_an_lww_write_keeps_the_newer_fields() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        let older = declare_set_items(&handler, SAME, SAME).await;
+        let collection = handler.db().get_collection("Items").unwrap().unwrap();
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set("amount", NormalValue::Int(1)).unwrap();
+        doc.set("extra", NormalValue::Int(7)).unwrap();
+        doc.set_collection_version_id(collection.version_id());
+        let (doc_id, short_id, created) = create_doc_locally(&handler, &collection, &mut doc).await;
+
+        let mut five = Vec::new();
+        ciborium::into_writer(&5i64, &mut five).unwrap();
+        let amount = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: "amount".into(),
+                collection_version_id: older.clone(),
+                priority: 2,
+                data: five,
+            }),
+            vec![created.cid],
+            vec![],
+        );
+        let amount_cid = amount.generate_cid().unwrap();
+        blockstore
+            .put(&amount_cid, &amount.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let (_, set_only, payload) = add_set_peer(
+            &blockstore,
+            older,
+            created.cid,
+            2,
+            set_peer_operation("Float64", vec![float_element(2.0)]),
+        )
+        .await;
+        let mut links = vec![DAGLink::new("amount", amount_cid)];
+        links.extend(set_only.links.clone().unwrap());
+        let block = Block::new(
+            CrdtDelta::Composite(payload.clone()),
+            vec![created.cid],
+            links,
+        );
+        let cid = block.generate_cid().unwrap();
+        blockstore
+            .put(&cid, &block.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let doc_id_string = doc_id.to_string();
+        let metadata = BlockMetadata::normal(
+            &doc_id_string,
+            collection.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+        handler
+            .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+            .await
+            .unwrap();
+
+        let (stored, version) = read_items(&handler, &collection, &doc_id, short_id).await;
+        assert_eq!(version, collection.version_id());
+        assert_eq!(stored.get("amount"), Some(&NormalValue::Int(5)));
+        assert_eq!(stored.get("extra"), Some(&NormalValue::Int(7)));
+        assert_eq!(
+            stored.get("floats"),
+            Some(&NormalValue::Float64Array(vec![2.0]))
+        );
+    })
+    .unwrap();
+}
+
+/// A block of any other family is judged by the active declaration, also when
+/// it names a held version that does not declare the field.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_text_block_naming_an_older_version_does_not_land_on_an_lww_field() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        let ambient = defra_core::RequestContext::ambient();
+        handler
+            .db()
+            .add_collection(&ambient, "type Items { keep: Int }")
+            .await
+            .unwrap();
+        let old = handler.db().get_collection("Items").unwrap().unwrap();
+        handler
+            .db()
+            .patch_collection(
+                &ambient,
+                r#"[{"op":"add","path":"/Items/Fields/-","value":{"Name":"x","Kind":"String"}}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        let active = handler.db().get_collection("Items").unwrap().unwrap();
+        let mut doc = Document::new(active.schema_arc());
+        doc.set("keep", NormalValue::Int(1)).unwrap();
+        doc.set_collection_version_id(active.version_id());
+        let (doc_id, _short_id, created) = create_doc_locally(&handler, &active, &mut doc).await;
+        let doc_id = doc_id.to_string();
+        let field = Block::new(
+            CrdtDelta::Text(TextDeltaPayload {
+                field_name: "x".into(),
+                collection_version_id: old.version_id().to_string(),
+                priority: 2,
+                data: vec![0xff],
+            }),
+            vec![created.cid],
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        blockstore
+            .put(&field_cid, &field.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let payload = CompositeDeltaPayload {
+            collection_version_id: old.version_id().to_string(),
+            priority: 2,
+            status: 1,
+        };
+        let composite = Block::new(
+            CrdtDelta::Composite(payload.clone()),
+            vec![created.cid],
+            vec![DAGLink::new("x", field_cid)],
+        );
+        let cid = composite.generate_cid().unwrap();
+        blockstore
+            .put(&cid, &composite.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let metadata = BlockMetadata::normal(
+            &doc_id,
+            active.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+        let error = MergeError::from(
+            handler
+                .process_composite_delta(&cid, &composite, &payload, &metadata, false, 0)
+                .await
+                .unwrap_err(),
+        );
+        assert!(matches!(error, MergeError::UnsupportedDelta(_)), "{error}");
+        assert_eq!(
+            handler.error_disposition(&error),
+            MergeErrorDisposition::Terminal
+        );
+    })
+    .unwrap();
 }

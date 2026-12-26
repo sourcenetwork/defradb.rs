@@ -8,9 +8,9 @@ use crate::block::{
     Block, ChunkOfDelta, ChunkedFieldDelta, CollectionDefinitionDeltaPayload,
     CollectionDeltaPayload, CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta,
     CustomDeltaPayload, DAGLink, Encryption, FieldDefinitionDeltaPayload, ImmutableDeltaPayload,
-    JsonDeltaPayload, LwwDeltaPayload, PieceSettingsDelta, Signature, SignatureHeader,
-    SignatureType, TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta,
-    DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
+    JsonDeltaPayload, LwwDeltaPayload, PieceSettingsDelta, SetDeltaPayload, Signature,
+    SignatureHeader, SignatureType, TextDeltaPayload, VectorEmbeddingDelta,
+    VectorIndexDimensionsDelta, DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
 };
 use crate::{Error, Result};
 
@@ -152,6 +152,9 @@ impl TryFrom<&Ipld> for CrdtDelta {
         if let Some(json) = map.get("json") {
             return Ok(CrdtDelta::Json(JsonDeltaPayload::try_from(json)?));
         }
+        if let Some(set) = map.get("set") {
+            return Ok(CrdtDelta::Set(SetDeltaPayload::try_from(set)?));
+        }
         if let Some(custom) = map.get("custom") {
             return Ok(CrdtDelta::Custom(CustomDeltaPayload::try_from(custom)?));
         }
@@ -284,6 +287,29 @@ impl TryFrom<&Ipld> for JsonDeltaPayload {
         };
 
         Ok(JsonDeltaPayload {
+            field_name: parse_string(map, "fieldName")?,
+            priority: parse_u64(map, "priority")?,
+            collection_version_id: parse_string(map, "schemaVersionID")?,
+            data: parse_bytes(map, "data")?,
+        })
+    }
+}
+
+impl TryFrom<&Ipld> for SetDeltaPayload {
+    type Error = Error;
+
+    fn try_from(ipld: &Ipld) -> Result<Self> {
+        let map = match ipld {
+            Ipld::Map(m) => m,
+            _ => {
+                return Err(Error::IpldError(format!(
+                    "Expected IPLD map for SetDeltaPayload, got {}",
+                    ipld_type_name(ipld)
+                )))
+            }
+        };
+
+        Ok(SetDeltaPayload {
             field_name: parse_string(map, "fieldName")?,
             priority: parse_u64(map, "priority")?,
             collection_version_id: parse_string(map, "schemaVersionID")?,

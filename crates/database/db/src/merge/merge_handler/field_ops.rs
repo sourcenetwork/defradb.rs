@@ -177,6 +177,7 @@ impl DbMergeHandler {
                 parked: None,
                 superseded: false,
                 active_result: false,
+                lands_on: None,
             });
         }
         let applied_key =
@@ -283,6 +284,7 @@ impl DbMergeHandler {
             parked: None,
             superseded: false,
             active_result: translate_counter,
+            lands_on: None,
         })
     }
 

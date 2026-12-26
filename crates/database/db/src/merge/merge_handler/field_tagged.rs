@@ -32,6 +32,7 @@ impl DbMergeHandler {
         tagged: &dyn TaggedCrdt,
         collection: &Collection,
         field: &FieldDescription,
+        exact_version_held: bool,
         delta: &FieldDelta<'_>,
         doc_short_id: u64,
         parents: Option<&[Cid]>,
@@ -41,6 +42,18 @@ impl DbMergeHandler {
         let failed = |error: crdt::FieldCrdtError| MergeError::MergeFailed(error.to_string());
         let target =
             super::field_ops::op_target(datastore, collection, doc_short_id, field).await?;
+        let lands_on = if tagged.ctype() == schema::CType::Set {
+            self.set_lands_on(
+                datastore,
+                collection,
+                target.is_some(),
+                exact_version_held,
+                doc_short_id,
+            )
+            .await?
+        } else {
+            None
+        };
         let state = collection
             .read_part_unvalidated(datastore, doc_short_id, &field.name)
             .await
@@ -89,18 +102,11 @@ impl DbMergeHandler {
                 parked: None,
                 superseded: false,
                 active_result: false,
+                lands_on,
             });
         }
-        // A block whose own operations are invalid is never retried: the same
-        // bytes fail identically on every replay.
-        let effect_failed = |error: crdt::FieldCrdtError| match error {
-            crdt::FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. }) => {
-                MergeError::BlockDecode(format!("field '{}': {error}", field.name))
-            }
-            error => MergeError::MergeFailed(error.to_string()),
-        };
         let part = state.as_ref().map(|state| state.part());
-        let operand = if parents == heads {
+        let operand = if parents == heads || !tagged.needs_past() {
             tagged.effect(field, part, delta.data, &id, delta.priority, &|_| true)
         } else {
             let past = self
@@ -110,7 +116,7 @@ impl DbMergeHandler {
                 past.contains(tag)
             })
         }
-        .map_err(effect_failed)?;
+        .map_err(|error| Self::tagged_effect_error(field, exact_version_held, error))?;
         let landed = land(tagged, state.as_ref(), operand.clone()).ok_or_else(|| {
             MergeError::MergeFailed(format!("invalid operand on '{}'", field.name))
         })?;
@@ -148,7 +154,74 @@ impl DbMergeHandler {
             parked: None,
             superseded: false,
             active_result: false,
+            lands_on,
         })
+    }
+
+    /// The version a set block leaves its document on, `None` for the block's
+    /// own. A document on the active version stays there: the operand landed on
+    /// it, and the block's version may lack its other fields. A version this
+    /// node does not hold has no layout to keep the set's state in, so the
+    /// document stays on the version it is stored under, or takes the active
+    /// one.
+    async fn set_lands_on(
+        &self,
+        datastore: &NamespaceView,
+        collection: &Collection,
+        on_active: bool,
+        block_version_held: bool,
+        doc_short_id: u64,
+    ) -> std::result::Result<Option<String>, MergeError> {
+        let active = || Some(collection.version_id().to_string());
+        if on_active {
+            return Ok(active());
+        }
+        if block_version_held {
+            return Ok(None);
+        }
+        let Some(stored) = collection
+            .load_version(datastore, doc_short_id)
+            .await
+            .map_err(MergeError::Database)?
+        else {
+            return Ok(active());
+        };
+        let systemstore = datastore.sibling(storage::namespace::Namespace::Systemstore);
+        let held = self
+            .exact_collection_version(&stored, Some(&systemstore))
+            .await?
+            .is_some_and(|schema| {
+                !schema.is_placeholder && schema.collection_id == collection.collection_id()
+            });
+        Ok(if held { Some(stored) } else { active() })
+    }
+
+    /// How a block's refused operand is answered. A block whose own operations
+    /// are invalid is never retried: the same bytes fail identically on every
+    /// replay. A declaration conflict is only intrinsic when the field's exact
+    /// schema version is held; a fallback declaration may differ until the
+    /// block's version arrives.
+    pub(super) fn tagged_effect_error(
+        field: &FieldDescription,
+        exact_version_held: bool,
+        error: crdt::FieldCrdtError,
+    ) -> MergeError {
+        match error {
+            crdt::FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. })
+            | crdt::FieldCrdtError::InvalidSetInput(_) => {
+                MergeError::BlockDecode(format!("field '{}': {error}", field.name))
+            }
+            crdt::FieldCrdtError::InvalidSetBlock { .. } => {
+                MergeError::BlockDecode(error.to_string())
+            }
+            crdt::FieldCrdtError::InvalidSetDeclaration(_) if !exact_version_held => {
+                MergeError::MergeFailed(error.to_string())
+            }
+            crdt::FieldCrdtError::InvalidSetDeclaration(_) => {
+                MergeError::BlockDecode(format!("field '{}': {error}", field.name))
+            }
+            error => MergeError::MergeFailed(error.to_string()),
+        }
     }
 
     /// The IDs, among `tags`, of the operations made below `parents`: the walk
