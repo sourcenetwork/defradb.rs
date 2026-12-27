@@ -330,8 +330,7 @@ pub(crate) async fn sealed_on_update(
 }
 
 /// [`sealed_on_update`] for a write with no transaction yet: the heads are read
-/// at one snapshot of its own. A document not found gives no sealed fields; the
-/// write itself reports it.
+/// at one snapshot of its own.
 pub(crate) async fn sealed_on_stored_update(
     db: &DB,
     collection: &Collection,
