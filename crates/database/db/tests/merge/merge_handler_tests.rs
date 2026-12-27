@@ -6080,7 +6080,7 @@ fn a_set_block_is_judged_by_its_own_version_and_lands_in_the_active_one() {
                     .unwrap();
                 assert_stored(vec![2.0, 3.0]).await;
 
-                handler
+                DbMergeHandler::new(handler.db().clone(), blockstore.clone())
                     .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
                     .await
                     .unwrap();
@@ -6137,7 +6137,7 @@ fn a_set_block_lands_on_a_document_stored_under_an_older_version() {
                 )
                 .await;
                 for _ in 0..2 {
-                    handler
+                    DbMergeHandler::new(handler.db().clone(), blockstore.clone())
                         .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
                         .await
                         .unwrap();
@@ -6155,6 +6155,51 @@ fn a_set_block_lands_on_a_document_stored_under_an_older_version() {
         }
     })
     .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_block_preserves_a_compatible_stored_layout_and_uses_active_for_an_absent_field() {
+    workers::block_on(async {
+        for declaration in [SAME, ABSENT, RELATION] {
+            let (handler, blockstore) = make_handler();
+            let older = declare_set_items(&handler, declaration, SAME).await;
+            let first = handler.db().get_collection_by_version_id_full(&older).await.unwrap().unwrap();
+            let stored = if declaration == SAME {
+                let stored = handler.db().get_collection("Items").unwrap().unwrap();
+                handler.db().patch_collection(&defra_core::RequestContext::ambient(),
+                    r#"[{"op":"add","path":"/Items/Fields/-","value":{"Name":"later","Kind":"Int"}}]"#, None)
+                    .await.unwrap();
+                stored
+            } else {
+                first
+            };
+            let active = handler.db().get_collection("Items").unwrap().unwrap();
+            let mut doc = Document::new(stored.schema_arc());
+            doc.set("amount", NormalValue::Int(1)).unwrap();
+            if declaration == SAME {
+                doc.set("extra", NormalValue::Int(99)).unwrap();
+            }
+            doc.set_collection_version_id(stored.version_id().to_string());
+            let (id, short_id, created) = create_doc_locally(&handler, &stored, &mut doc).await;
+            let doc_id = id.to_string();
+            let metadata = BlockMetadata::normal(&doc_id, active.collection_id(),
+                "did:key:z6MkrSetMerge", Some("peer"), false);
+            let version = if declaration == SAME { older } else { "unknown-schema-version".into() };
+            let (cid, block, payload) = add_set_peer(&blockstore, version, created.cid, 2,
+                set_peer_operation("Float64", vec![float_element(2.0)])).await;
+            handler.process_composite_delta(&cid, &block, &payload, &metadata, false, 0).await.unwrap();
+            let (result, landed) = read_items(&handler, &active, &id, short_id).await;
+            assert_eq!(result.get("floats"), Some(&NormalValue::Float64Array(vec![2.0])));
+            assert_eq!(result.get("amount"), Some(&NormalValue::Int(1)));
+            if declaration == SAME {
+                assert_eq!(landed, stored.version_id());
+                assert_eq!(result.get("extra"), Some(&NormalValue::Int(99)));
+            } else {
+                assert_eq!(landed, active.version_id());
+            }
+        }
+    }).unwrap();
 }
 
 /// A composite from an older version that writes a set and a last-write-wins

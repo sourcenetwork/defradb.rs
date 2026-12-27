@@ -380,9 +380,15 @@ impl Collection {
                     })
             };
             if let Some(tagged) = crdt.tagged() {
-                let base = previous
-                    .as_ref()
-                    .and_then(|previous| previous.fields.get(id));
+                let base = previous.as_ref().and_then(|previous| {
+                    previous.fields.get(id).or_else(|| {
+                        previous.fields.values().find(|part| {
+                            part.name == field.name
+                                && part.kind == ValueKind::Set
+                                && field.crdt_type == schema::CType::Set
+                        })
+                    })
+                });
                 if let Some(part) = tagged_put(tagged, field, doc, priority_of(field), base)? {
                     stored.fields.insert(*id, part);
                 }

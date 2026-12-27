@@ -40,6 +40,6 @@ On merge, a peer's set block is judged by the field's declaration in the schema 
 | An element is invalid | refused, `BlockDecode` | refused, `BlockDecode` |
 | None of these | merged | merged |
 
-A merged block leaves a document stored under the active version there, with the fields the block's own version does not declare; other writes in the same composite do not change that. A document stored under another version moves to the block's version when this node holds it, and otherwise stays where it is, or moves to the active version when this node does not hold its version either.
+A merged block leaves a document stored under the active version there, with the fields the block's own version does not declare; other writes in the same composite do not change that. A document stored under another held version stays there if that version declares a set of the same kind, keeping fields absent from the block's version. Otherwise it takes the active version. An unheld composite version never becomes the document's stored version. When a new layout changes part IDs, an unchanged set carries its recorded operations and removals by field name.
 
 A held version that does not declare the field never borrows the active declaration. Blocks of every other CRDT type are judged by the active declaration, whichever version they name.

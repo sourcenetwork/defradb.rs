@@ -64,7 +64,7 @@
 \* Mode selects the design or a planted bug:
 \*   "exact"          GREEN: the design.
 \*   "active"         RED: only the active version counts as held, so a held
-\*                    inactive version's conflict is retried forever.
+\*                    inactive version's conflict is retried or applied.
 \*   "familyUnheld"   RED: an unheld CRDT-family mismatch is terminal.
 \*   "landingFirst"   RED: a field gone from the active version is retried
 \*                    before the block is checked, so a block that can never
@@ -97,7 +97,7 @@ States == {"none", "sameKind", "wrongKind"}
 
 \* The version the document is stored under before the merge: none yet, the
 \* active one, an inactive one this node holds, or one it does not hold.
-Stored == {"none", "active", "inactive", "unheld"}
+Stored == {"none", "active", "inactive", "newer", "incompatible", "unheld"}
 
 VARIABLES input, outcome, landed
 \* input is the chosen merge case; outcome is its disposition; landed is the
@@ -178,10 +178,8 @@ Landing(version, storedOn) ==
   IF Mode = "blockVersion" THEN version
   \* A document on the active version stays there.
   ELSE IF storedOn = "active" THEN "active"
-  \* Otherwise the block's own version, when this node holds it.
-  ELSE IF Held(version) THEN version
-  \* Otherwise the version it is stored under, when this node holds that.
-  ELSE IF storedOn = "inactive" THEN "inactive"
+  \* A different held layout can contain additional fields.
+  ELSE IF storedOn \in {"inactive", "newer"} THEN storedOn
   \* Nothing held to stay on: the active version.
   ELSE "active"
 
@@ -270,7 +268,13 @@ INV_ActiveStays ==
 
 \* Promise: an applied block leaves its document on a version this node holds.
 INV_LandsOnHeldVersion ==
-  outcome = "apply" => landed \in {"active", "inactive"}
+  outcome = "apply" => landed \in {"active", "inactive", "newer"}
+
+INV_CompatibleStoredStays ==
+  outcome = "apply" /\ input.storedOn \in {"inactive", "newer"} => landed = input.storedOn
+
+INV_IncompatibleUsesActive ==
+  outcome = "apply" /\ input.storedOn = "incompatible" => landed = "active"
 
 \* Promise: once the family matches, malformed bytes are final; once the kind
 \* matches too, so is an invalid element, unless stored state conflicts first.

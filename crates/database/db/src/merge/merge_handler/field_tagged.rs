@@ -43,14 +43,8 @@ impl DbMergeHandler {
         let target =
             super::field_ops::op_target(datastore, collection, doc_short_id, field).await?;
         let lands_on = if tagged.ctype() == schema::CType::Set {
-            self.set_lands_on(
-                datastore,
-                collection,
-                target.is_some(),
-                exact_version_held,
-                doc_short_id,
-            )
-            .await?
+            self.set_lands_on(datastore, collection, target.is_some(), field, doc_short_id)
+                .await?
         } else {
             None
         };
@@ -158,26 +152,19 @@ impl DbMergeHandler {
         })
     }
 
-    /// The version a set block leaves its document on, `None` for the block's
-    /// own. A document on the active version stays there: the operand landed on
-    /// it, and the block's version may lack its other fields. A version this
-    /// node does not hold has no layout to keep the set's state in, so the
-    /// document stays on the version it is stored under, or takes the active
-    /// one.
+    /// Keep the stored layout when it can represent the operation. Only the
+    /// active layout can carry a set missing from the stored version.
     async fn set_lands_on(
         &self,
         datastore: &NamespaceView,
         collection: &Collection,
         on_active: bool,
-        block_version_held: bool,
+        field: &FieldDescription,
         doc_short_id: u64,
     ) -> std::result::Result<Option<String>, MergeError> {
         let active = || Some(collection.version_id().to_string());
         if on_active {
             return Ok(active());
-        }
-        if block_version_held {
-            return Ok(None);
         }
         let Some(stored) = collection
             .load_version(datastore, doc_short_id)
@@ -191,7 +178,11 @@ impl DbMergeHandler {
             .exact_collection_version(&stored, Some(&systemstore))
             .await?
             .is_some_and(|schema| {
-                !schema.is_placeholder && schema.collection_id == collection.collection_id()
+                !schema.is_placeholder
+                    && schema.collection_id == collection.collection_id()
+                    && schema.field_by_name(&field.name).is_some_and(|stored| {
+                        stored.kind == field.kind && stored.crdt_type == field.crdt_type
+                    })
             });
         Ok(if held { Some(stored) } else { active() })
     }
