@@ -783,6 +783,13 @@ impl NodeBuilder {
         self
     }
 
+    /// How long an upload of a Blob value lives unused; the database default
+    /// when unset. Zero keeps it until it is aborted (`defra.blob.upload.abort`).
+    pub fn with_blob_upload_idle_age(mut self, age: std::time::Duration) -> Self {
+        self.config.blob_upload_idle_age = Some(age);
+        self
+    }
+
     /// Install the app's own access control. Only a node with a P2P
     /// transport accepts it: `build` fails without one.
     #[cfg(feature = "p2p")]

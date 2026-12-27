@@ -293,6 +293,7 @@ fn test_config_defaults() {
     assert_eq!(config.embedding.url, "");
     assert_eq!(config.embedding.model, "");
     assert_eq!(config.embedding.api_key_env, "OPENAI_API_KEY");
+    assert_eq!(config.blob.upload_idle_age, 60);
     assert_eq!(config.datastore.store, DatastoreType::Regolith);
     assert!(!config.development);
     assert_eq!(config.secret_file, ".env");
@@ -447,6 +448,10 @@ fn test_config_serialization_roundtrip() {
     assert_eq!(
         original.embedding.api_key_env,
         deserialized.embedding.api_key_env
+    );
+    assert_eq!(
+        original.blob.upload_idle_age,
+        deserialized.blob.upload_idle_age
     );
     assert_eq!(original.keyring.backend, deserialized.keyring.backend);
 }

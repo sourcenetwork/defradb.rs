@@ -275,6 +275,27 @@ fn an_idle_upload_ends() {
 }
 
 #[test]
+fn the_option_sets_the_idle_age() {
+    workers::block_on(async {
+        for (age, kept) in [(Duration::from_millis(1), false), (Duration::ZERO, true)] {
+            let store = storage::RegolithStore::in_memory().unwrap();
+            let options = db::DbOptions::default().with_blob_upload_idle_age(age);
+            let db = Arc::new(DB::with_options(store, options).unwrap());
+            db.add_collection(&RequestContext::ambient(), SDL)
+                .await
+                .unwrap();
+            let upload = begin(&db, db.blob_uploads(), 10).await;
+
+            std::thread::sleep(Duration::from_millis(20));
+
+            let found = db.blob_uploads().progress(&anyone(), &upload);
+            assert_eq!(found.is_ok(), kept, "idle age {age:?}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn an_upload_with_a_part_arriving_is_not_idle() {
     workers::block_on(async {
         let db = node().await;

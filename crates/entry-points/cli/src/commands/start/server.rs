@@ -95,6 +95,7 @@ impl Node {
             .with_max_txn_retries(config.datastore.max_txn_retries)
             .with_vector_memory_budget(config.datastore.vector_memory_budget)
             .with_max_merge_depth(config.datastore.max_merge_depth)
+            .with_blob_upload_idle_age(Duration::from_secs(config.blob.upload_idle_age))
             .with_pool(pool.clone())
             .with_development(config.development)
             .with_store_backups(store_backups);

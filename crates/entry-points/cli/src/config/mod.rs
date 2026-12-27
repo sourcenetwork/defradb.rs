@@ -26,7 +26,8 @@ use crate::error::{Error, Result};
 // Re-export types and sections for external use
 pub use removed_keys::PendingNetError;
 pub use sections::{
-    AcpConfig, ApiConfig, DatastoreConfig, EmbeddingConfig, KeyringConfig, LogConfig, NetConfig,
+    AcpConfig, ApiConfig, BlobConfig, DatastoreConfig, EmbeddingConfig, KeyringConfig, LogConfig,
+    NetConfig,
 };
 pub use types::{AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput, StoreProfile};
 pub use workers::WorkersConfig;
@@ -45,6 +46,8 @@ pub struct Config {
     pub api: ApiConfig,
     #[serde(default)]
     pub embedding: EmbeddingConfig,
+    #[serde(default)]
+    pub blob: BlobConfig,
     pub datastore: DatastoreConfig,
     pub net: NetConfig,
     pub keyring: KeyringConfig,
@@ -89,6 +92,7 @@ impl Default for Config {
             log: LogConfig::default(),
             api: ApiConfig::default(),
             embedding: EmbeddingConfig::default(),
+            blob: BlobConfig::default(),
             datastore: DatastoreConfig::default(),
             net: NetConfig::default(),
             keyring: KeyringConfig::default(),

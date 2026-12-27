@@ -1,5 +1,6 @@
 //! The node's own scope: its principal acting, outside any transaction.
 
+use db::write::blob_stream::BlobStream;
 use defra_core::signing::SigningConfig;
 use defra_core::{RequestContext, TxnId};
 use identity::Did;
@@ -90,6 +91,17 @@ impl Node {
 
     fn in_scope(&self) -> (NodeCore<'_>, RequestContext) {
         (self.core(), Scope::default().context(self))
+    }
+
+    /// Open a writer for the Blob `field` of `collection`: it takes a value of
+    /// any size in chunks, outside any transaction, and answers the hash and
+    /// size a write of the same caller may name it by.
+    pub async fn write_blob(&self, collection: &str, field: &str) -> Result<BlobStream> {
+        let (_, context) = self.in_scope();
+        Ok(self
+            .database()
+            .write_blob(&context, collection, field)
+            .await?)
     }
 
     transactional_ops!(forward);

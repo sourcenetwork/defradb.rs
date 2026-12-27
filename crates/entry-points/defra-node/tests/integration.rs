@@ -16,6 +16,8 @@ mod pinc_peers;
 mod access_hooks;
 #[path = "integration/aggregate_filters.rs"]
 mod aggregate_filters;
+#[path = "integration/blob_writer.rs"]
+mod blob_writer;
 #[path = "integration/caller_key_admission.rs"]
 mod caller_key_admission;
 #[path = "integration/commit_conflict.rs"]

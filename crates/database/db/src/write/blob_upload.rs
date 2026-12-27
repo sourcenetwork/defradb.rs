@@ -168,6 +168,39 @@ impl Default for BlobUploads {
     }
 }
 
+/// The Blob writer for `field` of `collection`, when the caller may write a
+/// document there and the field is a Blob.
+pub(crate) async fn writer_for(
+    db: &DB,
+    context: &RequestContext,
+    collection: &str,
+    field: &str,
+) -> Result<BlobWriter> {
+    let found = db.get_collection(collection)?;
+    // The permission a create and an update need.
+    db.check_collection_or_node_access_as(
+        context,
+        found.as_ref().map(|found| found.collection_id()),
+        acp::nac::NodePermission::DocumentUpdate,
+    )
+    .await?;
+    let found = db.require_collection(collection)?;
+    let Some(described) = found
+        .schema()
+        .fields
+        .iter()
+        .find(|described| described.name == field && described.kind.is_blob())
+    else {
+        return Err(BlobUploadError::NotBlob {
+            collection: collection.to_owned(),
+            field: field.to_owned(),
+        }
+        .into());
+    };
+    let sizes = blob_cut::sizes(described.pieces.as_ref())?;
+    BlobWriter::new(db.piece_store().clone(), sizes)
+}
+
 impl BlobUploads {
     /// Ends an upload nobody used for `idle_age`; `None` never does.
     pub fn with_idle_age(mut self, idle_age: Option<Duration>) -> Self {
@@ -184,29 +217,7 @@ impl BlobUploads {
         field: &str,
         size: u64,
     ) -> Result<UploadProgress> {
-        let found = db.get_collection(collection)?;
-        // The permission a create and an update need.
-        db.check_collection_or_node_access_as(
-            context,
-            found.as_ref().map(|found| found.collection_id()),
-            acp::nac::NodePermission::DocumentUpdate,
-        )
-        .await?;
-        let found = db.require_collection(collection)?;
-        let Some(described) = found
-            .schema()
-            .fields
-            .iter()
-            .find(|described| described.name == field && described.kind.is_blob())
-        else {
-            return Err(BlobUploadError::NotBlob {
-                collection: collection.to_owned(),
-                field: field.to_owned(),
-            }
-            .into());
-        };
-        let sizes = blob_cut::sizes(described.pieces.as_ref())?;
-        let writer = BlobWriter::new(db.piece_store().clone(), sizes)?;
+        let writer = writer_for(db, context, collection, field).await?;
         let slot = self.slot()?;
 
         let id = hex::encode(rand::random::<[u8; 16]>());

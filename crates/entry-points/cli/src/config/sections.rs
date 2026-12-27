@@ -310,6 +310,27 @@ impl Default for EmbeddingConfig {
     }
 }
 
+/// Blob configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlobConfig {
+    /// Seconds an unused upload of a Blob value is kept; 0 keeps it until it is aborted.
+    #[serde(default = "default_blob_upload_idle_age")]
+    pub upload_idle_age: u64,
+}
+
+fn default_blob_upload_idle_age() -> u64 {
+    db::write::blob_upload::IDLE_AGE.as_secs()
+}
+
+impl Default for BlobConfig {
+    fn default() -> Self {
+        Self {
+            upload_idle_age: default_blob_upload_idle_age(),
+        }
+    }
+}
+
 /// Datastore configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]

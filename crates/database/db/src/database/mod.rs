@@ -98,6 +98,9 @@ pub struct DbOptions {
     /// node's `max_merge_depth`; a longer one merges in turns. `None` is
     /// [`DEFAULT_MAX_MERGE_DEPTH`](crate::merge::DEFAULT_MAX_MERGE_DEPTH).
     pub max_merge_depth: Option<usize>,
+    /// How long an upload of a Blob value lives unused. Zero keeps it until it
+    /// is aborted; `None` is the default age.
+    pub blob_upload_idle_age: Option<std::time::Duration>,
     /// The `@chunk` cutters this node cuts with: the built-in text one, and
     /// those registered on the node builder. Every path that cuts or checks a
     /// field's chunks asks this set, so a node never cuts a field with another
@@ -151,6 +154,7 @@ impl std::fmt::Debug for DbOptions {
             .field("backfill_batch_size", &self.backfill_batch_size)
             .field("vector_memory_budget", &self.vector_memory_budget)
             .field("max_merge_depth", &self.max_merge_depth)
+            .field("blob_upload_idle_age", &self.blob_upload_idle_age)
             .field("cutters", &self.cutters)
             .field("vector_merge_budget", &self.vector_merge_budget)
             .field("development", &self.development);
@@ -329,6 +333,13 @@ impl DbOptions {
     /// Sets the most blocks of one document history a merge takes in one go.
     pub fn with_max_merge_depth(mut self, depth: usize) -> Self {
         self.max_merge_depth = Some(depth);
+        self
+    }
+
+    /// How long an upload of a Blob value lives unused; zero keeps it until it
+    /// is aborted.
+    pub fn with_blob_upload_idle_age(mut self, age: std::time::Duration) -> Self {
+        self.blob_upload_idle_age = Some(age);
         self
     }
 
@@ -575,6 +586,14 @@ where
     }
 }
 
+fn blob_uploads(options: &DbOptions) -> crate::write::blob_upload::BlobUploads {
+    match options.blob_upload_idle_age {
+        None => crate::write::blob_upload::BlobUploads::default(),
+        Some(age) => crate::write::blob_upload::BlobUploads::default()
+            .with_idle_age((!age.is_zero()).then_some(age)),
+    }
+}
+
 /// The node's vector caches, all charged to the budget `options` names.
 fn vector_codes(options: &DbOptions) -> Arc<crate::index::vector::engine::diskann::CodeCaches> {
     let budget = crate::index::vector::budget::MemoryBudget::new(options.vector_memory_budget());
@@ -664,7 +683,7 @@ impl DB {
             doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
             store,
             piece_store,
-            blob_uploads: Default::default(),
+            blob_uploads: Box::new(blob_uploads(&options)),
             vector_codes: vector_codes(&options),
             options,
             txn_id_counter: AtomicU64::new(0),

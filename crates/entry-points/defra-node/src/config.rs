@@ -500,6 +500,9 @@ pub struct NodeConfig {
     pub vector_index_sweep: Option<Duration>,
     /// Bytes per block chunk; `None` keeps the database default.
     pub chunk_size: Option<usize>,
+    /// How long an upload of a Blob value lives unused; `None` keeps the
+    /// database default.
+    pub blob_upload_idle_age: Option<Duration>,
     /// Bytes vector indexes may keep in memory between searches, across
     /// every index on the node; `None` keeps the database default.
     pub vector_memory_budget: Option<u64>,

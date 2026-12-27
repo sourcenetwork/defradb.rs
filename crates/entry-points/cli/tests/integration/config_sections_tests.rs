@@ -1,8 +1,8 @@
 //! Tests for configuration section structs
 
 use cli::config::{
-    ApiConfig, DatastoreConfig, DatastoreType, KeyringBackend, KeyringConfig, LogConfig, LogFormat,
-    LogLevel, LogOutput, NetConfig,
+    ApiConfig, BlobConfig, DatastoreConfig, DatastoreType, KeyringBackend, KeyringConfig,
+    LogConfig, LogFormat, LogLevel, LogOutput, NetConfig,
 };
 use cli::error::Error;
 use storage::backends::DurabilityMode;
@@ -83,6 +83,19 @@ fn test_api_config_reads_query_max_blob_response_bytes_from_yaml() {
     let config: ApiConfig =
         serde_saphyr::from_str("query_max_blob_response_bytes: 4096\n").expect("api config loads");
     assert_eq!(config.query_max_blob_response_bytes, 4096);
+}
+
+#[test]
+fn test_blob_config_defaults() {
+    let config = BlobConfig::default();
+    assert_eq!(config.upload_idle_age, 60);
+}
+
+#[test]
+fn test_blob_config_reads_upload_idle_age_from_yaml() {
+    let config: BlobConfig =
+        serde_saphyr::from_str("upload_idle_age: 0\n").expect("blob config loads");
+    assert_eq!(config.upload_idle_age, 0);
 }
 
 #[test]

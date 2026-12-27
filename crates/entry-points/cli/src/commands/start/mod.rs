@@ -296,6 +296,9 @@ pub struct StartArgs {
     /// Max bytes one Blob field's `bytes` carries in a response (0 = no cap, default: 1048576)
     #[arg(long, env = "DEFRA_QUERY_MAX_BLOB_RESPONSE_BYTES")]
     pub query_max_blob_response_bytes: Option<u64>,
+    /// Seconds an unused upload of a Blob value is kept (0 = until it is aborted, default: 60)
+    #[arg(long, env = "DEFRA_BLOB_UPLOAD_IDLE_AGE")]
+    pub blob_upload_idle_age: Option<u64>,
 
     /// Per-peer rate limit burst capacity (max tokens). Default: 500.
     #[arg(long, env = "DEFRA_P2P_RATE_LIMIT_BURST")]
@@ -850,6 +853,9 @@ impl StartArgs {
         }
         if let Some(bytes) = self.query_max_blob_response_bytes {
             config.api.query_max_blob_response_bytes = bytes;
+        }
+        if let Some(seconds) = self.blob_upload_idle_age {
+            config.blob.upload_idle_age = seconds;
         }
         #[cfg(feature = "postgres")]
         if let Some(ref addr) = self.pg_address {
