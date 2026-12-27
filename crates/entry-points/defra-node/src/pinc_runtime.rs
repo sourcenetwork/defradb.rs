@@ -37,7 +37,8 @@ where
     let seeds = match (start_peer_key, &config.peer_key) {
         (Some(start_key), _) => start_key.seeds()?,
         (None, PeerKeySource::File) => {
-            defra_pinc::load_or_generate_seeds(config.secret_key_path.as_deref()).await?
+            defra_pinc::load_or_generate_seeds(scope.edge(), config.secret_key_path.as_deref())
+                .await?
         }
         (None, PeerKeySource::Store) => {
             crate::peer_key::load_with_keyring(

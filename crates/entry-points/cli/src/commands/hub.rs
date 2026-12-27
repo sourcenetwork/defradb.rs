@@ -113,7 +113,7 @@ impl HubArgs {
             .key_file
             .clone()
             .unwrap_or_else(|| config.rootdir.join("hub.key"));
-        let seeds = defra_pinc::load_or_generate_seeds(Some(&key_file)).await?;
+        let seeds = defra_pinc::load_or_generate_seeds(&edge, Some(&key_file)).await?;
         let mut hub_config = defra_pinc::HubConfig::new(seeds, self.bind);
         hub_config.public_addrs = self.public_addr.clone();
         let ws_tls = match (&self.ws_tls_cert, &self.ws_tls_key) {

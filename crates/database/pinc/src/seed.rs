@@ -95,13 +95,15 @@ pub fn generate_ml_dsa_seed() -> Result<Zeroizing<[u8; 32]>> {
 /// Starts racing on one path all return the pair the file ends up holding
 /// (`proofs/tla/PeerKeyFileUpgrade.tla`).
 #[cfg(not(target_arch = "wasm32"))]
-pub async fn load_or_generate_seeds(path: Option<&Path>) -> Result<PeerSeeds> {
+pub async fn load_or_generate_seeds(edge: &edge::Edge, path: Option<&Path>) -> Result<PeerSeeds> {
     let Some(path) = path else {
         return PeerSeeds::generate();
     };
     let named = path.to_owned();
     // Another start may hold the lock, so the wait is on a blocking thread.
-    nuclei::task::spawn_blocking(move || load_or_generate_file(&named)).await
+    edge.spawn_blocking(move || load_or_generate_file(&named))
+        .await
+        .map_err(Error::SeedTask)?
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -246,8 +248,9 @@ mod tests {
     /// Loads `path` from `starts` tasks at once.
     fn load(path: &Path, starts: usize) -> Vec<crate::Result<PeerSeeds>> {
         let path = path.to_owned();
-        workers::block_on(edge::testing::edge().spawn(async move {
-            let loads = (0..starts).map(|_| load_or_generate_seeds(Some(&path)));
+        let edge = edge::testing::edge();
+        workers::block_on(edge.clone().spawn(async move {
+            let loads = (0..starts).map(|_| load_or_generate_seeds(&edge, Some(&path)));
             futures::future::join_all(loads).await
         }))
         .expect("the test thread waits")
@@ -261,9 +264,10 @@ mod tests {
         let path = dir.join("nested").join("peer.key");
         let _ = std::fs::remove_dir_all(&dir);
         let reload = path.clone();
-        let (first, again) = workers::block_on(edge::testing::edge().spawn(async move {
-            let first = load_or_generate_seeds(Some(&reload)).await.unwrap();
-            let again = load_or_generate_seeds(Some(&reload)).await.unwrap();
+        let edge = edge::testing::edge();
+        let (first, again) = workers::block_on(edge.clone().spawn(async move {
+            let first = load_or_generate_seeds(&edge, Some(&reload)).await.unwrap();
+            let again = load_or_generate_seeds(&edge, Some(&reload)).await.unwrap();
             (first, again)
         }))
         .expect("the test thread waits")
@@ -296,9 +300,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, [7u8; 32]).unwrap();
         let reload = path.clone();
-        let (first, again) = workers::block_on(edge::testing::edge().spawn(async move {
-            let first = load_or_generate_seeds(Some(&reload)).await.unwrap();
-            let again = load_or_generate_seeds(Some(&reload)).await.unwrap();
+        let edge = edge::testing::edge();
+        let (first, again) = workers::block_on(edge.clone().spawn(async move {
+            let first = load_or_generate_seeds(&edge, Some(&reload)).await.unwrap();
+            let again = load_or_generate_seeds(&edge, Some(&reload)).await.unwrap();
             (first, again)
         }))
         .expect("the test thread waits")
