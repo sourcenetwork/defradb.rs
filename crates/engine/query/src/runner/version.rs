@@ -251,7 +251,7 @@ impl QueryRunner {
         let mapping = plan::build_mapping(&select_for_mapping, &collection)?;
 
         // Process each document into a JSON object
-        let mut result_array = Vec::new();
+        let mut result_array = crate::limits::ResultRows::new(self.context().result_memory_bytes());
 
         for (document, cid) in &documents {
             // Convert the document to JSON with only the requested scalar fields
@@ -335,10 +335,10 @@ impl QueryRunner {
 
             let mut row = JsonValue::Object(obj);
             crate::document::fill(&mut row, fetcher, self.piece_inputs(), refusals).await;
-            result_array.push(row);
+            result_array.push(row)?;
         }
 
-        Ok(JsonValue::Array(result_array))
+        Ok(JsonValue::Array(result_array.into_rows()))
     }
 
     /// Execute a regular query with _version field support.

@@ -202,7 +202,12 @@ pub(crate) async fn cut_blobs(
         }
         doc.set(field.name.clone(), NormalValue::Blob(value))?;
     }
-    // A document written before still remembers what that write cut.
+    retain_named_cuts(collection, doc);
+    Ok(())
+}
+
+/// A document written before still remembers what that write cut.
+fn retain_named_cuts(collection: &Collection, doc: &mut Document) {
     let named: Vec<pieces::ListRoot> = collection
         .schema()
         .fields
@@ -214,6 +219,49 @@ pub(crate) async fn cut_blobs(
         })
         .collect();
     doc.retain_cuts(&named);
+}
+
+/// Keep the stored seal of an `@immutable` value written again with the same
+/// bytes. A new seal would look like a changed value, here and on every peer.
+pub(crate) async fn keep_immutable_seals(
+    datastore: &datastore::NamespaceView,
+    collection: &Collection,
+    doc: &mut Document,
+    doc_short_id: u64,
+    modified: &RapidHashSet<String>,
+) -> query::error::Result<()> {
+    let sealed: RapidHashSet<String> = collection
+        .schema()
+        .fields
+        .iter()
+        .filter(|field| field.immutable && modified.contains(&field.name))
+        .filter(|field| {
+            matches!(doc.get(&field.name), Some(NormalValue::Blob(blob)) if blob.is_sealed())
+        })
+        .map(|field| field.name.clone())
+        .collect();
+    let Some(doc_id) = doc.id().filter(|_| !sealed.is_empty()) else {
+        return Ok(());
+    };
+    let Some(stored) = collection
+        .get_with_datastore_fields(datastore, doc_short_id, doc_id, &sealed)
+        .await
+        .map_err(|error| crate::error::index_write_query_error("update", error))?
+    else {
+        return Ok(());
+    };
+    for field in &sealed {
+        let (Some(NormalValue::Blob(old)), Some(NormalValue::Blob(new))) =
+            (stored.get(field), doc.get(field))
+        else {
+            continue;
+        };
+        if old.is_sealed() && old.id() == new.id() {
+            let old = NormalValue::Blob(old.clone());
+            doc.set(field.clone(), old)?;
+        }
+    }
+    retain_named_cuts(collection, doc);
     Ok(())
 }
 
