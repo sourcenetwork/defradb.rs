@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-1b1ac0a2.js";
+            window.path_to_searchindex_js = "../searchindex-b89659ff.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -887,9 +887,9 @@ stored relationships plus the derived ones and stores the owner and the derived
 relationships in one execution. The local engine decides <code>create</code> over the
 derived relationships in the transaction that registers the document. Under Vera
 a create without an identity in a gated collection is refused before anything is
-written. The registration runs after the commit: until Vera holds it the
-document is hidden from everyone, and a registration Vera refuses is final, its
-document stays unregistered and hidden, its creator included.</p>
+written. The registration runs after the commit: until Vera holds it only the
+document’s creator reads or changes it, and a registration Vera refuses is final,
+its document stays unregistered and is hidden, from its creator too.</p>
 <p>After creation the owner may still change the bound relation through the
 relationship API. The local engine decides a relationship added through a
 relation <code>create</code> follows as a create under the object it names, in the same
