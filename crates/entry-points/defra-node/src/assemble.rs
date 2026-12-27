@@ -622,8 +622,7 @@ where
     // GraphQL requests run on the database's worker pool, routed there once
     // at the boundary.
     let query_runner = Arc::new(query_runner);
-    // The HTTP server's document routes, as `defradb start` serves them.
-    #[cfg(feature = "http")]
+    // The document reads of the HTTP server and of an open Blob reader.
     let rest: Arc<dyn query::rest::RestOperations> =
         Arc::new(query::rest::RestOperationsImpl::new(query_runner.clone()));
     let runner = query::pooled::PooledExecutor::wrap(query_runner, pool.as_ref());
@@ -764,7 +763,6 @@ where
         vera_acp,
         query_limits,
         runner,
-        #[cfg(feature = "http")]
         rest,
         event_bus,
         schema_ops,
