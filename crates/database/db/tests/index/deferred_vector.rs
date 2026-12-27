@@ -121,10 +121,14 @@ impl Node {
 
     /// Pending entries and live graph nodes, read on a snapshot.
     async fn stored(&self) -> (u64, usize) {
+        self.stored_at(LIVE_EPOCH).await
+    }
+
+    async fn stored_at(&self, epoch: u32) -> (u64, usize) {
         let (short_id, index_id) = self.index();
         let txn = self.db.new_txn(true).await.unwrap();
         let mut view = txn.datastore().unwrap();
-        let store = KvNodeStore::new(&mut view, short_id, index_id, LIVE_EPOCH);
+        let store = KvNodeStore::new(&mut view, short_id, index_id, epoch);
         let pending = count_pending(&store).await.unwrap();
         let mut nodes = 0;
         store
@@ -228,7 +232,9 @@ fn truncating_a_collection_retires_the_vector_epoch_and_keeps_later_writes() {
         txn.discard().unwrap();
         let doc = node.create("new", [1.0, 0.0, 0.0]).await;
         assert_eq!(node.found_by_index(1).await.len(), 1);
+        assert_eq!(node.stored_at(1).await, (1, 0));
         node.drain().await;
+        assert_eq!(node.stored_at(1).await, (0, 1));
         let hits = node.found_by_index(1).await;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, NodeId(node.short_id(&doc).await));
