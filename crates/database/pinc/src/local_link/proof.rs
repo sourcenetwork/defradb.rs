@@ -289,6 +289,7 @@ mod tests {
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.proximity.identity")]
     fn hybrid_link_proofs_bind_the_key_and_both_signature_halves() {
         let a = crate::identity::PincIdentity::from_ed_seed(&[1; 32]).unwrap();
         let b = crate::identity::PincIdentity::from_ed_seed(&[2; 32]).unwrap();

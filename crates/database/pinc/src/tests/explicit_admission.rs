@@ -166,3 +166,91 @@ fn an_unsupported_probe_version_does_not_announce_a_connection() {
         assert!(matches!(error, crate::Error::P2p(p2p::Error::Codec(_))));
     });
 }
+
+/// Dial `peer` once and admit it, then dial it again over the held link and
+/// return that second dial's outcome.
+async fn redial_held_link(
+    second: Response,
+) -> (TestNode, admission_peer::AdmissionPeer, crate::Result<()>) {
+    let peer = admission_peer::start_sequence(vec![Response::Valid, second]).await;
+    let mut node = TestNode::spawn().await;
+    let transport = node.transport.clone();
+    let id = peer.id.clone();
+    let address = peer.address.clone();
+    let first = p2p::rt::spawn(async move { transport.dial_explicit(&id, vec![address]).await });
+    let mut peer = peer;
+    p2p::rt::time::timeout(IO_TIMEOUT, &mut peer.observed)
+        .await
+        .unwrap()
+        .unwrap();
+    let (release, _) = oneshot::channel();
+    std::mem::replace(&mut peer.release, release)
+        .send(())
+        .unwrap();
+    first.await.unwrap();
+    assert!(node
+        .transport
+        .connected_peers()
+        .await
+        .unwrap()
+        .contains(&peer.id));
+    while node.events.try_recv().is_some() {}
+    let outcome = p2p::rt::time::timeout(
+        IO_TIMEOUT,
+        node.transport
+            .dial_explicit(&peer.id, vec![peer.address.clone()]),
+    )
+    .await
+    .unwrap();
+    (node, peer, outcome)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.peers.sticky_disconnect.pinc_inbound_refused")]
+fn a_refused_probe_on_a_held_link_closes_it() {
+    run(async {
+        let (mut node, peer, outcome) = redial_held_link(Response::Close(pinc::DENIED)).await;
+        assert!(matches!(
+            outcome,
+            Err(crate::Error::P2p(p2p::Error::Unauthorized(_)))
+        ));
+        let disconnected = p2p::rt::time::timeout(IO_TIMEOUT, async {
+            loop {
+                if let Some(TransportEvent::PeerDisconnected(id)) = node.events.recv().await {
+                    return id;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(disconnected, peer.id);
+        assert!(node.transport.connected_peers().await.unwrap().is_empty());
+        node.shutdown().await;
+        peer.finish.send(()).unwrap();
+        peer.task.await.unwrap();
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.peers.sticky_disconnect.pinc_inbound_refused")]
+fn a_failed_probe_on_a_held_link_keeps_it() {
+    run(async {
+        let (mut node, peer, outcome) = redial_held_link(Response::Malformed).await;
+        assert!(matches!(
+            outcome,
+            Err(crate::Error::P2p(p2p::Error::Codec(_)))
+        ));
+        assert!(node
+            .transport
+            .connected_peers()
+            .await
+            .unwrap()
+            .contains(&peer.id));
+        while let Some(event) = node.events.try_recv() {
+            assert!(!matches!(event, TransportEvent::PeerDisconnected(_)));
+        }
+        node.shutdown().await;
+        peer.finish.send(()).unwrap();
+        peer.task.await.unwrap();
+    });
+}

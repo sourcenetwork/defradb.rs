@@ -121,7 +121,8 @@
 \*                                          ExternalDocumentAcp::check_doc_access,
 \*                                          for a collection that does not gate
 \*                                          creates. A gated one is hidden from
-\*                                          its creator too until settled, a
+\*                                          its creator too once refused or
+\*                                          voided, a
 \*                                          refusal of its create is final and
 \*                                          never resent, and a replica refused
 \*                                          as a create is parked after a bound:
