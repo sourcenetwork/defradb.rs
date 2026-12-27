@@ -529,6 +529,37 @@ fn a_direct_tls_session_serves_queries() {
     .unwrap();
 }
 
+/// A startup is not a typed message. Its first length byte is not a tag, so a
+/// 16 MiB length must meet pgwire's startup limit (a silent close), not
+/// the typed-frame check, which would read bytes 1..5 and answer `08P01`.
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.length")]
+fn a_startup_is_not_checked_as_a_typed_frame() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, client_config, _certificate) = tls_pair();
+        let (client, server) =
+            connection_with_tls(&edge, Defaults, Some(TlsAcceptor::from(acceptor)), false).await;
+        let mut client = TlsConnector::from(Arc::new(client_config))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                client,
+            )
+            .await
+            .unwrap();
+
+        send(&mut client, &[0x01, 0, 0, 0, 0, 3, 0, 0]).await;
+        let mut rest = [0u8; 1];
+        let read = timeout(LIMIT, client.read(&mut rest))
+            .await
+            .expect("the server closes the connection");
+        assert!(!matches!(read, Ok(1..)), "the server answered {rest:?}");
+        let served = timeout(LIMIT, server).await;
+        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+    })
+    .unwrap();
+}
+
 #[test]
 #[mantra_macros::req_test("defra.pg_compat.tls")]
 fn the_real_pg_server_with_tls_serves_an_upgraded_and_a_direct_session() {
