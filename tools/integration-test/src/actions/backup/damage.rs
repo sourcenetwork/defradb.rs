@@ -112,6 +112,12 @@ pub struct DamageBackup {
     pub version_branchable: bool,
     #[serde(default)]
     pub version_relations_dropped: bool,
+    #[serde(default)]
+    pub duplicate_metadata: bool,
+    #[serde(default)]
+    pub clear_embeddings: bool,
+    #[serde(default)]
+    pub dematerialize: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relationship_object: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,6 +162,9 @@ impl DamageBackup {
             || self.version_collection.is_some()
             || self.version_branchable
             || self.version_relations_dropped
+            || self.duplicate_metadata
+            || self.clear_embeddings
+            || self.dematerialize
             || self.relationship_object.is_some()
             || self.relationship_relation.is_some()
             || self.policy_late
@@ -546,6 +555,17 @@ fn rewrite(
                                 id: id.clone(),
                                 resource: resource.clone(),
                             });
+                        }
+                        if damage.duplicate_metadata {
+                            version
+                                .field_metadata
+                                .extend(version.field_metadata.clone());
+                        }
+                        if damage.clear_embeddings {
+                            version.vector_embeddings = Some(Vec::new());
+                        }
+                        if damage.dematerialize {
+                            version.is_materialized = false;
                         }
                         if damage.version_relations_dropped {
                             version.relations.clear();

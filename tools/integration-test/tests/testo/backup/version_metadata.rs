@@ -3,8 +3,8 @@
 
 use integration_test::actions::shared::{Lens, LensModule};
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, AddLens, AddView, ExportBackup, GetCollections, ImportBackup,
-    NewNode, Request,
+    Actions, AddCollection, AddDoc, AddLens, AddView, DamageBackup, ExportBackup, GetCollections,
+    ImportBackup, NewNode, PatchCollection, Request, SetActiveCollectionVersion,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -299,4 +299,205 @@ fn later_omissions_clear_only_import_owned_defaults() {
         ..TestCase::from_actions(actions)
     }
     .execute();
+}
+
+fn export(node: &str, file: &str) -> Actions {
+    ExportBackup {
+        file: file.into(),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn import(node: &str, file: &str) -> Actions {
+    ImportBackup {
+        file: file.into(),
+        expected_data: json!({}),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn run(actions: Vec<Actions>) {
+    TestCase {
+        client_types: Some(RUST),
+        without_db: true,
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.resume")]
+fn a_refused_metadata_record_can_be_corrected_and_retried() {
+    run(vec![
+        node("db0"),
+        node("db1"),
+        AddCollection {
+            sdl: r#"type Item { id: Int name: String @default(value: "restored") }"#.into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "original"),
+        DamageBackup {
+            file: "original".into(),
+            into: "duplicate".into(),
+            duplicate_metadata: true,
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            file: "duplicate".into(),
+            expected_error: Some("duplicate metadata for field name".into()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        import("db1", "original"),
+        AddDoc {
+            collection: "Item".into(),
+            doc_map: Some(json!({"id":1})),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Item { name } }".into(),
+            expected_data: json!({"Item":[{"name":"restored"}]}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.version")]
+fn an_inactive_operator_version_keeps_its_default() {
+    let mut actions = vec![node("db0"), node("db1")];
+    for (source, default) in [("db0", "backup"), ("db1", "operator")] {
+        actions.push(
+            AddCollection {
+                sdl: format!(
+                    r#"type Item {{ id: Int name: String @default(value: "{default}") }}"#
+                )
+                .into(),
+                common: on(source),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
+        export("db0", "original"),
+        GetCollections {
+            collection_name: Some("Item".into()),
+            common: Common {
+                capture: captures([("v1", "/collections/0/VersionID")]),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+        PatchCollection {
+            patch:
+                r#"[{"op":"add","path":"/Item/Fields/-","value":{"Name":"note","Kind":"String"}}]"#
+                    .into(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        import("db1", "original"),
+        SetActiveCollectionVersion {
+            version_id: Text::reference("v1"),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Item".into(),
+            doc_map: Some(json!({"id":1})),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Item { name } }".into(),
+            expected_data: json!({"Item":[{"name":"operator"}]}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    run(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.version")]
+fn a_later_record_dematerializes_an_imported_view_and_clears_embeddings() {
+    let mut actions = vec![node("db0"), node("db1"), node("db2")];
+    for source in ["db0", "db2"] {
+        let embedding = if source == "db0" {
+            r#"@embedding(fields: ["name"], provider: "ollama", model: "nomic-embed-text", url: "http://localhost:11434/api")"#
+        } else {
+            ""
+        };
+        actions.extend([
+            AddCollection {
+                sdl: format!(r#"type Note {{ name: String }} type EmbeddedNote {{ name: String name_v: [Float32!] {embedding} }}"#).into(),
+                common: on(source), ..Default::default()
+            }.into(),
+            AddView {
+                query: "Note { name }".into(),
+                sdl: format!("type CachedNote @materialized(if: {}) {{ name: String }}", source == "db0").into(),
+                common: on(source), ..Default::default()
+            }.into(),
+        ]);
+    }
+    actions.extend([
+        AddDoc {
+            collection: "Note".into(),
+            doc_map: Some(json!({"name":"first"})),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "original"),
+        import("db1", "original"),
+        export("db0", "later"),
+        DamageBackup {
+            file: "later".into(),
+            into: "clear".into(),
+            clear_embeddings: true,
+            dematerialize: true,
+            ..Default::default()
+        }
+        .into(),
+        import("db1", "clear"),
+        AddDoc {
+            collection: "Note".into(),
+            doc_map: Some(json!({"name":"second"})),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { CachedNote(order: {name: ASC}) { name } }".into(),
+            expected_data: json!({"CachedNote":[{"name":"first"},{"name":"second"}]}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    actions.extend(same_collection("db2", "db1", "EmbeddedNote", "cleared"));
+    actions.extend(same_collection(
+        "db2",
+        "db1",
+        "CachedNote",
+        "dematerialized",
+    ));
+    run(actions);
 }

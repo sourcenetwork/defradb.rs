@@ -504,6 +504,41 @@ impl Action for LocalImportRoundTrip {
             String::from_utf8_lossy(&unread.stderr)
         );
 
+        let granted = TestNode::start(ClientType::InProcess, spec.clone());
+        state.block_on(async {
+            let node = granted.node.as_ref().expect("an in-process node");
+            for permission in [
+                "patch-collection",
+                "new-index",
+                "new-encrypted-index",
+                "set-migration",
+            ] {
+                node.with_identity(secured_did.clone())
+                    .add_nac_actor_relationship(permission, &identity::did(2))
+                    .await
+                    .unwrap();
+            }
+            granted.stop().await;
+        });
+        drop(granted);
+        let denied = local_import(
+            under_owner.path(),
+            &not_a_backup,
+            &ImportRun {
+                caller: Some(&identity::private_key_hex(2)),
+                development: true,
+                ..Default::default()
+            },
+        );
+        assert!(!denied.status.success());
+        assert!(
+            String::from_utf8_lossy(&denied.stderr)
+                .contains("not authorized to perform operation. Permission: refresh-view"),
+            "{}",
+            String::from_utf8_lossy(&denied.stderr)
+        );
+        assert!(collections(state, under_owner.path()).is_empty());
+
         // A caller holding neither `backup-import` nor the import's own
         // permissions is told of `backup-import`: the permission the import
         // refuses it for first, as the HTTP import does.
