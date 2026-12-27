@@ -27,6 +27,13 @@ fn undeclared_relation_ids_do_not_invent_positions() {
         ))
     })
     .collect();
+    for query in [
+        "query($s: String) { Post { author { name @skip(if: $s) } } }",
+        "query($o: String) { Post(order: {author: $o}) { _docID } }",
+    ] {
+        let document = graphql_parser::parse_query::<String>(query).unwrap();
+        assert!(check_document(&document, &collections).is_err(), "{query}");
+    }
     for (collection, field) in [("Author", "_postsID"), ("Post", "_authorID")] {
         let query = format!("query($x: String) {{ {collection}(filter: {{ {field}: {{ _eq: $x }} }}) {{ _docID }} }}");
         let document = graphql_parser::parse_query::<String>(&query).unwrap();
@@ -199,6 +206,7 @@ fn check_document(
 }
 
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn wrappers_follow_graphql_subtyping() {
     for (actual, expected, allowed) in [
         ("ID", "[ID!]", false),
@@ -372,6 +380,7 @@ fn commit_positions_match_the_native_schema() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn every_operation_is_checked_even_when_another_would_be_selected() {
     let collection = Arc::new(CollectionVersion::new("User", "user", "user", vec![]));
     let collections = [collection];
@@ -388,6 +397,7 @@ fn every_operation_is_checked_even_when_another_would_be_selected() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn views_do_not_invent_version_argument_positions() {
     let mut view = CollectionVersion::new("User", "user", "user", vec![]);
     view.query = Some(schema::QuerySource::new(serde_json::json!({})));
@@ -404,6 +414,7 @@ fn views_do_not_invent_version_argument_positions() {
 
 #[cfg(feature = "introspection")]
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn defaults_include_null_for_position_validation() {
     for default in ["null", "\"Query\""] {
         let document = graphql_parser::parse_query::<String>(&format!(
@@ -417,6 +428,7 @@ fn defaults_include_null_for_position_validation() {
 
 #[cfg(not(feature = "introspection"))]
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn disabled_check_applies_defaults_to_directive_positions() {
     let collection = Arc::new(CollectionVersion::new("User", "user", "user", vec![]));
     let with_default = graphql_parser::parse_query::<String>(
@@ -440,6 +452,7 @@ fn disabled_check_applies_defaults_to_directive_positions() {
 
 #[cfg(not(feature = "introspection"))]
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn disabled_check_accepts_compatible_wrappers() {
     let collection = Arc::new(CollectionVersion::new("User", "user", "user", vec![]));
     let document = graphql_parser::parse_query::<String>(
@@ -451,6 +464,7 @@ fn disabled_check_accepts_compatible_wrappers() {
 
 #[cfg(not(feature = "introspection"))]
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn disabled_check_matches_native_nullable_lists_and_named_doc_ids() {
     let collection = Arc::new(CollectionVersion::new("User", "user", "user", vec![]));
     for query in [
@@ -464,6 +478,7 @@ fn disabled_check_matches_native_nullable_lists_and_named_doc_ids() {
 
 #[cfg(not(feature = "introspection"))]
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn disabled_check_uses_inline_array_selector_positions() {
     let collection = Arc::new(CollectionVersion::new(
         "User",
@@ -495,6 +510,7 @@ fn disabled_check_uses_inline_array_selector_positions() {
 
 #[cfg(not(feature = "introspection"))]
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn disabled_check_resolves_collection_set_relative_ids() {
     let collection = Arc::new(
         CollectionVersion::new(

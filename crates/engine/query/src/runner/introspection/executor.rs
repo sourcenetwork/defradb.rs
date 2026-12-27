@@ -138,14 +138,10 @@ pub(crate) fn execute_introspection_query(
         let operation_name = op_name(operation);
         let mut resolved_vars = resolve_variables(schema, var_defs)?;
         if let Some(variables) = variables.filter(|_| is_selected) {
-            for (name, resolved) in &mut resolved_vars {
-                if let Some(value) = variables.get(*name) {
-                    if !accepts_variable(schema, &resolved.ty, value) {
-                        return Err(QueryError::introspection(format!(
-                            "Variable \"${name}\" has an invalid value for type \"{}\".",
-                            resolved.ty.to_graphql_string()
-                        )));
-                    }
+            for def in var_defs {
+                let name = def.name.as_str();
+                if let Some(value) = variables.get(name) {
+                    let resolved = resolved_vars.get_mut(name).expect("resolved declaration");
                     resolved.value = Some(value.clone());
                 }
             }
@@ -199,6 +195,15 @@ pub(crate) fn execute_introspection_query(
         }
         for def in var_defs {
             let resolved = &resolved_vars[def.name.as_str()];
+            if let Some(value) = variables.and_then(|values| values.get(&def.name)) {
+                if !accepts_variable(schema, &resolved.ty, value) {
+                    return Err(QueryError::introspection(format!(
+                        r#"Variable "${}" has an invalid value for type "{}"."#,
+                        def.name,
+                        resolved.ty.to_graphql_string()
+                    )));
+                }
+            }
             if resolved.value.is_none() && matches!(resolved.ty, TypeRef::NonNull(_)) {
                 return Err(QueryError::introspection(format!(
                     "Variable \"${}\" of required type was not provided.",

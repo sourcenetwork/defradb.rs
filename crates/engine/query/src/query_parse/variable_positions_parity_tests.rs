@@ -2,6 +2,7 @@ use super::*;
 use crate::runner::introspection::schema_model::TypeDef;
 
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn browser_operator_positions_match_every_native_operator_field() {
     let collections = [
         Arc::new(CollectionVersion::new("User", "user", "user", vec![])),
@@ -72,6 +73,7 @@ fn browser_operator_positions_match_every_native_operator_field() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn browser_object_positions_match_every_native_object_field() {
     let collections = [Arc::new(
         CollectionVersion::new(
@@ -163,6 +165,7 @@ fn browser_object_positions_match_every_native_object_field() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn browser_document_output_tables_cover_the_native_registry() {
     let mut view = CollectionVersion::new("UserView", "view", "view", vec![]);
     view.query = Some(schema::QuerySource::new(serde_json::json!({})));

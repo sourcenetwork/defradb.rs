@@ -378,3 +378,35 @@ fn directives_and_skipped_selections_are_checked() {
     }
     .execute();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.query.variables.allowed-position")]
+fn native_introspection_checks_supplied_values_in_declaration_order() {
+    let mut actions = vec![AddCollection {
+        sdl: "type User { name: String }".into(),
+        ..Default::default()
+    }
+    .into()];
+    for value in [json!(null), json!("bad")] {
+        actions.push(
+            Request {
+                request:
+                    "query($x: Int!, $y: Int!) { __typename User(limit: $x, offset: $y) { name } }"
+                        .into(),
+                variables: Some(json!({"x":value, "y": "bad"})),
+                expected_error: Some(
+                    r#"introspection error: Variable "$x" has an invalid value for type "Int!"."#
+                        .into(),
+                ),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}

@@ -8,24 +8,37 @@ use crate::error::Result;
 #[derive(Default)]
 struct Summary<'document> {
     local_depth: usize,
-    spreads: Vec<(&'document str, usize)>,
+    spreads: Vec<(&'document str, usize, bool)>,
+}
+
+#[derive(Default)]
+struct Height {
+    ordinary: usize,
+    wrapper: usize,
+    inner: usize,
 }
 
 impl Summary<'_> {
-    fn depth(&self, heights: &RapidHashMap<&str, usize>) -> usize {
+    fn depth(&self, heights: &RapidHashMap<&str, Height>) -> usize {
         self.spreads
             .iter()
-            .filter_map(|(name, depth)| {
-                heights
-                    .get(name)
-                    .map(|height| depth.saturating_add(*height))
+            .filter_map(|(name, depth, cursor)| {
+                heights.get(name).map(|height| {
+                    if *cursor {
+                        depth
+                            .saturating_add(height.wrapper)
+                            .max(depth.saturating_sub(1).saturating_add(height.inner))
+                    } else {
+                        depth.saturating_add(height.ordinary)
+                    }
+                })
             })
             .fold(self.local_depth, usize::max)
     }
 }
 
 struct Depths<'document> {
-    heights: RapidHashMap<&'document str, usize>,
+    heights: RapidHashMap<&'document str, Height>,
     maximum: usize,
     #[cfg(test)]
     completed: Vec<&'document str>,
@@ -64,29 +77,59 @@ fn summarize<'document>(
     count_inline: bool,
 ) -> Summary<'document> {
     let mut summary = Summary::default();
-    let mut pending = vec![(selections, 0usize)];
-    while let Some((selections, depth)) = pending.pop() {
+    let mut pending = vec![(selections, 0usize, false)];
+    while let Some((selections, depth, cursor)) = pending.pop() {
         summary.local_depth = summary.local_depth.max(depth);
         for selection in &selections.items {
             match selection {
                 Selection::Field(field) => {
-                    pending.push((&field.selection_set, depth));
+                    let wrapper = !count_inline && field.name == "_cursor";
+                    pending.push((&field.selection_set, depth, wrapper));
                 }
                 Selection::InlineFragment(fragment) => {
                     pending.push((
                         &fragment.selection_set,
                         depth.saturating_add(usize::from(count_inline)),
+                        cursor,
                     ));
                 }
                 Selection::FragmentSpread(spread) => {
                     let next = depth.saturating_add(1);
                     summary.local_depth = summary.local_depth.max(next);
-                    summary.spreads.push((&spread.fragment_name, next));
+                    summary.spreads.push((&spread.fragment_name, next, cursor));
                 }
             }
         }
     }
     summary
+}
+
+/// A cursor wrapper is flattened before the inner collection and page-info
+/// walks begin. Both walks start at the depth enclosing the wrapper.
+fn cursor_height(
+    selections: &SelectionSet<'_, String>,
+    heights: &RapidHashMap<&str, Height>,
+) -> (usize, usize) {
+    let mut wrapper = 0;
+    let mut inner = 0;
+    let mut pending = vec![selections];
+    while let Some(selections) = pending.pop() {
+        for selection in &selections.items {
+            match selection {
+                Selection::Field(field) => {
+                    inner = inner.max(summarize(&field.selection_set, false).depth(heights));
+                }
+                Selection::InlineFragment(fragment) => pending.push(&fragment.selection_set),
+                Selection::FragmentSpread(spread) => {
+                    if let Some(height) = heights.get(spread.fragment_name.as_str()) {
+                        wrapper = wrapper.max(1 + height.wrapper);
+                        inner = inner.max(height.inner);
+                    }
+                }
+            }
+        }
+    }
+    (wrapper, inner)
 }
 
 #[cfg(any(test, not(feature = "introspection")))]
@@ -123,7 +166,10 @@ fn analyze_selected<'document>(
         if let Definition::Fragment(fragment) = definition {
             summaries.insert(
                 fragment.name.as_str(),
-                summarize(&fragment.selection_set, count_inline),
+                (
+                    summarize(&fragment.selection_set, count_inline),
+                    &fragment.selection_set,
+                ),
             );
         }
     }
@@ -133,9 +179,18 @@ fn analyze_selected<'document>(
             if depths.heights.contains_key(name) {
                 continue;
             }
-            let summary = &summaries[name];
+            let (summary, selections) = &summaries[name];
             if ready {
-                depths.heights.insert(name, summary.depth(&depths.heights));
+                let ordinary = summary.depth(&depths.heights);
+                let (wrapper, inner) = cursor_height(selections, &depths.heights);
+                depths.heights.insert(
+                    name,
+                    Height {
+                        ordinary,
+                        wrapper,
+                        inner,
+                    },
+                );
                 #[cfg(test)]
                 depths.completed.push(name);
             } else {
@@ -145,8 +200,8 @@ fn analyze_selected<'document>(
                     summary
                         .spreads
                         .iter()
-                        .filter(|(child, _)| summaries.contains_key(child))
-                        .map(|(child, _)| (*child, false)),
+                        .filter(|(child, _, _)| summaries.contains_key(child))
+                        .map(|(child, _, _)| (*child, false)),
                 );
             }
         }

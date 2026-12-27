@@ -764,14 +764,26 @@ fn empty_operation_name_and_supplied_variables_follow_the_declaration() {
             Some(json!({"__typename":"Query"})),
             "{result:?}"
         );
-        for value in [Value::Null, json!("bad")] {
+        #[cfg(feature = "introspection")]
+        for value in [json!(1), Value::Null, json!("bad")] {
             let result = runner
                 .execute(
-                    QueryRequest::new("query($x: Int!) { __typename User(limit: $x) { name } }")
+                    QueryRequest::new("query($x: Int!) { __typename User(limit: $x) { _docID } }")
                         .with_variables(json!({"x":value})),
                 )
                 .await;
-            assert!(result.has_errors(), "{result:?}");
+            if value == json!(1) {
+                assert_eq!(
+                    result.data,
+                    Some(json!({"__typename":"Query", "User":[]})),
+                    "{result:?}"
+                );
+            } else {
+                assert_eq!(
+                    result.errors[0].message,
+                    r#"introspection error: Variable "$x" has an invalid value for type "Int!"."#
+                );
+            }
         }
     })
     .unwrap();

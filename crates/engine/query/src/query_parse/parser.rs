@@ -651,6 +651,7 @@ pub(crate) fn parse_request_document(
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> Result<ParsedOperation> {
+    let operation_name = operation_name.filter(|name| !name.is_empty());
     check_operation_names(&doc)?;
     super::fragment_depth::check_graph(&doc.definitions)?;
     check_subscription_roots(&doc, limits)?;

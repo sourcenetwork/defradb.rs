@@ -528,10 +528,12 @@ impl<'a> Positions<'a> {
             return None;
         }
         let field = collection.field_by_name(name)?;
-        if let Some((target, is_array)) = self.relation_target(&field.kind, collection) {
+        if let Some((target, is_array)) = self.relation_names.target(collection, &field.kind) {
             Some(FieldPosition {
                 return_type: Some(target.to_string()),
-                args: if is_array {
+                args: if matches!(field.kind, FieldKind::Named { .. }) {
+                    Vec::new()
+                } else if is_array {
                     list_join_args(target)
                 } else {
                     vec![("filter".into(), format!("{target}FilterArg"))]
@@ -649,8 +651,12 @@ impl<'a> Positions<'a> {
         }
         let collection = self.collections.get(collection_name)?;
         let description = collection.field_by_name(field)?;
-        if let Some((target, is_array)) = self.relation_target(&description.kind, collection) {
-            return (!is_array).then(|| format!("{target}OrderArg"));
+        if description.kind.is_relation() {
+            if description.kind.is_array() {
+                return None;
+            }
+            let target = self.relation_names.lookup(collection, &description.kind)?;
+            return Some(format!("{target}OrderArg"));
         }
         Some("Ordering".to_string())
     }
@@ -736,7 +742,8 @@ impl<'a, 'document, 'source> Walk<'a, 'document, 'source> {
                 if self
                     .variables
                     .iter()
-                    .any(|var| var.name == *name && type_name(&var.var_type) == "Boolean")
+                    .find(|var| var.name == *name)
+                    .is_some_and(|var| type_name(&var.var_type) == "Boolean")
                 {
                     return Ok(());
                 }
