@@ -2,9 +2,9 @@
 //! (`defra.blob.read`, `defra.blob.read.bytes`, `defra.blob.read.cap`).
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use integration_test::actions::{AddDoc, AddView, RefreshViews, Request, UpdateDoc};
+use integration_test::actions::{AddDoc, AddView, RefreshViews, Request};
 use integration_test::m;
-use integration_test::scenario::{captures, Common, Text};
+use integration_test::scenario::Common;
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -171,18 +171,13 @@ fn a_view_refresh_over_the_cap_fails_and_keeps_its_rows() {
             AddDoc {
                 collection: "Recording".into(),
                 doc_map: Some(json!({ "title": "talk", "audio": "aGVsbG8=" })),
-                common: Common {
-                    capture: captures([("doc0_0", "/docID")]),
-                    ..Default::default()
-                },
                 ..Default::default()
             }
             .into(),
             refreshes(None),
-            UpdateDoc {
+            AddDoc {
                 collection: "Recording".into(),
-                doc_id: Text::reference("doc0_0"),
-                doc_map: json!({ "audio": over }),
+                doc_map: Some(json!({ "title": "big", "audio": over })),
                 ..Default::default()
             }
             .into(),
