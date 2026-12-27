@@ -372,11 +372,7 @@ impl QueryRunner {
 
                     if needs_post_filter {
                         for (alias, condition) in alias_obj {
-                            validate_alias_condition(
-                                alias,
-                                condition,
-                                aggregate_output_names.contains(alias.as_str()),
-                            )?;
+                            validate_alias_condition(alias, condition)?;
                         }
                         let mut filter_error = None;
                         results.retain(|result| {
@@ -717,9 +713,8 @@ mod float32_tests {
 }
 
 /// Refuses a condition of a flat `_alias` block no value can be compared with,
-/// so the answer is the same with and without rows. `is_aggregate` is false for
-/// an alias beside the aggregates, which may name a relation and its fields.
-fn validate_alias_condition(alias: &str, condition: &JsonValue, is_aggregate: bool) -> Result<()> {
+/// so the answer is the same with and without rows.
+fn validate_alias_condition(alias: &str, condition: &JsonValue) -> Result<()> {
     use crate::mapper::FilterOp;
 
     let logical =
@@ -736,7 +731,7 @@ fn validate_alias_condition(alias: &str, condition: &JsonValue, is_aggregate: bo
                 return Err(QueryError::invalid_filter(format!("{name} requires array")));
             }
             Some(op) if op.is_logical() => return Err(logical()),
-            None if is_aggregate || name.starts_with('_') => {
+            None => {
                 return Err(QueryError::invalid_filter(format!(
                     "unknown operator. Operator: {name}"
                 )));

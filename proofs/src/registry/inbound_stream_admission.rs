@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "p2p";
+pub(super) const CRATES: &str = "p2p, defra-node";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -97,6 +97,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
+        name: "INV_ServedNeedsInstalledHandler / INV_RefusedNotAcknowledged / INV_ContextNeedsLiveNode / INV_HeldNeedsLiveNode / INV_DropFreesHandler: a stream handled before install resets, the context and held handles refuse once shutdown or drop begins, and dropping the node frees a weak handler",
+        axis: Tla,
+        anchor: "crates/entry-points/defra-node/src/stream_protocols.rs NodeHandle, NodeHandle::is_shutdown, NodeHandle::execute_request, StopOnDrop, StreamContext, StreamContext::node, StreamContext::local_peer_id, PendingStreamHandler::handle, BuilderStreamProtocol, DeferredStreamProtocol, BuiltStreamProtocol; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::with_stream_protocol_with, NodeBuilder::build; crates/entry-points/defra-node/src/lib.rs Node._stream_node_stop, Node::shutdown; crates/entry-points/defra-node/src/assemble.rs Node.stream_node; crates/entry-points/defra-node/src/managed_p2p.rs ManagedP2PSystem::close_scope, ShutdownHandle::drop; crates/database/pinc/src/stream_protocols.rs InboundStream::local",
+        model_ref: "MC_StreamHandlerContext_{Green,Red_Acknowledge,Red_Cycle,Red_DropNoStop,Red_LastPeer,Red_LateStop,Red_NoExecuteCheck,Red_NoFilter,Red_PendingServed}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/unit/pending_stream.rs a_pending_handler_resets_before_install_and_serves_afterwards; crates/entry-points/defra-node/tests/integration/stream_protocols.rs stream_context_names_the_node_and_its_handler_is_freed_with_the_node, a_node_given_an_edge_frees_its_handler_when_dropped, the_context_refuses_once_the_node_shuts_down, a_held_handle_refuses_once_the_node_is_dropped; tools/integration-test/tests/testo/net/stream_protocols.rs a_handler_gets_its_node_and_local_peer_id",
+    },
+    Property {
+        family: "Inbound stream admission",
         name: "INV_FinishTruthful / INV_ReasonKept / INV_CountBounded / INV_BytesBounded",
         axis: Tla,
         anchor: "crates/database/pinc/src/protocol_stream.rs ProtocolSendStream::run, ProtocolSendStream::finish_ops, ProtocolSendStream::flush, ProtocolSendStream::answer, pump_send, bridge, HANDLER_SEND_AHEAD",
@@ -115,9 +124,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
-        name: "register_all_valid / register_serves_each_as_given / reserved_tags_find_nothing / unregistered_tags_find_nothing / a_repeated_tag_is_refused / a_zero_stream_limit_is_refused",
+        name: "register_all_valid / register_serves_each_as_given / reserved_tags_find_nothing / unregistered_tags_find_nothing / a_repeated_tag_is_refused / a_zero_stream_limit_is_refused / drop_closes_scope / stopped_refuses_both",
         axis: Lean,
-        anchor: "crates/database/pinc/src/stream_protocols.rs StreamProtocol::validate, StreamProtocols::new, StreamProtocols::get",
+        anchor: "crates/database/pinc/src/stream_protocols.rs StreamProtocol::validate, StreamProtocols::new, StreamProtocols::get; crates/entry-points/defra-node/src/lib.rs Node._stream_node_stop; crates/entry-points/defra-node/src/stream_protocols.rs StopOnDrop, StreamContext::node, NodeHandle::execute_request; crates/entry-points/defra-node/src/managed_p2p.rs ManagedP2PSystem::close_scope, ShutdownHandle::drop",
         model_ref: "StreamProtocols (lake build)",
         tiers: &[Boundary],
         bound_by: "",

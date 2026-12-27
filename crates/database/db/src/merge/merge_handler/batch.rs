@@ -666,7 +666,7 @@ impl DbMergeHandler {
         merged: &CidSet,
     ) -> Result<(), MergeError> {
         let cid = &item.cid;
-        let (block, metadata) = self
+        let (block, mut metadata) = self
             .verified_batch_block(cid, &item.block_data, metadata)
             .await?;
         let CrdtDelta::Composite(payload) = &block.delta else {
@@ -680,6 +680,25 @@ impl DbMergeHandler {
             .resolve_composite_doc_id_in_txn(systemstore, cid, &block, 0)
             .await?;
         if !Self::composite_was_applied(systemstore, headstore, cid, payload, &doc).await? {
+            let collection = self
+                .block_collection(&payload.collection_version_id, metadata.collection_id)
+                .await?;
+            if self
+                .check_replicator_grant(
+                    systemstore,
+                    super::replicator_grant::ReplicatorDecision::new(
+                        collection.as_ref(),
+                        &mut metadata,
+                        &doc,
+                        block.states_no_owner(),
+                        &crate::merge::replica::ReplicaStep::Gate,
+                    ),
+                )
+                .await?
+                .is_some()
+            {
+                return Ok(());
+            }
             self.prepare_composite_merge(
                 cid,
                 &block,

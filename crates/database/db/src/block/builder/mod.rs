@@ -203,11 +203,13 @@ fn verify_ml_dsa_signature(
     data: &[u8],
     signature: &[u8],
 ) -> crypto::Result<()> {
-    if signer.key_type != defra_core::signing::SigningKeyType::MlDsa65 {
-        return Ok(());
-    }
-    let public_key =
-        crypto::public_key_from_string(crypto::KeyType::MlDsa65, &signer.public_key_hex)?;
+    use defra_core::signing::SigningKeyType;
+    let kind = match signer.key_type {
+        SigningKeyType::MlDsa65 => crypto::KeyType::MlDsa65,
+        SigningKeyType::Ed25519MlDsa65 => crypto::KeyType::Ed25519MlDsa65,
+        _ => return Ok(()),
+    };
+    let public_key = crypto::public_key_from_string(kind, &signer.public_key_hex)?;
     if public_key.verify(data, signature)? {
         Ok(())
     } else {
