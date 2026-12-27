@@ -331,7 +331,9 @@ impl QueryRunner {
                 }
             }
 
-            result_array.push(JsonValue::Object(obj));
+            let mut row = JsonValue::Object(obj);
+            crate::document::fill(&mut row, fetcher, refusals).await;
+            result_array.push(row);
         }
 
         Ok(JsonValue::Array(result_array))

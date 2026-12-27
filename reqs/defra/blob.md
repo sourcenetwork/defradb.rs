@@ -57,7 +57,7 @@ No selected `bytes` field answers more than the node's cap of value bytes, 10485
 # `defra.blob.read.version`: A read at an older commit answers the selection
 
 - **Parents:** ["defra.blob.read"]
-- **Scenarios:** ["blob::version::an_older_commit_answers_only_what_was_selected", "blob::version::an_older_commit_keeps_the_cap_on_bytes", "blob::version::a_related_document_at_an_older_commit_answers_its_blob"]
+- **Scenarios:** ["blob::version::an_older_commit_answers_only_what_was_selected", "blob::version::an_older_commit_keeps_the_cap_on_bytes", "blob::version::a_related_document_at_an_older_commit_answers_its_blob", "blob::version::an_older_commit_reads_the_pieces_of_its_own_value"]
 
 `query { Recording(cid: "<commit>") { audio { size } } }` answers the value the document held at that commit and only the members selected, `{"audio": {"size": 5}}`, with the slices, the cap and the refusals of a read of the current document. The same holds for a Blob field of a related document read at that commit.
 
