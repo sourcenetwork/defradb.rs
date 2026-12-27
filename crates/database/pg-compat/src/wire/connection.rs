@@ -10,8 +10,9 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 use bytes::{Buf, BytesMut};
-use futures::io::AsyncWrite;
+use futures::io::{AsyncRead, AsyncWrite};
 use futures::Sink;
+use net::tls::ServerTlsStream;
 use nuclei::net::TcpStream;
 use pgwire::api::portal::PortalExecutionState;
 use pgwire::api::store::PortalStore;
@@ -47,7 +48,7 @@ struct Page {
 }
 
 pub(crate) struct Connection<S> {
-    socket: TcpStream,
+    socket: ConnectionStream,
     read: BytesMut,
     chunk: Box<[u8]>,
     write: BytesMut,
@@ -59,19 +60,88 @@ pub(crate) struct Connection<S> {
     closed: bool,
 }
 
+enum ConnectionStream {
+    Plain(TcpStream),
+    Tls(Box<ServerTlsStream<TcpStream>>),
+}
+
+impl AsyncRead for ConnectionStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            ConnectionStream::Plain(socket) => Pin::new(socket).poll_read(cx, buf),
+            ConnectionStream::Tls(socket) => Pin::new(socket.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for ConnectionStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            ConnectionStream::Plain(socket) => Pin::new(socket).poll_write(cx, buf),
+            ConnectionStream::Tls(socket) => Pin::new(socket.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            ConnectionStream::Plain(socket) => Pin::new(socket).poll_flush(cx),
+            ConnectionStream::Tls(socket) => Pin::new(socket.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            ConnectionStream::Plain(socket) => Pin::new(socket).poll_close(cx),
+            ConnectionStream::Tls(socket) => Pin::new(socket.as_mut()).poll_close(cx),
+        }
+    }
+}
+
 impl<S> Connection<S> {
     pub(crate) fn new(socket: TcpStream, peer: SocketAddr) -> Self {
+        Self::with_stream(ConnectionStream::Plain(socket), peer, false)
+    }
+
+    pub(crate) fn tls(socket: ServerTlsStream<TcpStream>, peer: SocketAddr) -> Self {
+        Self::with_stream(ConnectionStream::Tls(Box::new(socket)), peer, true)
+    }
+
+    fn with_stream(socket: ConnectionStream, peer: SocketAddr, secure: bool) -> Self {
         Self {
             socket,
             read: BytesMut::with_capacity(READ_CHUNK),
             chunk: vec![0; READ_CHUNK].into_boxed_slice(),
             write: BytesMut::with_capacity(READ_CHUNK),
-            client: DefaultClient::new(peer, false),
+            client: DefaultClient::new(peer, secure),
             decode: DecodeContext::default(),
             suspended_rows: RapidHashMap::new(),
             paging_refusals: 0,
             page: None,
             closed: false,
+        }
+    }
+
+    /// The plaintext socket, for a TLS upgrade. Bytes the client sent after
+    /// its SSLRequest and before the handshake would be lost, so they fail
+    /// the upgrade, as PostgreSQL refuses them.
+    pub(crate) fn into_plain(self) -> io::Result<TcpStream> {
+        if !self.read.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "received unencrypted data after SSLRequest",
+            ));
+        }
+        match self.socket {
+            ConnectionStream::Plain(socket) => Ok(socket),
+            ConnectionStream::Tls(_) => Err(io::Error::other("TLS is already active")),
         }
     }
 

@@ -3,7 +3,7 @@
 //! context naming another home, a later height or another admission is
 //! refused, and so is a device with no enrolled key.
 
-use vera_embedded::{DeviceKey, HostDevice, HostedNode, Switching, TransportSeed};
+use vera_embedded::{DeviceChange, DeviceKey, HostDevice, HostedNode, Switching, TransportSeed};
 
 use super::{approved, config, now};
 
@@ -17,11 +17,18 @@ async fn an_enrolled_device_transport_key_verifies_and_a_mismatched_context_is_r
     settings.deployment.devices.push(creator.public_key());
     settings.device = HostDevice::Active {
         record: None,
-        switching: Some(Switching::new(creator.clone(), Vec::new())),
+        switching: Some(Switching::new(creator, Vec::new())),
     };
     let host = HostedNode::start(settings, &edge).await.unwrap();
     host.transport_status().await.expect("transport status");
-    let listed = <[u8; 32]>::try_from(creator.public_key().as_ref()).unwrap();
+    // Even a proof of absence needs a finalized revision, not just genesis.
+    let joining = DeviceKey::generate().unwrap().public_key();
+    let listed = <[u8; 32]>::try_from(joining.as_ref()).unwrap();
+    let admission = host
+        .device_request(DeviceChange::Add(joining), now() + 300)
+        .await
+        .unwrap();
+    host.administer(&approved(admission)).await.unwrap();
     let context = host.device_transport_context(listed).await.unwrap();
     assert_eq!(context.genesis_id, host.genesis_id());
 
