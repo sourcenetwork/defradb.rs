@@ -20,4 +20,5 @@ mod read;
 mod support;
 mod upload;
 mod value;
+mod version;
 mod write;

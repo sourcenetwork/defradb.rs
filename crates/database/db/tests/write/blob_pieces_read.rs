@@ -132,6 +132,41 @@ fn a_mutation_answers_the_bytes_it_cut() {
     .unwrap()
 }
 
+/// A node prepares a request before it runs it, and a prepared write reads its
+/// answer inside its own transaction.
+#[test]
+fn a_prepared_mutation_answers_the_bytes_it_wrote_and_the_ones_it_left() {
+    workers::block_on(async {
+        let (_, executor) = node(0).await;
+        let audio = bytes(LARGE);
+        let create = format!(
+            r#"mutation {{ add_Recording(input: {{title: "talk", audio: "{}"}}) {{ audio {{ local bytes }} }} }}"#,
+            STANDARD.encode(&audio)
+        );
+        let writes = [
+            ("add_Recording", create.as_str()),
+            (
+                "update_Recording",
+                r#"mutation { update_Recording(filter: {title: {_eq: "talk"}}, input: {title: "speech"}) { audio { local bytes } } }"#,
+            ),
+            (
+                "delete_Recording",
+                r#"mutation { delete_Recording(filter: {title: {_eq: "speech"}}) { audio { local bytes } } }"#,
+            ),
+        ];
+        for (name, request) in writes {
+            let response = executor.execute(QueryRequest::new(request)).await;
+
+            assert!(response.errors.is_empty(), "{name}: {:?}", response.errors);
+            let data = serde_json::to_value(&response.data).unwrap();
+            let read = &data[name][0]["audio"];
+            assert_eq!(read["local"], true, "{name}");
+            assert_eq!(decoded(&read["bytes"]), audio, "{name}");
+        }
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_range_reads_across_pieces_and_to_the_end() {
     workers::block_on(async {
