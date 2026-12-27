@@ -54,8 +54,13 @@ pub const ON_POOL: [&str; 11] = [
 /// the request body as it arrives, the export hands the response a stream.
 /// On the edge, a client that leaves drops the handler with its upload or
 /// stream, and the task stops at its next piece; on a worker, the handler
-/// would hold the worker while it waits on the socket.
-pub const ON_EDGE: [&str; 2] = ["/backup/import", "/backup/export"];
+/// would hold the worker while it waits on the socket. A blob read streams
+/// its bytes to the socket the same way.
+pub const ON_EDGE: [&str; 3] = [
+    "/backup/import",
+    "/backup/export",
+    "/collections/{name}/document/{docID}/blob/{field}",
+];
 
 /// Whether the route `path` (as matched) runs on the pool. `/blobs/{upload}`
 /// stays on the edge: PATCH waits on its socket, GET and DELETE touch memory only.
@@ -236,6 +241,8 @@ mod tests {
             "/api/v0/purge",
             "/api/v0/blobs/{upload}",
             "/api/v1/blobs/{upload}",
+            "/api/v0/collections/{name}/document/{docID}/blob/{field}",
+            "/api/v1/collections/{name}/document/{docID}/blob/{field}",
             "/api/v0/collectionsx",
             "/health-check",
         ] {

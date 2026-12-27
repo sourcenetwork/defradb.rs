@@ -147,6 +147,11 @@ impl AppState {
         )
     }
 
+    /// The client API for reads of blob values.
+    pub fn require_blob_reads(&self) -> crate::Result<&Arc<dyn db::Client>> {
+        self.require_client("Blob reads are not enabled on this server.")
+    }
+
     /// The client API for blob upload operations.
     pub fn require_blob_uploads(&self) -> crate::Result<&Arc<dyn db::Client>> {
         self.require_client("Blob uploads are not enabled on this server.")

@@ -15,7 +15,7 @@ A value whose hash and piece list are local reads back in GraphQL before any of 
 # `defra.blob.partial.read`: A read fetches the pieces it is missing
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** ["blob::peers::a_read_fetches_the_pieces_it_lacks", "blob::peers::a_range_read_fetches_only_its_pieces"]
+- **Scenarios:** ["blob::peers::a_read_fetches_the_pieces_it_lacks", "blob::peers::a_range_read_fetches_only_its_pieces", "blob::range::a_range_brings_the_pieces_it_lacks_from_a_peer"]
 
 A range read of a value whose pieces are not local fetches the missing pieces and returns the range's bytes. A `Range: bytes=0-1023` request over a value whose list is local and whose pieces are not answers 206 with the value's first 1024 bytes, and the pieces it needed are local afterwards.
 
@@ -50,7 +50,7 @@ A node keeps all pieces of a value, or its list plus the pieces it has read, as 
 # `defra.blob.partial.offline`: A miss with no reachable holder is a typed offline error
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** ["blob::peers::a_value_nobody_reachable_holds_is_an_offline_error"]
+- **Scenarios:** ["blob::peers::a_value_nobody_reachable_holds_is_an_offline_error", "blob::range::a_range_nobody_reachable_holds_answers_503"]
 
 A read of a range whose pieces are not local, with no peer that holds them reachable, fails before any byte of the answer is sent, with an error containing `not available offline. Field: Recording.audio, Version: <commit CID>`, rather than hanging or returning a short read. The HTTP answer is 503 with `{"error": "not available offline. Field: Recording.audio, Version: <commit CID>"}`, and `local` stays `false`. Once the response has begun, a piece that turns out to be unavailable cannot be answered this way, and the stream ends as `defra.blob.range.mid_stream` says.
 

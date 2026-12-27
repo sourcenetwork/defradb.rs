@@ -8,14 +8,15 @@ A read names the document, the field and a byte range, and gets back exactly tho
 # `defra.blob.range.http`: A `Range` request answers 206 with those bytes
 
 - **Parents:** ["defra.blob.range"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::range::a_range_the_whole_value_and_a_suffix_answer_their_bytes", "blob::range::an_empty_value_answers_200_to_a_range", "blob::range::a_range_names_the_version_it_reads"]
 
-`GET /api/v0/collections/Recording/document/<docID>/blob/audio` with `Range: bytes=0-1023` over a `Recording` whose `audio` is 307200 bytes answers 206, `Content-Type: application/octet-stream`, `Content-Length: 1024` and `Content-Range: bytes 0-1023/307200`, with exactly the value's first 1024 bytes. A request for the whole value without a `Range` header answers 200 with `Accept-Ranges: bytes` and `Content-Length: 307200`, and no `Content-Range`, since that header is defined for a 206 and a 416 only. A request for a suffix, `Range: bytes=-1024`, answers the value's last 1024 bytes with `Content-Range: bytes 306176-307199/307200`, and `Range: bytes=307200-` is refused (`defra.blob.range.past_end`). The empty value of `defra.blob.empty` answers every `Range` request, `bytes=0-0` included, 200 with `Content-Length: 0` and an empty body, since it has no byte a range could name, and no 416. The request may also name the version it wants in a `version` query parameter holding a commit CID (`defra.piece.access.request`), and without it the version is the document's current one.
+`GET /api/v0/collections/Recording/document/<docID>/blob/audio` with `Range: bytes=0-1023` over a `Recording` whose `audio` is 307200 bytes answers 206, `Content-Type: application/octet-stream`, `Content-Length: 1024` and `Content-Range: bytes 0-1023/307200`, with exactly the value's first 1024 bytes. A request for the whole value without a `Range` header answers 200 with `Accept-Ranges: bytes` and `Content-Length: 307200`, and no `Content-Range`, since that header is defined for a 206 and a 416 only. A request for a suffix, `Range: bytes=-1024`, answers the value's last 1024 bytes with `Content-Range: bytes 306176-307199/307200`, and `Range: bytes=307200-` is refused (`defra.blob.range.past_end`). The empty value of `defra.blob.empty` answers every `Range` request, `bytes=0-0` included, 200 with `Content-Length: 0` and an empty body, since it has no byte a range could name, and no 416. The request may also name the version it wants in a `version` query parameter holding a commit CID (`defra.piece.access.request`), and without it the version is the document's current one. A range read belongs to no transaction, so a request that names one answers 400 `{"error": "blob reads do not run in a transaction"}`.
 
 # `defra.blob.range.mid_stream`: A failure after the response began ends the stream
 
 - **Parents:** ["defra.blob.range"]
-- **Scenarios:** []
+- **Scenarios:** ["a_body_that_loses_a_piece_ends_short"]
+- **Scope:** "a crate test of the HTTP server, not testo: the piece must vanish between the first step of the answer and the next, which no client can time."
 
 A read answers 503 before it sends any byte when no reachable holder can be found for the first piece it needs (`defra.blob.partial.offline`), and a response already begun cannot become that 503. So a read sends its 206 once the first piece under the range is local or being fetched from a holder that answered, and the rest of the range arrives as it is fetched (`defra.blob.partial`), the read starting at most four fetches at a time for itself (`defra.piece.fetch.cancel`). Should a piece the range needs after that turn out unreachable, the stream ends short of its `Content-Length` and the caller sees a broken response rather than a whole one: over a value whose first piece is local and whose second piece is held only by a peer that drops the connection, a `Range: bytes=0-8191` request over two 4096-byte pieces answers 206 with `Content-Length: 8192`, sends the first piece's 4096 bytes, and its body ends there; the client reads that as a failed transfer of 8192 bytes, never as the 8192 bytes they asked for, and the same request once the second piece is local answers 206 with every byte.
 
@@ -77,28 +78,28 @@ A player that walks a value with range reads from its first byte to its last get
 # `defra.blob.range.past_end`: A range past the end answers 416
 
 - **Parents:** ["defra.blob.range"]
-- **Scenarios:** ["stores::piece_range::tests::a_range_ending_at_the_value_end_is_served_and_past_it_refused"]
-- **Scope:** "crate tests, not testo: the 416 is an HTTP answer this change does not add, so the range reader's own rule is checked: a range ending at the value's end is served, one starting at or past it is refused naming the offset and the size, and one starting inside and ending past it is served to the end."
+- **Scenarios:** ["stores::piece_range::tests::a_range_ending_at_the_value_end_is_served_and_past_it_refused", "blob::range::a_range_past_the_end_is_refused_and_one_over_it_is_cut"]
+- **Scope:** "testo scenarios over HTTP, and a crate test for the range reader's own rule: a range ending at the value's end is served, one starting at or past it is refused naming the offset and the size, and one starting inside and ending past it is served to the end."
 
 `Range: bytes=307200-` over a value of 307200 bytes, or any range that starts at or after its end, answers 416 with `Content-Range: bytes */307200` and the body `{"error": "range not satisfiable: requested 307200-, size 307200"}`, except over the empty value, which answers 200 as `defra.blob.range.http` says. A range whose start is inside the value and whose end is past it is served to the end, as HTTP requires, and is not refused.
 
 # `defra.blob.range.bad`: An unparsable `Range` header answers 400
 
 - **Parents:** ["defra.blob.range"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::range::a_range_no_one_can_read_is_refused_and_another_unit_is_ignored"]
 
 `Range: bytes=abc-def` and a `bytes` range with no valid first or last position answer 400 with the body `{"error": "invalid range header: <header>"}` and no bytes. A `Range` header in a unit the node does not serve is ignored, as HTTP requires, so `Range: items=0-10` answers the whole value 200 exactly as a request with no `Range` header does, and a header with no unit at all is refused 400 as above. The node answers the whole value only when it is sent no `Range` header, or one in another unit, and never ignores a `bytes` range it cannot read.
 
 # `defra.blob.range.unknown`: An unknown document or field answers 404
 
 - **Parents:** ["defra.blob.range"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::range::an_unknown_document_field_or_collection_answers_404", "blob::range::a_document_the_caller_may_not_read_answers_404"]
 
 A request for a docID no document has answers 404 with the body `{"error": "document not found or not authorized: <docID>"}`, and so does a request for a document the caller may not read. A request naming a field the collection does not have answers 404 with the body `{"error": "field not found: Recording.bogus"}`, and a request naming a collection that does not exist answers 404 with the body `{"error": "Collection 'Bogus' not found"}`.
 
 # `defra.blob.range.not_blob`: A field that is not a `Blob` answers 400
 
 - **Parents:** ["defra.blob.range"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::range::a_string_field_answers_400_and_a_field_with_no_value_404"]
 
 A `GET /api/v0/collections/Recording/document/<docID>/blob/title` over a `title: String` field answers 400 with the body `{"error": "field is not a Blob. Field: Recording.title"}`, and the same request over a `Blob` field that holds no value answers 404 with the body `{"error": "field has no value. Field: Recording.audio"}`.

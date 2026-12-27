@@ -344,6 +344,8 @@ fn description(path: &str) -> &'static str {
         "Send a part of an upload (PATCH, with Content-Range: bytes <first>-<last>/*, its bytes as the body), how far the upload got (GET), or forget the upload (DELETE, 204). A part must start where the upload is; the bytes that came in order stay when a body does not match its range."
     } else if path == "/blobs/{upload}/commit" {
         "End a complete upload and name the value it wrote ({\"hash\", \"size\"}). A commit before the last byte answers 400; a second commit answers 409."
+    } else if path == "/collections/{name}/document/{docID}/blob/{field}" {
+        "Stream a Blob field's bytes whole (200) or a byte range of them (206, with Content-Range and Accept-Ranges: bytes). A Range header takes `bytes=<first>-<last>`, `bytes=<first>-` or the suffix `bytes=-<length>`; a range at or past the value's end answers 416, an unreadable one 400, and a unit other than bytes is ignored. The `version` query parameter names the commit whose value is read; without it the document's current value is read. Answers 404 for an unknown collection, field or document, 400 for a field that is not a Blob, and 503 when no reachable holder has the value's first piece."
     } else {
         "Served by this node. No description or request body is derived yet (#3263)."
     }
