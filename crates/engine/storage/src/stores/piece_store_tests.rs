@@ -8,7 +8,7 @@ use std::sync::Arc;
 use pieces::{ListRoot, PieceHash, PieceSizes, PieceWriter};
 use regolith::{Statistics, Ticker};
 
-use super::{PieceError, PieceStore};
+use super::{PieceError, PieceStore, COMMIT_BYTES};
 use crate::backends::{RegolithStore, RegolithStoreOptions};
 use crate::corekv::{engine_retry_options, IterOptions, Store};
 use crate::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
@@ -865,6 +865,42 @@ fn a_list_round_trips_by_its_root() {
         txn.discard();
         // A re-put writes nothing: the key is already there.
         assert_eq!(pieces.put_list(&list).await.unwrap(), root);
+    })
+    .unwrap();
+}
+
+/// A value over the bytes one commit carries, and one whose pieces repeat.
+#[test]
+fn a_cut_value_and_its_list_are_stored_together() {
+    workers::block_on(async {
+        let statistics = Arc::new(Statistics::new());
+        let mut options = RegolithStoreOptions::memory();
+        options.engine = options.engine.statistics(Some(Arc::clone(&statistics)));
+        let store = Arc::new(
+            RegolithStore::open_with_options("cut-statistics", options).expect("a store in memory"),
+        );
+        let pieces = pieces(Arc::clone(&store));
+        for bytes in [value(3 * COMMIT_BYTES + 5, 7), vec![0; 3 * COMMIT_BYTES]] {
+            let mut writer = PieceWriter::with_sizes(PieceSizes::DEFAULT, Vec::new()).unwrap();
+            writer.write(&bytes).unwrap();
+            let (_, root, list, cut) = writer.finish_with_sink().unwrap();
+            assert!(cut.len() > 1);
+
+            assert_eq!(pieces.put_cut(&cut, &list).await.unwrap(), root);
+
+            assert_eq!(pieces.get_list(root).await.unwrap(), Some(list.clone()));
+            for piece in &cut {
+                let held = pieces.get(piece.hash()).await.unwrap();
+                assert_eq!(held.as_deref(), Some(piece.bytes()));
+            }
+            let written = statistics.get_ticker(Ticker::KeysWritten);
+            pieces.put_cut(&cut, &list).await.unwrap();
+            assert_eq!(
+                statistics.get_ticker(Ticker::KeysWritten),
+                written,
+                "a value stored again wrote its keys again"
+            );
+        }
     })
     .unwrap();
 }

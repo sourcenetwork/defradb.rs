@@ -228,8 +228,9 @@ async fn commits_to_create(db: &Arc<DB>, title: &str, audio: &[u8]) -> u64 {
 
 /// The price of a cut, so a change that adds a commit to it shows.
 #[test]
-fn a_cut_value_costs_one_commit_a_piece_and_one_for_its_list() {
+fn a_cut_value_costs_one_commit_a_mebibyte() {
     workers::block_on(async {
+        const MIB: usize = 1024 * 1024;
         let db = node(SDL).await;
         create_recording(&db, SDL, "first", b"warm").await;
         let short = commits_to_create(&db, "short", &bytes(10)).await;
@@ -240,17 +241,17 @@ fn a_cut_value_costs_one_commit_a_piece_and_one_for_its_list() {
         for (title, len, mask) in [
             ("one", INLINE_LIMIT + 1, 1u8),
             ("two", LARGE, 2),
-            ("three", 1024 * 1024, 3),
+            ("three", MIB, 3),
         ] {
             let data: Vec<u8> = bytes(len).iter().map(|byte| byte ^ mask).collect();
-            let mut writer =
-                pieces::PieceWriter::with_sizes(pieces::PieceSizes::DEFAULT, Vec::new()).unwrap();
-            writer.write(&data).unwrap();
-            let (_, _, _, cut) = writer.finish_with_sink().unwrap();
-
             let large = commits_to_create(&db, title, &data).await;
-            assert_eq!(large, short + cut.len() as u64 + 1, "{len} bytes");
+            assert_eq!(large, short + 1, "{len} bytes");
         }
+
+        // Pieces rarely fill a commit exactly, so a long value may need a few more.
+        let long: Vec<u8> = bytes(4 * MIB).iter().map(|byte| byte ^ 4).collect();
+        let added = commits_to_create(&db, "four", &long).await - short;
+        assert!((4..=6).contains(&added), "{added} commits for 4 MiB");
     })
     .unwrap();
 }
