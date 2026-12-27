@@ -12,6 +12,7 @@ use std::ffi::{c_char, c_int, CString};
 use crate::types::{CollectionOptions, DefraResult};
 
 pub mod acp;
+pub mod blob;
 pub mod collection;
 pub mod document;
 pub mod identity;

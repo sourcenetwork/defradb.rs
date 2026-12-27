@@ -186,12 +186,12 @@ async fn shut_down(state: &NodeState) -> Result<(), String> {
     closed.map_err(|error| format!("failed to close database: {}", error))
 }
 
-/// Closes the node and releases its handle, with every transaction and
-/// subscription still open on it.
+/// Closes the node and releases its handle, with every transaction,
+/// subscription and blob writer still open on it.
 #[no_mangle]
 pub extern "C" fn defra_node_close(node_ptr: usize) -> DefraResult {
     ffi_entry! {
-        use crate::state::GRAPHQL_SUBSCRIPTIONS;
+        use crate::state::{BLOB_WRITERS, GRAPHQL_SUBSCRIPTIONS};
 
         let rt = try_ffi!(crate::helpers::get_rt());
 
@@ -208,6 +208,7 @@ pub extern "C" fn defra_node_close(node_ptr: usize) -> DefraResult {
             state.event_bus.unsubscribe(sub_state.event_sub_id);
         }
         TXNS.remove_for_node(node_ptr);
+        BLOB_WRITERS.remove_for_node(node_ptr);
 
         let result = crate::helpers::block_on(rt, shut_down(&state));
         drop(state);

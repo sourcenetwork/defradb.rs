@@ -7,6 +7,7 @@ use std::path::Path;
 
 const SOURCES: &[&str] = &[
     "acp.rs",
+    "blob.rs",
     "collection.rs",
     "document.rs",
     "identity.rs",
