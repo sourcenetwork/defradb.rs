@@ -140,7 +140,7 @@ fn a_reader_opens_only_on_a_blob_outside_a_transaction() {
     let (node, doc_id) = recording(&value(10));
     assert_eq!(
         err(try_open(node, &doc_id, "title", 0)),
-        "field is not a Blob. Field: Recording.title"
+        "invalid input: field is not a Blob. Field: Recording.title"
     );
     assert_eq!(
         err(try_open(node, &doc_id, "audio", -2)),
