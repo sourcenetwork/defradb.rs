@@ -1008,21 +1008,17 @@ where
                 let query_id = p2p::QueryId(self.next_query.get());
                 self.next_query.set(query_id.0 + 1);
                 let syncer = Rc::clone(&self);
+                let handoff = Rc::new(super::requests::BlockHandoff::new(query_id, reply));
+                let setup = Rc::clone(&handoff);
                 let handle = self.spawn(async move {
-                    syncer.block_sync(query_id, request, providers).await;
+                    syncer.block_sync(query_id, request, providers, setup).await;
                 });
-                match handle {
-                    Some(handle) => {
-                        let mut syncs = self.syncs.borrow_mut();
-                        syncs.retain(|_, sync| !sync.is_finished());
-                        syncs.insert(query_id.0, handle);
-                        let _ = reply.send(Ok(query_id));
-                    }
-                    None => {
-                        let _ = reply.send(Err(Error::Transport(
-                            "no room for another pinc block sync".to_owned(),
-                        )));
-                    }
+                if let Some(handle) = handle {
+                    let mut syncs = self.syncs.borrow_mut();
+                    syncs.retain(|_, sync| !sync.is_finished());
+                    syncs.insert(query_id.0, handle);
+                } else {
+                    handoff.reject();
                 }
             }
             Command::CancelSync { query_id, reply } => {

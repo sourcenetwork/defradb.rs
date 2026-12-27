@@ -47,3 +47,22 @@ fn a_block_sync_a_provider_never_answers_times_out_at_the_configured_timeout() {
         provider.shutdown().await;
     });
 }
+
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.block_sync_timeout")]
+fn handoff_waits_until_the_last_provider_finishes_setup() {
+    use crate::requests::BlockHandoff;
+    use std::rc::Rc;
+
+    let (reply, mut caller) = p2p::rt::oneshot::channel();
+    let id = p2p::QueryId(7);
+    let first = Rc::new(BlockHandoff::new(id, reply));
+    let second = Rc::clone(&first);
+    drop(first);
+    assert_eq!(
+        caller.try_recv().unwrap_err(),
+        p2p::rt::oneshot::error::TryRecvError::Empty
+    );
+    drop(second);
+    assert_eq!(caller.try_recv().unwrap().unwrap(), id);
+}
