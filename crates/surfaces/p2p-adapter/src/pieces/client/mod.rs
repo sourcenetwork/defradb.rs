@@ -14,7 +14,7 @@ mod link;
 #[cfg(test)]
 mod tests;
 
-use fetching::{Start, Wanted};
+use fetching::{Message, Waiting, Wanted};
 pub(crate) use link::{PeerLink, PincLink};
 
 pub(crate) struct PieceSupply {
@@ -22,7 +22,7 @@ pub(crate) struct PieceSupply {
     /// Weak, because the database holds this supply.
     db: Weak<db::DB>,
     merges: Weak<db::merge::DbMergeHandler>,
-    starts: mpsc::Sender<Start>,
+    starts: mpsc::Sender<Message>,
 }
 
 impl PieceSupply {
@@ -47,13 +47,6 @@ impl PieceSupply {
 
     /// What the fetch of `wanted` needs, or the answer it ends with.
     async fn plan(&self, wanted: &BlobFetch) -> Result<Plan, BlobFetched> {
-        let Some((_, field)) = wanted.field.split_once('.') else {
-            return Err(BlobFetched::Failed(format!(
-                "the field {} names no collection",
-                wanted.field
-            )));
-        };
-        let field = field.to_string();
         let source = BlobSource::parse(&wanted.source, wanted.sealed)
             .map_err(|error| BlobFetched::Failed(error.to_string()))?;
         let root = source.root();
@@ -64,15 +57,14 @@ impl PieceSupply {
             return Err(BlobFetched::Failed("the merge handler is gone".into()));
         };
         let doc_id = wanted.doc_id.clone();
-        let find_field = field.clone();
         let commit = workers::run_on(
             db.pool(),
             workers::Target::LeastLoaded,
-            move || async move { merges.blob_commit(&doc_id, &find_field, root).await },
+            move || async move { merges.blob_commit(&doc_id, root).await },
         )
         .await;
-        let commit = match commit {
-            Ok(Ok(Some(commit))) => commit,
+        let (field, commit) = match commit {
+            Ok(Ok(Some(found))) => found,
             Ok(Ok(None)) => return Err(BlobFetched::Unavailable { version: None }),
             Ok(Err(error)) => return Err(BlobFetched::Failed(error.to_string())),
             Err(error) => return Err(BlobFetched::Failed(error.to_string())),
@@ -175,23 +167,16 @@ impl db::read::blob::BlobSupply for PieceSupply {
                 return BlobFetched::Unavailable { version };
             }
         };
-        let (ended, end) = oneshot::channel();
-        let start = Start {
-            pieces: plan.pieces,
-            peers,
-            ended,
-        };
-        if self.starts.send(start).await.is_err() {
+        let Some(waiting) = Waiting::start(&self.starts, plan.pieces, peers).await else {
             return BlobFetched::Unavailable { version };
-        }
-        match end.await {
-            Ok(End::Whole) => BlobFetched::Here,
-            Ok(End::Unavailable(_)) => BlobFetched::Unavailable { version },
-            Ok(End::NotStored(text)) => {
+        };
+        match waiting.end().await {
+            Some(End::Whole) => BlobFetched::Here,
+            Some(End::Unavailable(_)) | None => BlobFetched::Unavailable { version },
+            Some(End::NotStored(text)) => {
                 tracing::warn!(%text, "fetched pieces could not be stored");
                 BlobFetched::Failed(text)
             }
-            Err(_) => BlobFetched::Unavailable { version },
         }
     }
 }

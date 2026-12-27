@@ -4,13 +4,14 @@
 //! `defra.piece.access.encrypted`).
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use integration_test::actions::shared::{EventType, Topic};
+use integration_test::actions::shared::{EventType, Lens, LensModule, Topic};
 use integration_test::actions::{
-    Actions, AddCollection, AddCollectionSubscription, AddDoc, ConnectPeers, DisconnectPeers,
-    GetCollections, NewNode, Request, Restart, WaitForPeersEvents,
+    Actions, AddCollection, AddCollectionSubscription, AddDoc, AddLens, AddView, ConnectPeers,
+    DisconnectPeers, GetCollections, NewNode, RefreshViews, Request, Restart, WaitForPeersEvents,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::{json, Value};
 
 use super::support::{add, blob_hash, bytes_of, recording, LARGE};
@@ -382,4 +383,113 @@ fn an_encrypted_value_is_fetched_too() {
     ));
     actions.push(reader_sees_local(&value, true));
     TestCase::from_actions(actions).execute();
+}
+
+/// Go's Blob has no members, so it has no such views.
+fn on_rust(actions: Vec<Actions>) {
+    TestCase {
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// The reader reads `clip` of `ClipView`, whose bytes only the writer holds.
+fn reader_reads_the_clip(value: &[u8]) -> Actions {
+    reader_reads(
+        "query { ClipView { clip { hash size bytes } } }",
+        json!({
+            "ClipView": [{
+                "clip": {
+                    "hash": blob_hash(value), "size": value.len(), "bytes": STANDARD.encode(value),
+                }
+            }]
+        }),
+        None,
+    )
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.partial.read")]
+fn a_view_that_renames_a_value_brings_its_pieces() {
+    let value = bytes_of(LARGE);
+    let mut actions = subscribed_peers(None, false);
+    actions.extend([
+        AddView {
+            query: "Recording { clip: audio { hash size bytes } }".into(),
+            sdl: "type ClipView @materialized(if: false) { clip: Blob }".into(),
+            common: on(READER),
+            ..Default::default()
+        }
+        .into(),
+        added_by_writer(&value),
+        reader_sees_hash(&value),
+        reader_reads_the_clip(&value),
+    ]);
+    on_rust(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.partial.read")]
+fn a_view_through_a_lens_brings_the_pieces_of_the_document_it_read() {
+    let value = bytes_of(LARGE);
+    let mut actions = subscribed_peers(None, false);
+    actions.extend([
+        AddLens {
+            lens: Lens {
+                lenses: Some(vec![LensModule {
+                    arguments: json!({ "src": "audio", "dst": "clip" }),
+                    path: "bin/lenses/copy.wasm".into(),
+                }]),
+            },
+            common: Common {
+                capture: captures([("lens", "/lensID")]),
+                ..on(READER)
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            query: "Recording { audio { hash size bytes } }".into(),
+            sdl: "type ClipView @materialized(if: false) { clip: Blob }".into(),
+            transform_cid: Some(Text::reference("lens")),
+            common: on(READER),
+            ..Default::default()
+        }
+        .into(),
+        added_by_writer(&value),
+        reader_sees_hash(&value),
+        reader_reads_the_clip(&value),
+    ]);
+    on_rust(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.partial.local")]
+fn a_materialized_view_answers_the_local_it_was_refreshed_with() {
+    on_rust(vec![
+        NewNode::default().into(),
+        add(recording(None)),
+        AddView {
+            query: "Recording { audio { hash size local } }".into(),
+            sdl: "type LocalView @materialized(if: true) { audio: Blob }".into(),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({ "audio": STANDARD.encode(bytes_of(LARGE)) })),
+            ..Default::default()
+        }
+        .into(),
+        RefreshViews::default().into(),
+        Request {
+            request: "query { LocalView { audio { size local } } }".into(),
+            expected_data: json!({
+                "LocalView": [{ "audio": { "size": LARGE, "local": true } }]
+            }),
+            ..Default::default()
+        }
+        .into(),
+    ]);
 }

@@ -15,9 +15,9 @@ A value whose hash and piece list are local reads back in GraphQL before any of 
 # `defra.blob.partial.read`: A read fetches the pieces it is missing
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** ["blob::peers::a_read_fetches_the_pieces_it_lacks", "blob::peers::a_range_read_fetches_only_its_pieces", "blob::range::a_range_brings_the_pieces_it_lacks_from_a_peer"]
+- **Scenarios:** ["blob::peers::a_read_fetches_the_pieces_it_lacks", "blob::peers::a_range_read_fetches_only_its_pieces", "blob::peers::a_view_that_renames_a_value_brings_its_pieces", "blob::peers::a_view_through_a_lens_brings_the_pieces_of_the_document_it_read", "blob::range::a_range_brings_the_pieces_it_lacks_from_a_peer"]
 
-A range read of a value whose pieces are not local fetches the missing pieces and returns the range's bytes. A `Range: bytes=0-1023` request over a value whose list is local and whose pieces are not answers 206 with the value's first 1024 bytes, and the pieces it needed are local afterwards.
+A range read of a value whose pieces are not local fetches the missing pieces and returns the range's bytes. A `Range: bytes=0-1023` request over a value whose list is local and whose pieces are not answers 206 with the value's first 1024 bytes, and the pieces it needed are local afterwards. A read through a view fetches as the source document, whatever name the view or its lens gives the field: a row a lens makes reads the pieces of the document the lens read last. A caller that stops waiting frees its fetches at once.
 
 # `defra.blob.partial.outside_txn`: A partial read runs outside a transaction
 
@@ -59,6 +59,6 @@ A read of a range whose pieces are not local, with no peer that holds them reach
 # `defra.blob.partial.local`: GraphQL reports whether the value is complete here
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** ["blob::peers::an_uploaded_value_and_a_short_one_are_local", "blob::peers::a_synced_short_value_is_local"]
+- **Scenarios:** ["blob::peers::an_uploaded_value_and_a_short_one_are_local", "blob::peers::a_synced_short_value_is_local", "blob::peers::a_materialized_view_answers_the_local_it_was_refreshed_with"]
 
-A Blob field selected as `audio { hash size local }` reports `local: true` when every piece the value names is this document's on the node (`defra.piece.access.possession`) and `local: false` when some are not: after an upload to the node itself the query answers `{"hash": "<hash>", "size": 307200, "local": true}`, and on a node that synced only the document and its list it answers the same hash and size with `"local": false`. Bytes the node holds for another document do not make this document's value local, so a document whose value arrived without its pieces reports `local: false` even where the same bytes sit for another document, and a read of it fetches them (`defra.blob.partial.read`). A value short enough to be stored inline is always local where its block is: its bytes travel inside its field's block (`defra.blob.inline`), so a node that synced the document holds them and reports `local: true`, and there is nothing to fetch for it.
+A Blob field selected as `audio { hash size local }` reports `local: true` when every piece the value names is this document's on the node (`defra.piece.access.possession`) and `local: false` when some are not: after an upload to the node itself the query answers `{"hash": "<hash>", "size": 307200, "local": true}`, and on a node that synced only the document and its list it answers the same hash and size with `"local": false`. Bytes the node holds for another document do not make this document's value local, so a document whose value arrived without its pieces reports `local: false` even where the same bytes sit for another document, and a read of it fetches them (`defra.blob.partial.read`). A value short enough to be stored inline is always local where its block is: its bytes travel inside its field's block (`defra.blob.inline`), so a node that synced the document holds them and reports `local: true`, and there is nothing to fetch for it. A materialized view answers the `local` its last refresh stored.

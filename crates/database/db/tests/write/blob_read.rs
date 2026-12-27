@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
-use db::{DbCollectionProvider, LensedAutoCommitFetcher, DB};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use db::{DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB};
 use defra_core::RequestContext;
-use query::{QueryExecutor, QueryLimits, QueryRequest, QueryResponse};
+use query::rest::{RestOperations, RestOperationsImpl};
+use query::{QueryExecutor, QueryLimits, QueryRequest, QueryResponse, QueryRunner};
 
 use crate::common::fixture::make_test_db_with_bus;
 
@@ -325,33 +327,40 @@ fn a_blob_reached_through_a_one_to_many_relation_is_projected_as_its_members() {
     .unwrap()
 }
 
+/// Stores a materialized view of every recording's title and audio.
+async fn a_view(database: &DB) {
+    let source = query::parse_query_with_limits(
+        "query { Recording { title audio { hash size bytes } } }",
+        None,
+        QueryLimits::default(),
+    )
+    .unwrap()
+    .remove(0);
+    let mut view = query::parse_sdl("type RecordingView { title: String audio: Blob }")
+        .unwrap()
+        .remove(0);
+    view.query = Some(schema::QuerySource::new(query::select_to_go_json(&source)));
+    database
+        .create_view_collections_as(&RequestContext::ambient(), vec![view], None, None)
+        .await
+        .expect("store the view");
+}
+
+async fn refresh(database: &Arc<DB>) -> db::Result<()> {
+    database
+        .refresh_views(db::CollectionSelector::with_names(vec![
+            "RecordingView".to_string()
+        ]))
+        .await
+}
+
 #[test]
 fn a_materialized_view_over_a_blob_projects_it_each_time_it_is_read() {
     workers::block_on(async {
         let (database, executor) = node(BLOB_SDL, 1_048_576).await;
         a_recording(executor.as_ref()).await;
-
-        let source = query::parse_query_with_limits(
-            "query { Recording { title audio { hash size bytes } } }",
-            None,
-            QueryLimits::default(),
-        )
-        .unwrap()
-        .remove(0);
-        let mut view = query::parse_sdl("type RecordingView { title: String audio: Blob }")
-            .unwrap()
-            .remove(0);
-        view.query = Some(schema::QuerySource::new(query::select_to_go_json(&source)));
-        database
-            .create_view_collections_as(&RequestContext::ambient(), vec![view], None, None)
-            .await
-            .expect("store the view");
-        database
-            .refresh_views(db::CollectionSelector::with_names(vec![
-                "RecordingView".to_string()
-            ]))
-            .await
-            .expect("materialize the view");
+        a_view(&database).await;
+        refresh(&database).await.expect("materialize the view");
 
         for _ in 0..2 {
             let answered = run(executor.as_ref(), "{ RecordingView { audio { bytes } } }").await;
@@ -379,6 +388,66 @@ fn a_version_query_keeps_the_refusal_of_the_blob_it_reads() {
             first_error(&read),
             Some("bytes offset must not be negative. Field: Recording.audio, Offset: -1")
         );
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_refresh_that_cannot_read_a_value_fails_and_keeps_the_rows_it_had() {
+    workers::block_on(async {
+        let (database, executor) = node(BLOB_SDL, 1_048_576).await;
+        let id = a_recording(executor.as_ref()).await;
+        a_view(&database).await;
+        refresh(&database).await.expect("materialize the view");
+        let over = STANDARD.encode(vec![7u8; 1_048_577]);
+        let updated = run(
+            executor.as_ref(),
+            &format!(
+                r#"mutation {{ update_Recording(docID: "{id}", input: {{audio: "{over}"}}) {{ _docID }} }}"#
+            ),
+        )
+        .await;
+        assert!(!updated.has_errors(), "{:?}", updated.errors);
+
+        let refused = refresh(&database).await.unwrap_err().to_string();
+
+        assert!(refused.contains("exceeds the cap"), "{refused}");
+        let kept = run(executor.as_ref(), "{ RecordingView { audio { bytes } } }").await;
+        assert!(!kept.has_errors(), "{:?}", kept.errors);
+        let data = serde_json::to_value(&kept.data).unwrap();
+        assert_eq!(data["RecordingView"][0]["audio"]["bytes"], "aGVsbG8=");
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_document_read_by_its_id_answers_its_blob_and_leaves_out_bytes_over_the_cap() {
+    workers::block_on(async {
+        for (cap, bytes) in [(5, Some("aGVsbG8=")), (4, None)] {
+            let (database, executor) = node(BLOB_SDL, cap).await;
+            let id = a_recording(executor.as_ref()).await;
+            let runner = QueryRunner::with_arc_registry_and_provider(
+                LensedAutoCommitFetcher::new(Arc::clone(&database)),
+                DbCollectionProvider::new_arc(Arc::clone(&database)),
+                Arc::new(DbTransactionRegistry::new(Arc::clone(&database))),
+            )
+            .with_query_limits(QueryLimits {
+                max_blob_response_bytes: cap,
+                ..QueryLimits::default()
+            });
+            let rest = RestOperationsImpl::new(Arc::new(runner));
+
+            let read = rest
+                .get_document("Recording", &id, None)
+                .await
+                .unwrap()
+                .expect("the document is there");
+
+            assert_eq!(read["title"], "talk");
+            assert_eq!(read["audio"]["size"], 5);
+            assert!(read["audio"]["hash"].is_string());
+            assert_eq!(read["audio"].get("bytes").and_then(|b| b.as_str()), bytes);
+        }
     })
     .unwrap()
 }
