@@ -8,7 +8,9 @@ use std::ffi::c_char;
 use std::sync::Arc;
 
 use crate::request::Request;
-use crate::state::{BlobWriterHandle, BlobWriterState, BLOB_WRITERS, NODES};
+use defra_node::BlobStream;
+
+use crate::state::{BlobStreamHandle, BlobStreamState, BLOB_WRITERS, NODES};
 use crate::target::{go_string, ERR_INVALID_HANDLE};
 use crate::types::DefraResult;
 use crate::{ffi_async, ffi_async_ok, ffi_entry, try_ffi};
@@ -127,7 +129,9 @@ pub unsafe extern "C" fn defra_blob_writer_close(id: *const c_char) -> DefraResu
     }
 }
 
-fn open_writer(id: &str) -> Result<(BlobWriterHandle, Arc<BlobWriterState>), DefraResult> {
+type OpenWriter = (BlobStreamHandle, Arc<BlobStreamState<BlobStream>>);
+
+fn open_writer(id: &str) -> Result<OpenWriter, DefraResult> {
     id.parse()
         .ok()
         .and_then(|handle| Some((handle, BLOB_WRITERS.get(handle)?)))

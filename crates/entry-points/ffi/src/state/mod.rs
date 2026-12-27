@@ -3,7 +3,7 @@
 //! This module manages the lifecycle of node instances and their handles.
 //! Go code receives opaque usize handles that map to actual node state.
 
-mod blob_writer;
+mod blob_stream;
 mod handle;
 mod identity;
 mod p2p;
@@ -18,7 +18,9 @@ use zeroize::Zeroizing;
 
 use blockstore::DefraBlockstore;
 
-pub use blob_writer::{BlobWriterHandle, BlobWriterRegistry, BlobWriterState, BLOB_WRITERS};
+pub use blob_stream::{
+    BlobStreamHandle, BlobStreamRegistry, BlobStreamState, BLOB_READERS, BLOB_WRITERS,
+};
 pub use identity::{
     IdentityHandle, IdentityReceiver, IdentityRegistry, IdentityState, NodeIdentity, IDENTITIES,
 };

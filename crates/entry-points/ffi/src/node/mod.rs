@@ -187,11 +187,11 @@ async fn shut_down(state: &NodeState) -> Result<(), String> {
 }
 
 /// Closes the node and releases its handle, with every transaction,
-/// subscription and blob writer still open on it.
+/// subscription and blob writer or reader still open on it.
 #[no_mangle]
 pub extern "C" fn defra_node_close(node_ptr: usize) -> DefraResult {
     ffi_entry! {
-        use crate::state::{BLOB_WRITERS, GRAPHQL_SUBSCRIPTIONS};
+        use crate::state::{BLOB_READERS, BLOB_WRITERS, GRAPHQL_SUBSCRIPTIONS};
 
         let rt = try_ffi!(crate::helpers::get_rt());
 
@@ -209,6 +209,7 @@ pub extern "C" fn defra_node_close(node_ptr: usize) -> DefraResult {
         }
         TXNS.remove_for_node(node_ptr);
         BLOB_WRITERS.remove_for_node(node_ptr);
+        BLOB_READERS.remove_for_node(node_ptr);
 
         let result = crate::helpers::block_on(rt, shut_down(&state));
         drop(state);
