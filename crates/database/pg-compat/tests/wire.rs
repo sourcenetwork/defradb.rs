@@ -633,7 +633,9 @@ impl PgWireServerHandlers for CountingErrors {
 #[test]
 #[mantra_macros::req_test("defra.pgwire.frame.length")]
 fn a_malformed_first_packet_is_refused_before_ssl_negotiation() {
-    edge::testing::paused(|edge| async move {
+    // A paused clock can advance to the deadline before the OS delivers TCP data.
+    let edge = edge::testing::edge();
+    edge.block_on(async {
         for (packet, message) in [
             // Shorter than the length word and a protocol version.
             (7_u32, "invalid frontend message length"),
@@ -654,7 +656,8 @@ fn a_malformed_first_packet_is_refused_before_ssl_negotiation() {
             assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
             assert_eq!(errors.load(Ordering::SeqCst), 1, "{message}");
         }
-    });
+    })
+    .unwrap();
 }
 
 #[test]
