@@ -13,7 +13,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         // Pieces share commits, so a stop between two of them must not leave a
         // list that names a piece nobody stored.
         family: "Piece layout",
-        name: "ListNamesStoredPieces / CommitIsBounded / FewCommits — a value's list is stored with its last pieces, whatever commit the machine stops after, a commit carries a bounded part of the value, and pieces that fit together share one",
+        name: "ListNamesStoredPieces / CommitIsBounded / FewCommits — a value's list is stored after its last pieces or with them, whatever commit the machine stops after, a commit carries a bounded part of the value and its list, and pieces that fit together share one",
         axis: Tla,
         anchor: "crates/engine/storage/src/stores/piece_store.rs PieceStore::put_cut, PutCut, COMMIT_BYTES; crates/database/db/src/write/blob_cut.rs cut",
         model_ref: "MC_PieceCut_{Green,Red_*}.cfg",
