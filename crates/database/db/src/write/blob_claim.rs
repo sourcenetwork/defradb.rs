@@ -151,7 +151,7 @@ async fn cut_again(
 ) -> Result<ListRoot> {
     let store = db.piece_store().clone();
     let range = ValueRange::new(store.clone(), list);
-    let mut writer = BlobWriter::new(store, sizes).map_err(blob_cut::cut_error)?;
+    let mut writer = BlobWriter::in_memory(store, sizes).map_err(blob_cut::cut_error)?;
     let mut chunks = range
         .chunks(0, size)
         .map_err(|error| crate::error::storage_query_error(error.into(), "read blob bytes"))?;

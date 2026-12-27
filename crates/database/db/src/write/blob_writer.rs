@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use pieces::{ListRoot, Piece, PieceSizes, PieceWriter, ValueId};
 use query::error::QueryError;
-use storage::stores::piece_store::PieceStore;
+use storage::stores::piece_store::{PieceStore, COMMIT_BYTES};
 
 /// How much of a chunk is cut at once, so a large chunk is not held as pieces.
 const STEP: usize = 64 * 1024;
@@ -16,17 +16,33 @@ pub struct WrittenBlob {
     pub root: ListRoot,
 }
 
-/// Cuts a value as its bytes arrive and stores every piece as it closes.
+/// Cuts a value as its bytes arrive and stores its pieces as they close.
 pub struct BlobWriter {
     store: PieceStore,
+    /// How many bytes of closed pieces wait for others to share a commit.
+    hold: usize,
     writer: PieceWriter<VecDeque<Piece>>,
 }
 
 impl BlobWriter {
+    /// A writer that keeps no closed piece, for a value that arrives slowly.
     pub fn new(store: PieceStore, sizes: PieceSizes) -> crate::error::Result<Self> {
+        Self::holding(store, sizes, 0)
+    }
+
+    /// A writer for a value the node already holds, with as few commits as it can.
+    pub fn in_memory(store: PieceStore, sizes: PieceSizes) -> crate::error::Result<Self> {
+        Self::holding(store, sizes, COMMIT_BYTES)
+    }
+
+    fn holding(store: PieceStore, sizes: PieceSizes, hold: usize) -> crate::error::Result<Self> {
         let writer = PieceWriter::with_sizes(sizes, VecDeque::new())
             .map_err(|error| crate::error::Error::Query(QueryError::BlobCut(error)))?;
-        Ok(Self { store, writer })
+        Ok(Self {
+            store,
+            hold,
+            writer,
+        })
     }
 
     /// How many bytes of the value this writer took.
@@ -58,31 +74,47 @@ impl BlobWriter {
         self.end(None).await
     }
 
-    async fn end(mut self, uploader: Option<&str>) -> crate::error::Result<WrittenBlob> {
-        self.store_closed().await?;
+    async fn end(self, uploader: Option<&str>) -> crate::error::Result<WrittenBlob> {
         let (id, _, list, mut closed) = self
             .writer
             .finish_with_sink()
             .map_err(|error| crate::error::Error::Query(QueryError::BlobCut(error)))?;
-        store_all(&self.store, &mut closed).await?;
+        let closed = closed.make_contiguous();
         let root = match uploader {
-            Some(uploader) => self.store.put_list_uploaded(uploader, id, &list).await?,
-            None => self.store.put_list(&list).await?,
+            Some(uploader) => {
+                self.store
+                    .put_cut_uploaded(uploader, id, closed, &list)
+                    .await?
+            }
+            None => self.store.put_cut(closed, &list).await?,
         };
         Ok(WrittenBlob { id, root })
     }
 
+    /// Stores closed pieces a full commit at a time. They leave the queue only
+    /// once stored, so a failed or cancelled put loses nothing.
     async fn store_closed(&mut self) -> crate::error::Result<()> {
-        store_all(&self.store, self.writer.sink_mut()).await
+        let closed = self.writer.sink_mut();
+        while closed
+            .iter()
+            .map(|piece| piece.bytes().len())
+            .sum::<usize>()
+            > self.hold
+        {
+            let mut held = 0;
+            let full = closed
+                .iter()
+                .take_while(|piece| {
+                    held += piece.bytes().len();
+                    held <= COMMIT_BYTES
+                })
+                .count()
+                .max(1);
+            self.store
+                .put_pieces(&closed.make_contiguous()[..full])
+                .await?;
+            closed.drain(..full);
+        }
+        Ok(())
     }
-}
-
-/// A piece leaves the queue only once it is stored, so a failed or cancelled
-/// put loses nothing.
-async fn store_all(store: &PieceStore, closed: &mut VecDeque<Piece>) -> crate::error::Result<()> {
-    while let Some(piece) = closed.front() {
-        store.put(piece.bytes()).await?;
-        closed.pop_front();
-    }
-    Ok(())
 }

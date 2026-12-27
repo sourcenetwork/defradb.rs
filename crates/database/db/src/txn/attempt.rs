@@ -48,13 +48,11 @@ fn begin_attempt(
     retry: &mut dyn RetryTxn,
 ) -> std::result::Result<DbTxn, RetryAttemptError> {
     let io = retry.begin_attempt_io()?;
-    Ok(db
-        .new_db_txn(datastore::BasicTxn::from_retry_attempt_io(
-            io,
-            0,
-            db.crdts().clone(),
-        ))
-        .on_store(Arc::clone(db.store())))
+    Ok(db.new_db_txn(datastore::BasicTxn::from_retry_attempt_io(
+        io,
+        0,
+        db.crdts().clone(),
+    )))
 }
 
 #[inline(never)]
