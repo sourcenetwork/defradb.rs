@@ -11,9 +11,9 @@ use super::NodeHandle;
 /// The handle of an open blob writer or reader.
 pub type BlobStreamHandle = usize;
 
-/// An open blob writer or reader. The queue hands the stream to one call at a time, and
-/// by value: the map keeps a removed entry for a while, and a stream left in it
-/// would hold a closed node's store.
+/// An open blob writer or reader. The queue hands the stream to one call at a
+/// time, and by value: the map keeps a removed entry for a while, and a stream
+/// left in it would hold a closed node's store.
 pub struct BlobStreamState<S> {
     node: NodeHandle,
     stream: SegQueue<S>,
@@ -29,14 +29,14 @@ impl<S> BlobStreamState<S> {
 /// The open blob writers, or the open readers, of the process.
 pub struct BlobStreamRegistry<S>
 where
-    S: 'static,
+    S: Send + 'static,
 {
     streams: HopscotchMap<BlobStreamHandle, Arc<BlobStreamState<S>>, RandomState>,
 }
 
 impl<S> BlobStreamRegistry<S>
 where
-    S: 'static,
+    S: Send + 'static,
 {
     fn new() -> Self {
         Self {
