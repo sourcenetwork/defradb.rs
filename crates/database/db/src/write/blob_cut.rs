@@ -132,6 +132,27 @@ pub(crate) async fn cut_blobs(
     seals: Seals<'_>,
     systemstore: Option<&datastore::NamespaceView>,
 ) -> query::error::Result<()> {
+    if !has_blobs(collection) {
+        return Ok(());
+    }
+    Box::pin(cut_fields(db, collection, doc, sealed, seals, systemstore)).await
+}
+
+/// Every write passes the cut and the claim, so a collection without a Blob
+/// skips them and their state lives on the heap, not in each write's.
+pub(crate) fn has_blobs(collection: &Collection) -> bool {
+    let fields = &collection.schema().fields;
+    fields.iter().any(|field| field.kind.is_blob())
+}
+
+async fn cut_fields(
+    db: &DB,
+    collection: &Collection,
+    doc: &mut Document,
+    sealed: &RapidHashSet<String>,
+    seals: Seals<'_>,
+    systemstore: Option<&datastore::NamespaceView>,
+) -> query::error::Result<()> {
     for field in collection
         .schema()
         .fields
@@ -315,14 +336,14 @@ pub(crate) async fn sealed_on_update(
         .write_preparation()
         .map(|prepared| prepared.written_fields.clone())
         .unwrap_or_default();
-    let (_, written) = crate::block::builder::doc_scope_fields(
+    let (_, written) = Box::pin(crate::block::builder::doc_scope_fields(
         blockstore,
         headstore,
         identity,
         &large,
         context.encryption(),
         &pending,
-    )
+    ))
     .await
     .map_err(query::error::QueryError::execution)?;
     Ok(written

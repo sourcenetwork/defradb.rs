@@ -16,7 +16,9 @@ use defra_core::RequestContext;
 use identity::Did;
 use schema::{CollectionSelector, CollectionVersion};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::write::blob_upload::UploadProgress;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::write::blob_writer::WrittenBlob;
 use crate::{DocRelationship, RelationshipChange};
 

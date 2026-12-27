@@ -31,6 +31,19 @@ pub(crate) async fn claim_blobs(
     context: &RequestContext,
     written: Option<&RapidHashSet<String>>,
 ) -> query::error::Result<()> {
+    if !blob_cut::has_blobs(collection) {
+        return Ok(());
+    }
+    Box::pin(claim_named(db, collection, doc, context, written)).await
+}
+
+async fn claim_named(
+    db: &DB,
+    collection: &Collection,
+    doc: &mut Document,
+    context: &RequestContext,
+    written: Option<&RapidHashSet<String>>,
+) -> query::error::Result<()> {
     let named: Vec<(&str, ValueId)> = collection
         .schema()
         .fields
