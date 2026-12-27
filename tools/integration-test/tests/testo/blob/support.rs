@@ -117,3 +117,13 @@ pub fn reads(request: &str, expected: serde_json::Value) -> Request {
 /// A cut value that still fits, in base64, in the one argument the CLI's update
 /// takes it as: Linux caps an argument at 128 KiB.
 pub const LARGE_UPDATE: usize = 80 * 1024;
+
+/// The one commit of `field` carries `stored` bytes.
+pub fn delta_holds(field: &str, stored: usize) -> Actions {
+    let encoded = stored.div_ceil(3) * 4;
+    reads(
+        &format!("query {{ _commits(filter: {{fieldName: {{_eq: \"{field}\"}}}}) {{ delta }} }}"),
+        json!({ "_commits": [{ "delta": m::length(encoded as u64) }] }),
+    )
+    .into()
+}

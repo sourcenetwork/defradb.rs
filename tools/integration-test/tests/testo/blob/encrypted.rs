@@ -3,13 +3,14 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use defra_core::{BlobBody, BlobValue, ListRoot, PieceKey};
-use integration_test::actions::{Actions, AddDoc, NewNode, Restart, UpdateDoc};
-use integration_test::m;
+use integration_test::actions::{AddDoc, NewNode, Restart, UpdateDoc};
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::support::{add, blob_hash, bytes_of, reads, recording, LARGE, LARGE_UPDATE};
+use super::support::{
+    add, blob_hash, bytes_of, delta_holds, reads, recording, LARGE, LARGE_UPDATE,
+};
 
 fn encrypted_doc(encoded: &str) -> AddDoc {
     AddDoc {
@@ -88,16 +89,6 @@ fn an_encrypted_field_and_a_clear_one_report_one_identity() {
         .into(),
     ])
     .execute();
-}
-
-/// The one commit of `field` carries `stored` bytes.
-fn delta_holds(field: &str, stored: usize) -> Actions {
-    let encoded = stored.div_ceil(3) * 4;
-    reads(
-        &format!("query {{ _commits(filter: {{fieldName: {{_eq: \"{field}\"}}}}) {{ delta }} }}"),
-        json!({ "_commits": [{ "delta": m::length(encoded as u64) }] }),
-    )
-    .into()
 }
 
 /// The length shows the value's own key in the encrypted block. The whole read
