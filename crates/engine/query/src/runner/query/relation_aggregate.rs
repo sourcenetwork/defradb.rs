@@ -205,8 +205,13 @@ impl QueryRunner {
                             });
                         if let Some(relation_data) = relation_data {
                             if let JsonValue::Array(items) = relation_data {
-                                let final_items =
-                                    crate::plan::aggregate::select_target_items(items, target);
+                                let average_field =
+                                    field_name.filter(|_| agg_type == AggregateType::Average);
+                                let final_items = crate::plan::aggregate::select_target_items(
+                                    items,
+                                    target,
+                                    average_field,
+                                );
                                 match agg_type {
                                     AggregateType::Count => {
                                         total_count += match target.group_by {

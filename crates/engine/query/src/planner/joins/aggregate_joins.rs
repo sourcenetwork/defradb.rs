@@ -372,9 +372,9 @@ impl Planner {
                     };
 
                     // A condition on a function field the child's read check
-                    // computes has no value at the scan. The aggregate decides
-                    // its whole filter again on the rows it receives, so the
-                    // scan takes only the conditions on stored fields.
+                    // computes has no value at the scan. The aggregate applies
+                    // the full predicate, including AVG's non-null condition,
+                    // before paging the rendered rows.
                     let row_filter = match self.gated_function_fields(&target_collection) {
                         Some(fields) => {
                             crate::runner::plan::split_function_field_filter_parts(

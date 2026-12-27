@@ -618,7 +618,7 @@ impl Planner {
         // must not turn that read back into a scan of every document it owns.
         let point_id = ScanNode::point_id_for(select.doc_ids.as_deref(), select.filter.as_ref());
         let point_read = !select.show_deleted && point_id.is_some();
-        let (index_scan, index_provides_ordering) = if vector_route.is_some() || point_read {
+        let (mut index_scan, index_provides_ordering) = if vector_route.is_some() || point_read {
             (None, false)
         } else if let Some(ref fetcher) = self.fetcher {
             // Only use index if fetcher supports index queries
@@ -641,6 +641,13 @@ impl Planner {
                 .map(|(p, o)| (Some(p), o))
                 .unwrap_or((None, false))
         };
+
+        if deferred_function_filter.is_some() {
+            if let Some(params) = &mut index_scan {
+                params.limit = None;
+                params.offset = 0;
+            }
+        }
 
         // Build the plan tree bottom-up:
         // ScanNode/IndexScanNode -> SelectNode (scalar filter) -> JoinNodes -> SelectNode (complex filter) -> LimitNode

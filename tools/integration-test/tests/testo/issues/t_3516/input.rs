@@ -4,17 +4,17 @@ use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-#[test]
-#[mantra_macros::req_test("defra.query.function.compute")]
-fn a_filter_recheck_never_feeds_a_virtual_value_back_to_the_guest() {
-    // The guest returns 2 if its input carries "f", otherwise 1. Feeding its
-    // first output into a second evaluation would therefore change the filter.
-    let bytes = wat::parse_str(
+pub(super) fn field_probe(field: u8, absent: &str, present: &str) -> Vec<u8> {
+    let absent_len = absent.len();
+    let present_len = present.len();
+    let absent = absent.replace('"', r"\22");
+    let present = present.replace('"', r"\22");
+    wat::parse_str(&format!(
         r#"(module
           (import "lens" "next" (func $next (result i32)))
           (memory (export "memory") 1)
-          (data (i32.const 32) "\01\07\00\00\00{\22f\22:1}")
-          (data (i32.const 64) "\01\07\00\00\00{\22f\22:2}")
+          (data (i32.const 32) "\01\{absent_len:02x}\00\00\00{absent}")
+          (data (i32.const 64) "\01\{present_len:02x}\00\00\00{present}")
           (func (export "alloc") (param i32) (result i32) i32.const 1024)
           (func (export "transform") (result i32)
             (local $p i32) (local $end i32)
@@ -27,15 +27,23 @@ fn a_filter_recheck_never_feeds_a_virtual_value_back_to_the_guest() {
               loop $scan
                 local.get $p i32.const 3 i32.add local.get $end i32.gt_u br_if $done
                 local.get $p i32.load8_u i32.const 34 i32.eq
-                local.get $p i32.const 1 i32.add i32.load8_u i32.const 102 i32.eq i32.and
+                local.get $p i32.const 1 i32.add i32.load8_u i32.const {field} i32.eq i32.and
                 local.get $p i32.const 2 i32.add i32.load8_u i32.const 34 i32.eq i32.and
                 if i32.const 64 return end
                 local.get $p i32.const 1 i32.add local.set $p br $scan
               end
             end
-            i32.const 32))"#,
-    )
-    .unwrap();
+            i32.const 32))"#
+    ))
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.function.compute")]
+fn a_filter_recheck_never_feeds_a_virtual_value_back_to_the_guest() {
+    // The guest returns 2 if its input carries "f", otherwise 1. Feeding its
+    // first output into a second evaluation would therefore change the filter.
+    let bytes = field_probe(b'f', r#"{"f":1}"#, r#"{"f":2}"#);
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("self-input.wasm");
     TestCase {

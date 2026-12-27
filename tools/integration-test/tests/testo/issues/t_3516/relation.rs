@@ -1,8 +1,10 @@
 //! Conditions on a `@policy` collection's function field read through a
 //! relation the request does not select, and aggregates over such a relation.
 
+use integration_test::actions::shared::{Lens, LensModule};
 use integration_test::actions::{
-    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, Request,
+    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddLens, LensFile,
+    Request,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -39,11 +41,28 @@ fn read(seed: u64, request: &str, expected_data: Value) -> Actions {
     .into()
 }
 
-/// Ada and Grace at Penguin, and an author with no name, whose transform
-/// fails. Identity 2 may read Ada alone.
-fn library() -> Vec<Actions> {
+/// Ada and Grace at Penguin. Identity 2 may read Ada alone.
+fn library(score_path: &std::path::Path) -> Vec<Actions> {
     vec![
         super::copy_lens("lens", "displayName", "name"),
+        LensFile {
+            path: score_path.to_string_lossy().into(),
+            contents: Some(super::input::field_probe(b's', "{}", r#"{"score":10}"#)),
+            ..Default::default()
+        }.into(),
+        AddLens {
+            lens: Lens {
+                lenses: Some(vec![LensModule {
+                    path: format!("file://{}", score_path.display()),
+                    arguments: json!({}),
+                }]),
+            },
+            common: Common {
+                capture: captures([("score", "/lensID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }.into(),
         AddDACPolicy {
             policy: "description: test\nname: test\nresources:\n- name: authors\n  permissions:\n  - name: read\n    expr: reader\n  - name: update\n  - name: delete\n  relations:\n  - name: reader\n    types:\n    - actor\n".into(),
             common: Common {
@@ -63,10 +82,12 @@ fn library() -> Vec<Actions> {
                 ),
                 Text::reference("policy"),
                 Text::from(
-                    "\", resource: \"authors\") { name: String @index age: Int publisher: Publisher \
+                    "\", resource: \"authors\") { name: String @index age: Int s: Boolean publisher: Publisher \
                      books: [Book] displayName: String @function(transform: \"",
                 ),
                 Text::reference("lens"),
+                Text::from("\") score: Int @function(transform: \""),
+                Text::reference("score"),
                 Text::from("\") }"),
             ]),
             ..Default::default()
@@ -76,12 +97,12 @@ fn library() -> Vec<Actions> {
         add(
             "Author",
             "ada",
-            json!({ "name": "Ada", "age": 41, "_publisherID": m::r("penguin") }),
+            json!({ "name": "Ada", "age": 41, "s": true, "_publisherID": m::r("penguin") }),
         ),
         add(
             "Author",
             "grace",
-            json!({ "name": "Grace", "age": 7, "_publisherID": m::r("penguin") }),
+            json!({ "name": "Grace", "age": 7, "s": true, "_publisherID": m::r("penguin") }),
         ),
         add("Book", "one", json!({ "title": "One", "_authorID": m::r("ada") })),
         add("Book", "two", json!({ "title": "Two", "_authorID": m::r("grace") })),
@@ -100,8 +121,17 @@ fn library() -> Vec<Actions> {
     ]
 }
 
+fn nameless() -> Actions {
+    add(
+        "Author",
+        "nameless",
+        json!({ "age": 1, "_publisherID": m::r("penguin") }),
+    )
+}
+
 fn execute(id: &'static str, requests: Vec<Actions>) {
-    let mut actions = library();
+    let dir = tempfile::tempdir().unwrap();
+    let mut actions = library(&dir.path().join("score.wasm"));
     actions.extend(requests);
     TestCase {
         id,
@@ -124,6 +154,21 @@ fn a_relation_filter_decides_on_a_policy_collections_computed_value() {
                 1,
                 r#"query { Book(filter: {author: {displayName: {_eq: "Ada"}}}) { title } }"#,
                 json!({ "Book": [{ "title": "One" }] }),
+            ),
+            read(
+                1,
+                r#"query @explain(type: execute) { Book(filter: {author: {displayName: {_eq: "Ada"}}}) { title } }"#,
+                m::explain_target(
+                    "selectNode",
+                    false,
+                    0,
+                    json!({"iterations": 2, "filterMatches": 1}),
+                ),
+            ),
+            read(
+                1,
+                r#"query { Author(filter: {displayName: {_eq: "Grace"}}, order: {name: ASC}, limit: 1) { name displayName } }"#,
+                json!({"Author": [{"name": "Grace", "displayName": "Grace"}]}),
             ),
             read(
                 1,
@@ -169,18 +214,22 @@ fn a_relation_filter_decides_on_a_policy_collections_computed_value() {
                 r#"query { Book(filter: {author: {displayName: {_eq: "Grace"}}}) { title } }"#,
                 json!({ "Book": [] }),
             ),
-            // An author with no name fails the transform. The reader who
-            // cannot see that author is not failed by it.
-            add(
-                "Author",
-                "nameless",
-                json!({ "age": 1, "_publisherID": m::r("penguin") }),
-            ),
+            nameless(),
             add(
                 "Book",
                 "three",
                 json!({ "title": "Three", "_authorID": m::r("nameless") }),
             ),
+            Request {
+                request:
+                    r#"query { Book(filter: {author: {displayName: {_eq: "Ada"}}}) { title } }"#
+                        .into(),
+                expected_data: json!(null),
+                expected_error: Some("function field displayName failed to compute".into()),
+                common: as_identity(1),
+                ..Default::default()
+            }
+            .into(),
             read(
                 2,
                 r#"query { Book(filter: {author: {displayName: {_eq: "Ada"}}}) { title } }"#,
@@ -212,6 +261,22 @@ fn a_relation_aggregate_decides_on_a_policy_collections_computed_value() {
             // The limit counts the documents the filter keeps.
             read(1, first_ada, json!({ "Publisher": [{ "COUNT": 1 }] })),
             read(1, first_grace, json!({ "Publisher": [{ "COUNT": 1 }] })),
+            add(
+                "Author",
+                "unscored",
+                json!({"name": "Aardvark", "_publisherID": m::r("penguin")}),
+            ),
+            read(
+                1,
+                r#"query { Publisher { AVG(authors: {field: score, order: {name: ASC}, limit: 1}) } }"#,
+                json!({"Publisher": [{"AVG": 10}]}),
+            ),
+            read(
+                1,
+                r#"query { Publisher { AVG(authors: {field: score, order: {name: ASC}, offset: 1, limit: 1}) } }"#,
+                json!({"Publisher": [{"AVG": 10}]}),
+            ),
+            nameless(),
             read(
                 2,
                 count,

@@ -329,6 +329,7 @@ impl QueryRunner {
                 .await?;
 
             let mut planner = Planner::new(collections)
+                .with_function_fields(function_fields.clone())
                 .with_query_limits(self.query_limits)
                 .with_fetcher(Arc::new(fetcher_arc))
                 .with_acp(self.acp.clone(), caller_identity.clone())

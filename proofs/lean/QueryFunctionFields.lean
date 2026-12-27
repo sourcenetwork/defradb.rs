@@ -253,4 +253,20 @@ theorem admitted_runs_and_answers (answer : Option Nat) :
   -- Both tests hold, so the run and the answer are the given ones.
   simp [admittedRun]
 
+-- The index may order candidates, but the page belongs to the rows remaining
+-- after the computed predicate, including AVG's non-null condition.
+def computedPage (rows : List (Option Nat)) (keep : Option Nat → Bool)
+    (offset limit : Nat) : List (Option Nat) :=
+  ((rows.filter keep).drop offset).take limit
+
+theorem rejected_prefix_preserves_page (rows : List (Option Nat)) (keep : Option Nat → Bool)
+    (offset limit : Nat) (first : Option Nat) (h : keep first = false) :
+    computedPage (first :: rows) keep offset limit = computedPage rows keep offset limit := by
+  simp [computedPage, h]
+
+theorem null_preserves_average_page (rows : List (Option Nat)) (offset limit : Nat) :
+    computedPage (none :: rows) Option.isSome offset limit =
+      computedPage rows Option.isSome offset limit := by
+  exact rejected_prefix_preserves_page rows Option.isSome offset limit none rfl
+
 end QueryFunctionFields

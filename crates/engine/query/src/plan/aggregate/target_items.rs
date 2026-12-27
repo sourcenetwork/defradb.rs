@@ -9,6 +9,7 @@ use crate::plan::{compare_json_values, resolve_nested_field};
 pub(crate) fn select_target_items<'a>(
     items: &'a [JsonValue],
     target: &AggregateTarget,
+    average_field: Option<&str>,
 ) -> Vec<&'a JsonValue> {
     let mut selected: Vec<&JsonValue> = if let Some(ref filter) = target.filter {
         let field_name = target.field_name.as_deref();
@@ -33,6 +34,10 @@ pub(crate) fn select_target_items<'a>(
     } else {
         items.iter().collect()
     };
+
+    if let Some(field) = average_field {
+        selected.retain(|item| item.get(field).is_some_and(|value| !value.is_null()));
+    }
 
     if let Some(ref order) = target.order {
         if !order.conditions.is_empty() {

@@ -188,6 +188,7 @@ impl QueryRunner {
             let found = self
                 .selected_doc_ids(
                     &mutation.collection_name,
+                    None,
                     filter.clone(),
                     None,
                     false,
