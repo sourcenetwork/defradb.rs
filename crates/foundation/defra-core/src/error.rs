@@ -25,6 +25,10 @@ pub enum Error {
     #[error("{0}")]
     RemoteSigning(String),
 
+    /// A `Range` header no byte range can be read from, as received.
+    #[error("invalid range header: {0}")]
+    RangeHeader(String),
+
     #[error("encode remote signature input: {0}")]
     RemoteSignatureEncode(#[source] serde_json::Error),
 
