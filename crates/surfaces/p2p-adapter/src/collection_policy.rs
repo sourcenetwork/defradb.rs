@@ -30,12 +30,11 @@ impl CollectionReplicationPolicy for DbCollectionReplicationPolicy {
             .map_err(|error| p2p::error::Error::ReceiveGateUnavailable(error.to_string()))
     }
 
-    async fn is_local_collection_version(&self, version_id: &str) -> bool {
+    async fn is_local_collection_version(&self, version_id: &str) -> p2p::error::Result<bool> {
         self.db
             .get_collection_by_version_id_full(version_id)
             .await
-            .ok()
-            .flatten()
-            .is_some_and(|collection| collection.schema().is_local)
+            .map(|collection| collection.is_some_and(|collection| collection.schema().is_local))
+            .map_err(|error| p2p::error::Error::ReceiveGateUnavailable(error.to_string()))
     }
 }

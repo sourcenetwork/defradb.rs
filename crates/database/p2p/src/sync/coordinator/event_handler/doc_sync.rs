@@ -102,6 +102,7 @@ impl SyncCoordinator {
             if self
                 .collection_version_is_local(&collection_version_id)
                 .await
+                .unwrap_or(true)
             {
                 tracing::debug!(
                     peer_id = %peer_id,

@@ -1364,11 +1364,17 @@ impl SyncCoordinator {
         self.manager.collection_is_local(collection_id).await
     }
 
-    pub(super) async fn collection_version_is_local(&self, version_id: &str) -> bool {
+    pub(super) async fn collection_version_is_local(
+        &self,
+        version_id: &str,
+    ) -> crate::error::Result<bool> {
         self.manager.collection_version_is_local(version_id).await
     }
 
-    pub(super) async fn block_is_local_collection(&self, data: &[u8]) -> bool {
+    pub(super) async fn block_is_local_collection(
+        &self,
+        data: &[u8],
+    ) -> crate::error::Result<bool> {
         self.manager.block_is_local_collection(data).await
     }
 

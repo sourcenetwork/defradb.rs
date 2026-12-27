@@ -99,11 +99,15 @@ pub(crate) async fn collection_id_of_root(
     let mut found = None;
     while let Some(pair) = mappings.next().await.map_err(Error::Storage)? {
         if pair.value[..] == *wanted.as_bytes() {
-            found = pair
+            let id = pair
                 .key
                 .strip_prefix(prefix.as_slice())
-                .and_then(|id| std::str::from_utf8(id).ok())
-                .map(str::to_string);
+                .ok_or_else(|| Error::Other("invalid collection short ID key".into()))?;
+            found = Some(
+                std::str::from_utf8(id)
+                    .map_err(|error| Error::Other(format!("invalid collection ID: {error}")))?
+                    .to_owned(),
+            );
             break;
         }
     }

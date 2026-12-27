@@ -40,38 +40,44 @@ impl SyncManager {
         }
     }
 
-    pub(crate) async fn collection_version_is_local(&self, version_id: &str) -> bool {
+    pub(crate) async fn collection_version_is_local(
+        &self,
+        version_id: &str,
+    ) -> crate::error::Result<bool> {
         match self.collection_policy.get() {
             Some(policy) => policy.is_local_collection_version(version_id).await,
-            None => false,
+            None => Ok(false),
         }
     }
 
-    pub(crate) async fn block_is_local_collection(&self, data: &[u8]) -> bool {
+    pub(crate) async fn block_is_local_collection(
+        &self,
+        data: &[u8],
+    ) -> crate::error::Result<bool> {
         let Ok(block) = Block::from_dag_cbor(data) else {
-            return false;
+            return Ok(false);
         };
         if matches!(
             &block.delta,
             CrdtDelta::CollectionDefinition(payload) if payload.is_local
         ) {
-            return true;
+            return Ok(true);
         }
         if let Some(version_id) = block.delta.collection_version_id() {
-            if self.collection_version_is_local(version_id).await {
-                return true;
+            if self.collection_version_is_local(version_id).await? {
+                return Ok(true);
             }
         }
         if matches!(&block.delta, CrdtDelta::CollectionDefinition(_)) {
             if let Some(heads) = &block.heads {
                 for head in heads {
-                    if self.collection_version_is_local(&head.to_string()).await {
-                        return true;
+                    if self.collection_version_is_local(&head.to_string()).await? {
+                        return Ok(true);
                     }
                 }
             }
         }
-        false
+        Ok(false)
     }
 }
 
@@ -112,7 +118,7 @@ pub(super) async fn gate_arrival(
     message: &PushLogBroadcast,
 ) -> crate::error::Result<bool> {
     if manager.collection_is_local(&message.collection_id).await?
-        || manager.block_is_local_collection(&message.block).await
+        || manager.block_is_local_collection(&message.block).await?
     {
         tracing::debug!(
             doc_id = %message.doc_id,
@@ -191,7 +197,7 @@ impl SyncCoordinator {
     ) -> crate::error::Result<bool> {
         let mut local = RapidHashSet::new();
         for (index, (cid, data)) in blocks.iter().enumerate() {
-            if self.manager.block_is_local_collection(data).await {
+            if self.manager.block_is_local_collection(data).await? {
                 local.insert(*cid);
             }
             if (index + 1) % CAR_CHECK_PAGE == 0 {

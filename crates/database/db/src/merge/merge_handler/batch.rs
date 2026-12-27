@@ -625,11 +625,7 @@ impl DbMergeHandler {
             ));
         }
         if let Some(collection_id) = metadata.collection_id {
-            if self
-                .db
-                .find_collection_by_id(collection_id)?
-                .is_some_and(|collection| collection.schema().is_local)
-            {
+            if self.db.is_local_collection(collection_id).await? {
                 return Ok(MergeOutcome::terminal_skip(
                     "local-only collections are not replicated",
                 ));

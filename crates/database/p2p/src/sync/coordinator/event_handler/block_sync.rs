@@ -78,7 +78,7 @@ impl SyncCoordinator {
         cid: Cid,
         data: Vec<u8>,
     ) -> Result<()> {
-        if self.block_is_local_collection(&data).await {
+        if self.block_is_local_collection(&data).await? {
             tracing::debug!(cid = %cid, "Rejecting local-only collection block from block sync");
             self.manager.diagnostics.record_receive_gate_refusal();
             return Ok(());

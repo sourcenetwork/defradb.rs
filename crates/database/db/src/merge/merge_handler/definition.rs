@@ -93,12 +93,7 @@ impl DbMergeHandler {
             }
         };
 
-        if self
-            .db
-            .find_collection_by_id(&collection_id)
-            .ok()
-            .flatten()
-            .is_some_and(|collection| collection.schema().is_local)
+        if self.db.is_local_collection(&collection_id).await?
             || previous.as_ref().is_some_and(|previous| previous.is_local)
         {
             return Ok(MergeOutcome::terminal_skip(

@@ -47,7 +47,21 @@ impl SyncCoordinator {
         request: crate::message::BranchableSyncRequest,
         token: Option<DynResponseToken>,
     ) -> Result<()> {
-        if self.collection_is_local(&request.collection_id).await? {
+        let local = match self.collection_is_local(&request.collection_id).await {
+            Ok(local) => local,
+            Err(error) => {
+                return Err(self
+                    .reject_branchable_sync(
+                        &request.message_id,
+                        &request.collection_id,
+                        token,
+                        "collection catalog unavailable",
+                        error,
+                    )
+                    .await);
+            }
+        };
+        if local {
             tracing::debug!(
                 peer_id = %peer_id,
                 collection_id = %request.collection_id,

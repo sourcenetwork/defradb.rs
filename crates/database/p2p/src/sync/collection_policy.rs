@@ -19,7 +19,7 @@ pub trait CollectionReplicationPolicy: defra_core::thread_bounds::MaybeSendSync 
     async fn is_local_collection(&self, collection_id: &str) -> Result<bool>;
 
     /// Whether the collection version identified by `version_id` is local-only.
-    async fn is_local_collection_version(&self, version_id: &str) -> bool;
+    async fn is_local_collection_version(&self, version_id: &str) -> Result<bool>;
 }
 
 /// Policy shared by every sync path in one coordinator.

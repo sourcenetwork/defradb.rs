@@ -80,7 +80,14 @@ impl ReceiveGate for DbReceiveGate {
         }
         let collection = match self.db.find_collection_by_id(collection_id) {
             Ok(Some(collection)) => collection,
-            Ok(None) => return Ok(true),
+            Ok(None) => {
+                return self
+                    .db
+                    .is_local_collection(collection_id)
+                    .await
+                    .map(|local| !local)
+                    .map_err(|error| P2PError::ReceiveGateUnavailable(error.to_string()));
+            }
             Err(error) => return Err(P2PError::ReceiveGateUnavailable(error.to_string())),
         };
         if collection.schema().is_local {

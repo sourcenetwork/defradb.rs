@@ -151,3 +151,81 @@ fn a_deactivated_local_collection_answers_a_peer_with_no_heads() {
         }
     });
 }
+
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn doc_sync_hides_local_chunks_and_uncached_heads() {
+    run(async {
+        for (local, uncached) in [(true, false), (true, true), (false, false)] {
+            let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+            let directive = if local { "@local" } else { "" };
+            db.add_collection(
+                &RequestContext::default(),
+                &format!("type Article {directive} {{ body: String @chunk(maxChars: 64) }}"),
+            )
+            .await
+            .unwrap();
+            let mut doc =
+                Document::new(db.get_collection("Article").unwrap().unwrap().schema_arc());
+            doc.set("body", "A long article with several chunks. ".repeat(10))
+                .unwrap();
+            let created = AutoCommitMutator::new(db.clone())
+                .create("Article", doc)
+                .await
+                .unwrap();
+            assert!(!created.derived.is_empty());
+            let db = if uncached {
+                Arc::new(DB::from_arc(db.store().clone()).unwrap())
+            } else {
+                db
+            };
+            let source = peer(db, AccessMode::Open, Arc::new(events::NoOpBus::new())).await;
+            let config = defra_pinc::PincEndpointConfig::new(
+                defra_pinc::generate_seed().unwrap(),
+                "127.0.0.1:0".parse().unwrap(),
+            );
+            let (requester, mut responses, _, task) =
+                defra_pinc::spawn_endpoint(config, edge::testing::edge())
+                    .await
+                    .unwrap();
+            let provider = source.transport.local_peer_id().clone();
+            requester
+                .dial(
+                    &provider,
+                    source.transport.listen_addresses().await.unwrap(),
+                )
+                .await
+                .unwrap();
+            for paging in [false, true] {
+                let mut request =
+                    p2p::message::DocSyncRequest::new(vec![created.doc_id.to_string()]);
+                request.paging = paging;
+                requester
+                    .send_doc_sync_request(&provider, request)
+                    .await
+                    .unwrap();
+                let reply = p2p::rt::time::timeout(DEADLINE, async {
+                    loop {
+                        if let TransportEvent::DocSyncReply { reply, .. } =
+                            responses.recv().await.unwrap()
+                        {
+                            break reply;
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+                assert!(reply.err_message.is_none(), "{reply:?}");
+                if local {
+                    assert!(reply.results.is_empty(), "{reply:?}");
+                    assert!(reply.next_after.is_none());
+                } else {
+                    assert!(reply.results.len() > 1, "{reply:?}");
+                }
+            }
+            requester.shutdown().await.unwrap();
+            task.await.unwrap();
+            source.shutdown.shutdown().await;
+        }
+    });
+}

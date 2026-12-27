@@ -722,5 +722,13 @@ fn replay_error_is_retryable(error: &Error) -> bool {
             | Error::PushLogInFlight { .. }
             | Error::PushLogNotDurable { .. }
             | Error::PendingDagLookupInconclusive
+            | Error::ReceiveGateUnavailable(_)
     )
+}
+
+#[test]
+fn a_catalog_read_failure_keeps_the_parked_hint_retryable() {
+    assert!(replay_error_is_retryable(&Error::ReceiveGateUnavailable(
+        "catalog read failed".into(),
+    )));
 }
