@@ -325,7 +325,7 @@ pub fn project_blob_partial(
         Err(error) => return refuse(error),
     };
     if let Some((start, end)) = span {
-        match held_bytes(source, read, size, start, end) {
+        match held_bytes(source, read, start, end) {
             Ok(bytes) => {
                 obj.insert("bytes".to_string(), bytes);
             }
@@ -345,14 +345,13 @@ pub fn project_blob(value: &JsonValue, read: &BlobRead) -> Result<JsonValue> {
 fn held_bytes(
     source: &serde_json::Map<String, JsonValue>,
     read: &BlobRead,
-    size: u64,
     start: u64,
     end: u64,
 ) -> std::result::Result<JsonValue, BlobRefusal> {
     let in_pieces = || BlobRefusal::BytesInPieces {
         field: read.label.clone(),
     };
-    if size == 0 {
+    if start >= end {
         return Ok(JsonValue::String(String::new()));
     }
     if let Some(encoded) = source.get("bytes").and_then(JsonValue::as_str) {

@@ -209,12 +209,17 @@ fn a_cut_value_costs_one_commit_a_mebibyte() {
         for (title, len, mask) in [
             ("one", INLINE_LIMIT + 1, 1u8),
             ("two", LARGE, 2),
-            ("three", MIB, 3),
+            ("three", MIB - 4096, 3),
         ] {
             let data: Vec<u8> = bytes(len).iter().map(|byte| byte ^ mask).collect();
             let large = commits_to_create(&db, title, &data).await;
             assert_eq!(large, short + 1, "{len} bytes");
         }
+
+        // The pieces fill the first commit, so the list has one of its own.
+        let full: Vec<u8> = bytes(MIB).iter().map(|byte| byte ^ 5).collect();
+        let large = commits_to_create(&db, "full", &full).await;
+        assert_eq!(large, short + 2);
 
         // Pieces rarely fill a commit exactly, so a long value may need a few more.
         let long: Vec<u8> = bytes(4 * MIB).iter().map(|byte| byte ^ 4).collect();
