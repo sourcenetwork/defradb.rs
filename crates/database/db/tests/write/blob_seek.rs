@@ -28,10 +28,14 @@ async fn without_pieces(ahead: usize) -> (Arc<DB>, BlobSeekReader, Vec<u8>) {
     (db, reader, plain)
 }
 
+trait Count: Fn() -> usize {}
+
+impl<F> Count for F where F: Fn() -> usize {}
+
 /// Waits until `count` answers `wanted`, and a little longer for it to go past.
 fn settles_at<F>(wanted: usize, count: F)
 where
-    F: Fn() -> usize,
+    F: Count,
 {
     let deadline = Instant::now() + Duration::from_secs(20);
     while count() < wanted && Instant::now() < deadline {
