@@ -686,7 +686,9 @@ impl DbTxn {
         let txn = BasicTxn::new(&**store, id, true)
             .await
             .map_err(Error::from)?;
-        Ok(Some(Self::of_database(txn, self.vector_codes.clone())))
+        Ok(Some(
+            Self::of_database(txn, self.vector_codes.clone()).on_store(Arc::clone(store)),
+        ))
     }
 
     /// The bytes of a Blob value one document holds, through this transaction.

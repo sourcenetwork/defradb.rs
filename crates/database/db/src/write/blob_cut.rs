@@ -354,8 +354,7 @@ pub(crate) async fn sealed_on_update(
 }
 
 /// [`sealed_on_update`] for a write with no transaction yet: the heads are read
-/// at one snapshot of its own. A document not found gives no sealed fields; the
-/// write itself reports it.
+/// at one snapshot of its own.
 pub(crate) async fn sealed_on_stored_update(
     db: &DB,
     collection: &Collection,
@@ -442,7 +441,7 @@ async fn cut(
     bytes: &[u8],
 ) -> query::error::Result<pieces::ListRoot> {
     let mut writer =
-        BlobWriter::new(db.piece_store().clone(), sizes(settings)?).map_err(cut_error)?;
+        BlobWriter::in_memory(db.piece_store().clone(), sizes(settings)?).map_err(cut_error)?;
     writer.write(bytes).await.map_err(cut_error)?;
     Ok(writer.finish().await.map_err(cut_error)?.root)
 }

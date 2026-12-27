@@ -376,6 +376,7 @@ testo blob::pieces::a_value_at_the_inline_limit_and_one_byte_over_read_the_same_
 testo blob::pieces::a_value_at_the_inline_limit_is_in_its_block_and_one_byte_more_is_not
 testo blob::pieces::a_large_value_reads_through_a_related_record_a_group_and_a_view
 testo blob::pieces::an_update_from_a_large_value_to_another_reads_the_new_one
+testo blob::pieces::a_write_answers_the_bytes_of_a_large_value
 testo blob::pieces::equal_large_values_in_fields_cut_differently_report_one_identity
 testo blob::pieces::a_large_value_survives_a_restart
 testo blob::encrypted::an_encrypted_large_value_reads_back_whole_and_by_range
