@@ -385,8 +385,9 @@ pub struct DB {
     store: Arc<DynStore>,
     /// Pieces and lists, over the same store.
     piece_store: storage::stores::piece_store::PieceStore,
-    /// Blob values arriving in parts.
-    blob_uploads: crate::write::blob_upload::BlobUploads,
+    /// Blob values arriving in parts. Boxed: a node build copies this struct on
+    /// a deep stack, and the map inside pads its fields to cache lines.
+    blob_uploads: Box<crate::write::blob_upload::BlobUploads>,
     /// Options for this database instance.
     options: DbOptions,
     /// Counter for generating unique transaction IDs.
