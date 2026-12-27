@@ -65,7 +65,6 @@ pub(crate) async fn cut_blobs(
     sealed: &RapidHashSet<String>,
     systemstore: Option<&datastore::NamespaceView>,
 ) -> query::error::Result<()> {
-    let mut replaced = false;
     for field in collection
         .schema()
         .fields
@@ -123,7 +122,6 @@ pub(crate) async fn cut_blobs(
                         }
                     }
                 };
-                replaced = true;
                 let (body, root) = seal_and_cut(db, field.pieces.as_ref(), &bytes).await?;
                 (body, Some(root))
             }
@@ -136,19 +134,18 @@ pub(crate) async fn cut_blobs(
         }
         doc.set(field.name.clone(), NormalValue::Blob(value))?;
     }
-    if replaced {
-        let named: Vec<pieces::ListRoot> = collection
-            .schema()
-            .fields
-            .iter()
-            .filter(|field| field.kind.is_blob())
-            .filter_map(|field| match doc.get(&field.name) {
-                Some(NormalValue::Blob(blob)) => blob.pieces_root(),
-                _ => None,
-            })
-            .collect();
-        doc.retain_cuts(&named);
-    }
+    // A document written before still remembers what that write cut.
+    let named: Vec<pieces::ListRoot> = collection
+        .schema()
+        .fields
+        .iter()
+        .filter(|field| field.kind.is_blob())
+        .filter_map(|field| match doc.get(&field.name) {
+            Some(NormalValue::Blob(blob)) => blob.pieces_root(),
+            _ => None,
+        })
+        .collect();
+    doc.retain_cuts(&named);
     Ok(())
 }
 

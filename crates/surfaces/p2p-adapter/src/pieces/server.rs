@@ -47,6 +47,21 @@ impl PieceServer {
             want,
             field,
         } = request;
+        let classifier = Arc::clone(&self.classifier);
+        let indexed = workers::run_on(
+            self.db.pool(),
+            workers::Target::LeastLoaded,
+            move || async move { classifier.classify_indexed(&block).await },
+        )
+        .await;
+        // Refuse from the index where it can tell, so a refusal reads no block.
+        let mut allowed = None;
+        if let Ok(Some(BlockClass::Data(meta))) = indexed {
+            if !self.allows(peer, &doc_id, &meta).await {
+                return refused(&doc_id);
+            }
+            allowed = Some(meta);
+        }
         let pool_db = Arc::clone(&self.db);
         let classifier = Arc::clone(&self.classifier);
         let loaded = workers::run_on(
@@ -70,37 +85,14 @@ impl PieceServer {
         let Ok(Some((meta, data))) = loaded else {
             return refused(&doc_id);
         };
-        if !meta.doc_ids.contains(&doc_id) {
+        // The index names no single collection for a block another collection's
+        // document also claims; the block itself does.
+        if allowed.as_ref() != Some(&meta) && !self.allows(peer, &doc_id, &meta).await {
             return refused(&doc_id);
         }
-        let Some(registry) = self.replicators.get() else {
-            return refused(&doc_id);
-        };
         let Some(merges) = self.merges.get() else {
             return refused(&doc_id);
         };
-        let Some(serve) = self.serve.get() else {
-            return refused(&doc_id);
-        };
-        let full_replicator = registry.is_replicator(&meta.collection_id, peer.as_str())
-            && !registry.is_filtered_replicator(&meta.collection_id, peer.as_str());
-        let allowed = if full_replicator {
-            true
-        } else {
-            let identity = match serve.resolver.resolve(peer).await {
-                Some(did) => Identity::Authenticated(did),
-                None => Identity::Anonymous,
-            };
-            // The gate allows a block readable through any of its documents.
-            let narrowed = BlockAcpMeta {
-                doc_ids: vec![doc_id.clone()],
-                ..meta
-            };
-            serve.gate.may_read(&identity, &narrowed).await
-        };
-        if !allowed {
-            return refused(&doc_id);
-        }
         let pool_db = Arc::clone(&self.db);
         let merges = Arc::clone(merges);
         let served =
@@ -119,6 +111,29 @@ impl PieceServer {
                 PieceReply::Missing
             }
         }
+    }
+
+    /// Whether `peer` may read `doc_id` through the block `meta` describes.
+    async fn allows(&self, peer: &PeerId, doc_id: &str, meta: &BlockAcpMeta) -> bool {
+        if !meta.doc_ids.iter().any(|id| id == doc_id) {
+            return false;
+        }
+        let (Some(registry), Some(serve)) = (self.replicators.get(), self.serve.get()) else {
+            return false;
+        };
+        if registry.is_full_replicator(&meta.collection_id, peer.as_str()) {
+            return true;
+        }
+        let identity = match serve.resolver.resolve(peer).await {
+            Some(did) => Identity::Authenticated(did),
+            None => Identity::Anonymous,
+        };
+        // The gate allows a block readable through any of its documents.
+        let narrowed = BlockAcpMeta {
+            doc_ids: vec![doc_id.to_owned()],
+            ..meta.clone()
+        };
+        serve.gate.may_read(&identity, &narrowed).await
     }
 }
 

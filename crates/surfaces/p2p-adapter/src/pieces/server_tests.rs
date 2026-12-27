@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use acp::Identity;
@@ -6,7 +7,10 @@ use db::{AutoCommitMutator, DB};
 use defra_core::encryption::EncryptionConfig;
 use defra_core::{BlobValue, CrdtDelta, ListRoot, RequestContext};
 use document::{Document, NormalValue};
-use p2p::access::{BlockAcpMeta, BlockReadGate, LateBoundServeAcp, ReplicatorRegistry, ServeAcp};
+use p2p::access::{
+    BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate, LateBoundServeAcp,
+    ReplicatorRegistry, ServeAcp,
+};
 use p2p::peer_identity::PeerIdentityResolver;
 use p2p::transport::PeerId;
 use p2p::{ReplicationFilter, ReplicationFilters, ReplicatorInfo};
@@ -163,10 +167,30 @@ impl PeerIdentityResolver for FixedResolver {
     }
 }
 
+/// The node's own classifier, counting the blocks it was handed.
+struct CountingClassifier {
+    inner: Arc<dyn BlockClassifier>,
+    blocks: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl BlockClassifier for CountingClassifier {
+    async fn classify(&self, cid: &cid::Cid, data: &[u8]) -> BlockClass {
+        self.blocks.fetch_add(1, Ordering::Relaxed);
+        self.inner.classify(cid, data).await
+    }
+
+    async fn classify_indexed(&self, cid: &cid::Cid) -> Option<BlockClass> {
+        self.inner.classify_indexed(cid).await
+    }
+}
+
 pub(crate) struct Harness {
     pub(crate) db: Arc<DB>,
     pub(crate) gate: Arc<RecordingGate>,
     pub(crate) server: PieceServer,
+    /// How many blocks the server read to answer.
+    blocks_read: Arc<AtomicUsize>,
 }
 
 async fn harness(resolver: Option<&str>, replicator: Option<ReplicatorInfo>) -> Harness {
@@ -179,7 +203,11 @@ pub(crate) async fn harness_with(
     replicator: Option<ReplicatorInfo>,
 ) -> Harness {
     let (db, blocks) = node(sdl).await;
-    let classifier = DbBlockClassifier::new_arc(Arc::clone(&db));
+    let blocks_read = Arc::new(AtomicUsize::new(0));
+    let classifier = Arc::new(CountingClassifier {
+        inner: DbBlockClassifier::new_arc(Arc::clone(&db)),
+        blocks: blocks_read.clone(),
+    });
     let gate = Arc::new(RecordingGate::default());
     let serve = Arc::new(LateBoundServeAcp::new());
     serve.set(ServeAcp {
@@ -199,7 +227,12 @@ pub(crate) async fn harness_with(
         .set(Arc::new(db::merge::DbMergeHandler::new(db.clone(), blocks)))
         .is_ok());
     let server = PieceServer::new(db.clone(), classifier, serve, replicators, merges);
-    Harness { db, gate, server }
+    Harness {
+        db,
+        gate,
+        server,
+        blocks_read,
+    }
 }
 
 async fn reader_harness() -> Harness {
@@ -289,6 +322,11 @@ async fn a_peer_without_access_is_refused_with_the_same_text() {
         )
         .await;
     assert_eq!(unknown_doc, refused_text("no-such-doc"));
+    assert_eq!(
+        h.blocks_read.load(Ordering::Relaxed),
+        0,
+        "a refusal reads no block"
+    );
 
     let missing_block = defra_core::block::generate_cid_from_bytes(b"not a stored block").unwrap();
     let unknown_block = h
