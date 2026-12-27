@@ -412,7 +412,69 @@ impl<S> ClientPortalStore for Connection<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_frame_length, MAX_FRAME_BYTES};
+    use std::time::Duration;
+
+    use nuclei::io::AsyncWriteExt;
+    use nuclei::net::{TcpListener, TcpStream};
+    use nuclei::time::timeout;
+    use pgwire::api::{ClientInfo, PgWireConnectionState};
+    use pgwire::messages::PgWireFrontendMessage;
+
+    use super::{check_frame_length, Connection, MAX_FRAME_BYTES, READ_CHUNK};
+
+    /// A read asks the socket for no more than the budget has room for, so
+    /// the bytes pipelined behind a frame that exactly fills it stay in the
+    /// socket instead of growing the buffer past 16 MiB.
+    #[test]
+    #[mantra_macros::req_test("defra.pgwire.frame.budget")]
+    fn a_read_never_buffers_past_the_frame_budget() {
+        let edge = edge::testing::edge();
+        edge.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.get_ref().local_addr().unwrap();
+            let client = TcpStream::connect(address).await.unwrap();
+            let (socket, peer) = listener.accept().await.unwrap();
+            let mut connection = Connection::<()>::new(socket, peer);
+            connection.set_state(PgWireConnectionState::ReadyForQuery);
+
+            // The Sync offsets the reads from the frame's end, so one read
+            // would straddle the Query and the Syncs behind it.
+            let sync = [b'S', 0, 0, 0, 4];
+            let mut bytes = sync.to_vec();
+            bytes.push(b'Q');
+            bytes.extend_from_slice(&(MAX_FRAME_BYTES as u32 - 1).to_be_bytes());
+            bytes.resize(sync.len() + MAX_FRAME_BYTES, b'a');
+            *bytes.last_mut().unwrap() = 0;
+            for _ in 0..READ_CHUNK {
+                bytes.extend_from_slice(&sync);
+            }
+            let sender = edge
+                .spawn(async move {
+                    let mut client = client;
+                    client.write_all(&bytes).await.unwrap();
+                    client.flush().await.unwrap();
+                    client
+                })
+                .within(Duration::MAX);
+
+            let limit = Duration::from_secs(30);
+            let next = timeout(limit, connection.next()).await.unwrap();
+            assert!(matches!(next, Some(Ok(PgWireFrontendMessage::Sync(_)))));
+            let next = timeout(limit, connection.next()).await.unwrap();
+            assert!(matches!(next, Some(Ok(PgWireFrontendMessage::Query(_)))));
+            assert!(
+                connection.read.is_empty(),
+                "{} bytes buffered behind a frame that fills the budget",
+                connection.read.len()
+            );
+            for _ in 0..READ_CHUNK {
+                let next = timeout(limit, connection.next()).await.unwrap();
+                assert!(matches!(next, Some(Ok(PgWireFrontendMessage::Sync(_)))));
+            }
+            let _client = timeout(limit, sender).await.unwrap().unwrap();
+        })
+        .unwrap();
+    }
 
     #[test]
     #[mantra_macros::req_test("defra.pgwire.frame.budget")]

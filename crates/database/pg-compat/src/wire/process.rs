@@ -262,8 +262,9 @@ where
 
 /// Upgrades an SSLRequest to TLS and refuses GSS encryption requests. The
 /// first packet that is neither (the startup, or a cancel request) stays
-/// unread. `None` when the client closed the connection or TLS is required
-/// and the client tried to continue in plaintext.
+/// unread. `None` when the client closed the connection, sent a packet too
+/// short or too large to be one (answered with a fatal error), or TLS is
+/// required and the client tried to continue in plaintext.
 async fn negotiate_tls<S, E>(
     mut connection: Connection<S>,
     tls: Option<&TlsAcceptor>,
