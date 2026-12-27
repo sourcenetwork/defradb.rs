@@ -70,9 +70,9 @@ No selected `bytes` field answers more than the node's cap of value bytes, 10485
 # `defra.blob.write.base64`: A base64 write takes its bytes and refuses invalid base64
 
 - **Parents:** ["defra.blob.write"]
-- **Scenarios:** ["blob::value::a_mutation_writes_base64_bytes_and_answers_the_blob_object", "blob::value::base64_that_does_not_decode_is_refused", "blob::write::a_create_answers_the_blob_object_the_query_reads_back", "blob::write::base64_that_does_not_decode_is_refused_and_writes_nothing"]
+- **Scenarios:** ["blob::value::a_mutation_writes_base64_bytes_and_answers_the_blob_object", "blob::value::base64_that_does_not_decode_is_refused", "blob::write::a_create_answers_the_blob_object_the_query_reads_back", "blob::write::base64_that_does_not_decode_is_refused_and_writes_nothing", "blob::pieces::a_write_answers_the_bytes_of_a_large_value"]
 
-A base64 write takes the decoded bytes as the value: `mutation { add_Recording(input: {title: "talk", audio: "aGVsbG8="}) { audio { hash size bytes } } }` answers `{"audio": {"hash": "bafkr4i...", "size": 5, "bytes": "aGVsbG8="}}`. Base64 that does not decode fails with `invalid base64 in Blob value. Field: Recording.audio`.
+A base64 write takes the decoded bytes as the value: `mutation { add_Recording(input: {title: "talk", audio: "aGVsbG8="}) { audio { hash size bytes } } }` answers `{"audio": {"hash": "bafkr4i...", "size": 5, "bytes": "aGVsbG8="}}`. A write that selects `bytes` answers them for a value held in pieces too, whether it wrote that value or left it as it was. Base64 that does not decode fails with `invalid base64 in Blob value. Field: Recording.audio`.
 
 # `defra.blob.write.update`: A new hash is a normal field update
 

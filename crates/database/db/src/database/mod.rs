@@ -1112,7 +1112,7 @@ impl DB {
         let basic_txn = BasicTxn::new(&*self.store, id, readonly)
             .await
             .map_err(Error::from)?;
-        Ok(self.new_db_txn(basic_txn).on_store(Arc::clone(&self.store)))
+        Ok(self.new_db_txn(basic_txn))
     }
 
     /// Wait until what begins now may begin.
@@ -1189,6 +1189,7 @@ impl DB {
     pub(crate) fn new_db_txn(&self, mut basic_txn: BasicTxn) -> DbTxn {
         self.txn_bindings().install(&mut basic_txn);
         DbTxn::of_database(basic_txn, self.vector_codes.clone())
+            .on_store(Arc::clone(&self.store))
             .with_shared_collections(Arc::clone(&self.collections))
             .with_owed_requests(self.owed.requests.clone())
     }

@@ -249,6 +249,44 @@ fn an_update_from_a_large_value_to_another_reads_the_new_one() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.blob.write.base64")]
+fn a_write_answers_the_bytes_of_a_large_value() {
+    let first = bytes_of(LARGE);
+    let second: Vec<u8> = (0..LARGE_UPDATE).map(|i| ((i * 7) % 251) as u8).collect();
+    let answer = |value: &[u8]| {
+        json!({
+            "hash": blob_hash(value), "size": value.len(), "bytes": STANDARD.encode(value)
+        })
+    };
+    TestCase::from_actions(vec![
+        add(recording(None)),
+        reads(
+            &format!(
+                r#"mutation {{ add_Recording(input: {{title: "talk", audio: "{}"}}) {{ audio {{ hash size bytes }} }} }}"#,
+                STANDARD.encode(&first)
+            ),
+            json!({ "add_Recording": [{ "audio": answer(&first) }] }),
+        )
+        .into(),
+        reads(
+            &format!(
+                r#"mutation {{ update_Recording(filter: {{title: {{_eq: "talk"}}}}, input: {{audio: "{}"}}) {{ audio {{ hash size bytes }} }} }}"#,
+                STANDARD.encode(&second)
+            ),
+            json!({ "update_Recording": [{ "audio": answer(&second) }] }),
+        )
+        .into(),
+        // The value stays as it is, so its bytes come from the store.
+        reads(
+            r#"mutation { update_Recording(filter: {title: {_eq: "talk"}}, input: {title: "speech"}) { audio { hash size bytes } } }"#,
+            json!({ "update_Recording": [{ "audio": answer(&second) }] }),
+        )
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.blob.identity.stored")]
 fn equal_large_values_in_fields_cut_differently_report_one_identity() {
     let value = bytes_of(LARGE);
