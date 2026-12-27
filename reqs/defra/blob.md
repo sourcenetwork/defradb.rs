@@ -54,6 +54,13 @@ No selected `bytes` field answers more than the node's cap of value bytes, 10485
 
 `bytes(offset: <byte>, length: <bytes>)` answers the base64 of that slice of the value, caps and all: on a 4 GiB value, `query { Recording { audio { bytes(offset: 1048576, length: 1024) } } }` answers the base64 of bytes 1048576 to 1049599, with no refusal under the cap. `offset` counts from the value's first byte, and a `length` past the value's end is served to the end, as a byte range is. An `offset` at or past `size` fails with `bytes offset is past the end. Field: Recording.audio, Offset: 4294967296, Size: 4294967296`, and a negative `offset` or `length` is refused as `bytes offset must not be negative. Field: Recording.audio, Offset: -1`, or with `length` and `Length` in that place.
 
+# `defra.blob.read.version`: A read at an older commit answers the selection
+
+- **Parents:** ["defra.blob.read"]
+- **Scenarios:** ["blob::version::an_older_commit_answers_only_what_was_selected", "blob::version::an_older_commit_keeps_the_cap_on_bytes", "blob::version::a_related_document_at_an_older_commit_answers_its_blob"]
+
+`query { Recording(cid: "<commit>") { audio { size } } }` answers the value the document held at that commit and only the members selected, `{"audio": {"size": 5}}`, with the slices, the cap and the refusals of a read of the current document. The same holds for a Blob field of a related document read at that commit.
+
 # `defra.blob.write`: A write takes base64 or an uploaded `{hash, size}`
 
 - **Parents:** ["defra.blob"]
