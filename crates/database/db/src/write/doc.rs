@@ -387,7 +387,8 @@ impl DocMutator for DbDocMutator {
         let inputs = Some(&self.prepared_inputs);
         pipeline::embed(&self.db, &collection, &mut doc, inputs).await?;
         let sealed = crate::write::blob_cut::sealed_on_create(&collection, &doc, context);
-        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;
+        let seals = crate::write::blob_cut::Seals::of(Some(&self.prepared_inputs), ordinal);
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals).await?;
         // The short ID comes from the memo, so a statement run again keeps
         // it. Keys are never minted here: the builder asks the memo for them.
         let identity = self.create_identity(&collection, ordinal).await?;
@@ -604,7 +605,8 @@ impl DocMutator for DbDocMutator {
             &modified_fields,
         )
         .await?;
-        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed).await?;
+        let seals = crate::write::blob_cut::Seals::of(Some(&self.prepared_inputs), 0);
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals).await?;
         let doc_id_text = canonical_doc_id.to_string();
         let target = update_pipeline::Target {
             collection_name,
