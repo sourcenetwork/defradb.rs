@@ -7,11 +7,15 @@ A PostgreSQL aggregate query without `GROUP BY` evaluates `HAVING` over its comp
 
 COUNT(*) counts rows; COUNT(expression) counts non-null results; DISTINCT counts different non-null results. SUM, AVG, MIN and MAX consume the selected non-null values and return null on empty input. FILTER selects rows before aggregating. Supported arithmetic, CASE and scalar expressions retain their arguments rather than becoming COUNT(*). GROUP BY accepts input expressions, output aliases and positional references. HAVING runs after complete grouping and before ORDER BY, OFFSET and LIMIT. Grouped output labels do not change group identity or shadow aggregate values. `1` and `1.0` are one group and one DISTINCT value, and a grouped column keeps its type: grouped by a floating column holding 1, `f / 2` is 0.5. A GROUP BY or ORDER BY position outside SELECT fails with `42P10` and `ORDER BY position 9 is not in select list`, naming the clause and the position; a label shared by different expressions fails with `42702` and `ORDER BY "x" is ambiguous`. `LIMIT NULL` and `OFFSET NULL` set no bound. An outer OFFSET skips rows within the inner limit. More than 32767 output columns fail with `54011` and `too many columns in HAVING result`.
 
+Comparisons reject incompatible operand types and invalid Boolean literals with `42804` and `values cannot be compared`. Signed quoted numbers take the numeric type they are compared with, also in IN and BETWEEN. A quoted number compared with a numeric literal in a list or range takes that type. TIMESTAMPTZ columns and their quoted operands compare, group and order by UTC instant, preserving nanoseconds. An invalid timestamp fails with `22007` and `invalid timestamp in HAVING query`. SELECT DISTINCT rejects ORDER BY expressions outside the projection with `42P10` and `for SELECT DISTINCT, ORDER BY expressions must appear in select list`.
+
 Binding rejects non-Boolean predicates with `42804` and `argument of WHERE must be type boolean`, naming WHERE, FILTER, HAVING, NOT, Boolean expression or CASE. The same code covers `unary sign requires a numeric operand`, `CASE result types cannot be matched` and `COALESCE result types cannot be matched`, even on empty input.
+
+A SELECT without FROM has one implicit input row before WHERE. HAVING refuses table arguments, TABLESAMPLE, table alias column lists, TRY_CAST, SAFE_CAST and COUNT(ALL *), with SQLSTATE `42601`.
 
 WHERE accepts comparisons, IN, BETWEEN, LIKE and ILIKE, negated or not. A clause the query names and HAVING does not apply is refused, never ignored: QUALIFY, TOP, DISTINCT ON, SELECT INTO, FETCH, FOR, LIMIT BY, SETTINGS, FORMAT, and a WITH the query reads or that writes fail with `42601` and `unsupported SQL: QUALIFY is not supported in HAVING queries`, naming the clause. A WITH that is only read elsewhere changes nothing.
 
-AVG returns Float8 and must not reject valid finite inputs merely because their intermediate sum exceeds the input type's range. Integer inputs retain exact cancellation until final division, including repeated Int64 bounds and opposite signs. Finite floating inputs whose mean is representable must not overflow a naive intermediate sum or difference.
+AVG returns Float8 and must not reject valid finite inputs merely because their intermediate sum exceeds the input type's range. Integer inputs retain exact cancellation until final division, including repeated Int64 bounds and opposite signs. Finite floating inputs whose mean is representable must not overflow a naive intermediate sum or difference. Opposite large terms leave a small residual such as 1e-16 intact before division.
 
 An integer SUM is a BIGINT. Only the finished total is checked, so the order of the rows never decides whether it overflows: a total outside the 64-bit range fails with SQLSTATE `22003`, `integer out of range`. This differs on purpose from PostgreSQL, whose SUM of BIGINT is NUMERIC, a type the listener does not have.
 
@@ -23,7 +27,7 @@ A prepared HAVING query can describe an unbound numeric threshold and returns th
 
 # `defra.postgres.aggregate.having.memory`: HAVING reads its table in pages and bounds its groups
 
-- **Parents:** ["defra.postgres.aggregate.having"]
+- **Parents:** ["defra"]
 - **Scenarios:** ["pg_compat::having::memory::having_pages_its_input_and_bounds_its_groups"]
 
 A HAVING query reads its table in pages of 1000 rows, all from one read-only snapshot, or from the client's transaction when one is open. A concurrent write never shows in only some of its pages. The rows of a page are released before the next page is read, so a table larger than the budget still aggregates into few groups.
@@ -32,7 +36,7 @@ What the statement keeps, its groups, aggregate states, DISTINCT values and resu
 
 # `defra.postgres.group.join.having`: HAVING filters complete joined groups
 
-- **Parents:** ["defra.postgres.aggregate.having"]
+- **Parents:** ["defra"]
 - **Scenarios:** ["pg_compat::having::join::grouped_joins_keep_count_and_group_identity", "pg_compat::having::join_numbers::a_joined_where_compares_integers_with_decimals_exactly", "pg_compat::having::join_memory::joined_inputs_and_groups_share_one_memory_budget", "pg_compat::having::join_snapshot::a_joined_having_reads_its_inputs_from_one_snapshot"]
 
 INNER and LEFT joins apply the HAVING rules above to complete joined groups, before the page is cut. COUNT(column) skips the empty cells of a left join's unmatched row, COUNT(DISTINCT expression) counts different non-null values, and FILTER and expression arguments keep their meaning. GROUP BY accepts input columns, output aliases, positions and scalar expressions, and picks the right relation even when output labels repeat. HAVING may use an aggregate SELECT does not project. SUM, AVG, MIN and MAX use the joined values. Relation names and aliases resolve as they do in ON and WHERE of any other join.

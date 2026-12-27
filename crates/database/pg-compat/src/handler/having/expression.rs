@@ -12,6 +12,7 @@ use super::value::{arithmetic, cast_integer, compare, integer, is_float, truth};
 #[derive(Clone, PartialEq)]
 pub(super) enum Expression {
     Literal(Value),
+    Timestamp(String),
     Decimal(Decimal),
     Column(usize, Type),
     Key(usize, Type),
@@ -106,6 +107,7 @@ impl Expression {
             Self::Cast(_, Type::INT2 | Type::INT4) => Type::INT8,
             Self::Cast(_, kind) => kind.clone(),
             Self::Decimal(_) => Type::FLOAT8,
+            Self::Timestamp(_) => Type::TIMESTAMPTZ,
             Self::Literal(Value::Number(number)) if number.is_f64() => Type::FLOAT8,
             Self::Literal(Value::Number(_)) => Type::INT8,
             Self::Literal(Value::Bool(_))
@@ -143,7 +145,12 @@ impl Expression {
         let evaluate = |expression: &Self| expression.evaluate(row, keys, aggregates);
         match self {
             Self::Literal(value) => Ok(value.clone()),
+            Self::Timestamp(text) => Ok(text.clone().into()),
             Self::Decimal(decimal) => Ok(decimal.nearest.clone()),
+            Self::Column(index, Type::TIMESTAMPTZ) if !row[*index].is_null() => {
+                let text = row[*index].as_str().unwrap_or_default();
+                Ok(super::value::instant(text)?.into())
+            }
             Self::Column(index, kind) => Ok(typed(row[*index].clone(), || kind.clone())),
             Self::Key(index, _) => Ok(keys[*index].clone()),
             Self::Aggregate(index, _) => Ok(aggregates[*index].clone()),

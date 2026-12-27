@@ -65,9 +65,22 @@ impl DefraQueryHandler {
         if select.from.len() != 1 {
             return Err(bind::unsupported("HAVING requires exactly one FROM source"));
         }
-        let TableFactor::Table { name, alias, .. } = &select.from[0].relation else {
-            return Err(bind::unsupported("HAVING requires a table source"));
+        let TableFactor::Table {
+            name,
+            alias,
+            args: None,
+            sample: None,
+            ..
+        } = &select.from[0].relation
+        else {
+            return Err(bind::unsupported("HAVING requires a simple table source"));
         };
+        if alias
+            .as_ref()
+            .is_some_and(|alias| !alias.columns.is_empty())
+        {
+            return Err(bind::unsupported("alias column list in HAVING queries"));
+        }
         let table = crate::bridge::object_name_to_string(name);
         let source = alias
             .as_ref()
@@ -104,6 +117,9 @@ impl DefraQueryHandler {
         caller: Option<&Caller>,
     ) -> PgWireResult<Vec<FieldInfo>> {
         check_clauses(query)?;
+        if selected(query)?.from.is_empty() {
+            return Plan::describe(query, &[], None);
+        }
         if has_joins(selected(query)?) {
             return self.describe_join_having(query, txn_id, caller).await;
         }
@@ -118,6 +134,14 @@ impl DefraQueryHandler {
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         check_clauses(query)?;
+        if selected(query)?.from.is_empty() {
+            let mut plan = Plan::bind(query, &[], None)?;
+            let mut budget = Budget(self.join_memory_bytes);
+            if !plan.returns_no_rows() {
+                plan.push(&[], &mut budget)?;
+            }
+            return plan.finish(budget).await;
+        }
         // Every page reads one snapshot: the session's transaction, or a
         // read-only one that ends with this statement.
         let guard;

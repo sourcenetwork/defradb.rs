@@ -5,7 +5,7 @@
 \* of rows, and pays from a fixed allowance for each group and each different
 \* value kept. Two columns carry the same label; HAVING must test the aggregate
 \* the client wrote, not the first column with that label.
-\* This model does not cover parsing, arithmetic, ORDER BY or concurrent writers:
+\* This model does not cover parsing, arithmetic or concurrent writers:
 \* the pages all read one snapshot.
 \* Rust: crates/database/pg-compat/src/handler/having/mod.rs push_rows fetches the pages.
 \* Rust: crates/database/pg-compat/src/handler/having/bind.rs Binder::function gives aggregates slots.
@@ -113,4 +113,51 @@ WithinBudget == Cardinality({g \in {1, 2} : Kept(g)})
 NoFalseRefusal == budget = 4 => ~failed
 \* Weak fairness ensures every query eventually answers or is refused.
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
-==========================================================
+\* Before any input is read the binder sees the left and right operand types.
+\* Rust: crates/database/pg-compat/src/handler/having/bind.rs comparison_items, check_comparable.
+\* Rust: crates/database/pg-compat/src/handler/having/plan.rs Plan::bind_mode.
+\* A quoted number or Boolean can take its comparison partner's type.
+Operands == {"int", "bool", "quoted-number", "quoted-bool", "bad-quote", "null"}
+\* A quoted operand has text type unless the other side supplies a type.
+Typed(x, y) == IF x = "quoted-number" /\ y = "int" THEN "int"
+               ELSE IF x = "quoted-bool" /\ y = "bool" THEN "bool"
+               ELSE IF x \in {"quoted-number", "quoted-bool", "bad-quote"} THEN "text"
+               ELSE x
+\* NULL has no type. The planted bug waits until an actual row is evaluated.
+AdmittedAtBind(x, y) == Bug = "late" \/ x = "null" \/ y = "null" \/ Typed(x, y) = Typed(y, x)
+\* Empty input cannot hide a mismatch.
+EarlyTypeCheck == done = 0 => /\ ~AdmittedAtBind("int", "bool")
+                  /\ ~AdmittedAtBind("bool", "bad-quote")
+                  /\ \A x, y \in Operands : AdmittedAtBind(x, y) = AdmittedAtBind(y, x)
+\* A list and a range use the same type hint as the single comparison.
+HintedType == IF Bug = "no-hint" THEN "text" ELSE Typed("quoted-number", "int")
+\* The list item is an integer, so the quoted number should bind as an integer too.
+ListHint == done = 0 => HintedType = "int"
+\* Only a projected expression can sort the rows of a DISTINCT result.
+OrderAccepted(projected) == projected \/ Bug = "hidden-order"
+\* Two groups with equal output cannot disagree on their sort value.
+ProjectedOrder == done = 0 => OrderAccepted(TRUE) /\ ~OrderAccepted(FALSE)
+\* Rust: crates/database/pg-compat/src/handler/having/value.rs instant.
+\* Two clocks can show the same instant in different time zones.
+Key(wall, zone) == IF Bug = "wall" THEN wall ELSE wall - zone
+\* The grouping key includes the offset adjustment and keeps neighboring instants distinct.
+InstantKey == done = 0 => Key(1, 1) = Key(0, 0) /\ Key(1, 1) < Key(2, 1)
+\* Rust: crates/database/pg-compat/src/handler/having/plan.rs Plan::bind_mode.
+\* Count columns before allocating the output. A signed short can hold 32767.
+WidthAllowed(n) == n <= 32767 \/ Bug = "wide"
+\* Both edges of the supported range matter.
+WidthBound == done = 0 => WidthAllowed(32767) /\ ~WidthAllowed(32768)
+\* Rust: crates/database/pg-compat/src/handler/having/mod.rs having_source.
+\* Rust: crates/database/pg-compat/src/handler/having/bind.rs Binder::expression, Binder::function.
+\* A table modifier or a different cast or aggregate must not slip through.
+Supports(feature) == feature = "ordinary" \/ Bug = feature
+\* A modifier with no supported semantics cannot disappear from the query.
+NoIgnoredModifier == done = 0 => /\ Supports("ordinary")
+                                  /\ \A f \in {"sample", "alias-list", "try-cast", "all-star"} : ~Supports(f)
+\* Rust: crates/database/pg-compat/src/bridge/dml.rs is_having.
+\* Rust: crates/database/pg-compat/src/handler/having/mod.rs handle_having.
+\* A query without FROM starts with one row, and HAVING still decides the answer.
+SyntheticRows(predicate) == IF predicate \/ Bug = "synthetic" THEN 1 ELSE 0
+\* A false predicate cannot leak the synthetic row.
+SyntheticFilter == done = 0 => SyntheticRows(FALSE) = 0 /\ SyntheticRows(TRUE) = 1
+====================================================

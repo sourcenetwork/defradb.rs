@@ -133,7 +133,7 @@ pub enum SetOp {
 #[non_exhaustive]
 pub enum SqlStatement {
     Query(String),
-    /// A single-table SELECT with HAVING, planned against its schema.
+    /// A SELECT with HAVING, planned against its input schemas.
     HavingQuery(Box<sqlparser::ast::Query>),
     Mutation {
         graphql: String,

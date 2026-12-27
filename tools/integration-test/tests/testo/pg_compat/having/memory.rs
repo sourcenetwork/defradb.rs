@@ -36,9 +36,9 @@ impl Session for Memory {
             "CREATE TABLE Notes (n INTEGER, parity INTEGER, body TEXT)",
         )
         .await?;
-        // Three pages, and about 2.4 MiB of text: more than one statement
+        // Three pages, and about 1.4 MiB of text: more than one statement
         // may hold, but never held at once.
-        let body = "x".repeat(1000);
+        let body = "x".repeat(600);
         for chunk in 0..24 {
             let values: Vec<_> = (chunk * 100..(chunk + 1) * 100)
                 .map(|n| format!("({n}, {}, '{n}{body}')", n % 2))
@@ -62,6 +62,13 @@ impl Session for Memory {
                 &[Some("0"), Some("1200")],
                 &[Some("1"), Some("1200")],
             ],
+        )
+        .await?;
+        let largest = format!("9{body}");
+        rows(
+            &mut client,
+            "SELECT MAX(body) FROM Notes HAVING COUNT(*) = 2400",
+            &[&[Some(largest.as_str())]],
         )
         .await?;
         // State that grows with the collection is refused, not kept, even

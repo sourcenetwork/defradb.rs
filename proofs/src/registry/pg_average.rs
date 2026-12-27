@@ -13,7 +13,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Postgres average accumulation",
-        name: "wide_sum_fits / append_bounds / opposite_cancellation / repeated_endpoint / opposite_weighted_bounds / normalized_sum_bounds",
+        name: "wide_sum_fits / append_bounds / opposite_cancellation / repeated_endpoint / scaled_sum_bounds / count_fits_scale / residual_survives / divide_first",
         axis: Lean,
         anchor: "crates/database/pg-compat/src/handler/having/average.rs Average::add, ScaledSum::add, Average::value",
         model_ref: "PgAverage (lake build)",

@@ -79,6 +79,13 @@ impl Session for AverageBoundary {
             &[&[Some("-2")]],
         )
         .await?;
+        sql(&mut client, "INSERT INTO Bounds (id, f) VALUES (5, 1e-16)").await?;
+        rows(
+            &mut client,
+            "SELECT AVG(f) FROM Bounds HAVING AVG(f) > 0",
+            &[&[Some(&format!("{:e}", 1e-16_f64 / 5.0))]],
+        )
+        .await?;
         Ok(())
     }
 }

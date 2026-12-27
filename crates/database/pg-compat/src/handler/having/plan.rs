@@ -255,8 +255,16 @@ impl Plan {
                 let resolved =
                     referenced("ORDER BY", &expression.expr, &output)?.unwrap_or(&expression.expr);
                 let ascending = expression.options.asc.unwrap_or(true);
+                let bound = binder.expression(resolved, true)?;
+                if select.distinct.is_some() && !projection.contains(&bound) {
+                    return Err(super::super::pg_error(
+                        "42P10",
+                        "for SELECT DISTINCT, ORDER BY expressions must appear in select list"
+                            .into(),
+                    ));
+                }
                 order.push((
-                    binder.expression(resolved, true)?,
+                    bound,
                     ascending,
                     expression.options.nulls_first.unwrap_or(!ascending),
                 ));

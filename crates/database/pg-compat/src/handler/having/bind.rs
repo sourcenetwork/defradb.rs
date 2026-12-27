@@ -2,7 +2,7 @@ use pgwire::api::Type;
 use pgwire::error::PgWireResult;
 use schema::ScalarKind;
 use sqlparser::ast::{
-    BinaryOperator, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
+    BinaryOperator, CastKind, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
     FunctionArguments, Ident, UnaryOperator, Value,
 };
 
@@ -154,14 +154,10 @@ impl<'query> Binder<'query> {
                         self.expression(left, grouped)?,
                         self.expression(right, grouped)?,
                     )
-                } else if literal(left).is_some() && literal(right).is_none() {
-                    let other = self.expression(right, grouped)?;
-                    (self.compared(left, right, &other, grouped)?, other)
                 } else {
-                    let other = self.expression(left, grouped)?;
-                    let typed = self.compared(right, left, &other, grouped)?;
-                    let other = typed_literal(left, right, &typed, grouped)?.unwrap_or(other);
-                    (other, typed)
+                    let (value, mut items) =
+                        self.comparison_items(left, [right.as_ref()], grouped)?;
+                    (value, items.pop().expect("one comparison operand"))
                 };
                 Expression::Binary(Box::new(sides.0), op.clone(), Box::new(sides.1))
             }
@@ -262,21 +258,24 @@ impl<'query> Binder<'query> {
                 conditions,
                 else_result,
             } => {
-                let compared = operand
-                    .as_deref()
-                    .map(|expression| {
-                        PgWireResult::Ok((expression, self.expression(expression, grouped)?))
-                    })
-                    .transpose()?;
+                let (compared, tests) = if let Some(expression) = operand {
+                    let (value, tests) = self.comparison_items(
+                        expression,
+                        conditions.iter().map(|case| &case.condition),
+                        grouped,
+                    )?;
+                    (Some(Box::new(value)), tests)
+                } else {
+                    let tests = conditions
+                        .iter()
+                        .map(|case| self.predicate(&case.condition, grouped, "CASE"))
+                        .collect::<PgWireResult<Vec<_>>>()?;
+                    (None, tests)
+                };
                 let cases = conditions
                     .iter()
-                    .map(|case| {
-                        let condition = match &compared {
-                            Some((expression, operand)) => {
-                                self.compared(&case.condition, expression, operand, grouped)?
-                            }
-                            None => self.predicate(&case.condition, grouped, "CASE")?,
-                        };
+                    .zip(tests)
+                    .map(|(case, condition)| {
                         Ok((condition, self.expression(&case.result, grouped)?))
                     })
                     .collect::<PgWireResult<Vec<_>>>()?;
@@ -291,15 +290,13 @@ impl<'query> Binder<'query> {
                         .map(|(_, result)| result)
                         .chain(otherwise.as_deref()),
                 )?;
-                Expression::Case(
-                    compared.map(|(_, operand)| Box::new(operand)),
-                    cases,
-                    otherwise,
-                    kind,
-                )
+                Expression::Case(compared, cases, otherwise, kind)
             }
             Expr::Cast {
-                expr, data_type, ..
+                kind: CastKind::Cast | CastKind::DoubleColon,
+                expr,
+                data_type,
+                format: None,
             } => {
                 let datatype = match data_type.to_string().to_lowercase().as_str() {
                     "smallint" | "int2" => Type::INT2,
@@ -330,7 +327,18 @@ impl<'query> Binder<'query> {
     ) -> PgWireResult<(Expression, Vec<Expression>)> {
         let items = items.into_iter().collect::<Vec<_>>();
         let hint = if literal(expr).is_some() {
-            items.iter().position(|item| literal(item).is_none())
+            items
+                .iter()
+                .position(|item| literal(item).is_none())
+                .or_else(|| {
+                    if matches!(literal(expr), Some(Value::SingleQuotedString(_))) {
+                        items.iter().position(|item| {
+                            matches!(literal(item), Some(Value::Number(..) | Value::Boolean(_)))
+                        })
+                    } else {
+                        None
+                    }
+                })
         } else {
             None
         };
@@ -353,7 +361,10 @@ impl<'query> Binder<'query> {
                     self.compared(item, expr, &value, grouped)
                 }
             })
-            .collect::<PgWireResult<_>>()?;
+            .collect::<PgWireResult<Vec<_>>>()?;
+        for item in &bound {
+            check_comparable(&value, item)?;
+        }
         Ok((value, bound))
     }
 
@@ -477,8 +488,8 @@ impl<'query> Binder<'query> {
                 }
             }
             let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
-            if distinct && argument.is_none() {
-                return Err(unsupported("DISTINCT requires an aggregate expression"));
+            if argument.is_none() && args.duplicate_treatment.is_some() {
+                return Err(unsupported("COUNT(*) does not accept DISTINCT or ALL"));
             }
             let filter = function
                 .filter
@@ -575,10 +586,22 @@ fn literal(mut expr: &Expr) -> Option<&Value> {
             Expr::UnaryOp {
                 op: UnaryOperator::Plus | UnaryOperator::Minus,
                 expr: inner,
-            } if signed_number(inner).is_some() => expr = inner,
+            } => expr = inner,
             Expr::Value(value) => return Some(&value.value),
             _ => return None,
         }
+    }
+}
+
+fn check_comparable(left: &Expression, right: &Expression) -> PgWireResult<()> {
+    let a = left.datatype();
+    let b = right.datatype();
+    let numeric = |kind: &Type| *kind == Type::INT8 || is_float(kind);
+    let unknown = |expr: &Expression| matches!(expr, Expression::Literal(serde_json::Value::Null));
+    if a == b || (numeric(&a) && numeric(&b)) || unknown(left) || unknown(right) {
+        Ok(())
+    } else {
+        Err(pg_error("42804", "values cannot be compared".into()))
     }
 }
 
@@ -594,6 +617,11 @@ fn typed_literal(
     let kind = match (literal(expr), literal(other), other_side.datatype()) {
         (Some(Value::SingleQuotedString(_)), Some(Value::SingleQuotedString(_)), _) => {
             return Ok(None)
+        }
+        (Some(Value::SingleQuotedString(text)), _, Type::TIMESTAMPTZ)
+            if matches!(peel(expr), Expr::Value(_)) =>
+        {
+            return Ok(Some(Expression::Timestamp(super::value::instant(text)?)));
         }
         (Some(Value::SingleQuotedString(_)), _, Type::BOOL) => ScalarKind::NillableBool,
         (Some(Value::SingleQuotedString(_)), _, Type::INT8) => ScalarKind::NillableInt,

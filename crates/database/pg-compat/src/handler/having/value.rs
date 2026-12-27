@@ -9,6 +9,17 @@ use sqlparser::ast::BinaryOperator;
 use super::super::pg_error;
 use super::decimal::Decimal;
 
+/// Give equal instants the same key and keep fractional seconds in order.
+pub(super) fn instant(text: &str) -> PgWireResult<String> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .map(|stamp| {
+            stamp
+                .to_utc()
+                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+        })
+        .map_err(|_| pg_error("22007", "invalid timestamp in HAVING query".into()))
+}
+
 pub(super) fn key(value: Value) -> Value {
     if let Value::Number(number) = &value {
         if number.is_f64() {

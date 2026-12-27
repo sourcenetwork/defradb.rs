@@ -211,12 +211,30 @@ theorem safe_read_filter (rows : List Nat) (read keep : Nat → Bool)
 theorem unsafe_read_filter :
     (([1, 2] : List Nat).filter (· == 2)).filter (· == 1) ≠ [1, 2].filter (· == 1) := by
   decide -- Row one passes WHERE but was never read.
--- LIMIT inside the parentheses and OFFSET outside are one page: skip, then count.
-theorem limit_first_shortens_the_page :
-    ((([1, 2, 3] : List Nat).take 2).drop 1).length < (([1, 2, 3].drop 1).take 2).length := by
-  decide -- Cutting at the limit first leaves one group instead of two.
+-- An outer OFFSET skips within the inner LIMIT, even when it exhausts it.
+theorem inner_limit_then_offset (groups : List Nat) (limit skip : Nat) :
+    (groups.take limit).drop skip = (groups.drop skip).take (limit - skip) := by
+  rw [List.drop_take] -- The remaining count saturates at zero.
 -- LIMIT 0 asks for no projection, so none can fail.
 theorem zero_page (rows : List Nat) (project : Nat → Option Nat) :
     (rows.take 0).map project = [] := by
   simp -- There is no row to project.
+-- A timestamp is a wall-clock count of nanoseconds and a signed offset.
+-- Rust: crates/database/pg-compat/src/handler/having/value.rs instant.
+def instant (wall offset : Int) : Int := wall - offset -- Normalize to UTC.
+-- Two spellings of the same instant give one grouping key.
+theorem equal_instants (wall offset shift : Int) :
+    instant (wall + shift) (offset + shift) = instant wall offset := by
+  unfold instant -- Compare the two differences.
+  omega -- Adding the same shift to both parts changes neither instant.
+-- Instant ordering distinguishes neighboring nanoseconds.
+theorem timestamp_order (wall offset : Int) :
+    instant wall offset < instant (wall + 1) offset := by
+  unfold instant -- Subtract the same offset.
+  omega -- The second instant is one nanosecond later.
+-- Rust: crates/database/pg-compat/src/handler/having/plan.rs Plan::bind_mode.
+-- A DISTINCT row can only be sorted by a projection of that very row.
+theorem projected_order (a b : List Nat) (same : a = b) (index : Nat) :
+    a[index]? = b[index]? := by
+  rw [same] -- Equal output rows have equal values at each projected position.
 end PgHavingExecution -- Finish the execution laws.

@@ -64,6 +64,15 @@ impl Session for ValueSession {
 async fn accepted(client: &mut TcpStream) -> Result<(), WireError> {
     let one: &[&[Option<&str>]] = &[&[Some("1")]];
     for (text, expected) in [
+        ("SELECT 1 HAVING false", &[] as &[&[_]]),
+        ("SELECT COUNT(*) HAVING true", one),
+        ("SELECT COUNT(*) WHERE false HAVING COUNT(*) = 0", &[&[Some("0")]]),
+        ("SELECT COUNT(*) FROM Items WHERE age = +'1' HAVING COUNT(*) = +'1'", one),
+        ("SELECT COUNT(*) FROM Items WHERE age IN (-'2', 1) HAVING '1' IN (1, 2)", one),
+        ("SELECT COUNT(*) FROM Items WHERE age BETWEEN -'42' AND 1 HAVING '1' BETWEEN 0 AND 2", one),
+        ("SELECT COUNT(*) FROM Items WHERE age = 1 HAVING '1' NOT IN (2, 3)", one),
+        ("SELECT COUNT(*) FROM Items WHERE age = 1 HAVING -'1' = -COUNT(*)", one),
+        ("SELECT DISTINCT age AS n FROM Items GROUP BY age HAVING age = 1 ORDER BY n", one),
         // A group key keeps its column's type.
         (
             "SELECT f / 2 FROM Items GROUP BY f HAVING f / 2 = 0.5",
@@ -174,6 +183,32 @@ async fn accepted(client: &mut TcpStream) -> Result<(), WireError> {
     ] {
         rows(client, text, expected).await?;
     }
+    sql(client, "CREATE TABLE Events (stamp TIMESTAMPTZ)").await?;
+    sql(client, "INSERT INTO Events (stamp) VALUES ('2020-01-01T00:00:00Z'), ('2020-01-01T01:00:00+01:00'), ('2020-01-01T00:00:00.000000001Z')").await?;
+    rows(
+        client,
+        "SELECT COUNT(*) FROM Events WHERE stamp = '2020-01-01T00:00:00Z' HAVING true",
+        &[&[Some("2")]],
+    )
+    .await?;
+    rows(
+        client,
+        "SELECT COUNT(*) FROM Events WHERE stamp > '2020-01-01T00:30:00Z' HAVING true",
+        &[&[Some("0")]],
+    )
+    .await?;
+    rows(
+        client,
+        "SELECT COUNT(*) FROM Events GROUP BY stamp HAVING true ORDER BY stamp",
+        &[&[Some("2")], &[Some("1")]],
+    )
+    .await?;
+    rows(
+        client,
+        "SELECT COUNT(DISTINCT stamp) FROM Events HAVING MAX(stamp) > MIN(stamp)",
+        &[&[Some("2")]],
+    )
+    .await?;
     prepared(
         client,
         "SELECT age FROM Items WHERE age = 1 GROUP BY age HAVING true AND $1 = 1",
@@ -219,8 +254,96 @@ async fn refused(client: &mut TcpStream) -> Result<(), WireError> {
             unsupported("WITH"),
         ),
     ];
+    let width = vec!["1"; i16::MAX as usize + 1].join(",");
+    cases.push((
+        format!("SELECT {width} FROM Items HAVING false"),
+        ("54011", "too many columns in HAVING result".into()),
+    ));
+    for (clause, context) in [
+        ("WHERE 1 GROUP BY age HAVING true", "WHERE"),
+        ("WHERE age > 100 GROUP BY age HAVING 1", "HAVING"),
+        ("WHERE age > 100 GROUP BY age HAVING NOT 1", "NOT"),
+        (
+            "WHERE age > 100 GROUP BY age HAVING true AND 1",
+            "Boolean expression",
+        ),
+        (
+            "WHERE age > 100 GROUP BY age HAVING CASE WHEN 1 THEN true END",
+            "CASE",
+        ),
+        (
+            "WHERE age > 100 GROUP BY age HAVING COUNT(*) FILTER (WHERE 1) > 0",
+            "FILTER",
+        ),
+    ] {
+        cases.push((
+            format!("SELECT age FROM Items {clause}"),
+            (
+                "42804",
+                format!("argument of {context} must be type boolean"),
+            ),
+        ));
+    }
+    for (expression, message) in [
+        ("+'oops'", "unary sign requires a numeric operand"),
+        (
+            "COALESCE('oops', 1)",
+            "COALESCE result types cannot be matched",
+        ),
+        (
+            "CASE WHEN true THEN 1 ELSE 'oops' END",
+            "CASE result types cannot be matched",
+        ),
+    ] {
+        cases.push((
+            format!("SELECT {expression} FROM Items WHERE age > 100 GROUP BY age HAVING true"),
+            ("42804", message.into()),
+        ));
+    }
+    for predicate in [
+        "(COUNT(*) > 1) = 'maybe'",
+        "COUNT(*) = true",
+        "AVG(age) = true",
+        "COUNT(*) IN (true)",
+        "COUNT(*) BETWEEN 0 AND false",
+    ] {
+        cases.push((
+            format!("SELECT age FROM Items WHERE age > 100 GROUP BY age HAVING {predicate}"),
+            ("42804", "values cannot be compared".into()),
+        ));
+    }
     // Each is refused although no row passes WHERE.
     for (text, code, message) in [
+        (
+            "SELECT DISTINCT LOWER(name) FROM Items GROUP BY LOWER(name), age HAVING true ORDER BY age",
+            "42P10",
+            "for SELECT DISTINCT, ORDER BY expressions must appear in select list",
+        ),
+        (
+            "SELECT COUNT(*) FROM Items TABLESAMPLE BERNOULLI (50) HAVING true",
+            "42601",
+            "unsupported SQL: HAVING requires a simple table source",
+        ),
+        (
+            "SELECT COUNT(*) FROM Items AS x(y) HAVING true",
+            "42601",
+            "unsupported SQL: alias column list in HAVING queries",
+        ),
+        (
+            "SELECT COUNT(ALL *) FROM Items HAVING true",
+            "42601",
+            "unsupported SQL: COUNT(*) does not accept DISTINCT or ALL",
+        ),
+        (
+            "SELECT TRY_CAST('x' AS BIGINT) FROM Items HAVING true",
+            "42601",
+            "unsupported SQL: unsupported HAVING expression: TRY_CAST('x' AS BIGINT)",
+        ),
+        (
+            "SELECT SAFE_CAST('x' AS BIGINT) FROM Items HAVING true",
+            "42601",
+            "unsupported SQL: unsupported HAVING expression: SAFE_CAST('x' AS BIGINT)",
+        ),
         (
             "SELECT COUNT(*) FROM Items WHERE age > 100 GROUP BY missing HAVING true",
             "42703",
