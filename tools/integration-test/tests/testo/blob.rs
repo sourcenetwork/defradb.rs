@@ -16,4 +16,5 @@ mod pieces;
 mod read;
 mod support;
 mod value;
+mod version;
 mod write;
