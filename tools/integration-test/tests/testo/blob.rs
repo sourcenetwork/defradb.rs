@@ -17,5 +17,6 @@ mod peers;
 mod pieces;
 mod read;
 mod support;
+mod upload;
 mod value;
 mod write;
