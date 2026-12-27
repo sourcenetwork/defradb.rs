@@ -3,7 +3,7 @@
 //! already stored is not stored again.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use db::{AutoCommitMutator, DB};
@@ -11,6 +11,7 @@ use defra_core::{BlobValue, CrdtDelta, RequestContext};
 use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
 use rapidhash::RapidHashSet;
+use regolith::sync::{OnceCell, SegQueue};
 use storage::corekv::{
     intercept_retry_writes, private::Sealed, IterOptions, Iterator as _, RetryAttempt,
     RetryAttemptError, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryOptions,
@@ -249,8 +250,9 @@ struct RaceControl {
     armed: Arc<AtomicBool>,
     raced: Arc<AtomicBool>,
     document_attempts: Arc<AtomicUsize>,
-    staged: Arc<Mutex<Vec<Vec<u8>>>>,
-    target: Arc<Mutex<Option<Vec<u8>>>>,
+    staged: Arc<SegQueue<Vec<u8>>>,
+    /// The first document key written, which the competitor writes too.
+    target: Arc<OnceCell<Vec<u8>>>,
 }
 
 impl PieceRaceStore {
@@ -296,13 +298,10 @@ impl Store for PieceRaceStore {
                         return Ok(());
                     }
                     match key.first() {
-                        Some(b'f') | Some(b'l') => staged.lock().unwrap().push(key.to_vec()),
+                        Some(b'f') | Some(b'l') => staged.push(key.to_vec()),
                         Some(b'd') => {
                             watched.store(true, Ordering::SeqCst);
-                            let mut target = target.lock().unwrap();
-                            if target.is_none() {
-                                *target = Some(key.to_vec());
-                            }
+                            let _ = target.set(key.to_vec());
                         }
                         _ => {}
                     }
@@ -342,7 +341,7 @@ impl RetryAttemptFn for RaceAttempt {
                 if self.control.armed.load(Ordering::SeqCst)
                     && !self.control.raced.swap(true, Ordering::SeqCst)
                 {
-                    let target = self.control.target.lock().unwrap().clone();
+                    let target = self.control.target.get().cloned();
                     if let Some(key) = target {
                         let mut winner = self.store.new_txn(false).await?;
                         winner.set(&key, b"{}").await?;
@@ -378,7 +377,7 @@ fn a_retried_create_stores_each_piece_once() {
             2,
             "the create attempt ran again"
         );
-        let staged = control.staged.lock().unwrap().clone();
+        let staged: Vec<_> = std::iter::from_fn(|| control.staged.pop()).collect();
         let mut unique = staged.clone();
         unique.sort();
         unique.dedup();

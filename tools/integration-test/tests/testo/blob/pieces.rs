@@ -4,9 +4,9 @@
 //! `defra.blob.identity.stored`).
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use defra_core::BlobValue;
+use defra_core::{BlobBody, BlobValue, ListRoot};
 use integration_test::actions::{
-    AddCollection, AddDoc, AddView, NewNode, Request, Restart, UpdateDoc,
+    Actions, AddCollection, AddDoc, AddView, NewNode, Request, Restart, UpdateDoc,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -137,6 +137,46 @@ fn a_value_at_the_inline_limit_and_one_byte_over_read_the_same_way() {
             }),
         )
         .into(),
+    ])
+    .execute();
+}
+
+/// The one commit of `field` carries `stored` bytes.
+fn delta_holds(field: &str, stored: usize) -> Actions {
+    let encoded = stored.div_ceil(3) * 4;
+    reads(
+        &format!("query {{ _commits(filter: {{fieldName: {{_eq: \"{field}\"}}}}) {{ delta }} }}"),
+        json!({ "_commits": [{ "delta": m::length(encoded as u64) }] }),
+    )
+    .into()
+}
+
+/// The field's block carries the bytes themselves up to the limit, and only the
+/// name of the piece list one byte past it.
+#[test]
+#[mantra_macros::req_test("defra.blob.inline")]
+fn a_value_at_the_inline_limit_is_in_its_block_and_one_byte_more_is_not() {
+    let at = bytes_of(65_536);
+    let over = bytes_of(65_537);
+    let inline = BlobValue::inline(at.clone());
+    let root = ListRoot::of(b"any root is as long");
+    let cut = BlobValue::with_body(BlobValue::inline(over.clone()).id(), BlobBody::Pieces(root))
+        .expect("a root names any value");
+    let stored = |value: &BlobValue| value.to_cbor().expect("a value encodes").len();
+    TestCase::from_actions(vec![
+        add("type Recording { title: String audio: Blob copy: Blob }".to_owned()),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({
+                "title": "both",
+                "audio": STANDARD.encode(&at),
+                "copy": STANDARD.encode(&over),
+            })),
+            ..Default::default()
+        }
+        .into(),
+        delta_holds("audio", stored(&inline)),
+        delta_holds("copy", stored(&cut)),
     ])
     .execute();
 }
