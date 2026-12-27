@@ -156,3 +156,25 @@ fn an_unknown_collection_fails() {
     assert_eq!(error, "collection not found");
     close(node);
 }
+
+#[test]
+fn get_answers_a_blob_as_its_hash_size_and_bytes() {
+    let node = node();
+    add_collection(node, "type Recording { title: String audio: Blob }");
+    let recordings = Named::new("Recording");
+    let id = add(
+        node,
+        &recordings,
+        r#"{"title": "talk", "audio": "aGVsbG8="}"#,
+    )
+    .remove(0);
+
+    let doc_id = cstr(&id);
+    let doc =
+        ok_json(unsafe { defra_document_get(node, doc_id.as_ptr(), 0, recordings.options(), 0) });
+
+    assert_eq!(doc["title"], "talk");
+    assert_eq!(doc["audio"]["size"], 5);
+    assert_eq!(doc["audio"]["bytes"], "aGVsbG8=");
+    close(node);
+}
