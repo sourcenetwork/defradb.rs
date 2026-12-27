@@ -12,7 +12,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use pieces::{ListRoot, PieceHash, PieceList};
+use pieces::{ListRoot, Piece, PieceHash, PieceList};
 use thiserror::Error;
 
 use crate::corekv::{
@@ -25,6 +25,10 @@ use crate::stores::piece_layout::{
     cid_bytes, decode_header, decode_whole, encode_whole, place, LayoutError, Placement, CAP,
     MAX_PIECE_LEN, TAG_LEN,
 };
+
+/// The most piece bytes one commit carries. Every commit waits for the disk,
+/// and a small device cannot hold a whole large value in one transaction.
+const COMMIT_BYTES: usize = 1024 * 1024;
 
 /// What a piece read or write is refused for.
 #[derive(Debug, Error)]
@@ -165,6 +169,32 @@ impl PieceStore {
         Ok(Self { store, retry })
     }
 
+    /// Stores a value's `pieces` and the `list` that names them, sharing commits.
+    pub async fn put_cut(&self, pieces: &[Piece], list: &PieceList) -> crate::Result<ListRoot> {
+        let mut cut = PutCut::default();
+        let mut held = 0;
+        for piece in pieces {
+            let bytes = piece.bytes();
+            bound(bytes.len())?;
+            if held > 0 && held + bytes.len() > COMMIT_BYTES {
+                self.commit(std::mem::take(&mut cut)).await?;
+                held = 0;
+            }
+            held += bytes.len();
+            cut.pieces.push(PutPiece::new(&piece.hash(), bytes));
+        }
+        // The list goes last: a stored list never names a piece that is not stored.
+        cut.list = Some(PutList::new(list));
+        self.commit(cut).await?;
+        Ok(list.root())
+    }
+
+    async fn commit(&self, cut: PutCut) -> PieceResult<()> {
+        transact::<_, ()>(&self.store, self.retry, None, Box::new(cut))
+            .await
+            .map_err(|error| PieceError::Store(error.into_storage()))
+    }
+
     /// Stores `list` under its root and returns the root.
     ///
     /// The put is blind like a piece's: a root the store already holds is
@@ -172,10 +202,7 @@ impl PieceStore {
     /// the same list.
     pub async fn put_list(&self, list: &PieceList) -> crate::Result<ListRoot> {
         let root = list.root();
-        let attempt = Box::new(PutList {
-            key: list_key(&list.root_cid().to_bytes()),
-            bytes: list.encode(),
-        });
+        let attempt = Box::new(PutList::new(list));
         transact::<_, ()>(&self.store, self.retry, None, attempt)
             .await
             .map_err(|error| PieceError::Store(error.into_storage()))?;
@@ -292,11 +319,7 @@ impl PieceStore {
     }
 
     async fn write(&self, hash: PieceHash, bytes: &[u8]) -> PieceResult<()> {
-        let attempt = Box::new(PutPiece {
-            cid: cid_bytes(&hash),
-            bytes: bytes.to_vec(),
-            placement: place(bytes.len()),
-        });
+        let attempt = Box::new(PutPiece::new(&hash, bytes));
         transact::<_, ()>(&self.store, self.retry, None, attempt)
             .await
             .map_err(|error| PieceError::Store(error.into_storage()))
@@ -398,11 +421,40 @@ fn verify(hash: PieceHash, bytes: &[u8]) -> PieceResult<()> {
     Ok(())
 }
 
-/// One attempt at writing a piece: its header or whole value, and its parts.
+/// One commit of a value: some of its pieces, and its list with the last ones.
+#[derive(Default)]
+struct PutCut {
+    pieces: Vec<PutPiece>,
+    list: Option<PutList>,
+}
+
+impl RetryAttemptFn for PutCut {
+    fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+        Box::pin(async move {
+            for piece in &mut self.pieces {
+                piece.run(txn).await?;
+            }
+            if let Some(list) = &mut self.list {
+                list.run(txn).await?;
+            }
+            Ok(Box::new(()) as RetryAttemptValue)
+        })
+    }
+}
+
 /// One attempt at writing a piece list under its root.
 struct PutList {
     key: Vec<u8>,
     bytes: Vec<u8>,
+}
+
+impl PutList {
+    fn new(list: &PieceList) -> Self {
+        Self {
+            key: list_key(&list.root_cid().to_bytes()),
+            bytes: list.encode(),
+        }
+    }
 }
 
 impl RetryAttemptFn for PutList {
@@ -416,10 +468,21 @@ impl RetryAttemptFn for PutList {
     }
 }
 
+/// One attempt at writing a piece: its header or whole value, and its parts.
 struct PutPiece {
     cid: Vec<u8>,
     bytes: Vec<u8>,
     placement: Placement,
+}
+
+impl PutPiece {
+    fn new(hash: &PieceHash, bytes: &[u8]) -> Self {
+        Self {
+            cid: cid_bytes(hash),
+            bytes: bytes.to_vec(),
+            placement: place(bytes.len()),
+        }
+    }
 }
 
 impl RetryAttemptFn for PutPiece {
