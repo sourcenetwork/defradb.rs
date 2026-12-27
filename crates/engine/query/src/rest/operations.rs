@@ -8,9 +8,12 @@ use defra_core::RequestContext;
 use identity::Did;
 use serde_json::Value as JsonValue;
 
+use crate::blob_handle::BlobHandle;
 use crate::error::{QueryError, TransactionError};
 use crate::executor::{QueryExecutor, QueryRequest, QueryResponse, TXN_CONFLICT_ERROR_CODE};
 use crate::fetcher::CollectionProvider;
+use crate::mapper::Requestable;
+use crate::query_parse::ParsedOperation;
 use crate::runner::QueryRunner;
 use crate::txn::TransactionHandle;
 
@@ -112,16 +115,28 @@ impl RestOperationsImpl {
     }
 
     async fn execute(&self, query: &str, identity: Option<&Did>) -> RestResult<JsonValue> {
-        if let Some((handle, _)) = &self.transaction {
-            let response = self
-                .runner
-                .execute_in_txn(
-                    QueryRequest::new(query)
-                        .with_identity(identity.cloned())
-                        .with_context(self.runner.context().into_owned()),
-                    handle,
-                )
+        if self.transaction.is_some() {
+            return self
+                .execute_request(QueryRequest::new(query), identity)
                 .await;
+        }
+        let answered = self
+            .runner
+            .execute_query_with_identity(query, identity.cloned())
+            .await;
+        answered_data(answered, "query returned no data")
+    }
+
+    async fn execute_request(
+        &self,
+        request: QueryRequest,
+        identity: Option<&Did>,
+    ) -> RestResult<JsonValue> {
+        let request = request
+            .with_identity(identity.cloned())
+            .with_context(self.runner.context().into_owned());
+        if let Some((handle, _)) = &self.transaction {
+            let response = self.runner.execute_in_txn(request, handle).await;
             if response.errors.iter().any(|error| {
                 error
                     .extensions
@@ -132,10 +147,7 @@ impl RestOperationsImpl {
             }
             return answered_data(response, "transaction returned no data");
         }
-        let answered = self
-            .runner
-            .execute_query_with_identity(query, identity.cloned())
-            .await;
+        let answered = self.runner.execute(request).await;
         answered_data(answered, "query returned no data")
     }
 
@@ -296,6 +308,19 @@ impl RestOperations for RestOperationsImpl {
             .await
             .map_err(crate::error::QueryError::from)
     }
+
+    async fn get_blob(
+        &self,
+        collection: &str,
+        doc_id: &str,
+        field: &str,
+        version: Option<&str>,
+        identity: Option<&Did>,
+    ) -> crate::Result<BlobHandle> {
+        self.get_blob_rest(collection, doc_id, field, version, identity)
+            .await
+            .map_err(crate::error::QueryError::from)
+    }
 }
 impl RestOperationsImpl {
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
@@ -400,6 +425,65 @@ impl RestOperationsImpl {
         }
 
         self.fetch_full_document(collection, doc_id, identity).await
+    }
+
+    async fn get_blob_rest(
+        &self,
+        collection: &str,
+        doc_id: &str,
+        field: &str,
+        version: Option<&str>,
+        identity: Option<&Did>,
+    ) -> RestResult<BlobHandle> {
+        let found = self.find_collection(collection).await?;
+        self.check_read_access(
+            found.as_ref().map(|col| col.collection_id.as_str()),
+            identity,
+        )
+        .await?;
+        let Some(found) = found else {
+            return Err(RestError::collection_not_found(collection));
+        };
+        let label = format!("{collection}.{field}");
+        let Some(described) = found.field_by_name(field) else {
+            return Err(RestError::NotFound(format!("field not found: {label}")));
+        };
+        if !described.kind.is_blob() {
+            return Err(RestError::invalid_input(format!(
+                "field is not a Blob. Field: {label}"
+            )));
+        }
+
+        let text = gql::build_blob_query(collection, doc_id, field, version);
+        let mut operation = QueryRequest::new(text).operation(None, self.runner.query_limits)?;
+        ask_for_handle(&mut operation);
+        let answered = self
+            .execute_request(QueryRequest::parsed(operation), identity)
+            .await?;
+        let Some(row) = answered.get(collection).and_then(|rows| rows.get(0)) else {
+            return Err(RestError::document_not_found(doc_id));
+        };
+        let doc_id = row
+            .get("_docID")
+            .and_then(JsonValue::as_str)
+            .unwrap_or(doc_id);
+        let value = row.get(field).unwrap_or(&JsonValue::Null);
+        BlobHandle::from_row(doc_id, &label, value)?
+            .ok_or_else(|| RestError::NotFound(format!("field has no value. Field: {label}")))
+    }
+}
+
+/// Turns the Blob fields of a query the node wrote itself into handles.
+fn ask_for_handle(operation: &mut ParsedOperation) {
+    let ParsedOperation::Query { selects, .. } = operation else {
+        return;
+    };
+    for select in selects {
+        for field in &mut select.fields {
+            if let Requestable::Blob(blob) = field {
+                blob.handle = true;
+            }
+        }
     }
 }
 

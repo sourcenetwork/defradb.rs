@@ -12,6 +12,9 @@ use crate::mapper::{BlobSelection, BlobSlice};
 /// Index of the DocID field in a document (always first)
 pub const DOC_ID_FIELD_INDEX: usize = 0;
 
+/// The key of the value's source a `handle` read answers.
+pub(crate) const HANDLE: &str = "handle";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobRead {
     pub hash: bool,
@@ -22,6 +25,7 @@ pub struct BlobRead {
     pub label: String,
     /// `0` caps nothing.
     pub cap: u64,
+    pub handle: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobBytes {
@@ -41,6 +45,7 @@ impl BlobRead {
                 .or_else(|| blob.bytes.then_some(BlobBytes::Whole)),
             label: format!("{}.{}", collection, blob.field.name),
             cap: blob.cap,
+            handle: blob.handle,
         }
     }
 
@@ -321,6 +326,10 @@ pub fn project_blob_partial(
     }
     if read.size {
         obj.insert("size".to_string(), JsonValue::Number(size.into()));
+    }
+    if read.handle {
+        obj.insert(HANDLE.to_string(), JsonValue::Object(source.clone()));
+        return (JsonValue::Object(obj), None);
     }
     if read.local {
         match held_local(source, read, size, doc_id) {
@@ -728,6 +737,33 @@ mod tests {
             bytes,
             label: "Recording.audio".to_string(),
             cap,
+            handle: false,
+        }
+    }
+
+    #[test]
+    fn a_handle_names_the_source_and_reads_no_bytes() {
+        let sources = [
+            inline_blob(b"hello"),
+            serde_json::json!({
+                "hash": "bafy-hash",
+                "size": 9,
+                "pieces": "bafy-root",
+            }),
+            serde_json::json!({
+                "hash": "bafy-hash",
+                "size": 9,
+                "sealed": "bafy-seal",
+            }),
+        ];
+        for source in sources {
+            let mut read = blob_read(Some(BlobBytes::Whole), 1_048_576);
+            read.handle = true;
+            let (projected, refusal) = project_blob_partial(&source, &read, Some("bae-doc"));
+
+            assert!(refusal.is_none(), "{refusal:?}");
+            assert_eq!(projected["handle"], source);
+            assert!(projected.get("bytes").is_none(), "{projected}");
         }
     }
 

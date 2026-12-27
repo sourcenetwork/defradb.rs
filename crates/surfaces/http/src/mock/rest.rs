@@ -118,6 +118,19 @@ impl RestOperations for MockRestOperations {
             .await
             .map_err(query::error::QueryError::from)
     }
+
+    async fn get_blob(
+        &self,
+        collection: &str,
+        doc_id: &str,
+        field: &str,
+        _version: Option<&str>,
+        _identity: Option<&Did>,
+    ) -> query::Result<query::blob_handle::BlobHandle> {
+        self.get_blob_rest(collection, doc_id, field)
+            .await
+            .map_err(query::error::QueryError::from)
+    }
 }
 impl MockRestOperations {
     async fn list_collections_rest(&self) -> RestResult<Vec<String>> {
@@ -151,6 +164,18 @@ impl MockRestOperations {
                 result
             })
         }))
+    }
+
+    /// The mock holds no blob sources, so every handle is refused.
+    async fn get_blob_rest(
+        &self,
+        collection: &str,
+        _doc_id: &str,
+        field: &str,
+    ) -> RestResult<query::blob_handle::BlobHandle> {
+        Err(RestError::NotFound(format!(
+            "field not found: {collection}.{field}"
+        )))
     }
 }
 
@@ -224,6 +249,17 @@ impl RestOperations for FailingMockRestOperations {
         self.get_document_rest(_collection, _doc_id, _identity)
             .await
             .map_err(query::error::QueryError::from)
+    }
+
+    async fn get_blob(
+        &self,
+        _collection: &str,
+        _doc_id: &str,
+        _field: &str,
+        _version: Option<&str>,
+        _identity: Option<&Did>,
+    ) -> query::Result<query::blob_handle::BlobHandle> {
+        Err(query::error::QueryError::from(self.error.clone()))
     }
 }
 impl FailingMockRestOperations {

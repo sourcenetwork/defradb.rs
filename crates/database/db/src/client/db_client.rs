@@ -206,6 +206,17 @@ impl Client for DbClient {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn blob_reader(
+        &self,
+        handle: query::blob_handle::BlobHandle,
+    ) -> crate::Result<crate::read::blob_reader::BlobReader> {
+        Ok(crate::read::blob_reader::BlobReader::new(
+            Arc::clone(self.registry.db()),
+            handle,
+        ))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     async fn create_store_backup(
         &self,
         context: &RequestContext,

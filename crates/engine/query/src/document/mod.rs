@@ -8,6 +8,7 @@ pub use convert::{
     document_to_plan_doc, document_to_plan_doc_with_status, documents_to_plan_docs,
     documents_with_status_to_plan_docs, DELETED_FIELD_NAME,
 };
+pub(crate) use mapping::HANDLE;
 pub use mapping::{project_blob, project_blob_partial};
 pub use mapping::{BlobBytes, BlobRead, DocumentMapping, RenderKey, DOC_ID_FIELD_INDEX};
 

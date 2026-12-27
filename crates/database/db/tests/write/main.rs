@@ -12,6 +12,7 @@ mod blob_filter;
 mod blob_local;
 mod blob_pieces_read;
 mod blob_read;
+mod blob_reader;
 mod blob_round_trip;
 mod blob_sealed;
 mod blob_sealed_read;

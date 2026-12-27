@@ -759,6 +759,7 @@ impl From<RestError> for HttpError {
             RestError::DocumentNotFound(id) => {
                 HttpError::NotFound(format!("document not found or not authorized: {}", id))
             }
+            RestError::NotFound(message) => HttpError::NotFound(message),
             RestError::InvalidDocId(id) => {
                 HttpError::BadRequest(format!("Invalid document ID: {}", id))
             }

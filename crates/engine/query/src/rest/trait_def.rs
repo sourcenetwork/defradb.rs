@@ -97,4 +97,14 @@ pub trait RestOperations: MaybeSendSync {
         doc_id: &str,
         identity: Option<&Did>,
     ) -> crate::Result<Option<JsonValue>>;
+
+    /// A handle on the value `field` of `doc_id` holds, at `version` or now.
+    async fn get_blob(
+        &self,
+        collection: &str,
+        doc_id: &str,
+        field: &str,
+        version: Option<&str>,
+        identity: Option<&Did>,
+    ) -> crate::Result<crate::blob_handle::BlobHandle>;
 }
