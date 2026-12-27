@@ -442,7 +442,7 @@ async fn cut(
     bytes: &[u8],
 ) -> query::error::Result<pieces::ListRoot> {
     let mut writer =
-        BlobWriter::new(db.piece_store().clone(), sizes(settings)?).map_err(cut_error)?;
+        BlobWriter::in_memory(db.piece_store().clone(), sizes(settings)?).map_err(cut_error)?;
     writer.write(bytes).await.map_err(cut_error)?;
     Ok(writer.finish().await.map_err(cut_error)?.root)
 }

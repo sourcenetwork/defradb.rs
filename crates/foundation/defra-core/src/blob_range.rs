@@ -3,6 +3,8 @@
 //! The parse and the resolution are pure arithmetic so the HTTP answer's
 //! rules are checked apart from the server.
 
+use crate::error::{Error, Result};
+
 /// A single byte range as asked, before the value's size is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteRange {
@@ -45,22 +47,9 @@ pub enum RangeAnswer {
     Unsatisfiable,
 }
 
-/// A `Range` header a `bytes` range cannot be read from (400).
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum RangeHeaderError {
-    /// The header's text, as the 400 body names it.
-    #[error("invalid range header: {header}")]
-    Invalid {
-        /// The header as received.
-        header: String,
-    },
-}
-
 /// The range `header` asks for; a unit other than `bytes` asks for the whole value.
-pub fn parse_range(header: &str) -> Result<RangeAsk, RangeHeaderError> {
-    let bad = || RangeHeaderError::Invalid {
-        header: header.to_owned(),
-    };
+pub fn parse_range(header: &str) -> Result<RangeAsk> {
+    let bad = || Error::RangeHeader(header.to_owned());
     let Some((unit, spec)) = header.split_once('=') else {
         return Err(bad());
     };
@@ -154,10 +143,8 @@ mod tests {
     #[test]
     fn no_header_or_another_unit_asks_for_the_whole_value() {
         assert_eq!(
-            parse_range(""),
-            Err(RangeHeaderError::Invalid {
-                header: String::new()
-            })
+            parse_range("").unwrap_err().to_string(),
+            "invalid range header: "
         );
         assert_eq!(ask("items=0-10"), RangeAsk::Whole);
         assert_eq!(ask("seconds=1-2"), RangeAsk::Whole);
@@ -178,11 +165,8 @@ mod tests {
             "=0-10",
         ] {
             assert_eq!(
-                parse_range(header),
-                Err(RangeHeaderError::Invalid {
-                    header: header.to_owned()
-                }),
-                "header {header:?}"
+                parse_range(header).unwrap_err().to_string(),
+                format!("invalid range header: {header}")
             );
         }
     }
