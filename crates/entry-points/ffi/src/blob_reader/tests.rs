@@ -37,8 +37,10 @@ fn recording(audio: &[u8]) -> (usize, String) {
 fn try_open(target: usize, doc_id: &str, field: &str, read_ahead: i32) -> DefraResult {
     let (collection, doc_id, field) = (cstr("Recording"), cstr(doc_id), cstr(field));
     let opts = DefraBlobReaderOptions {
+        version: std::ptr::null(),
+        identity: 0,
         read_ahead,
-        ..Default::default()
+        _reserved0: 0,
     };
     unsafe {
         defra_blob_reader_open(
