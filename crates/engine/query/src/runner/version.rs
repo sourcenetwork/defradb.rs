@@ -12,6 +12,7 @@ use rapidhash::{HashSetExt, RapidHashSet};
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
+use crate::document::project_blob_partial;
 use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
 use crate::fetcher::{AnchoredDocument, HistoricalAnchor};
@@ -45,6 +46,7 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         version_selection: Option<&Select>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         let cids = select.cid.as_ref().ok_or_else(|| {
             QueryError::internal("execute_cid_query called without CID - this is a bug")
@@ -274,6 +276,14 @@ impl QueryRunner {
                 } else {
                     JsonValue::Null
                 };
+                let value = match &render_key.blob {
+                    Some(read) => {
+                        let (projected, refusal) = project_blob_partial(&value, read);
+                        refusals.extend(refusal.map(QueryError::from));
+                        projected
+                    }
+                    None => value,
+                };
 
                 obj.insert(render_key.key.clone(), value);
             }
@@ -291,7 +301,13 @@ impl QueryRunner {
                 };
                 for nested in &nested_selects {
                     let value = self
-                        .render_historical_relation(&relations, &collection, document, nested)
+                        .render_historical_relation(
+                            &relations,
+                            &collection,
+                            document,
+                            nested,
+                            refusals,
+                        )
                         .await?;
                     obj.insert(nested.field.output_name().to_string(), value);
                 }
@@ -315,7 +331,9 @@ impl QueryRunner {
                 }
             }
 
-            result_array.push(JsonValue::Object(obj));
+            let mut row = JsonValue::Object(obj);
+            crate::document::fill(&mut row, fetcher, refusals).await;
+            result_array.push(row);
         }
 
         Ok(JsonValue::Array(result_array))
@@ -481,6 +499,7 @@ impl QueryRunner {
         parent: &CollectionVersion,
         document: &Document,
         select: &Select,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         let relation_name = &select.field.name;
         let fk = CollectionVersion::relation_id_field_name(relation_name);
@@ -555,7 +574,8 @@ impl QueryRunner {
                 }
             }
         };
-        let mut object = self.render_document_fields(&related, select)?;
+        let mut object =
+            self.render_document_fields(&related, select, &collection.name, refusals)?;
         for field in &select.fields {
             if let Requestable::Select(nested) = field {
                 if nested.field.name == "_version" {
@@ -566,6 +586,7 @@ impl QueryRunner {
                     &collection,
                     &related,
                     nested,
+                    refusals,
                 ))
                 .await?;
                 object.insert(nested.field.output_name().to_string(), value);

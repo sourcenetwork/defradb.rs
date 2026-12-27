@@ -106,7 +106,13 @@ impl QueryRunner {
                 return Ok(JsonValue::Array(vec![]));
             }
             return self
-                .execute_cid_query_with_version(select, fetcher, caller_identity, version_selection)
+                .execute_cid_query_with_version(
+                    select,
+                    fetcher,
+                    caller_identity,
+                    version_selection,
+                    refusals,
+                )
                 .await;
         }
 
