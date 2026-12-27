@@ -1091,13 +1091,21 @@ fn a_local_overlay_probe_stops_at_the_first_excess_distinct_id() {
 
 #[test]
 fn an_overlay_over_the_limit_falls_back_to_the_collection() {
-    workers::block_on(async {
-        let db = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
+    super::deferred_task::on_pool(|| async {
+        let db = Arc::new(
+            DB::open_with_options(
+                RegolithStore::in_memory().unwrap(),
+                db::DbOptions::default().with_pool(crate::common::worker_io::pool().clone()),
+            )
+            .await
+            .unwrap(),
+        );
         let node = Node::with_schema(
             db,
             true,
             r#"type Tallies { count: Int @crdt(type: "pcounter") name: String @fulltext }"#,
-        ).await;
+        )
+        .await;
         let boundary = node.create("boundary", 0).await;
         let first = node.run("query { _cursor { Tallies(first: 1, order: {count: ASC}, filter: {count: {_lt: 3}}) { count } _pageInfo { endCursor } } }").await;
         let token = first["_cursor"]["_pageInfo"]["endCursor"].as_str().unwrap();
@@ -1156,15 +1164,23 @@ fn an_overlay_over_the_limit_falls_back_to_the_collection() {
                 })
             ));
         }
-        let explanation = node.run("query @explain(type: execute) { Tallies(filter: {count: {_eq: 1}}) { name } }").await;
-        assert_eq!(explanation["explain"]["executionSuccess"], true, "{explanation}");
+        let explanation = node
+            .run("query @explain(type: execute) { Tallies(filter: {count: {_eq: 1}}) { name } }")
+            .await;
+        assert_eq!(
+            explanation["explain"]["executionSuccess"], true,
+            "{explanation}"
+        );
         // The saved key still precedes every match, but the ID is no longer visible.
         node.increment(&boundary, 3).await;
         let next = node.run(&format!(r#"query {{ _cursor {{
             Tallies(first: 1, after: "{token}", order: {{count: ASC}}, filter: {{count: {{_lt: 3}}}}) {{ count }}
             _pageInfo {{ hasNext }}
         }} }}"#)).await;
-        assert_eq!(next["_cursor"]["Tallies"], serde_json::json!([{"count": 1}]));
+        assert_eq!(
+            next["_cursor"]["Tallies"],
+            serde_json::json!([{"count": 1}])
+        );
         assert_eq!(next["_cursor"]["_pageInfo"]["hasNext"], true);
         let forward = node.run(&format!(r#"query {{ _cursor {{ Tallies(first: 1025, after: "{token}", order: {{count: ASC}}) {{ name }} }} }}"#)).await;
         let backward = node.run(&format!(r#"query {{ _cursor {{ Tallies(last: 1025, before: "{before}", order: {{count: ASC}}) {{ name }} }} }}"#)).await;
@@ -1191,25 +1207,48 @@ fn an_overlay_over_the_limit_falls_back_to_the_collection() {
             }
         };
         check_scores(node.run(scored).await);
-        assert_eq!(node.names("{count: {_eq: 1}}", "{count: ASC}").await.len(), 1025);
-        node.run("query @explain(type: predict) { Tallies(filter: {count: {_eq: 1}}) { name } }").await;
+        assert_eq!(
+            node.names("{count: {_eq: 1}}", "{count: ASC}").await.len(),
+            1025
+        );
+        node.run("query @explain(type: predict) { Tallies(filter: {count: {_eq: 1}}) { name } }")
+            .await;
         let compiled = QueryRunner::new(
             LensedAutoCommitFetcher::new(Arc::clone(&node.db)),
-            vec![node.db.require_collection(COLLECTION).unwrap().schema().clone()],
-        ).with_default_sagax().unwrap();
+            vec![node
+                .db
+                .require_collection(COLLECTION)
+                .unwrap()
+                .schema()
+                .clone()],
+        )
+        .with_default_sagax()
+        .unwrap();
         let response = compiled.execute(QueryRequest::new(scored)).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         check_scores(response.data.unwrap());
         for (request, expected) in [
-            ("query { Tallies(filter: {count: {_eq: 1}}) { name } }", 1025),
-            ("query { Tallies(order: {count: ASC}, limit: 1) { name } }", 1),
+            (
+                "query { Tallies(filter: {count: {_eq: 1}}) { name } }",
+                1025,
+            ),
+            (
+                "query { Tallies(order: {count: ASC}, limit: 1) { name } }",
+                1,
+            ),
         ] {
             let response = compiled.execute(QueryRequest::new(request)).await;
-            assert!(response.errors.is_empty(), "{request}: {:?}", response.errors);
-            assert_eq!(response.data.unwrap()["Tallies"].as_array().unwrap().len(), expected);
+            assert!(
+                response.errors.is_empty(),
+                "{request}: {:?}",
+                response.errors
+            );
+            assert_eq!(
+                response.data.unwrap()["Tallies"].as_array().unwrap().len(),
+                expected
+            );
         }
         let updated = node.run(r#"mutation { update_Tallies(filter: {count: {_eq: 1}}, input: {name: "z"}) { name } }"#).await;
         assert_eq!(updated["update_Tallies"].as_array().unwrap().len(), 1025);
-    })
-    .unwrap();
+    });
 }

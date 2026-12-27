@@ -1,14 +1,14 @@
 //! Index scan implementation for LensedAutoCommitFetcher.
 
 use rapidhash::{HashSetExt, RapidHashSet};
+use storage::index::IndexIterator;
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
-use storage::index::IndexIterator;
 
 use crate::error::index_read_query_error;
 use crate::index::IndexManager;
-use crate::read::seek::apply_cursor_seek_to_iterator;
+use crate::read::seek::{apply_cursor_seek_to_iterator, collect_with_limit};
 
 use super::super::index_prefix::read_index_prefix;
 use super::LensedAutoCommitFetcher;
@@ -140,59 +140,6 @@ impl LensedAutoCommitFetcher {
 
         let limit = params.limit;
         let offset = params.offset;
-
-        async fn collect_with_limit<I>(
-            iter: &mut I,
-            limit: Option<u64>,
-            offset: u64,
-            value_filter: Option<&query::planner::index_selection::ScanValueFilter>,
-            budget: &mut workers::Budget,
-        ) -> Result<(Vec<u64>, u64), query::error::QueryError>
-        where
-            I: IndexIterator,
-        {
-            let mut entries = Vec::new();
-            let mut skipped = 0u64;
-            let mut total_iterated = 0u64;
-
-            loop {
-                budget.spend(1).await;
-                let Some(entry) = iter
-                    .next()
-                    .await
-                    .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
-                else {
-                    break;
-                };
-                total_iterated += 1;
-
-                if let Some(filter) = value_filter {
-                    if let Some(first_value) = entry.values.first() {
-                        if !filter.matches_value(first_value) {
-                            continue;
-                        }
-                    }
-                }
-
-                if skipped < offset {
-                    skipped += 1;
-                    continue;
-                }
-
-                entries.push(entry.doc_short_id);
-
-                if let Some(lim) = limit {
-                    if entries.len() >= lim as usize {
-                        break;
-                    }
-                }
-            }
-
-            iter.close()
-                .await
-                .map_err(|e| index_read_query_error(e.into(), Some("index close error")))?;
-            Ok((entries, total_iterated))
-        }
 
         let vf = params.value_filter.as_ref();
         let (raw_doc_short_ids, raw_fetches): (Vec<u64>, u64) = match &params.scan_type {

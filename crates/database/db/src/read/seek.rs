@@ -1,8 +1,9 @@
 //! Shared cursor-seek helper for index scan fetchers.
 
+use crate::error::index_read_query_error;
 use datastore::NamespaceView;
 use query::planner::index_selection::CursorSeek;
-use storage::index::RangeIterator;
+use storage::index::{IndexIterator, RangeIterator};
 use storage::keys::{doc_id_index::encode_doc_short_id, SEPARATOR};
 
 /// Apply a cursor seek to a `RangeIterator` when `cursor_seek` is `Some`.
@@ -16,13 +17,17 @@ pub(crate) async fn apply_cursor_seek_to_iterator(
     collection_short_id: u32,
 ) -> Result<(), query::error::QueryError> {
     if let Some(ref seek) = cursor_seek {
-        let seek_key =
-            resolve_cursor_seek_key_query(seek, systemstore, collection_short_id).await?;
-        iter.apply_cursor_seek(seek_key, seek.inclusive, seek.reversed)
-            .await
-            .map_err(|e| {
-                query::error::QueryError::execution(format!("cursor seek error: {}", e))
-            })?;
+        let result = async {
+            let key = resolve_cursor_seek_key_query(seek, systemstore, collection_short_id).await?;
+            iter.apply_cursor_seek(key, seek.inclusive, seek.reversed)
+                .await
+                .map_err(|e| index_read_query_error(e.into(), Some("cursor seek error")))
+        }
+        .await;
+        if result.is_err() {
+            let _ = iter.close().await;
+        }
+        return result;
     }
     Ok(())
 }
@@ -57,4 +62,67 @@ pub(crate) async fn resolve_cursor_seek_key_query(
     key.push(SEPARATOR);
     key.extend_from_slice(&encode_doc_short_id(doc_short_id));
     Ok(key)
+}
+
+pub(super) async fn collect_with_limit<I>(
+    iter: &mut I,
+    limit: Option<u64>,
+    offset: u64,
+    value_filter: Option<&query::planner::index_selection::ScanValueFilter>,
+    budget: &mut workers::Budget,
+) -> Result<(Vec<u64>, u64), query::error::QueryError>
+where
+    I: IndexIterator,
+{
+    let result: query::error::Result<_> = async {
+        let mut entries = Vec::new();
+        let mut skipped = 0u64;
+        let mut total_iterated = 0u64;
+
+        loop {
+            budget.spend(1).await;
+            let Some(entry) = iter
+                .next()
+                .await
+                .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
+            else {
+                break;
+            };
+            total_iterated += 1;
+
+            // Apply scan-level value filter (matches Go's indexLikeMatcher)
+            if let Some(filter) = value_filter {
+                if let Some(first_value) = entry.values.first() {
+                    if !filter.matches_value(first_value) {
+                        continue;
+                    }
+                }
+            }
+
+            // Skip offset entries
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+
+            entries.push(entry.doc_short_id);
+
+            // Early termination when limit reached
+            if let Some(lim) = limit {
+                if entries.len() >= lim as usize {
+                    break;
+                }
+            }
+        }
+
+        Ok((entries, total_iterated))
+    }
+    .await;
+    let closed = iter
+        .close()
+        .await
+        .map_err(|e| index_read_query_error(e.into(), Some("index close error")));
+    let entries = result?;
+    closed?;
+    Ok(entries)
 }

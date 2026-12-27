@@ -95,14 +95,16 @@ impl Runs {
     }
 }
 
-async fn scratch<F, T>(job: F) -> io::Result<T>
+async fn scratch<F, T>(job: F) -> Result<T>
 where
     F: workers::ValueFactory<io::Result<T>> + Send + 'static,
     T: Send + 'static,
 {
-    let pool = workers::default_pool().map_err(io::Error::other)?;
-    let task = pool.spawn_blocking(job).await.map_err(io::Error::other)?;
-    task.await.map_err(io::Error::other)?
+    match workers::default_pool() {
+        Ok(pool) => Ok(pool.spawn_blocking(job).await?.await??),
+        Err(workers::Error::OnWorker) => Ok(job()?),
+        Err(error) => Err(error.into()),
+    }
 }
 
 struct Run {

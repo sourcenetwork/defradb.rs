@@ -89,7 +89,15 @@ struct Pages {
 }
 
 impl Pages {
-    async fn fill(&mut self, seek: Option<&[u8]>) -> crate::Result<()> {
+    async fn fill(&mut self, seek: Option<&[u8]>) -> Result<()> {
+        if let Err(error) = self.load(seek).await {
+            let _ = self.close().await;
+            return Err(storage_error(error));
+        }
+        Ok(())
+    }
+
+    async fn load(&mut self, seek: Option<&[u8]>) -> crate::Result<()> {
         self.keys.clear();
         self.more = false;
         #[cfg(not(target_arch = "wasm32"))]
@@ -222,7 +230,7 @@ impl Sealed for Pages {}
 impl Iterator for Pages {
     async fn next(&mut self) -> Result<Option<KvPair>> {
         if self.keys.is_empty() && self.more {
-            self.fill(None).await.map_err(storage_error)?;
+            self.fill(None).await?;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.keys.is_empty() {
@@ -239,16 +247,16 @@ impl Iterator for Pages {
         Ok(key.map(KvPair::key_only))
     }
     async fn close(&mut self) -> Result<()> {
-        #[cfg(not(target_arch = "wasm32"))]
-        self.runs.clear().await?;
         self.keys.clear();
         self.more = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.runs.clear().await?;
         Ok(())
     }
     async fn seek(&mut self, key: &[u8]) -> Result<bool> {
         self.close().await?;
         self.last = None;
-        self.fill(Some(key)).await.map_err(storage_error)?;
+        self.fill(Some(key)).await?;
         Ok(!self.keys.is_empty())
     }
     async fn reset(&mut self) -> Result<()> {
