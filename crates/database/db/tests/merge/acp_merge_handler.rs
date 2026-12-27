@@ -230,6 +230,7 @@ async fn judge(hook: &AcpCompositeMergeHook, frame: CompositeFrame<'_>) -> Optio
 }
 
 #[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
 fn transactional_local_acp_waits_for_genesis() {
     workers::block_on(async {
         let store = acp::PersistentZanzibarStore::from_store(Arc::new(

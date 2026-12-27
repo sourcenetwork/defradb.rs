@@ -236,6 +236,7 @@ pub(super) struct Restore {
     /// their heads merges: a document no head of which merges is not created,
     /// and a relationship on it is not restored.
     creating: RapidHashSet<String>,
+    releasing: RapidHashSet<String>,
     /// Heads a record named that the file had not held by its span's end.
     awaited: RapidHashMap<Cid, Owner>,
     /// Bytes of a batch's held heads at most, between merges: a test sets it
@@ -316,6 +317,7 @@ impl Restore {
             deferred: Vec::new(),
             next_place: 0,
             creating: RapidHashSet::new(),
+            releasing: RapidHashSet::new(),
             awaited: RapidHashMap::new(),
             #[cfg(test)]
             batch_bytes: batch::BATCH_BYTES,
@@ -832,9 +834,7 @@ impl Restore {
         let metadata = BlockMetadata::restore(&owner.doc_id, &owner.collection_id, &self.creator);
         merge(self.handler_for(owner.created), &head, bytes, metadata).await?;
         self.settle(vec![head], !owner.doc_id.is_empty()).await?;
-        if owner.created {
-            self.publish_created(&owner.doc_id)?;
-        }
+        self.publish_created(&owner.doc_id)?;
         Ok(())
     }
 

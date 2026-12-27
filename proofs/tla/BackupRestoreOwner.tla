@@ -21,7 +21,8 @@
 \*     register_genesis_owner;
 \*   crates/database/db/src/backup/car_import/state.rs store_relationships,
 \*     release_unowned;
-\*   crates/database/db/src/backup/car_import/restore.rs Restore::end;
+\*   crates/database/db/src/backup/car_import/record.rs record, release_mark;
+\*   crates/database/db/src/backup/car_import/restore/batch.rs heads, publish_created;
 \*   crates/database/db/src/merge/merge_handler/protected_update.rs
 \*     recover_local_owner_before_update.
 \* Only the standard operators on numbers are used.
@@ -39,14 +40,15 @@ CONSTANT Bug
 \* leaked: a stranger read a document that has an owner in the backup.
 \* applied: a stranger's change was applied.
 \* changed: a peer's change was judged after the import finished.
-VARIABLES backup_owner, step, stored, owner, cuts, leaked, applied, changed
+VARIABLES backup_owner, step, stored, owner, cuts, leaked, applied, changed, importer, mark
 
 \* Every variable, for stuttering steps.
-vars == <<backup_owner, step, stored, owner, cuts, leaked, applied, changed>>
+vars == <<backup_owner, step, stored, owner, cuts, leaked, applied, changed, importer, mark>>
 
 \* Any backup; nothing is imported yet.
 Init == /\ backup_owner \in {"alice", "none"}
         /\ step = "start" /\ stored = FALSE /\ owner = "none"
+        /\ importer = "first" /\ mark = "none"
         /\ cuts = 0 /\ leaked = FALSE /\ applied = FALSE /\ changed = FALSE
 
 \* The document merges. One this node does not hold yet gets its genesis's
@@ -55,40 +57,36 @@ Init == /\ backup_owner \in {"alice", "none"}
 Merge == /\ step = "start"
          /\ step' = "merged" /\ stored' = TRUE
          /\ owner' = IF stored \/ Bug = "public" THEN owner ELSE "signer"
-         /\ UNCHANGED <<backup_owner, cuts, leaked, applied, changed>>
+         /\ mark' = IF ~stored THEN "created"
+                    ELSE IF importer = "second" /\ Bug # "missmark" THEN "release" ELSE mark
+         /\ UNCHANGED <<backup_owner, cuts, leaked, applied, changed, importer>>
 
 \* The relationships are stored: the backup's owner replaces the signer.
 Relate == /\ step = "merged"
           /\ step' = "related"
           /\ owner' = IF backup_owner = "none" THEN owner ELSE backup_owner
-          /\ UNCHANGED <<backup_owner, stored, cuts, leaked, applied, changed>>
+          /\ UNCHANGED <<backup_owner, stored, cuts, leaked, applied, changed, importer, mark>>
 
-\* The file has ended and checked out: a document the backup gave no owner is
-\* left without one. The "keep" bug leaves the signer in place. The "early"
-\* bug is in Release below.
-Release == /\ step = IF Bug = "early" THEN "merged" ELSE "related"
-           \* The "early" bug releases before the relationships are known, so
-           \* it takes the owner from every document.
-           /\ step' = IF Bug = "early" THEN step ELSE "released"
-           /\ owner' = IF Bug = "keep" THEN owner
-                       ELSE IF backup_owner = "none" \/ Bug = "early" THEN "none"
-                       ELSE owner
-           /\ UNCHANGED <<backup_owner, stored, cuts, leaked, applied, changed>>
-
-\* The import is recorded as whole; it never runs again.
-Record == /\ step = IF Bug = "early" THEN "related" ELSE "released"
+\* Completing the file and releasing provisional owners share a commit.
+Record == /\ step = "related"
           /\ step' = "recorded"
-          /\ UNCHANGED <<backup_owner, stored, owner, cuts, leaked, applied, changed>>
+          /\ owner' = IF backup_owner = "none" /\ Bug # "keep"
+                         /\ (importer = "first" \/ mark = "release") THEN "none" ELSE owner
+          /\ UNCHANGED <<backup_owner, stored, cuts, leaked, applied, changed, importer, mark>>
 
-\* The import is cut off and starts over from the head of the file.
-Cut == /\ step \in {"merged", "related", "released"} /\ cuts < 2
+Early == /\ Bug = "early" /\ step = "merged"
+         /\ owner' = "none"
+         /\ UNCHANGED <<backup_owner, step, stored, cuts, leaked, applied, changed, importer, mark>>
+
+Cut == /\ step \in {"merged", "related"} /\ cuts < 2
        /\ step' = "start" /\ cuts' = cuts + 1
-       /\ UNCHANGED <<backup_owner, stored, owner, leaked, applied, changed>>
+       /\ importer' \in {importer, "second"}
+       /\ UNCHANGED <<backup_owner, stored, owner, leaked, applied, changed, mark>>
 
 \* A stranger reads. Only a document with no owner answers.
 Read == /\ stored /\ owner = "none"
         /\ leaked' = (leaked \/ backup_owner # "none")
-        /\ UNCHANGED <<backup_owner, step, stored, owner, cuts, applied, changed>>
+        /\ UNCHANGED <<backup_owner, step, stored, owner, cuts, applied, changed, importer, mark>>
 
 \* A peer sends a stranger's change. A document with no owner first gets its
 \* genesis's signer again, so the change is refused either way. The
@@ -97,18 +95,19 @@ Change == /\ stored
           /\ owner' = IF owner = "none" /\ Bug # "norecovery" THEN "signer" ELSE owner
           /\ applied' = (applied \/ owner' = "none")
           /\ changed' = TRUE
-          /\ UNCHANGED <<backup_owner, step, stored, cuts, leaked>>
+          /\ UNCHANGED <<backup_owner, step, stored, cuts, leaked, importer, mark>>
 
 \* Everything that can happen.
-Next == Merge \/ Relate \/ Release \/ Record \/ Cut \/ Read \/ Change
+Next == Merge \/ Relate \/ Early \/ Record \/ Cut \/ Read \/ Change
 
 \* Start anywhere Init allows and take steps forever, or stand still.
 Spec == Init /\ [][Next]_vars
 
 \* Every variable holds a value of its kind.
 TypeOK == /\ backup_owner \in {"alice", "none"}
-          /\ step \in {"start", "merged", "related", "released", "recorded"}
+          /\ step \in {"start", "merged", "related", "recorded"}
           /\ stored \in BOOLEAN /\ owner \in {"none", "signer", "alice"}
+          /\ importer \in {"first", "second"} /\ mark \in {"none", "created", "release"}
           /\ cuts \in 0..2 /\ leaked \in BOOLEAN /\ applied \in BOOLEAN /\ changed \in BOOLEAN
 
 \* No stranger ever reads a document that has an owner in the backup, also

@@ -1076,7 +1076,13 @@ pub(super) async fn release_unowned(
                     .with_validation(true),
             )
             .await?;
+        let mut seen = 0;
         while let Some(mark) = marks.next().await? {
+            seen += 1;
+            if seen == crate::index::pages::PAGE_ITEMS {
+                workers::yield_now().await;
+                seen = 0;
+            }
             let id = std::str::from_utf8(&mark.key[prefix.len()..])
                 .map_err(|e| BackupError::Corrupt(e.to_string()))?;
             if owned.contains(id) {

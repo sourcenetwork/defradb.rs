@@ -20,7 +20,8 @@ order of the steps, a cut-off import and a peer's change are in the TLA+ model
 
 Rust anchors: `crates/database/db/src/backup/car_import/state.rs`
 `store_relationships`, `release_unowned`, `remove_owners`;
-`crates/database/db/src/backup/car_import/restore.rs` `Restore::end`.
+`crates/database/db/src/backup/car_import/record.rs` `record`, `release_mark`;
+`crates/database/db/src/backup/car_import/restore/batch.rs` `publish_created`.
 -/
 
 namespace BackupRestoreOwner
@@ -67,5 +68,14 @@ theorem finishing_again_changes_nothing (created : Bool) (held backup : Owner) :
     released created (released created held backup) backup = released created held backup := by
   -- Check both answers to each question the rule asks.
   cases created <;> cases backup <;> simp [released]
+
+def mayRelease (createdByCaller releaseMark : Bool) : Bool :=
+  createdByCaller || releaseMark
+
+theorem another_importer_releases_without_claiming (held : Owner) :
+    released (mayRelease false true) held none = none := by rfl
+
+theorem purged_marks_keep_the_recreated_owner (held backup : Owner) :
+    released (mayRelease false false) held backup = held := by simp [mayRelease, released]
 
 end BackupRestoreOwner
