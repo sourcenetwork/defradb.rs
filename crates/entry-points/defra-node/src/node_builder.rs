@@ -790,6 +790,13 @@ impl NodeBuilder {
         self
     }
 
+    /// Pieces an open reader of a Blob value fetches ahead; the database default
+    /// when unset. Zero fetches none (`defra.blob.partial.read_ahead`).
+    pub fn with_blob_read_ahead(mut self, pieces: usize) -> Self {
+        self.config.blob_read_ahead = Some(pieces);
+        self
+    }
+
     /// Install the app's own access control. Only a node with a P2P
     /// transport accepts it: `build` fails without one.
     #[cfg(feature = "p2p")]

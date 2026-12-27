@@ -43,16 +43,22 @@ pub(crate) struct FakePeer {
 
 impl FakePeer {
     pub(crate) fn bound_to(db: &Arc<DB>, has_it: bool) -> Arc<Self> {
-        let peer = Arc::new(Self {
-            db: Arc::downgrade(db),
-            has_it: AtomicBool::new(has_it),
+        let peer = Self::unbound(Arc::downgrade(db));
+        peer.has_it.store(has_it, Ordering::SeqCst);
+        db.set_blob_supply(Arc::clone(&peer) as Arc<dyn BlobSupply>);
+        peer
+    }
+
+    /// A peer that has everything, for a supply of the test's own to ask.
+    pub(crate) fn unbound(db: Weak<DB>) -> Arc<Self> {
+        Arc::new(Self {
+            db,
+            has_it: AtomicBool::new(true),
             lists: AtomicUsize::new(0),
             pieces: AtomicUsize::new(0),
             running: AtomicUsize::new(0),
             most: AtomicUsize::new(0),
-        });
-        db.set_blob_supply(Arc::clone(&peer) as Arc<dyn BlobSupply>);
-        peer
+        })
     }
 
     pub(crate) fn brought(&self) -> (usize, usize) {

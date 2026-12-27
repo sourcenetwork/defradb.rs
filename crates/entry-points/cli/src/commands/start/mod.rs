@@ -299,6 +299,9 @@ pub struct StartArgs {
     /// Seconds an unused upload of a Blob value is kept (0 = until it is aborted, default: 60)
     #[arg(long, env = "DEFRA_BLOB_UPLOAD_IDLE_AGE")]
     pub blob_upload_idle_age: Option<u64>,
+    /// Pieces an open reader of a Blob value fetches ahead (0 = none, default: 4)
+    #[arg(long, env = "DEFRA_BLOB_READ_AHEAD")]
+    pub blob_read_ahead: Option<usize>,
 
     /// Per-peer rate limit burst capacity (max tokens). Default: 500.
     #[arg(long, env = "DEFRA_P2P_RATE_LIMIT_BURST")]
@@ -856,6 +859,9 @@ impl StartArgs {
         }
         if let Some(seconds) = self.blob_upload_idle_age {
             config.blob.upload_idle_age = seconds;
+        }
+        if let Some(pieces) = self.blob_read_ahead {
+            config.blob.read_ahead = pieces;
         }
         #[cfg(feature = "postgres")]
         if let Some(ref addr) = self.pg_address {

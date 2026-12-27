@@ -116,6 +116,7 @@ where
         vector_index_sweep,
         chunk_size,
         blob_upload_idle_age,
+        blob_read_ahead,
         vector_memory_budget,
         node_acp_enabled,
         node_acp_owner,
@@ -222,6 +223,9 @@ where
     }
     if let Some(age) = blob_upload_idle_age {
         db_options = db_options.with_blob_upload_idle_age(age);
+    }
+    if let Some(pieces) = blob_read_ahead {
+        db_options = db_options.with_blob_read_ahead(pieces);
     }
     if let Some(bytes) = vector_memory_budget {
         db_options = db_options.with_vector_memory_budget(bytes);

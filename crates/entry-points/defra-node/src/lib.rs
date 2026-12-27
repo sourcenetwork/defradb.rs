@@ -161,6 +161,8 @@ pub use db::compiled_queries::{CompiledQueryGate, CompiledQueryGateWait, QueryGa
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
 /// The hook [`NodeBuilder::with_action_start_gate`] takes.
+pub use db::write::blob_stream::BlobStream;
+pub use db::BlobSeekReader;
 pub use db::{ActionStartGate, ActionStartWait};
 pub use db::{CommitGate, CommitWait, TxnOwnership};
 #[cfg(feature = "p2p")]

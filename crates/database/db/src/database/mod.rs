@@ -101,6 +101,9 @@ pub struct DbOptions {
     /// How long an upload of a Blob value lives unused. Zero keeps it until it
     /// is aborted; `None` is the default age.
     pub blob_upload_idle_age: Option<std::time::Duration>,
+    /// Pieces an open reader of a Blob value fetches ahead. Zero fetches none;
+    /// `None` is the default count.
+    pub blob_read_ahead: Option<usize>,
     /// The `@chunk` cutters this node cuts with: the built-in text one, and
     /// those registered on the node builder. Every path that cuts or checks a
     /// field's chunks asks this set, so a node never cuts a field with another
@@ -155,6 +158,7 @@ impl std::fmt::Debug for DbOptions {
             .field("vector_memory_budget", &self.vector_memory_budget)
             .field("max_merge_depth", &self.max_merge_depth)
             .field("blob_upload_idle_age", &self.blob_upload_idle_age)
+            .field("blob_read_ahead", &self.blob_read_ahead)
             .field("cutters", &self.cutters)
             .field("vector_merge_budget", &self.vector_merge_budget)
             .field("development", &self.development);
@@ -340,6 +344,12 @@ impl DbOptions {
     /// is aborted.
     pub fn with_blob_upload_idle_age(mut self, age: std::time::Duration) -> Self {
         self.blob_upload_idle_age = Some(age);
+        self
+    }
+
+    /// Pieces an open reader of a Blob value fetches ahead; zero fetches none.
+    pub fn with_blob_read_ahead(mut self, pieces: usize) -> Self {
+        self.blob_read_ahead = Some(pieces);
         self
     }
 
@@ -963,6 +973,12 @@ impl DB {
     }
 
     /// The service that brings missing Blob pieces, if one has been installed.
+    pub(crate) fn blob_read_ahead(&self) -> usize {
+        self.options
+            .blob_read_ahead
+            .unwrap_or(crate::read::blob_seek::READ_AHEAD)
+    }
+
     pub fn blob_supply(&self) -> Option<Arc<dyn crate::read::blob::BlobSupply>> {
         self.blob_supply.get().cloned()
     }
