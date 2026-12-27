@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,13 +7,13 @@ use cid::Cid;
 use db::DB;
 use defra_core::{ListRoot, PieceList, RequestContext};
 use p2p::piece_fetch::{End, PieceKey};
-use p2p::rt::time::timeout;
-use p2p::rt::{mpsc, oneshot, spawn, Task};
+use p2p::rt::time::{sleep, timeout};
+use p2p::rt::{mpsc, spawn, Task};
 use p2p::transport::PeerId;
 use regolith::sync::SegQueue;
 use storage::stores::piece_layout::CAP;
 
-use super::fetching::{run, Start, Wanted};
+use super::fetching::{run, Message, Waiting, Wanted};
 use super::link::PeerLink;
 use crate::pieces::message::{Error, PieceReply, PieceRequest, Want};
 use crate::pieces::server_tests::{
@@ -29,6 +30,7 @@ const MIB: usize = 1024 * 1024;
 struct FakeLink {
     peers: Vec<(PeerId, Behaviour)>,
     asked: SegQueue<(PeerId, Want)>,
+    silent: Arc<AtomicUsize>,
 }
 
 enum Behaviour {
@@ -36,6 +38,22 @@ enum Behaviour {
     Refuses,
     Lies,
     Silent,
+}
+
+/// Counts the requests a silent peer is keeping open.
+struct Asking(Arc<AtomicUsize>);
+
+impl Asking {
+    fn open(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[async_trait]
@@ -65,7 +83,10 @@ impl PeerLink for FakeLink {
                 Want::List => PieceReply::Bytes(b"junk".to_vec()),
                 Want::Stored { start, end } => PieceReply::Bytes(vec![0u8; (end - start) as usize]),
             }),
-            Some(Behaviour::Silent) => std::future::pending().await,
+            Some(Behaviour::Silent) => {
+                let _asking = Asking::open(&self.silent);
+                std::future::pending().await
+            }
         }
     }
 }
@@ -87,15 +108,20 @@ fn peer(name: &str) -> PeerId {
 struct Reader {
     db: Arc<DB>,
     link: Arc<FakeLink>,
-    starts: mpsc::Sender<Start>,
+    starts: mpsc::Sender<Message>,
     _task: Task<()>,
 }
 
 async fn reader(sdl: &str, peers: Vec<(PeerId, Behaviour)>) -> Reader {
+    patient_reader(sdl, peers, PATIENCE).await
+}
+
+async fn patient_reader(sdl: &str, peers: Vec<(PeerId, Behaviour)>, patience: Duration) -> Reader {
     let (db, _) = node(sdl).await;
     let link = Arc::new(FakeLink {
         peers,
         asked: SegQueue::new(),
+        silent: Arc::default(),
     });
     let dyn_link: Arc<dyn PeerLink> = Arc::clone(&link) as Arc<dyn PeerLink>;
     let (starts, ends) = mpsc::channel(256);
@@ -103,7 +129,7 @@ async fn reader(sdl: &str, peers: Vec<(PeerId, Behaviour)>) -> Reader {
         edge::testing::edge(),
         dyn_link,
         Arc::downgrade(&db),
-        PATIENCE,
+        patience,
         ends,
     ));
     Reader {
@@ -115,21 +141,10 @@ async fn reader(sdl: &str, peers: Vec<(PeerId, Behaviour)>) -> Reader {
 }
 
 impl Reader {
-    async fn start(
-        &self,
-        peers: Vec<PeerId>,
-        pieces: Vec<(PieceKey, Wanted)>,
-    ) -> oneshot::Receiver<End> {
-        let (ended, rx) = oneshot::channel();
-        self.starts
-            .send(Start {
-                pieces,
-                peers,
-                ended,
-            })
+    async fn start(&self, peers: Vec<PeerId>, pieces: Vec<(PieceKey, Wanted)>) -> Waiting {
+        Waiting::start(&self.starts, pieces, peers)
             .await
-            .unwrap();
-        rx
+            .expect("the fetches run")
     }
 }
 
@@ -208,8 +223,8 @@ async fn served_and_created(sdl: &str) -> (Arc<Harness>, Created) {
     (harness, created)
 }
 
-async fn whole(rx: oneshot::Receiver<End>) {
-    let end = timeout(PATIENCE * 20, rx)
+async fn whole(rx: Waiting) {
+    let end = timeout(PATIENCE * 20, rx.end())
         .await
         .expect("the read ends in time")
         .expect("the read sends its end");
@@ -345,7 +360,7 @@ async fn bad_bytes_are_not_stored_and_that_peer_is_not_asked_again() {
     let rx = alone
         .start(vec![liar.clone()], vec![list_item(doc_id, block, root)])
         .await;
-    let end = timeout(PATIENCE * 20, rx).await.unwrap().unwrap();
+    let end = timeout(PATIENCE * 20, rx.end()).await.unwrap().unwrap();
     assert!(matches!(end, End::Unavailable(_)), "got {end:?}");
     assert!(!alone
         .db
@@ -400,13 +415,13 @@ async fn nobody_has_it() {
     let rx = reader
         .start(vec![refusing], vec![list_item(doc_id, block, root)])
         .await;
-    let end = timeout(PATIENCE * 20, rx).await.unwrap().unwrap();
+    let end = timeout(PATIENCE * 20, rx.end()).await.unwrap().unwrap();
     assert!(matches!(end, End::Unavailable(_)), "got {end:?}");
 
     let rx = reader
         .start(Vec::new(), vec![list_item(doc_id, block, root)])
         .await;
-    let end = timeout(PATIENCE * 20, rx).await.unwrap().unwrap();
+    let end = timeout(PATIENCE * 20, rx.end()).await.unwrap().unwrap();
     assert!(matches!(end, End::Unavailable(_)), "got {end:?}");
     assert!(!reader
         .db
@@ -512,4 +527,29 @@ async fn a_caller_that_gave_up_frees_its_fetch() {
             entry.hash()
         );
     }
+}
+
+#[nuclei::test]
+async fn a_caller_that_gave_up_stops_its_fetch_though_nothing_else_happens() {
+    let (harness, created) = served_and_created(SDL).await;
+    let root = root_of(&harness, &created).await;
+    let silent = peer("peer-silent");
+    let hour = Duration::from_secs(3600);
+    let reader = patient_reader(SDL, vec![(silent.clone(), Behaviour::Silent)], hour).await;
+    let open = Arc::clone(&reader.link.silent);
+    let reaches = |count: usize| {
+        let open = Arc::clone(&open);
+        timeout(PATIENCE * 20, async move {
+            while open.load(Ordering::SeqCst) != count {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+    };
+    let list = list_item(&created.doc_id, created.audio_block, root);
+
+    let rx = reader.start(vec![silent], vec![list]).await;
+    reaches(1).await.expect("the silent peer is asked");
+    drop(rx);
+
+    reaches(0).await.expect("the request is dropped");
 }

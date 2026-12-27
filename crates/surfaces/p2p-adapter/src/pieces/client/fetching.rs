@@ -42,13 +42,67 @@ pub(super) struct Start {
     pub(super) ended: oneshot::Sender<End>,
 }
 
+/// What the reads tell the task that runs the fetches.
+pub(super) enum Message {
+    Start(Start),
+    /// A read stopped waiting, so its fetches may stop now.
+    GaveUp,
+}
+
+/// A read's wait for its pieces. Dropped early it wakes the task, or a silent
+/// peer would hold the read's slots until its patience ends.
+pub(super) struct Waiting {
+    end: Option<oneshot::Receiver<End>>,
+    starts: mpsc::Sender<Message>,
+}
+
+impl Waiting {
+    /// `None` when the task is gone.
+    pub(super) async fn start(
+        starts: &mpsc::Sender<Message>,
+        pieces: Vec<(PieceKey, Wanted)>,
+        peers: Vec<PeerId>,
+    ) -> Option<Self> {
+        let (ended, end) = oneshot::channel();
+        // Made before the send: a send given up half way may still arrive.
+        let waiting = Self {
+            end: Some(end),
+            starts: starts.clone(),
+        };
+        let start = Start {
+            pieces,
+            peers,
+            ended,
+        };
+        starts.send(Message::Start(start)).await.ok()?;
+        Some(waiting)
+    }
+
+    /// How the read ended, or `None` when the task stopped before that.
+    pub(super) async fn end(mut self) -> Option<End> {
+        let ended = self.end.as_mut()?.await.ok();
+        self.end = None;
+        ended
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        // The task looks for a closed receiver, so it closes before the message.
+        if self.end.take().is_some() {
+            // A full queue wakes the task by itself.
+            let _ = self.starts.try_send(Message::GaveUp);
+        }
+    }
+}
+
 /// Runs every fetch of the node until its senders are gone or the task is stopped.
 pub(super) async fn run(
     edge: edge::Edge,
     link: Arc<dyn PeerLink>,
     db: Weak<db::DB>,
     patience: Duration,
-    mut starts: mpsc::Receiver<Start>,
+    mut starts: mpsc::Receiver<Message>,
 ) {
     let mut fetches = PieceFetches::new(Limits::default());
     let mut waiting: RapidHashMap<ReadId, oneshot::Sender<End>> = RapidHashMap::default();
@@ -57,14 +111,16 @@ pub(super) async fn run(
     let mut requests = edge::TaskSet::new(edge);
     loop {
         if requests.is_empty() {
-            let Some(start) = starts.recv().await else {
-                return;
-            };
-            begin(&mut fetches, &mut waiting, start);
+            match starts.recv().await {
+                Some(Message::Start(start)) => begin(&mut fetches, &mut waiting, start),
+                Some(Message::GaveUp) => {}
+                None => return,
+            }
         } else {
             select! {
                 start = starts.recv() => match start {
-                    Some(start) => begin(&mut fetches, &mut waiting, start),
+                    Some(Message::Start(start)) => begin(&mut fetches, &mut waiting, start),
+                    Some(Message::GaveUp) => {}
                     None => return,
                 },
                 joined = requests.join_next() => {

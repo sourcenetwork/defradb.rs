@@ -112,16 +112,28 @@ impl RestOperationsImpl {
     }
 
     async fn execute(&self, query: &str, identity: Option<&Did>) -> RestResult<JsonValue> {
-        if let Some((handle, _)) = &self.transaction {
-            let response = self
-                .runner
-                .execute_in_txn(
-                    QueryRequest::new(query)
-                        .with_identity(identity.cloned())
-                        .with_context(self.runner.context().into_owned()),
-                    handle,
-                )
+        if self.transaction.is_some() {
+            return self
+                .execute_request(QueryRequest::new(query), identity)
                 .await;
+        }
+        let answered = self
+            .runner
+            .execute_query_with_identity(query, identity.cloned())
+            .await;
+        answered_data(answered, "query returned no data")
+    }
+
+    async fn execute_request(
+        &self,
+        request: QueryRequest,
+        identity: Option<&Did>,
+    ) -> RestResult<JsonValue> {
+        let request = request
+            .with_identity(identity.cloned())
+            .with_context(self.runner.context().into_owned());
+        if let Some((handle, _)) = &self.transaction {
+            let response = self.runner.execute_in_txn(request, handle).await;
             if response.errors.iter().any(|error| {
                 error
                     .extensions
@@ -132,10 +144,7 @@ impl RestOperationsImpl {
             }
             return answered_data(response, "transaction returned no data");
         }
-        let answered = self
-            .runner
-            .execute_query_with_identity(query, identity.cloned())
-            .await;
+        let answered = self.runner.execute(request).await;
         answered_data(answered, "query returned no data")
     }
 
@@ -228,7 +237,10 @@ impl RestOperationsImpl {
             selection = selection
         );
 
-        let result = self.execute(&query, identity).await?;
+        // A request may fetch a value's missing pieces from peers.
+        let result = self
+            .execute_request(QueryRequest::new(query), identity)
+            .await?;
 
         let doc = result
             .get(collection)

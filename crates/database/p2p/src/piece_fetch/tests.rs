@@ -182,6 +182,15 @@ fn a_peer_that_sent_bad_bytes_is_asked_for_nothing_again() {
 }
 
 #[test]
+fn the_peers_that_sent_bad_bytes_are_remembered_up_to_a_bound() {
+    let mut fetches = with_peers(1, 4, &["a"]);
+    for number in 0..super::state::MAX_BAD_PEERS + 10 {
+        fetches.remember_bad(peer(&format!("bad-{number}")));
+    }
+    assert_eq!(fetches.bad_peers.len(), super::state::MAX_BAD_PEERS);
+}
+
+#[test]
 fn a_read_without_peers_is_unavailable_even_when_no_slot_is_free() {
     let mut fetches = with_peers(1, 1, &["a"]);
     fetches.start(wants("one", 0..1));

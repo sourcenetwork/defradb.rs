@@ -372,6 +372,10 @@ fn held_local(
             return Ok(local);
         }
     }
+    let cut = source.contains_key("pieces") || source.contains_key("sealed");
+    if let Some(cached @ JsonValue::Bool(_)) = source.get("local").filter(|_| !cut) {
+        return Ok(cached.clone());
+    }
     let doc_id = doc_id.ok_or_else(in_pieces)?;
     if let Some(pieces) = source.get("pieces").and_then(JsonValue::as_str) {
         return Ok(crate::document::local_placeholder(
@@ -575,7 +579,7 @@ impl DocumentMapping {
             };
             let value = match &render_key.blob {
                 Some(read) => {
-                    let doc_id = doc.get(DOC_ID_FIELD_INDEX).and_then(JsonValue::as_str);
+                    let doc_id = doc.blob_doc_id();
                     let (projected, refusal) = project_blob_partial(&value, read, doc_id);
                     refusals.extend(refusal);
                     projected

@@ -14,7 +14,7 @@ mod fill;
 mod state;
 mod types;
 
-use state::{Fetch, Read, MAX_HOLDERS};
+use state::{Fetch, Read, MAX_BAD_PEERS, MAX_HOLDERS};
 pub use types::{End, FetchId, Limits, Outcome, PieceKey, ReadId, Step};
 
 /// The fetch state machine. See [`PieceFetches::next_step`].
@@ -142,7 +142,7 @@ where
                 self.end_stuck(vec![key]);
             }
             Outcome::BadBytes => {
-                self.bad_peers.insert(peer);
+                self.remember_bad(peer);
                 self.requeue_front(owner, &key);
                 let waiting = self.waiting_keys();
                 self.end_stuck(waiting);
@@ -191,6 +191,15 @@ where
             }
         }
         self.holders.insert(*root, peer.clone());
+    }
+
+    fn remember_bad(&mut self, peer: PeerId) {
+        if !self.bad_peers.contains(&peer) && self.bad_peers.len() >= MAX_BAD_PEERS {
+            if let Some(any) = self.bad_peers.iter().next().cloned() {
+                self.bad_peers.remove(&any);
+            }
+        }
+        self.bad_peers.insert(peer);
     }
 
     fn requeue_front(&mut self, owner: ReadId, key: &PieceKey) {
