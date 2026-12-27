@@ -336,7 +336,7 @@ pub fn project_blob_partial(
         Err(error) => return refuse(error),
     };
     if let Some((start, end)) = span {
-        match held_bytes(source, read, size, start, end, doc_id) {
+        match held_bytes(source, read, start, end, doc_id) {
             Ok(bytes) => {
                 obj.insert("bytes".to_string(), bytes);
             }
@@ -372,6 +372,10 @@ fn held_local(
             return Ok(local);
         }
     }
+    let cut = source.contains_key("pieces") || source.contains_key("sealed");
+    if let Some(cached @ JsonValue::Bool(_)) = source.get("local").filter(|_| !cut) {
+        return Ok(cached.clone());
+    }
     let doc_id = doc_id.ok_or_else(in_pieces)?;
     if let Some(pieces) = source.get("pieces").and_then(JsonValue::as_str) {
         return Ok(crate::document::local_placeholder(
@@ -395,7 +399,6 @@ fn held_local(
 fn held_bytes(
     source: &serde_json::Map<String, JsonValue>,
     read: &BlobRead,
-    size: u64,
     start: u64,
     end: u64,
     doc_id: Option<&str>,
@@ -403,7 +406,7 @@ fn held_bytes(
     let in_pieces = || BlobRefusal::BytesInPieces {
         field: read.label.clone(),
     };
-    if size == 0 {
+    if start >= end {
         return Ok(JsonValue::String(String::new()));
     }
     if let Some(encoded) = source.get("bytes").and_then(JsonValue::as_str) {
@@ -575,7 +578,7 @@ impl DocumentMapping {
             };
             let value = match &render_key.blob {
                 Some(read) => {
-                    let doc_id = doc.get(DOC_ID_FIELD_INDEX).and_then(JsonValue::as_str);
+                    let doc_id = doc.blob_doc_id();
                     let (projected, refusal) = project_blob_partial(&value, read, doc_id);
                     refusals.extend(refusal);
                     projected

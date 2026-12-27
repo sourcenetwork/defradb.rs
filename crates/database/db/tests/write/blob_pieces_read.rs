@@ -502,6 +502,46 @@ fn a_group_answers_each_range_asked_of_one_cut_value() {
     .unwrap()
 }
 
+#[test]
+fn no_bytes_are_answered_without_the_piece_list() {
+    workers::block_on(async {
+        let (db, executor) = node(0).await;
+        add(executor.as_ref(), "talk", &bytes(LARGE)).await;
+        assert_eq!(drop_keys(&db, b"l").await, 1);
+
+        let (data, errors) = run(
+            executor.as_ref(),
+            "{ Recording { audio { bytes(offset: 7, length: 0) } } }",
+        )
+        .await;
+
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(data["Recording"][0]["audio"]["bytes"], "");
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_read_at_a_commit_counts_its_bytes_toward_the_result_memory() {
+    workers::block_on(async {
+        let (_, executor) = node(0).await;
+        add(executor.as_ref(), "talk", &bytes(LARGE)).await;
+        let (data, errors) = run(executor.as_ref(), "{ Recording { _version { cid } } }").await;
+        assert!(errors.is_empty(), "{errors:?}");
+        let cid = data["Recording"][0]["_version"][0]["cid"].as_str().unwrap();
+        let request = format!(r#"{{ Recording(cid: "{cid}") {{ audio {{ bytes }} }} }}"#);
+
+        for (memory, refused) in [(LARGE, true), (4 * LARGE, false)] {
+            let context = RequestContext::ambient().with_result_memory_bytes(memory);
+            let response = executor
+                .execute_prepared(QueryRequest::new(&request).with_context(context), None)
+                .await;
+            assert_eq!(response.has_errors(), refused, "{:?}", response.errors);
+        }
+    })
+    .unwrap()
+}
+
 fn view_sdl(name: &str, materialized: bool) -> String {
     format!("type {name} @materialized(if: {materialized}) {{ title: String audio: Blob }}")
 }
