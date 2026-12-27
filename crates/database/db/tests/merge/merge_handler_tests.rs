@@ -5150,6 +5150,10 @@ async fn assert_remote_merge_invalidates_stable_scope_after_schema_patch(batch: 
 }
 
 fn set_peer_operation(kind: &str, add: Vec<ciborium::Value>) -> Vec<u8> {
+    set_peer_edits(kind, add, Vec::new())
+}
+
+fn set_peer_edits(kind: &str, add: Vec<ciborium::Value>, remove: Vec<ciborium::Value>) -> Vec<u8> {
     let mut bytes = Vec::new();
     ciborium::into_writer(
         &ciborium::Value::Map(vec![
@@ -5163,7 +5167,7 @@ fn set_peer_operation(kind: &str, add: Vec<ciborium::Value>) -> Vec<u8> {
             ),
             (
                 ciborium::Value::Text("remove".into()),
-                ciborium::Value::Array(vec![]),
+                ciborium::Value::Array(remove),
             ),
             (
                 ciborium::Value::Text("nonce".into()),
@@ -6200,6 +6204,67 @@ fn a_set_block_preserves_a_compatible_stored_layout_and_uses_active_for_an_absen
             }
         }
     }).unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_remove_survives_a_change_of_part_ids_and_an_older_add() {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        let older = declare_set_items(&handler, SAME, SAME).await;
+        let first = handler
+            .db()
+            .get_collection_by_version_id_full(&older)
+            .await
+            .unwrap()
+            .unwrap();
+        let active = handler.db().get_collection("Items").unwrap().unwrap();
+        let mut doc = Document::new(first.schema_arc());
+        doc.set("amount", NormalValue::Int(1)).unwrap();
+        doc.set("floats", NormalValue::Float64Array(vec![1.0]))
+            .unwrap();
+        doc.set_collection_version_id(older.clone());
+        let (id, short_id, created) = create_doc_locally(&handler, &first, &mut doc).await;
+        let doc_id = id.to_string();
+        let metadata = BlockMetadata::normal(
+            &doc_id,
+            active.collection_id(),
+            "did:key:z6MkrSetMerge",
+            Some("peer"),
+            false,
+        );
+        let operations = [
+            (
+                older.clone(),
+                3,
+                set_peer_edits("Float64", Vec::new(), vec![float_element(1.0)]),
+            ),
+            (
+                active.version_id().to_string(),
+                4,
+                set_peer_operation("Float64", vec![float_element(2.0)]),
+            ),
+            (
+                older,
+                2,
+                set_peer_operation("Float64", vec![float_element(1.0)]),
+            ),
+        ];
+        for (version, priority, data) in operations {
+            let (cid, block, payload) =
+                add_set_peer(&blockstore, version, created.cid, priority, data).await;
+            handler
+                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                .await
+                .unwrap();
+        }
+        let (result, _) = read_items(&handler, &active, &id, short_id).await;
+        assert_eq!(
+            result.get("floats"),
+            Some(&NormalValue::Float64Array(vec![2.0]))
+        );
+    })
+    .unwrap();
 }
 
 /// A composite from an older version that writes a set and a last-write-wins
