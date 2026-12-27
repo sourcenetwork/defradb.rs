@@ -29,6 +29,43 @@ use pgwire::messages::{
 use rapidhash::{HashMapExt, RapidHashMap};
 use rustls::pki_types::CertificateDer;
 
+/// Includes the tag, if any, and the length word.
+const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+/// The signed length includes itself but not the tag. Never count bytes of
+/// a pipelined message toward the current message's mandatory fields.
+fn check_frame_length(buf: &[u8], startup: bool) -> PgWireResult<()> {
+    let offset = usize::from(!startup);
+    if buf.len() < offset + 4 {
+        return Ok(());
+    }
+    let declared = (&buf[offset..]).get_i32();
+    let limit = MAX_FRAME_BYTES - offset;
+    if declared > limit as i32 {
+        return Err(PgWireError::MessageTooLarge(limit, declared as usize));
+    }
+    let fields = if startup {
+        4 // Protocol version or negotiation code.
+    } else {
+        match buf[0] {
+            b'P' => 4, // Two strings and a parameter count.
+            b'B' => 8, // Two strings and three counts.
+            b'C' | b'D' => 2,
+            b'E' => 5,
+            b'Q' | b'f' => 1,
+            _ => 0, // Empty bodies are legal; pgwire checks the tag.
+        }
+    };
+    if declared < 4 + fields {
+        return Err(PgWireError::UserError(Box::new(ErrorInfo::new(
+            "FATAL".into(),
+            "08P01".into(),
+            "invalid frontend message length".into(),
+        ))));
+    }
+    Ok(())
+}
+
 /// How much a read asks the socket for at once.
 const READ_CHUNK: usize = 16 * 1024;
 
@@ -228,12 +265,20 @@ impl<S> Connection<S> {
                 state,
                 PgWireConnectionState::AwaitingSslRequest | PgWireConnectionState::AwaitingStartup
             );
+            if let Err(error) =
+                check_frame_length(&self.read, self.decode.awaiting_frontend_startup)
+            {
+                return Some(Err(error));
+            }
             match PgWireFrontendMessage::decode(&mut self.read, &self.decode) {
                 Ok(Some(message)) => return Some(Ok(message)),
                 Ok(None) => {}
                 Err(error) => return Some(Err(error)),
             }
-            match futures::AsyncReadExt::read(&mut self.socket, &mut self.chunk).await {
+            // Decode first so an exact fit never consumes the next frame's space.
+            let room = MAX_FRAME_BYTES - self.read.len();
+            let chunk = &mut self.chunk[..room.min(READ_CHUNK)];
+            match futures::AsyncReadExt::read(&mut self.socket, chunk).await {
                 Ok(0) => return None,
                 Ok(read) => self.read.extend_from_slice(&self.chunk[..read]),
                 Err(error) => return Some(Err(error.into())),
@@ -362,5 +407,118 @@ impl<S> ClientPortalStore for Connection<S> {
 
     fn portal_store(&self) -> &Self::PortalStore {
         self.client.portal_store()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use nuclei::io::AsyncWriteExt;
+    use nuclei::net::{TcpListener, TcpStream};
+    use nuclei::time::timeout;
+    use pgwire::api::{ClientInfo, PgWireConnectionState};
+    use pgwire::messages::PgWireFrontendMessage;
+
+    use super::{check_frame_length, Connection, MAX_FRAME_BYTES, READ_CHUNK};
+
+    /// A read asks the socket for no more than the budget has room for, so
+    /// the bytes pipelined behind a frame that exactly fills it stay in the
+    /// socket instead of growing the buffer past 16 MiB.
+    #[test]
+    #[mantra_macros::req_test("defra.pgwire.frame.budget")]
+    fn a_read_never_buffers_past_the_frame_budget() {
+        let edge = edge::testing::edge();
+        edge.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.get_ref().local_addr().unwrap();
+            let client = TcpStream::connect(address).await.unwrap();
+            let (socket, peer) = listener.accept().await.unwrap();
+            let mut connection = Connection::<()>::new(socket, peer);
+            connection.set_state(PgWireConnectionState::ReadyForQuery);
+
+            // The Sync offsets the reads from the frame's end, so one read
+            // would straddle the Query and the Syncs behind it.
+            let sync = [b'S', 0, 0, 0, 4];
+            let mut bytes = sync.to_vec();
+            bytes.push(b'Q');
+            bytes.extend_from_slice(&(MAX_FRAME_BYTES as u32 - 1).to_be_bytes());
+            bytes.resize(sync.len() + MAX_FRAME_BYTES, b'a');
+            *bytes.last_mut().unwrap() = 0;
+            for _ in 0..READ_CHUNK {
+                bytes.extend_from_slice(&sync);
+            }
+            let sender = edge
+                .spawn(async move {
+                    let mut client = client;
+                    client.write_all(&bytes).await.unwrap();
+                    client.flush().await.unwrap();
+                    client
+                })
+                .within(Duration::MAX);
+
+            let limit = Duration::from_secs(30);
+            let next = timeout(limit, connection.next()).await.unwrap();
+            assert!(matches!(next, Some(Ok(PgWireFrontendMessage::Sync(_)))));
+            let next = timeout(limit, connection.next()).await.unwrap();
+            assert!(matches!(next, Some(Ok(PgWireFrontendMessage::Query(_)))));
+            assert!(
+                connection.read.is_empty(),
+                "{} bytes buffered behind a frame that fills the budget",
+                connection.read.len()
+            );
+            for _ in 0..READ_CHUNK {
+                let next = timeout(limit, connection.next()).await.unwrap();
+                assert!(matches!(next, Some(Ok(PgWireFrontendMessage::Sync(_)))));
+            }
+            let _client = timeout(limit, sender).await.unwrap().unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pgwire.frame.budget")]
+    fn the_frame_limit_includes_the_tag_only_after_startup() {
+        for startup in [true, false] {
+            let offset = usize::from(!startup);
+            let max = (MAX_FRAME_BYTES - offset) as i32;
+            let mut header = [b'Q'; 5];
+            for declared in [max, max + 1] {
+                header[1..].copy_from_slice(&declared.to_be_bytes());
+                let buf = &header[1 - offset..];
+                assert_eq!(check_frame_length(buf, startup).is_ok(), declared == max);
+            }
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pgwire.frame.length")]
+    fn typed_lengths_include_their_own_header() {
+        for (tag, minimum) in [
+            (b'P', 8_i32),
+            (b'B', 12),
+            (b'C', 6),
+            (b'D', 6),
+            (b'E', 9),
+            (b'Q', 5),
+            (b'f', 5),
+            (b'S', 4),
+            (b'H', 4),
+            (b'd', 4),
+            (b'c', 4),
+            (b'X', 4),
+        ] {
+            let mut bytes = [0; 32];
+            bytes[0] = tag;
+            for length in [i32::MIN, -1, minimum - 1, minimum, minimum + 1] {
+                bytes[1..5].copy_from_slice(&length.to_be_bytes());
+                assert!(check_frame_length(&bytes[..4], false).is_ok());
+                assert_eq!(
+                    check_frame_length(&bytes, false).is_ok(),
+                    length >= minimum,
+                    "tag {tag}, length {length}"
+                );
+            }
+        }
     }
 }

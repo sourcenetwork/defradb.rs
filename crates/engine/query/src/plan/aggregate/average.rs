@@ -253,17 +253,18 @@ impl PlanNode for AverageNode {
                 let mut sum = 0.0;
                 let mut count = 0usize;
                 let mut add = |item: &JsonValue| {
-                    if let JsonValue::Object(obj) = item {
-                        if let Some(val) = obj.get(field_name.as_str()) {
-                            if let Some(f) = val.as_f64() {
-                                sum += f;
-                                count += 1;
-                            }
-                        }
+                    let value = if field_name.is_empty() {
+                        Some(item)
+                    } else {
+                        item.get(field_name.as_str())
+                    };
+                    if let Some(f) = value.and_then(JsonValue::as_f64) {
+                        sum += f;
+                        count += 1;
                     }
                 };
                 if let Some(ref target) = self.child_target {
-                    for item in select_target_items(items, target, Some(field_name)) {
+                    for item in select_target_items(items, target, target.field_name.as_deref()) {
                         add(item);
                     }
                 } else {

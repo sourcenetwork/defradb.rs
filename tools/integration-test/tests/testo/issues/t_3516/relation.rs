@@ -141,6 +141,26 @@ fn execute(id: &'static str, requests: Vec<Actions>) {
     .execute();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.query.function.referenced")]
+fn mutation_explain_counts_the_computed_filter_match() {
+    execute(
+        integration_test::scenario_id!(),
+        vec![
+            read(
+                1,
+                r#"mutation @explain(type: execute) { update_Author(filter: {displayName: {_eq: "Ada"}}, input: {age: 99}) { name } }"#,
+                m::explain_target("updateNode", false, 0, json!({"updates": 1})),
+            ),
+            read(
+                1,
+                r#"query { Author(filter: {age: {_eq: 99}}) { name } }"#,
+                json!({"Author": [{"name": "Ada"}]}),
+            ),
+        ],
+    );
+}
+
 /// Each filter reaches the related collection along another plan: a relation
 /// nothing selects, one behind an index, one under `_or`, one two relations
 /// away, and the array side, selected or not.
@@ -275,6 +295,11 @@ fn a_relation_aggregate_decides_on_a_policy_collections_computed_value() {
                 1,
                 r#"query { Publisher { AVG(authors: {field: score, order: {name: ASC}, offset: 1, limit: 1}) } }"#,
                 json!({"Publisher": [{"AVG": 10}]}),
+            ),
+            read(
+                1,
+                r#"query { Publisher { AVG(authors: {field: score, order: {name: ASC}, offset: 2, limit: 1}) } }"#,
+                json!({"Publisher": [{"AVG": 0}]}),
             ),
             nameless(),
             read(

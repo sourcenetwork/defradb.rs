@@ -153,6 +153,8 @@ impl QueryRunner {
     ) -> Result<(JsonValue, usize, u64)> {
         let collection = self.validated_root_collection(select).await?;
         let fields = self.function_fields_of(select).await;
+        let scoped = fetcher.computing(&fields);
+        let fetcher = scoped.as_deref().unwrap_or(fetcher);
         self.execute_validated_select_with_metrics(
             select,
             collection,
