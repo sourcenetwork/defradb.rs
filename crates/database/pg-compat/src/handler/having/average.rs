@@ -44,9 +44,7 @@ impl Average {
         }
         let mean = match self {
             Self::Integer(sum) => *sum as f64 / count as f64,
-            Self::Float(sum) => {
-                ((sum.total + sum.correction) / count as f64).clamp(-1.0, 1.0) * sum.scale
-            }
+            Self::Float(sum) => sum.mean(count as f64),
         };
         mean.into()
     }
@@ -54,25 +52,43 @@ impl Average {
 
 #[derive(Default)]
 pub(super) struct ScaledSum {
-    scale: f64,
+    large: Compensated,
+    small: Compensated,
+}
+
+impl ScaledSum {
+    // Reserve enough exponent bits for an i64 row count. Scaling by a power
+    // of two is exact, and sub-unit inputs keep their full exponent range.
+    const SCALE: f64 = (1_u128 << 64) as f64;
+
+    fn add(&mut self, value: f64) {
+        if value.abs() < 1.0 {
+            self.small.add(value);
+        } else {
+            self.large.add(value / Self::SCALE);
+        }
+    }
+
+    fn mean(&self, count: f64) -> f64 {
+        let large = self.large.total + self.large.correction;
+        let small = self.small.total + self.small.correction;
+        if large.abs() <= f64::MAX / Self::SCALE {
+            (large * Self::SCALE + small) / count
+        } else {
+            let bound = f64::MAX / Self::SCALE;
+            (large / count).clamp(-bound, bound) * Self::SCALE + small / count
+        }
+    }
+}
+
+#[derive(Default)]
+struct Compensated {
     total: f64,
     correction: f64,
 }
 
-impl ScaledSum {
+impl Compensated {
     fn add(&mut self, value: f64) {
-        let magnitude = value.abs();
-        if magnitude > self.scale {
-            let ratio = self.scale / magnitude;
-            self.total *= ratio;
-            self.correction *= ratio;
-            self.scale = magnitude;
-        }
-        if self.scale == 0.0 {
-            return;
-        }
-        // Normalize before addition so even repeated finite endpoints cannot overflow.
-        let value = value / self.scale;
         let total = self.total + value;
         self.correction += if self.total.abs() >= value.abs() {
             (self.total - total) + value
@@ -80,5 +96,26 @@ impl ScaledSum {
             (value - total) + self.total
         };
         self.total = total;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn average_preserves_residuals_and_finite_endpoints() {
+        for (values, expected) in [
+            ([1e308, -1e308, 1e-16], 1e-16 / 3.0),
+            ([1e-16, 1e308, -1e308], 1e-16 / 3.0),
+            ([1e308, 1e-16, -1e308], 1e-16 / 3.0),
+            ([f64::MAX; 3], f64::MAX),
+        ] {
+            let mut average = Average::default();
+            for value in values {
+                average.add(&Value::from(value)).unwrap();
+            }
+            assert_eq!(average.value(3), Value::from(expected));
+        }
     }
 }

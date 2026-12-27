@@ -52,7 +52,7 @@ impl Session for Joined {
             "(SELECT p.name {join} GROUP BY p.name HAVING COUNT(*) > 0 \
                             ORDER BY p.name LIMIT 2) OFFSET 1"
         );
-        rows(&mut client, &page, &[&[Some("Bob")], &[Some("Cara")]]).await?;
+        rows(&mut client, &page, &[&[Some("Bob")]]).await?;
         rows(
             &mut client,
             &format!("SELECT 1 / COUNT(*) {join} WHERE p.name = 'nobody' HAVING true LIMIT 0"),

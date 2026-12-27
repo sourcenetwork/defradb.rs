@@ -194,6 +194,9 @@ impl DefraQueryHandler {
                 return Err(pg_error("XX000", super::format_errors(&response.errors)));
             }
             let data = response.data.unwrap_or_default();
+            let before = budget.0;
+            budget.value(&data)?;
+            let reserved = before - budget.0;
             let page = if source.view { &data } else { &data["_cursor"] };
             for doc in page[table.as_str()].as_array().into_iter().flatten() {
                 slice.step().await;
@@ -204,6 +207,7 @@ impl DefraQueryHandler {
                     .collect::<Vec<_>>();
                 plan.push(&row, budget)?;
             }
+            budget.0 += reserved;
             let info = &page["_pageInfo"];
             match info["endCursor"].as_str() {
                 Some(end) if info["hasNext"] == true => after = format!(", after: \"{end}\""),

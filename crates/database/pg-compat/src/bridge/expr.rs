@@ -125,6 +125,7 @@ impl Filter<'_> {
                         !integer && digits.parse::<f64>().is_ok_and(f64::is_finite)
                     }
                 }
+                Filter::Text(_) => false,
                 Filter::List(values) => values.iter().all(|value| exact(value, integer)),
                 _ => true,
             }

@@ -178,6 +178,12 @@ impl Plan {
         let layers = layers(query);
         let select = super::selected(query)?;
         let mut binder = Binder::new(inputs, join, describe);
+        if select.projection.len() > i16::MAX as usize {
+            return Err(super::super::pg_error(
+                "54011",
+                "too many columns in HAVING result".into(),
+            ));
+        }
         let mut output = Vec::new();
         for item in &select.projection {
             output.push(match item {
@@ -220,21 +226,17 @@ impl Plan {
         let filter = select
             .selection
             .as_ref()
-            .map(|expr| binder.expression(expr, false))
+            .map(|expr| binder.predicate(expr, false, "WHERE"))
             .transpose()?;
         let projection = output
             .iter()
             .map(|(expr, _)| binder.expression(expr, true))
             .collect::<PgWireResult<Vec<_>>>()?;
-        let having = binder.expression(select.having.as_ref().expect("HAVING route"), true)?;
-        if having.datatype() != pgwire::api::Type::BOOL
-            && !matches!(having, Expression::Literal(Value::Null))
-        {
-            return Err(super::super::pg_error(
-                "42804",
-                "argument of HAVING must be type boolean".into(),
-            ));
-        }
+        let having = binder.predicate(
+            select.having.as_ref().expect("HAVING route"),
+            true,
+            "HAVING",
+        )?;
         let mut order = Vec::new();
         for order_by in layers
             .iter()
@@ -278,6 +280,7 @@ impl Plan {
                 .ok_or_else(|| unsupported("LIMIT and OFFSET require nonnegative integers"))
         };
         let mut offset = None;
+        let mut inner_limit = false;
         let mut limit = None;
         for layer in &layers {
             if let Some(value) = &layer.offset {
@@ -286,6 +289,7 @@ impl Plan {
                 }
             }
             if let Some(value) = &layer.limit {
+                inner_limit = offset.is_some() && layer.offset.is_none();
                 if limit.replace(value).is_some() {
                     return Err(repeated("LIMIT"));
                 }
@@ -297,7 +301,12 @@ impl Plan {
             .transpose()?
             .flatten()
             .unwrap_or(usize::MAX);
-        let mut plan = Self {
+        let take = if inner_limit {
+            take.saturating_sub(skip)
+        } else {
+            take
+        };
+        Ok(Self {
             fields,
             keys: binder.keys,
             aggregates: binder.aggregates,
@@ -309,13 +318,15 @@ impl Plan {
             take,
             distinct: select.distinct.is_some(),
             groups: RapidHashMap::new(),
-        };
-        if plan.keys.is_empty() {
-            // One implicit group exists even for an empty input.
-            let group = plan.new_group();
-            plan.groups.insert(Identity(Vec::new()), group);
-        }
-        Ok(plan)
+        })
+    }
+
+    fn retain_group(&mut self, keys: Identity, budget: &mut Budget) -> PgWireResult<()> {
+        budget.entry::<(Identity, Group)>(&keys.0)?;
+        budget.debit(self.aggregates.len() * size_of::<Accumulator>())?;
+        let group = self.new_group();
+        self.groups.insert(keys, group);
+        Ok(())
     }
 
     fn new_group(&self) -> Group {
@@ -340,10 +351,7 @@ impl Plan {
             .collect::<PgWireResult<Vec<_>>>()
             .map(Identity)?;
         if !self.groups.contains_key(&keys) {
-            budget.entry::<(Identity, Group)>(&keys.0)?;
-            budget.debit(self.aggregates.len() * size_of::<Accumulator>())?;
-            let group = self.new_group();
-            self.groups.insert(keys.clone(), group);
+            self.retain_group(keys.clone(), budget)?;
         }
         let group = self.groups.get_mut(&keys).expect("the group was just kept");
         for (aggregate, state) in self.aggregates.iter().zip(&mut group.states) {
@@ -358,6 +366,9 @@ impl Plan {
                 Arc::new(self.fields),
                 stream::empty(),
             )));
+        }
+        if self.keys.is_empty() && self.groups.is_empty() {
+            self.retain_group(Identity(Vec::new()), &mut budget)?;
         }
         let mut slice = WorkSlice::default();
         let mut rows = Vec::new();
@@ -453,10 +464,7 @@ impl Plan {
             slice.step().await;
             encoder.reserve_row()?;
             for (value, field) in output.row.iter().zip(schema.iter()) {
-                match value {
-                    Value::String(text) => encoder.text(Some(text))?,
-                    value => encoder.value(Some(value), field)?,
-                }
+                encoder.value(Some(value), field)?;
             }
             encoded.push(Ok(encoder.take_row(schema.len())));
         }

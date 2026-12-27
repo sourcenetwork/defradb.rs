@@ -83,9 +83,27 @@ impl<'query> Binder<'query> {
         Ok(index)
     }
 
+    pub(super) fn predicate(
+        &mut self,
+        expr: &Expr,
+        grouped: bool,
+        context: &str,
+    ) -> PgWireResult<Expression> {
+        let bound = self.expression(expr, grouped)?;
+        if bound.datatype() != Type::BOOL
+            && !matches!(bound, Expression::Literal(serde_json::Value::Null))
+        {
+            return Err(pg_error(
+                "42804",
+                format!("argument of {context} must be type boolean"),
+            ));
+        }
+        Ok(bound)
+    }
+
     pub fn expression(&mut self, expr: &Expr, grouped: bool) -> PgWireResult<Expression> {
         let expr = peel(expr);
-        if grouped {
+        if grouped && !self.keys.is_empty() {
             if let Ok(candidate) = self.expression(expr, false) {
                 if let Some(index) = self.keys.iter().position(|key| *key == candidate) {
                     return Ok(Expression::Key(index, self.keys[index].datatype()));
@@ -126,7 +144,12 @@ impl<'query> Binder<'query> {
                 ) {
                     return Err(unsupported(format!("unsupported HAVING operator: {op}")));
                 }
-                let sides = if !matches!(op, Eq | NotEq | Gt | GtEq | Lt | LtEq) {
+                let sides = if matches!(op, And | Or) {
+                    (
+                        self.predicate(left, grouped, "Boolean expression")?,
+                        self.predicate(right, grouped, "Boolean expression")?,
+                    )
+                } else if !matches!(op, Eq | NotEq | Gt | GtEq | Lt | LtEq) {
                     (
                         self.expression(left, grouped)?,
                         self.expression(right, grouped)?,
@@ -153,7 +176,25 @@ impl<'query> Binder<'query> {
                         _ => {}
                     }
                 }
-                Expression::Unary(*op, Box::new(self.expression(expr, grouped)?))
+                let inner = match op {
+                    UnaryOperator::Not => self.predicate(expr, grouped, "NOT")?,
+                    UnaryOperator::Plus | UnaryOperator::Minus => {
+                        let inner = self.expression(expr, grouped)?;
+                        let kind = inner.datatype();
+                        if kind != Type::INT8
+                            && !is_float(&kind)
+                            && !matches!(inner, Expression::Literal(serde_json::Value::Null))
+                        {
+                            return Err(pg_error(
+                                "42804",
+                                "unary sign requires a numeric operand".into(),
+                            ));
+                        }
+                        inner
+                    }
+                    _ => return Err(unsupported(format!("unsupported unary operator: {op}"))),
+                };
+                Expression::Unary(*op, Box::new(inner))
             }
             Expr::IsNull(expr) => {
                 Expression::IsNull(Box::new(self.expression(expr, grouped)?), false)
@@ -193,55 +234,27 @@ impl<'query> Binder<'query> {
                 low,
                 high,
             } => {
-                let (lower, join, upper) = if *negated {
-                    (BinaryOperator::Lt, BinaryOperator::Or, BinaryOperator::Gt)
-                } else {
-                    (
-                        BinaryOperator::GtEq,
-                        BinaryOperator::And,
-                        BinaryOperator::LtEq,
-                    )
-                };
-                let bounds = binary(
-                    binary((**expr).clone(), lower, (**low).clone()),
-                    join,
-                    binary((**expr).clone(), upper, (**high).clone()),
-                );
-                self.expression(&bounds, grouped)?
+                let (value, bounds) =
+                    self.comparison_items(expr, [low.as_ref(), high.as_ref()], grouped)?;
+                let [low, high]: [Expression; 2] = bounds.try_into().ok().expect("two bounds");
+                Expression::Between {
+                    low: Box::new(low),
+                    high: Box::new(high),
+                    value: Box::new(value),
+                    negated: *negated,
+                }
             }
             Expr::InList {
                 expr,
                 list,
                 negated,
             } if !list.is_empty() => {
-                let (op, join) = if *negated {
-                    (BinaryOperator::NotEq, BinaryOperator::And)
-                } else {
-                    (BinaryOperator::Eq, BinaryOperator::Or)
-                };
-                let mut terms: Vec<_> = list
-                    .iter()
-                    .map(|item| {
-                        self.expression(
-                            &binary((**expr).clone(), op.clone(), item.clone()),
-                            grouped,
-                        )
-                    })
-                    .collect::<PgWireResult<_>>()?;
-                // Joined in pairs, so a long list does not nest deeply.
-                while terms.len() > 1 {
-                    let mut rest = terms.into_iter();
-                    terms = Vec::new();
-                    while let Some(left) = rest.next() {
-                        terms.push(match rest.next() {
-                            Some(right) => {
-                                Expression::Binary(Box::new(left), join.clone(), Box::new(right))
-                            }
-                            None => left,
-                        });
-                    }
+                let (value, list) = self.comparison_items(expr, list, grouped)?;
+                Expression::InList {
+                    value: Box::new(value),
+                    list,
+                    negated: *negated,
                 }
-                terms.pop().expect("the list is not empty")
             }
             Expr::Function(function) => self.function(function, grouped)?,
             Expr::Case {
@@ -262,19 +275,27 @@ impl<'query> Binder<'query> {
                             Some((expression, operand)) => {
                                 self.compared(&case.condition, expression, operand, grouped)?
                             }
-                            None => self.expression(&case.condition, grouped)?,
+                            None => self.predicate(&case.condition, grouped, "CASE")?,
                         };
                         Ok((condition, self.expression(&case.result, grouped)?))
                     })
-                    .collect::<PgWireResult<_>>()?;
+                    .collect::<PgWireResult<Vec<_>>>()?;
                 let otherwise = else_result
                     .as_ref()
                     .map(|expression| self.expression(expression, grouped).map(Box::new))
                     .transpose()?;
+                let kind = common_type(
+                    "CASE",
+                    cases
+                        .iter()
+                        .map(|(_, result)| result)
+                        .chain(otherwise.as_deref()),
+                )?;
                 Expression::Case(
                     compared.map(|(_, operand)| Box::new(operand)),
                     cases,
                     otherwise,
+                    kind,
                 )
             }
             Expr::Cast {
@@ -297,6 +318,43 @@ impl<'query> Binder<'query> {
                 )))
             }
         })
+    }
+
+    /// A literal can take its type from a bound or list item. Bind that
+    /// item first and reuse it, even if it is itself a nested predicate.
+    fn comparison_items<'a>(
+        &mut self,
+        expr: &Expr,
+        items: impl IntoIterator<Item = &'a Expr>,
+        grouped: bool,
+    ) -> PgWireResult<(Expression, Vec<Expression>)> {
+        let items = items.into_iter().collect::<Vec<_>>();
+        let hint = if literal(expr).is_some() {
+            items.iter().position(|item| literal(item).is_none())
+        } else {
+            None
+        };
+        let mut bound_hint = None;
+        let value = if let Some(index) = hint {
+            let other = self.expression(items[index], grouped)?;
+            let value = self.compared(expr, items[index], &other, grouped)?;
+            bound_hint = Some(other);
+            value
+        } else {
+            self.expression(expr, grouped)?
+        };
+        let bound = items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                if hint == Some(index) {
+                    Ok(bound_hint.take().expect("the hint is used once"))
+                } else {
+                    self.compared(item, expr, &value, grouped)
+                }
+            })
+            .collect::<PgWireResult<_>>()?;
+        Ok((value, bound))
     }
 
     /// A comparison's operand. A literal takes the other side's type before
@@ -425,7 +483,7 @@ impl<'query> Binder<'query> {
             let filter = function
                 .filter
                 .as_ref()
-                .map(|expression| self.expression(expression, false))
+                .map(|expression| self.predicate(expression, false, "FILTER"))
                 .transpose()?;
             let datatype = match kind {
                 AggFunc::Count => Type::INT8,
@@ -463,7 +521,11 @@ impl<'query> Binder<'query> {
                 }
                 _ => Err(unsupported("scalar function requires expression arguments")),
             })
-            .collect::<PgWireResult<_>>()?;
+            .collect::<PgWireResult<Vec<_>>>()?;
+        if name == "coalesce" {
+            let kind = common_type("COALESCE", args.iter())?;
+            return Ok(Expression::Coalesce(args, kind));
+        }
         Ok(Expression::Scalar(name, args))
     }
 }
@@ -475,23 +537,45 @@ pub(super) fn peel(mut expr: &Expr) -> &Expr {
     expr
 }
 
-fn binary(left: Expr, op: BinaryOperator, right: Expr) -> Expr {
-    Expr::BinaryOp {
-        left: Box::new(left),
-        op,
-        right: Box::new(right),
+fn common_type<'a>(
+    context: &str,
+    expressions: impl Iterator<Item = &'a Expression>,
+) -> PgWireResult<Type> {
+    let mut kind = None;
+    for expression in expressions {
+        if matches!(expression, Expression::Literal(serde_json::Value::Null)) {
+            continue;
+        }
+        let next = expression.datatype();
+        kind = Some(match kind {
+            None => next,
+            Some(current) if current == next => current,
+            Some(current)
+                if (current == Type::INT8 || is_float(&current))
+                    && (next == Type::INT8 || is_float(&next)) =>
+            {
+                Type::FLOAT8
+            }
+            _ => {
+                return Err(pg_error(
+                    "42804",
+                    format!("{context} result types cannot be matched"),
+                ))
+            }
+        });
     }
+    Ok(kind.unwrap_or(Type::TEXT))
 }
 
 /// The literal under parentheses and signs.
 fn literal(mut expr: &Expr) -> Option<&Value> {
     loop {
         match expr {
-            Expr::Nested(inner)
-            | Expr::UnaryOp {
+            Expr::Nested(inner) => expr = inner,
+            Expr::UnaryOp {
                 op: UnaryOperator::Plus | UnaryOperator::Minus,
                 expr: inner,
-            } => expr = inner,
+            } if signed_number(inner).is_some() => expr = inner,
             Expr::Value(value) => return Some(&value.value),
             _ => return None,
         }
@@ -560,4 +644,109 @@ fn number(text: &str) -> PgWireResult<Expression> {
 
 pub(super) fn unsupported(message: impl Into<String>) -> pgwire::error::PgWireError {
     pg_error("42601", format!("unsupported SQL: {}", message.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::{parse_statement, unwrap_query};
+    use pgwire::error::PgWireError;
+    use serde_json::json;
+    use sqlparser::ast::{SelectItem, Statement};
+
+    fn parse(sql: &str) -> Expr {
+        let Some(Statement::Query(query)) =
+            parse_statement(&format!("SELECT {sql} FROM T HAVING TRUE")).unwrap()
+        else {
+            panic!("expected a query");
+        };
+        let sqlparser::ast::SetExpr::Select(select) = unwrap_query(&query).body.as_ref() else {
+            panic!("expected a SELECT");
+        };
+        let [SelectItem::UnnamedExpr(expr)] = select.projection.as_slice() else {
+            panic!("expected one expression");
+        };
+        expr.clone()
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.having.compound_predicates")]
+    fn nested_predicates_keep_sql_null_semantics() {
+        let mut nested = "TRUE".to_owned();
+        for _ in 0..18 {
+            nested = format!("(({nested}) BETWEEN FALSE AND TRUE) IN (TRUE, FALSE)");
+        }
+        for (sql, expected) in [
+            (nested.as_str(), json!(true)),
+            ("1 BETWEEN NULL AND 0", json!(false)),
+            ("1 NOT BETWEEN NULL AND 2", json!(null)),
+            ("1 NOT BETWEEN 2 AND NULL", json!(true)),
+            ("1 IN (NULL, 1)", json!(true)),
+            ("1 NOT IN (NULL, 2)", json!(null)),
+            ("NULL IN (1, 2)", json!(null)),
+        ] {
+            let expr = parse(sql);
+            for describe in [true, false] {
+                let mut binder = Binder::new(&[], None, describe);
+                let bound = binder.predicate(&expr, true, "HAVING").unwrap();
+                assert_eq!(bound.evaluate(&[], &[], &[]).unwrap(), expected, "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.postgres.aggregate.having")]
+    fn predicates_and_result_types_are_checked_before_reading_rows() {
+        for describe in [true, false] {
+            let mut binder = Binder::new(&[], None, describe);
+            let invalid = [
+                (
+                    binder.predicate(&parse("1"), false, "WHERE"),
+                    "argument of WHERE must be type boolean",
+                ),
+                (
+                    binder.expression(&parse("COUNT(*) FILTER (WHERE 1)"), true),
+                    "argument of FILTER must be type boolean",
+                ),
+                (
+                    binder.expression(&parse("+'oops'"), true),
+                    "unary sign requires a numeric operand",
+                ),
+                (
+                    binder.expression(&parse("COALESCE('oops', 1)"), true),
+                    "COALESCE result types cannot be matched",
+                ),
+                (
+                    binder.expression(&parse("CASE WHEN TRUE THEN 1 ELSE 'oops' END"), true),
+                    "CASE result types cannot be matched",
+                ),
+            ];
+            for (result, message) in invalid {
+                let Err(PgWireError::UserError(error)) = result else {
+                    panic!("expected {message}");
+                };
+                assert_eq!(error.code, "42804");
+                assert_eq!(error.message, message);
+            }
+            for (sql, kind, expected) in [
+                ("+NULL", Type::INT8, json!(null)),
+                ("+1", Type::INT8, json!(1)),
+                ("COALESCE(NULL, 1, 2.5)", Type::FLOAT8, json!(1.0)),
+                (
+                    "CASE WHEN TRUE THEN 1 ELSE 2.5 END",
+                    Type::FLOAT8,
+                    json!(1.0),
+                ),
+                (
+                    "CASE WHEN NULL THEN 1 ELSE NULL END",
+                    Type::INT8,
+                    json!(null),
+                ),
+            ] {
+                let bound = binder.expression(&parse(sql), true).unwrap();
+                assert_eq!(bound.datatype(), kind, "{sql}");
+                assert_eq!(bound.evaluate(&[], &[], &[]).unwrap(), expected, "{sql}");
+            }
+        }
+    }
 }

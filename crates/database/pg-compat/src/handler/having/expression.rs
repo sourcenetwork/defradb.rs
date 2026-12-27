@@ -26,9 +26,26 @@ pub(super) enum Expression {
         negated: bool,
         case_insensitive: bool,
     },
+    Between {
+        value: Box<Self>,
+        low: Box<Self>,
+        high: Box<Self>,
+        negated: bool,
+    },
+    InList {
+        value: Box<Self>,
+        list: Vec<Self>,
+        negated: bool,
+    },
     Scalar(String, Vec<Self>),
+    Coalesce(Vec<Self>, Type),
     Cast(Box<Self>, Type),
-    Case(Option<Box<Self>>, Vec<(Self, Self)>, Option<Box<Self>>),
+    Case(
+        Option<Box<Self>>,
+        Vec<(Self, Self)>,
+        Option<Box<Self>>,
+        Type,
+    ),
 }
 
 impl Expression {
@@ -48,12 +65,25 @@ impl Expression {
                 value.columns(slots);
                 pattern.columns(slots);
             }
-            Self::Scalar(_, args) => {
+            Self::Between {
+                value, low, high, ..
+            } => {
+                value.columns(slots);
+                low.columns(slots);
+                high.columns(slots);
+            }
+            Self::InList { value, list, .. } => {
+                value.columns(slots);
+                for item in list {
+                    item.columns(slots);
+                }
+            }
+            Self::Scalar(_, args) | Self::Coalesce(args, _) => {
                 for argument in args {
                     argument.columns(slots);
                 }
             }
-            Self::Case(operand, cases, otherwise) => {
+            Self::Case(operand, cases, otherwise, _) => {
                 if let Some(operand) = operand {
                     operand.columns(slots);
                 }
@@ -80,6 +110,8 @@ impl Expression {
             Self::Literal(Value::Number(_)) => Type::INT8,
             Self::Literal(Value::Bool(_))
             | Self::IsNull(..)
+            | Self::Between { .. }
+            | Self::InList { .. }
             | Self::Pattern { .. }
             | Self::Unary(UnaryOperator::Not, _) => Type::BOOL,
             Self::Binary(_, Eq | NotEq | Gt | GtEq | Lt | LtEq | And | Or, _) => Type::BOOL,
@@ -97,13 +129,7 @@ impl Expression {
             Self::Scalar(name, args) if name == "abs" => {
                 args.first().map(Self::datatype).unwrap_or(Type::TEXT)
             }
-            Self::Scalar(name, args) if name == "coalesce" => common_type(args.iter()),
-            Self::Case(_, cases, otherwise) => common_type(
-                cases
-                    .iter()
-                    .map(|(_, result)| result)
-                    .chain(otherwise.as_deref()),
-            ),
+            Self::Coalesce(_, kind) | Self::Case(_, _, _, kind) => kind.clone(),
             _ => Type::TEXT,
         }
     }
@@ -198,7 +224,44 @@ impl Expression {
                 let matches = super::pattern::matches(value, pattern, escape, *case_insensitive)?;
                 Ok((matches != *negated).into())
             }
-            Self::Case(operand, cases, otherwise) => {
+            Self::Between {
+                value,
+                low,
+                high,
+                negated,
+            } => {
+                let operand = evaluate(value)?;
+                let lower = value.order(&operand, low, &evaluate(low)?)?;
+                let upper = value.order(&operand, high, &evaluate(high)?)?;
+                if lower.is_some_and(Ordering::is_lt) || upper.is_some_and(Ordering::is_gt) {
+                    Ok((*negated).into())
+                } else if lower.is_none() || upper.is_none() {
+                    Ok(Value::Null)
+                } else {
+                    Ok((!*negated).into())
+                }
+            }
+            Self::InList {
+                value,
+                list,
+                negated,
+            } => {
+                let operand = evaluate(value)?;
+                let mut unknown = false;
+                for item in list {
+                    match value.order(&operand, item, &evaluate(item)?)? {
+                        Some(Ordering::Equal) => return Ok((!*negated).into()),
+                        None => unknown = true,
+                        _ => {}
+                    }
+                }
+                Ok(if unknown {
+                    Value::Null
+                } else {
+                    (*negated).into()
+                })
+            }
+            Self::Case(operand, cases, otherwise, kind) => {
                 let operand = operand
                     .as_ref()
                     .map(|expression| Ok::<_, PgWireError>((expression, evaluate(expression)?)))
@@ -212,24 +275,24 @@ impl Expression {
                         None => truth(&value, "CASE")? == Some(true),
                     };
                     if applies {
-                        return Ok(typed(evaluate(result)?, || self.datatype()));
+                        return Ok(typed(evaluate(result)?, || kind.clone()));
                     }
                 }
                 otherwise
                     .as_ref()
-                    .map(|expression| Ok(typed(evaluate(expression)?, || self.datatype())))
+                    .map(|expression| Ok(typed(evaluate(expression)?, || kind.clone())))
                     .unwrap_or(Ok(Value::Null))
             }
-            Self::Scalar(name, args) => {
-                if name == "coalesce" {
-                    for expression in args {
-                        let value = evaluate(expression)?;
-                        if !value.is_null() {
-                            return Ok(typed(value, || self.datatype()));
-                        }
+            Self::Coalesce(args, kind) => {
+                for expression in args {
+                    let value = evaluate(expression)?;
+                    if !value.is_null() {
+                        return Ok(typed(value, || kind.clone()));
                     }
-                    return Ok(Value::Null);
                 }
+                Ok(Value::Null)
+            }
+            Self::Scalar(name, args) => {
                 let args = args
                     .iter()
                     .map(evaluate)
@@ -322,21 +385,4 @@ where
         Some(whole) if is_float(&kind()) => (whole as f64).into(),
         _ => value,
     }
-}
-
-fn common_type<'expression>(expressions: impl Iterator<Item = &'expression Expression>) -> Type {
-    let mut kind = Type::TEXT;
-    for expression in
-        expressions.filter(|expression| !matches!(expression, Expression::Literal(Value::Null)))
-    {
-        let next = expression.datatype();
-        if next == Type::FLOAT8 || kind == Type::FLOAT8 {
-            kind = Type::FLOAT8;
-        } else if next == Type::FLOAT4 || kind == Type::FLOAT4 {
-            kind = Type::FLOAT4;
-        } else {
-            kind = next;
-        }
-    }
-    kind
 }

@@ -289,6 +289,11 @@ mod tests {
                 "(p.score > 1.5)",
                 "(p.score < 1e999)",
             ),
+            (
+                "p.name = '2026-01-01T00:00:00Z'",
+                "",
+                "(p.name = '2026-01-01T00:00:00Z')",
+            ),
             ("o.amount IS NULL", "", "(o.amount IS NULL)"),
             ("p.id = 1 OR o.amount > 5", "", "(p.id = 1 OR o.amount > 5)"),
         ] {
