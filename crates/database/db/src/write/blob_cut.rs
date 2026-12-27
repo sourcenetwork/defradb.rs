@@ -52,7 +52,7 @@ impl<'a> Seals<'a> {
         let document = match (doc.id(), super::prepare::prepared_identity(doc)) {
             (Some(doc_id), _) => doc_id.to_string(),
             (None, Some(identity)) => hex::encode(identity.encode()),
-            (None, None) => self.ordinal.to_string(),
+            (None, None) => format!("create {}", self.ordinal),
         };
         let exact = serde_json::to_vec(&(
             "blob-seal-v1",
