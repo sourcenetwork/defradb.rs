@@ -60,15 +60,11 @@ async fn cut(
     let (id, _, list, pieces) = writer
         .finish_with_sink()
         .map_err(query::error::QueryError::BlobCut)?;
-    for piece in &pieces {
-        db.piece_store()
-            .put(piece.bytes())
-            .await
-            .map_err(|error| crate::error::storage_query_error(error.into(), "write blob piece"))?;
-    }
-    let root = db.piece_store().put_list(&list).await.map_err(|error| {
-        crate::error::storage_query_error(error.into(), "write blob piece list")
-    })?;
+    let root = db
+        .piece_store()
+        .put_cut(&pieces, &list)
+        .await
+        .map_err(|error| crate::error::storage_query_error(error.into(), "write blob pieces"))?;
     Ok((id, root))
 }
 
