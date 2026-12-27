@@ -14,6 +14,7 @@ pub(super) const CRATES: &str = "storage, p2p, p2p-adapter";
 // counts only the pieces owned for its own document, fetches are bounded by
 // SLOTS and by READSLOTS per read, shared between reads and dropped with the
 // last read that needs them, a peer that sent bad bytes is never asked again
+// (the code remembers 1024 of them, more than the model has peers)
 // while one that only failed may be asked by a later read, and a waiting fetch
 // times out; and with only the client's own steps sure to happen every read
 // ends: answered, failed as unavailable or cancelled.

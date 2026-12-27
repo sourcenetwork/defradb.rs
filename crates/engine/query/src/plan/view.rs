@@ -204,6 +204,7 @@ fn convert_between_maps(src_map: &DocumentMapping, dst_map: &DocumentMapping, sr
         }
     }
 
+    dst.set_blob_source(src.blob_doc_id());
     dst
 }
 

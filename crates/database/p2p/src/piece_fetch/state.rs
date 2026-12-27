@@ -7,6 +7,9 @@ use crate::transport::PeerId;
 
 pub(super) const MAX_HOLDERS: usize = 1024;
 
+/// A peer forgotten here costs one more wasted request.
+pub(super) const MAX_BAD_PEERS: usize = 1024;
+
 pub(super) struct Read {
     pub(super) missing: RapidHashSet<PieceKey>,
     pub(super) queue: VecDeque<PieceKey>,
