@@ -55,8 +55,7 @@ runs:
     # ci.yml, and every job on a platform that uses the default lockfile set
     # shares one cache group, so the main-only prune in
     # .github/workflows/cargo-deps-prune.yml keeps one entry per OS and group.
-    # git/checkouts is kept too: a git dependency's submodules (commonware's
-    # forge-std) live only in its checkout, and cargo cannot fetch them offline.
+    # Keep git/checkouts for submodules that Cargo cannot fetch offline.
     #
     # This runs after Swatinem/rust-cache so the complete set wins over the
     # cleaned registry and git cache rust-cache restores. It saves before the
