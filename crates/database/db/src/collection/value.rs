@@ -93,12 +93,10 @@ pub(crate) fn same_register(
         (Float32Array(a), Float32Array(b)) => arrays(a, b),
         (NillableFloat64ElementArray(a), NillableFloat64ElementArray(b)) => nullable(a, b),
         (NillableFloat32ElementArray(a), NillableFloat32ElementArray(b)) => nullable(a, b),
-        // A typed JSON write can also materialize as a different variant.
+        // A typed register write can also materialize as a different variant.
         _ if std::mem::discriminant(a) != std::mem::discriminant(b) => {
             use crdt::FieldCrdt;
-            let Some(field) =
-                field.filter(|f| is_json_field(f) && f.crdt_type == schema::CType::LwwRegister)
-            else {
+            let Some(field) = field.filter(|f| f.crdt_type == schema::CType::LwwRegister) else {
                 return false;
             };
             let register = crdt::field::LwwField;
@@ -338,7 +336,7 @@ impl Collection {
         };
         let mut carried = Vec::new();
         let mut has_tagged = false;
-        if !creating {
+        if !creating && !self.def.proof_history {
             for field in &self.def.fields {
                 if carry_register(field) {
                     carried.extend(ids.get(&field.name).copied());

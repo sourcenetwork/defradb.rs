@@ -143,15 +143,11 @@ fn changed_lens_stays_visible_without_discarding_ordinary_replacements() {
                 .await
                 .unwrap();
             if proof {
-                assert!(!cache_migrated_document_with_indexes(
-                    &store,
-                    &system,
-                    &collection,
-                    &doc,
-                    None
-                )
-                .await
-                .unwrap());
+                assert!(
+                    !cache_migrated_document_with_indexes(&store, &system, &collection, &doc, None)
+                        .await
+                        .unwrap()
+                );
             }
             assert_eq!(
                 cache_migrated_document(&store, &system, &collection, &doc)
@@ -199,7 +195,7 @@ async fn older_entry(lens: bool) -> (Arc<DB>, Collection, Document, u64) {
     let ambient = RequestContext::ambient();
     db.add_collection(
         &ambient,
-        "type Entry @proofHistory { title: String note: String }",
+        "type Entry @proofHistory { title: String note: String created: DateTime tags: [String] emptyTags: [String!] }",
     )
     .await
     .unwrap();
@@ -207,6 +203,18 @@ async fn older_entry(lens: bool) -> (Arc<DB>, Collection, Document, u64) {
     let mut doc = Document::new(first.schema_arc());
     doc.set("title", NormalValue::String("old".into())).unwrap();
     doc.set("note", NormalValue::String("keep".into())).unwrap();
+    doc.set(
+        "created",
+        NormalValue::Time(chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap()),
+    )
+    .unwrap();
+    doc.set(
+        "tags",
+        NormalValue::StringArray(vec!["a".into(), "b".into()]),
+    )
+    .unwrap();
+    doc.set("emptyTags", NormalValue::StringArray(vec![]))
+        .unwrap();
     let created = AutoCommitMutator::new(db.clone())
         .create("Entry", doc)
         .await
@@ -315,14 +323,16 @@ fn an_unchanged_projection_of_an_older_version_is_written_back() {
         let (db, collection, doc, short_id) = older_entry(false).await;
         let (before, _) = stored_entry(&db, &collection, short_id).await;
         let txn = db.new_txn(false).await.unwrap();
-        assert!(cache_migrated_document(
-            &txn.datastore().unwrap(),
-            &txn.systemstore().unwrap(),
-            &collection,
-            &doc
-        )
-        .await
-        .unwrap());
+        assert!(
+            cache_migrated_document(
+                &txn.datastore().unwrap(),
+                &txn.systemstore().unwrap(),
+                &collection,
+                &doc
+            )
+            .await
+            .unwrap()
+        );
         txn.force_commit().await.unwrap();
         let (after, version) = stored_entry(&db, &collection, short_id).await;
         assert_eq!(version.as_deref(), Some(collection.version_id()));
@@ -336,6 +346,7 @@ fn an_unchanged_projection_of_an_older_version_is_written_back() {
 /// A lens change to a field the update does not write goes into the update's
 /// block with a winner of its own, since the lens no longer runs afterwards.
 #[test]
+#[mantra_macros::req_test("defra.retention.checkpoint")]
 fn an_update_carries_a_lens_change_to_another_proof_field() {
     workers::block_on(async {
         let (db, collection, mut doc, short_id) = older_entry(true).await;
@@ -347,6 +358,13 @@ fn an_update_carries_a_lens_change_to_another_proof_field() {
             .unwrap();
         let (after, version) = stored_entry(&db, &collection, short_id).await;
         assert_eq!(version.as_deref(), Some(collection.version_id()));
+        for field in ["created", "tags", "emptyTags"] {
+            assert_eq!(
+                crdt::field::LwwField::winner_digest(part_named(&before, field).part()),
+                crdt::field::LwwField::winner_digest(part_named(&after, field).part()),
+                "{field}"
+            );
+        }
         let title = part_named(&after, "title");
         assert_eq!(
             title.materialize(collection.crdts()),

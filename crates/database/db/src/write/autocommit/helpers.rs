@@ -572,7 +572,7 @@ async fn prepare_tagged_writes(
 /// write moves it to the current one. A proof register only changes through a
 /// block whose CID proves it, so a lens change to a field the write does not
 /// name goes into this write's block; such a field joins `modified_fields`.
-async fn name_lensed_proof_fields(
+pub(super) async fn name_lensed_proof_fields(
     datastore: &NamespaceView,
     collection: &Collection,
     doc: &Document,
@@ -592,21 +592,21 @@ async fn name_lensed_proof_fields(
         .filter(|field| !modified_fields.contains(&field.name) && doc.get(&field.name).is_some())
         .map(|field| field.name.clone())
         .collect();
-    if unnamed.is_empty()
-        || collection
-            .load_version(datastore, doc_short_id)
-            .await
-            .map_err(|e| execution(&e))?
-            .as_deref()
-            == Some(collection.version_id())
-    {
+    if unnamed.is_empty() {
+        return Ok(());
+    }
+    let version = collection
+        .load_version(datastore, doc_short_id)
+        .await
+        .map_err(|e| execution(&e))?;
+    if version.as_deref() == Some(collection.version_id()) {
         return Ok(());
     }
     let doc_id = doc
         .id()
         .ok_or_else(|| query::error::QueryError::execution("update without a DocID"))?;
     let Some(stored) = collection
-        .get_with_datastore_fields(datastore, doc_short_id, doc_id, &unnamed)
+        .get_with_datastore_fields_at(datastore, doc_short_id, doc_id, &unnamed, version)
         .await
         .map_err(|e| execution(&e))?
     else {

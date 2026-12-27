@@ -11,6 +11,7 @@
             // Testo covers an unrelated update and backfill lookup. The DB
             // fixture compares the live index with a collection rebuild.
             // Mantra matches the whole path, not just the file name.
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/proof_carry.rs" },
             { path: "crates/database/db/tests/read/", source: "content", pattern: "*/index_string_timestamp.rs" },
             // Deferred index fixtures check pending keys on cleanup and
             // legacy whole-key position records during a drain or rebuild.

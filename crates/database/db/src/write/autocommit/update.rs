@@ -317,31 +317,6 @@ impl AutoCommitMutator {
             query::error::QueryError::execution("update transaction already consumed")
         })?;
         drop(fetcher);
-        if unchanged_skips && modified_fields.is_empty() {
-            let datastore = crate::txn::bind_projection(
-                txn.datastore().map_err(crate::error::commit_query_error)?,
-                &attempt.context,
-                attempt.prepared_inputs.as_ref(),
-            );
-            crate::document_projection::project_document(
-                &datastore,
-                &attempt.collection_name,
-                &attempt.canonical_doc_id,
-            )
-            .await
-            .map_err(|error| crate::error::index_write_query_error("update", error))?;
-            drop(datastore);
-            // Nothing to write; the attempt still commits its reads, so a
-            // concurrent change of a compared field runs it again.
-            let (io, callbacks) = txn
-                .into_retry_attempt()
-                .map_err(crate::error::commit_query_error)?;
-            retry
-                .finish_attempt_io(io, callbacks)
-                .map_err(|error| crate::error::commit_query_error(error.into()))?;
-            return Ok((current_doc, 0, None));
-        }
-
         let datastore = txn.datastore().map_err(|error| {
             query::error::QueryError::execution(format!("failed to get datastore: {error}"))
         })?;
@@ -353,13 +328,6 @@ impl AutoCommitMutator {
         let systemstore = txn.systemstore().map_err(|error| {
             query::error::QueryError::execution(format!("failed to get systemstore: {error}"))
         })?;
-        let blockstore = txn.blockstore().map_err(|error| {
-            query::error::QueryError::execution(format!("failed to get blockstore: {error}"))
-        })?;
-        let headstore = txn.headstore().map_err(|error| {
-            query::error::QueryError::execution(format!("failed to get headstore: {error}"))
-        })?;
-
         let (doc_short_id, canonical_doc_id) = collection
             .require_doc_identity(&systemstore, &attempt.input_doc_id)
             .await
@@ -370,6 +338,44 @@ impl AutoCommitMutator {
                 other => query::error::QueryError::execution(other.to_string()),
             })?;
         current_doc.set_id(canonical_doc_id.clone());
+        if unchanged_skips && modified_fields.is_empty() {
+            super::helpers::name_lensed_proof_fields(
+                &datastore,
+                &collection,
+                &current_doc,
+                doc_short_id,
+                &mut modified_fields,
+            )
+            .await?;
+        }
+        if unchanged_skips && modified_fields.is_empty() {
+            crate::document_projection::project_document(
+                &datastore,
+                &attempt.collection_name,
+                &attempt.canonical_doc_id,
+            )
+            .await
+            .map_err(|error| crate::error::index_write_query_error("update", error))?;
+            drop(datastore);
+            drop(systemstore);
+            // Nothing to write; the attempt still commits its reads, so a
+            // concurrent change of a compared field runs it again.
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(crate::error::commit_query_error)?;
+            retry
+                .finish_attempt_io(io, callbacks)
+                .map_err(|error| crate::error::commit_query_error(error.into()))?;
+            return Ok((current_doc, 0, None));
+        }
+
+        let blockstore = txn.blockstore().map_err(|error| {
+            query::error::QueryError::execution(format!("failed to get blockstore: {error}"))
+        })?;
+        let headstore = txn.headstore().map_err(|error| {
+            query::error::QueryError::execution(format!("failed to get headstore: {error}"))
+        })?;
+
         let inputs = attempt.prepared_inputs.clone().unwrap_or_default();
         let index_manager = IndexManager::from_indexes(
             collection.resolved_root_id(),

@@ -16,7 +16,7 @@ Init == /\ phase = "read" \* A changed projection is ready.
         /\ lens \in BOOLEAN \* The change of version may rewrite this field or not.
 Carry == /\ phase = "read" \* No fresh field order exists.
          /\ part' = IF Consume THEN "missing" ELSE part \* Rejecting equality must not take the part.
-         /\ cached' = Stamp \* A changed lens cannot stamp this old part as migrated.
+         /\ cached' = (~lens \/ Stamp) \* A changed lens cannot stamp this old part as migrated.
          /\ phase' = "carried" \* A later write can now arrive.
          /\ UNCHANGED lens \* The lens itself stays as it was.
 \* A write to a sibling field moves the document to the current version.
@@ -35,7 +35,7 @@ Next == Carry \/ Write \/ Sibling
 \* No filter may consume the only evidence.
 Preserved == phase = "carried" => part = "old"
 \* A changed lens must still run after a structural rewrite.
-Visible == ~cached
+Visible == lens => ~cached
 \* A write to a sibling leaves this field reading as it did, with a winner.
 Moved == phase = "moved" => part = IF lens THEN "lensed" ELSE "old"
 \* A later ordered write replaces the old part.

@@ -402,7 +402,7 @@ Peers: a pruned commit cannot be fetched from this node any more. A pruned commi
 # `defra.retention.checkpoint`: Certified document compaction
 
 - **Parents:** ["defra.retention"]
-- **Scenarios:** ["collection::proof_history::a_proof_history_collection_writes_blake2s_commits", "collection::proof_history::a_proof_history_collection_refuses_automatic_retention", "collection::proof_history::a_proof_history_document_takes_partial_updates_after_a_schema_patch"]
+- **Scenarios:** ["an_update_carries_a_lens_change_to_another_proof_field", "collection::proof_history::a_proof_history_collection_writes_blake2s_commits", "collection::proof_history::a_proof_history_collection_refuses_automatic_retention", "collection::proof_history::a_proof_history_document_takes_partial_updates_after_a_schema_patch"]
 
 Checkpoint certification, recovery, and pruning require a configured embedder and have no client action. Database and peer integration tests exercise those paths directly.
 
