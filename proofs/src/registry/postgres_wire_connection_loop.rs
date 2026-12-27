@@ -6,6 +6,24 @@ pub(super) const CRATES: &str = "pg-compat";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Postgres wire connection loop",
+        name: "read_fits / tag_fits / total_bound: each read and the sum of input allowances fit",
+        axis: Lean,
+        anchor: "crates/database/pg-compat/src/wire/connection.rs check_frame_length, Connection::next; crates/database/pg-compat/src/lib.rs PgServer::run",
+        model_ref: "PgInputBudget.read_fits / tag_fits / total_bound",
+        tiers: &[Contract],
+        bound_by: "crates/database/pg-compat/src/wire/connection.rs the_frame_limit_includes_the_tag_only_after_startup",
+    },
+    Property {
+        family: "Postgres wire connection loop",
+        name: "INV_Budget: count tasks before spawn and check each header before collecting its body",
+        axis: Tla,
+        anchor: "crates/database/pg-compat/src/wire/connection.rs check_frame_length, Connection::next; crates/database/pg-compat/src/lib.rs PgServer::run",
+        model_ref: "MC_PgInputBudget_{Green,Red_Read,Red_Slots,Red_Tag}.cfg",
+        tiers: &[Behavioral],
+        bound_by: "tools/integration-test/tests/testo/pg_compat/frames.rs oversized_headers_are_refused_without_waiting_for_the_body; crates/database/pg-compat/tests/wire.rs a_full_listener_keeps_its_clients_and_refuses_an_extra_socket",
+    },
+    Property {
+        family: "Postgres wire connection loop",
         name: "body_fits: the signed length covers both its header and all required fields",
         axis: Lean,
         anchor: "crates/database/pg-compat/src/wire/connection.rs check_frame_length",

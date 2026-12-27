@@ -113,11 +113,19 @@ where
     }
 
     let connection = Connection::new(socket, peer);
+    let errors = handlers.error_handler();
     let Some(connection) = unless_closing(
         closing.as_mut(),
         timeout_at(
             deadline,
-            negotiate_tls(connection, tls.as_ref(), require_tls, peer, deadline),
+            negotiate_tls(
+                connection,
+                tls.as_ref(),
+                require_tls,
+                peer,
+                deadline,
+                errors.as_ref(),
+            ),
         ),
     )
     .await
@@ -140,7 +148,7 @@ where
         handlers.extended_query_handler(),
         handlers.copy_handler(),
         handlers.cancel_handler(),
-        handlers.error_handler(),
+        errors,
     )
     .await?)
 }
@@ -191,7 +199,9 @@ where
         };
         let message = match message {
             Some(Ok(message)) => message,
-            Some(Err(mut error @ PgWireError::UserError(_))) => {
+            Some(Err(
+                mut error @ (PgWireError::UserError(_) | PgWireError::MessageTooLarge(..)),
+            )) => {
                 // Invalid framing leaves no reliable boundary for recovery.
                 errors.on_error(&connection, &mut error);
                 report(&mut connection, error, true).await?;
@@ -252,15 +262,20 @@ where
 
 /// Upgrades an SSLRequest to TLS and refuses GSS encryption requests. The
 /// first packet that is neither (the startup, or a cancel request) stays
-/// unread. `None` when the client closed the connection or TLS is required
-/// and the client tried to continue in plaintext.
-async fn negotiate_tls<S>(
+/// unread. `None` when the client closed the connection, sent a packet too
+/// short or too large to be one (answered with a fatal error), or TLS is
+/// required and the client tried to continue in plaintext.
+async fn negotiate_tls<S, E>(
     mut connection: Connection<S>,
     tls: Option<&TlsAcceptor>,
     require_tls: bool,
     peer: std::net::SocketAddr,
     deadline: Instant,
-) -> io::Result<Option<Connection<S>>> {
+    errors: &E,
+) -> io::Result<Option<Connection<S>>>
+where
+    E: ErrorHandler,
+{
     loop {
         let message = match timeout_at(deadline, connection.next()).await {
             Ok(Some(message)) => message,
@@ -303,6 +318,12 @@ async fn negotiate_tls<S>(
                 connection.flush().await?;
             }
             Ok(_) => break,
+            Err(mut error @ (PgWireError::UserError(_) | PgWireError::MessageTooLarge(..))) => {
+                // Invalid framing leaves no reliable boundary for recovery.
+                errors.on_error(&connection, &mut error);
+                report(&mut connection, error, true).await?;
+                return Ok(None);
+            }
             Err(error) => return Err(io::Error::other(error)),
         }
     }
