@@ -603,7 +603,11 @@ where
     assert_eq!(kind, b'E');
     assert!(body.starts_with(b"SFATAL\0"), "{body:?}");
     let mut rest = Vec::new();
-    let _ = timeout(LIMIT, client.read_to_end(&mut rest)).await;
+    // A TLS peer may end the stream without a close_notify, so only the bytes
+    // and the deadline are checked, not the kind of end.
+    let _ended = timeout(LIMIT, client.read_to_end(&mut rest))
+        .await
+        .expect("the server closes the connection after its error");
     assert!(rest.is_empty(), "{rest:?}");
     error_fields(&body)
 }
