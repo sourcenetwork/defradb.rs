@@ -218,6 +218,43 @@ fn the_inline_limit_keeps_a_value_inline_and_cuts_one_byte_more() {
     .unwrap();
 }
 
+/// The transactions the store commits while one document with `audio` is created.
+async fn commits_to_create(db: &Arc<DB>, title: &str, audio: &[u8]) -> u64 {
+    let stats = db.store().transaction_stats_handle().unwrap();
+    let before = stats.snapshot().commits;
+    create_recording(db, SDL, title, audio).await;
+    stats.snapshot().commits - before
+}
+
+/// The price of a cut, so a change that adds a commit to it shows.
+#[test]
+fn a_cut_value_costs_one_commit_a_piece_and_one_for_its_list() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        create_recording(&db, SDL, "first", b"warm").await;
+        let short = commits_to_create(&db, "short", &bytes(10)).await;
+        let inline = commits_to_create(&db, "inline", &bytes(INLINE_LIMIT)).await;
+        assert_eq!(inline, short, "an inline value adds no commit");
+
+        // Each value differs from its first byte, so no two share a piece.
+        for (title, len, mask) in [
+            ("one", INLINE_LIMIT + 1, 1u8),
+            ("two", LARGE, 2),
+            ("three", 1024 * 1024, 3),
+        ] {
+            let data: Vec<u8> = bytes(len).iter().map(|byte| byte ^ mask).collect();
+            let mut writer =
+                pieces::PieceWriter::with_sizes(pieces::PieceSizes::DEFAULT, Vec::new()).unwrap();
+            writer.write(&data).unwrap();
+            let (_, _, _, cut) = writer.finish_with_sink().unwrap();
+
+            let large = commits_to_create(&db, title, &data).await;
+            assert_eq!(large, short + cut.len() as u64 + 1, "{len} bytes");
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn one_identity_whatever_the_piece_sizes() {
     workers::block_on(async {
