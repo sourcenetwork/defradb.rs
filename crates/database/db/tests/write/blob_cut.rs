@@ -199,12 +199,13 @@ fn a_cut_value_costs_one_commit_a_piece_and_one_for_its_list() {
         let inline = commits_to_create(&db, "inline", &bytes(INLINE_LIMIT)).await;
         assert_eq!(inline, short, "an inline value adds no commit");
 
-        for (title, len) in [
-            ("one", INLINE_LIMIT + 1),
-            ("two", LARGE),
-            ("three", 1024 * 1024),
+        // Each value differs from its first byte, so no two share a piece.
+        for (title, len, mask) in [
+            ("one", INLINE_LIMIT + 1, 1u8),
+            ("two", LARGE, 2),
+            ("three", 1024 * 1024, 3),
         ] {
-            let data = bytes(len);
+            let data: Vec<u8> = bytes(len).iter().map(|byte| byte ^ mask).collect();
             let mut writer =
                 pieces::PieceWriter::with_sizes(pieces::PieceSizes::DEFAULT, Vec::new()).unwrap();
             writer.write(&data).unwrap();
