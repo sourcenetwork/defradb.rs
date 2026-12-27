@@ -516,6 +516,105 @@ fn an_update_and_a_delete_each_sign_in_one_wave() {
     .unwrap()
 }
 
+const RECORDING: &str = "type Recording { title: String audio: Blob }";
+
+fn recording(title: &str, byte: u8) -> Document {
+    let mut doc = Document::new(query::parse_sdl(RECORDING).unwrap().remove(0));
+    doc.set("title", title).unwrap();
+    doc.set("audio", large(byte)).unwrap();
+    doc
+}
+
+fn large(byte: u8) -> NormalValue {
+    NormalValue::Blob(defra_core::BlobValue::inline(vec![byte; 200 * 1024]))
+}
+
+/// How many sealed values the store holds a key for.
+async fn seals(db: &DB) -> usize {
+    use storage::corekv::{IterOptions, Iterator as _, Store as _};
+    let txn = db.store().new_txn(true).await.unwrap();
+    let mut keys = txn
+        .iterator(IterOptions::new().with_prefix(b"k".to_vec()))
+        .await
+        .unwrap();
+    let mut count = 0;
+    while keys.next().await.unwrap().is_some() {
+        count += 1;
+    }
+    txn.discard();
+    count
+}
+
+/// A value sealed again on every run would name a new block each time, and the
+/// write would ask for signatures without end.
+#[test]
+fn a_large_encrypted_value_is_sealed_once_while_its_blocks_are_signed() {
+    workers::block_on(async {
+        const LIMIT: Duration = Duration::from_secs(60);
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), RECORDING)
+            .await
+            .unwrap();
+        let signer = signer(Duration::from_millis(1));
+        sign_with(&signer);
+        let context = defra_core::RequestContext::ambient().with_encryption(Some(
+            defra_core::encryption::EncryptionConfig {
+                encrypt_doc: true,
+                encrypt_fields: Vec::new(),
+            },
+        ));
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+
+        let created = workers::timeout(
+            LIMIT,
+            mutator.create_as(&context, "Recording", recording("one", 1)),
+        )
+        .await
+        .expect("the create ends")
+        .unwrap();
+        assert_eq!(
+            signer.waves.load(Ordering::SeqCst),
+            2,
+            "two field blocks in the first wave, the composite in the second"
+        );
+        assert_eq!(signer.signatures.load(Ordering::SeqCst), 3);
+        assert_eq!(seals(&db).await, 1);
+
+        let mut changed = created.document.clone();
+        changed.set("audio", large(2)).unwrap();
+        workers::timeout(
+            LIMIT,
+            mutator.update_as(
+                &context,
+                "Recording",
+                changed,
+                ["audio".to_string()].into_iter().collect(),
+            ),
+        )
+        .await
+        .expect("the update ends")
+        .unwrap();
+        assert_eq!(signer.waves.load(Ordering::SeqCst), 3);
+        assert_eq!(signer.signatures.load(Ordering::SeqCst), 4);
+        assert_eq!(seals(&db).await, 2);
+
+        let twins = vec![recording("two", 3), recording("three", 3)];
+        let created = workers::timeout(LIMIT, mutator.create_many_as(&context, "Recording", twins))
+            .await
+            .expect("the creates end")
+            .unwrap();
+        defra_core::signing::set_signing_config(None);
+        assert_eq!(created.len(), 2);
+        assert_eq!(
+            seals(&db).await,
+            4,
+            "two documents with one value have a key each"
+        );
+    })
+    .unwrap()
+}
+
 /// A store that lets one other write commit inside the next retried
 /// transaction's first attempt, after that attempt's reads and before its
 /// commit, so the attempt's commit loses and the engine retries it.

@@ -171,7 +171,9 @@ impl AutoCommitMutator {
             &modified_fields,
         )
         .await?;
-        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, None).await?;
+        let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), 0);
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals, None)
+            .await?;
 
         let attempt = UpdateRetryAttempt {
             db: Arc::clone(&self.db),
@@ -436,11 +438,13 @@ impl AutoCommitMutator {
                 &modified_fields,
             )
             .await?;
+            let seals = crate::write::blob_cut::Seals::of(attempt.prepared_inputs.as_ref(), 0);
             crate::write::blob_cut::cut_blobs(
                 &self.db,
                 &collection,
                 &mut current_doc,
                 &sealed,
+                seals,
                 Some(&systemstore),
             )
             .await?;

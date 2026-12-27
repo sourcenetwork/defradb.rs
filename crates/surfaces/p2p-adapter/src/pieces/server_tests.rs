@@ -506,6 +506,27 @@ async fn a_value_held_in_part_is_served_in_part() {
 }
 
 #[nuclei::test]
+async fn a_node_that_is_still_starting_does_not_refuse() {
+    let (db, _) = node(SDL).await;
+    let created = create_recording(&db, "talk", &bytes(LARGE)).await;
+    let server = PieceServer::new(
+        db.clone(),
+        DbBlockClassifier::new_arc(Arc::clone(&db)),
+        Arc::new(LateBoundServeAcp::new()),
+        Arc::new(OnceCell::new()),
+        Arc::new(OnceCell::new()),
+    );
+
+    let reply = server
+        .answer(
+            &peer(),
+            request(created.doc_id.as_str(), created.audio_block, Want::List),
+        )
+        .await;
+    assert_eq!(reply, PieceReply::Missing);
+}
+
+#[nuclei::test]
 async fn a_full_replicator_is_served_without_an_identity_and_a_filtered_one_is_not() {
     let probe = node(SDL).await.0;
     let collection = collection_id(&probe).await;

@@ -47,6 +47,12 @@ impl PieceServer {
             want,
             field,
         } = request;
+        // The node is still starting and cannot decide access yet, so this is no refusal.
+        let (Some(merges), Some(_), Some(_)) =
+            (self.merges.get(), self.serve.get(), self.replicators.get())
+        else {
+            return PieceReply::Missing;
+        };
         let classifier = Arc::clone(&self.classifier);
         let indexed = workers::run_on(
             self.db.pool(),
@@ -90,9 +96,6 @@ impl PieceServer {
         if allowed.as_ref() != Some(&meta) && !self.allows(peer, &doc_id, &meta).await {
             return refused(&doc_id);
         }
-        let Some(merges) = self.merges.get() else {
-            return refused(&doc_id);
-        };
         let pool_db = Arc::clone(&self.db);
         let merges = Arc::clone(merges);
         let served =
