@@ -14,6 +14,11 @@ use schema::{CollectionSelector, CollectionVersion};
 
 use super::update_vec;
 
+/// The refusal a mock gives to every blob upload call but `begin`.
+fn not_found(upload: &str) -> db::Error {
+    db::write::blob_upload::BlobUploadError::NotFound(upload.to_owned()).into()
+}
+
 /// The canonical block bytes [`MockClient::signed_block_bytes`] answers with.
 pub const MOCK_BLOCK: &[u8] = b"canonical block";
 /// The detached signature [`MockClient::signed_block_bytes`] answers with.
@@ -227,6 +232,65 @@ impl db::Client for MockClient {
             backup.store(file);
             Ok(())
         }))
+    }
+
+    async fn begin_blob_upload(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        field: &str,
+        size: u64,
+    ) -> Result<db::write::blob_upload::UploadProgress> {
+        let declared = size.to_string();
+        self.record(
+            "begin_blob_upload",
+            context,
+            &[Some(collection), Some(field), Some(&declared)],
+        );
+        Ok(db::write::blob_upload::UploadProgress {
+            upload: "mock".to_owned(),
+            received: 0,
+            size,
+        })
+    }
+
+    async fn blob_upload_part(
+        &self,
+        context: &RequestContext,
+        upload: &str,
+        start: u64,
+        len: u64,
+    ) -> Result<db::BlobPart> {
+        let (start, len) = (start.to_string(), len.to_string());
+        self.record(
+            "blob_upload_part",
+            context,
+            &[Some(upload), Some(&start), Some(&len)],
+        );
+        Err(not_found(upload))
+    }
+
+    async fn blob_upload_progress(
+        &self,
+        context: &RequestContext,
+        upload: &str,
+    ) -> Result<db::write::blob_upload::UploadProgress> {
+        self.record("blob_upload_progress", context, &[Some(upload)]);
+        Err(not_found(upload))
+    }
+
+    async fn commit_blob_upload(
+        &self,
+        context: &RequestContext,
+        upload: &str,
+    ) -> Result<db::write::blob_writer::WrittenBlob> {
+        self.record("commit_blob_upload", context, &[Some(upload)]);
+        Err(not_found(upload))
+    }
+
+    async fn abort_blob_upload(&self, context: &RequestContext, upload: &str) -> Result<()> {
+        self.record("abort_blob_upload", context, &[Some(upload)]);
+        Err(not_found(upload))
     }
 
     async fn create_store_backup(

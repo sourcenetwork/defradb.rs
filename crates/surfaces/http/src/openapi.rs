@@ -338,6 +338,12 @@ fn description(path: &str) -> &'static str {
         "Back the store up into the node's backup directory (POST) or list its backups, oldest first (GET). Needs backup-store, or development mode with node ACP off. A create is not bound by the request timeout, and answers {\"id\", \"error\"} when the new backup's description does not read."
     } else if path == "/storage/backups/purge" {
         "Delete every store backup but the `keep` newest, given as {\"keep\": n}. Needs backup-store, or development mode with node ACP off. Not bound by the request timeout."
+    } else if path == "/blobs" {
+        "Begin an upload of a Blob value: {\"collection\", \"field\", \"size\"} answers 201 with the upload's id and received: 0. Needs update-document. Every refusal comes before any byte is sent."
+    } else if path == "/blobs/{upload}" {
+        "Send a part of an upload (PATCH, with Content-Range: bytes <first>-<last>/*, its bytes as the body), how far the upload got (GET), or forget the upload (DELETE, 204). A part must start where the upload is; the bytes that came in order stay when a body does not match its range."
+    } else if path == "/blobs/{upload}/commit" {
+        "End a complete upload and name the value it wrote ({\"hash\", \"size\"}). A commit before the last byte answers 400; a second commit answers 409."
     } else {
         "Served by this node. No description or request body is derived yet (#3263)."
     }

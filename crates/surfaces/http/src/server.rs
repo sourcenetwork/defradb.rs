@@ -124,6 +124,22 @@ fn streams_a_backup(path: &str) -> bool {
     })
 }
 
+/// Whether `path` is the PATCH of a blob upload's part, under any API prefix,
+/// with or without a trailing slash: it takes as long as its bytes do.
+fn streams_a_blob_part(request: &axum::extract::Request) -> bool {
+    if request.method() != Method::PATCH {
+        return false;
+    }
+    let path = request.uri().path();
+    crate::go_paths::API_PREFIXES.iter().any(|prefix| {
+        path.strip_prefix(prefix).is_some_and(|rest| {
+            let rest = rest.trim_end_matches('/');
+            rest.strip_prefix("/blobs/")
+                .is_some_and(|upload| !upload.is_empty() && !upload.contains('/'))
+        })
+    })
+}
+
 /// A store backup's create or purge, which takes as long as the store and
 /// the backup directory call for (`defra.backup.store.create`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -552,6 +568,8 @@ impl Server {
                     .then(|| Duration::from_secs(self.config.request_timeout)),
                 full_export: (self.config.max_body_size > 0).then_some(self.config.max_body_size),
             },
+            blob_part_idle: (self.config.request_timeout > 0)
+                .then(|| Duration::from_secs(self.config.request_timeout)),
         };
         let mut router = create_router_with_state_and_body_limits(state, limits);
 
@@ -601,7 +619,8 @@ impl Server {
                 // runs has no commit to describe. A GraphQL GET runs no
                 // mutation (`defra.http.graphql_get_read_only`).
                 let commits = !request.method().is_safe();
-                let abort_if_left = streams_a_backup(request.uri().path());
+                let abort_if_left =
+                    streams_a_backup(request.uri().path()) || streams_a_blob_part(&request);
                 let handled = AbortIfLeft {
                     task: Box::pin(edge.spawn(next.run(request)).within(Duration::MAX)),
                     abort: abort_if_left,
@@ -730,7 +749,11 @@ impl Server {
                         .await;
                 }
                 match limit {
-                    Some(limit) if run.is_none() && !streams_a_backup(request.uri().path()) => {
+                    Some(limit)
+                        if run.is_none()
+                            && !streams_a_backup(request.uri().path())
+                            && !streams_a_blob_part(&request) =>
+                    {
                         nuclei::time::timeout(limit, next.run(request))
                             .await
                             .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())
@@ -786,8 +809,12 @@ impl Server {
                 Method::PATCH,
                 Method::DELETE,
             ])
-            // Headers matching Go DefraDB: Content-Type, Authorization
-            .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
+            // Go DefraDB's Content-Type and Authorization, and what a blob part names its bytes with.
+            .allow_headers([
+                header::CONTENT_TYPE,
+                header::AUTHORIZATION,
+                header::CONTENT_RANGE,
+            ])
             // MaxAge matching Go DefraDB: 300 seconds
             .max_age(Duration::from_secs(300));
 

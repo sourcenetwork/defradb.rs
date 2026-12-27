@@ -57,12 +57,18 @@ pub const ON_POOL: [&str; 11] = [
 /// would hold the worker while it waits on the socket.
 pub const ON_EDGE: [&str; 2] = ["/backup/import", "/backup/export"];
 
-/// Whether the route `path` (as matched) runs on the pool.
+/// Whether the route `path` (as matched) runs on the pool. `/blobs/{upload}`
+/// stays on the edge: PATCH waits on its socket, GET and DELETE touch memory only.
 pub fn runs_on_pool(path: &str) -> bool {
     api_route(path, |route| {
         matches!(
             route,
-            "/schema" | "/storage/stats" | "/storage/backups" | "/storage/backups/purge"
+            "/schema"
+                | "/storage/stats"
+                | "/storage/backups"
+                | "/storage/backups/purge"
+                | "/blobs"
+                | "/blobs/{upload}/commit"
         ) || (ON_POOL.iter().any(|prefix| under(route, prefix)) && !ON_EDGE.contains(&route))
     })
 }
@@ -210,6 +216,8 @@ mod tests {
             "/api/storage/stats",
             "/api/v0/storage/backups",
             "/api/v1/storage/backups/purge",
+            "/api/v0/blobs",
+            "/api/v1/blobs/{upload}/commit",
             "/api/v1/collections",
             "/api/collections",
         ] {
@@ -226,6 +234,8 @@ mod tests {
             "/api/v0/acp/policy",
             "/api/v0/events",
             "/api/v0/purge",
+            "/api/v0/blobs/{upload}",
+            "/api/v1/blobs/{upload}",
             "/api/v0/collectionsx",
             "/health-check",
         ] {

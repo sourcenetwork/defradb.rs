@@ -71,6 +71,11 @@
 //! - `POST /api/v1/storage/backups` - Back the store up (Rust only)
 //! - `GET /api/v1/storage/backups` - List store backups (Rust only)
 //! - `POST /api/v1/storage/backups/purge` - Purge old store backups (Rust only)
+//! - `POST /api/v1/blobs` - Begin a Blob value upload
+//! - `PATCH /api/v1/blobs/{upload}` - Send a part of a Blob value upload
+//! - `GET /api/v1/blobs/{upload}` - How far a Blob value upload got
+//! - `POST /api/v1/blobs/{upload}/commit` - End a Blob value upload
+//! - `DELETE /api/v1/blobs/{upload}` - Forget a Blob value upload
 //!
 //! ## Backup (requires the node's `db::Client`)
 //! - `POST /api/v1/backup/export` - Export a block backup, streamed

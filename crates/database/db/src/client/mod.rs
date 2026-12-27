@@ -8,6 +8,7 @@
 //! carries when it carries one. Errors are the core's typed errors, whose
 //! texts are Go's.
 
+mod blob_uploads;
 mod db_client;
 
 use defra_core::thread_bounds::MaybeSendSync;
@@ -15,8 +16,11 @@ use defra_core::RequestContext;
 use identity::Did;
 use schema::{CollectionSelector, CollectionVersion};
 
+use crate::write::blob_upload::UploadProgress;
+use crate::write::blob_writer::WrittenBlob;
 use crate::{DocRelationship, RelationshipChange};
 
+pub use blob_uploads::BlobPart;
 pub use db_client::DbClient;
 
 /// The operations a client asks a node for.
@@ -82,6 +86,46 @@ pub trait Client: MaybeSendSync {
         &self,
         context: &RequestContext,
     ) -> crate::Result<crate::backup::BackupUpload>;
+
+    /// Begins an upload of a `Blob` value: the upload's id and how far it got.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn begin_blob_upload(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        field: &str,
+        size: u64,
+    ) -> crate::Result<UploadProgress>;
+
+    /// Takes the part of `upload` at `start` of `len` bytes, fed a chunk at a time.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn blob_upload_part(
+        &self,
+        context: &RequestContext,
+        upload: &str,
+        start: u64,
+        len: u64,
+    ) -> crate::Result<BlobPart>;
+
+    /// How far `upload` got.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn blob_upload_progress(
+        &self,
+        context: &RequestContext,
+        upload: &str,
+    ) -> crate::Result<UploadProgress>;
+
+    /// Ends `upload`, whose value is complete, and names the value written.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn commit_blob_upload(
+        &self,
+        context: &RequestContext,
+        upload: &str,
+    ) -> crate::Result<WrittenBlob>;
+
+    /// Forgets `upload`; the pieces it stored are named by no document.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn abort_blob_upload(&self, context: &RequestContext, upload: &str) -> crate::Result<()>;
 
     /// Backs the node's store up into its backup directory
     /// (`defra.backup.store.create`), and describes the backup, or names it
