@@ -28,4 +28,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Contract],
         bound_by: "crates/foundation/crypto/src/encryption/aes.rs ranges_of_a_sealed_value_decrypt_to_the_plaintext; tools/integration-test/tests/testo/blob/encrypted.rs a_large_value_in_an_encrypted_field_is_sealed_under_its_own_key",
     },
+    Property {
+        // Two seals of the same bytes differ, and an immutable field is compared
+        // by what is stored, here and on every peer.
+        family: "Sealed blob range",
+        name: "same_bytes_are_accepted / other_bytes_are_refused / key_is_the_inputs / passed_on_is_the_inputs — the same bytes written again to an immutable field keep their seal and are accepted, other bytes are refused, and a sealed value a lens answers gets a key only from the lens's own input document",
+        axis: Lean,
+        anchor: "crates/database/db/src/write/blob_cut.rs keep_immutable_seals; crates/database/db/src/collection/validation.rs validate_immutable_fields; crates/database/db/src/merge/merge_handler/composite_fields.rs check_immutable_delta; crates/database/db/src/definition/migration/helpers.rs with_seal_key",
+        model_ref: "SealedBlobKeep.same_bytes_are_accepted / other_bytes_are_refused / key_is_the_inputs / passed_on_is_the_inputs / neg_a_new_seal_is_refused (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/write/blob_sealed.rs an_immutable_value_written_again_with_encryption_keeps_its_seal; crates/database/db/tests/definition/helpers.rs a_sealed_blob_keeps_its_key_through_a_lens_and_gets_no_other_documents_key",
+    },
 ];

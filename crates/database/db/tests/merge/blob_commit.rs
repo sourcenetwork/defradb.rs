@@ -73,10 +73,10 @@ fn the_current_value_names_its_commit() {
         let audio_bytes = block_bytes(&node, &audio).await;
         let root = root_of_block(&audio_bytes);
         let answer = handler(&node)
-            .blob_commit(&doc_id.to_string(), "audio", root)
+            .blob_commit(&doc_id.to_string(), root)
             .await
             .unwrap();
-        assert_eq!(answer, Some(audio));
+        assert_eq!(answer, Some(("audio".to_owned(), audio)));
     })
     .unwrap();
 }
@@ -92,10 +92,10 @@ fn an_older_value_names_its_own_commit() {
         update(&node, &doc_id, &bytes(3)).await;
 
         let answer = handler(&node)
-            .blob_commit(&doc_id.to_string(), "audio", first_root)
+            .blob_commit(&doc_id.to_string(), first_root)
             .await
             .unwrap();
-        assert_eq!(answer, Some(first_audio));
+        assert_eq!(answer, Some(("audio".to_owned(), first_audio)));
 
         let latest = stored(&node, &doc_id).await;
         let Some(NormalValue::Blob(value)) = latest.get("audio") else {
@@ -103,11 +103,11 @@ fn an_older_value_names_its_own_commit() {
         };
         let latest_root = value.pieces_root().unwrap();
         let latest_commit = handler(&node)
-            .blob_commit(&doc_id.to_string(), "audio", latest_root)
+            .blob_commit(&doc_id.to_string(), latest_root)
             .await
             .unwrap();
         assert!(latest_commit.is_some());
-        assert_ne!(latest_commit, Some(first_audio));
+        assert_ne!(latest_commit, Some(("audio".to_owned(), first_audio)));
     })
     .unwrap();
 }
@@ -134,10 +134,10 @@ fn an_encrypted_value_names_its_commit() {
         let value = opened(&node, audio).await;
         let root = value.pieces_root().unwrap();
         let answer = handler(&node)
-            .blob_commit(&created.doc_id.to_string(), "audio", root)
+            .blob_commit(&created.doc_id.to_string(), root)
             .await
             .unwrap();
-        assert_eq!(answer, Some(audio));
+        assert_eq!(answer, Some(("audio".to_owned(), audio)));
     })
     .unwrap();
 }
@@ -161,12 +161,12 @@ fn a_root_the_field_never_had_names_none() {
         let node = recording_node().await;
         let (doc_id, _, _) = create_clear(&node, &bytes(1)).await;
         let missing = handler(&node)
-            .blob_commit(&doc_id.to_string(), "audio", ListRoot::of(b"never a list"))
+            .blob_commit(&doc_id.to_string(), ListRoot::of(b"never a list"))
             .await
             .unwrap();
         assert_eq!(missing, None, "a root the field never had");
         let unknown = handler(&node)
-            .blob_commit("no-such-doc", "audio", ListRoot::of(b"never a list"))
+            .blob_commit("no-such-doc", ListRoot::of(b"never a list"))
             .await
             .unwrap();
         assert_eq!(unknown, None, "an unknown document");

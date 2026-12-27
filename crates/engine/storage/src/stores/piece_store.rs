@@ -29,8 +29,8 @@ use crate::stores::piece_layout::{
     MAX_PIECE_LEN, TAG_LEN,
 };
 
-/// The most piece bytes one commit carries. Every commit waits for the disk,
-/// and a small device cannot hold a whole large value in one transaction.
+/// The most bytes of pieces and list one commit carries, or one larger piece
+/// or list alone. A small device cannot hold a whole value in a transaction.
 pub const COMMIT_BYTES: usize = 1024 * 1024;
 
 /// What a piece read or write is refused for.
@@ -251,6 +251,10 @@ impl PieceStore {
             cut.pieces.push(PutPiece::new(&piece.hash(), bytes, None));
         }
         // The list goes last: a stored list never names a piece that is not stored.
+        let list_len = list.as_ref().map_or(0, |list| list.bytes.len());
+        if held > 0 && held + list_len > COMMIT_BYTES {
+            self.commit(std::mem::take(&mut cut)).await?;
+        }
         cut.list = list;
         if !cut.pieces.is_empty() || cut.list.is_some() {
             self.commit(cut).await?;
