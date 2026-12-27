@@ -49,6 +49,64 @@ fn with_collection_records(file: &[u8], records: &[Cid]) -> Vec<(Event, Vec<u8>)
     out
 }
 
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.resume")]
+fn a_retry_after_failed_metadata_restores_the_imported_default() {
+    workers::block_on(async {
+        let options = db::DbOptions::new().with_development(true);
+        let (_, source, _) = node_in(
+            r#"type User { name: String @default(value: "Anonymous") }"#,
+            options,
+        )
+        .await;
+        let file = export(&source, false).await.unwrap();
+        let (_, target, _) = node_in(
+            "type Other { x: Int }",
+            db::DbOptions::new().with_development(true),
+        )
+        .await;
+        let mut writer = ArchiveWriter::new(WriterOptions::default()).unwrap();
+        let mut damaged = Vec::new();
+        for mut event in events(&file) {
+            let chunks = match &mut event {
+                Event::Header(header) => writer.header(header).unwrap(),
+                Event::Block { cid, bytes } => writer.block(cid, bytes).unwrap(),
+                Event::Record(record) => {
+                    if let Record::State(StateRecord::Version(version)) = record {
+                        version
+                            .field_metadata
+                            .extend(version.field_metadata.clone());
+                    }
+                    writer.record(record).unwrap()
+                }
+                Event::Trailer { .. } => writer.finish().unwrap().chunks,
+                Event::Unknown { .. } | Event::End => continue,
+            };
+            damaged.push((event, chunks.concat()));
+        }
+        let error = import_events(&target, &damaged).await;
+        assert!(
+            error
+                .to_string()
+                .contains("duplicate metadata for field name"),
+            "{error}"
+        );
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(file).await.unwrap();
+        upload.finish().await.unwrap();
+        let restored = target.get_collection("User").unwrap().unwrap();
+        assert_eq!(
+            restored
+                .schema()
+                .field_by_name("name")
+                .unwrap()
+                .default_value,
+            Some(serde_json::json!("Anonymous"))
+        );
+    })
+    .unwrap();
+}
+
 /// `events` imported into `database`, halted at the first refusal with its
 /// error.
 async fn import_events(database: &Arc<db::database::DB>, events: &[(Event, Vec<u8>)]) -> db::Error {
@@ -656,7 +714,7 @@ fn a_chunked_backup_imports_with_its_chunk_collection() {
 /// (`defra.acp.nac.collection_scope`): a store that holds no node identity but
 /// whose caller holds exactly what `defradb backup import --local` requires
 /// before it reads a file — `backup-import`, `patch-collection`, `new-index`,
-/// `new-encrypted-index` and `set-migration`
+/// `new-encrypted-index`, `set-migration` and `refresh-view`
 /// (`defra.backup.car.import.local_file`) — restores the index the version
 /// record lists. A path that asked for `get-collection` too would refuse it
 /// with `not authorized to perform operation. Permission: get-collection`,

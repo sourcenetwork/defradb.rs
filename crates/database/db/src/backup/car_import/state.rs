@@ -301,12 +301,10 @@ pub(super) async fn relate(
     caller: &RequestContext,
     database: &Arc<DB>,
     versions: &[VersionState],
-    existing: &RapidHashSet<String>,
 ) -> crate::Result<Vec<(String, String)>> {
     let carried: Vec<Carried> = versions
         .iter()
         .map(|version| Carried {
-            existing: existing.contains(&version.version_id.to_string()),
             version_id: version.version_id.to_string(),
             set: version.collection_set.clone(),
             relations: version.relations.clone(),
@@ -353,18 +351,16 @@ pub(super) async fn relate(
                     let served_now = served(&systemstore, &version.name)
                         .await?
                         .is_some_and(|served| served.version_id == entry.version_id);
-                    if served_now || entry.existing {
-                        let owner_key =
-                            crate::backup::activated_collection_key(&version.collection_id);
-                        let owned = systemstore.get(&owner_key).await?.as_deref()
-                            == Some(entry.version_id.as_bytes());
-                        if !owned {
-                            tracing::debug!(
-                                version_id = %entry.version_id,
-                                "Backup relation metadata left as the node serves it"
-                            );
-                            continue;
-                        }
+                    let owner_key = crate::backup::activated_collection_key(&version.collection_id);
+                    let activated = systemstore.get(&owner_key).await?.as_deref()
+                        == Some(entry.version_id.as_bytes());
+                    let imported = !served_now
+                        && systemstore
+                            .get(&crate::backup::imported_definition_key(&entry.version_id))
+                            .await?
+                            .is_some();
+                    if !activated && !imported {
+                        continue;
                     }
                     let mut changed = entry.set.as_ref().is_some_and(|set| {
                         let described =
@@ -450,7 +446,6 @@ pub(super) async fn relate(
 /// The metadata one version's record carries: what no definition block states.
 #[derive(Default)]
 struct Carried {
-    existing: bool,
     version_id: String,
     set: Option<CollectionSetRef>,
     relations: Vec<RelationField>,
@@ -728,24 +723,42 @@ pub(super) async fn activate(
     for version in versions.iter().filter(|version| version.active) {
         let collection_id = version.collection_id.to_string();
         let version_id = version.version_id.to_string();
-        if let Some(cached) = database.find_collection_by_id(&collection_id)? {
-            let name = cached.name().to_owned();
-            activate_unserved(
-                caller,
-                database,
-                header,
-                context,
-                &name,
-                &collection_id,
-                &version_id,
-            )
-            .await?;
-        }
-        let Some(active) = database.find_collection_by_id(&collection_id)? else {
+        let txn = database.new_txn(true).await?;
+        let store = txn.systemstore()?;
+        let definition =
+            crate::definition::loader::get_collection_by_version_id(&store, &version_id).await?;
+        drop(store);
+        txn.discard()?;
+        let Some(definition) = definition else {
             continue;
         };
-        if crate::is_refreshable_view(active.schema()) {
-            views.insert(active.version_id().to_string());
+        let name = definition.name;
+        activate_unserved(
+            caller,
+            database,
+            header,
+            context,
+            &name,
+            &collection_id,
+            &version_id,
+        )
+        .await?;
+        let txn = database.new_txn(true).await?;
+        let store = txn.systemstore()?;
+        let active =
+            crate::collection::loader::load_collection_from_systemstore(&store, &name).await?;
+        let owner = store
+            .get(&crate::backup::activated_collection_key(&collection_id))
+            .await?;
+        drop(store);
+        txn.discard()?;
+        let Some(active) = active else {
+            continue;
+        };
+        if owner.as_deref() == Some(active.version_id().as_bytes())
+            && crate::is_refreshable_view(active.schema())
+        {
+            views.insert(active.version_id().to_owned());
         }
         if active.version_id() != version_id {
             continue;

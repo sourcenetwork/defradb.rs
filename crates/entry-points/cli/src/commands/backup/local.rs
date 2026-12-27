@@ -281,7 +281,7 @@ async fn check_import_writes_allowed(
         .map_err(Error::LocalImport)?;
     // The import's own writes are checked as `patch-collection` (a
     // collection version's activation, the collections a file adds), and, as
-    // the file's records need them, `new-index`, `new-encrypted-index` and
+    // the file's records need them, `new-index`, `new-encrypted-index`,
     // `set-migration` and `refresh-view`. On a store that holds no node identity they run as the
     // caller, so a caller that may import but may not make them would be
     // refused part way, after its definitions were merged: decided here, and

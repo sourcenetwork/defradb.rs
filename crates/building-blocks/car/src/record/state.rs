@@ -345,7 +345,11 @@ pub struct VersionState {
     pub field_metadata: Vec<FieldMetadata>,
     /// Automatic embedding configurations, which Go keeps out of definition
     /// blocks. Absence leaves the definition intact, an empty list clears it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "absent_or"
+    )]
     pub vector_embeddings: Option<Vec<VectorEmbeddingState>>,
 }
 

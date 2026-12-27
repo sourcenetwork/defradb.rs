@@ -1317,7 +1317,7 @@ fn a_null_custom_crdt_or_field_id_is_refused() {
         }
     }
     // The whole shape, and the two keys around it.
-    for key in ["uncarried", "relations", "fieldOrder"] {
+    for key in ["uncarried", "relations", "fieldOrder", "vectorEmbeddings"] {
         let mut map = map.clone();
         if key == "uncarried" {
             let mut relation = relation.clone();
