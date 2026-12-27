@@ -52,7 +52,7 @@ Enable == /\ step = 2
 \* is not stored yet, so the patch only reaches version 1 and clears the bitmap.
 \* The write transaction then stores version 2 with the flag it reads there.
 \* Without that read it stores the flag it saw first. A patch that commits after
-\* that read makes the write conflict and run again, so the two are one step.
+\* that read returns a conflict to the caller, which can re-drive the merge.
 Merge == /\ path = "sync" /\ step = 0
          /\ \E now \in BOOLEAN : \* The flag on version 1 when the write begins.
               /\ flags' = [flags EXCEPT ![1] = now,

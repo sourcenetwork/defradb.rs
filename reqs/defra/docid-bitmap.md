@@ -78,12 +78,14 @@ after writes while disabled cannot reuse an obsolete built marker.
 ## `defra.docid_bitmap.sync`: Synced definitions keep the flag node-local
 
 - **Parents:** ["defra.docid_bitmap"]
-- **Scenarios:** ["net::sync::collection_version::docid_bitmap::a_synced_patch_keeps_the_local_docid_bitmap", "net::sync::collection_version::docid_bitmap::a_synced_new_root_starts_without_the_docid_bitmap", "db::merge::synced_docid_bitmap::a_flag_cleared_during_a_definition_merge_holds_for_the_synced_version"]
+- **Scenarios:** ["net::sync::collection_version::docid_bitmap::a_synced_patch_keeps_the_local_docid_bitmap", "net::sync::collection_version::docid_bitmap::a_synced_new_root_starts_without_the_docid_bitmap", "db::merge::synced_docid_bitmap::a_flag_cleared_during_a_definition_merge_holds_for_the_synced_version", "db::merge::synced_docid_bitmap::a_replaced_predecessor_cannot_restore_a_stale_flag"]
 
 A synced patch that supersedes a local version of a root carrying
 `@docIDBitmap` keeps this node's flag on the successor version. When a local
 patch changes the flag while the definition is being merged, the synced version
-takes the patched flag, so later patches of the collection are still accepted. A collection
+takes the patched flag, so later patches of the collection are still accepted.
+If the predecessor disappears, only surviving non-placeholder versions of the
+root determine the flag, including for a new governed definition. A collection
 root learned only from a synced definition starts with `@docIDBitmap` off, even
 when the sender had it on.
 

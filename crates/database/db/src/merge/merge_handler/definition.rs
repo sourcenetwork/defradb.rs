@@ -405,20 +405,17 @@ impl DbMergeHandler {
                     .filter(|previous| previous.source_collection_id == source.source_collection_id)
                     .and_then(|previous| previous.transform.clone());
             }
-            // Every version of a root shares the flag, and a patch may have
-            // written it since the predecessor was read. This read makes the
-            // merge conflict with one that commits first.
-            if let Some(previous) = &previous {
-                if let Some(held) = crate::definition::loader::get_collection_by_version_id(
-                    &systemstore,
-                    &previous.version_id,
-                )
-                .await
-                .map_err(MergeError::Database)?
-                {
-                    schema.docid_bitmap = held.docid_bitmap;
-                }
-            }
+            // The predecessor can disappear before this transaction, and a
+            // governed initial definition can join an existing root.
+            schema.docid_bitmap = crate::definition::loader::get_collections_by_collection_id(
+                &systemstore,
+                &collection_id,
+            )
+            .await
+            .map_err(MergeError::Database)?
+            .into_iter()
+            .find(|version| !version.is_placeholder)
+            .is_some_and(|version| version.docid_bitmap);
             if let Some(error) = self.chunk_parent_error(&systemstore, &schema).await? {
                 return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
             }

@@ -20,6 +20,7 @@ const SDL: &str = "type Users @docIDBitmap { name: String }";
 struct ClearsFlagOnRead<B> {
     inner: Arc<B>,
     db: Arc<DB>,
+    replace: bool,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -29,11 +30,22 @@ where
     B: Blockstore,
 {
     async fn get(&self, cid: &Cid) -> blockstore::Result<Option<bytes::Bytes>> {
-        patch(
-            &self.db,
-            r#"[{"op":"replace","path":"/Users/DocIDBitmap","value":false}]"#,
-        )
-        .await;
+        if self.replace {
+            self.db
+                .delete_collections(vec!["Users".into()], false)
+                .await
+                .unwrap();
+            self.db
+                .add_collection(&RequestContext::ambient(), "type Users { name: String }")
+                .await
+                .unwrap();
+        } else {
+            patch(
+                &self.db,
+                r#"[{"op":"replace","path":"/Users/DocIDBitmap","value":false}]"#,
+            )
+            .await;
+        }
         self.inner.get(cid).await
     }
 
@@ -110,6 +122,16 @@ async fn assert_a_later_patch_is_accepted(db: &Arc<DB>) {
 #[test]
 #[mantra_macros::req_test("defra.docid_bitmap.sync")]
 fn a_flag_cleared_during_a_definition_merge_holds_for_the_synced_version() {
+    check_merge(false);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.docid_bitmap.sync")]
+fn a_replaced_predecessor_cannot_restore_a_stale_flag() {
+    check_merge(true);
+}
+
+fn check_merge(replace: bool) {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let db = Arc::new(DB::from_arc(store.clone()).unwrap());
@@ -142,6 +164,7 @@ fn a_flag_cleared_during_a_definition_merge_holds_for_the_synced_version() {
             db.clone(),
             Arc::new(ClearsFlagOnRead {
                 inner: blocks,
+                replace,
                 db: db.clone(),
             }),
         );

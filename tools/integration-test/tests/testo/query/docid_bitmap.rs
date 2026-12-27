@@ -458,10 +458,8 @@ fn a_migration_placeholder_does_not_refuse_a_patch_of_a_flagged_collection() {
     case.execute();
 }
 
-/// Deleting a collection drops its bitmap and its built marker, so a schema
-/// added again under the same name, and so the same root, starts without the
-/// old bitmap. Until the next open rebuilds one for the re-added collection,
-/// its count scans: the two rows the store holds, not a stale empty bitmap.
+/// Re-adding the name creates a fresh root. Its count scans the two stored
+/// rows until the next open builds its bitmap.
 #[test]
 #[mantra_macros::req_test("defra.docid_bitmap.count")]
 fn deleting_a_collection_drops_its_bitmap() {
@@ -495,8 +493,7 @@ fn deleting_a_collection_drops_its_bitmap() {
         add("bob", "bob"),
         count(2),
         // Turning the flag on takes the next open's rebuild. This open built
-        // no bitmap for the re-added root, so the count scans two rows; a
-        // bitmap the deleted collection left behind would answer zero.
+        // no bitmap for the re-added root, so the count scans two rows.
         PatchCollection {
             patch: r#"[{"op": "add", "path": "/User/DocIDBitmap", "value": true}]"#.into(),
             ..Default::default()
