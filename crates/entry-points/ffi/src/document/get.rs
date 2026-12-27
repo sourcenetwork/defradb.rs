@@ -33,7 +33,7 @@ pub unsafe fn defra_document_get(
             let collection = call.collection().await?;
             call.check_collection_access(&collection.collection_id, NodePermission::DocumentRead)
                 .await?;
-            let fields: Vec<&str> = std::iter::once("_docID")
+            let fields: Vec<_> = std::iter::once("_docID".into())
                 .chain(
                     collection
                         .fields
@@ -45,7 +45,7 @@ pub unsafe fn defra_document_get(
                                 && field.kind.is_scalar()
                                 && !field.is_secondary_relation()
                         })
-                        .map(|field| field.name.as_str()),
+                        .map(query::rest::whole_field),
                 )
                 .collect();
             let query = format!(
@@ -54,13 +54,17 @@ pub unsafe fn defra_document_get(
                 doc_id = serde_json::Value::from(doc_id.as_str()),
                 fields = fields.join(" "),
             );
-            let data = call.run(query).await?;
-            let doc = data
-                .get(&collection.name)
-                .and_then(|docs| docs.as_array())
-                .and_then(|docs| docs.first())
-                .ok_or(ERR_DOCUMENT_NOT_FOUND)?;
-            Ok(doc.to_string())
+            let answered = call.respond(query).await;
+            let doc = answered
+                .data
+                .as_ref()
+                .and_then(|data| data.get(&collection.name)?.as_array()?.first());
+            // Bytes over the cap are refused beside the document they are in.
+            match (doc, answered.errors.first()) {
+                (Some(doc), _) => Ok(doc.to_string()),
+                (None, Some(error)) => Err(error.message.clone()),
+                (None, None) => Err(ERR_DOCUMENT_NOT_FOUND.into()),
+            }
         })
     }
 }

@@ -222,12 +222,12 @@ impl RestOperationsImpl {
             .get_collection(collection)
             .await
             .map_err(|e| RestError::internal(e.to_string()))?;
-        let fields: Vec<&str> = std::iter::once("_docID")
+        let fields: Vec<_> = std::iter::once("_docID".into())
             .chain(coll.fields.iter().filter_map(|f| {
                 if f.name == "_docID" || !f.kind.is_scalar() {
                     None
                 } else {
-                    Some(f.name.as_str())
+                    Some(gql::whole_field(f))
                 }
             }))
             .collect();
@@ -240,7 +240,10 @@ impl RestOperationsImpl {
             selection = selection
         );
 
-        let result = self.execute(&query, identity).await?;
+        // A request may fetch a value's missing pieces from peers.
+        let result = self
+            .execute_request(QueryRequest::new(query), identity)
+            .await?;
 
         let doc = result
             .get(collection)

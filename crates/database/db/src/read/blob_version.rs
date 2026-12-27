@@ -31,9 +31,6 @@ impl BlobSupply for VersionOnly {
         let Some(db) = self.db.upgrade() else {
             return BlobFetched::Failed("the database is closing".into());
         };
-        let Some((_, field)) = wanted.field.split_once('.') else {
-            return BlobFetched::Failed(format!("the field {} names no collection", wanted.field));
-        };
         let source = match BlobSource::parse(&wanted.source, wanted.sealed) {
             Ok(source) => source,
             Err(error) => return BlobFetched::Failed(error.to_string()),
@@ -50,12 +47,9 @@ impl BlobSupply for VersionOnly {
             blockstore,
             db.options().max_merge_depth(),
         );
-        match handler
-            .blob_commit(&wanted.doc_id, field, source.root())
-            .await
-        {
+        match handler.blob_commit(&wanted.doc_id, source.root()).await {
             Ok(commit) => BlobFetched::Unavailable {
-                version: commit.map(|cid| cid.to_string()),
+                version: commit.map(|(_, cid)| cid.to_string()),
             },
             Err(error) => BlobFetched::Failed(error.to_string()),
         }

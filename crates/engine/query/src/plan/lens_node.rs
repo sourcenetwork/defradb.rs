@@ -35,6 +35,9 @@ pub struct LensNode {
     feed: Option<LensFeed>,
     /// The last document the lens yielded.
     current: Doc,
+    /// The last document the lens read: its pieces answer the row's Blobs. A row
+    /// made of another document finds none, since a read checks who owns them.
+    read: Option<String>,
 }
 
 impl LensNode {
@@ -53,6 +56,7 @@ impl LensNode {
             transform_id,
             feed: None,
             current: Doc::new(0),
+            read: None,
         }
     }
 
@@ -122,12 +126,14 @@ impl PlanNode for LensNode {
             match feed.step().await {
                 FeedStep::Output(Some(Ok(lens_doc))) => {
                     self.current = Self::lens_doc_to_doc(&lens_doc, &self.output_mapping);
+                    self.current.set_blob_source(self.read.as_deref());
                     return Ok(true);
                 }
                 FeedStep::Output(Some(Err(e))) => return Err(lens_failure(e)),
                 FeedStep::Output(None) => return Ok(false),
                 FeedStep::Input => {
                     let document = if self.source.next().await? {
+                        self.read = self.source.value().blob_doc_id().map(str::to_owned);
                         Some(Self::doc_to_lens_doc(
                             self.source.value(),
                             &self.source_mapping,

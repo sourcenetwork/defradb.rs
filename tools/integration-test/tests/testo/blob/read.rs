@@ -2,10 +2,11 @@
 //! (`defra.blob.read`, `defra.blob.read.bytes`, `defra.blob.read.cap`).
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use integration_test::actions::{AddDoc, Request};
+use integration_test::actions::{AddDoc, AddView, RefreshViews, Request, UpdateDoc};
 use integration_test::m;
-use integration_test::scenario::Common;
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 use super::support::{add, recording};
@@ -142,5 +143,59 @@ fn a_value_over_the_cap_is_refused_and_hash_and_size_still_answer() {
         }
         .into(),
     ])
+    .execute();
+}
+
+/// Go's Blob has no members, so it has no such view.
+#[test]
+#[mantra_macros::req_test("defra.blob.read.cap")]
+fn a_view_refresh_over_the_cap_fails_and_keeps_its_rows() {
+    let over = STANDARD.encode(vec![7u8; CAP + 1]);
+    let refreshes = |expected_error: Option<String>| {
+        RefreshViews {
+            expected_error,
+            ..Default::default()
+        }
+        .into()
+    };
+    TestCase {
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        ..TestCase::from_actions(vec![
+            add(recording(None)),
+            AddView {
+                query: "Recording { audio { hash size bytes } }".into(),
+                sdl: "type RecordingView @materialized(if: true) { audio: Blob }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Recording".into(),
+                doc_map: Some(json!({ "title": "talk", "audio": "aGVsbG8=" })),
+                common: Common {
+                    capture: captures([("doc0_0", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            refreshes(None),
+            UpdateDoc {
+                collection: "Recording".into(),
+                doc_id: Text::reference("doc0_0"),
+                doc_map: json!({ "audio": over }),
+                ..Default::default()
+            }
+            .into(),
+            refreshes(Some("bytes response size exceeds the cap".into())),
+            Request {
+                request: "query { RecordingView { audio { bytes } } }".into(),
+                expected_data: json!({
+                    "RecordingView": [{ "audio": { "bytes": "aGVsbG8=" } }]
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ])
+    }
     .execute();
 }

@@ -594,6 +594,7 @@ const EMBEDDING_START_FLAGS: &[&str] = &[
     "embedding-model",
     "embedding-api-key-env",
     "blob-upload-idle-age",
+    "blob-read-ahead",
 ];
 
 const CONFIG_BACKED_START_FLAG_GROUPS: &[&[&str]] = &[

@@ -46,16 +46,15 @@ impl DbMergeHandler {
         BlobValue::from_cbor(&data).ok()?.pieces_root()
     }
 
-    /// A commit held here whose value of `doc_id`'s `field` is the pieces of `root`, the nearest to the heads.
-    /// Peers serve a value by its commit.
+    /// The field of `doc_id` that holds the pieces of `root`, and the commit nearest to its heads that says so.
+    /// Peers serve a value by both, and a view or a lens may have given the field another name.
     pub async fn blob_commit(
         &self,
         doc_id: &str,
-        field: &str,
         root: ListRoot,
-    ) -> crate::Result<Option<Cid>> {
+    ) -> crate::Result<Option<(String, Cid)>> {
         let txn = self.db.new_txn(true).await?;
-        let found = self.find_blob_commit(&txn, doc_id, field, root).await;
+        let found = self.find_blob_commit(&txn, doc_id, root).await;
         let _ = txn.discard();
         found
     }
@@ -64,21 +63,33 @@ impl DbMergeHandler {
         &self,
         txn: &crate::txn::DbTxn,
         doc_id: &str,
-        field: &str,
         root: ListRoot,
-    ) -> crate::Result<Option<Cid>> {
+    ) -> crate::Result<Option<(String, Cid)>> {
         let systemstore = txn.systemstore()?;
         let Some(doc) = crate::docid::map::get_doc_ref(&systemstore, doc_id).await? else {
+            return Ok(None);
+        };
+        let Some(collection) = self.db.find_collection_by_root_id(doc.collection_short_id) else {
             return Ok(None);
         };
         let headstore = txn.headstore()?;
         let heads =
             crate::block::builder::DocHeadsSnapshot::load(&headstore, doc.doc_short_id).await?;
         let blockstore = txn.blockstore()?;
-        let mut queue: std::collections::VecDeque<Cid> = heads.field_heads(field).into();
-        let mut seen: rapidhash::RapidHashSet<Cid> = queue.iter().copied().collect();
+        let blobs = |name: &str| {
+            collection
+                .schema()
+                .field_by_name(name)
+                .is_some_and(|field| field.kind.is_blob())
+        };
+        let mut queue: std::collections::VecDeque<(&str, Cid)> = heads
+            .fields()
+            .filter(|(field, _)| blobs(field))
+            .flat_map(|(field, heads)| heads.iter().map(move |head| (field, *head)))
+            .collect();
+        let mut seen: rapidhash::RapidHashSet<(&str, Cid)> = queue.iter().copied().collect();
         let mut read = 0usize;
-        while let Some(cid) = queue.pop_front() {
+        while let Some((field, cid)) = queue.pop_front() {
             read += 1;
             if read.is_multiple_of(64) {
                 workers::yield_now().await;
@@ -87,14 +98,14 @@ impl DbMergeHandler {
                 continue;
             };
             if self.blob_pieces_root(&bytes, field).await == Some(root) {
-                return Ok(Some(cid));
+                return Ok(Some((field.to_owned(), cid)));
             }
             let block = Block::from_dag_cbor(&bytes).map_err(|error| {
                 crate::Error::Other(format!("a field block does not decode: {error}"))
             })?;
             for parent in block.heads.into_iter().flatten() {
-                if seen.insert(parent) {
-                    queue.push_back(parent);
+                if seen.insert((field, parent)) {
+                    queue.push_back((field, parent));
                 }
             }
         }

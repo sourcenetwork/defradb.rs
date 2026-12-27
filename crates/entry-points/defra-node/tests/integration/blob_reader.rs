@@ -75,7 +75,7 @@ fn only_who_may_read_the_document_opens_a_reader() {
         let audio = value(200 * 1024);
         let created = node
             .with_identity(owner.clone())
-            .execute(&create(&audio))
+            .execute_request(query::QueryRequest::new(create(&audio)))
             .await;
         assert!(created.errors.is_empty(), "{:?}", created.errors);
         let id = created.data.unwrap()["add_Recording"][0]["_docID"]
