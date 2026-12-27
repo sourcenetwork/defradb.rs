@@ -782,7 +782,8 @@ impl crate::AutoCommitMutator {
         if modified_fields.is_none() && signing_config.is_some() {
             // The blocks signed after this must name the pieces, not carry the bytes.
             let sealed = crate::write::blob_cut::sealed_on_create(collection, &doc, context);
-            crate::write::blob_cut::cut_blobs(&self.db, collection, &mut doc, &sealed, None)
+            let seals = crate::write::blob_cut::Seals::of(None, 0);
+            crate::write::blob_cut::cut_blobs(&self.db, collection, &mut doc, &sealed, seals, None)
                 .await?;
         }
         let prepare_create = modified_fields.is_none()
