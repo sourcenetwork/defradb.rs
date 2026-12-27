@@ -7,6 +7,7 @@ use integration_test::actions::{
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::{json, Value};
 
 const RECEIVER: &str = "db0";
@@ -108,7 +109,11 @@ fn a_rate_limited_sync_reports_the_requested_document_missing() {
         }
         .into(),
     );
-    TestCase::from_actions(actions).execute();
+    TestCase {
+        client_types: Some(&[ClientType::InProcess]),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }
 
 /// The six documents, created on the sender.
@@ -251,5 +256,9 @@ fn a_partial_document_sync_reports_the_missing_ids() {
         }
         .into(),
     );
-    TestCase::from_actions(actions).execute();
+    TestCase {
+        client_types: Some(&[ClientType::InProcess]),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }

@@ -82,8 +82,7 @@ pub struct ExplicitReplayCapabilityInput {
 
 pub use crate::error::{P2PError, P2PResult};
 
-/// The documents an explicit sync asked for that did not merge before it
-/// returned.
+/// An explicit sync's observations when its subscription closes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DocSyncOutcome {
     /// Requested document IDs for which no merge was observed.

@@ -11,7 +11,9 @@ use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use crate::bus::Bus;
 use crate::document_changes::{ChangePublisher, DocumentChangeSubscription};
 use crate::event::{EventName, Message};
-use crate::subscription::{Registration, Subscription, SubscriptionReceiver, Unregister};
+use crate::subscription::{
+    LossCounter, Registration, Subscription, SubscriptionReceiver, Unregister,
+};
 
 /// Configuration for the channel-based event bus.
 #[derive(Debug, Clone)]
@@ -73,8 +75,7 @@ struct Subscriber {
     events: Vec<EventName>,
     /// Shared count of messages dropped due to buffer overflow.
     /// Used to signal clients that they may need to resync.
-    dropped_count: Arc<AtomicU64>,
-    overflow: Arc<std::sync::Mutex<()>>,
+    dropped_count: Arc<LossCounter>,
     close_on_overflow: bool,
 }
 
@@ -98,12 +99,7 @@ impl Subscriber {
             })
             .is_err()
         {
-            // Order lost reports with unsubscribe, without locking ordinary sends.
-            let _guard = self.overflow.lock().unwrap_or_else(|e| e.into_inner());
-            if self.queue.is_closed() {
-                return Err(NotTaken::Closed);
-            }
-            return Err(NotTaken::Full(self.record_overflow()));
+            return Err(self.record_overflow());
         }
         if let Err(TrySendError::Closed(_)) = self.queue.try_send(msg) {
             // The receiver is gone: the slot reserved above will never be
@@ -119,16 +115,21 @@ impl Subscriber {
     }
 
     fn close(&self) {
-        let _guard = self.overflow.lock().unwrap_or_else(|e| e.into_inner());
+        self.dropped_count.close();
         self.queue.close();
     }
 
-    fn record_overflow(&self) -> u64 {
-        let previous = self.dropped_count.fetch_add(1, Ordering::Relaxed);
-        if self.close_on_overflow {
-            self.queue.close();
+    fn record_overflow(&self) -> NotTaken {
+        if self.queue.is_closed() {
+            return NotTaken::Closed;
         }
-        previous
+        let Some(previous) = self.dropped_count.record() else {
+            return NotTaken::Closed;
+        };
+        if self.close_on_overflow {
+            self.close();
+        }
+        NotTaken::Full(previous)
     }
 }
 
@@ -181,6 +182,12 @@ impl ChannelBus {
 impl Default for ChannelBus {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for ChannelBus {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -240,10 +247,12 @@ impl Bus for ChannelBus {
         }
         // Same reasoning as `unsubscribe`: close every channel explicitly
         // before dropping the maps that held them.
-        let old_subscribers = self.subscribers.swap(RapidHashMap::new());
-        for subscriber in old_subscribers.values() {
-            subscriber.close();
-        }
+        self.subscribers.rcu(|old| {
+            for subscriber in old.values() {
+                subscriber.close();
+            }
+            RapidHashMap::new()
+        });
         let old_observers = self.document_observers.swap(RapidHashMap::new());
         for observer in old_observers.values() {
             observer.close();
@@ -320,7 +329,9 @@ impl ChannelBus {
             self.document_observers.rcu(|old| {
                 let mut m = old.clone();
                 for id in &dead {
-                    m.remove(id);
+                    if let Some(subscriber) = m.remove(id) {
+                        subscriber.close();
+                    }
                 }
                 m
             });
@@ -379,7 +390,9 @@ impl ChannelBus {
             self.subscribers.rcu(|old| {
                 let mut m = old.clone();
                 for id in &dead_subs {
-                    m.remove(id);
+                    if let Some(subscriber) = m.remove(id) {
+                        subscriber.close();
+                    }
                 }
                 m
             });
@@ -419,7 +432,7 @@ impl ChannelBus {
         let (tx, rx) = async_channel::unbounded();
 
         // Create shared dropped counter for both Subscriber and Subscription
-        let dropped_count = Arc::new(AtomicU64::new(0));
+        let dropped_count = Arc::new(LossCounter::default());
         let queued = Arc::new(AtomicUsize::new(0));
 
         let subscriber = Subscriber {
@@ -427,7 +440,6 @@ impl ChannelBus {
             queued: queued.clone(),
             events: events.to_vec(),
             dropped_count: dropped_count.clone(),
-            overflow: Arc::default(),
             close_on_overflow,
         };
 

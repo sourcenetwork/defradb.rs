@@ -282,6 +282,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::P2PError;
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::time::Duration;
@@ -487,7 +488,10 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.to_string().contains("merge reports dropped"));
+        assert_eq!(
+            error,
+            P2PError::transport("merge reports dropped while syncing documents")
+        );
     }
 
     #[test]
@@ -509,10 +513,10 @@ mod tests {
                 result.unwrap();
                 assert_eq!(merged, asked);
             } else {
-                assert!(result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("merge reports dropped"));
+                assert_eq!(
+                    result.unwrap_err(),
+                    P2PError::transport("merge reports dropped while syncing documents")
+                );
             }
         }
     }

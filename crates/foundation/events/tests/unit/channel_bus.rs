@@ -31,10 +31,8 @@ fn overflow_wakes_reader_that_drained_before_loss_was_recorded() {
             .unwrap()
             .clone();
 
-        assert!(matches!(
-            subscriber.try_send(Message::merge(), 1),
-            Err(NotTaken::Full)
-        ));
+        // Pause the publisher at the full decision, before recording the loss.
+        assert_eq!(subscriber.queued.load(Ordering::Acquire), 1);
         assert!(subscription.recv().await.is_some());
         assert_eq!(subscription.check_and_reset_dropped(), 0);
 
@@ -44,7 +42,7 @@ fn overflow_wakes_reader_that_drained_before_loss_was_recorded() {
         let mut waiting = Box::pin(subscription.recv());
         assert!(matches!(waiting.as_mut().poll(&mut context), Poll::Pending));
 
-        assert_eq!(subscriber.record_overflow(), 0);
+        assert_eq!(subscriber.record_overflow(), NotTaken::Full(0));
         assert!(wakes.0.load(Ordering::Relaxed) > 0);
         assert!(matches!(
             waiting.as_mut().poll(&mut context),
@@ -89,10 +87,8 @@ fn raw_overflow_recorded_after_a_drain_is_counted_but_wakes_no_reader() {
             .unwrap()
             .clone();
 
-        assert!(matches!(
-            subscriber.try_send(Message::merge(), 1),
-            Err(NotTaken::Full)
-        ));
+        // Pause the publisher at the full decision, before recording the loss.
+        assert_eq!(subscriber.queued.load(Ordering::Acquire), 1);
         assert!(subscription.recv().await.is_some());
         assert_eq!(subscription.check_and_reset_dropped(), 0);
 
@@ -102,7 +98,7 @@ fn raw_overflow_recorded_after_a_drain_is_counted_but_wakes_no_reader() {
         let mut waiting = Box::pin(subscription.recv());
         assert!(matches!(waiting.as_mut().poll(&mut context), Poll::Pending));
 
-        assert_eq!(subscriber.record_overflow(), 0);
+        assert_eq!(subscriber.record_overflow(), NotTaken::Full(0));
         assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
         assert!(matches!(waiting.as_mut().poll(&mut context), Poll::Pending));
         drop(waiting);
@@ -126,7 +122,7 @@ fn subscriber_dropped_at_its_bound_reports_closed_and_leaves_the_bus() {
     let dropped = subscriber.dropped_count.clone();
     assert_eq!(
         subscriber.try_send(Message::merge(), 2),
-        Err(NotTaken::Full)
+        Err(NotTaken::Full(0))
     );
     drop(subscription);
 
@@ -136,7 +132,7 @@ fn subscriber_dropped_at_its_bound_reports_closed_and_leaves_the_bus() {
     );
     assert!(!bus.subscribers.load().contains_key(&id));
     bus.publish(Message::merge());
-    assert_eq!(dropped.load(Ordering::Relaxed), 0);
+    assert_eq!(dropped.count(), 1);
 }
 
 /// A subscription does not keep the bus's senders alive: dropping the bus,
@@ -186,4 +182,23 @@ fn unsubscribing_before_the_drop_leaves_the_drop_nothing_to_do() {
     assert_eq!(bus.subscriber_count(), 1);
     drop(second);
     assert_eq!(bus.subscriber_count(), 0);
+}
+
+#[test]
+fn closing_the_bus_seals_observed_losses_before_unsubscribe_returns() {
+    for lost_before_close in [false, true] {
+        let bus = ChannelBus::with_config(ChannelBusConfig::new().with_event_buffer_size(1));
+        let sub = bus.subscribe(&[EventName::Merge]);
+        bus.publish(Message::merge());
+        let publisher = bus.subscribers.load().get(&sub.id()).unwrap().clone();
+        if lost_before_close {
+            assert_eq!(publisher.record_overflow(), NotTaken::Full(0));
+        }
+        bus.close();
+        bus.unsubscribe(sub.id());
+        assert_eq!(sub.dropped_count(), u64::from(lost_before_close));
+        assert_eq!(sub.check_and_reset_dropped(), u64::from(lost_before_close));
+        assert_eq!(publisher.record_overflow(), NotTaken::Closed);
+        assert_eq!(sub.dropped_count(), 0);
+    }
 }

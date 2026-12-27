@@ -129,6 +129,38 @@ impl std::fmt::Debug for SubscriptionReceiver {
     }
 }
 
+/// Closing and recording an overflow share one modification order. Once
+/// the subscriber leaves the bus, no publisher can add a late loss.
+#[derive(Default)]
+pub(crate) struct LossCounter(AtomicU64);
+
+impl LossCounter {
+    const CLOSED: u64 = 1 << 63;
+    const COUNT: u64 = Self::CLOSED - 1;
+
+    #[cfg(feature = "channel")]
+    pub(crate) fn record(&self) -> Option<u64> {
+        self.0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < Self::CLOSED).then(|| (count + 1).min(Self::COUNT))
+            })
+            .ok()
+    }
+
+    #[cfg(feature = "channel")]
+    pub(crate) fn close(&self) {
+        self.0.fetch_or(Self::CLOSED, Ordering::AcqRel);
+    }
+
+    pub(crate) fn count(&self) -> u64 {
+        self.0.load(Ordering::Acquire) & Self::COUNT
+    }
+
+    fn reset(&self) -> u64 {
+        self.0.fetch_and(Self::CLOSED, Ordering::AcqRel) & Self::COUNT
+    }
+}
+
 /// Subscription to events from the event bus.
 ///
 /// Provides access to a channel of messages and the subscription ID
@@ -144,7 +176,7 @@ pub struct Subscription {
     receiver: SubscriptionReceiver,
     /// Shared counter tracking messages dropped due to buffer overflow.
     /// When non-zero, the client may need to resync to get consistent state.
-    dropped_count: Arc<AtomicU64>,
+    dropped_count: Arc<LossCounter>,
 }
 
 impl Subscription {
@@ -154,7 +186,7 @@ impl Subscription {
         Self {
             id,
             receiver: SubscriptionReceiver::new(receiver, Arc::new(AtomicUsize::new(0))),
-            dropped_count: Arc::new(AtomicU64::new(0)),
+            dropped_count: Arc::default(),
         }
     }
 
@@ -163,7 +195,7 @@ impl Subscription {
     pub(crate) fn closed() -> Self {
         Self {
             id: 0,
-            dropped_count: Arc::new(AtomicU64::new(0)),
+            dropped_count: Arc::default(),
         }
     }
 
@@ -172,7 +204,7 @@ impl Subscription {
     pub(crate) fn with_dropped_counter(
         id: u64,
         receiver: SubscriptionReceiver,
-        dropped_count: Arc<AtomicU64>,
+        dropped_count: Arc<LossCounter>,
     ) -> Self {
         Self {
             id,
@@ -227,12 +259,12 @@ impl Subscription {
     /// When this returns a non-zero value, the client should consider
     /// re-fetching the full state to ensure consistency.
     pub fn check_and_reset_dropped(&self) -> u64 {
-        self.dropped_count.swap(0, Ordering::Relaxed)
+        self.dropped_count.reset()
     }
 
     /// Get the current dropped count without resetting.
     pub fn dropped_count(&self) -> u64 {
-        self.dropped_count.load(Ordering::Relaxed)
+        self.dropped_count.count()
     }
 }
 
