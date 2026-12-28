@@ -21,6 +21,7 @@ mod node;
 mod openapi_document;
 mod parallel;
 mod peer;
+mod piece_gc;
 mod query;
 mod replicator;
 pub mod shared;
@@ -59,6 +60,7 @@ pub use node::*;
 pub use openapi_document::OpenApiDocument;
 pub use parallel::Parallel;
 pub use peer::*;
+pub use piece_gc::*;
 pub use query::*;
 pub use replicator::*;
 pub use storage_stats::StorageStats;
@@ -238,6 +240,7 @@ client_actions! {
         StorageStats,
         BlobGet,
         BlobUpload,
+        PieceGc,
         CreateStoreBackup,
         ListStoreBackups,
         PurgeStoreBackups,

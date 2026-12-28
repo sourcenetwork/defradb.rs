@@ -5,6 +5,7 @@ mod defaults;
 mod encrypted;
 mod field;
 mod filter;
+mod gc;
 mod identity;
 mod immutable;
 mod kind_change;
