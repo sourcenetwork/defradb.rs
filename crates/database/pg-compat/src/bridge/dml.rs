@@ -22,6 +22,7 @@ pub(crate) enum DescribeTarget {
     NoData,
     Synthetic,
     Table(String),
+    Grouped(String, Vec<aggregate::GroupOutput>),
     Join(join::JoinPlan),
 }
 
@@ -34,6 +35,22 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
     if let Statement::Query(query) = &mut statement {
         if let Some(plan) = join::describe_query(query)? {
             return Ok(DescribeTarget::Join(plan));
+        }
+        // Describe the projection without binding placeholders in WHERE.
+        let mut body = query.body.as_ref();
+        while let SetExpr::Query(inner) = body {
+            body = inner.body.as_ref();
+        }
+        if let SetExpr::Select(select) = body {
+            if select.from.len() == 1
+                && aggregate::has_group_by(select)
+                && (select.having.is_some() || aggregate::is_aggregate_query(select))
+            {
+                return Ok(DescribeTarget::Grouped(
+                    extract_table_name(&select.from[0].relation)?,
+                    aggregate::group_projection(select)?,
+                ));
+            }
         }
     }
     match &statement {

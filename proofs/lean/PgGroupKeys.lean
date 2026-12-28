@@ -37,7 +37,22 @@ theorem keys_round_trip (keys : List (Option Value)) :
     | some v => -- The ordinary codec recovers the head, and induction the tail.
       exact congr (congrArg List.cons (col.correct v)) ih
 
+-- Binding uses the snapshot's source, while the header uses the SQL label.
+-- The two names may even denote different columns in the same collection.
+def project (snapshot : String → Column Value) (rows : List (String → Option Value))
+    (source label : String) : String × Nat × List (Option String) :=
+  (label, send (snapshot source) (rows.map (fun row => row source)))
+
+theorem alias_preserves_source (snapshot : String → Column Value)
+    (rows : List (String → Option Value)) (source label : String) :
+    let wire := project snapshot rows source label
+    wire.1 = label ∧ wire.2.1 = (snapshot source).oid ∧
+    wire.2.2.map (fun text => text.bind (snapshot source).read) =
+      rows.map (fun row => row source) := by
+  exact ⟨rfl, rfl, keys_round_trip (snapshot source) _⟩
+
 end PgGroupKeys
 
 #print axioms PgGroupKeys.schema_label
 #print axioms PgGroupKeys.keys_round_trip
+#print axioms PgGroupKeys.alias_preserves_source

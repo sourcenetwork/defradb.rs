@@ -36,9 +36,11 @@ In `SELECT` and `UPDATE` predicates on integer columns, a bare integer must fit 
 # `defra.pg_compat.group_key_types`: Single-table grouping preserves scalar key types and values
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["pg_compat::group_keys::group_keys_preserve_types_and_values"]
+- **Scenarios:** ["pg_compat::group_keys::group_keys_preserve_types_and_values", "pg_compat::group_keys::group_keys_use_the_transaction_schema"]
 
 In a single-table `GROUP BY`, each grouping column has the same PostgreSQL type and value as in an ordinary projection. A null key stays SQL `NULL`, and the column types remain available even when no groups are returned. For `DOUBLE PRECISION` rates `1.25`, `1.25`, and `2.5`, `SELECT rate, COUNT(*) FROM Sale GROUP BY rate` returns the pairs `(1.25, 2)` and `(2.5, 1)` with a `FLOAT8` key. Integer and Boolean keys use `INT8` and `BOOL`, respectively.
+
+An alias changes the output label, not the column that supplies the type and value. Describe and execution use the same projection order. The keys and their types come from the same snapshot: if another session replaces the table after `BEGIN`, a grouped query in the transaction still sees the original columns and rows.
 
 # `defra.pg_compat.having.exact_equality`: HAVING compares computed numbers without a tolerance
 
