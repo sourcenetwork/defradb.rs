@@ -62,6 +62,7 @@ fn a_read_leaves_the_pieces_ahead_of_it_local() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.blob.range.reader")]
 fn a_value_read_to_its_end_comes_whole_and_each_piece_once() {
     workers::block_on(async {
         let (db, mut reader, plain) = without_pieces(4).await;
@@ -84,6 +85,7 @@ fn a_value_read_to_its_end_comes_whole_and_each_piece_once() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.blob.range.reader")]
 fn a_seek_reads_from_there_and_a_seek_past_the_end_reads_nothing() {
     workers::block_on(async {
         let (db, mut reader, plain) = without_pieces(4).await;
