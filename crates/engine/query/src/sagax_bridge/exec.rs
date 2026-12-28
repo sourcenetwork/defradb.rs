@@ -522,6 +522,7 @@ async fn run_prepared_stream(
     stream: &mut dyn RawDocStream,
     doc_id_mode: DocIdMode,
     initial_page_docs: usize,
+    expected_access_id_col: Option<u16>,
     mut access_session: Option<Box<dyn acp::ReadAccessSession>>,
     late_doc_id_cache: &mut rapidhash::RapidHashMap<u64, String>,
     sink: &mut JsonRowSink<'_>,
@@ -538,6 +539,9 @@ async fn run_prepared_stream(
         &spilled
     };
 
+    // Fail closed (`AccessGateMode::Filter`) when no `ReadAccessSession` is bound:
+    // ungated plans contain no `AccessGate` operator and ignore the mode, while any
+    // accidentally gated plan without a session hits `Step::NeedAccessMask` and errors.
     let (access_mode, pre_bitset) = match access_session.as_mut() {
         Some(session) => match plan_session(session.as_mut()).await? {
             acp::AccessPlan::AllowAll => (AccessGateMode::AllowAll, None),
@@ -546,7 +550,7 @@ async fn run_prepared_stream(
             acp::AccessPlan::FilterPages => (AccessGateMode::Filter, None),
             _ => return Ok(false),
         },
-        None => (AccessGateMode::AllowAll, None),
+        None => (AccessGateMode::Filter, None),
     };
 
     let mut run = with_thread_workspace(|ws| prep.start_in_workspace(ws, param_refs))
@@ -600,6 +604,7 @@ async fn run_prepared_stream(
                     short_id_buf.clear();
                     short_id_buf.extend(current_page.iter().map(|e| e.short_id));
                     pre_mask_buf.resize(acp::words_for(short_id_buf.len()), 0);
+                    pre_mask_buf.fill(0);
                     bitset.mask_short_ids(&short_id_buf, &mut pre_mask_buf);
                     Some(pre_mask_buf.as_slice())
                 } else {
@@ -644,6 +649,13 @@ async fn run_prepared_stream(
                                 ));
                                 break 'outer;
                             };
+                            if expected_access_id_col != Some(req.id_col) {
+                                next_step = Err(QueryError::execution(format!(
+                                    "AccessGate mask request id_col ({}) does not match expected metadata column ({:?})",
+                                    req.id_col, expected_access_id_col
+                                )));
+                                break 'outer;
+                            }
                             let pending = run.pending_access_ids();
                             if pending.len() != req.row_count {
                                 next_step = Err(QueryError::execution(format!(
@@ -692,6 +704,7 @@ async fn run_prepared_stream(
                                 })
                                 .collect();
                             access_mask_buf.resize(acp::words_for(candidates.len()), 0);
+                            access_mask_buf.fill(0);
                             if let Err(err) = session
                                 .evaluate_mask(&candidates, &mut access_mask_buf)
                                 .await
@@ -744,8 +757,9 @@ async fn run_prepared_stream(
 /// Evaluate a filter-only prepared query plan against a single raw `DFV\x01` document slice
 /// without allocating a full `Document`. Useful for P2P / subscription event gating.
 ///
-/// Refuses collections under an access policy or bound `policy_cid` (use an explicit access
-/// session / `eval_single_doc_with_access` for policied collections).
+/// Refuses collections under an access policy or bound `policy_cid`, plans touching any
+/// policied collection, and plans targeting a different collection binding (use
+/// `sagax::KeptPlan::eval_single_doc_with_access` directly when explicit access gating is needed).
 pub fn eval_single_doc_raw(
     runtime: &SagaxRuntime,
     collection: &std::sync::Arc<CollectionVersion>,
@@ -757,6 +771,20 @@ pub fn eval_single_doc_raw(
     if collection.policy.is_some() || collection.policy_cid.is_some() {
         return Err(QueryError::execution(
             "eval_single_doc_raw refused on policied collection without explicit access gating",
+        ));
+    }
+    let binding = runtime.binding(collection)?;
+    let spec = sagax::decode_plan(plan_bytes)
+        .map_err(|e| QueryError::execution(format!("sagax single-doc plan decode error: {e}")))?;
+    let snap = runtime.bindings.load();
+    if super::sharing::plan_touches_policied_collection(&spec.root, &snap) {
+        return Err(QueryError::execution(
+            "eval_single_doc_raw refused: plan touches a policied collection",
+        ));
+    }
+    if !super::sharing::plan_targets_only_collection(&spec.root, binding.id) {
+        return Err(QueryError::execution(
+            "eval_single_doc_raw refused: plan does not exclusively target the supplied collection",
         ));
     }
     let entry = RowEntry {
@@ -776,7 +804,6 @@ pub fn eval_single_doc_raw(
                 return eval_single_doc_with_cached_plan(&mut cached.prep, params, &entry);
             }
         }
-        runtime.binding(collection)?;
         let mut local_prep = runtime
             .prepare_kept(plan_bytes)
             .map_err(|e| QueryError::execution(format!("sagax prepare error: {e}")))?;
@@ -845,9 +872,22 @@ pub(crate) async fn execute_lowered(
     fetcher: &dyn DocFetcher,
     access: Option<QueryAccessContext>,
 ) -> Result<Option<JsonValue>> {
-    // Symmetric guard: a policied plan must always carry a `QueryAccessContext`,
-    // and an ungated plan must never execute against a policied context.
-    if lowered.has_access_gate != access.is_some() {
+    // Symmetric guard: a policied plan must always carry a `QueryAccessContext`
+    // and an expected `AccessGate` metadata column, and an ungated plan must
+    // never execute against a policied context.
+    if lowered.has_access_gate != access.is_some()
+        || lowered.has_access_gate != lowered.access_gate_id_col.is_some()
+    {
+        return Ok(None);
+    }
+    // Strict-mode queries with a `LIMIT` must short-circuit access evaluation once
+    // enough readable rows are produced (matching Volcano's row-by-row order instead
+    // of faulting on later rows in a candidate page).
+    if lowered.has_limit
+        && access
+            .as_ref()
+            .is_some_and(|ctx| ctx.scope.strict && !ctx.is_bypass())
+    {
         return Ok(None);
     }
     let allow_limit_pushdown =
@@ -927,6 +967,7 @@ pub(crate) async fn execute_lowered(
         stream.as_mut(),
         lowered.doc_id_mode,
         initial_page_docs,
+        lowered.access_gate_id_col,
         access_session,
         &mut late_doc_id_cache,
         &mut sink,
@@ -1057,8 +1098,26 @@ mod float_json_tests {
     }
 
     #[test]
-    fn single_doc_raw_refuses_policied_and_policy_cid_collections() {
+    fn single_doc_raw_refuses_policied_policy_cid_and_mismatched_collection_plans() {
         let rt = SagaxRuntime::new(SagaxConfig::default()).unwrap();
+        let plain = Arc::new(CollectionVersion::new(
+            "Public",
+            "v0",
+            "col0",
+            vec![
+                FieldDescription::new("1", "_docID", FieldKind::doc_id(), CType::None),
+                FieldDescription::new("2", "age", FieldKind::int(), CType::LwwRegister),
+            ],
+        ));
+        let other_plain = Arc::new(CollectionVersion::new(
+            "OtherPublic",
+            "v3",
+            "col3",
+            vec![
+                FieldDescription::new("1", "_docID", FieldKind::doc_id(), CType::None),
+                FieldDescription::new("2", "age", FieldKind::int(), CType::LwwRegister),
+            ],
+        ));
         let mut inline_policied = CollectionVersion::new(
             "Private",
             "v1",
@@ -1083,12 +1142,42 @@ mod float_json_tests {
         cid_only.policy_cid = Some("bafy-pending".to_owned());
         let cid_only = Arc::new(cid_only);
 
+        let plain_binding = rt.binding(&plain).unwrap();
+        let other_binding = rt.binding(&other_plain).unwrap();
+        let policied_binding = rt.binding(&inline_policied).unwrap();
+        let (p_age, _) = plain_binding.field("age").unwrap();
+        let (o_age, _) = other_binding.field("age").unwrap();
+        let (pol_age, _) = policied_binding.field("age").unwrap();
+
+        let encode_scan = |col_id, fid| {
+            let spec = sagax::PlanSpec {
+                param_types: vec![],
+                root: sagax::PlanNode::Scan {
+                    collection: col_id,
+                    projection: vec![fid],
+                    reverse: false,
+                    include_meta: false,
+                },
+            };
+            let mut out = Vec::new();
+            sagax::encode_plan(&spec, &mut out).unwrap();
+            out
+        };
+        let plain_plan = encode_scan(plain_binding.id, p_age);
+        let other_plan = encode_scan(other_binding.id, o_age);
+        let policied_plan = encode_scan(policied_binding.id, pol_age);
+
+        // 1. Direct collection policy / policy_cid guard refuses valid encoded plans.
         for col in [&inline_policied, &cid_only] {
-            assert!(eval_single_doc_raw(&rt, col, &[], &[], &[], None).is_err());
+            assert!(eval_single_doc_raw(&rt, col, &plain_plan, &[], &[], None).is_err());
             assert!(
                 compile_collection_filter(&rt, col, &["age"], sagax::Expr::Column(0), vec![])
                     .is_err()
             );
         }
+        // 2. Unpolicied collection argument paired with a policied plan must be refused.
+        assert!(eval_single_doc_raw(&rt, &plain, &policied_plan, &[], &[], None).is_err());
+        // 3. Unpolicied collection argument paired with a plan for another collection must be refused.
+        assert!(eval_single_doc_raw(&rt, &plain, &other_plan, &[], &[], None).is_err());
     }
 }

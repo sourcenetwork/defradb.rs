@@ -118,15 +118,19 @@ pub async fn check_doc_read_access(
 
 /// Open a [`crate::ReadAccessSession`] for `acp`, using its native session when
 /// implemented or falling back to [`DirectReadSession`].
+///
+/// Returns `None` (fail closed) if `acp.supports_transactions()` is `true` and
+/// cannot bind to a transaction snapshot (`acpstore` absent or binding refused).
 pub fn open_read_session(
     acp: std::sync::Arc<dyn DocumentACP>,
     scope: crate::ReadAccessScope,
     acpstore: Option<datastore::NamespaceView>,
-) -> Box<dyn crate::ReadAccessSession> {
+) -> Option<Box<dyn crate::ReadAccessSession>> {
     if let Some(session) = acp.open_read_session(&scope, acpstore.clone()) {
-        return session;
+        return Some(session);
     }
-    Box::new(DirectReadSession::new(acp, scope, acpstore))
+    DirectReadSession::try_new(acp, scope, acpstore)
+        .map(|session| Box::new(session) as Box<dyn crate::ReadAccessSession>)
 }
 
 /// Generic [`crate::ReadAccessSession`] adapter over any [`DocumentACP`].
@@ -136,17 +140,24 @@ pub struct DirectReadSession {
 }
 
 impl DirectReadSession {
-    pub fn new(
+    /// Construct a [`DirectReadSession`], failing closed (`None`) when a
+    /// transactional provider cannot bind to the scan's `acpstore` snapshot.
+    pub fn try_new(
         acp: std::sync::Arc<dyn DocumentACP>,
         scope: crate::ReadAccessScope,
         acpstore: Option<datastore::NamespaceView>,
-    ) -> Self {
-        let acp = match acpstore {
-            Some(view) if scope.read_only => acp.bind_read_transaction(view).unwrap_or(acp),
-            Some(view) => acp.bind_transaction(view).unwrap_or(acp),
-            None => acp,
+    ) -> Option<Self> {
+        let acp = if acp.supports_transactions() {
+            let view = acpstore?;
+            if scope.read_only {
+                acp.bind_read_transaction(view)?
+            } else {
+                acp.bind_transaction(view)?
+            }
+        } else {
+            acp
         };
-        Self { acp, scope }
+        Some(Self { acp, scope })
     }
 }
 

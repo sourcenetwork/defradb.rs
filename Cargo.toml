@@ -221,10 +221,10 @@ proptest = "1.11.0"
 criterion = { version = "0.8", features = ["async"] }
 
 # Query acceleration engine
-# The bitmask AccessGate this needs lives in sourcenetwork/sagax#20, pinned here at 63532a8;
+# The bitmask AccessGate this needs lives in sourcenetwork/sagax#20, pinned here at 420846e;
 # switch to the published sagax 0.2.0 release once #20 merges.
-sagax = { git = "https://github.com/sourcenetwork/sagax", rev = "63532a8544e8f428784a553d23599f6ebe780724", default-features = false }
-sagax-jit = { git = "https://github.com/sourcenetwork/sagax", rev = "63532a8544e8f428784a553d23599f6ebe780724", default-features = false }
+sagax = { git = "https://github.com/sourcenetwork/sagax", rev = "420846e4f508fbe9683d9aed8b70a3f6663101b0", default-features = false }
+sagax-jit = { git = "https://github.com/sourcenetwork/sagax", rev = "420846e4f508fbe9683d9aed8b70a3f6663101b0", default-features = false }
 
 # Synchronization (non-poisoning locks)
 

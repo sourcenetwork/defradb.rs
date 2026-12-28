@@ -33,7 +33,10 @@ impl QueryRunner {
         request: &QueryRequest,
         remembered: &Arc<RememberedQuery>,
     ) -> Option<Turned> {
-        if request.context.collection_version().is_some()
+        let ctx = self.context();
+        if ctx.collection_version().is_some()
+            || request.context.collection_version().is_some()
+            || ctx.transactional_authority_required()
             || request.context.transactional_authority_required()
         {
             return None;
@@ -72,8 +75,7 @@ impl QueryRunner {
             return Some(Turned::Done(refusal));
         }
         let access = if collection.policy.is_some() {
-            let req_runner = self.for_request(request.context.clone());
-            let bypassed = match req_runner
+            let bypassed = match self
                 .with_decided_dac_bypass(fetcher.as_ref(), request.identity.as_ref())
                 .await
             {
@@ -82,9 +84,7 @@ impl QueryRunner {
             };
             let dac_bypass = bypassed
                 .as_ref()
-                .unwrap_or(&req_runner)
-                .context()
-                .dac_bypass();
+                .map_or_else(|| ctx.dac_bypass(), |b| b.context().dac_bypass());
             let scoped_acp = match turn_acp(fetcher.as_ref(), self.acp.clone(), None).await {
                 Ok(p) => p,
                 Err(error) => return Some(Turned::Done(QueryResponse::error(error.to_string()))),
@@ -99,7 +99,7 @@ impl QueryRunner {
                 &scoped_acp,
                 request.identity.clone(),
                 dac_bypass,
-                request.context.strict_access_reads(),
+                ctx.strict_access_reads() || request.context.strict_access_reads(),
                 &collection,
                 None,
                 None,
@@ -133,6 +133,14 @@ impl QueryRunner {
         request: &QueryRequest,
         remembered: &Arc<RememberedQuery>,
     ) -> Option<QueryResponse> {
+        let ctx = self.context();
+        if ctx.collection_version().is_some()
+            || request.context.collection_version().is_some()
+            || ctx.transactional_authority_required()
+            || request.context.transactional_authority_required()
+        {
+            return None;
+        }
         let collection = self
             .get_collection(&remembered.lowered.collection_name)
             .await
@@ -158,8 +166,7 @@ impl QueryRunner {
             return Some(denial);
         }
         let access = if collection.policy.is_some() {
-            let req_runner = self.for_request(request.context.clone());
-            let bypassed = match req_runner
+            let bypassed = match self
                 .with_decided_dac_bypass(self.fetcher.as_ref(), request.identity.as_ref())
                 .await
             {
@@ -168,14 +175,12 @@ impl QueryRunner {
             };
             let dac_bypass = bypassed
                 .as_ref()
-                .unwrap_or(&req_runner)
-                .context()
-                .dac_bypass();
+                .map_or_else(|| ctx.dac_bypass(), |b| b.context().dac_bypass());
             crate::sagax_bridge::access::QueryAccessContext::bind(
                 &self.acp,
                 request.identity.clone(),
                 dac_bypass,
-                request.context.strict_access_reads(),
+                ctx.strict_access_reads() || request.context.strict_access_reads(),
                 &collection,
                 self.acp_registration_projection.clone(),
                 self.retry_inputs.clone(),
@@ -267,6 +272,7 @@ impl QueryRunner {
         if request.operation_name.is_some()
             || request.variables.is_some()
             || request.parsed.is_some()
+            || self.context().collection_version().is_some()
             || request.context.collection_version().is_some()
             || exhaustive
             || self.read_validator.is_some()

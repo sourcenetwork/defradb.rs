@@ -107,32 +107,33 @@ impl TransactionZanzibarStore {
     /// to classify every registered object for an unfiltered full-collection scan.
     ///
     /// Returns:
-    /// - `Ok(None)` if the number of denied + complex objects exceeds `max_entries` (caller
-    ///   falls back to per-document checks with bounded memory).
+    /// - `Ok(None)` if the estimated heap bytes of `denied` + `complex` exceed `max_bytes`
+    ///   (caller falls back to per-document checks with bounded memory).
     /// - `Ok(Some(None))` if zero tuples exist under the resource prefix (every document is
     ///   unregistered/public, without requiring policy lookup).
-    /// - `Ok(Some(Some((denied, complex))))` where any object not in `denied` or `complex`
-    ///   is guaranteed readable (public, owned, or direct-granted).
+    /// - `Ok(Some(Some((loaded, denied, complex, used_bytes))))` where any object not in
+    ///   `denied` or `complex` is guaranteed readable (public, owned, or direct-granted).
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub(crate) async fn scan_resource_visibility<T, F, Fut>(
         &self,
         resource_prefix: &[u8],
         actor_hash: Option<&str>,
         wildcard_hash: &str,
-        max_entries: usize,
+        max_bytes: usize,
         load_fast_paths: F,
-    ) -> Result<
+    ) -> crate::Result<
         Option<
             Option<(
                 T,
                 rapidhash::RapidHashSet<String>,
                 rapidhash::RapidHashSet<String>,
+                usize,
             )>,
         >,
     >
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<(T, bool, bool, Vec<String>)>>,
+        Fut: std::future::Future<Output = crate::Result<(T, bool, bool, Vec<String>)>>,
     {
         use rapidhash::{HashSetExt, RapidHashSet};
 
@@ -145,13 +146,13 @@ impl TransactionZanzibarStore {
             .view
             .iterator(iter_opts)
             .await
-            .map_err(|e| Error::Serialization(e.to_string()))?;
+            .map_err(|e| crate::Error::from(Error::Serialization(e.to_string())))?;
 
         let mut buf = Vec::with_capacity(512);
         let mut more = iter
             .next_page(512, 512 * 1024, &mut buf)
             .await
-            .map_err(|e| Error::Serialization(e.to_string()))?;
+            .map_err(|e| crate::Error::from(Error::Serialization(e.to_string())))?;
         if buf.is_empty() {
             let _ = iter.close().await;
             return Ok(Some(None));
@@ -169,6 +170,7 @@ impl TransactionZanzibarStore {
 
         let mut denied = RapidHashSet::new();
         let mut complex = RapidHashSet::new();
+        let mut used_bytes: usize = 0;
         let mut cur_obj = String::new();
         let mut has_owner = false;
         let mut matches_owner = false;
@@ -181,18 +183,25 @@ impl TransactionZanzibarStore {
                          matches_direct: &mut bool,
                          has_non_owner: &mut bool,
                          denied: &mut RapidHashSet<String>,
-                         complex: &mut RapidHashSet<String>|
+                         complex: &mut RapidHashSet<String>,
+                         used_bytes: &mut usize|
          -> bool {
             if !obj.is_empty() && *has_owner {
                 let allowed = (*matches_owner && owner_grants_read) || *matches_direct;
                 if !allowed {
-                    if !*matches_owner && !*has_non_owner && unshared_denies_read {
-                        denied.insert(std::mem::take(obj));
+                    let entry = std::mem::take(obj);
+                    let entry_bytes =
+                        entry.capacity().max(entry.len()) + std::mem::size_of::<String>() + 16;
+                    let inserted = if !*matches_owner && !*has_non_owner && unshared_denies_read {
+                        denied.insert(entry)
                     } else {
-                        complex.insert(std::mem::take(obj));
-                    }
-                    if denied.len() + complex.len() > max_entries {
-                        return false;
+                        complex.insert(entry)
+                    };
+                    if inserted {
+                        *used_bytes = used_bytes.saturating_add(entry_bytes);
+                        if *used_bytes > max_bytes {
+                            return false;
+                        }
                     }
                 }
             }
@@ -225,6 +234,7 @@ impl TransactionZanzibarStore {
                         &mut has_non_owner,
                         &mut denied,
                         &mut complex,
+                        &mut used_bytes,
                     ) {
                         let _ = iter.close().await;
                         return Ok(None);
@@ -256,7 +266,7 @@ impl TransactionZanzibarStore {
             more = iter
                 .next_page(512, 512 * 1024, &mut buf)
                 .await
-                .map_err(|e| Error::Serialization(e.to_string()))?;
+                .map_err(|e| crate::Error::from(Error::Serialization(e.to_string())))?;
         }
 
         let _ = iter.close().await;
@@ -268,10 +278,11 @@ impl TransactionZanzibarStore {
             &mut has_non_owner,
             &mut denied,
             &mut complex,
+            &mut used_bytes,
         ) {
             return Ok(None);
         }
-        Ok(Some(Some((loaded, denied, complex))))
+        Ok(Some(Some((loaded, denied, complex, used_bytes))))
     }
 
     /// Read a point value. Unlike `get_parts` with named parts, an unvalidated

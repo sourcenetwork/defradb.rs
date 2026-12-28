@@ -17,6 +17,10 @@ pub enum ReadAccessError {
         request: Vec<u8>,
     },
 
+    /// Typed host or adapter error passed through without stringifying its cause.
+    #[error("access evaluation failed: {0}")]
+    External(#[source] Box<dyn std::error::Error + Send + Sync>),
+
     /// Internal or storage failure while reading policy or tuple state.
     #[error("access evaluation failed: {0}")]
     Internal(String),

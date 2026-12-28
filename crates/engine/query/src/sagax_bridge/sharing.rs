@@ -192,18 +192,110 @@ pub(super) fn plan_touches_policied_collection(
     }
 }
 
+/// Returns `true` iff every scan/lookup in `node` exclusively targets `expected_collection`
+/// (with no joins, unknown `#[non_exhaustive]` variants, or other collections).
+pub(super) fn plan_targets_only_collection(
+    node: &sagax::PlanNode,
+    expected_collection: sagax::CollectionId,
+) -> bool {
+    use sagax::PlanNode;
+    match node {
+        PlanNode::Scan { collection, .. }
+        | PlanNode::IndexScan { collection, .. }
+        | PlanNode::KeyLookup { collection, .. } => *collection == expected_collection,
+        PlanNode::Filter { input, .. }
+        | PlanNode::Project { input, .. }
+        | PlanNode::Limit { input, .. }
+        | PlanNode::Sort { input, .. }
+        | PlanNode::TopK { input, .. }
+        | PlanNode::Aggregate { input, .. }
+        | PlanNode::Unnest { input, .. }
+        | PlanNode::Distinct { input, .. }
+        | PlanNode::Sink { input, .. } => plan_targets_only_collection(input, expected_collection),
+        _ => false,
+    }
+}
+
+/// Extract the unique `AccessGate::id_col` from `node` if the plan contains at most one
+/// `AccessGate` (`None` if zero or more than one `AccessGate` is present).
+pub(super) fn single_access_gate_id_col(node: &sagax::PlanNode) -> Option<u16> {
+    fn visit(node: &sagax::PlanNode, found: &mut Option<u16>, count: &mut usize) {
+        use sagax::PlanNode;
+        match node {
+            PlanNode::AccessGate { input, id_col } => {
+                *count += 1;
+                *found = Some(*id_col);
+                visit(input, found, count);
+            }
+            PlanNode::Filter { input, .. }
+            | PlanNode::Project { input, .. }
+            | PlanNode::Limit { input, .. }
+            | PlanNode::Sort { input, .. }
+            | PlanNode::TopK { input, .. }
+            | PlanNode::Aggregate { input, .. }
+            | PlanNode::Unnest { input, .. }
+            | PlanNode::Distinct { input, .. }
+            | PlanNode::HostStep { input, .. }
+            | PlanNode::Sink { input, .. } => visit(input, found, count),
+            PlanNode::LookupJoin { left, .. } => visit(left, found, count),
+            PlanNode::HashJoin { left, right, .. }
+            | PlanNode::SetOp { left, right, .. }
+            | PlanNode::RankFusion { left, right, .. } => {
+                visit(left, found, count);
+                visit(right, found, count);
+            }
+            PlanNode::NestJoin { parent, child, .. } => {
+                visit(parent, found, count);
+                visit(child, found, count);
+            }
+            _ => {}
+        }
+    }
+    let mut found = None;
+    let mut count = 0;
+    visit(node, &mut found, &mut count);
+    if count == 1 {
+        found
+    } else {
+        None
+    }
+}
+
 /// Every scan over a policied collection in a peer-supplied or locally lowered plan must sit
 /// directly beneath a [`sagax::PlanNode::AccessGate`] (with at most pure row-preserving
 /// [`sagax::PlanNode::Filter`] stages in between), carrying `include_meta = true`
 /// and gating on the scan's `_version` (`short_id`) metadata column (`projection.len() + 2`).
 ///
-/// Collections with an unresolved `policy_cid` (`policy.is_none() && policy_cid.is_some()`)
-/// are refused unconditionally, even behind an `AccessGate`, because no inline policy can be
-/// bound at execution time.
+/// Additionally enforces:
+/// - No nested `AccessGate` nodes (`AccessGate` over `AccessGate`).
+/// - No blocking, projecting, limit, or join operator beneath an `AccessGate`.
+/// - At most one `AccessGate` and at most one policied collection across the entire plan
+///   (single-session execution cannot route independent `ReadAccessSession`s across joins
+///   or set operations).
+/// - Collections with an unresolved `policy_cid` (`policy.is_none() && policy_cid.is_some()`)
+///   are refused unconditionally, even behind an `AccessGate`.
 pub(super) fn peer_plan_respects_policies(
     node: &sagax::PlanNode,
     gate_id_col: Option<u16>,
     bindings: &super::binding::Bindings,
+) -> bool {
+    let mut gate_count = usize::from(gate_id_col.is_some());
+    let mut policied_collection: Option<sagax::CollectionId> = None;
+    check_plan_policies(
+        node,
+        gate_id_col,
+        bindings,
+        &mut gate_count,
+        &mut policied_collection,
+    )
+}
+
+fn check_plan_policies(
+    node: &sagax::PlanNode,
+    gate_id_col: Option<u16>,
+    bindings: &super::binding::Bindings,
+    gate_count: &mut usize,
+    policied_collection: &mut Option<sagax::CollectionId>,
 ) -> bool {
     use sagax::PlanNode;
     match node {
@@ -217,23 +309,51 @@ pub(super) fn peer_plan_respects_policies(
                 return false;
             };
             if binding.collection.policy.is_none() {
-                return binding.collection.policy_cid.is_none();
+                // Unresolved `policy_cid` is ineligible; unpolicied scans must not carry a stray gate.
+                return binding.collection.policy_cid.is_none() && gate_id_col.is_none();
+            }
+            if let Some(prev) = *policied_collection {
+                if prev != *collection {
+                    return false;
+                }
+            } else {
+                *policied_collection = Some(*collection);
             }
             let expected_id_col = u16::try_from(projection.len().saturating_add(2)).ok();
             *include_meta && gate_id_col.is_some() && gate_id_col == expected_id_col
         }
-        PlanNode::IndexScan { collection, .. } | PlanNode::KeyLookup { collection, .. } => bindings
-            .by_id(*collection)
-            .is_some_and(|b| !collection_is_policied(&b.collection)),
+        PlanNode::IndexScan { collection, .. } | PlanNode::KeyLookup { collection, .. } => {
+            gate_id_col.is_none()
+                && bindings
+                    .by_id(*collection)
+                    .is_some_and(|b| !collection_is_policied(&b.collection))
+        }
         PlanNode::AccessGate { input, id_col } => {
-            peer_plan_respects_policies(input, Some(*id_col), bindings)
+            // Reject nested AccessGate and reject plans with more than one AccessGate.
+            if gate_id_col.is_some() || *gate_count >= 1 {
+                return false;
+            }
+            *gate_count += 1;
+            check_plan_policies(
+                input,
+                Some(*id_col),
+                bindings,
+                gate_count,
+                policied_collection,
+            )
         }
         // Only row-preserving `Filter` stages preserve column indices and may sit
         // between a policied `Scan` and its `AccessGate`.
-        PlanNode::Filter { input, .. } => peer_plan_respects_policies(input, gate_id_col, bindings),
-        // Any blocking, projecting, or cardinality-changing operator resets the gate:
-        // placing `AccessGate` above `Aggregate`/`Limit`/`Project`/joins cannot protect
-        // a policied scan below it.
+        PlanNode::Filter { input, .. } => check_plan_policies(
+            input,
+            gate_id_col,
+            bindings,
+            gate_count,
+            policied_collection,
+        ),
+        // Any blocking, projecting, or cardinality-changing operator may never sit
+        // beneath an `AccessGate` (`AccessGate` above `Limit`/`Aggregate`/`Project`
+        // would leak or distort cardinality before policy filtering).
         PlanNode::Project { input, .. }
         | PlanNode::Limit { input, .. }
         | PlanNode::Sort { input, .. }
@@ -242,28 +362,36 @@ pub(super) fn peer_plan_respects_policies(
         | PlanNode::Unnest { input, .. }
         | PlanNode::Distinct { input, .. }
         | PlanNode::HostStep { input, .. }
-        | PlanNode::Sink { input, .. } => peer_plan_respects_policies(input, None, bindings),
+        | PlanNode::Sink { input, .. } => {
+            gate_id_col.is_none()
+                && check_plan_policies(input, None, bindings, gate_count, policied_collection)
+        }
         PlanNode::LookupJoin {
             left,
             right_collection,
             ..
         } => {
+            if gate_id_col.is_some() {
+                return false;
+            }
             let right_ok = bindings
                 .by_id(*right_collection)
                 .is_some_and(|b| !collection_is_policied(&b.collection));
-            right_ok && peer_plan_respects_policies(left, None, bindings)
+            right_ok && check_plan_policies(left, None, bindings, gate_count, policied_collection)
         }
         PlanNode::HashJoin { left, right, .. }
         | PlanNode::SetOp { left, right, .. }
         | PlanNode::RankFusion { left, right, .. } => {
-            peer_plan_respects_policies(left, None, bindings)
-                && peer_plan_respects_policies(right, None, bindings)
+            gate_id_col.is_none()
+                && check_plan_policies(left, None, bindings, gate_count, policied_collection)
+                && check_plan_policies(right, None, bindings, gate_count, policied_collection)
         }
         PlanNode::NestJoin { parent, child, .. } => {
-            peer_plan_respects_policies(parent, None, bindings)
-                && peer_plan_respects_policies(child, None, bindings)
+            gate_id_col.is_none()
+                && check_plan_policies(parent, None, bindings, gate_count, policied_collection)
+                && check_plan_policies(child, None, bindings, gate_count, policied_collection)
         }
-        PlanNode::HostSource { .. } | PlanNode::KeptInput { .. } => true,
+        PlanNode::HostSource { .. } | PlanNode::KeptInput { .. } => gate_id_col.is_none(),
         // Fail closed for future `#[non_exhaustive]` `PlanNode` variants.
         _ => false,
     }
@@ -497,5 +625,102 @@ mod tests {
             });
             assert!(rt.accept_peer_plan(&lookup_join).is_err());
         }
+    }
+
+    #[test]
+    fn peer_plan_respects_policies_rejects_nested_gates_and_multi_gate_joins() {
+        let rt = SagaxRuntime::new(SagaxConfig::default()).unwrap();
+        let col_a = policied_collection();
+        let mut col_b = CollectionVersion::new(
+            "Order",
+            "v2",
+            "col2",
+            vec![
+                FieldDescription::new("1", "_docID", FieldKind::doc_id(), schema::CType::None),
+                FieldDescription::new("2", "age", FieldKind::int(), schema::CType::LwwRegister),
+            ],
+        );
+        col_b.policy = Some(PolicyDescription::new("pol2", "orders"));
+        let col_b = Arc::new(col_b);
+
+        let bind_a = rt.binding(&col_a).unwrap();
+        let bind_b = rt.binding(&col_b).unwrap();
+        let (age_a, _) = bind_a.field("age").unwrap();
+        let (age_b, _) = bind_b.field("age").unwrap();
+
+        let gated_scan = |col_id, fid| sagax::PlanNode::AccessGate {
+            input: Box::new(sagax::PlanNode::Scan {
+                collection: col_id,
+                projection: vec![fid],
+                reverse: false,
+                include_meta: true,
+            }),
+            id_col: 3,
+        };
+        let encode = |root: sagax::PlanNode| {
+            let mut out = Vec::new();
+            sagax::encode_plan(
+                &sagax::PlanSpec {
+                    param_types: vec![],
+                    root,
+                },
+                &mut out,
+            )
+            .unwrap();
+            out
+        };
+
+        // 1. Nested AccessGate over AccessGate (even with matching or spoofed id_col) must be refused.
+        let nested = encode(sagax::PlanNode::AccessGate {
+            input: Box::new(gated_scan(bind_a.id, age_a)),
+            id_col: 0,
+        });
+        assert!(rt.accept_peer_plan(&nested).is_err());
+        let nested_same_col = encode(sagax::PlanNode::AccessGate {
+            input: Box::new(gated_scan(bind_a.id, age_a)),
+            id_col: 3,
+        });
+        assert!(rt.accept_peer_plan(&nested_same_col).is_err());
+
+        // 2. HashJoin with two policied branches (>1 AccessGate / >1 policied collection) refused.
+        let hash_join = encode(sagax::PlanNode::HashJoin {
+            left: Box::new(gated_scan(bind_a.id, age_a)),
+            right: Box::new(gated_scan(bind_b.id, age_b)),
+            left_keys: vec![sagax::Expr::Column(0)],
+            right_keys: vec![sagax::Expr::Column(0)],
+            on_filter: None,
+            kind: sagax::JoinKind::Inner,
+        });
+        assert!(rt.accept_peer_plan(&hash_join).is_err());
+
+        // 3. SetOp with two gated policied branches refused.
+        let set_op = encode(sagax::PlanNode::SetOp {
+            left: Box::new(gated_scan(bind_a.id, age_a)),
+            right: Box::new(gated_scan(bind_a.id, age_a)),
+            kind: sagax::SetOpKind::Union,
+        });
+        assert!(rt.accept_peer_plan(&set_op).is_err());
+
+        // 4. RankFusion with two gated policied branches refused.
+        let rank_fusion = encode(sagax::PlanNode::RankFusion {
+            left: Box::new(gated_scan(bind_a.id, age_a)),
+            right: Box::new(gated_scan(bind_b.id, age_b)),
+            id_col: 0,
+            score_col: 0,
+            k_param: 0,
+        });
+        assert!(rt.accept_peer_plan(&rank_fusion).is_err());
+
+        // 5. NestJoin with two gated policied branches refused.
+        let nest_join = encode(sagax::PlanNode::NestJoin {
+            parent: Box::new(gated_scan(bind_a.id, age_a)),
+            child: Box::new(gated_scan(bind_b.id, age_b)),
+            parent_key: sagax::Expr::Column(0),
+            child_key: sagax::Expr::Column(0),
+            child_sort: vec![],
+            child_limit_param: None,
+            child_offset_param: None,
+        });
+        assert!(rt.accept_peer_plan(&nest_join).is_err());
     }
 }

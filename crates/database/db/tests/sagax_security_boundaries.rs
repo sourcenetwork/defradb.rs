@@ -1371,7 +1371,7 @@ fn registry_remembered_query_propagates_errors_without_fallback() {
 }
 
 #[test]
-fn p2p_compiled_query_catalog_excludes_protected_view_chunk_and_embedded_collections() {
+fn p2p_compiled_query_catalog_excludes_ineligible_collections() {
     workers::block_on(async {
         let (db, _acp, policy_id) = open_db_with_acp().await;
         let public = db

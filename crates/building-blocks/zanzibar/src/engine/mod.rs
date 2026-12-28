@@ -97,16 +97,11 @@ impl std::fmt::Display for StepResult {
     }
 }
 
-/// Upper bound on cached sub-expression results kept in one [`CheckSession`],
-/// preventing unbounded memory growth on 500k+ document scans while preserving
-/// shared parent/group cache hits.
-const MAX_SESSION_CACHE_ENTRIES: usize = 8_192;
-
-/// Reusable per-query check session sharing a bounded [`CheckCache`] across
-/// documents in one snapshot while granting each relation check a fresh step budget.
+/// Reusable per-query check session holding one parsed policy snapshot while
+/// giving each `(object_id, relation)` check its own fresh [`CheckCache`] and
+/// evaluation budget so cross-document caching never distorts depth or step limits.
 pub struct CheckSession {
     engine: PermissionEngine,
-    cache: Arc<CheckCache>,
 }
 
 impl CheckSession {
@@ -115,8 +110,9 @@ impl CheckSession {
         &self.engine.lookup
     }
 
-    /// Whether `subject` holds any one of `relations` on `object_id`, reusing
-    /// cached sub-expressions across calls in this session.
+    /// Whether `subject` holds any one of `relations` on `object_id`, isolating
+    /// each relation check's evaluation cache and depth/step budget to match
+    /// independent [`PermissionEngine::check`] calls.
     pub async fn check_any<'relation, Relations>(
         &mut self,
         policy_id: &str,
@@ -128,21 +124,10 @@ impl CheckSession {
     where
         Relations: IntoIterator<Item = &'relation str>,
     {
-        if self.cache.entry_count() >= MAX_SESSION_CACHE_ENTRIES {
-            self.cache = Arc::new(CheckCache::new());
-        }
         for relation in relations {
-            self.cache.budget.reset_steps();
             if self
                 .engine
-                .check_with_cache(
-                    policy_id,
-                    resource,
-                    object_id,
-                    relation,
-                    subject,
-                    self.cache.clone(),
-                )
+                .check(policy_id, resource, object_id, relation, subject)
                 .await?
             {
                 return Ok(true);
@@ -362,12 +347,11 @@ impl PermissionEngine {
         Ok(false)
     }
 
-    /// Create a reusable per-query check session sharing resolved sub-expressions
-    /// across documents while resetting the per-check step budget between checks.
+    /// Create a reusable per-query check session holding this engine's policy
+    /// snapshot while isolating each check's cache and depth/step budget.
     pub fn session(&self) -> CheckSession {
         CheckSession {
             engine: self.clone(),
-            cache: Arc::new(CheckCache::new()),
         }
     }
 

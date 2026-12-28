@@ -44,6 +44,10 @@ pub struct AccessCandidate<'a> {
 pub trait ShortIdMask: MaybeSendSync {
     /// Populate LSB-first `out_mask` for `short_ids` (`bit i == 1` means readable).
     /// `out_mask` must have length at least `words_for(short_ids.len())`.
+    ///
+    /// Implementers must explicitly define every bit `0..short_ids.len()` (and clear any
+    /// trailing bits in the final word beyond `short_ids.len()`) without assuming `out_mask`
+    /// arrives zeroed.
     fn mask_short_ids(&self, short_ids: &[u64], out_mask: &mut [u64]);
 
     /// Optional hint of how many documents are allowed in this collection.
@@ -166,6 +170,9 @@ pub trait ReadAccessSession: MaybeSend {
     /// `out_mask.len()` must be at least `words_for(candidates.len())`.
     ///
     /// Bit `i == 1` grants read access to `candidates[i]`; bit `i == 0` hides it.
+    /// Implementers must explicitly define every bit `0..candidates.len()` (and clear any
+    /// trailing bits in the final word beyond `candidates.len()`) without assuming `out_mask`
+    /// arrives zeroed.
     async fn evaluate_mask(
         &mut self,
         candidates: &[AccessCandidate<'_>],
@@ -238,5 +245,39 @@ impl ReadAccessSession for DenyAllSession {
         }
         clear_mask(out_mask, candidates.len());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_short_id_mask_bounds_and_masking() {
+        let allowed = [100u64, 163, 164, 229];
+        let mask = DenseShortIdMask::try_from_allowed_short_ids(&allowed).expect("within span");
+        assert_eq!(mask.cardinality_hint(), Some(4));
+        for &id in &allowed {
+            assert!(mask.contains(id));
+        }
+        assert!(!mask.contains(99));
+        assert!(!mask.contains(101));
+        assert!(!mask.contains(230));
+        let query = [99u64, 100, 163, 164, 200, 229, 230];
+        let mut out = [u64::MAX];
+        mask.mask_short_ids(&query, &mut out);
+        assert!(!get_bit(&out, 0));
+        assert!(get_bit(&out, 1));
+        assert!(get_bit(&out, 2));
+        assert!(get_bit(&out, 3));
+        assert!(!get_bit(&out, 4));
+        assert!(get_bit(&out, 5));
+        assert!(!get_bit(&out, 6));
+        assert_eq!(out[0] >> query.len(), 0);
+
+        // Span exceeding `MAX_DENSE_SHORT_ID_SPAN` returns `None`.
+        assert!(
+            DenseShortIdMask::try_from_allowed_short_ids(&[0, MAX_DENSE_SHORT_ID_SPAN]).is_none()
+        );
     }
 }

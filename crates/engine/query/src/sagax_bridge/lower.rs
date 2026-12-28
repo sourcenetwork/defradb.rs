@@ -102,7 +102,9 @@ pub(crate) struct LoweredQuery {
     pub(crate) raw_scan_limit_hint: Option<usize>,
     pub(crate) show_deleted: bool,
     pub(crate) has_filter: bool,
+    pub(crate) has_limit: bool,
     pub(crate) has_access_gate: bool,
+    pub(crate) access_gate_id_col: Option<u16>,
 }
 
 mod quick_lower {
@@ -1593,6 +1595,11 @@ fn build_lowered(
     if !super::sharing::peer_plan_respects_policies(&spec.root, None, &snap) {
         return Ok(None);
     }
+    let access_gate_id_col = super::sharing::single_access_gate_id_col(&spec.root);
+    let has_access_gate = collection.policy.is_some();
+    if has_access_gate != access_gate_id_col.is_some() {
+        return Ok(None);
+    }
     let mut plan_bytes = Vec::new();
     encode_plan(&spec, &mut plan_bytes)
         .map_err(|e| crate::error::QueryError::execution(format!("sagax plan encode: {e}")))?;
@@ -1611,6 +1618,8 @@ fn build_lowered(
         raw_scan_limit_hint,
         show_deleted: select.show_deleted,
         has_filter,
-        has_access_gate: collection.policy.is_some(),
+        has_limit: select.limit.as_ref().is_some_and(|l| l.limit.is_some()),
+        has_access_gate,
+        access_gate_id_col,
     }))
 }

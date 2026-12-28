@@ -75,6 +75,10 @@ impl DocumentACP for ZanzibarDocumentACP {
         scope: &crate::ReadAccessScope,
         acpstore: Option<datastore::NamespaceView>,
     ) -> Option<Box<dyn crate::ReadAccessSession>> {
+        // Fail closed when a transactional ACP has no snapshot `acpstore` to bind to.
+        if self.supports_transactions() && acpstore.is_none() {
+            return None;
+        }
         Some(Box::new(super::session::ZanzibarReadSession::new(
             self,
             scope.clone(),

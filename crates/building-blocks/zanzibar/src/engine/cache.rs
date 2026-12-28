@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::{HashSetExt, RapidHashSet};
@@ -68,7 +66,6 @@ impl CheckKey {
 pub(crate) struct CheckCache {
     pub(crate) budget: super::limits::EvaluationBudget,
     results: HopscotchMap<CheckKey, bool, RandomState>,
-    entries: AtomicUsize,
 }
 
 impl Default for CheckCache {
@@ -76,7 +73,6 @@ impl Default for CheckCache {
         Self {
             budget: Default::default(),
             results: HopscotchMap::with_hasher(RandomState::default()),
-            entries: AtomicUsize::new(0),
         }
     }
 }
@@ -92,11 +88,6 @@ impl CheckCache {
 
     pub(crate) fn set(&self, key: CheckKey, result: bool) {
         self.results.insert(key, result);
-        self.entries.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(crate) fn entry_count(&self) -> usize {
-        self.entries.load(Ordering::Relaxed)
     }
 }
 

@@ -723,3 +723,540 @@ fn sagax_acp_scale_benchmark() {
     })
     .unwrap();
 }
+
+#[test]
+fn remembered_query_preserves_ambient_dac_bypass_denied_and_strict_reads() {
+    workers::block_on(async {
+        let (db, acp, policy_id, version) = setup_policied_db().await;
+        create_doc(
+            &db,
+            &acp,
+            &policy_id,
+            &version,
+            Some(&alice()),
+            "secret-row",
+            42,
+            "gold",
+        )
+        .await;
+
+        let rt = Arc::new(
+            SagaxRuntime::new(SagaxConfig {
+                compile_policy: CompilePolicy::FirstRun,
+                enable_graphql_cache: true,
+                ..SagaxConfig::default()
+            })
+            .unwrap(),
+        );
+        let runner = QueryRunner::with_arc_registry_and_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+            Arc::new(DbTransactionRegistry::new(db.clone())),
+        )
+        .with_acp(acp.clone())
+        .with_sagax(rt.clone());
+
+        let gql = "query { User { name } }";
+        // Warm remembered cache as Alice.
+        let warm = run_as(&runner, gql, Some(alice()), false).await;
+        assert_eq!(warm, serde_json::json!({ "User": [{ "name": "secret-row" }] }));
+        assert_eq!(rt.remembered_len(), 1);
+
+        // 1. Runner bound with `dac_bypass_denied` must refuse bypass even when
+        //    `request.context` sets `with_dac_bypass(true)` on a remembered query!
+        let restricted = runner.for_request(RequestContext::default().with_dac_bypass_denied());
+        let mut req = QueryRequest::new(gql);
+        req.identity = Some(dave());
+        req.context = RequestContext::default().with_dac_bypass(true);
+        let repeated_before = rt.stats().repeated;
+        let resp = restricted.execute(req).await;
+        assert!(!resp.has_errors(), "{:?}", resp.errors);
+        assert_eq!(
+            resp.data,
+            Some(serde_json::json!({ "User": [] })),
+            "ambient dac_bypass_denied must hold on remembered queries even when request requests bypass"
+        );
+        assert_eq!(
+            rt.stats().repeated,
+            repeated_before + 1,
+            "remembered query path must have answered the restricted request"
+        );
+
+        // 2. Runner bound with `strict_access_reads` must fail closed on a remembered
+        //    query when the ACP provider errors, even if `request.context` is non-strict.
+        struct FailingReadAcp;
+
+        #[async_trait::async_trait]
+        impl DocumentACP for FailingReadAcp {
+            async fn register_doc_object(
+                &self,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[acp::DerivedRelationship],
+            ) -> acp::Result<()> {
+                Ok(())
+            }
+            async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> acp::Result<bool> {
+                Ok(true)
+            }
+            async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> acp::Result<()> {
+                Ok(())
+            }
+            async fn check_doc_access(
+                &self,
+                _: &acp::Identity,
+                _: acp::DocumentPermission,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> acp::Result<bool> {
+                Err(acp::Error::ProviderUnavailable("acp down".into()))
+            }
+            async fn add_actor_relationship(
+                &self,
+                _: &Did,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[String],
+            ) -> acp::Result<bool> {
+                Ok(false)
+            }
+            async fn delete_actor_relationship(
+                &self,
+                _: &Did,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[String],
+            ) -> acp::Result<bool> {
+                Ok(false)
+            }
+        }
+
+        let failing_runner = QueryRunner::with_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+        )
+        .with_acp(Arc::new(FailingReadAcp))
+        .with_sagax(rt.clone())
+        .for_request(RequestContext::default().with_strict_access_reads());
+
+        let mut strict_req = QueryRequest::new(gql);
+        strict_req.identity = Some(dave());
+        strict_req.context = RequestContext::default();
+        let strict_resp = failing_runner.execute(strict_req).await;
+        assert!(
+            strict_resp.has_errors(),
+            "ambient strict_access_reads must fail the remembered query on ACP unavailability"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn strict_mode_limit_does_not_fault_on_rows_past_satisfied_limit() {
+    workers::block_on(async {
+        let (db, acp, policy_id, version) = setup_policied_db().await;
+        let mut doc_ids = Vec::new();
+        for i in 0..4i64 {
+            let id = create_doc(
+                &db,
+                &acp,
+                &policy_id,
+                &version,
+                Some(&alice()),
+                &format!("row-{i}"),
+                10 + i,
+                "gold",
+            )
+            .await;
+            doc_ids.push(id);
+        }
+        // Doc 0 is allowed; every subsequent doc returns ProviderUnavailable!
+        let allowed_doc = doc_ids[0].clone();
+
+        struct FirstOkRestFailAcp {
+            allowed: String,
+        }
+
+        #[async_trait::async_trait]
+        impl DocumentACP for FirstOkRestFailAcp {
+            async fn register_doc_object(
+                &self,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[acp::DerivedRelationship],
+            ) -> acp::Result<()> {
+                Ok(())
+            }
+            async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> acp::Result<bool> {
+                Ok(true)
+            }
+            async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> acp::Result<()> {
+                Ok(())
+            }
+            async fn check_doc_access(
+                &self,
+                _: &acp::Identity,
+                _: acp::DocumentPermission,
+                _: &str,
+                _: &str,
+                doc_id: &str,
+            ) -> acp::Result<bool> {
+                if doc_id == self.allowed {
+                    Ok(true)
+                } else {
+                    Err(acp::Error::ProviderUnavailable("fault on later doc".into()))
+                }
+            }
+            async fn add_actor_relationship(
+                &self,
+                _: &Did,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[String],
+            ) -> acp::Result<bool> {
+                Ok(false)
+            }
+            async fn delete_actor_relationship(
+                &self,
+                _: &Did,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[String],
+            ) -> acp::Result<bool> {
+                Ok(false)
+            }
+        }
+
+        let fault_acp: Arc<dyn DocumentACP> = Arc::new(FirstOkRestFailAcp {
+            allowed: allowed_doc,
+        });
+        let rt = Arc::new(SagaxRuntime::new(SagaxConfig::default()).unwrap());
+        let volcano = QueryRunner::with_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+        )
+        .with_acp(fault_acp.clone());
+        let sagax = QueryRunner::with_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+        )
+        .with_acp(fault_acp)
+        .with_sagax(rt.clone());
+
+        let mut req_v = QueryRequest::new("query { User(limit: 1) { name } }");
+        req_v.identity = Some(bob());
+        req_v.context = RequestContext::default().with_strict_access_reads();
+        let expected = volcano.execute(req_v).await;
+        assert!(!expected.has_errors(), "{:?}", expected.errors);
+
+        let mut req_s = QueryRequest::new("query { User(limit: 1) { name } }");
+        req_s.identity = Some(bob());
+        req_s.context = RequestContext::default().with_strict_access_reads();
+        let actual = sagax.execute(req_s).await;
+        assert!(
+            !actual.has_errors(),
+            "strict-mode LIMIT 1 must not fault on doc 2 when doc 1 satisfies LIMIT 1: {:?}",
+            actual.errors
+        );
+        assert_eq!(actual.data, expected.data);
+    })
+    .unwrap();
+}
+
+#[test]
+fn short_id_bitset_parity_across_multiple_64bit_words() {
+    workers::block_on(async {
+        let (db, acp, policy_id, version) = setup_policied_db().await;
+        let total = 150i64;
+        let mut allowed_doc_ids = rapidhash::RapidHashSet::default();
+        let mut allowed_short_ids = Vec::new();
+        for i in 0..total {
+            let tier = match i % 3 {
+                0 => "gold",
+                1 => "silver",
+                _ => "bronze",
+            };
+            let id = create_doc(
+                &db,
+                &acp,
+                &policy_id,
+                &version,
+                Some(&alice()),
+                &format!("u-{i:03}"),
+                i,
+                tier,
+            )
+            .await;
+            // Allow an irregular pattern spanning 3 64-bit mask words (0..63, 64..127, 128..149).
+            if i % 3 == 0 || i == 63 || i == 64 || i == 127 || i == 128 || i == 149 {
+                allowed_doc_ids.insert(id);
+            }
+        }
+
+        // Discover the real storage `short_id`s for the allowed documents via a raw stream.
+        let fetcher = LensedAutoCommitFetcher::new(db.clone());
+        let mut stream = query::fetcher::DocFetcher::open_raw_collection_stream(
+            &fetcher,
+            "User",
+            &version.version_id,
+            false,
+            true,
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("raw stream");
+        loop {
+            let page = stream.next_page(256, 4 * 1024 * 1024).await.unwrap();
+            if page.is_empty() {
+                break;
+            }
+            for entry in page {
+                if entry
+                    .doc_id
+                    .as_deref()
+                    .is_some_and(|id| allowed_doc_ids.contains(id))
+                {
+                    allowed_short_ids.push(entry.short_id);
+                }
+            }
+        }
+        stream.close().await.unwrap();
+        assert!(allowed_short_ids.len() > 50);
+
+        struct BitsetAcp {
+            allowed_docs: rapidhash::RapidHashSet<String>,
+            mask: Arc<acp::DenseShortIdMask>,
+        }
+
+        struct BitsetSession {
+            mask: Arc<acp::DenseShortIdMask>,
+        }
+
+        #[async_trait::async_trait]
+        impl acp::ReadAccessSession for BitsetSession {
+            async fn plan(&mut self) -> acp::ReadAccessResult<acp::AccessPlan> {
+                Ok(acp::AccessPlan::ShortIdBitset(self.mask.clone()))
+            }
+            fn requires_doc_ids(&self) -> bool {
+                false
+            }
+            async fn evaluate_mask(
+                &mut self,
+                candidates: &[acp::AccessCandidate<'_>],
+                out_mask: &mut [u64],
+            ) -> acp::ReadAccessResult<()> {
+                let sids: Vec<u64> = candidates.iter().map(|c| c.short_id).collect();
+                acp::ShortIdMask::mask_short_ids(self.mask.as_ref(), &sids, out_mask);
+                Ok(())
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl DocumentACP for BitsetAcp {
+            fn open_read_session(
+                &self,
+                _scope: &acp::ReadAccessScope,
+                _acpstore: Option<datastore::NamespaceView>,
+            ) -> Option<Box<dyn acp::ReadAccessSession>> {
+                Some(Box::new(BitsetSession {
+                    mask: self.mask.clone(),
+                }))
+            }
+            async fn register_doc_object(
+                &self,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[acp::DerivedRelationship],
+            ) -> acp::Result<()> {
+                Ok(())
+            }
+            async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> acp::Result<bool> {
+                Ok(true)
+            }
+            async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> acp::Result<()> {
+                Ok(())
+            }
+            async fn check_doc_access(
+                &self,
+                _: &acp::Identity,
+                _: acp::DocumentPermission,
+                _: &str,
+                _: &str,
+                doc_id: &str,
+            ) -> acp::Result<bool> {
+                Ok(self.allowed_docs.contains(doc_id))
+            }
+            async fn add_actor_relationship(
+                &self,
+                _: &Did,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[String],
+            ) -> acp::Result<bool> {
+                Ok(false)
+            }
+            async fn delete_actor_relationship(
+                &self,
+                _: &Did,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[String],
+            ) -> acp::Result<bool> {
+                Ok(false)
+            }
+        }
+
+        let mask = Arc::new(
+            acp::DenseShortIdMask::try_from_allowed_short_ids(&allowed_short_ids)
+                .expect("dense mask"),
+        );
+        let bitset_acp: Arc<dyn DocumentACP> = Arc::new(BitsetAcp {
+            allowed_docs: allowed_doc_ids,
+            mask,
+        });
+
+        let volcano = QueryRunner::with_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+        )
+        .with_acp(bitset_acp.clone());
+        let rt = Arc::new(SagaxRuntime::new(SagaxConfig::default()).unwrap());
+        let sagax = QueryRunner::with_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+        )
+        .with_acp(bitset_acp)
+        .with_sagax(rt.clone());
+
+        let queries = [
+            "query { User(order: {age: ASC}) { _docID name age } }",
+            "query { User(filter: {age: {_gte: 50}}, order: {age: DESC}, limit: 15, offset: 5) { name age } }",
+            "query { User(groupBy: [tier], order: {tier: ASC}) { tier _c: COUNT(GROUP: {}) _s: SUM(GROUP: {field: age}) } }",
+            "query { COUNT(User: {}) }",
+            "query { SUM(User: {field: age}) }",
+        ];
+        for q in queries {
+            let before = rt.stats().answered;
+            let expected = run_as(&volcano, q, Some(bob()), false).await;
+            let actual = run_as(&sagax, q, Some(bob()), false).await;
+            assert_eq!(actual, expected, "ShortIdBitset parity mismatch for {q}");
+            assert_eq!(
+                rt.stats().answered,
+                before + 1,
+                "ShortIdBitset query must execute on sagax: {q}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn writable_explicit_txn_validates_acp_reads_against_concurrent_revoke() {
+    workers::block_on(async {
+        let (db, acp, policy_id, version) = setup_policied_db().await;
+        let doc_id = create_doc(
+            &db,
+            &acp,
+            &policy_id,
+            &version,
+            Some(&alice()),
+            "shared-row",
+            30,
+            "gold",
+        )
+        .await;
+        acp.add_actor_relationship(
+            &alice(),
+            &bob(),
+            &policy_id,
+            "users",
+            &doc_id,
+            "reader",
+            &[],
+        )
+        .await
+        .unwrap();
+
+        let registry = Arc::new(DbTransactionRegistry::new(db.clone()));
+        let rt = Arc::new(SagaxRuntime::new(SagaxConfig::default()).unwrap());
+        let runner = QueryRunner::with_arc_registry_and_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+            registry,
+        )
+        .with_mutator(Arc::new(AutoCommitMutator::new(db.clone())))
+        .with_acp(acp.clone())
+        .with_sagax(rt.clone());
+
+        // Start a writable explicit transaction as Bob and read via sagax.
+        let handle = runner.begin_txn(false).await.unwrap();
+        let mut read_req = QueryRequest::new("query { User { name age } }");
+        read_req.identity = Some(bob());
+        let read_resp = runner.execute_in_txn(read_req, &handle).await;
+        assert!(!read_resp.has_errors(), "{:?}", read_resp.errors);
+        assert_eq!(
+            read_resp.data,
+            Some(serde_json::json!({ "User": [{ "name": "shared-row", "age": 30 }] }))
+        );
+        assert_eq!(
+            rt.stats().answered,
+            1,
+            "writable txn read must execute on sagax with validated ACP reads"
+        );
+
+        // Concurrently revoke Bob's reader tuple outside the transaction.
+        acp.delete_actor_relationship(
+            &alice(),
+            &bob(),
+            &policy_id,
+            "users",
+            &doc_id,
+            "reader",
+            &[],
+        )
+        .await
+        .unwrap();
+
+        // Perform a write in Bob's transaction so SSI commit validation runs against
+        // the validated ACP read set recorded during the sagax query.
+        let mut write_req = QueryRequest::new(
+            r#"mutation { create_User(input: {name: "bobs-write", age: 99, tier: "silver"}) { _docID } }"#,
+        );
+        write_req.identity = Some(bob());
+        let write_resp = runner.execute_in_txn(write_req, &handle).await;
+        assert!(!write_resp.has_errors(), "{:?}", write_resp.errors);
+
+        let commit_res = runner.commit_txn(&handle).await;
+        assert!(
+            commit_res.is_err(),
+            "writable txn must conflict at commit when a sagax-read ACP tuple was concurrently revoked"
+        );
+    })
+    .unwrap();
+}

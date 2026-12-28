@@ -296,11 +296,7 @@ impl RawDocStream for RawCollectionStream {
     ) -> Option<Box<dyn acp::ReadAccessSession>> {
         let mut bound_scope = scope.clone();
         bound_scope.read_only = self.read_only;
-        Some(acp::open_read_session(
-            acp.clone(),
-            bound_scope,
-            Some(self.acpstore.clone()),
-        ))
+        acp::open_read_session(acp.clone(), bound_scope, Some(self.acpstore.clone()))
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -719,11 +715,7 @@ impl RawDocStream for RawIndexStream {
     ) -> Option<Box<dyn acp::ReadAccessSession>> {
         let mut bound_scope = scope.clone();
         bound_scope.read_only = self.read_only;
-        Some(acp::open_read_session(
-            acp.clone(),
-            bound_scope,
-            Some(self.acpstore.clone()),
-        ))
+        acp::open_read_session(acp.clone(), bound_scope, Some(self.acpstore.clone()))
     }
 
     async fn close(&mut self) -> Result<()> {

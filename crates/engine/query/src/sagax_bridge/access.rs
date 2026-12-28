@@ -85,7 +85,7 @@ impl QueryAccessContext {
             if let Some(session) = stream.open_access_session(&self.acp, &self.scope) {
                 return Some(session);
             }
-            return Some(open_read_session(self.acp, self.scope, None));
+            return open_read_session(self.acp, self.scope, None);
         }
         Some(Box::new(OverlayReadSession::new(self)))
     }
@@ -100,6 +100,10 @@ pub(crate) fn map_read_access_error(err: ReadAccessError) -> QueryError {
         ReadAccessError::NeedsInput { request } => QueryError::NeedsInput(
             PreparedInputRequest::new(PreparedInputKind::AcpDecision, request),
         ),
+        ReadAccessError::External(source) => match source.downcast::<QueryError>() {
+            Ok(query_err) => *query_err,
+            Err(other) => QueryError::execution(other.to_string()),
+        },
         ReadAccessError::Internal(msg) => QueryError::execution(msg),
     }
 }
@@ -183,7 +187,7 @@ impl ReadAccessSession for OverlayReadSession {
                                 message: "access check unavailable".into(),
                             })
                         }
-                        Err(other) => Err(ReadAccessError::Internal(other.to_string())),
+                        Err(other) => Err(ReadAccessError::External(Box::new(other))),
                     }
                 }
             })
