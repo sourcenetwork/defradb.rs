@@ -69,6 +69,8 @@ pub use vera_client::HybridRpcEndpoint;
 mod foreign_home_trust;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test_home;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod test_home_state;
 #[cfg(not(target_arch = "wasm32"))]
 pub use foreign_home_trust::ForeignHomeTrust;
 #[cfg(not(target_arch = "wasm32"))]

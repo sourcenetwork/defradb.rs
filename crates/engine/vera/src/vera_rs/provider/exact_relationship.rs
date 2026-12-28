@@ -21,7 +21,9 @@ pub(super) async fn query(
     client: &Arc<AcpLightClient>,
     query: ActorRelationshipQuery<'_>,
 ) -> Result<bool, Failure> {
-    query_at(client, query).await.map(|(present, _)| present)
+    Box::pin(query_at(client, query))
+        .await
+        .map(|(present, _)| present)
 }
 
 /// [`query`], with the revision every proof of the answer was taken at.
