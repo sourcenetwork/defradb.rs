@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use p2p::piece_fetch::{End, PieceKey};
-use p2p::rt::{mpsc, oneshot};
+use p2p::rt::mpsc;
 use query::fetcher::{BlobFetch, BlobFetched, BlobMissing, BlobSource};
 
 mod fetching;
