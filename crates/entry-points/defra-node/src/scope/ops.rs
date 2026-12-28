@@ -294,15 +294,20 @@ macro_rules! standalone_ops {
             /// broadcasts no commits.
             fn materialize_collection(collection_name: &str) -> crate::Result<usize>;
 
-            /// Add the YAML `policy` with the scope's identity as its creator,
-            /// and return its ID. Go's `AddDACPolicy`: without an identity
-            /// there is no creator.
-            fn add_dac_policy(policy: &str) -> crate::Result<String>;
+            /// Create a policy from the YAML `policy`, owned by the scope's
+            /// identity, and return its ID: the node makes the genesis (Go's
+            /// `AddDACPolicy`). It is signed by the identity's key when the
+            /// node holds it; otherwise the node attests the identity and the
+            /// policy is bound to this node, since peers take only what its
+            /// owner signed. For a policy every node takes, sign it with
+            /// `db::access::dac::revision::sign_genesis` and submit the record
+            /// with `add_signed_dac_policy`.
+            fn create_dac_policy(policy: &str) -> crate::Result<String>;
 
-            /// Add the YAML `policy` with the local policy ID built from
+            /// `create_dac_policy` with the local policy ID built from
             /// `counter`, so peers that join a policy-bound collection
             /// reproduce the creator's ID. Local ACP only.
-            fn add_dac_policy_with_counter(policy: &str, counter: u64) -> crate::Result<String>;
+            fn create_dac_policy_with_counter(policy: &str, counter: u64) -> crate::Result<String>;
 
             /// Take `record`, a policy revision its owner signed elsewhere
             /// (`db::access::dac::revision::sign_genesis`, `sign_revision`),

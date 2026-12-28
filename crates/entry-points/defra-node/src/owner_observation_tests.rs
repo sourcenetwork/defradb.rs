@@ -16,7 +16,7 @@ async fn fixture() -> (Node, String, String) {
     let owner_context = defra_core::RequestContext::ambient().with_identity(Some(String::from(A)));
     let policy = node
         .core()
-        .add_dac_policy(&owner_context, POLICY)
+        .create_dac_policy(&owner_context, POLICY)
         .await
         .unwrap();
     node.with_identity(identity::Did::new(String::from(A)).unwrap()).add_collection(&format!("type Users @policy(id: \"{policy}\", resource: \"rows\") {{ name: String }}\ntype Other {{ name: String }}"))
@@ -358,7 +358,7 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         }).expect("the store takes the identity");
         let node = Node::builder().with_node_identity_did(&owner).with_node_acp_enabled().build().await.unwrap();
         let owner_context = actor(&owner);
-        let policy = node.core().add_dac_policy(&owner_context, POLICY).await.unwrap();
+        let policy = node.core().create_dac_policy(&owner_context, POLICY).await.unwrap();
         node.with_identity(identity::Did::new(&owner).unwrap()).add_collection(&format!("type Users @policy(id: \"{policy}\", resource: \"rows\") {{ name: String }}\ntype Other {{ name: String }}")).await.unwrap();
         let response = node.execute("mutation { add_Users(input: {name: \"private\"}) { _docID } }").await;
         assert!(!response.has_errors(), "{:?}", response.errors);
@@ -487,7 +487,7 @@ fn unified_named_access_follows_parent_and_conflicts_on_parent_revoke() {
     workers::block_on(async {
         let node = Node::builder().enable_signing().with_identity_only().build().await.unwrap();
         let owner_context = actor(A);
-        let policy = node.core().add_dac_policy(&owner_context, r#"
+        let policy = node.core().create_dac_policy(&owner_context, r#"
 name: filesystem
 resources:
 - name: directory

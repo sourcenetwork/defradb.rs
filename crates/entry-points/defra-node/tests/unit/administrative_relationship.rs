@@ -53,7 +53,7 @@ fn a_node_administrator_changes_no_relationship_it_neither_owns_nor_manages() {
             }
         }
         as_admin().add_nac_actor_relationship(acp::nac::NodePermission::DacBypass.as_str(), &node_did).await.unwrap();
-        let policy = as_admin().add_dac_policy("name: Admin fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: finalize\n      - name: update\n      - name: delete\n").await.unwrap();
+        let policy = as_admin().create_dac_policy("name: Admin fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: finalize\n      - name: update\n      - name: delete\n").await.unwrap();
         as_admin().add_collection(&format!("type AdminRecord @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let created = node.execute_request(EmbeddedSigner::from_config(user_signing).unwrap().attach(query::QueryRequest::new("mutation($input:AdminRecordMutationInputArg!) { create_AdminRecord(input:$input) {_docID} }")
             .with_variables(json!({"input":{"name":"foreign"}})).with_identity(Some(user.did().unwrap())))).await;

@@ -72,7 +72,7 @@ async fn exercise_http_relationships() -> Vec<Value> {
         .unwrap();
     let policy = node
         .with_identity(identity::Did::new(owner_did.to_string()).unwrap())
-        .add_dac_policy(POLICY)
+        .create_dac_policy(POLICY)
         .await
         .unwrap();
     node.with_identity(identity::Did::new(owner_did.to_string()).unwrap())
@@ -259,7 +259,7 @@ async fn exercise_transactional_http_relationships() -> Vec<Value> {
         .unwrap();
     let policy = node
         .with_identity(identity::Did::new(owner_did.to_string()).unwrap())
-        .add_dac_policy(POLICY)
+        .create_dac_policy(POLICY)
         .await
         .unwrap();
     node.with_identity(identity::Did::new(owner_did.to_string()).unwrap())

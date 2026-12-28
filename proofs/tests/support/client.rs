@@ -65,8 +65,10 @@ impl DefraClient {
     }
 
     pub fn acp_policy_add(&self, policy: &str, key: &str) -> Result<Value> {
-        let out =
-            self.exec_with_identity(key, &["client", "acp", "document", "policy", "add", policy])?;
+        let out = self.exec_with_identity(
+            key,
+            &["client", "acp", "document", "policy", "create", policy],
+        )?;
         serde_json::from_str(&out).map_err(|source| Error::Json {
             context: "ACP policy output".to_owned(),
             source,

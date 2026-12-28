@@ -8,10 +8,11 @@ use crate::error::{Result, WrapErr};
 impl DefraClient {
     // ---- ACP Document operations ----
 
-    /// Add an ACP policy.
+    /// Make an ACP policy from its text (`policy create`, Go's `policy add`).
     pub fn acp_policy_add(&self, policy: &str, hex_key: &str) -> Result<Value> {
+        let create = crate::divergences::policy_create_subcommand(self.kind);
         let out = self.exec(&[
-            "client", "-i", hex_key, "acp", "document", "policy", "add", policy,
+            "client", "-i", hex_key, "acp", "document", "policy", create, policy,
         ])?;
         serde_json::from_str(&out).wrap_err("failed to parse acp_policy_add output")
     }

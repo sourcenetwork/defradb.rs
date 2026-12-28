@@ -103,7 +103,7 @@ where
                 let signer = genesis.signer().map_err(|e| Error::Other(e.to_string()))?;
                 if signer != genesis.body.owner {
                     reasons.push(format!(
-                        "collection {name} cannot be replicated: the genesis of its policy {policy_id} names {} as its owner but is signed by {signer}, and peers take only records their owner signed; publish the policy signed by its owner (defradb client acp document policy add --sign) and define the collection under it",
+                        "collection {name} cannot be replicated: the genesis of its policy {policy_id} names {} as its owner but is signed by {signer}, and peers take only records their owner signed; publish the policy signed by its owner (defradb client acp document policy create --sign) and define the collection under it",
                         genesis.body.owner
                     ));
                 }

@@ -10,9 +10,9 @@ use crate::ops::transaction_error;
 use crate::Result;
 
 impl NodeCore<'_> {
-    /// Add the YAML `policy` as the identity acting in `context`, its
-    /// creator, and return its ID.
-    pub(crate) async fn add_dac_policy(
+    /// Create a policy from the YAML `policy` as the identity acting in
+    /// `context`, its owner, and return its ID.
+    pub(crate) async fn create_dac_policy(
         &self,
         context: &RequestContext,
         policy: &str,
@@ -29,7 +29,7 @@ impl NodeCore<'_> {
             .await
     }
 
-    /// [`Self::add_dac_policy`] with the local policy ID built from
+    /// [`Self::create_dac_policy`] with the local policy ID built from
     /// `counter`.
     ///
     /// Local ACP policy IDs are `sha256(policy fields || counter)` with a
@@ -40,7 +40,7 @@ impl NodeCore<'_> {
     /// creator's policy ID. Passing the creator's counter (typically 1, its
     /// first policy) makes the ID reproducible, and storing an existing ID
     /// overwrites it, so registering again is idempotent.
-    pub(crate) async fn add_dac_policy_with_counter(
+    pub(crate) async fn create_dac_policy_with_counter(
         &self,
         context: &RequestContext,
         policy: &str,

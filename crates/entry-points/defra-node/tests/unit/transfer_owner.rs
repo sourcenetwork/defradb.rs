@@ -32,7 +32,7 @@ fn a_transfer_is_refused_and_changes_nothing() {
             .await
             .unwrap();
         let owner = defra_core::RequestContext::ambient().with_identity(Some(String::from(A)));
-        let policy = node.core().add_dac_policy(&owner, POLICY).await.unwrap();
+        let policy = node.core().create_dac_policy(&owner, POLICY).await.unwrap();
         node.with_identity(Did::new(A).unwrap())
             .add_collection(&format!(
                 "type Users @policy(id: \"{policy}\", resource: \"rows\") {{ name: String }}"

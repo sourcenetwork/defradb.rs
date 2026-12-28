@@ -628,7 +628,7 @@ impl Node {
     ///
     /// This is an escape hatch for policy and relationship operations the node
     /// does not wrap. It bypasses node access control and the collection-policy
-    /// lookup, so standard flows belong on [`Self::add_dac_policy`],
+    /// lookup, so standard flows belong on [`Self::create_dac_policy`],
     /// [`Self::add_dac_actor_relationship`], and
     /// [`Self::delete_dac_actor_relationship`].
     pub fn document_acp(&self) -> Arc<dyn acp::DocumentACP> {

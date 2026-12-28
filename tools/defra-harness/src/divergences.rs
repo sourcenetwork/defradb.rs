@@ -39,6 +39,17 @@ pub fn nac_enable_flag(_kind: NodeKind) -> &'static str {
     "--node-acp-enable"
 }
 
+// -- CLI subcommand syntax --
+
+/// The `client acp document policy` subcommand that makes a policy from its
+/// text: Go's `add`, Rust's `create`.
+pub fn policy_create_subcommand(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Rust => "create",
+        NodeKind::Go => "add",
+    }
+}
+
 // -- CLI subcommand syntax (CONVERGED) --
 
 /// Collection doc-ids subcommand name. Both use `docIDs`.

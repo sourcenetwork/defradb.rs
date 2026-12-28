@@ -39,7 +39,7 @@ impl Op for AddDACPolicy {
                 state
                     .scope_on(node, None, identity, None)
                     .scoped(&*state.node_on(node)?)
-                    .add_dac_policy(&self.policy),
+                    .create_dac_policy(&self.policy),
             )
             .map(added)
             .map_err(|e| Failure::operation(e.to_string()))
@@ -78,7 +78,13 @@ impl CliRun for AddDACPolicy {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.acting_identity(Self::name(), state)?;
-            let args = ["acp", "document", "policy", "add", action.policy.as_str()];
+            let args = [
+                "acp",
+                "document",
+                "policy",
+                "create",
+                action.policy.as_str(),
+            ];
             let printed = state
                 .defra_client_as_harness(action.common.node(), None, identity, &args)
                 .map_err(Failure::operation)?;

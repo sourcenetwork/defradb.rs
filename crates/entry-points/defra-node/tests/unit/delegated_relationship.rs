@@ -36,7 +36,7 @@ async fn fixture() -> (Node, String, String) {
         .unwrap();
     let policy = node
         .with_identity(identity::Did::new(OWNER).unwrap())
-        .add_dac_policy(POLICY)
+        .create_dac_policy(POLICY)
         .await
         .unwrap();
     node.with_identity(identity::Did::new(OWNER).unwrap())

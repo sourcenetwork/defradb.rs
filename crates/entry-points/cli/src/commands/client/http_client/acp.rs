@@ -7,13 +7,13 @@ use urlencoding::encode;
 use super::HttpClient;
 use crate::error::Result;
 
-/// ACP policy add request
+/// ACP policy create request (Go's `AddDACPolicy` route)
 #[derive(Debug, Serialize)]
 pub struct AcpAddPolicyRequest {
     pub policy: String,
 }
 
-/// ACP policy add response
+/// ACP policy create response
 #[derive(Debug, Deserialize, Serialize)]
 pub struct AcpAddPolicyResponse {
     #[serde(rename = "PolicyID")]

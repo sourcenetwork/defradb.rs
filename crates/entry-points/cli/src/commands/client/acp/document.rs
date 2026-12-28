@@ -45,11 +45,17 @@ pub struct AcpPolicyArgs {
 #[derive(Subcommand, Debug)]
 #[non_exhaustive]
 pub enum AcpPolicyCommand {
-    /// Add a new ACP policy. With --sign the owner signs its genesis here and
-    /// the policy has the same ID on every node it is added to; otherwise the
-    /// node signs it for its caller, and a caller whose key the node does not
-    /// hold gets a policy only this node takes
-    Add(AcpPolicyAddArgs),
+    /// Create a policy from its text. Unless the node holds the caller's key
+    /// the policy is bound to this node; for one every node takes, use
+    /// `policy sign` then `policy submit`, or --sign
+    ///
+    /// The node makes the policy's genesis. It signs it with the caller's key
+    /// when it holds that key. Otherwise it attests the caller with its own
+    /// key, and the policy is bound to this node: no peer takes it, so it and
+    /// the collections under it never leave this node. For a policy every
+    /// node takes, sign it with the owner's key (`policy sign`, then
+    /// `policy submit` on each node), or pass --sign here
+    Create(AcpPolicyCreateArgs),
     /// Publish a later revision of a policy
     Publish(AcpPolicyPublishArgs),
     /// List the revisions of a policy
@@ -63,9 +69,9 @@ pub enum AcpPolicyCommand {
     Submit(AcpPolicySubmitArgs),
 }
 
-/// Arguments for acp policy add command
+/// Arguments for `acp document policy create`
 #[derive(Args, Debug)]
-pub struct AcpPolicyAddArgs {
+pub struct AcpPolicyCreateArgs {
     /// The policy definition (YAML or JSON format)
     #[arg(value_name = "POLICY")]
     pub policy: Option<String>,
@@ -75,7 +81,8 @@ pub struct AcpPolicyAddArgs {
     pub file: Option<PathBuf>,
 
     /// Sign the genesis here with the owner's key (--identity or
-    /// --identity-name) and submit the signed record
+    /// --identity-name) and submit the signed record, so the policy has the
+    /// same ID on every node it is submitted to and peers take it
     #[arg(long)]
     pub sign: bool,
 
@@ -157,7 +164,7 @@ impl AcpDocumentArgs {
 impl AcpPolicyArgs {
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         match &self.command {
-            AcpPolicyCommand::Add(args) => args.execute(ctx).await,
+            AcpPolicyCommand::Create(args) => args.execute(ctx).await,
             AcpPolicyCommand::Publish(args) => args.execute(ctx).await,
             AcpPolicyCommand::Revisions(args) => args.revisions(ctx).await,
             AcpPolicyCommand::Sign(args) => args.execute(ctx).await,
@@ -166,14 +173,13 @@ impl AcpPolicyArgs {
     }
 }
 
-impl AcpPolicyAddArgs {
-    /// Execute the acp policy add command
+impl AcpPolicyCreateArgs {
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         let policy = get_data_from_args(&self.policy, &self.file)?;
         if self.sign {
             let signed = super::policy_signed::signed_genesis(
                 ctx,
-                "policy add --sign",
+                "policy create --sign",
                 self.nonce.as_deref(),
                 &policy,
             )?;

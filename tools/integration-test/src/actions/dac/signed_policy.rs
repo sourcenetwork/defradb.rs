@@ -12,7 +12,7 @@ use testo::prelude::*;
 /// and submits the signed record; or it submits `record`, one signed before.
 /// The answer is the stored revision with `"Record"`, the hex it submitted,
 /// so a later action can submit the same record to another node. With
-/// `oneStep` the CLI runs `policy add --sign`, which prints no record, and
+/// `oneStep` the CLI runs `policy create --sign`, which prints no record, and
 /// no client answers one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,7 +153,7 @@ impl CliRun for SignedDACPolicy {
             }
             let nonce = action.nonce.clone();
             if action.one_step {
-                let mut args = vec!["acp", "document", "policy", "add", "--sign"];
+                let mut args = vec!["acp", "document", "policy", "create", "--sign"];
                 if let Some(nonce) = &nonce {
                     args.extend(["--nonce", nonce.as_str()]);
                 }

@@ -24,7 +24,7 @@ async fn fixture() -> (Node, String) {
         .unwrap();
     let policy = node
         .with_identity(identity::Did::new(OWNER).unwrap())
-        .add_dac_policy(POLICY)
+        .create_dac_policy(POLICY)
         .await
         .unwrap();
     node.with_identity(identity::Did::new(OWNER).unwrap())
@@ -323,7 +323,7 @@ fn a_transaction_checks_get_collection_as_the_autocommit_route_does() {
 fn revoking_a_manager_conflicts_with_its_pending_relationship_grant() {
     workers::block_on(async {
         let node = Node::builder().enable_signing().with_identity_only().build().await.unwrap();
-        let policy = node.with_identity(identity::Did::new(OWNER).unwrap()).add_dac_policy("name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n        types: [actor]\n      - name: manager\n        types: [actor]\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: finalize\n      - name: update\n      - name: delete\n").await.unwrap();
+        let policy = node.with_identity(identity::Did::new(OWNER).unwrap()).create_dac_policy("name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n        types: [actor]\n      - name: manager\n        types: [actor]\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: finalize\n      - name: update\n      - name: delete\n").await.unwrap();
         node.with_identity(identity::Did::new(OWNER).unwrap()).add_collection(&format!("type Record @policy(id: \"{policy}\", resource: \"rows\") {{ pending: Boolean }}")).await.unwrap();
         let result = node.execute_request(
             query::QueryRequest::new("mutation { add_Record(input: {pending: true}) { _docID } }")
@@ -587,7 +587,7 @@ fn relationship_observation_uses_the_named_transactions_schema() {
             .unwrap();
         let owner = Did::new(OWNER).unwrap();
         let caller = node.with_identity(owner.clone());
-        let policy = caller.add_dac_policy(POLICY).await.unwrap();
+        let policy = caller.create_dac_policy(POLICY).await.unwrap();
         let context = actor(OWNER);
         let handle = node.runner().begin_txn_as(&context, true).await.unwrap();
         let tx = context

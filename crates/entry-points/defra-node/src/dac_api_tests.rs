@@ -34,7 +34,7 @@ async fn node_with_protected_users() -> (Node, String) {
         .unwrap();
     let policy_id = node
         .with_identity(identity::Did::new(String::from(DID_A)).unwrap())
-        .add_dac_policy(POLICY_YAML)
+        .create_dac_policy(POLICY_YAML)
         .await
         .unwrap();
     node.with_identity(identity::Did::new(String::from(DID_A)).unwrap())
@@ -186,10 +186,10 @@ fn an_autocommit_explained_mutation_runs_with_its_dac_bypass() {
 fn add_dac_policy_returns_id_and_validates_policy() {
     workers::block_on(async {
     let node = Node::builder().enable_signing().with_identity_only().build().await.unwrap();
-    let policy_id = node.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(POLICY_YAML).await.unwrap();
+    let policy_id = node.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).create_dac_policy(POLICY_YAML).await.unwrap();
     assert!(!policy_id.is_empty());
     let bad = "name: Bad\nresources:\n  - name: users\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: undeclared\n      - name: share\n        expr: undeclared\n      - name: decrypt\n        expr: undeclared\n      - name: finalize\n";
-    assert!(node.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(bad).await.is_err());
+    assert!(node.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).create_dac_policy(bad).await.is_err());
     node.shutdown().await.unwrap();
 })
     .unwrap()
@@ -407,7 +407,7 @@ fn node_identity_does_not_bypass_protected_history_reads() {
         .build()
         .await
         .unwrap();
-    let policy_id = node.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(POLICY_YAML).await.unwrap();
+    let policy_id = node.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).create_dac_policy(POLICY_YAML).await.unwrap();
     node.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_collection(&format!(
         "type Users @policy(id: \"{policy_id}\", resource: \"users\") {{ name: String }}"
     ))
@@ -481,7 +481,7 @@ fn add_dac_policy_is_gated_by_node_access_control() {
 
         let err = node
             .with_identity(identity::Did::new(String::from(DID_B)).unwrap())
-            .add_dac_policy(POLICY_YAML)
+            .create_dac_policy(POLICY_YAML)
             .await
             .unwrap_err();
         assert_eq!(
@@ -489,7 +489,7 @@ fn add_dac_policy_is_gated_by_node_access_control() {
             "not authorized to perform operation. Permission: add-dac-policy"
         );
         node.with_identity(identity::Did::new(String::from(&node_did)).unwrap())
-            .add_dac_policy(POLICY_YAML)
+            .create_dac_policy(POLICY_YAML)
             .await
             .expect("node identity must bypass NAC");
 
@@ -568,7 +568,7 @@ fn signed_block_material_needs_verify_signature() {
 
 /// A policy ID is derived from its signed genesis and the nonce, the node's
 /// counter, so the same owner on a node that has already registered other
-/// policies cannot reproduce it through add_dac_policy. The explicit-counter
+/// policies cannot reproduce it through create_dac_policy. The explicit-counter
 /// variant makes the ID reproducible and idempotent for the same owner.
 #[test]
 fn policy_id_reproducible_with_explicit_counter() {
@@ -577,23 +577,23 @@ fn policy_id_reproducible_with_explicit_counter() {
     let owner = || crate::SigningKey::Secp256k1(vec![0x5a; 32]);
     let creator = Node::builder().with_signing_key(owner()).with_identity_only().build().await.unwrap();
     let follower = Node::builder().with_signing_key(owner()).with_identity_only().build().await.unwrap();
-    let id = creator.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(POLICY_YAML).await.unwrap();
+    let id = creator.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).create_dac_policy(POLICY_YAML).await.unwrap();
 
     let unrelated = "name: unrelated\nresources:\n  - name: users\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: finalize\n";
-    follower.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(unrelated).await.unwrap();
-    let diverged = follower.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(POLICY_YAML).await.unwrap();
+    follower.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).create_dac_policy(unrelated).await.unwrap();
+    let diverged = follower.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).create_dac_policy(POLICY_YAML).await.unwrap();
     assert_ne!(
         diverged, id,
         "plain re-registration diverges after unrelated history"
     );
 
     let reproduced = follower
-        .with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy_with_counter(POLICY_YAML, 1)
+        .with_identity(identity::Did::new(String::from(DID_A)).unwrap()).create_dac_policy_with_counter(POLICY_YAML, 1)
         .await
         .unwrap();
     assert_eq!(reproduced, id);
     let again = follower
-        .with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy_with_counter(POLICY_YAML, 1)
+        .with_identity(identity::Did::new(String::from(DID_A)).unwrap()).create_dac_policy_with_counter(POLICY_YAML, 1)
         .await
         .unwrap();
     assert_eq!(again, id);
@@ -633,7 +633,7 @@ fn concurrent_identical_policy_adds_get_distinct_ids_across_a_restart() {
                     let node = std::sync::Arc::clone(&node);
                     workers::spawn(None, "test", move || async move {
                         node.with_identity(identity::Did::new(String::from(DID_A)).unwrap())
-                            .add_dac_policy(POLICY_YAML)
+                            .create_dac_policy(POLICY_YAML)
                             .await
                     })
                     .unwrap()
@@ -653,7 +653,7 @@ fn concurrent_identical_policy_adds_get_distinct_ids_across_a_restart() {
             .unwrap();
         ids.push(
             node.with_identity(identity::Did::new(String::from(DID_A)).unwrap())
-                .add_dac_policy(POLICY_YAML)
+                .create_dac_policy(POLICY_YAML)
                 .await
                 .unwrap(),
         );

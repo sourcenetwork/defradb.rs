@@ -14,7 +14,7 @@ An axum server on the edge, with data-path routes moved onto the pool:
   document work (see [Explicit transactions](../txn/explicit.md)).
 - **Collections REST**: documents by DocID, describe, exists, versions, truncate;
   indexes (including Go-compatible encrypted indexes).
-- **ACP**: policy add/list/get/decide, relationships; **NAC**: enable, disable, admin.
+- **ACP**: policy create/list/get/decide, relationships; **NAC**: enable, disable, admin.
 - **P2P management**: peers, connect, replicators, doc sync, relay.
 - **Backup** export/import (bounded), **blocks** (verify-signature), **lens**
   (register/set/reload), **batch** (BLS batch signing), **views** (+ refresh and GC),
