@@ -9,6 +9,7 @@ pub mod blob_writer;
 pub(crate) mod create;
 pub mod doc;
 pub(crate) mod genesis_reader;
+pub mod piece_sweep;
 pub(crate) mod prepare;
 mod prepare_create;
 pub(crate) mod update;

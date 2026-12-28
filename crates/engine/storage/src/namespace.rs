@@ -66,7 +66,7 @@ impl Namespace {
     }
 
     /// Add prefix to a key
-    pub(crate) fn prefix_key(&self, key: &[u8]) -> Vec<u8> {
+    pub fn prefix_key(&self, key: &[u8]) -> Vec<u8> {
         let mut prefixed = Vec::with_capacity(1 + key.len());
         prefixed.push(self.prefix());
         prefixed.extend_from_slice(key);

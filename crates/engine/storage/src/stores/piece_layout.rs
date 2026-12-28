@@ -117,7 +117,7 @@ impl Header {
 
 /// The header `bytes` name, refused unless every field names parts this format
 /// stores.
-pub(crate) fn decode_header(bytes: &[u8]) -> Result<Header, LayoutError> {
+pub fn decode_header(bytes: &[u8]) -> Result<Header, LayoutError> {
     let Some((&version, rest)) = bytes.split_first() else {
         return Err(LayoutError::Truncated);
     };
