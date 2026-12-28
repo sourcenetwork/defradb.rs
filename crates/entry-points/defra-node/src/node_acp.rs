@@ -68,6 +68,8 @@ pub(crate) async fn create_document_acp(
                 .map_err(Error::EdgeRuntime)?
                 .map_err(Error::VeraProvider)?
             };
+            // An inline provider future enlarges every node build, even when
+            // the selected ACP is local or embedded.
             let provider = if let Some(home) = &remote.home {
                 let signer: Arc<dyn vera::vera_rs::DelegationSigner> = match &remote.actor {
                     crate::VeraActor::Secp256k1Key(key) => Arc::new(
@@ -76,7 +78,7 @@ pub(crate) async fn create_document_acp(
                     ),
                     crate::VeraActor::Signer(signer) => Arc::clone(signer),
                 };
-                vera::VeraRsProvider::new_with_trust(
+                Box::pin(vera::VeraRsProvider::new_with_trust(
                     remote.rpc_address.clone(),
                     home.schedule().map_err(Error::VeraProvider)?,
                     signer,
@@ -84,7 +86,7 @@ pub(crate) async fn create_document_acp(
                     &remote.tuning,
                     event_bus,
                     &edge,
-                )
+                ))
                 .await
             } else if let crate::DocumentAcpConfig::VeraTransition(_, finality) = config {
                 let genesis = remote.genesis_id.ok_or_else(|| {
@@ -99,7 +101,7 @@ pub(crate) async fn create_document_acp(
                     ),
                     crate::VeraActor::Signer(signer) => Arc::clone(signer),
                 };
-                vera::VeraRsProvider::new_with_transition(
+                Box::pin(vera::VeraRsProvider::new_with_transition(
                     remote.rpc_address.clone(),
                     &remote.consensus_key,
                     genesis,
@@ -109,12 +111,12 @@ pub(crate) async fn create_document_acp(
                     &remote.tuning,
                     event_bus,
                     &edge,
-                )
+                ))
                 .await
             } else {
                 match &remote.actor {
                     crate::VeraActor::Secp256k1Key(key) => {
-                        vera::VeraRsProvider::new(
+                        Box::pin(vera::VeraRsProvider::new(
                             remote.rpc_address.clone(),
                             &remote.consensus_key,
                             genesis_source(remote.genesis_id),
@@ -123,11 +125,11 @@ pub(crate) async fn create_document_acp(
                             &remote.tuning,
                             event_bus,
                             &edge,
-                        )
+                        ))
                         .await
                     }
                     crate::VeraActor::Signer(signer) => {
-                        vera::VeraRsProvider::new_with_signer(
+                        Box::pin(vera::VeraRsProvider::new_with_signer(
                             remote.rpc_address.clone(),
                             &remote.consensus_key,
                             genesis_source(remote.genesis_id),
@@ -136,7 +138,7 @@ pub(crate) async fn create_document_acp(
                             &remote.tuning,
                             event_bus,
                             &edge,
-                        )
+                        ))
                         .await
                     }
                 }
