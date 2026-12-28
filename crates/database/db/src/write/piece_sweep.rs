@@ -75,12 +75,9 @@ impl DB {
         if context.txn().is_some() {
             return Err(Error::PieceSweepInTransaction);
         }
-        self.check_collection_or_node_access_as(
-            context,
-            None,
-            acp::nac::NodePermission::CollectionTruncate,
-        )
-        .await?;
+        // The truncate permission alone: a sweep opens no collection.
+        self.check_node_permissions_as(context, &[acp::nac::NodePermission::CollectionTruncate])
+            .await?;
         self.sweep_pieces().await
     }
 
