@@ -33,6 +33,13 @@ Quoted integer text must fit **before** the outer signs apply. For example, `- -
 
 In `SELECT` and `UPDATE` predicates on integer columns, a bare integer must fit the signed 64-bit range **after** combining its signs. Thus `-9223372036854775808` and `- - -9223372036854775808` are valid, but `- -9223372036854775808` fails with `42601` and `unsupported SQL: invalid integer: 9223372036854775808`. This predicate check does not apply to `VALUES` or `SET` expressions, decimal or exponent literals, floating-point columns or the wider JSON integer range in `DELETE` filters (see `defra.pg_compat.cascade.parents`).
 
+# `defra.pg_compat.group_key_types`: Single-table grouping preserves scalar key types and values
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::group_keys::group_keys_preserve_types_and_values"]
+
+In a single-table `GROUP BY`, each grouping column has the same PostgreSQL type and value as in an ordinary projection. A null key stays SQL `NULL`, and the column types remain available even when no groups are returned. For `DOUBLE PRECISION` rates `1.25`, `1.25`, and `2.5`, `SELECT rate, COUNT(*) FROM Sale GROUP BY rate` returns the pairs `(1.25, 2)` and `(2.5, 1)` with a `FLOAT8` key. Integer and Boolean keys use `INT8` and `BOOL`, respectively.
+
 # `defra.pg_compat.having.exact_equality`: HAVING compares computed numbers without a tolerance
 
 - **Parents:** ["defra"]

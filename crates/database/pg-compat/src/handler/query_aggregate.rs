@@ -4,11 +4,12 @@ use futures::stream;
 use identity::auth::Caller;
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response};
 use pgwire::api::Type;
-use pgwire::error::PgWireResult;
+use pgwire::error::{PgWireError, PgWireResult};
 use rapidhash::{HashSetExt, RapidHashSet};
 use tracing::debug;
 
 use crate::bridge::{AggFunc, AggregateExpr, ConstantArgument, HavingOp, HavingPredicate};
+use crate::encode;
 
 use super::DefraQueryHandler;
 
@@ -184,17 +185,23 @@ impl DefraQueryHandler {
             ));
         }
 
-        let data = match &response.data {
-            Some(d) => d,
-            None => return Ok(crate::encode::encode_empty_response("SELECT 0")),
-        };
+        let collection = self
+            .collections
+            .get_collection(table_name)
+            .await
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?
+            .ok_or_else(|| {
+                super::pg_error("42P01", format!("relation \"{table_name}\" does not exist"))
+            })?;
+        let group_fields = encode::build_field_infos_for_columns(&collection, group_columns);
+        let docs = response
+            .data
+            .as_ref()
+            .and_then(|data| data.get(table_name))
+            .and_then(|value| value.as_array())
+            .map_or(&[][..], Vec::as_slice);
 
-        let docs = match data.get(table_name) {
-            Some(serde_json::Value::Array(arr)) => arr,
-            _ => return Ok(crate::encode::encode_empty_response("SELECT 0")),
-        };
-
-        encode_grouped_response(docs, group_columns, aggregates, having_filter)
+        encode_grouped_response(docs, group_fields, aggregates, having_filter)
     }
 }
 
@@ -254,20 +261,12 @@ fn encode_aggregate_response(values: &[(String, serde_json::Value)]) -> PgWireRe
 
 fn encode_grouped_response(
     docs: &[serde_json::Value],
-    group_columns: &[String],
+    mut field_infos: Vec<FieldInfo>,
     aggregates: &[AggregateExpr],
     having_filter: Option<&HavingPredicate>,
 ) -> PgWireResult<Response> {
-    let mut field_infos = Vec::new();
-    for col in group_columns {
-        field_infos.push(FieldInfo::new(
-            col.clone(),
-            None,
-            None,
-            Type::TEXT,
-            FieldFormat::Text,
-        ));
-    }
+    let key_count = field_infos.len();
+    field_infos.reserve(aggregates.len());
     for agg in aggregates {
         let pg_type = match agg.func {
             AggFunc::Count => Type::INT8,
@@ -296,19 +295,8 @@ fn encode_grouped_response(
 
         let mut encoder = DataRowEncoder::new(schema.clone());
 
-        for col in group_columns {
-            let val = doc.get(col);
-            match val {
-                Some(serde_json::Value::String(s)) => encoder.encode_field(&s.as_str())?,
-                Some(serde_json::Value::Number(n)) => {
-                    encoder.encode_field(&n.as_i64().unwrap_or(0))?
-                }
-                Some(serde_json::Value::Null) | None => encoder.encode_field(&None::<&str>)?,
-                Some(other) => {
-                    let s = other.to_string();
-                    encoder.encode_field(&s.as_str())?;
-                }
-            }
+        for field in &schema[..key_count] {
+            encode::encode_value(&mut encoder, doc.get(field.name()), field.datatype())?;
         }
 
         for agg in aggregates {

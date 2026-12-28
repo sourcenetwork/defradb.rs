@@ -13,6 +13,7 @@ mod cascade;
 mod catalog;
 mod conflict_target;
 mod frames;
+mod group_keys;
 mod grouped_join;
 mod join_width;
 mod predicate_depth;
