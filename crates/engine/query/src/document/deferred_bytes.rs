@@ -109,10 +109,14 @@ async fn read_bytes(
             &cid,
         ))
     })?;
-    let bytes = fetcher
-        .blob_bytes(list, start, end - start)
-        .await
-        .map_err(refused)?;
+    let bytes =
+        fetcher
+            .blob_bytes(list, start, end - start)
+            .await
+            .map_err(|error| match error {
+                QueryError::Storage(source) => refused(source),
+                error => error,
+            })?;
     Ok(JsonValue::String(
         base64::engine::general_purpose::STANDARD.encode(&bytes),
     ))

@@ -175,7 +175,7 @@ impl DocFetcher for ScopedFetcher {
         root: defra_core::ListRoot,
         offset: u64,
         len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
+    ) -> Result<Vec<u8>> {
         self.inner.blob_bytes(root, offset, len).await
     }
 

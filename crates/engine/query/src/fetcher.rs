@@ -22,11 +22,12 @@ pub async fn read_blob_bytes(
     root: defra_core::ListRoot,
     offset: u64,
     len: u64,
-) -> std::result::Result<Vec<u8>, storage::Error> {
+) -> Result<Vec<u8>> {
     let list = piece_store.require_list(root).await?;
-    storage::stores::piece_range::ValueRange::new(piece_store.clone(), list)
+    let bytes = storage::stores::piece_range::ValueRange::new(piece_store.clone(), list)
         .read(offset, len)
-        .await
+        .await?;
+    Ok(bytes)
 }
 
 /// The field names a scan needs materialized from each stored document.
@@ -1027,10 +1028,8 @@ pub trait DocFetcher: MaybeSendSync {
         _root: defra_core::ListRoot,
         _offset: u64,
         _len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
-        Err(storage::Error::Other(
-            "this fetcher cannot read Blob pieces".to_string(),
-        ))
+    ) -> Result<Vec<u8>> {
+        Err(storage::Error::Other("this fetcher cannot read Blob pieces".to_string()).into())
     }
 
     /// Open a pull-based bounded raw index stream (matching index entries joined with raw
