@@ -30,11 +30,22 @@ def emptyPage (outer : Bool) (caps : List (Option Nat)) : Bool :=
   | [] => outer -- No wrappers left.
   | cap :: rest => emptyPage (outer || cap == some 0) rest -- Remember every zero.
 
--- Once a wrapper requests zero, even a positive inner limit cannot restore rows.
-theorem outer_zero (rows : List α) (offset : Nat) (caps : List (Option Nat)) :
-    translated rows offset (if emptyPage true caps then some 0 else none) = [] := by
-  induction caps with
-  | nil => simp [emptyPage, translated, nativePage] -- The empty selection has no rows.
-  | cons cap rest ih => simpa [emptyPage] using ih -- The flag remains true.
+-- The flag records exactly the zeros already seen or still in the wrapper list.
+private theorem detected (outer : Bool) (caps : List (Option Nat)) :
+    emptyPage outer caps = true ↔ outer = true ∨ some 0 ∈ caps := by
+  induction caps generalizing outer with
+  | nil => simp [emptyPage] -- Only the incoming flag can require an empty page.
+  | cons cap rest ih =>
+    -- The next flag accounts for this cap; the induction accounts for the rest.
+    have same : some 0 = cap ↔ cap = some 0 := eq_comm
+    simp [emptyPage, ih, or_assoc, same]
+
+-- The bridge starts with false. One zero anywhere among the wrappers overrides
+-- the inner SELECT's own limit, even when it would otherwise return rows.
+theorem outer_zero (rows : List α) (offset : Nat) (caps : List (Option Nat))
+    (inner : Option Nat) (zero : some 0 ∈ caps) :
+    translated rows offset (if emptyPage false caps then some 0 else inner) = [] := by
+  have empty := (detected false caps).mpr (Or.inr zero)
+  simp [empty, translated, nativePage]
 
 end PgSelectLimit
