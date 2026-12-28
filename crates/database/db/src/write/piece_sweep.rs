@@ -14,7 +14,7 @@ use storage::corekv::{IterOptions, Iterator as _, Store as _};
 use storage::keys::{PieceOwnerKey, PieceUseKey};
 use storage::namespace::Namespace;
 use storage::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
-use storage::stores::piece_layout::{decode_header, LayoutError};
+use storage::stores::piece_layout::parts_of;
 
 use crate::database::DB;
 use crate::error::{Error, Result};
@@ -228,14 +228,14 @@ impl DB {
                     return Ok(None);
                 }
                 let mut bytes = stored.len() as u64;
-                match decode_header(&stored) {
-                    Ok(header) => {
+                match parts_of(&stored) {
+                    Ok(Some(header)) => {
                         bytes += header.len as u64;
                         for index in 0..header.count {
                             raw.delete(&piece_part_key(&cid, index)).await?;
                         }
                     }
-                    Err(LayoutError::NotHeader) => {}
+                    Ok(None) => {}
                     Err(error) => {
                         tracing::warn!(%piece, %error, "an unused piece has a damaged header");
                     }

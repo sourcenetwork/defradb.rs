@@ -115,9 +115,18 @@ impl Header {
     }
 }
 
+/// The header of a piece stored in parts, `None` for one stored whole.
+pub fn parts_of(stored: &[u8]) -> crate::Result<Option<Header>> {
+    match decode_header(stored) {
+        Ok(header) => Ok(Some(header)),
+        Err(LayoutError::NotHeader) => Ok(None),
+        Err(error) => Err(super::piece_store::PieceError::Layout(error).into()),
+    }
+}
+
 /// The header `bytes` name, refused unless every field names parts this format
 /// stores.
-pub fn decode_header(bytes: &[u8]) -> Result<Header, LayoutError> {
+pub(crate) fn decode_header(bytes: &[u8]) -> Result<Header, LayoutError> {
     let Some((&version, rest)) = bytes.split_first() else {
         return Err(LayoutError::Truncated);
     };
