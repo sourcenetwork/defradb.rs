@@ -11,6 +11,9 @@ use storage::corekv::engine_retry_options;
 use storage::stores::prolly_nodes::ProllyNodes;
 use storage::RegolithStore;
 
+/// The tree the test publishes.
+const TREE: &[u8] = b"tree";
+
 fn entry(n: u32) -> (Vec<u8>, Vec<u8>) {
     (n.to_be_bytes().to_vec(), format!("heads-{n}").into_bytes())
 }
@@ -25,7 +28,7 @@ fn a_publication_staged_through_the_root_view_commits_with_the_transaction() {
             .await
             .unwrap();
         let root = tree.root().unwrap();
-        let publication = Arc::new(nodes.publication(&[root]));
+        let publication = Arc::new(nodes.publication(TREE, &[root]));
         let staged = Arc::clone(&publication);
 
         datastore::transact::<_, (), Infallible, _>(&*store, engine_retry_options(5), move |txn| {

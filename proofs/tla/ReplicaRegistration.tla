@@ -77,7 +77,7 @@
 \* ReplicaOwed; crates/engine/acp/src/external/replica.rs record_replica_unit,
 \* record_adopted_replica, owed_on_replica, yield_replica_if_held_elsewhere,
 \* settle_replica_unit; crates/engine/acp/src/external/registration.rs
-\* register_and_clear; crates/database/db/src/write/autocommit/helpers.rs
+\* send_and_clear; crates/database/db/src/write/autocommit/helpers.rs
 \* archive_deleted_doc.
 EXTENDS Naturals, FiniteSets
 

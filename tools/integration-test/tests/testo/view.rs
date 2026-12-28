@@ -1,3 +1,4 @@
+mod query_arguments;
 mod one_to_many {
     mod simple;
     mod with_alias;

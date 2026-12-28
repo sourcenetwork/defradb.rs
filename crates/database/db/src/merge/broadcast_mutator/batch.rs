@@ -6,11 +6,11 @@ use document::{DocID, Document};
 use kovan_queue::seg_queue::SegQueue;
 use p2p::sync::SyncCoordinator;
 use query::mutator::{
-    BroadcastStatus, CreateResult, DeleteResult, DocMutator, MutationBatchController, UpdateResult,
+    CreateResult, DeleteResult, DocMutator, MutationBatchController, UpdateResult,
 };
 use rapidhash::RapidHashSet;
 use std::sync::Arc;
-use tracing::{error, warn};
+use tracing::warn;
 
 use crate::block::builder::BlockResult;
 use crate::database::DB;
@@ -95,6 +95,17 @@ impl BroadcastBatchMutator {
         Ok(collection.collection_id().to_string())
     }
 
+    /// Whether the collection is `@dagless`, whose writes make no commit to
+    /// broadcast.
+    fn keeps_no_history(&self, collection_name: &str) -> query::error::Result<bool> {
+        let collection = self
+            .db
+            .get_collection(collection_name)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))?
+            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+        Ok(collection.schema().is_dagless)
+    }
+
     fn generate_se_artifacts(
         &self,
         collection_name: &str,
@@ -135,6 +146,9 @@ impl BroadcastBatchMutator {
         let (cid, block) = match (commit_cid, commit_block) {
             (Some(cid), Some(block)) => (cid, block.clone()),
             _ => {
+                if self.keeps_no_history(collection_name)? {
+                    return Ok(());
+                }
                 warn!(
                     collection = %collection_name,
                     doc_id = %doc_id,
@@ -327,14 +341,7 @@ impl BroadcastBatchMutator {
         )
         .await;
 
-        if let BroadcastStatus::Failed(error) = &broadcast_status {
-            error!(
-                doc_id = %doc_id,
-                collection = %collection_name,
-                error = %error,
-                "Deferred batch broadcast failed — document committed locally but NOT replicated"
-            );
-        }
+        super::broadcast::log_broadcast_failure(sync, &broadcast_status);
 
         if let (Some(col_cid), Some(col_block)) = (broadcast_cid, broadcast_block) {
             let col_block_result = BlockResult {
@@ -354,14 +361,7 @@ impl BroadcastBatchMutator {
             )
             .await;
 
-            if let BroadcastStatus::Failed(error) = &collection_broadcast_status {
-                error!(
-                    doc_id = %col_block_result.doc_id,
-                    collection = %collection_name,
-                    error = %error,
-                    "Deferred branchable collection broadcast failed — NOT replicated"
-                );
-            }
+            super::broadcast::log_broadcast_failure(sync, &collection_broadcast_status);
         }
     }
 }

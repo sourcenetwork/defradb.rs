@@ -37,6 +37,11 @@ pub struct WaitForPeersEvents {
     /// return how many were dropped and from how many peers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gossip_dropped: Option<usize>,
+    /// Wait for this many committed writes whose gossip broadcast was dropped
+    /// or failed (`p2p-broadcast-dropped`), and return how many distinct roots
+    /// were reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broadcast_dropped: Option<usize>,
     /// Wait until the node read a peer exchange list from each of these
     /// nodes and every discovery dial the list scheduled landed or failed
     /// (pinc). A list is sent only by a node holding other peers when the
@@ -86,6 +91,15 @@ impl Op for WaitForPeersEvents {
             let roots: RapidHashSet<String> =
                 dropped.iter().map(|event| event.cid.to_string()).collect();
             return Ok(json!({ "dropped": roots.len(), "peers": peers.len() }));
+        }
+        if let Some(count) = self.broadcast_dropped {
+            let events = node.events_harness().map_err(Failure::operation)?;
+            let dropped = events
+                .broadcast_dropped_harness(count, deadline)
+                .map_err(Failure::operation)?;
+            let roots: RapidHashSet<String> =
+                dropped.iter().map(|event| event.cid.to_string()).collect();
+            return Ok(json!({ "dropped": roots.len() }));
         }
         if let Some(peers) = &self.connected {
             let mut wanted = RapidHashSet::with_capacity(peers.len());

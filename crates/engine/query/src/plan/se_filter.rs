@@ -89,7 +89,7 @@ impl PlanNode for SEFilterNode {
             });
 
             if all_match {
-                self.current_doc = doc.deep_clone();
+                self.current_doc = self.source.take_value();
                 return Ok(true);
             }
         }
@@ -97,6 +97,10 @@ impl PlanNode for SEFilterNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

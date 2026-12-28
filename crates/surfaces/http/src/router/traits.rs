@@ -37,7 +37,7 @@ pub trait IndexOperations: defra_core::thread_bounds::MaybeSendSync {
     async fn create_index(
         &self,
         collection: &str,
-        fields: Vec<String>,
+        fields: Vec<schema::IndexedFieldDescription>,
         name: Option<&str>,
         unique: bool,
         vector: Option<schema::VectorIndexDescription>,

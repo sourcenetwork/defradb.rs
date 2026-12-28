@@ -19,6 +19,10 @@
 \* the new one, or the index points at a field the version no longer has and
 \* the patch is refused. An index over a field the patch drops is not carried:
 \* the version has no field for it either way.
+\* The model follows one edge. A patch that versions several collections
+\* gives its lens to each new version (DB::patch_collection_with_txn in
+\* crates/database/db/src/definition/patch/mod.rs), and each edge passes
+\* this gate on its own.
 \* Rust: crates/foundation/schema/src/field_rename.rs (field_renames,
 \* carry_field_renames), crates/foundation/schema/src/collection.rs
 \* (missing_index_fields), crates/foundation/schema/src/definition_validation/field_mutation.rs

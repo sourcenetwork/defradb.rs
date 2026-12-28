@@ -1,7 +1,10 @@
 /-!
 Grouped SUM rendering starts after accumulation. The modeled Float totals are
 finite binary64 whole values; zero means +0.0. It does not cover fractional or
-negative zero totals, exact integer sums, projections, or top-level output.
+negative zero totals, exact integer sums, or projections.
+The declaredFloat and roundedIntMax cases also describe Sagax top-level SUM:
+`crates/engine/query/src/sagax_bridge/exec.rs` (`format_top_level_aggregate`)
+uses the same half-open narrowing rule. Its empty result is signed zero.
 Volcano carries the field kind from `crates/engine/query/src/planner/aggregates.rs`
 (`Planner::add_aggregate_nodes`) through `crates/engine/query/src/plan/aggregate/node.rs`
 (`AggregateOp::init_accumulator_as`). In `crates/engine/query/src/plan/aggregate/sum.rs`,

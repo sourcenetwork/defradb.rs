@@ -31,6 +31,12 @@ impl Tree {
         Self { root: None, target }
     }
 
+    /// The tree whose root node is `root` (`None` for an empty tree), as a
+    /// store holds it, with chunks of `target` items on average.
+    pub fn from_root(root: Option<Hash>, target: NonZeroU32) -> Self {
+        Self { root, target }
+    }
+
     /// The tree of `entries`, given in ascending key order. A key equal to the
     /// one before replaces its value, so the last value wins; a smaller key is
     /// [`Error::Unsorted`]. It holds one open chunk per level ([`Builder`]),

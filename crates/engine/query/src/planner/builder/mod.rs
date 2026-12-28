@@ -868,6 +868,7 @@ impl Planner {
             index_provides_ordering,
             join_provides_ordering,
             ordered_prefix,
+            &aggregate_internal_keys,
         )?;
 
         Ok(PlanResult {

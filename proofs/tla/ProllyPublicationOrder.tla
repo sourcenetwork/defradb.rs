@@ -21,8 +21,9 @@
 \* leave the list, and a reclaim would delete the nodes only they name
 \* (NewestRootsListed).
 \*
-\* What this model trusts. One handle numbers the publications, so a number
-\* orders them. A publication from another handle, or from a restarted owner,
+\* What this model trusts. It is one tree: each tree's roots carry an order
+\* key of their own, so publications of different trees never compare. One
+\* handle numbers the publications, so a number orders them. A publication from another handle, or from a restarted owner,
 \* is a new owner of the list: it replaces the list as it commits, which
 \* `ProllyNodes::publish` documents, and is not modeled. Which nodes a
 \* publication writes is the business of ProllyNodeCache.tla and

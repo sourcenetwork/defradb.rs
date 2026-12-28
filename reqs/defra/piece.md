@@ -8,7 +8,6 @@ A value's bytes are cut where the content says, each piece is named by the hash 
 # `defra.piece.cut`: Pieces are cut at content-defined boundaries
 
 - **Parents:** ["defra.piece"]
-- **Scenarios:** []
 
 Bytes are cut with FastCDC at a boundary that follows a rolling hash of nearby bytes rather than an offset, using the field's own sizes (`defra.blob.pieces`): a minimum of 64 KiB, a target of 128 KiB and a maximum of 512 KiB unless the field declares others with `@pieces`. So no piece is shorter than the minimum or longer than the maximum, except the last piece of a value, which is what remains. The sizes a cut ran at, the cutter, its version, its normalization level and its gear table are recorded in the list the cut produces (`defra.piece.list.spec`), so the bytes say how they were cut. An upload of 1048576 bytes to a field with `@pieces(min: 64, avg: 128, max: 512)` commits a list whose entries are all between 65536 and 524288 bytes except the last, and whose lengths add up to 1048576.
 
@@ -29,16 +28,14 @@ Each piece is a content-addressed value named by its BLAKE3 hash, written as a C
 # `defra.piece.list`: The piece list names the pieces and their lengths
 
 - **Parents:** ["defra.piece"]
-- **Scenarios:** []
 
 A value's piece list is one DAG-CBOR map: the cut spec it was made with, the piece hash and the piece codec, and a flat array of entries, each an entry's hash and its byte length, in the value's order. The BLAKE3 hash of that map's bytes is the piece-list root. A 700 KiB value cut at the default sizes has a list of a few entries whose lengths add up to 700 KiB; the list is what a peer fetches first, so it learns every name and length of the value with one transfer. `GET /api/v0/collections/Recording/document/<docID>/blob/audio/pieces` answers that list, takes a `version` query parameter holding a commit CID as the range route does (`defra.piece.access.request`), and without it answers the document's current version's list; the piece-list root the node keeps for the value is the hash of exactly that list — a CIDv1 with the DAG-CBOR codec `0x71`, because the bytes it hashes are DAG-CBOR.
 
 # `defra.piece.list.spec`: The list records the cut it was made with
 
 - **Parents:** ["defra.piece.list"]
-- **Scenarios:** []
 
-A piece list is DAG-CBOR, a map whose keys sort canonically, holding the cut spec, the piece hash and the piece codec, and the entries. The spec is `{"c": "fastcdc", "v": 1, "i": 65536, "a": 131072, "x": 524288, "n": 1, "g": "fastcdc-2020"}` — cutter name, cutter version, minimum, average and maximum in bytes, normalization level and gear table id; the piece hash is `"blake3"` and the codec `85` (raw); an entry is `[hash, len]`, the 32 hash bytes as a CBOR byte string and the length an integer, and the layout version is `1`. A list with no entry at all is 75 bytes at the default spec (69 at the 4 KiB sizes below, whose 4096 limits encode in 3 bytes each rather than 5), and an entry is its array header, its 32 hash bytes and its length as a CBOR integer, so an entry is 36 bytes for a length under 24, 37 for one from 24 to 255, 38 for one from 256 to 65535 and 40 for one of 65536 or more, while the `e` array's own header is 1 byte up to 23 entries, 2 from 24 to 255, 3 from 256 to 65535 and 5 from 65536: a 70000-byte value cut at `@pieces(min: 4, avg: 4, max: 4)`, which cuts at fixed 4096-byte boundaries, has 17 pieces of 4096 bytes and a last of 368, so its list is 69 + 18 × 38 = 753 bytes, the array header being 1 byte for 18 entries; the 8388608 pieces a 32 GiB value of 4096-byte pieces gives carry a 5-byte array header. A reader sizes a list from its entries rather than from a fixed figure per entry. The list that fixes the bytes exactly holds one entry, the 5-byte piece `hello` at the default spec, and is exactly 111 bytes —
+A piece list is DAG-CBOR, a map whose keys sort canonically, holding the cut spec, the piece hash and the piece codec, and the entries. The spec is `{"c": "fastcdc", "v": 1, "i": 65536, "a": 131072, "x": 524288, "n": 1, "g": "fastcdc-2020"}` — cutter name, cutter version, minimum, average and maximum in bytes, normalization level and gear table id; the piece hash is `"blake3"` and the codec `85` (raw); an entry is `[hash, len]`, the 32 hash bytes as a CBOR byte string and the length an integer, and the layout version is `1`. A list with no entry at all is 75 bytes at the default spec, whose spec map is 53 bytes, and 69 at `@pieces(min: 4, avg: 4, max: 4)`, whose spec map is 47 bytes (`i`, `a` and `x` are each 3 bytes at 4096 instead of 5). An entry is its array header, its 32 hash bytes and its length as a CBOR integer, so an entry is 36 bytes for a length under 24, 37 for one from 24 to 255, 38 for one from 256 to 65535 and 40 for one of 65536 or more, while the `e` array's own header is 1 byte up to 23 entries, 2 from 24 to 255, 3 from 256 to 65535 and 5 from 65536: a 70000-byte value cut at `@pieces(min: 4, avg: 4, max: 4)`, which cuts at fixed 4096-byte boundaries, has 17 pieces of 4096 bytes and a last of 368, so its list is 69 + 18 × 38 = 753 bytes, the array header being 1 byte for 18 entries; the 8388608 pieces a 32 GiB value of 4096-byte pieces gives carry a 5-byte array header. A reader sizes a list from its entries rather than from a fixed figure per entry. The list that fixes the bytes exactly holds one entry, the 5-byte piece `hello` at the default spec, and is exactly 111 bytes —
 `{"c": {"a": 131072, "c": "fastcdc", "g": "fastcdc-2020", "i": 65536, "n": 1, "v": 1, "x": 524288}, "e": [[h'ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f', 5]], "h": "blake3", "k": 85, "v": 1}` — whose BLAKE3 hash is the piece-list root. No cut of a 5-byte value makes that list, since a value at or under the inline limit is never cut (`defra.blob.inline`): it stands for the encoding of one entry under a spec, which is what a value's own list is made of, and a value's last piece may be shorter than the field's minimum, so the last entry of a real list is of whatever length the cut left. A list is refused unless its bytes are the canonical encoding of the list they read as, so one list has one root.
 
 # `defra.piece.list.bound`: A range read uses only the list its version names
@@ -50,14 +47,14 @@ A value's piece-list root is committed with the value's `{hash, size}` in the fi
 
 # `defra.piece.list.unknown`: A list of a cut this build does not have still reads
 
-- **Parents:** ["defra.piece.list.spec"]
+- **Parents:** ["defra.piece.list"]
 - **Scenarios:** []
 
 A list naming a cutter, version, normalization level or gear table this build does not have still reads: its entries, their offsets and every range read over them work as for any list, and the node serves the pieces it holds. Only a re-cut is refused, with `cannot re-cut a piece list cut by cutter <name> version <version> at normalization <level> over gear table <gear>`. A re-cut is an operation of the pieces crate rather than of a client: no API reaches it, so it is checked by that crate's unit tests and is not a testo scenario. The crate lands with #4284. Re-cutting a value whose list names `cutter "rampcdc" version 1` fails with `cannot re-cut a piece list cut by cutter rampcdc version 1 at normalization 1 over gear table fastcdc-2020`, and reading the value's first 1024 bytes still answers 206 with them.
 
 # `defra.piece.list.frozen`: A cutter version and its list encoding are frozen
 
-- **Parents:** ["defra.piece.list.spec"]
+- **Parents:** ["defra.piece.list"]
 - **Scenarios:** []
 
 A cutter version is frozen: its boundaries, its gear table, its normalization level and its list encoding never change, so the roots of the pinned values in `crates/foundation/pieces/tests/golden/v1.txt` are the roots v1 gives forever. Another cut is a new version with its own fixture (`v2.txt`), never an edit to v1. That fixture and the crate holding it land with the pieces work (#4284), not here, so until then this requirement has no test to run.

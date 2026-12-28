@@ -418,7 +418,13 @@ pub(super) fn vector_index_errors(
         .iter()
         .flat_map(|col| col.indexes.iter().map(move |index| (col, index)))
         .filter(|(col, index)| !existing(col, index))
-        .filter_map(|(_, index)| Some(index.vector()?.creation_errors(&index.name)))
+        .filter_map(|(_, index)| {
+            let vector = index.vector()?;
+            let mut errs = vector.creation_errors(&index.name);
+            // Declaring an index is the one moment a browser can still say no.
+            errs.extend(vector.browser_creation_errors(&index.name));
+            Some(errs)
+        })
         .flatten()
         .collect()
 }
