@@ -444,7 +444,7 @@ fn format_top_level_aggregate(
 
 enum StreamDriveStep {
     NeedPage,
-    NeedAccessMask,
+    NeedAccessMask(sagax::AccessMaskRequest),
     Yield,
     Done,
 }
@@ -452,13 +452,18 @@ enum StreamDriveStep {
 fn map_step(step: Step) -> Result<StreamDriveStep> {
     Ok(match step {
         Step::NeedPage(_) => StreamDriveStep::NeedPage,
-        Step::NeedAccessMask(_) => StreamDriveStep::NeedAccessMask,
+        Step::NeedAccessMask(req) => StreamDriveStep::NeedAccessMask(req),
         Step::Yield => StreamDriveStep::Yield,
         Step::Done => StreamDriveStep::Done,
         Step::NeedKeys(_) | Step::Host(_) => {
             return Err(QueryError::execution(
                 "unexpected NeedKeys/Host step in flat collection scan",
             ));
+        }
+        other => {
+            return Err(QueryError::execution(format!(
+                "unsupported sagax execution step: {other:?}"
+            )));
         }
     })
 }
@@ -546,7 +551,8 @@ async fn run_prepared_stream(
 
     let mut run = with_thread_workspace(|ws| prep.start_in_workspace(ws, param_refs))
         .map_err(|e| QueryError::execution(format!("sagax start error: {e}")))?;
-    run.set_access_mode(access_mode);
+    run.set_access_mode(access_mode)
+        .map_err(|e| QueryError::execution(format!("sagax access mode error: {e}")))?;
 
     let mut page_id: u64 = 0;
     let mut page_doc_cap = initial_page_docs.clamp(1, RAW_PAGE_MAX_DOCS);
@@ -562,7 +568,7 @@ async fn run_prepared_stream(
                 workers::yield_now().await;
                 next_step = step_run_continue(&mut run, sink);
             }
-            Ok(StreamDriveStep::NeedAccessMask) => {
+            Ok(StreamDriveStep::NeedAccessMask(_)) => {
                 next_step = Err(QueryError::execution(
                     "AccessGate requested mask before any page was delivered",
                 ));
@@ -631,15 +637,24 @@ async fn run_prepared_stream(
                                 next_step = step_run_continue(&mut run, sink);
                             }
                         }
-                        Ok(StreamDriveStep::NeedAccessMask) => {
+                        Ok(StreamDriveStep::NeedAccessMask(req)) => {
                             let Some(session) = access_session.as_mut() else {
                                 next_step = Err(QueryError::execution(
                                     "AccessGate requested mask without active ReadAccessSession",
                                 ));
                                 break 'outer;
                             };
+                            let pending = run.pending_access_ids();
+                            if pending.len() != req.row_count {
+                                next_step = Err(QueryError::execution(format!(
+                                    "AccessGate mask request row_count ({}) does not match pending_access_ids ({})",
+                                    req.row_count,
+                                    pending.len()
+                                )));
+                                break 'outer;
+                            }
                             short_id_buf.clear();
-                            short_id_buf.extend_from_slice(run.pending_access_ids());
+                            short_id_buf.extend_from_slice(pending);
                             let resolved_doc_ids = if session.requires_doc_ids() {
                                 if matches!(doc_id_mode, DocIdMode::Eager) {
                                     let mut by_short =
@@ -728,6 +743,9 @@ async fn run_prepared_stream(
 
 /// Evaluate a filter-only prepared query plan against a single raw `DFV\x01` document slice
 /// without allocating a full `Document`. Useful for P2P / subscription event gating.
+///
+/// Refuses collections under an access policy or bound `policy_cid` (use an explicit access
+/// session / `eval_single_doc_with_access` for policied collections).
 pub fn eval_single_doc_raw(
     runtime: &SagaxRuntime,
     collection: &std::sync::Arc<CollectionVersion>,
@@ -736,6 +754,11 @@ pub fn eval_single_doc_raw(
     raw_bytes: &[u8],
     doc_id: Option<&[u8]>,
 ) -> Result<bool> {
+    if collection.policy.is_some() || collection.policy_cid.is_some() {
+        return Err(QueryError::execution(
+            "eval_single_doc_raw refused on policied collection without explicit access gating",
+        ));
+    }
     let entry = RowEntry {
         key: &[],
         value: raw_bytes,
@@ -769,6 +792,9 @@ pub fn eval_single_doc_raw(
 }
 
 /// Compile and return encoded `Filter(Scan)` plan bytes matching `pred` for subscription/event use.
+///
+/// Refuses collections under an access policy or bound `policy_cid` because the emitted
+/// `Filter(Scan)` shape carries no `AccessGate`.
 pub fn compile_collection_filter(
     runtime: &SagaxRuntime,
     collection: &std::sync::Arc<CollectionVersion>,
@@ -776,6 +802,11 @@ pub fn compile_collection_filter(
     pred: sagax::Expr,
     param_types: Vec<sagax::DataType>,
 ) -> Result<Vec<u8>> {
+    if collection.policy.is_some() || collection.policy_cid.is_some() {
+        return Err(QueryError::execution(
+            "compile_collection_filter refused on policied collection without AccessGate",
+        ));
+    }
     let binding = runtime.binding(collection)?;
     let mut projection = Vec::with_capacity(field_names.len());
     for &name in field_names {
@@ -1005,7 +1036,14 @@ pub(crate) async fn execute_lowered(
 
 #[cfg(test)]
 mod float_json_tests {
-    use super::{f64_to_defradb_json, ColumnRender};
+    use std::sync::Arc;
+
+    use schema::{CType, CollectionVersion, FieldDescription, FieldKind, PolicyDescription};
+
+    use super::{
+        compile_collection_filter, eval_single_doc_raw, f64_to_defradb_json, ColumnRender,
+    };
+    use crate::sagax_bridge::{SagaxConfig, SagaxRuntime};
 
     #[test]
     fn streaming_float64_boundary_is_an_exact_json_integer() {
@@ -1016,5 +1054,41 @@ mod float_json_tests {
             &mut None,
         );
         assert_eq!(json.as_u64(), Some(boundary));
+    }
+
+    #[test]
+    fn single_doc_raw_refuses_policied_and_policy_cid_collections() {
+        let rt = SagaxRuntime::new(SagaxConfig::default()).unwrap();
+        let mut inline_policied = CollectionVersion::new(
+            "Private",
+            "v1",
+            "col1",
+            vec![
+                FieldDescription::new("1", "_docID", FieldKind::doc_id(), CType::None),
+                FieldDescription::new("2", "age", FieldKind::int(), CType::LwwRegister),
+            ],
+        );
+        inline_policied.policy = Some(PolicyDescription::new("pol1", "private"));
+        let inline_policied = Arc::new(inline_policied);
+
+        let mut cid_only = CollectionVersion::new(
+            "Pending",
+            "v2",
+            "col2",
+            vec![
+                FieldDescription::new("1", "_docID", FieldKind::doc_id(), CType::None),
+                FieldDescription::new("2", "age", FieldKind::int(), CType::LwwRegister),
+            ],
+        );
+        cid_only.policy_cid = Some("bafy-pending".to_owned());
+        let cid_only = Arc::new(cid_only);
+
+        for col in [&inline_policied, &cid_only] {
+            assert!(eval_single_doc_raw(&rt, col, &[], &[], &[], None).is_err());
+            assert!(
+                compile_collection_filter(&rt, col, &["age"], sagax::Expr::Column(0), vec![])
+                    .is_err()
+            );
+        }
     }
 }

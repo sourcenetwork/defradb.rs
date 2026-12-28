@@ -1,6 +1,6 @@
 use super::{Axis::*, Property, Tier::*};
 
-pub(super) const CRATES: &str = "db, defra-node, query";
+pub(super) const CRATES: &str = "acp-contract, db, defra-node, query";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -421,10 +421,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Sagax query bridge",
         name: "INV_NoAcpBypass",
         axis: Tla,
-        anchor: "crates/engine/query/src/runner/query/select.rs QueryRunner::execute_select_attempt; crates/database/db/src/read/sagax_raw.rs raw_stream_matches; crates/engine/query/src/runner/remembered.rs QueryRunner::serves_request",
-        model_ref: "MC_SagaxAdmission_{Green,Red_NoPinnedGate}.cfg",
+        anchor: "crates/engine/query/src/runner/query/select.rs QueryRunner::execute_select_attempt; crates/database/db/src/read/sagax_raw.rs raw_stream_matches; crates/engine/query/src/runner/remembered.rs QueryRunner::serves_request; crates/engine/query/src/sagax_bridge/lower.rs lower_select, build_lowered; crates/engine/query/src/sagax_bridge/exec.rs execute_lowered; crates/building-blocks/acp-contract/src/session.rs ReadAccessSession",
+        model_ref: "MC_SagaxAdmission_{Green,Red_NoPinnedGate,Red_NoAccessGate}.cfg",
         tiers: &[Behavioral],
-        bound_by: "crates/database/db/tests/sagax_security_boundaries.rs pinned_version_on_the_registry_runner_never_answers_on_sagax, pinned_version_and_toctou_cannot_bypass_acp_via_sagax",
+        bound_by: "crates/database/db/tests/sagax_security_boundaries.rs pinned_version_on_the_registry_runner_never_answers_on_sagax, pinned_version_and_toctou_cannot_bypass_acp_via_sagax; crates/database/db/tests/sagax_acp_parity.rs sagax_acp_full_parity_across_callers_filters_order_limit_aggregates_and_indexes",
     },
     Property {
         family: "Sagax query bridge",
@@ -443,6 +443,24 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "SagaxBridgeLowering (lake build)",
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/sagax_security_boundaries.rs raw_streams_decline_policy_cid_view_chunk_and_embedded_only, p2p_compiled_query_catalog_excludes_protected_view_chunk_and_embedded_collections; crates/database/db/tests/sagax_raw_scope.rs a_collection_with_a_migration_is_declined_and_one_without_gets_a_stream",
+    },
+    Property {
+        family: "Sagax query bridge",
+        name: "policied_execution_requires_access_gate_and_session",
+        axis: Lean,
+        anchor: "crates/engine/query/src/sagax_bridge/lower.rs build_lowered; crates/engine/query/src/sagax_bridge/exec.rs execute_lowered; crates/building-blocks/acp-contract/src/session.rs ReadAccessSession",
+        model_ref: "SagaxBridgeLowering (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/sagax_acp_parity.rs sagax_acp_full_parity_across_callers_filters_order_limit_aggregates_and_indexes; crates/database/db/tests/sagax_security_boundaries.rs pinned_version_and_toctou_cannot_bypass_acp_via_sagax",
+    },
+    Property {
+        family: "Sagax query bridge",
+        name: "scan_policy_rejects_ungated_or_unresolved",
+        axis: Lean,
+        anchor: "crates/engine/query/src/sagax_bridge/sharing.rs peer_plan_respects_policies; crates/engine/query/src/sagax_bridge/lower.rs build_lowered",
+        model_ref: "SagaxBridgeLowering (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/engine/query/src/sagax_bridge/sharing.rs accept_peer_plan_rejects_access_gate_bypass_shapes, peer_plan_respects_policies_rejects_unresolved_policy_cid_and_policied_lookup_join",
     },
     Property {
         family: "Sagax query bridge",

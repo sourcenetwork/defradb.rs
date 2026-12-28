@@ -137,6 +137,10 @@ impl SagaxRuntime {
     }
 }
 
+fn collection_is_policied(collection: &schema::CollectionVersion) -> bool {
+    collection.policy.is_some() || collection.policy_cid.is_some()
+}
+
 /// Returns `true` if any scan/lookup in `node` references a collection under an access policy.
 /// Used to prevent outbound P2P dissemination of query shapes over policied collections
 /// (`reqs/defra/node.md`), while still allowing local compilation via `AccessGate`.
@@ -150,7 +154,7 @@ pub(super) fn plan_touches_policied_collection(
         | PlanNode::IndexScan { collection, .. }
         | PlanNode::KeyLookup { collection, .. } => bindings
             .by_id(*collection)
-            .is_none_or(|b| b.collection.policy.is_some() || b.collection.policy_cid.is_some()),
+            .is_none_or(|b| collection_is_policied(&b.collection)),
         PlanNode::AccessGate { .. } => true,
         PlanNode::Filter { input, .. }
         | PlanNode::Project { input, .. }
@@ -169,7 +173,7 @@ pub(super) fn plan_touches_policied_collection(
         } => {
             bindings
                 .by_id(*right_collection)
-                .is_none_or(|b| b.collection.policy.is_some() || b.collection.policy_cid.is_some())
+                .is_none_or(|b| collection_is_policied(&b.collection))
                 || plan_touches_policied_collection(left, bindings)
         }
         PlanNode::HashJoin { left, right, .. }
@@ -183,13 +187,19 @@ pub(super) fn plan_touches_policied_collection(
                 || plan_touches_policied_collection(child, bindings)
         }
         PlanNode::HostSource { .. } | PlanNode::KeptInput { .. } => false,
+        // Fail closed for future `#[non_exhaustive]` `PlanNode` variants.
+        _ => true,
     }
 }
 
-/// Every scan over a policied collection in a peer-supplied plan must sit directly
-/// beneath a [`sagax::PlanNode::AccessGate`] (with at most pure row-preserving
+/// Every scan over a policied collection in a peer-supplied or locally lowered plan must sit
+/// directly beneath a [`sagax::PlanNode::AccessGate`] (with at most pure row-preserving
 /// [`sagax::PlanNode::Filter`] stages in between), carrying `include_meta = true`
 /// and gating on the scan's `_version` (`short_id`) metadata column (`projection.len() + 2`).
+///
+/// Collections with an unresolved `policy_cid` (`policy.is_none() && policy_cid.is_some()`)
+/// are refused unconditionally, even behind an `AccessGate`, because no inline policy can be
+/// bound at execution time.
 pub(super) fn peer_plan_respects_policies(
     node: &sagax::PlanNode,
     gate_id_col: Option<u16>,
@@ -207,14 +217,14 @@ pub(super) fn peer_plan_respects_policies(
                 return false;
             };
             if binding.collection.policy.is_none() {
-                return true;
+                return binding.collection.policy_cid.is_none();
             }
             let expected_id_col = u16::try_from(projection.len().saturating_add(2)).ok();
             *include_meta && gate_id_col.is_some() && gate_id_col == expected_id_col
         }
         PlanNode::IndexScan { collection, .. } | PlanNode::KeyLookup { collection, .. } => bindings
             .by_id(*collection)
-            .is_some_and(|b| b.collection.policy.is_none()),
+            .is_some_and(|b| !collection_is_policied(&b.collection)),
         PlanNode::AccessGate { input, id_col } => {
             peer_plan_respects_policies(input, Some(*id_col), bindings)
         }
@@ -240,7 +250,7 @@ pub(super) fn peer_plan_respects_policies(
         } => {
             let right_ok = bindings
                 .by_id(*right_collection)
-                .is_some_and(|b| b.collection.policy.is_none());
+                .is_some_and(|b| !collection_is_policied(&b.collection));
             right_ok && peer_plan_respects_policies(left, None, bindings)
         }
         PlanNode::HashJoin { left, right, .. }
@@ -254,6 +264,8 @@ pub(super) fn peer_plan_respects_policies(
                 && peer_plan_respects_policies(child, None, bindings)
         }
         PlanNode::HostSource { .. } | PlanNode::KeptInput { .. } => true,
+        // Fail closed for future `#[non_exhaustive]` `PlanNode` variants.
+        _ => false,
     }
 }
 
@@ -386,5 +398,104 @@ mod tests {
 
         // 7. `export_plan_artifact` must refuse to export policied plans for PINC broadcast.
         assert_eq!(rt.export_plan_artifact(&col, &valid, false).unwrap(), None);
+    }
+
+    #[test]
+    fn peer_plan_respects_policies_rejects_unresolved_policy_cid_and_policied_lookup_join() {
+        let rt = SagaxRuntime::new(SagaxConfig::default()).unwrap();
+        let mut unresolved = CollectionVersion::new(
+            "PendingPolicy",
+            "v-unresolved",
+            "col-unresolved",
+            vec![
+                FieldDescription::new("1", "_docID", FieldKind::doc_id(), schema::CType::None),
+                FieldDescription::new("2", "age", FieldKind::int(), schema::CType::LwwRegister),
+            ],
+        );
+        unresolved.policy = None;
+        unresolved.policy_cid = Some("bafy-unresolved-policy".to_owned());
+        let unresolved = Arc::new(unresolved);
+        let unresolved_binding = rt.binding(&unresolved).unwrap();
+        let (u_age_fid, _) = unresolved_binding.field("age").unwrap();
+
+        let plain = Arc::new(CollectionVersion::new(
+            "Public",
+            "v-public",
+            "col-public",
+            vec![
+                FieldDescription::new("1", "_docID", FieldKind::doc_id(), schema::CType::None),
+                FieldDescription::new("2", "age", FieldKind::int(), schema::CType::LwwRegister),
+            ],
+        ));
+        let plain_binding = rt.binding(&plain).unwrap();
+        let (p_age_fid, _) = plain_binding.field("age").unwrap();
+
+        let policied = policied_collection();
+        let policied_binding = rt.binding(&policied).unwrap();
+        let (pol_age_fid, _) = policied_binding.field("age").unwrap();
+
+        let encode = |spec: &sagax::PlanSpec| {
+            let mut out = Vec::new();
+            sagax::encode_plan(spec, &mut out).unwrap();
+            out
+        };
+
+        // 1. Unresolved `policy_cid` without AccessGate must be refused.
+        let unresolved_ungated = encode(&sagax::PlanSpec {
+            param_types: vec![],
+            root: sagax::PlanNode::Scan {
+                collection: unresolved_binding.id,
+                projection: vec![u_age_fid],
+                reverse: false,
+                include_meta: true,
+            },
+        });
+        assert!(rt.accept_peer_plan(&unresolved_ungated).is_err());
+
+        // 2. Unresolved `policy_cid` even WITH AccessGate must be refused (ineligible).
+        let unresolved_gated = encode(&sagax::PlanSpec {
+            param_types: vec![],
+            root: sagax::PlanNode::AccessGate {
+                input: Box::new(sagax::PlanNode::Scan {
+                    collection: unresolved_binding.id,
+                    projection: vec![u_age_fid],
+                    reverse: false,
+                    include_meta: true,
+                }),
+                id_col: 3,
+            },
+        });
+        assert!(rt.accept_peer_plan(&unresolved_gated).is_err());
+
+        // 3. `export_plan_artifact` refuses unresolved `policy_cid` plans.
+        assert_eq!(
+            rt.export_plan_artifact(&unresolved, &unresolved_gated, false)
+                .unwrap(),
+            None
+        );
+
+        // 4. `LookupJoin` whose right side is inline-policied or has unresolved `policy_cid`
+        //    must be refused (inner lookup rows are not gated by an outer AccessGate).
+        for (right_id, right_fid) in [
+            (policied_binding.id, pol_age_fid),
+            (unresolved_binding.id, u_age_fid),
+        ] {
+            let lookup_join = encode(&sagax::PlanSpec {
+                param_types: vec![],
+                root: sagax::PlanNode::LookupJoin {
+                    left: Box::new(sagax::PlanNode::Scan {
+                        collection: plain_binding.id,
+                        projection: vec![p_age_fid],
+                        reverse: false,
+                        include_meta: false,
+                    }),
+                    right_collection: right_id,
+                    left_key_col: 0,
+                    right_projection: vec![right_fid],
+                    kind: sagax::JoinKind::Inner,
+                },
+            });
+            assert!(rt.accept_peer_plan(&lookup_join).is_err());
+        }
     }
 }

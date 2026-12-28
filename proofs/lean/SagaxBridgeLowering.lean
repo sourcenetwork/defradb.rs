@@ -474,14 +474,16 @@ structure RawStreamCheck where
 
 -- Whether the collection schema itself is eligible for raw sagax execution and P2P catalog registration.
 def isCollectionEligible (c : RawStreamCheck) : Bool :=
-  -- No inline policy, no bound policy CID, not a view, not a chunk collection, and not embedded-only.
-  !c.hasPolicy && !c.hasPolicyCid && !c.isView && !c.isChunk && !c.isEmbeddedOnly
+  -- Inline-policied collections (`hasPolicy = true`) are eligible and gated via `AccessGate`;
+  -- collections with an unresolved `policy_cid` (`!hasPolicy && hasPolicyCid`), views,
+  -- chunk collections, and embedded-only collections stay on the ordinary path.
+  (c.hasPolicy || !c.hasPolicyCid) && !c.isView && !c.isChunk && !c.isEmbeddedOnly
 
 -- Whether a raw stream may be opened in the read snapshot: the version matches, the schema is
 -- eligible, and no lens migration applies in that snapshot.
 def admitRawStream (c : RawStreamCheck) : Bool :=
   -- Version match closes TOCTOU schema/policy swaps and pinned-version bypasses; eligibility and
-  -- migration checks ensure ACP, views, chunks, and lenses are never skipped.
+  -- migration checks ensure unresolved policies, views, chunks, and lenses are never skipped.
   (c.expectedVersion == c.snapshotVersion) && isCollectionEligible c && !c.hasMigrations
 
 -- Promise: a raw stream is never opened when the snapshot's collection version differs from the
@@ -509,15 +511,62 @@ theorem raw_stream_rejects_dropped_index (c : RawStreamCheck)
   -- The trailing conjunct is false.
   simp [admitRawIndexStream, hDropped]
 
--- Promise: a raw stream is never opened for a collection with a policy, policy CID, view query,
--- chunk parent, embedded-only flag, or lens migration.
+-- Promise: a raw stream is never opened for a collection with an unresolved policy CID
+-- (`hasPolicy = false` and `hasPolicyCid = true`), view query, chunk parent, embedded-only flag,
+-- or lens migration.
 theorem raw_stream_rejects_protected_or_migrated (c : RawStreamCheck)
-    (hBlocked : c.hasPolicy = true ∨ c.hasPolicyCid = true ∨ c.isView = true ∨
+    (hBlocked : (c.hasPolicy = false ∧ c.hasPolicyCid = true) ∨ c.isView = true ∨
       c.isChunk = true ∨ c.isEmbeddedOnly = true ∨ c.hasMigrations = true) :
     admitRawStream c = false := by
-  -- Inspect whichever blocking condition holds; each forces a negated conjunct to false.
-  rcases hBlocked with h | h | h | h | h | h <;>
-    simp [admitRawStream, isCollectionEligible, h]
+  -- Inspect whichever blocking condition holds; each forces a conjunct to false.
+  rcases hBlocked with ⟨hNoPol, hCid⟩ | h | h | h | h <;>
+    simp [admitRawStream, isCollectionEligible, *]
+
+-- Execution-time gating facts checked across lowering, peer-plan validation, and execution.
+-- Models crates/engine/query/src/sagax_bridge/lower.rs build_lowered,
+-- crates/engine/query/src/sagax_bridge/sharing.rs peer_plan_respects_policies,
+-- crates/engine/query/src/sagax_bridge/exec.rs execute_lowered, and
+-- crates/building-blocks/acp-contract/src/session.rs ReadAccessSession.
+structure GatedExecutionCheck where
+  stream : RawStreamCheck
+  -- Whether every scan of the collection in the plan sits directly beneath a valid `AccessGate`.
+  hasValidAccessGate : Bool
+  -- Whether `QueryAccessContext::bind` + `open_session` bound an active `ReadAccessSession`.
+  hasAccessSession : Bool
+
+-- Models `peer_plan_respects_policies` for a single collection scan: an inline-policied
+-- collection requires a valid `AccessGate`, while an unresolved `policy_cid` is rejected even
+-- behind an `AccessGate`.
+def scanRespectsPolicy (c : RawStreamCheck) (hasValidAccessGate : Bool) : Bool :=
+  if c.hasPolicy then
+    hasValidAccessGate
+  else
+    !c.hasPolicyCid
+
+-- Models full fused execution admission: raw stream admitted, plan respects policy,
+-- symmetric gate/session check (`has_access_gate == access.is_some()`), and active session.
+def admitGatedExecution (g : GatedExecutionCheck) : Bool :=
+  admitRawStream g.stream
+    && scanRespectsPolicy g.stream g.hasValidAccessGate
+    && (g.hasValidAccessGate == g.hasAccessSession)
+
+-- Promise: fused execution of an inline-policied collection succeeds only when the plan
+-- carries a valid `AccessGate` and an active `ReadAccessSession` is bound.
+theorem policied_execution_requires_access_gate_and_session (g : GatedExecutionCheck)
+    (hPol : g.stream.hasPolicy = true)
+    (hAdmit : admitGatedExecution g = true) :
+    g.hasValidAccessGate = true ∧ g.hasAccessSession = true := by
+  cases hGate : g.hasValidAccessGate <;> cases hSess : g.hasAccessSession <;>
+    simp [admitGatedExecution, scanRespectsPolicy, hPol, hGate, hSess] at hAdmit ⊢
+
+-- Promise: `scanRespectsPolicy` rejects both an inline-policied scan missing a valid
+-- `AccessGate` and any scan of a collection with an unresolved `policy_cid`.
+theorem scan_policy_rejects_ungated_or_unresolved (c : RawStreamCheck) (hasGate : Bool)
+    (hBad : (c.hasPolicy = true ∧ hasGate = false) ∨
+      (c.hasPolicy = false ∧ c.hasPolicyCid = true)) :
+    scanRespectsPolicy c hasGate = false := by
+  rcases hBad with ⟨hPol, hNoGate⟩ | ⟨hNoPol, hCid⟩ <;>
+    simp [scanRespectsPolicy, *]
 
 -- Transaction context checked before a select may touch global sagax bindings or remembered queries.
 -- Models crates/engine/query/src/runner/query/select.rs and
@@ -550,8 +599,8 @@ structure SelectGate where
 
 -- Whether a select may answer on the fused path at all.
 def mayUseFusedPath (g : SelectGate) : Bool :=
-  -- A selected version may predate the policy its collection's active version binds, so the
-  -- fused path, which makes no access decision, never serves one.
+  -- A selected version may predate the policy its collection's active version binds, so lowering
+  -- against it could omit the active version's `AccessGate`; fused execution never serves one.
   !g.selectsVersion && g.collectionEligible
 
 -- Promise: a request that selects a collection version never answers on the fused path.

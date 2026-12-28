@@ -807,8 +807,9 @@ impl RawDocStream for AutoCommitRawStream {
 }
 
 /// Verify on the snapshot-loaded `collection` that its version matches what
-/// the query was lowered against and that it has no ACP policy, bound policy
-/// CID, view query, chunk parent, or embedded-only flag.
+/// the query was lowered against and that it is eligible for raw `sagax`
+/// execution (no unresolved `policy_cid`, view query, chunk parent, or
+/// embedded-only flag; inline policies are gated via `AccessGate`).
 pub(crate) fn raw_stream_matches(collection: &Collection, expected_version_id: &str) -> bool {
     let schema = collection.schema();
     schema.version_id == expected_version_id

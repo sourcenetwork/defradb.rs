@@ -8,8 +8,9 @@
 //!    `remembered` cache, or P2P plan sharing).
 //! 4. Remembered-query execution and timeout errors propagate immediately rather
 //!    than falling back to re-execute the query from scratch.
-//! 5. P2P compiled-query catalog registration excludes policy-protected, view,
-//!    chunk, and embedded-only collections.
+//! 5. P2P compiled-query catalog registration excludes unresolved `policy_cid`,
+//!    view, chunk, and embedded-only collections, and refuses ungated peer plans
+//!    for inline-policied collections.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -1464,7 +1465,8 @@ fn p2p_compiled_query_catalog_excludes_protected_view_chunk_and_embedded_collect
 
         // Craft a valid plan for the policy-protected collection on a rogue runtime
         // (by stripping policy before lowering) and offer it to the peer inbox:
-        // because PrivateItem's version_id is not registered, it must be refused.
+        // because PrivateItem requires a valid AccessGate in `peer_plan_respects_policies`,
+        // the ungated plan must be refused.
         let mut stripped_private = private.clone();
         stripped_private.policy = None;
         let stripped_arc = Arc::new(stripped_private);
