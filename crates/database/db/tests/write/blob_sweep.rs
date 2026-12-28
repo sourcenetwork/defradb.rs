@@ -13,7 +13,7 @@ use document::{DocID, Document, NormalValue};
 use query::fetcher::{read_blob_bytes, BlobSource};
 use query::mutator::DocMutator;
 use rapidhash::RapidHashSet;
-use storage::corekv::{IterOptions, Iterator as _};
+use storage::corekv::{IterOptions, Iterator as _, Store as _};
 use storage::stores::piece_keys::piece_key;
 use storage::RegolithStore;
 
@@ -292,19 +292,18 @@ fn sweeps_beside_writers_of_the_same_value_lose_nothing() {
 }
 
 async fn stored_pieces(db: &Arc<DB>) -> u64 {
-    let txn = db.new_txn(true).await.unwrap();
-    let raw = txn.datastore().unwrap().root();
+    // Waits for the commit of a stopped sweep to land.
+    db.new_txn(true).await.unwrap().discard().unwrap();
+    let txn = db.store().new_txn(true).await.unwrap();
     let options = IterOptions::new()
         .with_prefix(piece_key(&[]))
         .with_keys_only(true);
-    let mut pieces = raw.iterator(options).await.unwrap();
+    let mut pieces = txn.iterator(options).await.unwrap();
     let mut count = 0;
     while pieces.next().await.unwrap().is_some() {
         count += 1;
     }
     pieces.close().await.unwrap();
-    drop(raw);
-    txn.discard().unwrap();
     count
 }
 

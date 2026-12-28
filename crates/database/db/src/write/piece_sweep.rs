@@ -86,21 +86,16 @@ impl DB {
     pub fn start_piece_sweeps(self: Arc<Self>) -> Option<crate::Background> {
         let every = self.blob_sweep_interval()?;
         let pool = self.pool().cloned();
-        let sweeps = workers::spawn_background(
-            pool.as_ref(),
-            "db::piece_sweep",
-            move || async move {
-                let stopped = workers::every(every, || async {
+        let sweeps =
+            workers::spawn_background(pool.as_ref(), "db::piece_sweep", move || async move {
+                let Err(error) = workers::every(every, || async {
                     if let Err(error) = self.sweep_pieces().await {
                         tracing::warn!(%error, "a sweep of unused Blob pieces failed");
                     }
                 })
                 .await;
-                if let Err(error) = stopped {
-                    tracing::error!(%error, "unused Blob pieces are not swept: no timer could be set");
-                }
-            },
-        );
+                tracing::error!(%error, "unused Blob pieces are not swept: no timer could be set");
+            });
         Some(sweeps.into())
     }
 

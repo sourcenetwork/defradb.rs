@@ -3,7 +3,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use defra_node::Node;
 use identity::{Identity as _, RawIdentity};
-use storage::corekv::{IterOptions, Iterator as _};
+use storage::corekv::{IterOptions, Iterator as _, Store as _};
 
 fn caller() -> identity::Did {
     RawIdentity::from_ed25519(crypto::generate_ed25519().unwrap())
@@ -54,17 +54,14 @@ fn a_written_value_is_its_writers_to_name() {
 }
 
 async fn stored_pieces(node: &Node) -> usize {
-    let txn = node.database().new_txn(true).await.unwrap();
-    let raw = txn.datastore().unwrap().root();
+    let txn = node.database().store().new_txn(true).await.unwrap();
     let options = IterOptions::new().with_prefix(storage::stores::piece_keys::piece_key(&[]));
-    let mut pieces = raw.iterator(options).await.unwrap();
+    let mut pieces = txn.iterator(options).await.unwrap();
     let mut count = 0;
     while pieces.next().await.unwrap().is_some() {
         count += 1;
     }
     pieces.close().await.unwrap();
-    drop(raw);
-    txn.discard().unwrap();
     count
 }
 
