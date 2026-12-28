@@ -1,9 +1,11 @@
 //! Writing a `Blob` value a chunk at a time.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use pieces::{ListRoot, Piece, PieceSizes, PieceWriter, ValueId};
 use query::error::QueryError;
+use storage::stores::piece_holds::PieceHold;
 use storage::stores::piece_store::{PieceStore, COMMIT_BYTES};
 
 /// How much of a chunk is cut at once, so a large chunk is not held as pieces.
@@ -39,10 +41,16 @@ impl BlobWriter {
         let writer = PieceWriter::with_sizes(sizes, VecDeque::new())
             .map_err(|error| crate::error::Error::Query(QueryError::BlobCut(error)))?;
         Ok(Self {
-            store,
+            store: store.for_writer(),
             hold,
             writer,
         })
+    }
+
+    /// Keeps what this writer stored from a sweep. Drop it once a version names
+    /// the value.
+    pub fn pieces_hold(&self) -> Option<Arc<PieceHold>> {
+        self.store.hold()
     }
 
     /// How many bytes of the value this writer took.

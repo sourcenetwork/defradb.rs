@@ -48,7 +48,7 @@ mod write_preparation;
 
 pub use commit_row::CommitRow;
 pub use doc_id::{validate_doc_ids, DocID, DOC_ID_V0, SDN_NAMESPACE_V0};
-pub use document::Document;
+pub use document::{CutHold, Document};
 pub use error::{Error, Result};
 pub use field::{special, Field};
 pub use field_op::FieldOp;

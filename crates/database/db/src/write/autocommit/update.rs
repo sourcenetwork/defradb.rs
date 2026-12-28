@@ -420,6 +420,9 @@ impl AutoCommitMutator {
         for root in attempt.input.cut_roots() {
             current_doc.record_cut(*root);
         }
+        for hold in attempt.input.cut_holds() {
+            current_doc.hold_cut(hold.clone());
+        }
         let has_cut_pieces = modified_fields.iter().any(|field| {
             matches!(
                 current_doc.get(field),

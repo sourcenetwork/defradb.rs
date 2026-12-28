@@ -457,6 +457,18 @@ impl PieceStore {
         PieceError::NotList(cid.to_string()).into()
     }
 
+    /// Holds the list `root` for this writer, and so every piece it names.
+    /// `false` when the list is not stored.
+    pub async fn hold_list(&self, root: ListRoot) -> crate::Result<bool> {
+        let attempt = Box::new(HoldList {
+            key: list_key(&root.to_cid().to_bytes()),
+            hold: self.hold_key(&root.to_cid()),
+        });
+        transact(&self.store, self.retry, None, attempt)
+            .await
+            .map_err(|error| PieceError::Store(error.into_storage()).into())
+    }
+
     /// The list `root` names, refused when it is not stored.
     pub async fn require_list(&self, root: ListRoot) -> crate::Result<PieceList> {
         self.get_list(root)
@@ -770,6 +782,24 @@ struct PutList {
     hold: Option<Vec<u8>>,
     /// The raw keys recording that the list names its pieces.
     uses: Vec<Vec<u8>>,
+}
+
+/// One attempt at holding a list that is stored.
+struct HoldList {
+    key: Vec<u8>,
+    hold: Option<Vec<u8>>,
+}
+
+impl RetryAttemptFn for HoldList {
+    fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+        Box::pin(async move {
+            let stored = txn.has(&self.key).await?;
+            if let Some(hold) = self.hold.as_ref().filter(|_| stored) {
+                txn.set(hold, &[]).await?;
+            }
+            Ok(Box::new(stored) as RetryAttemptValue)
+        })
+    }
 }
 
 /// One commit of empty records.

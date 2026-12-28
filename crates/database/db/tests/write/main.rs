@@ -9,6 +9,7 @@ mod blob_claim;
 mod blob_cut;
 mod blob_fetch;
 mod blob_filter;
+mod blob_hold;
 mod blob_local;
 mod blob_pieces_read;
 mod blob_read;

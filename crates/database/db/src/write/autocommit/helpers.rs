@@ -331,6 +331,7 @@ pub(crate) async fn register_created_doc(
 
     register_block_doc_id_mappings(systemstore, block_result, doc_id_str).await?;
     register_piece_owners(systemstore, doc.cut_roots(), doc_id_str).await?;
+    crate::write::blob_cut::hold_until_commit(systemstore, doc).await?;
     crate::event::arrivals::record(systemstore, collection.resolved_root_id(), doc_id_str)
         .await
         .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
