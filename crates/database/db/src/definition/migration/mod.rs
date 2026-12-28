@@ -11,6 +11,7 @@ pub mod format;
 mod head_sets;
 pub mod helpers;
 mod lenses;
+mod piece_uses;
 mod prepared_path;
 #[cfg(test)]
 mod prepared_path_tests;

@@ -19,6 +19,13 @@ An aborted upload, an update that replaces a value, a merge that loses, and a pu
 
 A sweep of a node holding live values and one aborted upload removes the upload's pieces and none of the pieces the documents name: with two `Recording` documents whose `audio` values are named by their kept versions and an aborted upload of 131072 bytes beside them, `POST /api/v0/pieces/gc` answers 200 `{"removed": 32}`, and a `Range: bytes=0-1023` request over each document answers 206 with the same bytes it answered before the sweep. A piece one kept version still references is kept whatever became of the others: with two `Recording` documents that share a piece and one of them deleted, `POST /api/v0/pieces/gc` answers 200 `{"removed": 0}` and the surviving document answers `Range: bytes=0-1023` with 206, since a delete keeps the deleted document's versions and a piece is collected only once no kept version references it (`defra.piece.shared`). A sweep after a delete therefore removes nothing of the deleted document's value, and the shared piece stays as long as either document still has a kept version naming it: once a purge drops the deleted document's blocks or a prune drops the versions that name them, a sweep removes the pieces and the list that document's value no longer shares with a kept version, unless an active upload or open transaction still holds them (`defra.piece.gc.committed`), in which case they stay until that hold ends.
 
+# `defra.piece.gc.upgrade`: A database an earlier build wrote loses no value to its first sweep
+
+- **Parents:** ["defra.piece.gc"]
+- **Scenarios:** ["piece_uses::values_stored_without_records_stay_until_their_versions_go", "piece_uses::an_encrypted_value_stored_without_records_stays"]
+
+A build before the sweep stored large values without recording which versions name them. The first open by a build with a sweep records it for every value the database holds, before anything can ask for a sweep, so `POST /api/v0/pieces/gc` straight after that open answers 200 `{"removed": 0}` when every value is named by a kept version, and each value goes later as any other does, once no kept version names it. An open that is stopped part way does the whole work again at the next open, and an open after a finished one does none of it. A version whose encryption key the node does not hold counts as naming every value its document has, so such a value may stay longer than it needs to and never goes too early.
+
 # `defra.piece.gc.aborted`: An aborted upload's pieces are removed
 
 - **Parents:** ["defra.piece.gc"]
