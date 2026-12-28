@@ -395,13 +395,13 @@ fn copy_worker_for_competing_rotation(source: &Path, target: &Path) {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_takeover_report")]
 async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided() {
-    rotated_takeover(false).await;
+    Box::pin(rotated_takeover(false)).await;
 }
 
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_hybrid_worker_signing")]
 async fn a_competing_hybrid_rotation_blocks_replay_before_submission() {
-    rotated_takeover(true).await;
+    Box::pin(rotated_takeover(true)).await;
 }
 
 async fn rotated_takeover(competing_rotation: bool) {

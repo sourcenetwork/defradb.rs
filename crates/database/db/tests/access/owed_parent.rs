@@ -268,3 +268,39 @@ fn a_parent_settled_meanwhile_conflicts_the_create() {
     })
     .unwrap();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.acp.create_gate.vera")]
+fn a_refused_gated_create_is_not_read_through_its_commits() {
+    workers::block_on(async {
+        for archive in [false, true] {
+        let library = Library::open().await;
+        library.0.remote.archives.store(true, Ordering::SeqCst);
+        let author = library.owed_author().await;
+        library.0.remote.down.store(true, Ordering::SeqCst);
+        let book = id(&library.book(&author, alice(), None).await, "add_Book");
+        library.0.remote.down.store(false, Ordering::SeqCst);
+        if archive {
+        let deleted = library
+            .run(
+                &format!(r#"delete_Book(docID: "{book}") {{ _docID }}"#),
+                alice(),
+                None,
+            )
+            .await;
+        assert_eq!(id(&deleted, "delete_Book"), book);
+        }
+        library.0.remote.refuse_object(&book);
+        let report = library.0.gate.redrive_owed().await.unwrap();
+        assert_eq!(report.failed, 1, "{report:?}");
+        let query = format!(r#"{{ Book(docID: "{book}") {{ title }} _commits(docID: "{book}") {{ docID fieldName delta }} }}"#);
+        let result = library.0.node.runner.execute(request(&query, Some(alice()))).await;
+        assert!(!result.has_errors(), "{:?}", result.errors);
+        let data = result.data.unwrap();
+        for field in ["Book", "_commits"] {
+            assert_eq!(data[field], serde_json::json!([]), "{field}, archived: {archive}");
+        }
+        }
+    })
+    .unwrap();
+}
