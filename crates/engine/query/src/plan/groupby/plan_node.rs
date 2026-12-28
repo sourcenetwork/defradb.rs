@@ -28,7 +28,7 @@ impl PlanNode for GroupByNode {
         // Buffer all documents from scan (storage order)
         let mut all_docs: Vec<Doc> = Vec::new();
         while self.source.next().await? {
-            all_docs.push(self.source.value().deep_clone());
+            all_docs.push(self.source.take_value());
         }
 
         // Determine group key ordering.
@@ -171,7 +171,7 @@ impl PlanNode for GroupByNode {
         }
 
         // Return the representative document for the current group
-        self.current_doc = self.groups[self.position].1.representative.deep_clone();
+        self.current_doc = std::mem::take(&mut self.groups[self.position].1.representative);
 
         // Populate _group field(s) — one per alias
         let group_docs = &self.groups[self.position].1.docs;
@@ -193,6 +193,10 @@ impl PlanNode for GroupByNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

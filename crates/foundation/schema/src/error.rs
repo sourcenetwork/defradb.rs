@@ -89,6 +89,17 @@ pub enum SchemaError {
     #[error("invalid retention configuration: {0}")]
     InvalidRetention(String),
 
+    #[error("invalid @dagless collection: {0}")]
+    InvalidDagless(String),
+
+    #[error(
+        "collection {collection} is @dagless: it keeps no commit history, which {operation} needs"
+    )]
+    NoHistory {
+        collection: String,
+        operation: &'static str,
+    },
+
     #[error("non-materialized collections are not supported. Collection: {0}")]
     NonMaterializedCollection(String),
 

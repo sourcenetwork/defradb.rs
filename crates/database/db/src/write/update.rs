@@ -90,6 +90,21 @@ pub(crate) async fn write_blocks(
     inputs: Option<&PreparedInputMemo>,
 ) -> query::error::Result<Updated> {
     let collection = target.collection;
+    if collection.schema().is_dagless {
+        if context
+            .encryption()
+            .is_some_and(|config| config.is_enabled())
+        {
+            collection.schema().require_history("field encryption")?;
+        }
+        let written = crate::write::dagless::changed(target.doc_id, heads.max_priority() + 1)?;
+        collection.resolve_update_fields(doc, modified_fields);
+        return Ok(Updated {
+            cid: written.cid,
+            block: written.block,
+            collection_block: None,
+        });
+    }
     let built = build_document_blocks(
         stores.blockstore,
         stores.headstore,
@@ -115,6 +130,7 @@ pub(crate) async fn write_blocks(
         stores.headstore,
         &built,
         context.batch_session(),
+        Some(&db.owed.requests),
     )
     .await
     .map_err(|error| {

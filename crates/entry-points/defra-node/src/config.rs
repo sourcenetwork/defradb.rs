@@ -252,6 +252,10 @@ pub struct PincConfig {
     /// [`defra_pinc::PincEndpointConfig::max_connections`] for how the hubs
     /// share the table and what a refused peer sees.
     pub max_connections: usize,
+    /// The most topics the endpoint tracks at once (`1..=4096`, default 4096).
+    /// This setting is exposed on the Rust embedder (`defra-node`) builder;
+    /// `defradb start` and FFI keep the default ceiling.
+    pub max_topics: usize,
     /// How long a block sync waits for a provider's blocks, Go's
     /// `P2PBlockSyncTimeout`. Defaults to 30 s.
     pub block_sync_timeout: std::time::Duration,
@@ -318,6 +322,7 @@ impl Default for PincConfig {
             secret_key_path: None,
             peer_key: PeerKeySource::default(),
             max_connections: defra_pinc::PincEndpointConfig::DEFAULT_MAX_CONNECTIONS,
+            max_topics: defra_pinc::PincEndpointConfig::DEFAULT_MAX_TOPICS,
             block_sync_timeout: defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT,
             hubs: Vec::new(),
             hub_ca: None,
@@ -380,6 +385,14 @@ pub struct SyncTuning {
     /// released. Default: one minute
     /// ([`db::merge::governance::SWEEP_INTERVAL`]).
     pub governance_sweep_interval: std::time::Duration,
+    /// Whether local document broadcasts also publish on per-document topics
+    /// in addition to collection topics. Embedders that replicate by collection
+    /// only set this to `false` so topic count stays bounded by collection
+    /// count; peers that follow only a document topic (without subscribing to
+    /// its collection) will not receive gossip updates when this is `false`.
+    /// This setting is exposed on the Rust embedder (`defra-node`) builder;
+    /// `defradb start` and FFI keep the default (`true`).
+    pub publish_document_topics: bool,
 }
 
 #[cfg(feature = "p2p")]
@@ -401,6 +414,7 @@ impl Default for SyncTuning {
             gossip_deferral_total_bytes: defaults.gossip_deferral_total_bytes,
             replicator_retry_intervals: None,
             governance_sweep_interval: db::merge::governance::SWEEP_INTERVAL,
+            publish_document_topics: defaults.publish_document_topics,
         }
     }
 }
@@ -419,6 +433,7 @@ impl SyncTuning {
             max_pending_dags: self.max_pending_dags,
             gossip_deferral_peer_bytes: self.gossip_deferral_peer_bytes,
             gossip_deferral_total_bytes: self.gossip_deferral_total_bytes,
+            publish_document_topics: self.publish_document_topics,
             ..Default::default()
         }
     }

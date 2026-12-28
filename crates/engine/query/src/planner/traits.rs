@@ -47,6 +47,16 @@ pub trait PlanNode: MaybeSend {
     /// Only valid after `next()` returns `true`.
     fn value(&self) -> &Doc;
 
+    /// Take the current document, leaving the node without one.
+    ///
+    /// A caller that owns the document renders it and drops it, so the row can
+    /// be handed over instead of copied. After this call `value()` is empty
+    /// until the next `next()`. The default copies, for the nodes whose row
+    /// has another reader.
+    fn take_value(&mut self) -> Doc {
+        self.value().deep_clone()
+    }
+
     /// Close and release resources.
     ///
     /// Called when iteration is complete or on error.

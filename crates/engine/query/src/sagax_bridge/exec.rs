@@ -423,7 +423,8 @@ fn format_top_level_aggregate(
             AggregateType::Average => serde_json::Number::from_f64(*f)
                 .map(JsonValue::Number)
                 .unwrap_or(JsonValue::Null),
-            AggregateType::Sum | AggregateType::Min | AggregateType::Max => {
+            AggregateType::Sum => SumOp::sum_to_json(*f, f.fract() != 0.0),
+            AggregateType::Min | AggregateType::Max => {
                 if f.is_finite()
                     && *f == f.floor()
                     && *f >= (i64::MIN as f64)

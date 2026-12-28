@@ -6,7 +6,7 @@
 
 pub use chunk_split::{hash, split};
 
-pub use config::{chunk_config, chunk_cutter};
+pub use config::{chunk_config, chunk_cutter, verified_cut};
 pub use owner::ChunkOwner;
 pub use user_writes::ensure_admin_changeable;
 

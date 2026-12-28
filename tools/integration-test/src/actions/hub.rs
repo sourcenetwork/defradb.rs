@@ -76,6 +76,9 @@ pub enum HubSignal {
 #[serde(rename_all = "camelCase")]
 pub struct StartCliHub {
     pub name: String,
+    /// Reuse a captured listener address when bringing an unavailable hub back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind: Option<crate::scenario::Text>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -143,7 +146,14 @@ impl Op for StartCliHub {
         };
         let mut command = Command::new(&binary);
         command
-            .args(["hub", "--bind", "127.0.0.1:0", "--no-telemetry"])
+            .args([
+                "hub",
+                "--bind",
+                self.bind
+                    .as_ref()
+                    .map_or("127.0.0.1:0", |bind| bind.as_str()),
+                "--no-telemetry",
+            ])
             .args(["--diagnostics", "127.0.0.1:0"])
             // Text logs go to stderr, so standard output carries the address
             // alone and `diagnostics_url` reads a plain line, whatever
@@ -231,7 +241,7 @@ impl Op for StartCliHub {
         }
         let carrier_lines = printed;
         let address = address.trim();
-        let Some((peer_id, _)) = address.split_once('@') else {
+        let Some((peer_id, listener)) = address.split_once('@') else {
             return Err(Failure::operation(format!(
                 "the hub printed no address: {address:?}"
             )));
@@ -248,6 +258,9 @@ impl Op for StartCliHub {
             };
         hub.stats_url.store(url);
         let mut answer = json!({ "address": address, "peerId": peer_id });
+        if self.bind.is_some() {
+            answer["bind"] = json!(listener);
+        }
         // A hub serving stream carriers answers them too, and a scenario
         // names one (`/addresses/N`). A hub serving none answers what it
         // always did, so an unchanged scenario's expectations still hold.

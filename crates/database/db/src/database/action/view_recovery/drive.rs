@@ -73,8 +73,11 @@ impl Drive for ViewOutcomeDrive {
         TARGET.kind
     }
 
-    fn targets(&self, _db: &DB) -> std::result::Result<Vec<(String, Target)>, String> {
-        Ok(vec![(TARGET.kind.into(), TARGET)])
+    fn targets<'a>(
+        &'a self,
+        _db: &'a DB,
+    ) -> LocalBoxFuture<'a, std::result::Result<Vec<(String, Target)>, String>> {
+        Box::pin(async move { Ok(vec![(TARGET.kind.into(), TARGET)]) })
     }
 
     fn turn<'a>(

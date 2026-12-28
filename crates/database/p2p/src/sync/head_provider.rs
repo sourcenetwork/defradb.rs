@@ -38,6 +38,11 @@ pub trait DocumentHeadProvider: defra_core::thread_bounds::MaybeSendSync {
         Ok(None)
     }
 
+    /// The stable collection ID a schema version belongs to.
+    async fn collection_id_for_version(&self, _version_id: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     /// The documents that sync with `doc_id`, such as a parent's `@chunk` chunks.
     async fn following_doc_ids(&self, _doc_id: &str) -> Result<Vec<String>> {
         Ok(Vec::new())

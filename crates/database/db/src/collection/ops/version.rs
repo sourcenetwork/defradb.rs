@@ -506,6 +506,14 @@ impl crate::database::DB {
                 None,
             )
             .await?;
+            crate::sync_query::refuse_filtered_field_change(&systemstore, &target_schema).await?;
+            crate::sync_query::restart_backfills(
+                &systemstore,
+                &txn.datastore()?,
+                target_schema.resolved_root_id(),
+                Some(&self.owed.requests),
+            )
+            .await?;
 
             // Find and deactivate other versions with the same collection_id
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
@@ -763,6 +771,7 @@ impl crate::database::DB {
             forbidden_collection_ids: self.forbidden_collection_ids.clone(),
             schema_heads: self.schema_heads.clone(),
             vector_codes: self.vector_codes.clone(),
+            requests: self.owed.requests.clone(),
         }
     }
 
@@ -898,6 +907,7 @@ pub(super) struct DeleteVersions {
     forbidden_collection_ids: Arc<HopscotchMap<String, (), RandomState>>,
     schema_heads: Arc<HopscotchMap<String, (Vec<cid::Cid>, u64), RandomState>>,
     vector_codes: Arc<CodeCaches>,
+    requests: crate::owed::Requests,
 }
 
 impl DeleteVersions {
@@ -963,6 +973,15 @@ impl DeleteVersions {
                 .delete(&version_index_key.bytes())
                 .await
                 .map_err(Error::from)?;
+
+            if is_deleting_last_local_version {
+                crate::sync_query::forget_collection(
+                    systemstore,
+                    target_schema.resolved_root_id(),
+                    Some(&self.requests),
+                )
+                .await?;
+            }
 
             // 3. If version was active, delete /collection/name/{name}
             if target_schema.is_active {

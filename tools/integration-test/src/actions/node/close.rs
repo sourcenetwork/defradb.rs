@@ -38,7 +38,22 @@ impl Op for Close {
             state.block_on(vera.stop()).map_err(Failure::operation)?;
             return Ok(json!({}));
         }
-        state.node(self.common.node())?;
+        let node = state.node(self.common.node())?;
+        if let Some(context) = &node.stream_context {
+            // Keep the node alive so StopOnDrop cannot mask a missed shutdown flag.
+            let held = context.node().ok_or_else(|| {
+                Failure::operation("stream context unavailable before shutdown".to_string())
+            })?;
+            state.stop_node(self.common.node(), self.keep_data);
+            let response = state.block_on(held.execute("query { __typename }"));
+            return Ok(json!({
+                "contextUpgrades": context.node().is_some(),
+                "heldShutdown": held.is_shutdown(),
+                "heldData": response.data,
+                "heldError": response.errors.first().map(|error| error.message.as_str()),
+            }));
+        }
+        drop(node);
         state.stop_node(self.common.node(), self.keep_data);
         Ok(json!({}))
     }
