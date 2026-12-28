@@ -989,6 +989,7 @@ impl DB {
     }
 
     /// How often to sweep unused Blob pieces, if the node does so by itself.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn blob_sweep_interval(&self) -> Option<std::time::Duration> {
         self.options
             .blob_sweep_interval

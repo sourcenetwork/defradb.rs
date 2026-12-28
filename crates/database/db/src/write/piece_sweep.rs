@@ -83,6 +83,7 @@ impl DB {
 
     /// Sweeps at the configured interval until the task is stopped; `None`
     /// when none is configured.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn start_piece_sweeps(self: Arc<Self>) -> Option<crate::Background> {
         let every = self.blob_sweep_interval()?;
         let pool = self.pool().cloned();

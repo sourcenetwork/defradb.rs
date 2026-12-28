@@ -798,7 +798,7 @@ impl NodeBuilder {
     }
 
     /// How often the node removes the Blob pieces nobody uses; never when unset
-    /// or zero (`defra.piece.gc.when`).
+    /// or zero, or in a browser (`defra.piece.gc.when`).
     pub fn with_blob_sweep_interval(mut self, every: std::time::Duration) -> Self {
         self.config.blob_sweep_interval = Some(every);
         self
