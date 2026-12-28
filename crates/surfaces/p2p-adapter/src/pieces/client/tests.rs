@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,10 +6,10 @@ use cid::Cid;
 use db::DB;
 use defra_core::{ListRoot, PieceList, RequestContext};
 use p2p::piece_fetch::{End, PieceKey};
-use p2p::rt::time::{sleep, timeout};
+use p2p::rt::time::timeout;
 use p2p::rt::{mpsc, spawn, Task};
 use p2p::transport::PeerId;
-use regolith::sync::SegQueue;
+use regolith::sync::{unbounded, SegQueue, UnboundedReceiver, UnboundedSender};
 use storage::stores::piece_layout::CAP;
 
 use super::fetching::{run, Message, Waiting, Wanted};
@@ -30,7 +29,8 @@ const MIB: usize = 1024 * 1024;
 struct FakeLink {
     peers: Vec<(PeerId, Behaviour)>,
     asked: SegQueue<(PeerId, Want)>,
-    silent: Arc<AtomicUsize>,
+    /// Says `true` when a silent peer is asked and `false` when that request is dropped.
+    silent: UnboundedSender<bool>,
 }
 
 enum Behaviour {
@@ -40,19 +40,19 @@ enum Behaviour {
     Silent,
 }
 
-/// Counts the requests a silent peer is keeping open.
-struct Asking(Arc<AtomicUsize>);
+/// A request a silent peer is keeping open.
+struct Asking(UnboundedSender<bool>);
 
 impl Asking {
-    fn open(count: &Arc<AtomicUsize>) -> Self {
-        count.fetch_add(1, Ordering::SeqCst);
-        Self(Arc::clone(count))
+    fn open(silent: &UnboundedSender<bool>) -> Self {
+        let _ = silent.try_send(true);
+        Self(silent.clone())
     }
 }
 
 impl Drop for Asking {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let _ = self.0.try_send(false);
     }
 }
 
@@ -108,6 +108,7 @@ fn peer(name: &str) -> PeerId {
 struct Reader {
     db: Arc<DB>,
     link: Arc<FakeLink>,
+    silent: UnboundedReceiver<bool>,
     starts: mpsc::Sender<Message>,
     _task: Task<()>,
 }
@@ -118,10 +119,11 @@ async fn reader(sdl: &str, peers: Vec<(PeerId, Behaviour)>) -> Reader {
 
 async fn patient_reader(sdl: &str, peers: Vec<(PeerId, Behaviour)>, patience: Duration) -> Reader {
     let (db, _) = node(sdl).await;
+    let (asking, silent) = unbounded();
     let link = Arc::new(FakeLink {
         peers,
         asked: SegQueue::new(),
-        silent: Arc::default(),
+        silent: asking,
     });
     let dyn_link: Arc<dyn PeerLink> = Arc::clone(&link) as Arc<dyn PeerLink>;
     let (starts, ends) = mpsc::channel(256);
@@ -135,6 +137,7 @@ async fn patient_reader(sdl: &str, peers: Vec<(PeerId, Behaviour)>, patience: Du
     Reader {
         db,
         link,
+        silent,
         starts,
         _task: task,
     }
@@ -278,6 +281,7 @@ async fn a_value_comes_from_a_peer_whole() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.piece.fetch.retry")]
 async fn the_next_peer_is_asked_when_one_refuses() {
     let (harness, created) = served_and_created(SDL).await;
     let root = root_of(&harness, &created).await;
@@ -346,6 +350,7 @@ async fn the_next_peer_is_asked_when_one_is_silent() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.piece.fetch.verify")]
 async fn bad_bytes_are_not_stored_and_that_peer_is_not_asked_again() {
     let (harness, created) = served_and_created(SDL).await;
     let root = root_of(&harness, &created).await;
@@ -530,26 +535,21 @@ async fn a_caller_that_gave_up_frees_its_fetch() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.piece.fetch.cancel")]
 async fn a_caller_that_gave_up_stops_its_fetch_though_nothing_else_happens() {
     let (harness, created) = served_and_created(SDL).await;
     let root = root_of(&harness, &created).await;
     let silent = peer("peer-silent");
     let hour = Duration::from_secs(3600);
     let reader = patient_reader(SDL, vec![(silent.clone(), Behaviour::Silent)], hour).await;
-    let open = Arc::clone(&reader.link.silent);
-    let reaches = |count: usize| {
-        let open = Arc::clone(&open);
-        timeout(PATIENCE * 20, async move {
-            while open.load(Ordering::SeqCst) != count {
-                sleep(Duration::from_millis(5)).await;
-            }
-        })
-    };
+    let next = || timeout(PATIENCE * 20, reader.silent.recv_async());
     let list = list_item(&created.doc_id, created.audio_block, root);
 
     let rx = reader.start(vec![silent], vec![list]).await;
-    reaches(1).await.expect("the silent peer is asked");
+    let asked = next().await.expect("the silent peer is asked");
+    assert_eq!(asked, Some(true));
     drop(rx);
 
-    reaches(0).await.expect("the request is dropped");
+    let dropped = next().await.expect("the request is dropped");
+    assert_eq!(dropped, Some(false));
 }

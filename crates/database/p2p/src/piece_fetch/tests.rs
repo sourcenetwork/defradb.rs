@@ -81,6 +81,7 @@ fn a_read_ends_whole_after_its_last_piece() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.fetch.cancel")]
 fn a_read_sends_no_more_than_its_share() {
     let mut fetches = with_peers(64, 4, &["a", "b"]);
     fetches.start(wants("doc", 0..10));
@@ -93,6 +94,7 @@ fn a_read_sends_no_more_than_its_share() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.fetch.cancel")]
 fn the_node_limit_holds_over_all_reads_and_the_oldest_goes_first() {
     let mut fetches = with_peers(3, 2, &["a"]);
     fetches.start(wants("one", 0..4));
@@ -130,6 +132,7 @@ fn equal_bytes_of_another_document_are_fetched_for_themselves() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.fetch.retry")]
 fn a_failed_piece_goes_to_another_peer_and_ends_when_none_is_left() {
     let mut fetches = with_peers(64, 4, &["a", "b"]);
     let read = fetches.start(wants("doc", 0..1));
@@ -157,6 +160,7 @@ fn a_later_read_may_ask_a_peer_that_failed_before() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.fetch.liar")]
 fn a_peer_that_sent_bad_bytes_is_asked_for_nothing_again() {
     let mut fetches = with_peers(1, 4, &["a", "b"]);
     fetches.start(wants("doc", 0..2));
@@ -204,6 +208,7 @@ fn a_read_without_peers_is_unavailable_even_when_no_slot_is_free() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.fetch.cancel")]
 fn a_cancelled_read_drops_only_what_nobody_else_needs() {
     let mut fetches = with_peers(64, 4, &["a"]);
     let one = fetches.start(wants("doc", 0..2));
@@ -263,6 +268,7 @@ fn a_store_error_ends_every_read_of_the_piece_and_blames_no_peer() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.fetch.holders")]
 fn the_peer_that_delivered_a_piece_of_the_value_is_asked_first() {
     let mut fetches = with_peers(64, 4, &["a", "b"]);
     fetches.start(wants("doc", 0..1));
