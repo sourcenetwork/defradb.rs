@@ -203,14 +203,15 @@ impl From<StoreProfile> for storage::StoreProfile {
 
 /// Document ACP (Access Control Policy) type options.
 ///
-/// - `None`: No document-level access control (default)
-/// - `Local`: Local Zanzibar-based ACP
+/// - `Local`: Local Zanzibar-based ACP (default, as Go's)
+/// - `None`: No document-level access control; a collection under a policy
+///   is refused
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum AcpDocumentType {
-    #[default]
     None,
+    #[default]
     Local,
 }
 
@@ -228,8 +229,8 @@ impl std::str::FromStr for AcpDocumentType {
 
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s.to_lowercase().replace('-', "").as_str() {
-            "none" | "" => Ok(AcpDocumentType::None),
-            "local" => Ok(AcpDocumentType::Local),
+            "none" => Ok(AcpDocumentType::None),
+            "local" | "" => Ok(AcpDocumentType::Local),
             _ => Err(Error::InvalidAcpType(s.to_string())),
         }
     }

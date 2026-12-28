@@ -226,3 +226,23 @@ where Go prints `* Go: <go version> <os>/<arch>` in place of the `* Rust:` line 
 - **Scenarios:** ["node::legacy_rust_config::a_legacy_rust_config_starts_on_pinc"]
 
 The CLI accepts the retired network settings `p2p_addresses`, `pubsub_enabled`, `relay_enabled`, `max_msg_size`, `max_car_size`, `stream_timeout`, `max_p2p_tasks`, `connection_manager_low_water`, `connection_manager_high_water`, `connection_manager_grace_period_ms`, `max_connections_per_peer`, `resource_memory_mib`, `resource_file_descriptors`, `max_streams_per_peer`, `transport`, `iroh_relay_url`, `iroh_relay_mode`, `iroh_relay_urls`, `iroh_discovery`, `iroh_discovery_origin_domain`, `iroh_pkarr_relay_url`, `iroh_relay_server`, `iroh_max_concurrent_multipath_paths`, `iroh_network_secret`, `iroh_public_collections`, `iroh_service_role`, `iroh_replicator` and `iroh_custom_services`. Each warning names its key and what the operator does instead: `p2p_addresses` names `net.pinc_bind_addr` and `net.pinc_bind_port`, `transport` says `pinc is the only transport`, `pubsub_enabled`, `relay_enabled`, `iroh_relay_url`, `iroh_relay_mode` and `iroh_relay_urls` say `set net.pinc_hubs to use a pinc hub`, `iroh_relay_server` says `run defradb hub and set net.pinc_hubs`, and the keys with no equivalent say `pinc has no equivalent setting`. Legacy bind values and `iroh_allowed_peers` are validated and migrated as `defra.cli.config.legacy_rust_net` specifies, including null binds and an empty allowlist. The node keeps current settings in the file, including `p2p_disabled`. With no pinc bind address configured it listens on loopback.
+
+# `defra.cli.document_acp`: `defradb start` runs document access control unless told not to
+
+- **Parents:** ["defra"]
+
+`acp.document_type` (`--document-acp-type`, `DEFRA_ACP_DOCUMENT_TYPE`) says whether a node started with `defradb start` runs document access control: `local` (the default) or `none`. An empty value is the default. Go's `defradb start` has the same flag and also defaults to `local`; Go has no `none`.
+
+# `defra.cli.document_acp.default`: Document access control is on by default
+
+- **Parents:** ["defra.cli.document_acp"]
+- **Scenarios:** ["acp::dac::server_default::a_node_started_with_no_flag_protects_a_policy_collection", "acp::dac::server_default::a_collection_without_a_policy_is_open_on_a_node_started_with_no_flag"]
+
+A node started with no `--document-acp-type` and no `acp.document_type` runs document access control, as `--document-acp-type local` does: a collection added with `@policy` is protected by its policy, so a document an identity creates in it is invisible to another identity until that identity is granted access. A collection added without `@policy` behaves as on a node without document access control: every caller, anonymous or not, creates, reads, updates and deletes its documents.
+
+# `defra.cli.document_acp.none`: A node without document access control refuses a collection under a policy
+
+- **Parents:** ["defra.cli.document_acp"]
+- **Scenarios:** ["acp::dac::server_default::a_node_started_without_document_acp_refuses_a_policy_collection"]
+
+A node started with `--document-acp-type none` (or `acp.document_type: none`) runs no document access control. Adding a collection with `@policy` to it is refused and nothing is added: `collection <name> names a policy, but this node runs without document access control (--document-acp-type none); start it with --document-acp-type local to add a collection under a policy`. A collection without `@policy` is added and used as on any node.

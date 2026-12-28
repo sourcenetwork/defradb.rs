@@ -688,8 +688,9 @@ pub struct AcpConfig {
 
     /// Document ACP type.
     ///
-    /// - `none`: No document-level access control (default)
-    /// - `local`: Local Zanzibar-based access control
+    /// - `local`: Local Zanzibar-based access control (default, as Go's)
+    /// - `none`: No document-level access control; a collection under a
+    ///   policy is refused
     pub document_type: AcpDocumentType,
 
     /// Stamp every document under a policy the node finalizes whenever it
@@ -703,7 +704,7 @@ impl Default for AcpConfig {
         Self {
             node_enable: false,
             node_owner: None,
-            document_type: AcpDocumentType::None,
+            document_type: AcpDocumentType::Local,
             auto_finalize: false,
         }
     }

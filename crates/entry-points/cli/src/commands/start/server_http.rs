@@ -154,7 +154,7 @@ impl Node {
         if config.acp.document_type != AcpDocumentType::None {
             info!("Document ACP HTTP endpoints enabled");
         } else {
-            info!("Document ACP disabled (use --document-acp-type to enable)");
+            info!("Document ACP disabled (--document-acp-type none): a collection under a policy is refused");
         }
         info!("Schema, view, dump, encrypted index, backup and block HTTP endpoints enabled");
 

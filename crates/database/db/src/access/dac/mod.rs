@@ -70,6 +70,13 @@ where
         let _ = self.dac_policies.set(policies);
     }
 
+    /// Run this node without document ACP on purpose: a collection added
+    /// under a policy is refused, naming `--document-acp-type`, rather than
+    /// added without its policy.
+    pub fn refuse_policy_collections(&self) {
+        let _ = self.refuses_policies.set(());
+    }
+
     /// The node's DAC policies; `None` when it runs without document ACP.
     pub fn dac_policies(&self) -> Option<&Arc<DacPolicies>> {
         self.dac_policies.get()

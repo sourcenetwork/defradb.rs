@@ -125,6 +125,7 @@ mod dac {
     mod register_and_update;
     mod relation_filters;
     mod relation_objects;
+    mod server_default;
     mod documents {
         mod anonymous;
         mod common;

@@ -98,7 +98,8 @@ pub struct Cli {
     #[arg(long = "node-acp-enable", global = true, env = "DEFRA_ACP_NODE_ENABLE", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = bool_value_parser())]
     pub acp_node_enable: Option<bool>,
 
-    /// Document ACP type. Options are none or local
+    /// Document ACP type: local (the default) or none. A node started with
+    /// none refuses a collection under a policy
     #[arg(
         long = "document-acp-type",
         global = true,

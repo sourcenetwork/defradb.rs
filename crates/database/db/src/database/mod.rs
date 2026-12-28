@@ -378,6 +378,10 @@ where
     /// The node's DAC policies, where `@policy` directives are checked when a
     /// collection is added. Unset, the node runs without document ACP.
     pub(crate) dac_policies: regolith::sync::OnceCell<Arc<crate::access::dac::DacPolicies>>,
+    /// Set when the node was started without document ACP on purpose
+    /// (`defradb start --document-acp-type none`): a collection added under
+    /// a policy is then refused rather than added without one.
+    pub(crate) refuses_policies: regolith::sync::OnceCell<()>,
     /// Collections an app has claimed and the validator governing their
     /// replicated composites. Set once, before replication starts.
     ///
@@ -471,6 +475,7 @@ where
             nac_manager: regolith::sync::OnceCell::new(),
             node_access_writes: regolith::sync::OnceCell::new(),
             dac_policies: regolith::sync::OnceCell::new(),
+            refuses_policies: regolith::sync::OnceCell::new(),
             merge_governance: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),
@@ -553,6 +558,7 @@ where
             nac_manager: regolith::sync::OnceCell::new(),
             node_access_writes: regolith::sync::OnceCell::new(),
             dac_policies: regolith::sync::OnceCell::new(),
+            refuses_policies: regolith::sync::OnceCell::new(),
             merge_governance: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),

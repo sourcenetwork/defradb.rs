@@ -81,7 +81,6 @@ fn node(name: &str) -> Actions {
         node_identity_seed: Some(seed_of(name)),
         network: true,
         database_dir: Some(String::new()),
-        start_args: vec![Text::from("--document-acp-type"), Text::from("local")],
         common: on(name),
         ..Default::default()
     }

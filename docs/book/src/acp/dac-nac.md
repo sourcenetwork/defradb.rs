@@ -6,8 +6,9 @@ The `DocumentACP` trait ([`crates/engine/acp/src/dac.rs`](https://github.com/sou
 register a document's owner, check access, add and remove relationships. Implementations:
 
 - **Zanzibar-backed local ACP** (`ZanzibarDocumentACP`, `--document-acp-type local`):
-  tuples in the local store, evaluated by the engine above. `defradb start` runs with
-  `none`, no document ACP, unless told otherwise (`AcpDocumentType::None`).
+  tuples in the local store, evaluated by the engine above. `defradb start` runs it
+  unless started with `--document-acp-type none`, which refuses a collection under a
+  policy (`defra.cli.document_acp`).
 - An in-memory variant for tests (`LocalDocumentACP` over `MemoryAcpStore`).
 
 The contract every implementation honours:

@@ -89,7 +89,19 @@ where
         collections: &[CollectionVersion],
     ) -> std::result::Result<(), AddCollectionError> {
         if self.dac_policies().is_none() {
-            return Ok(());
+            let refused = self
+                .refuses_policies
+                .get()
+                .and_then(|()| collections.iter().find(|c| c.policy.is_some()));
+            return match refused {
+                Some(collection) => Err(AddCollectionError::Policy(format!(
+                    "collection {} names a policy, but this node runs without document access \
+                     control (--document-acp-type none); start it with --document-acp-type \
+                     local to add a collection under a policy",
+                    collection.name
+                ))),
+                None => Ok(()),
+            };
         }
         for policy in collections.iter().filter_map(|c| c.policy.as_ref()) {
             self.validate_resource_interface(&policy.id, &policy.resource_name)
