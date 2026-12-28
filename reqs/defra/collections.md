@@ -12,6 +12,13 @@ Adding an SDL type (empty, with scalar fields, with inline arrays, several types
 
 `@default(<kind>: value)` on a scalar field records the default in the collection definition. A value of the wrong kind fails with `default value is invalid. Field: active, Expected: Boolean, Actual: Int, Value: 10`; no argument fails with `default value must specify one argument. Field: name`; an unknown argument fails with `Unknown argument "bool" on directive "@default"`; a default on a relation or list fails with `default value is not allowed for this field type. Name: friend, Type: User` / `Type: List`.
 
+# `defra.collection_version.define.datetime_default`: DateTime defaults preserve the instant
+
+- **Parents:** ["go.collection_version.define"]
+- **Scenarios:** ["collection_version::datetime_default::offset_defaults_preserve_the_instant"]
+
+The collection definition reports an RFC 3339 `DateTime` default in UTC (`Z`), preserving the instant and all significant fractional digits up to nanoseconds. It omits trailing fractional zeros and the decimal point for whole seconds. For example, `2024-01-01T00:30:00+02:00` becomes `2023-12-31T22:30:00Z`.
+
 # `go.collection_version.define.crdt_types`: `@crdt` counter types in SDL
 
 - **Parents:** ["go.collection_version.define"]
