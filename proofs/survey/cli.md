@@ -32,7 +32,10 @@ The two behaviors a reviewer might flag are not owned here:
   (`Replicator_DESIGN.md`), abstracting `push_existing_docs`.
 
 ## Verdict
-**Plumbing — not model-worthy.** The CLI crate is glue: argument parsing,
+**Plumbing, except the client endpoint check.** `validate_endpoint`, which keeps
+an identity-bearing request off any scheme but HTTP and HTTPS, is modeled by
+the Client endpoint family (`ClientEndpoint.tla`, `ClientEndpoint.lean`). The
+rest of the CLI crate is glue: argument parsing,
 config, and adapter wiring. All correctness-bearing protocol logic (DAG sync,
 replication, ACP gating, merge convergence) lives in `db_merge` / `p2p` / `acp`
 and is already modeled or surveyed under those crates. Integration tests

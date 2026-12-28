@@ -92,6 +92,7 @@ pub(crate) async fn read(
         .get_collection(&options.collection)
         .await?
         .ok_or_else(|| Error::CollectionNotFound(options.collection.clone()))?;
+    collection.schema().require_history("_documentUpdates")?;
     let root = collection.resolved_root_id();
     let store = txn.systemstore()?;
     let head = stored_head(&store, root).await?;

@@ -164,12 +164,19 @@ pub(super) enum SettleError {
     /// marker is never parked for a lookup. A `Refused` record is staged
     /// again first, so a later staged-only pass retries it.
     Lookup(Error),
+    /// What the registration follows is not settled yet (`held.rs`):
+    /// nothing was submitted. `sendable` when another pass may settle that;
+    /// otherwise what settles it wakes the drainer.
+    Held { error: Error, sendable: bool },
 }
 
 impl SettleError {
     pub(super) fn into_error(self) -> Error {
         match self {
-            Self::Provider(error) | Self::Cleanup(error) | Self::Lookup(error) => error,
+            Self::Provider(error)
+            | Self::Cleanup(error)
+            | Self::Lookup(error)
+            | Self::Held { error, .. } => error,
         }
     }
 }
@@ -203,26 +210,68 @@ impl ExternalDocumentAcp {
         owed: &PendingRegistration,
         also: Option<&str>,
     ) -> std::result::Result<(), SettleError> {
-        if let Some(held) = self.pending_cleanup_held(owed) {
-            return self.finish_accepted_cleanup(owed, held).await;
-        }
-        if owed.create_refused() {
-            return self.parked_create_outcome(owed).await;
-        }
-        self.register_and_clear(owed, also).await
+        self.settle_counted(owed, also, &mut 0).await
     }
 
-    async fn register_and_clear(
+    /// [`Self::settle_outcome`], adding to `settled` every registration it
+    /// settled: `owed`, and those it follows, also when `owed` then fails.
+    pub(super) async fn settle_counted(
+        &self,
+        owed: &PendingRegistration,
+        also: Option<&str>,
+        settled: &mut u64,
+    ) -> std::result::Result<(), SettleError> {
+        if let Some(outcome) = self.settled_already(owed).await {
+            *settled += u64::from(outcome.is_ok());
+            return outcome;
+        }
+        let registered = self.held_by_provider(owed).await?;
+        if !registered {
+            self.settle_awaited(owed, settled).await?;
+        }
+        self.send_and_clear(owed, also, registered).await?;
+        *settled += 1;
+        Ok(())
+    }
+
+    /// [`Self::settle_outcome`] of a registration that follows nothing owed
+    /// any more.
+    pub(super) async fn settle_ready(
         &self,
         owed: &PendingRegistration,
         also: Option<&str>,
     ) -> std::result::Result<(), SettleError> {
-        let registered = match self
+        if let Some(outcome) = self.settled_already(owed).await {
+            return outcome;
+        }
+        let registered = self.held_by_provider(owed).await?;
+        self.send_and_clear(owed, also, registered).await
+    }
+
+    /// What `owed` comes to when it is not sent any more.
+    async fn settled_already(
+        &self,
+        owed: &PendingRegistration,
+    ) -> Option<std::result::Result<(), SettleError>> {
+        if let Some(held) = self.pending_cleanup_held(owed) {
+            return Some(self.finish_accepted_cleanup(owed, held).await);
+        }
+        if owed.create_refused() {
+            return Some(self.parked_create_outcome(owed).await);
+        }
+        None
+    }
+
+    async fn held_by_provider(
+        &self,
+        owed: &PendingRegistration,
+    ) -> std::result::Result<bool, SettleError> {
+        match self
             .provider
             .is_doc_registered(&owed.policy_id, &owed.resource_name, &owed.doc_id)
             .await
         {
-            Ok(registered) => registered,
+            Ok(registered) => Ok(registered),
             Err(error)
                 if !matches!(error, Error::ProviderUnavailable(_))
                     && is_error_retryable_for_registration(&error) =>
@@ -230,15 +279,23 @@ impl ExternalDocumentAcp {
                 self.restage_refused(owed)
                     .await
                     .map_err(SettleError::Lookup)?;
-                return Err(SettleError::Lookup(error));
+                Err(SettleError::Lookup(error))
             }
             Err(error) => {
                 self.note_failure(owed, &error)
                     .await
                     .map_err(SettleError::Provider)?;
-                return Err(SettleError::Provider(error));
+                Err(SettleError::Provider(error))
             }
-        };
+        }
+    }
+
+    async fn send_and_clear(
+        &self,
+        owed: &PendingRegistration,
+        also: Option<&str>,
+        registered: bool,
+    ) -> std::result::Result<(), SettleError> {
         let submitted = async {
             let held = registered
                 || match owed.submit(self.registrar(owed, also)?.as_ref()).await {
@@ -319,7 +376,7 @@ impl ExternalDocumentAcp {
         let _ = self
             .rewrite(owed, |record| {
                 if record == owed && !record.create_refused && record.state != OwedState::Staged {
-                    record.state = OwedState::Staged;
+                    record.restage();
                 }
             })
             .await?;
@@ -362,6 +419,10 @@ impl ExternalDocumentAcp {
         let ours = !held || self.owned_by_creator(owed).await?;
         self.clear(owed, ours).await?;
         self.object_changed(&owed.policy_id, &owed.resource_name, &owed.doc_id);
+        // No pass was going to come back for what follows a parked one.
+        if owed.state != OwedState::Staged {
+            self.wake.wake_now();
+        }
         Ok(())
     }
 
@@ -584,7 +645,7 @@ impl ExternalDocumentAcp {
         }
         self.rewrite(owed, |record: &mut PendingRegistration| {
             if *record == *owed {
-                record.state = OwedState::Staged;
+                record.restage();
             }
         })
         .await?;
@@ -989,6 +1050,8 @@ mod tests {
         sent: regolith::sync::SegQueue<Vec<crate::DerivedRelationship>>,
         /// Whether the provider holds the object, registered by someone else.
         holds: std::sync::atomic::AtomicBool,
+        /// Whether asking if the provider holds the object fails.
+        lookup_fails: std::sync::atomic::AtomicBool,
         /// Who the provider names as the object's owner.
         owner: regolith::sync::Atom<Option<Did>>,
     }
@@ -1022,6 +1085,9 @@ mod tests {
         }
 
         async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> Result<bool> {
+            if self.lookup_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Storage("lookup failed transiently".into()));
+            }
             Ok(self.holds.load(std::sync::atomic::Ordering::SeqCst))
         }
 
@@ -1192,6 +1258,100 @@ mod tests {
             provider.owner.store(Some(creator));
             assert!(gate.refused_create_landed(&refused).await.unwrap());
             assert_eq!(gate.owed("policy", "users", "bae-1").await.unwrap(), None);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn fresh_authority_cannot_reopen_a_final_create_refusal() {
+        workers::block_on(async {
+            let provider = Arc::new(Gating::default());
+            let gate = ExternalDocumentAcp::new(
+                provider.clone(),
+                Arc::new(RegolithStore::in_memory().unwrap()),
+            );
+            let creator = Did::new("did:key:creator").unwrap();
+            let mut owed = PendingRegistration::new(creator.clone(), "policy", "users", "bae-1")
+                .gated(true)
+                .with_local_create(1)
+                .with_authority(Ok(OwedAuthority::NodeKey), false);
+            owed.refuse_create("collection denied create".into());
+            record(&gate, &owed).await;
+            let entry = crate::outbox::OwedRef::Registration {
+                policy_id: "policy".into(),
+                resource: "users".into(),
+                object: "bae-1".into(),
+            };
+            gate.reauthorize_owed(&creator, &entry).await.unwrap();
+            let pending = gate
+                .owed("policy", "users", "bae-1")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(pending.needs_create_cleanup());
+            assert!(provider.take_sent().is_empty());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_refused_gated_document_stays_hidden_while_it_is_sent_again() {
+        workers::block_on(async {
+            for reauthorized in [false, true] {
+                let provider = Arc::new(Gating::default());
+                provider
+                    .lookup_fails
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let gate = ExternalDocumentAcp::new(
+                    provider.clone(),
+                    Arc::new(RegolithStore::in_memory().unwrap()),
+                );
+                let creator = Did::new("did:key:creator").unwrap();
+                let mut owed =
+                    PendingRegistration::new(creator.clone(), "policy", "users", "bae-1")
+                        .with_relationships(derived())
+                        .gated(true)
+                        .with_local_create(1)
+                        .with_authority(Ok(OwedAuthority::NodeKey), false);
+                owed.state = OwedState::Refused {
+                    reason: "relation not found".into(),
+                };
+                record(&gate, &owed).await;
+                if reauthorized {
+                    let entry = crate::outbox::OwedRef::Registration {
+                        policy_id: "policy".into(),
+                        resource: "users".into(),
+                        object: "bae-1".into(),
+                    };
+                    let _ = gate.reauthorize_owed(&creator, &entry).await;
+                } else {
+                    assert!(gate
+                        .settle_if_owed("policy", "users", "bae-1")
+                        .await
+                        .is_err());
+                }
+                let staged = gate
+                    .owed("policy", "users", "bae-1")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(staged.state, OwedState::Staged, "{reauthorized}");
+                assert!(!staged.vouches());
+                assert!(provider.take_sent().is_empty());
+                assert!(
+                    !gate
+                        .check_doc_access(
+                            &Identity::Authenticated(creator),
+                            DocumentPermission::Read,
+                            "policy",
+                            "users",
+                            "bae-1",
+                        )
+                        .await
+                        .unwrap(),
+                    "reauthorized: {reauthorized}"
+                );
+            }
         })
         .unwrap()
     }
