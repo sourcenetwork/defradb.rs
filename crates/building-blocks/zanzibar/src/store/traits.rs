@@ -171,6 +171,20 @@ pub trait ZanzibarStore: MaybeSendSync {
         // it cannot protect.
         Err(crate::Error::DecidingScanOutsideTransaction)
     }
+
+    /// Whether `object_id` of `resource` awaits its owner: the object exists
+    /// with no owner yet, and the owner it will have is on its way, so until
+    /// it lands nobody acts on the object and its missing owner opens
+    /// nothing. Only a store an application writes such a record into holds
+    /// one; every other store answers that no object awaits.
+    async fn awaits_owner(
+        &self,
+        _policy_id: &str,
+        _resource: &str,
+        _object_id: &str,
+    ) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Owns commit/discard for a standalone authorization operation. Dropping the

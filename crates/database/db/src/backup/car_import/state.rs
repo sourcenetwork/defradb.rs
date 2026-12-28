@@ -802,6 +802,26 @@ async fn activate_unserved(
                             let owner =
                                 crate::backup::activated_collection_key(collection_id);
                             systemstore.set(&owner, version_id.as_bytes()).await?;
+                            // A `@branchable` collection with a policy is an
+                            // object of its own, whose owner the file holds
+                            // after its blocks: it awaits that owner from the
+                            // write that creates it
+                            // (`defra.backup.car.import.access_control`).
+                            let awaits = version.is_branchable && local_acp(&database);
+                            if let (true, Some(policy)) = (awaits, &version.policy) {
+                                let awaiting = super::awaited::Awaiting {
+                                    policy_id: policy.id.clone(),
+                                    resource: policy.resource_name.clone(),
+                                    object_id: collection_id.clone(),
+                                };
+                                super::awaited::write(
+                                    txn.acpstore()?,
+                                    &systemstore,
+                                    &header,
+                                    std::slice::from_ref(&awaiting),
+                                )
+                                .await?;
+                            }
                             Ok(true)
                         }
                     }

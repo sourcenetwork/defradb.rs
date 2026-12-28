@@ -1,12 +1,14 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use super::file::refuse_go;
 use super::files::{identities, plain};
-use crate::actions::DeleteNACActorRelationship;
+use crate::actions::{DeleteNACActorRelationship, Request};
 use crate::clients::{CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
-use db::backup::{ImportReport, SkippedRelationship};
+use car::{ArchiveReader, Event, ReaderOptions, Record, StateRecord};
+use db::backup::{BackupUpload, ImportReport, SkippedRelationship, UPLOAD_FRAMES};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use testo::prelude::*;
@@ -14,6 +16,10 @@ use testo::prelude::*;
 /// How many bytes the in-process client pushes at once when the action
 /// names no `piece`.
 const PIECE: usize = 1 << 20;
+
+/// How long the import may take to apply one frame the in-process client
+/// pushed a frame at a time.
+const FRAME_LIMIT: Duration = Duration::from_secs(30);
 
 /// The `backup.import` op: a block backup the test kept under `file`
 /// imported into the node, answered with the import's report: `{}`, or the
@@ -64,6 +70,19 @@ pub struct ImportBackup {
     /// permission taken away while the import runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoke_after_first_piece: Option<DeleteNACActorRelationship>,
+    /// The in-process client pushes the file a frame at a time, as its seek
+    /// table cuts it, and after each frame from the first holding a document
+    /// record on (the collections are served from there), once the import
+    /// has applied it, runs this request: what an identity reads while the
+    /// import is under way (`defra.backup.car.import.access_control`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub between_frames: Option<Box<Request>>,
+    /// The in-process client pushes the frames before the first that holds a
+    /// relationship record, then stops the upload before the file ended, as
+    /// a caller whose connection broke does, and waits for the import to
+    /// settle: the action answers `{"stopped": true}`.
+    #[serde(default)]
+    pub stop_before_relationships: bool,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -79,6 +98,13 @@ impl Op for ImportBackup {
 
     fn expected_error(&self) -> Option<&str> {
         self.expected_error.as_ref().map(Text::as_str)
+    }
+
+    fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
+        match self.between_frames.is_some() || self.stop_before_relationships {
+            true => self.run_framed(state),
+            false => self.run(state),
+        }
     }
 
     fn run(&self, state: &State) -> crate::Result<Value> {
@@ -134,6 +160,51 @@ impl Action for ImportBackup {
 }
 
 impl ImportBackup {
+    /// The file pushed a frame at a time, each applied before the next is
+    /// sent: `between_frames` runs after each, and `stop_before_relationships`
+    /// stops the upload at the first frame holding a relationship record.
+    fn run_framed(&self, state: &mut State) -> crate::Result<Value> {
+        if !self.files.is_empty() || self.piece.is_some() {
+            return Err(Failure::unsupported(
+                "backup.import betweenFrames or stopBeforeRelationships: one file, cut by its frames",
+            ));
+        }
+        let identity = self.common.client_identity(Self::name())?;
+        let path = self.path(state)?;
+        let keys = identities(state, self.identity.as_deref(), self.passphrase.as_deref())?;
+        let bytes = plain(&path, keys, false)?;
+        let frames = frames(&bytes)?;
+        let node = state.node_on(self.common.node())?;
+        let scope = state.scope_as(None, identity);
+        let mut upload = state
+            .block_on(scope.scoped(&node).import_backup())
+            .map_err(|e| Failure::operation(e.to_string()))?;
+        for frame in frames {
+            if self.stop_before_relationships && frame.relationship {
+                state.block_on(stop(upload))?;
+                return Ok(json!({ "stopped": true }));
+            }
+            if let Err(failure) = state.block_on(applied(&mut upload, frame.bytes)) {
+                return self.whole(Err(failure));
+            }
+            if let (Some(request), true) = (&self.between_frames, frame.body) {
+                request.execute(state);
+            }
+        }
+        if self.stop_before_relationships {
+            return Err(Failure::operation(
+                "backup.import stopBeforeRelationships: the file holds no relationship record"
+                    .to_owned(),
+            ));
+        }
+        self.whole(
+            state
+                .block_on(upload.finish())
+                .map_err(|e| Failure::operation(e.to_string()))
+                .and_then(|report| answer(&report)),
+        )
+    }
+
     /// The chain's files imported in order, each into the node, answered with
     /// their reports added together.
     fn run_chain(&self, state: &State) -> crate::Result<Value> {
@@ -203,8 +274,13 @@ impl ImportBackup {
     /// Only the in-process client chooses how the file is cut up, and
     /// revokes a permission while it pushes.
     fn refuse_piece(&self) -> crate::Result<()> {
-        match (self.piece, &self.revoke_after_first_piece) {
-            (None, None) => Ok(()),
+        match (
+            self.piece,
+            &self.revoke_after_first_piece,
+            &self.between_frames,
+            self.stop_before_relationships,
+        ) {
+            (None, None, None, false) => Ok(()),
             _ => Err(Failure::unsupported(
                 "backup.import piece: only the in-process client pushes the file itself",
             )),
@@ -310,6 +386,110 @@ impl CliRun for ImportBackup {
 fn answer(report: &ImportReport) -> crate::Result<Value> {
     serde_json::to_value(report)
         .map_err(|e| Failure::operation(format!("the import's report does not serialize: {e}")))
+}
+
+/// One frame of a backup file, as its seek table cuts it, or the bytes after
+/// the last frame (the seek table itself).
+struct Frame<'file> {
+    bytes: &'file [u8],
+    /// It holds a relationship record.
+    relationship: bool,
+    /// It holds a document record, or a frame before it did.
+    body: bool,
+}
+
+/// `bytes` cut into their frames, by the seek table at the file's end, then
+/// the table's own bytes.
+fn frames(bytes: &[u8]) -> crate::Result<Vec<Frame<'_>>> {
+    let refused = |e: car::Error| Failure::operation(format!("backup frames: {e}"));
+    let mut whole = ArchiveReader::new(ReaderOptions::default()).map_err(refused)?;
+    events(&mut whole, bytes).map_err(refused)?;
+    whole.end();
+    while whole.next_event().map_err(refused)?.is_some() {}
+    let entries = whole
+        .seek_table()
+        .map(|table| table.entries().to_vec())
+        .ok_or_else(|| {
+            Failure::operation("backup frames: the file has no seek table".to_owned())
+        })?;
+    // A second reader, fed a frame at a time, tells what each frame holds.
+    let mut reader = ArchiveReader::new(ReaderOptions::default()).map_err(refused)?;
+    let mut frames = Vec::with_capacity(entries.len() + 1);
+    let mut at = 0usize;
+    let mut body = false;
+    for entry in entries {
+        let end = at + entry.compressed as usize;
+        let frame = bytes.get(at..end).ok_or_else(|| {
+            Failure::operation("backup frames: a frame runs past the file".to_owned())
+        })?;
+        let events = events(&mut reader, frame).map_err(refused)?;
+        let relationship = events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Record(Record::State(StateRecord::Relationship(_)))
+            )
+        });
+        body |= events
+            .iter()
+            .any(|event| matches!(event, Event::Record(Record::Doc(_))));
+        frames.push(Frame {
+            bytes: frame,
+            relationship,
+            body,
+        });
+        at = end;
+    }
+    frames.push(Frame {
+        bytes: &bytes[at..],
+        relationship: false,
+        body,
+    });
+    Ok(frames)
+}
+
+/// The events `reader` gives for `bytes`, fed as it has room.
+fn events(reader: &mut ArchiveReader, mut bytes: &[u8]) -> car::Result<Vec<Event>> {
+    let mut events = Vec::new();
+    while !bytes.is_empty() {
+        let (now, later) = bytes.split_at(reader.input_room().clamp(1, bytes.len()));
+        reader.feed(now)?;
+        while let Some(event) = reader.next_event()? {
+            events.push(event);
+        }
+        bytes = later;
+    }
+    Ok(events)
+}
+
+/// Pushes `frame`, then waits until the import has applied it. The import
+/// reads its chunks one after another and applies each before it reads the
+/// next, and a push waits while [`UPLOAD_FRAMES`] chunks are unread: once
+/// `UPLOAD_FRAMES + 1` empty chunks have followed the frame in, the import
+/// has read the first of them, so it is done with the frame. The wait is
+/// bounded by [`FRAME_LIMIT`].
+async fn applied(upload: &mut BackupUpload, frame: &[u8]) -> crate::Result<()> {
+    let pushed = workers::timeout(FRAME_LIMIT, async {
+        upload.push(frame.to_vec()).await?;
+        for _ in 0..=UPLOAD_FRAMES {
+            upload.push(Vec::new()).await?;
+        }
+        Ok::<_, db::Error>(())
+    })
+    .await
+    .map_err(|_| {
+        Failure::operation(format!(
+            "the import did not apply a frame within {FRAME_LIMIT:?}"
+        ))
+    })?;
+    pushed.map_err(|e| Failure::operation(e.to_string()))
+}
+
+/// Stops `upload` before its file ended and waits, within [`FRAME_LIMIT`],
+/// for the import to settle what its whole records held.
+async fn stop(upload: BackupUpload) -> crate::Result<()> {
+    workers::timeout(FRAME_LIMIT, upload.stop())
+        .await
+        .map_err(|_| Failure::operation(format!("the import did not stop within {FRAME_LIMIT:?}")))
 }
 
 /// The report the CLI printed: a `Skipped <count> relationship(s) …` line,

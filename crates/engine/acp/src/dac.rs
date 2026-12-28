@@ -25,9 +25,12 @@ pub enum DocumentRegistration {
     /// the provider exposes that state, or, on a Vera provider, its signed
     /// first block states that it has no owner ([`crate::unowned`]).
     Public,
-    /// A Vera provider holds no registration for the object and nothing
-    /// states that it has no owner: its creator's registration may still be
-    /// on its way. Nobody reads it and no merge takes it until then.
+    /// The object has no owner yet and its owner is on its way: on a Vera
+    /// provider, nothing states that it has no owner and its creator's
+    /// registration may still be arriving; on local document ACP, a backup
+    /// import created it and has not stored the file's relationships yet
+    /// (`defra.backup.car.import.access_control`). Nobody reads it until
+    /// then, and on a Vera provider no merge takes it either.
     Awaited,
     /// The object is archived, its policy retired, or absence is private.
     Closed,

@@ -116,6 +116,12 @@ struct Span {
     /// through the same handler, judged by no document access control
     /// (`defra.backup.car.import.admin`).
     created: bool,
+    /// The node had not merged the document's genesis when its record came:
+    /// this run commits it, so a document of a collection with a policy
+    /// awaits its owner from before that commit until the file's
+    /// relationships are stored ([`super::awaited`]). A document an earlier
+    /// run or an earlier file of the chain committed keeps what it has.
+    fresh: bool,
     /// Where the span is in the file, before every later span.
     place: u64,
 }
@@ -227,6 +233,9 @@ pub(super) struct Restore {
     /// Marks of what this backup created, and the pending marks of the
     /// blocks held, waiting for that write.
     marks: Vec<Vec<u8>>,
+    /// The documents this run creates that await their owner, waiting for
+    /// that write: written before any of them merges ([`super::awaited`]).
+    awaiting: Vec<super::awaited::Awaiting>,
     span: Option<Span>,
     /// Documents whose span ended, to merge when their batch settles.
     pending: Vec<Span>,
@@ -311,6 +320,7 @@ impl Restore {
             keys: Vec::new(),
             put_bytes: 0,
             marks: Vec::new(),
+            awaiting: Vec::new(),
             span: None,
             pending: Vec::new(),
             pending_heads: RapidHashSet::new(),
@@ -367,8 +377,24 @@ impl Restore {
             let truncated = BackupError::Archive(car::Error::Truncated).into();
             return Err(self.stopped(truncated).await);
         };
+        // A recorded file had every relationship stored by the run that
+        // recorded it, and a run stores them only when none names what
+        // another run of the file created: what any run of it left awaiting
+        // since, one cut off as that run recorded it included, has no owner
+        // in the backup (`defra.backup.car.import.access_control`).
         if self.recorded.is_some() {
+            if self.local_acp {
+                super::awaited::release(&self.caller, &self.database, header).await?;
+            }
             return Ok(ImportReport::default());
+        }
+        // Every relationship of the file is stored, so what the import's
+        // documents await is on the node: a document with an owner in the
+        // file has it, and one with none is public in the backup. Never on a
+        // stop or a refusal, which keep their documents closed
+        // (`defra.backup.car.import.access_control`).
+        if self.local_acp {
+            super::awaited::release(&self.caller, &self.database, header).await?;
         }
         let revocations = std::mem::take(&mut self.revocations);
         record::record(
@@ -554,12 +580,13 @@ impl Restore {
                         return Err(BackupError::RepeatedHead(*head).into());
                     }
                 }
-                let created = self.created(&doc.genesis).await?;
+                let (created, fresh) = self.created(&doc.genesis).await?;
                 self.span = Some(Span {
                     collection_id: doc.collection_id.to_string(),
                     genesis: Some(doc.genesis),
                     heads: doc.heads,
                     created,
+                    fresh,
                     place: 0,
                 });
             }
@@ -580,6 +607,7 @@ impl Restore {
                     genesis: None,
                     heads: coll.heads,
                     created: true,
+                    fresh: false,
                     place: 0,
                 });
             }
@@ -611,8 +639,10 @@ impl Restore {
     /// genesis mark, or an earlier run of this import created it for this
     /// caller. Its genesis is marked created in the next store write, before
     /// any of its blocks is stored, so a run cut short after storing them
-    /// still knows the document as this backup's.
-    async fn created(&mut self, genesis: &Cid) -> crate::Result<bool> {
+    /// still knows the document as this backup's. The second answer is
+    /// whether this run may commit it: the node has not merged its genesis,
+    /// whichever caller holds its genesis mark.
+    async fn created(&mut self, genesis: &Cid) -> crate::Result<(bool, bool)> {
         let held = self
             .blockstore
             .is_merged(genesis)
@@ -624,23 +654,23 @@ impl Restore {
         if !held {
             let mark = record::genesis_mark(&header, genesis);
             if record::held_by_other(&self.database, &mark, &self.caller).await? {
-                return Ok(false);
+                return Ok((false, true));
             }
             self.marks.push(mark);
-            return Ok(true);
+            return Ok((true, true));
         }
         if record::has_genesis_mark(&self.database, &header, genesis, &self.caller).await? {
-            return Ok(true);
+            return Ok((true, false));
         }
         // A document the chain's earlier files created is still one this chain
         // creates: an incremental writes its entry and none of its blocks.
         for parent in &self.chain_headers {
             if record::has_genesis_mark(&self.database, parent, genesis, &self.caller).await? {
                 self.marks.push(record::genesis_mark(&header, genesis));
-                return Ok(true);
+                return Ok((true, false));
             }
         }
-        Ok(false)
+        Ok((false, false))
     }
 
     /// A block, checked against its signature and held for its stage.
@@ -918,8 +948,9 @@ impl Restore {
 
     /// Writes what is held, in one transaction that checks the caller may
     /// still import: the encryption blocks, the marks of what this backup
-    /// created (leaving a mark another caller holds unchanged), and each
-    /// block the node does not hold yet, pending
+    /// created (leaving a mark another caller holds unchanged), the records
+    /// that the documents this run creates await their owner
+    /// ([`super::awaited`]), and each block the node does not hold yet, pending
     /// (`defra.backup.car.import.local`). A block the node holds unmerged
     /// and untagged, a peer's fetch, is tagged pending, its age kept, since
     /// this import needs it; a merged one, or one already pending, is left
@@ -932,18 +963,28 @@ impl Restore {
     /// through a peer's merge and forwards what it merges, and passes over a
     /// pending block, which this import merges.
     async fn flush(&mut self) -> crate::Result<()> {
-        if self.puts.is_empty() && self.keys.is_empty() && self.marks.is_empty() {
+        if self.puts.is_empty()
+            && self.keys.is_empty()
+            && self.marks.is_empty()
+            && self.awaiting.is_empty()
+        {
             return Ok(());
         }
         let puts = Arc::new(std::mem::take(&mut self.puts));
         self.put_cids.clear();
         let keys = Arc::new(std::mem::take(&mut self.keys));
         let marks = Arc::new(std::mem::take(&mut self.marks));
+        let awaiting = Arc::new(std::mem::take(&mut self.awaiting));
+        let header = self.header;
         let (caller, database) = (self.caller.clone(), Arc::clone(&self.database));
         self.database
             .transact_db(move |txn| {
-                let (puts, keys, marks) =
-                    (Arc::clone(&puts), Arc::clone(&keys), Arc::clone(&marks));
+                let (puts, keys, marks, awaiting) = (
+                    Arc::clone(&puts),
+                    Arc::clone(&keys),
+                    Arc::clone(&marks),
+                    Arc::clone(&awaiting),
+                );
                 let (caller, database) = (caller.clone(), Arc::clone(&database));
                 Box::pin(async move {
                     crate::backup::allowed_in(&caller, &database, txn).await?;
@@ -953,6 +994,10 @@ impl Restore {
                     }
                     let systemstore = txn.systemstore()?;
                     let mark_value = record::caller_value(&caller);
+                    if let (Some(header), false) = (header, awaiting.is_empty()) {
+                        super::awaited::write(txn.acpstore()?, &systemstore, &header, &awaiting)
+                            .await?;
+                    }
                     for mark in marks.iter() {
                         if let Some(held) = systemstore.get(mark).await? {
                             if held.as_ref() != mark_value.as_slice() {
@@ -1260,6 +1305,7 @@ mod tests {
                     genesis: None,
                     heads,
                     created: true,
+                    fresh: false,
                     place: 0,
                 });
                 restore.end_span().await.unwrap();
@@ -1306,6 +1352,7 @@ mod tests {
                 genesis: None,
                 heads: heads("over", 70_000),
                 created: true,
+                fresh: false,
                 place: 0,
             });
             restore.end_span().await.unwrap();
@@ -1319,6 +1366,7 @@ mod tests {
                 genesis: None,
                 heads: heads("next", 3),
                 created: true,
+                fresh: false,
                 place: 0,
             });
             restore.end_span().await.unwrap();

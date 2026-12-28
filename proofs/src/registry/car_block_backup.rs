@@ -243,4 +243,21 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/backup/car_import.rs an_import_merges_an_update_to_a_held_document_its_signer_may_not_make, an_import_merges_an_update_to_a_held_document_with_no_registration, an_import_skips_a_collection_relationship_on_a_collection_the_node_held, an_import_skips_a_relationship_on_a_document_it_did_not_create, an_import_refuses_relationships_another_caller_created_on_a_cut_off_run; tools/integration-test/tests/testo/backup/car_incremental.rs an_unchanged_incremental_does_not_restore_a_grant_on_a_recreated_document, an_incremental_leaves_a_grant_the_node_made_on_a_recreated_document; tools/integration-test/tests/testo/backup/node_access.rs an_import_whose_permission_is_revoked_while_it_runs_stops; crates/entry-points/ffi/src/backup/tests.rs an_import_reports_a_relationship_it_skips",
     },
+    Property {
+        // #4816: a backup holds its relationships after every document, so
+        // an import commits a document it creates before its owner lands,
+        // and local document access control holds a document with no owner
+        // public. Each document, and each `@branchable` collection, the import
+        // creates under a policy carries an awaited-owner mark, written before
+        // its merge commits, that local document access control honours; a run
+        // of the file takes the marks away only once every relationship of it
+        // is stored, and a stopped or refused run never does; a purge does.
+        family: "CAR block backup",
+        name: "INV_NeverWider / INV_OpenOnFinish / INV_ChainedStaysOpen / INV_OwnersLand / PROP_Ends / PROP_Finishes: no document an import creates is ever readable by a stranger the backup does not let read it, during the upload, after a stopped upload, or after a relationship transaction past the first is refused; a document the backup leaves public is public once the import is recorded; a document an earlier file of the chain created keeps its access during an incremental; every owner lands before the import is recorded; the import ends, and a later run of the unforged file ends recorded",
+        axis: Tla,
+        anchor: "crates/database/db/src/backup/car_import/restore/batch.rs Restore::heads, Restore::stage_created, Restore::merge_runs; crates/database/db/src/backup/car_import/restore.rs Restore::created, Restore::flush, Restore::end, Restore::stopped, Restore::abort; crates/database/db/src/backup/car_import/awaited.rs write, release; crates/database/db/src/backup/car_import/state.rs store_relationships, activate_unserved; crates/database/db/src/collection/acp.rs release_purged_doc_objects; crates/engine/acp/src/zanzibar/acp/document_acp.rs ZanzibarDocumentACP::check_doc_access, ZanzibarDocumentACP::document_registration, ZanzibarDocumentACP::is_doc_unregistered; crates/engine/acp/src/zanzibar/store/transaction.rs TransactionZanzibarStore::awaits_owner, TransactionZanzibarStore::await_owner, TransactionZanzibarStore::release_owner, TransactionZanzibarStore::forget_awaited; crates/engine/acp/src/zanzibar/store/persistent.rs PersistentZanzibarStore::delete_policy",
+        model_ref: "MC_BackupRestorePrivate_{Green,Green_Forged,Red_NoMark,Red_MarkAfter,Red_Unhonoured,Red_EarlyRelease,Red_ReleaseOnStop,Red_NoRelease,Red_MarkChained}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs a_document_an_import_creates_is_never_public_while_the_import_runs, a_stopped_imports_documents_stay_closed_until_its_caller_finishes_it, a_purged_document_a_stopped_import_created_awaits_nothing_once_added_again, a_stopped_imports_branchable_documents_stay_closed_until_its_caller_finishes_it, a_branchable_collection_an_import_creates_shows_no_commit_before_its_owner_lands, an_incremental_never_closes_a_document_an_earlier_file_created, a_relationship_refused_past_the_first_64_leaves_no_created_document_public",
+    },
 ];

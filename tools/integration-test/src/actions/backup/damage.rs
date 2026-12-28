@@ -75,7 +75,13 @@ use crate::test_case::State;
 /// - `two_records_one_head`: the first two document records with a head
 ///   past their genesis both name the second's head, whose block is written
 ///   just before the trailer, so two records claim a head the file has not
-///   delivered yet; the head is kept as the capture `repeatedHead`.
+///   delivered yet; the head is kept as the capture `repeatedHead`;
+/// - `frame_each_section`: each section a frame of its own, the file whole,
+///   so an import applies it a section at a time as its frames arrive;
+/// - `forge_relationship_last`: a copy of the last relationship record, its
+///   object replaced by the capture of that name, added right after it, so
+///   a file holding 64 relationships or more holds the forgery past its
+///   first 64.
 ///
 /// Then keeps only its first `keep` bytes, and flips every bit of its middle
 /// byte when `flip_middle` is set. The damaged copy is kept under `into`,
@@ -142,6 +148,10 @@ pub struct DamageBackup {
     pub cut_after_document_blocks: Option<usize>,
     #[serde(default)]
     pub two_records_one_head: bool,
+    #[serde(default)]
+    pub frame_each_section: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge_relationship_last: Option<String>,
 }
 
 impl DamageBackup {
@@ -170,6 +180,8 @@ impl DamageBackup {
             || self.tamper_seal
             || self.cut_after_document_blocks.is_some()
             || self.two_records_one_head
+            || self.frame_each_section
+            || self.forge_relationship_last.is_some()
     }
 }
 
@@ -192,6 +204,10 @@ impl Action for DamageBackup {
                 .relationship_object
                 .as_ref()
                 .map(|name| capture_string(name, "document ID"));
+            let forged_object = self
+                .forge_relationship_last
+                .as_ref()
+                .map(|name| capture_string(name, "relationship object"));
             let version_collection = self.version_collection.as_ref().map(|name| {
                 let value = capture_string(name, "collection ID");
                 Cid::try_from(value.as_str())
@@ -201,6 +217,7 @@ impl Action for DamageBackup {
             bytes = rewrite(
                 self,
                 object.as_deref(),
+                forged_object.as_deref(),
                 version_collection.as_ref(),
                 &bytes,
                 &mut captured,
@@ -368,10 +385,13 @@ fn events(bytes: &[u8]) -> car::Result<Vec<Event>> {
 }
 
 /// The backup `bytes` written again, a valid file, with `damage`'s rewrites;
-/// the CIDs it keeps as captures go in `captured`.
+/// `object` and `forged_object` are the captures `relationship_object` and
+/// `forge_relationship_last` name; the CIDs it keeps as captures go in
+/// `captured`.
 fn rewrite(
     damage: &DamageBackup,
     object: Option<&str>,
+    forged_object: Option<&str>,
     version_collection: Option<&Cid>,
     bytes: &[u8],
     captured: &mut Vec<(&'static str, Cid)>,
@@ -379,7 +399,7 @@ fn rewrite(
     // A cut file has a frame a section, so every section before the cut is a
     // whole frame a reader applies.
     let cut = damage.cut_before_trailer || damage.cut_after_document_blocks.is_some();
-    let options = match cut {
+    let options = match cut || damage.frame_each_section {
         true => WriterOptions {
             frame_target: 1,
             ..WriterOptions::default()
@@ -448,6 +468,16 @@ fn rewrite(
     if let Some(forged) = &forged {
         captured.extend([("forged", forged.cid), ("ghost", forged.ghost)]);
     }
+    let last_relationship = all
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::Record(Record::State(StateRecord::Relationship(_)))
+            )
+        })
+        .count();
+    let mut relationships = 0usize;
     for event in all {
         if let Some(limit) = damage.cut_after_document_blocks {
             if !first_doc
@@ -572,6 +602,17 @@ fn rewrite(
                 chunks.extend(writer.record(&record)?);
                 if let Some((cid, bytes)) = forged_block.take() {
                     chunks.extend(writer.block(&cid, &bytes)?);
+                }
+                if let (Record::State(StateRecord::Relationship(relationship)), Some(object)) =
+                    (&record, forged_object)
+                {
+                    relationships += 1;
+                    if relationships == last_relationship {
+                        let mut forgery = relationship.clone();
+                        forgery.object = object.to_owned();
+                        let forgery = Record::State(StateRecord::Relationship(forgery));
+                        chunks.extend(writer.record(&forgery)?);
+                    }
                 }
                 if doc && first_doc {
                     first_doc = false;
