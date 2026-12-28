@@ -43,7 +43,7 @@ impl DocFetcher for AutoCommitFetcher {
         source: BlobSource,
         offset: u64,
         len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
+    ) -> query::error::Result<Vec<u8>> {
         query::fetcher::read_blob_bytes(self.db.piece_store(), source, offset, len).await
     }
 

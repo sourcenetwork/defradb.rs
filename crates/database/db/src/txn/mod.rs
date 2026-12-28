@@ -695,11 +695,12 @@ impl DbTxn {
         source: query::fetcher::BlobSource,
         offset: u64,
         len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
+    ) -> query::error::Result<Vec<u8>> {
         let Some(store) = self.store.as_ref() else {
             return Err(storage::Error::Other(
                 "this transaction cannot read Blob pieces".to_string(),
-            ));
+            )
+            .into());
         };
         let pieces = storage::stores::piece_store::PieceStore::from_dyn(
             (**store).clone(),

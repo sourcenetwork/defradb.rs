@@ -170,12 +170,7 @@ pub(crate) const ACCESS_REFUSED: &str =
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl DocFetcher for ScopedFetcher {
-    async fn blob_bytes(
-        &self,
-        source: BlobSource,
-        offset: u64,
-        len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
+    async fn blob_bytes(&self, source: BlobSource, offset: u64, len: u64) -> Result<Vec<u8>> {
         self.inner.blob_bytes(source, offset, len).await
     }
 

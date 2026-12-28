@@ -133,10 +133,7 @@ pub(crate) async fn cut_blobs(
                     0,
                     blob.size(),
                 )
-                .await
-                .map_err(|error| {
-                    crate::error::storage_query_error(error.into(), "read blob to seal")
-                })?;
+                .await?;
                 let slot = seals.slot(collection, doc, &field.name, id)?;
                 let (body, root) = seal_and_cut(db, field.pieces.as_ref(), &bytes, slot).await?;
                 (body, Some(root))

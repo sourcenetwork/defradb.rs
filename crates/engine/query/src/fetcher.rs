@@ -31,18 +31,19 @@ pub async fn read_blob_bytes(
     source: BlobSource,
     offset: u64,
     len: u64,
-) -> std::result::Result<Vec<u8>, storage::Error> {
-    match source {
+) -> Result<Vec<u8>> {
+    let bytes = match source {
         BlobSource::Clear(root) => {
             let list = piece_store.require_list(root).await?;
             storage::stores::piece_range::ValueRange::new(piece_store.clone(), list)
                 .read(offset, len)
-                .await
+                .await?
         }
         BlobSource::Sealed(seal) => {
-            storage::stores::sealed_range::read_sealed(piece_store, seal, offset, len).await
+            storage::stores::sealed_range::read_sealed(piece_store, seal, offset, len).await?
         }
-    }
+    };
+    Ok(bytes)
 }
 
 /// The field names a scan needs materialized from each stored document.
@@ -1038,15 +1039,8 @@ pub trait DocFetcher: MaybeSendSync {
     }
 
     /// `len` bytes of the Blob value `source` names, from `offset`.
-    async fn blob_bytes(
-        &self,
-        _source: BlobSource,
-        _offset: u64,
-        _len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
-        Err(storage::Error::Other(
-            "this fetcher cannot read Blob pieces".to_string(),
-        ))
+    async fn blob_bytes(&self, _source: BlobSource, _offset: u64, _len: u64) -> Result<Vec<u8>> {
+        Err(storage::Error::Other("this fetcher cannot read Blob pieces".to_string()).into())
     }
 
     /// Open a pull-based bounded raw index stream (matching index entries joined with raw
