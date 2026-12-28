@@ -21,6 +21,22 @@ fn handler(node: &Node) -> DbMergeHandler {
     DbMergeHandler::new(Arc::clone(&node.db), Arc::clone(&node.blockstore))
 }
 
+/// A node whose collection can take a patch with a migration.
+async fn lensed_node() -> Node {
+    let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+    let options = db::DbOptions::new().with_development(true);
+    let mut db = db::DB::from_arc_with_options(Arc::clone(&store), options).unwrap();
+    db.set_lens_store(Arc::new(lens::MemoryTransformStore::new()));
+    let db = Arc::new(db);
+    db.add_collection(&RequestContext::ambient(), SDL)
+        .await
+        .unwrap();
+    Node {
+        db,
+        blockstore: Arc::new(blockstore::DefraBlockstore::new(store, false)),
+    }
+}
+
 fn audio_link(commit_block: &[u8]) -> Cid {
     Block::from_dag_cbor(commit_block)
         .unwrap()
@@ -72,6 +88,37 @@ fn the_current_value_names_its_commit() {
         let (doc_id, audio, _) = create_clear(&node, &bytes(1)).await;
         let audio_bytes = block_bytes(&node, &audio).await;
         let root = root_of_block(&audio_bytes);
+        let answer = handler(&node)
+            .blob_commit(&doc_id.to_string(), root)
+            .await
+            .unwrap();
+        assert_eq!(answer, Some(("audio".to_owned(), audio)));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_value_written_under_the_fields_old_name_names_its_commit() {
+    workers::block_on(async {
+        let node = lensed_node().await;
+        let (doc_id, audio, _) = create_clear(&node, &bytes(1)).await;
+        let root = root_of_block(&block_bytes(&node, &audio).await);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rename.wasm");
+        std::fs::write(&path, b"module").unwrap();
+        let module = lens::LensModule::from_path(path.to_str().unwrap());
+        let rename = r#"[{"op":"replace","path":"/Recording/Fields/audio/Name","value":"track"}]"#;
+        node.db
+            .patch_collection(
+                &RequestContext::ambient(),
+                rename,
+                Some(lens::LensConfig::new("", "", module)),
+            )
+            .await
+            .unwrap();
+        let renamed = node.db.get_collection("Recording").unwrap().unwrap();
+        assert!(renamed.schema().field_by_name("audio").is_none());
+
         let answer = handler(&node)
             .blob_commit(&doc_id.to_string(), root)
             .await
