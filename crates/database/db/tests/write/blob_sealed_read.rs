@@ -5,12 +5,14 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use db::{DbCollectionProvider, LensedAutoCommitFetcher, DB};
+use db::read::blob_version::VersionOnly;
+use db::{DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB};
 use defra_core::RequestContext;
 use query::{QueryExecutor, QueryLimits, QueryRequest};
 use serde_json::Value;
 use storage::corekv::{IterOptions, Iterator as _, Store};
 
+use super::blob_pieces_read::disown;
 use crate::common::fixture::make_test_db_with_bus;
 
 const SDL: &str = "type Recording { title: String audio: Blob }";
@@ -38,9 +40,10 @@ async fn node(sdl: &str, cap: u64) -> (Arc<DB>, Arc<dyn QueryExecutor>) {
         .await
         .unwrap();
     let runner = Arc::new(
-        query::QueryRunner::with_provider(
+        query::QueryRunner::with_arc_registry_and_provider(
             LensedAutoCommitFetcher::new(db.clone()),
             DbCollectionProvider::new_arc(db.clone()),
+            Arc::new(DbTransactionRegistry::new(db.clone())),
         )
         .with_mutator(Arc::new(db::write::autocommit::AutoCommitMutator::new(
             db.clone(),
@@ -123,6 +126,32 @@ fn a_sealed_value_reads_back_whole() {
         let audio_value = &data["Recording"][0]["audio"];
         assert_eq!(audio_value["size"], 204800);
         assert_eq!(decoded(&audio_value["bytes"]), audio);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_node_without_peers_names_the_version_of_a_sealed_value() {
+    workers::block_on(async {
+        let (db, executor) = node(SDL, 0).await;
+        add(executor.as_ref(), "talk", &bytes(LARGE)).await;
+        let (rows, _) = run(executor.as_ref(), "{ Recording { _docID } }").await;
+        let id = rows["Recording"][0]["_docID"].as_str().unwrap().to_owned();
+        assert_eq!(disown(&db, &id).await, 1);
+        db.set_blob_supply(VersionOnly::new(&db));
+
+        let (_, errors) = run(executor.as_ref(), "{ Recording { audio { bytes } } }").await;
+
+        let commits = format!(
+            r#"{{ _commits(docID: "{id}", filter: {{fieldName: {{_eq: "audio"}}}}) {{ cid }} }}"#
+        );
+        let (commits, _) = run(executor.as_ref(), &commits).await;
+        let cid = commits["_commits"][0]["cid"].as_str().unwrap();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].ends_with(&format!("Field: Recording.audio, Version: {cid}")),
+            "{errors:?}"
+        );
     })
     .unwrap()
 }
