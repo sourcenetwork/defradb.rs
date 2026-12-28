@@ -2,7 +2,7 @@ use integration_test::test_case::State;
 use serde::Serialize;
 use testo::prelude::*;
 
-use super::run_session;
+use super::{assert_error, run_session};
 
 #[derive(Clone, Copy, Debug, Serialize)]
 struct ZeroLimit;
@@ -67,7 +67,12 @@ async fn check_pages(edge: edge::Edge) {
     assert!(in_tx.rows.is_empty());
     next();
     for query in &QUERIES[12..] {
-        assert!(replies.next().unwrap().is_err(), "{query}");
+        assert_error(
+            replies.next().unwrap(),
+            query,
+            "XX000",
+            r#"Cannot query field "missing" on type "People"."#,
+        );
     }
     assert_eq!(replies.next().unwrap().unwrap().fields, fields);
 }

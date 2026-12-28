@@ -16,6 +16,8 @@ Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalo
 
 An ordinary single-table SQL `SELECT` with `LIMIT 0` returns no rows, including with `OFFSET`, a filter or `DISTINCT`. A zero bound at any enclosing level of a parenthesized select also empties the result. The query validates the projection and describes the same columns as the unbounded query. A missing limit leaves all matching rows available. GraphQL `limit: 0` retains its native meaning of no limit.
 
+If `People` has no `missing` field, both `SELECT missing FROM People LIMIT 0` and `(SELECT missing FROM People) LIMIT 0` fail with SQLSTATE `XX000` and `Cannot query field "missing" on type "People".`.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]
