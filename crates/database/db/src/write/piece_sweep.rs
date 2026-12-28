@@ -134,8 +134,6 @@ impl DB {
         prefix: Vec<u8>,
         after: &mut Option<Vec<u8>>,
     ) -> Result<Option<Vec<Vec<u8>>>> {
-        // A page may be read without waiting once, and others share this worker.
-        workers::yield_now().await;
         let mut options = IterOptions::new().with_keys_only(true);
         if let Some(last) = after.take() {
             // The least key above `last`.
@@ -159,6 +157,8 @@ impl DB {
     }
 
     async fn sweep_list(self: &Arc<Self>, root: Cid) -> Result<Option<u64>> {
+        // A commit may land without a wait, and other tasks share this worker.
+        workers::yield_now().await;
         // A key added later is a running writer's, and that writer holds the list.
         let mut after = None;
         let seals = self
@@ -228,6 +228,7 @@ impl DB {
 
     /// Most pieces are used, and a snapshot is enough to pass over them.
     async fn piece_looks_unused(&self, piece: &Cid) -> Result<bool> {
+        workers::yield_now().await;
         let txn = self.new_txn(true).await?;
         let used = self.piece_is_used(&txn.systemstore()?, piece).await;
         txn.discard()?;
