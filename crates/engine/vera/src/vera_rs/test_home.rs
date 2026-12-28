@@ -12,6 +12,7 @@ use vera_domain::testing::MldsaTestDeployment;
 use vera_domain::{Block, CommitteeScheme, LightBlock};
 use vera_modules::vera::mldsa65::{PublishedCheckpoint, ValidatorKey};
 
+use crate::vera_rs::test_home_state::HomeState;
 use crate::vera_rs::ForeignHomeTrust;
 
 /// Blocks per epoch by default: every test block is in epoch 0.
@@ -24,6 +25,7 @@ pub(crate) struct TestHome {
     epoch_length: u64,
     /// The genesis a client anchored at, which namespaces the signatures.
     genesis: Atom<B256>,
+    state: std::sync::OnceLock<HomeState>,
 }
 
 impl TestHome {
@@ -41,6 +43,7 @@ impl TestHome {
             voter_seed: [seed.wrapping_add(1); 32],
             epoch_length,
             genesis: Atom::new(B256::ZERO),
+            state: std::sync::OnceLock::new(),
         }
     }
 
@@ -98,6 +101,60 @@ impl TestHome {
             activation_commitment: deployment.checkpoint(0).commitment().0,
             committee: borsh::to_vec(&published).expect("checkpoint"),
             creator: self.identity,
+        }
+    }
+
+    /// The state the home's certified blocks carry, as their module state root.
+    pub(crate) fn state(&self) -> &HomeState {
+        self.state.get_or_init(|| HomeState::new(self.identity))
+    }
+
+    /// The operator policy's certificate of `term`, cut at `cut` and held by
+    /// the home's one device again.
+    pub(crate) fn renewal(&self, cut: &Block, term: u64) -> vera_domain::TermCertificate {
+        let change = vera_domain::TermChange {
+            genesis_id: self.genesis.peek(|genesis| *genesis),
+            term,
+            holder: B256::from(self.identity),
+            cut: vera_domain::TermCut {
+                height: cut.height,
+                block: cut.id().0,
+            },
+        };
+        let approval =
+            vera_client::term::approve_term(&change, 0, &self.state().operator).expect("approval");
+        vera_domain::TermCertificate::by_operators(change, vec![approval])
+    }
+
+    /// [`Self::renewal`] with the evidence `vera_getTermHistory` answers.
+    pub(crate) fn history_entry(
+        &self,
+        cut: &Block,
+        term: u64,
+    ) -> vera_permission::TermHistoryEntry {
+        vera_permission::TermHistoryEntry::Classical {
+            certificate: Box::new(self.renewal(cut, term)),
+            evidence: Box::new(vera_permission::TermEvidence {
+                revision: self.light_block(cut),
+                policy: self.state().policy.clone(),
+                devices: self.state().devices.clone(),
+            }),
+        }
+    }
+
+    /// The operator policy at `block`, which carries [`Self::state`].
+    pub(crate) fn policy_at(&self, block: &Block) -> vera_permission::RecordResponse {
+        vera_permission::RecordResponse {
+            revision: self.light_block(block),
+            record: self.state().policy.clone(),
+        }
+    }
+
+    /// The device list at `block`, which carries [`Self::state`].
+    pub(crate) fn devices_at(&self, block: &Block) -> vera_permission::PrefixResponse {
+        vera_permission::PrefixResponse {
+            revision: self.light_block(block),
+            prefix: self.state().devices.clone(),
         }
     }
 
