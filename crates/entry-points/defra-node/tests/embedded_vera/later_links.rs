@@ -1,10 +1,7 @@
 //! What a node's own Vera deployment answers when a document of a gated
-//! collection is linked to a further object after its create. The local
-//! engine decides such a link as a create (`defra.acp.create_gate.link`);
-//! Vera decides it on the authority over the document alone. This records
-//! that difference for the Vera revision the workspace pins: a revision that
-//! decides the link as a create fails here, and changes this test and the
-//! requirement with it.
+//! collection is linked to a further object after its create. Vera decides
+//! such a link as a create, as the local engine does
+//! (`defra.acp.create_gate.link`), so it is refused where the create would be.
 
 use std::time::Duration;
 
@@ -15,7 +12,7 @@ use super::node;
 use super::switch_gated::{add, created, library, LIBRARY};
 
 #[test]
-fn vera_links_a_gated_document_to_an_object_its_owner_may_not_create_under() {
+fn vera_refuses_a_link_to_an_object_its_owner_may_not_create_under() {
     workers::block_on(async {
         let directory = tempfile::tempdir().unwrap();
         let node = node(directory.path()).await;
@@ -94,20 +91,27 @@ fn vera_links_a_gated_document_to_an_object_its_owner_may_not_create_under() {
             .expect("access decision")
         };
         assert!(!reads().await);
-        vera.add_relationship(
-            &mallory,
-            Subject::entity_set("author", &theirs, ""),
-            &policy,
-            "book",
-            &book,
-            "author",
-            &[],
-        )
-        .await
-        .expect("Vera takes the link");
+        let refused = vera
+            .add_relationship(
+                &mallory,
+                Subject::entity_set("author", &theirs, ""),
+                &policy,
+                "book",
+                &book,
+                "author",
+                &[],
+            )
+            .await
+            .expect_err("Vera refuses the link");
         assert!(
-            reads().await,
-            "the book is filed under Alice's author: she reads it through the link"
+            refused
+                .to_string()
+                .contains("the create of its collection refuses it"),
+            "{refused}"
+        );
+        assert!(
+            !reads().await,
+            "nothing was linked: the book is not filed under Alice's author"
         );
         drop(vera);
         node.shutdown().await.expect("shutdown");

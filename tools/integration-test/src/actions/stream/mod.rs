@@ -21,16 +21,16 @@ pub use unblock::UnblockStreamHandlers;
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use defra_node::{AccessHooks, Node, NodeBuilder, PincConfig};
+use defra_node::{AccessHooks, Node, NodeBuilder, PincConfig, StreamContext};
 use defra_pinc::{
     InboundStream, Priority, ProtocolRecvStream, ProtocolSendStream, StreamHandler, StreamProtocol,
 };
 use rapidhash::fast::RandomState;
-use regolith::sync::{HopscotchMap, OnceCell, SegQueue};
+use regolith::sync::{Atom, HopscotchMap, SegQueue};
 use serde::{Deserialize, Serialize};
 
 use crate::merge_validator::RejectValue;
@@ -94,6 +94,9 @@ pub enum Handler {
     Chunks,
     /// Releases its request, writes four bytes and finishes before eight.
     Short,
+    /// Runs its request on the context's node and replies with the query data
+    /// and the serving node's peer ID as the context and the stream name it.
+    Local,
 }
 
 /// A request limit: bytes, or a peer's share of the priority's budget.
@@ -188,8 +191,8 @@ pub struct StreamNodeSpec {
     pub merge_validator: Option<RejectValue>,
 }
 
-/// Build an in-process node as `spec` says, its handlers bound to it.
-pub fn build(spec: &StreamNodeSpec) -> crate::Result<Arc<Node>> {
+/// Keep the Local fixture's weak context so Close can observe shutdown.
+pub fn build(spec: &StreamNodeSpec) -> crate::Result<(Arc<Node>, Option<StreamContext>)> {
     if spec
         .protocols
         .iter()
@@ -197,7 +200,6 @@ pub fn build(spec: &StreamNodeSpec) -> crate::Result<Arc<Node>> {
     {
         block_handlers();
     }
-    let slot: Arc<OnceCell<Weak<Node>>> = Arc::new(OnceCell::new());
     let mut builder = NodeBuilder::default();
     if !spec.without_network {
         builder = builder.with_pinc(PincConfig {
@@ -209,6 +211,7 @@ pub fn build(spec: &StreamNodeSpec) -> crate::Result<Arc<Node>> {
             ..Default::default()
         });
     }
+    let local = Arc::new(Atom::new(None));
     if !spec.claimed_collections.is_empty() || spec.merge_validator.is_some() {
         let mut hooks = AccessHooks::new(spec.claimed_collections.clone());
         if let Some(validator) = &spec.merge_validator {
@@ -217,25 +220,25 @@ pub fn build(spec: &StreamNodeSpec) -> crate::Result<Arc<Node>> {
         builder = builder.with_access_hooks(hooks);
     }
     for protocol in &spec.protocols {
-        let handler = Arc::new(TestHandler {
-            behaviour: protocol.handler,
-            node: Arc::clone(&slot),
-        });
         let built = protocol.protocol()?;
-        builder = builder.with_stream_protocol(built, handler);
+        let behaviour = protocol.handler;
+        let local = Arc::clone(&local);
+        builder = builder.with_stream_protocol_with(built, move |context| {
+            if behaviour == Handler::Local {
+                local.store(Some(context.clone()));
+            }
+            Arc::new(TestHandler { behaviour, context })
+        });
     }
-    let node = Arc::new(
-        workers::block_on(builder.build())
-            .map_err(|error| Failure::operation(error.to_string()))?
-            .map_err(|error| Failure::operation(error.to_string()))?,
-    );
-    let _ = slot.set(Arc::downgrade(&node));
-    Ok(node)
+    let node = workers::block_on(builder.build())
+        .map_err(|error| Failure::operation(error.to_string()))?
+        .map_err(|error| Failure::operation(error.to_string()))?;
+    Ok((Arc::new(node), local.load_clone()))
 }
 
 struct TestHandler {
     behaviour: Handler,
-    node: Arc<OnceCell<Weak<Node>>>,
+    context: StreamContext,
 }
 
 #[async_trait]
@@ -254,8 +257,7 @@ impl StreamHandler for TestHandler {
                 }
             }
             Handler::Query => {
-                // Returning with `send` unfinished resets the stream: the node is gone.
-                let Some(node) = self.node.get().and_then(Weak::upgrade) else {
+                let Some(node) = self.context.node() else {
                     return;
                 };
                 let query = String::from_utf8_lossy(&stream.request.release()).into_owned();
@@ -316,6 +318,24 @@ impl StreamHandler for TestHandler {
             Handler::Short => {
                 stream.request.release();
                 if stream.send.write_all(b"abcd").await.is_ok() {
+                    let _ = stream.send.finish().await;
+                }
+            }
+            Handler::Local => {
+                let query = String::from_utf8_lossy(&stream.request.release()).into_owned();
+                let reply = match self.context.node() {
+                    Some(node) => {
+                        let response = node.execute(&query).await;
+                        serde_json::json!({
+                            "context": self.context.local_peer_id().as_str(),
+                            "stream": stream.local.as_str(),
+                            "data": response.data,
+                        })
+                    }
+                    None => serde_json::json!({ "node": "gone" }),
+                };
+                let reply = serde_json::to_vec(&reply).unwrap_or_default();
+                if stream.send.write_all(&reply).await.is_ok() {
                     let _ = stream.send.finish().await;
                 }
             }
