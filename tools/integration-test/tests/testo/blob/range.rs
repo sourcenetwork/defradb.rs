@@ -335,6 +335,14 @@ fn a_range_brings_the_pieces_it_lacks_from_a_peer() {
         added_by_writer(&value),
         reader_sees_hash(&value),
         reader_gets("bytes=0-1023", partial(&value, 0, 1023)),
+        // With nobody left to ask, only stored pieces can answer again.
+        Restart {
+            stop: true,
+            common: on(WRITER),
+            ..Default::default()
+        }
+        .into(),
+        reader_gets("bytes=0-1023", partial(&value, 0, 1023)),
     ]);
     over_http(actions);
 }
