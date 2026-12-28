@@ -4014,6 +4014,30 @@
         "x-defra-permission": "dynamic"
       }
     },
+    "/pieces/gc": {
+      "post": {
+        "description": "Remove the Blob pieces and lists no stored version names and no running write uses, and answer how many went and how many bytes they took ({\"removed\", \"freed\"}). Needs truncate-collection. Not bound by the request timeout.",
+        "operationId": "post_pieces_gc",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "pieces"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/purge": {
       "post": {
         "description": "Purge all persisted data and restart",
@@ -4533,6 +4557,9 @@
     },
     {
       "name": "node access control"
+    },
+    {
+      "name": "pieces"
     },
     {
       "name": "schema"

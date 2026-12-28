@@ -206,6 +206,14 @@ impl Client for DbClient {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    async fn sweep_pieces(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<crate::write::piece_sweep::SweptPieces> {
+        self.registry.db().sweep_pieces_as(context).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn blob_reader(
         &self,
         handle: query::blob_handle::BlobHandle,

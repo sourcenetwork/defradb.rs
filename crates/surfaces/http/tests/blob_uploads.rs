@@ -419,3 +419,48 @@ fn a_page_of_an_allowed_origin_may_send_a_part() {
         );
     });
 }
+
+async fn sweep(router: &Router) -> (StatusCode, Value) {
+    let request = Request::post("/api/v0/pieces/gc")
+        .body(Body::empty())
+        .unwrap();
+    send(router, request).await
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.gc.aborted")]
+fn a_sweep_answers_what_an_aborted_upload_left() {
+    on_edge(async {
+        let router = router(30).await;
+        let upload = begin(&router, SIZE).await;
+        complete(&router, &upload, bytes(SIZE)).await;
+        let nothing = (StatusCode::OK, json!({ "removed": 0, "freed": 0 }));
+        assert_eq!(sweep(&router).await, nothing, "the upload is still open");
+
+        let (status, _) = call(&router, Method::DELETE, &upload).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let (status, swept) = sweep(&router).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(swept["removed"].as_u64().unwrap() > 0, "{swept}");
+        assert!(swept["freed"].as_u64().unwrap() > 0, "{swept}");
+        assert_eq!(sweep(&router).await, nothing);
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.gc.when")]
+fn a_sweep_in_a_transaction_is_refused() {
+    on_edge(async {
+        let router = router(30).await;
+        let request = Request::post("/api/v0/pieces/gc")
+            .header("x-defradb-tx", "1")
+            .body(Body::empty())
+            .unwrap();
+        let refusal = json!({ "error": "piece sweep cannot run in a transaction" });
+        assert_eq!(
+            send(&router, request).await,
+            (StatusCode::BAD_REQUEST, refusal)
+        );
+    });
+}

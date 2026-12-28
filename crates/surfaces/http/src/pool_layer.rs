@@ -74,6 +74,7 @@ pub fn runs_on_pool(path: &str) -> bool {
                 | "/storage/backups/purge"
                 | "/blobs"
                 | "/blobs/{upload}/commit"
+                | "/pieces/gc"
         ) || (ON_POOL.iter().any(|prefix| under(route, prefix)) && !ON_EDGE.contains(&route))
     })
 }

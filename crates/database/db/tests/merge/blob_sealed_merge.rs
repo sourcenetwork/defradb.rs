@@ -208,3 +208,62 @@ fn both_keys_of_two_concurrent_updates_are_kept_on_both_nodes() {
     })
     .unwrap();
 }
+
+/// Copies the value's pieces and list as a fetch for `doc_id` stores them.
+async fn fetch(from: &Node, to: &Node, doc_id: &DocID, root: defra_core::ListRoot) {
+    let doc_id = doc_id.to_string();
+    let (from, to) = (from.db.piece_store(), to.db.piece_store());
+    let list = from.require_list(root).await.unwrap();
+    to.put_list_for(&doc_id, &list).await.unwrap();
+    for entry in list.entries() {
+        let piece = from.get(entry.hash()).await.unwrap().unwrap();
+        to.put_piece_for(&doc_id, root, entry.hash(), &piece)
+            .await
+            .unwrap();
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.gc.keeps")]
+fn a_receiver_keeps_the_pieces_it_fetched_until_the_document_is_purged() {
+    workers::block_on(async {
+        let (writer, receiver) = (recording_node().await, recording_node().await);
+        let anyone = RequestContext::ambient();
+        let doc_id = create(&writer, &bytes(4)).await;
+        for head in heads(&writer, &doc_id).await {
+            receive(&writer, &receiver, &doc_id, &head).await;
+        }
+        let sealed = seal(&receiver, &doc_id).await;
+        fetch(&writer, &receiver, &doc_id, sealed.root).await;
+
+        assert_eq!(
+            receiver.db.sweep_pieces_as(&anyone).await.unwrap().removed,
+            0
+        );
+        let opened = read_blob_bytes(
+            receiver.db.piece_store(),
+            BlobSource::Sealed(sealed),
+            0,
+            LARGE as u64,
+        )
+        .await
+        .unwrap();
+        assert!(opened == bytes(4));
+
+        let list = receiver
+            .db
+            .piece_store()
+            .require_list(sealed.root)
+            .await
+            .unwrap();
+        receiver
+            .db
+            .purge_by_doc_ids_as(&anyone, "Recording", std::slice::from_ref(&doc_id))
+            .await
+            .unwrap();
+        let swept = receiver.db.sweep_pieces_as(&anyone).await.unwrap();
+        assert_eq!(swept.removed, list.len() as u64 + 1);
+        assert!(key(&receiver, sealed).await.is_none(), "its key goes too");
+    })
+    .unwrap();
+}

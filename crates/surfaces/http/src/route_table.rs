@@ -208,6 +208,7 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/blobs/{upload}", GET, Dynamic),
     row("/api/v0/blobs/{upload}", DELETE, Dynamic),
     row("/api/v0/blobs/{upload}/commit", POST, Dynamic),
+    row("/api/v0/pieces/gc", POST, Dynamic),
     row("/api/v0/node/options", GET, Dynamic),
     row("/api/v0/node/identity", GET, Dynamic),
 ];

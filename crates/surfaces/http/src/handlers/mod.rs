@@ -29,6 +29,7 @@ pub mod lens;
 pub mod nac;
 pub mod openapi;
 pub mod p2p;
+pub(crate) mod piece_gc;
 pub mod prune_history;
 pub mod schema;
 pub(crate) mod storage_backups;

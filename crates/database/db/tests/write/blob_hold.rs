@@ -128,6 +128,7 @@ async fn uploaded(db: &DB) -> NormalValue {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.gc.committed")]
 fn a_finished_upload_is_held_until_a_document_names_it() {
     workers::block_on(async {
         let db = node().await;
@@ -147,6 +148,7 @@ fn a_finished_upload_is_held_until_a_document_names_it() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.gc.committed")]
 fn an_upload_is_still_held_when_the_write_that_named_it_is_discarded() {
     workers::block_on(async {
         let db = node().await;

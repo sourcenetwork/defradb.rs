@@ -123,6 +123,7 @@ async fn prune(db: &Arc<DB>) -> usize {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.gc.sweep")]
 fn a_dropped_value_goes_whole_and_only_once() {
     workers::block_on(async {
         let db = node().await;
@@ -143,6 +144,7 @@ fn a_dropped_value_goes_whole_and_only_once() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.gc.streaming")]
 fn a_sweep_beside_an_upload_keeps_it_until_it_is_aborted() {
     workers::block_on(async {
         let db = node().await;
@@ -211,6 +213,7 @@ fn a_value_two_documents_name_stays_while_one_does() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.gc.keeps")]
 fn pieces_two_values_share_stay_with_the_one_that_is_kept() {
     workers::block_on(async {
         let db = node().await;
@@ -241,6 +244,38 @@ fn a_swept_value_can_be_written_again() {
 
         assert_eq!(sweep(&db).await.removed, 0);
         assert!(read(&db, &again).await == bytes(9));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.gc.keeps")]
+fn sweeps_beside_writers_of_the_same_value_lose_nothing() {
+    workers::block_on(async {
+        let db = node().await;
+        for round in 0..40 {
+            // Left by a dropped write, so each writer finds the pieces of a value
+            // that a sweep is about to remove.
+            let mutator = DbDocMutator::new(Arc::clone(&db), db.new_txn(false).await.unwrap());
+            let plain = bytes(100 + round);
+            let dropped = recording("dropped", inline(&plain));
+            drop(mutator.create("Recording", dropped).await.unwrap());
+            mutator.take_txn().await.unwrap().discard().unwrap();
+            drop(mutator);
+
+            let (first, second) = (format!("first {round}"), format!("second {round}"));
+            let (first, second, ..) = futures::join!(
+                titled(&db, &first, inline(&plain)),
+                titled(&db, &second, inline(&plain)),
+                sweep(&db),
+                sweep(&db),
+            );
+
+            assert!(read(&db, &first).await == plain, "round {round}");
+            assert!(read(&db, &second).await == plain, "round {round}");
+        }
+        sweep(&db).await;
+        assert_eq!(sweep(&db).await, SweptPieces::default());
     })
     .unwrap();
 }
