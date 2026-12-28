@@ -144,7 +144,14 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
 
     fn get_collection_name(&self, collection_id: &str) -> P2PResult<Option<String>>;
 
+    /// Every collection that can replicate.
     fn list_collections(&self) -> P2PResult<Vec<String>>;
+
+    /// Refuses `operation` on a collection that keeps no commits. A name this
+    /// node does not hold passes: the caller reports it.
+    fn require_history(&self, _name: &str, _operation: &'static str) -> P2PResult<()> {
+        Ok(())
+    }
 
     fn validate_replication_filters(&self, _filters: &p2p::ReplicationFilters) -> P2PResult<()> {
         Err(P2PError::invalid_input(
@@ -564,9 +571,31 @@ impl TransportDocPusher for DbTransportDocPusher {
     }
 
     fn list_collections(&self) -> P2PResult<Vec<String>> {
-        self.db
-            .list_collections()
-            .map_err(|error| P2PError::internal(format!("failed to list collections: {error}")))
+        let failed = |error| P2PError::internal(format!("failed to list collections: {error}"));
+        let mut names = Vec::new();
+        for name in self.db.list_collections().map_err(failed)? {
+            let dagless = self
+                .db
+                .get_collection(&name)
+                .map_err(failed)?
+                .is_some_and(|collection| collection.schema().is_dagless);
+            if !dagless {
+                names.push(name);
+            }
+        }
+        Ok(names)
+    }
+
+    fn require_history(&self, name: &str, operation: &'static str) -> P2PResult<()> {
+        let collection = self.db.get_collection(name).map_err(|error| {
+            P2PError::internal(format!("failed to look up collection '{name}': {error}"))
+        })?;
+        collection.map_or(Ok(()), |collection| {
+            collection
+                .schema()
+                .require_history(operation)
+                .map_err(|error| P2PError::invalid_input(error.to_string()))
+        })
     }
 
     fn validate_replication_filters(&self, filters: &p2p::ReplicationFilters) -> P2PResult<()> {
