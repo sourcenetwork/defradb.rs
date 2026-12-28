@@ -579,12 +579,10 @@ pub(crate) fn translate_order(exprs: &[OrderByExpr]) -> Result<String, PgCompatE
     }
 }
 
-pub(crate) fn translate_limit_expr(expr: &Expr) -> Result<String, PgCompatError> {
-    super::catalog::bind::window_value(expr)
-        .map(|value| value.to_string())
-        .ok_or_else(|| {
-            PgCompatError::UnsupportedSql(format!("unsupported LIMIT/OFFSET expression: {expr}"))
-        })
+pub(crate) fn translate_limit_expr(expr: &Expr) -> Result<usize, PgCompatError> {
+    super::catalog::bind::window_value(expr).ok_or_else(|| {
+        PgCompatError::UnsupportedSql(format!("unsupported LIMIT/OFFSET expression: {expr}"))
+    })
 }
 
 pub(crate) fn translate_projection(items: &[SelectItem]) -> Result<String, PgCompatError> {

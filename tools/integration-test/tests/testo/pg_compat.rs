@@ -15,6 +15,7 @@ mod conflict_target;
 mod frames;
 mod grouped_join;
 mod join_width;
+mod limit_zero;
 mod predicate_depth;
 mod prepared;
 mod regclass;

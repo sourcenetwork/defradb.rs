@@ -55,12 +55,26 @@ pub(crate) fn translate_query(
     query: &sqlparser::ast::Query,
     field_types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
+    translate_page(query, field_types, false)
+}
+
+fn translate_page(
+    query: &sqlparser::ast::Query,
+    field_types: Option<&FieldTypeMap>,
+    outer_zero: bool,
+) -> Result<SqlStatement, PgCompatError> {
     let select = match query.body.as_ref() {
         SetExpr::Query(inner) => {
             if join::involves_join(&inner.body) {
                 join::validate_outer_query(query)?;
             }
-            let mut statement = translate_query(inner, field_types)?;
+            let empty = outer_zero
+                || query
+                    .limit
+                    .as_ref()
+                    .and_then(super::catalog::bind::window_value)
+                    == Some(0);
+            let mut statement = translate_page(inner, field_types, empty)?;
             if let SqlStatement::Join(plan) = &mut statement {
                 plan.apply_outer_page(query)?;
             }
@@ -137,14 +151,18 @@ pub(crate) fn translate_query(
         }
     }
 
-    if let Some(ref limit_expr) = query.limit {
-        let limit = translate_limit_expr(limit_expr)?;
-        args.push(format!("limit: {}", limit));
+    let limit = query.limit.as_ref().map(translate_limit_expr).transpose()?;
+    if outer_zero || limit == Some(0) {
+        // GraphQL limit: 0 is unbounded. An empty ID selection still
+        // validates the query and preserves its projected columns.
+        args.push("docID: []".to_owned());
+    } else if let Some(limit) = limit {
+        args.push(format!("limit: {limit}"));
     }
 
-    if let Some(ref offset) = query.offset {
+    if let Some(offset) = &query.offset {
         let off = translate_limit_expr(&offset.value)?;
-        args.push(format!("offset: {}", off));
+        args.push(format!("offset: {off}"));
     }
 
     let args_str = if args.is_empty() {

@@ -9,6 +9,13 @@ In an aborted transaction, an empty simple query or portal execution still retur
 
 Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalog.pg_type WHERE (`, portal `Describe` reports SQLSTATE `42601`. If the client skips `Describe`, `Execute` reports the same SQLSTATE.
 
+# `defra.pg_compat.select_limit_zero`: A zero row bound preserves the projection
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::limit_zero::zero_limit_preserves_the_projection"]
+
+An ordinary single-table SQL `SELECT` with `LIMIT 0` returns no rows, including with `OFFSET`, a filter or `DISTINCT`. A zero bound at any enclosing level of a parenthesized select also empties the result. The query validates the projection and describes the same columns as the unbounded query. A missing limit leaves all matching rows available. GraphQL `limit: 0` retains its native meaning of no limit.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]
