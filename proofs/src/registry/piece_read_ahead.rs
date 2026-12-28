@@ -11,10 +11,10 @@ pub(super) const PROPERTIES: &[Property] = &[Property {
     // moves on with every read, asks once for each piece, and is dropped when
     // the program jumps out of it.
     family: "Piece read-ahead",
-    name: "NothingLeftBehind / NothingAskedTwice / AheadIsBounded / WindowReachesAhead / WindowIsCovered — no fetch goes on for a place the program jumped away from, no piece on its way is asked for again, no more pieces are on their way than the reader looks ahead, the window reaches that far after every read, and each of its pieces is here, coming or known to have failed",
+    name: "NothingLeftBehind / NothingAskedTwice / AheadIsBounded / WindowReachesAhead / WindowIsCovered / NothingPastTheRange — no fetch goes on for a place the program jumped away from, no piece on its way is asked for again, no more pieces are on their way than the reader looks ahead, the window reaches that far after every read, each of its pieces is here, coming or known to have failed, and a request for a range brings nothing past it",
     axis: Tla,
-    anchor: "crates/database/db/src/read/blob_seek.rs BlobSeekReader",
-    model_ref: "MC_PieceReadAhead_{Green,Red_KeepOnSeek,Red_AskAgain,Red_StopLooking}.cfg",
+    anchor: "crates/database/db/src/read/blob_seek.rs BlobSeekReader; crates/surfaces/http/src/handlers/blob_read.rs body_of",
+    model_ref: "MC_PieceReadAhead_{Green,Green_Range,Red_KeepOnSeek,Red_AskAgain,Red_StopLooking,Red_PastTheRange}.cfg",
     tiers: &[Boundary],
-    bound_by: "crates/database/db/tests/write/blob_seek.rs a_read_leaves_the_pieces_ahead_of_it_local, a_seek_away_ends_the_fetches_ahead_and_a_near_one_keeps_them, a_dropped_reader_ends_its_fetches",
+    bound_by: "crates/database/db/tests/write/blob_seek.rs a_read_leaves_the_pieces_ahead_of_it_local, a_reader_of_a_range_fetches_nothing_past_it, a_seek_away_ends_the_fetches_ahead_and_a_near_one_keeps_them, a_dropped_reader_ends_its_fetches",
 }];

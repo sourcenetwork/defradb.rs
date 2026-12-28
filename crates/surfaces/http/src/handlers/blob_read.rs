@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use db::BlobReader;
+use db::{BlobReader, BlobSeekReader};
 use defra_core::blob_range::{
     parse_range, resolve_range, unsatisfiable_message, RangeAnswer, RangeAsk,
 };
@@ -122,21 +122,24 @@ fn content_range(text: &str) -> HeaderValue {
 }
 
 /// `len` bytes from `first`. The first step is read before the status goes out,
-/// so a value nobody holds is a refusal and not a broken body.
+/// so a value nobody holds is a refusal and not a broken body. Dropping the body
+/// ends what is fetched ahead of it.
 async fn body_of(reader: BlobReader, first: u64, len: u64) -> crate::Result<Body> {
     let end = first + len;
+    let mut reader = BlobSeekReader::new(reader).with_read_ahead_until(end);
+    reader.seek(first);
     let step = |at: u64| STEP.min(end - at);
-    let opening = reader.read(first, step(first)).await?;
+    let opening = reader.read(step(first)).await?;
     if opening.len() as u64 != step(first) {
         return Err(HttpError::Internal(short(first).to_string()));
     }
     let sent = first + opening.len() as u64;
-    let rest = futures::stream::try_unfold((reader, sent), move |(reader, at)| async move {
+    let rest = futures::stream::try_unfold((reader, sent), move |(mut reader, at)| async move {
         if at == end {
             return Ok(None);
         }
         let wanted = STEP.min(end - at);
-        let read = reader.read(at, wanted).await;
+        let read = reader.read(wanted).await;
         let failed = match read {
             Ok(bytes) if bytes.len() as u64 == wanted => {
                 return Ok(Some((Bytes::from(bytes), (reader, at + wanted))));

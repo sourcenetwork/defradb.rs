@@ -14,10 +14,13 @@
 \* (NothingAskedTwice); more pieces are on their way than the reader may ask
 \* for (AheadIsBounded); the reader stops looking ahead while it reads on
 \* (WindowReachesAhead); a piece of the window was forgotten, neither here, nor
-\* coming, nor known to have failed (WindowIsCovered).
+\* coming, nor known to have failed (WindowIsCovered); a request for part of the
+\* value brings pieces past that part (NothingPastTheRange).
 \*
 \* Code it models: crates/database/db/src/read/blob_seek.rs
-\* BlobSeekReader::{read, seek, fetch_ahead} and Window::{follows, advance}.
+\* BlobSeekReader::{read, seek, fetch_ahead, with_read_ahead_until} and
+\* Window::{follows, advance}. An HTTP answer reads through the same reader,
+\* crates/surfaces/http/src/handlers/blob_read.rs body_of.
 \* The code asks in groups of four pieces, and a group ends with its last
 \* piece; here a group is one piece. How one fetch runs is PieceFetch.tla.
 EXTENDS Integers, FiniteSets
@@ -26,7 +29,12 @@ EXTENDS Integers, FiniteSets
 CONSTANTS
   DropOnSeek,     \* a jump out of the window drops what is on its way
   RememberAsked,  \* a read asks only for pieces past the window's end
-  KeepAhead       \* every read moves the window on, not only one that left it
+  KeepAhead,      \* every read moves the window on, not only one that left it
+  StopAtRange     \* the reader asks for nothing past the range it was given
+
+\* The last piece of the range the reader was given: the value's last piece for
+\* a program that reads the whole value, an earlier one for a range request.
+CONSTANT RangeEnd
 
 \* How many pieces the value has, and how many the reader looks ahead.
 PIECES == 6
@@ -71,8 +79,11 @@ Max(a, b) == IF a > b THEN a ELSE b
 \* window, or past the first piece behind it.
 Left == at + 1 < lo \/ at + 1 > hi + 1
 
+\* The last piece the reader may ask for ahead.
+Last == IF StopAtRange THEN RangeEnd ELSE PIECES
+
 \* The last piece the window should reach after this read.
-Top == Min(at + AHEAD, PIECES)
+Top == Min(at + AHEAD, Last)
 
 \* What stays on its way after this read: nothing if the reader left the
 \* window, and otherwise the pieces after the one just read.
@@ -141,8 +152,12 @@ NothingAskedTwice == ~twice
 \* No more pieces are on their way than the reader looks ahead.
 AheadIsBounded == Cardinality(coming) <= AHEAD
 
-\* After a read the window reaches as far ahead as it should, or to the end.
-WindowReachesAhead == hi >= lo => hi >= Min(lo - 1 + AHEAD, PIECES)
+\* After a read the window reaches as far ahead as it should, or to the end of
+\* the range.
+WindowReachesAhead == hi >= lo => hi >= Min(lo - 1 + AHEAD, RangeEnd)
+
+\* No piece past the range is on its way.
+NothingPastTheRange == \A p \in coming : p <= RangeEnd
 
 \* Every piece of the window is here, on its way, or known to have failed.
 WindowIsCovered == \A p \in lo..hi : p \in local \cup coming \cup failed
