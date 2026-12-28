@@ -1,10 +1,8 @@
 //! What Vera's own ACP module answers when an object of a gated resource is
-//! linked after its registration. A registration is decided by the resource's
-//! `create`; a later relationship is decided by the authority over the object
-//! alone, so it links the object where a create would be refused. This records
-//! that difference from the local engine (`defra.acp.create_gate.link`) for
-//! the Vera revision the workspace pins: a revision that decides the link as
-//! a create fails here, and changes this test and the requirement with it.
+//! linked after its registration. A later relationship through a relation the
+//! resource's `create` follows is decided as the create of an object carrying
+//! it, as the local engine decides it (`defra.acp.create_gate.link`), so it
+//! is refused where a registration would be.
 
 use vera_modules::acp::error::AcpError;
 use vera_modules::acp::relationship_values::{object_subject, relationship};
@@ -63,7 +61,7 @@ fn reads(module: &AcpModule, policy: &str, name: &str, book: &str) -> bool {
 }
 
 #[test]
-fn a_later_link_reaches_a_parent_a_registration_may_not() {
+fn a_later_link_is_decided_as_a_registration() {
     let mut module = AcpModule::new();
     let policy = module
         .create_policy(
@@ -100,20 +98,23 @@ fn a_later_link_reaches_a_parent_a_registration_may_not() {
         "{refused:?}"
     );
 
-    // The same link is taken once the book is registered elsewhere.
+    // Registered elsewhere, the book still cannot be linked there later.
     module
         .direct_policy_cmd(&mallory, &policy, register("b2", "mallory"))
         .unwrap();
-    assert!(!reads(&module, &policy, "alice", "b2"));
-    module
+    let refused = module
         .direct_policy_cmd(
             &mallory,
             &policy,
             PolicyCmd::SetRelationship(filed_under("b2", "alice")),
         )
-        .expect("the owner of the book links it to another's author");
+        .unwrap_err();
     assert!(
-        reads(&module, &policy, "alice", "b2"),
-        "the link is followed: the book is filed under Alice's author"
+        matches!(refused, AcpError::Unauthorized { .. }),
+        "{refused:?}"
+    );
+    assert!(
+        !reads(&module, &policy, "alice", "b2"),
+        "nothing was linked: the book is not filed under Alice's author"
     );
 }

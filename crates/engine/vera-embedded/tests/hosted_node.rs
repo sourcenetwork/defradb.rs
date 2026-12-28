@@ -469,6 +469,10 @@ async fn sealed_bulletin_opt_in_survives_a_hosted_restart() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_hybrid_worker_signing")]
 async fn staged_hybrid_worker_activates_only_after_certified_enrollment() {
+    Box::pin(staged_hybrid_worker_lifecycle()).await;
+}
+
+async fn staged_hybrid_worker_lifecycle() {
     let directory = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();
     let node = HostedNode::start(config(&directory.path().join("vera")), &edge)
@@ -694,7 +698,16 @@ async fn a_listed_backup_enrolls_its_own_voter_key() {
             Err(error) => panic!("{error}"),
         }
     };
+    let sequence = request.sequence;
+    assert_eq!(
+        active.device_voter_status(&listed).await.unwrap(),
+        (sequence, false)
+    );
     active.administer(&approved(request)).await.unwrap();
+    assert_eq!(
+        active.device_voter_status(&listed).await.unwrap(),
+        (sequence + 1, true)
+    );
 
     let seeds = |directory: &Path| {
         std::fs::read_dir(directory.join("mldsa65-voters"))

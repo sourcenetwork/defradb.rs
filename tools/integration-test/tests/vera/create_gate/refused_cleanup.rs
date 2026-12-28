@@ -219,7 +219,7 @@ async fn a_final_refusal_releases_the_doc_id_and_unique_value() {
             .await
             .unwrap();
         // The publisher can pass the preflight without presenting the credential
-        // needed to register the object. The committed row stays hidden and owed.
+        // needed to register the object. The committed row stays owed.
         let restart = book("After restart", 1, &author);
         let restart_id = created(
             node.execute_request(publisher_request(&publisher, None, &restart))
