@@ -827,6 +827,7 @@ impl PieceHeldKey {
 ///
 /// Structure: `/blob/hold/[PieceCID | ListRootCID]/[Writer]`  →  (empty)
 /// Structure: `/blob/in/[PieceCID]/[ListRootCID]`  →  (empty)
+/// Structure: `/blob/named/[ListRootCID]/[FieldBlockCID]`  →  (empty)
 pub struct PieceUseKey;
 
 impl PieceUseKey {
@@ -843,6 +844,16 @@ impl PieceUseKey {
     /// The key recording that the list `root` names `piece`.
     pub fn in_list(piece: &str, root: &str) -> Vec<u8> {
         format!("/blob/in/{piece}/{root}").into_bytes()
+    }
+
+    /// The key recording that the field block `block` names the list `root`.
+    pub fn named_by(root: &str, block: &str) -> Vec<u8> {
+        format!("/blob/named/{root}/{block}").into_bytes()
+    }
+
+    /// Prefix covering every field block that names `root`.
+    pub fn blocks_naming(root: &str) -> Vec<u8> {
+        format!("/blob/named/{root}/").into_bytes()
     }
 
     /// Prefix covering every list that names `piece`.

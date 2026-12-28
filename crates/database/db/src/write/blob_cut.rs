@@ -556,6 +556,43 @@ impl Cut {
     }
 }
 
+/// Records which of the write's field blocks names each cut value of `doc`. The
+/// field's block and no other: a prune may keep another block of the write.
+pub(crate) async fn record_named(
+    systemstore: &datastore::NamespaceView,
+    blockstore: &datastore::NamespaceView,
+    doc: &Document,
+    field_cids: &[cid::Cid],
+) -> crate::error::Result<()> {
+    let named: Vec<(&str, pieces::ListRoot)> = doc
+        .field_names()
+        .filter_map(|name| match doc.get(name) {
+            Some(NormalValue::Blob(blob)) => Some((name, blob.pieces_root()?)),
+            _ => None,
+        })
+        .collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    for cid in field_cids {
+        let Some(block) = crate::block::cleanup::load_block(blockstore, cid).await? else {
+            continue;
+        };
+        for (field, root) in &named {
+            let holds = match &block.delta {
+                defra_core::CrdtDelta::Immutable(delta) => delta.fields.contains_key(*field),
+                delta => delta
+                    .field()
+                    .is_some_and(|delta| delta.field_name == *field),
+            };
+            if holds {
+                crate::docid::map::set_list_named(systemstore, root, cid).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Lets a sweep at the pieces `doc` cut only once this transaction has ended.
 pub(crate) async fn hold_until_commit(
     systemstore: &datastore::NamespaceView,

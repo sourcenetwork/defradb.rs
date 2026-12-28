@@ -4,15 +4,23 @@ use super::*;
 use defra_core::{BlobValue, ListRoot};
 use storage::stores::piece_keys::seal_key;
 
-/// Stores the key a sealed value carries, when its block gives one.
-pub(super) async fn record_seal(
+/// Records that the field block `cid` names a cut value, and stores the key a
+/// sealed one carries when its block gives one.
+pub(super) async fn record_named(
     datastore: &mut NamespaceView,
+    cid: &Cid,
     data: &[u8],
 ) -> std::result::Result<(), MergeError> {
     // A value that does not decode is left to the field merge, which reports it.
     let Ok(value) = BlobValue::from_cbor(data) else {
         return Ok(());
     };
+    if let Some(root) = value.pieces_root() {
+        let systemstore = datastore.sibling(storage::namespace::Namespace::Systemstore);
+        crate::docid::map::set_list_named(&systemstore, &root, cid)
+            .await
+            .map_err(MergeError::Database)?;
+    }
     let (Some(seal), Some(key)) = (value.seal(), value.sealed_key()) else {
         return Ok(());
     };
