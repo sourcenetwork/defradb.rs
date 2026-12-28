@@ -614,6 +614,13 @@ Every filter a request writes (a collection, relation selection, `GROUP`, `_comm
 
 Divergences from Go, kept on purpose: a transient failure of a subscription's open check keeps the subscription, where Go's `execSSESubscription` ends the stream with that error; a literal's keys print sorted where Go prints them as written; the operator aliases `_ne`, `_gte`, `_ge`, `_lte` and `_le`, the range operators `_gt`, `_geq`, `_lt` and `_leq` (and their aliases) on `String` and `Blob` fields, which compare text lexicographically and RFC 3339 text as time, the list operator `_count`, the `_commits` key `height`, and the keys `_deleted`, `_version`, `GROUP` and `__typename` are accepted, only the first bad argument is reported where Go reports each, and of several bad variables the one reported is the first the request uses, where Go reports the first it declares.
 
+# `defra.query.aggregate.relation-join`: An aggregate over a relation reads that relation's documents
+
+- **Parents:** ["go.query.one_to_many"]
+- **Scenarios:** ["query::one_to_many::with_aggregate_relation_match::an_aggregate_reads_its_own_relation_of_two_to_one_collection", "query::one_to_many::with_aggregate_relation_match::an_aggregate_over_a_relation_answers_after_its_collection_is_patched"]
+
+`Author { COUNT(edited: {}) }` calculates over the documents `Author { edited { title } }` returns, as in Go. That holds when another relation, such as `wrote`, links the same two collections, and after either collection is patched.
+
 # `defra.query.variables.allowed-position`: Variable declarations fit every use
 
 - **Parents:** ["go.query.simple.filter"]

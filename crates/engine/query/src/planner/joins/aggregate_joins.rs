@@ -513,18 +513,16 @@ impl Planner {
                     // Set up child mapping in parent for TypeJoin (after sub-join modifications)
                     mapping.set_child_at(effective_relation_index, child_scan_mapping.clone());
 
-                    // Find the back-reference field
-                    let target_relation_field = target_collection.fields.iter().find(|f| {
-                        if !f.kind.is_relation() {
-                            return false;
-                        }
-                        if let Some(rel_id) = f.kind.relation_collection_id() {
-                            rel_id == parent_collection.version_id
-                                || rel_id == parent_collection.name
-                        } else {
-                            false
-                        }
-                    });
+                    // The other side of this relation, found as a selection's join
+                    // finds it: another relation may link the same collections.
+                    let target_relation_field =
+                        relation_field.relation_name.as_deref().and_then(|name| {
+                            target_collection.field_by_relation(
+                                name,
+                                &parent_collection.name,
+                                relation_field_name,
+                            )
+                        });
 
                     let child_relation_index = target_relation_field
                         .and_then(|f| {
