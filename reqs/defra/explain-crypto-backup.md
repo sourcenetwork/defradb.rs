@@ -383,12 +383,14 @@ Two peers whose `@branchable` collection versions have diverged each create an e
 
 A collection patch that adds, removes or modifies `/Users/EncryptedIndexes` fails with `collection encrypted indexes cannot be mutated`.
 
-# `defra.searchable_encryption.index.lifecycle`: Recreating an encrypted index starts a fresh search
+# `defra.searchable_encryption.index.lifecycle`: Recreating an encrypted index clears stored matches
 
 - **Parents:** ["go.searchable_encryption.index"]
 - **Scenarios:** ["searchable_encryption::lifecycle::recreating_an_encrypted_index_forgets_old_matches", "encrypted_index_client::encrypted_index_sweeps_only_its_own_records_in_the_callers_transaction"]
 
-Deleting an encrypted index on a replicator removes its matches when the deletion commits. Discarding the transaction leaves the index and its matches intact. Creating the index again does not bring back old matches, including records received while the index was absent: a search for a value no document holds returns no document IDs. Neither operation changes matches for other fields or collections.
+Deleting an encrypted index on a replicator removes its matches when the deletion commits. Discarding the transaction leaves the index and its matches intact. Recreating the index clears matches already stored for that field, including records received while the index was absent. Immediately after recreation, a search for a value no document holds returns no document IDs. Neither operation changes matches for other fields or collections.
+
+This guarantee covers records visible to the recreation transaction. A batch stored after recreation can add matches again, even if the sender prepared it before deletion.
 
 # `defra.searchable_encryption.index.one_answer`: Every client manages encrypted indexes through the same checks
 
