@@ -823,6 +823,34 @@ impl PieceHeldKey {
     }
 }
 
+/// PieceUseKey: Records what uses a piece or a list, so a sweep keeps it.
+///
+/// Structure: `/blob/hold/[PieceCID | ListRootCID]/[Writer]`  →  (empty)
+/// Structure: `/blob/in/[PieceCID]/[ListRootCID]`  →  (empty)
+pub struct PieceUseKey;
+
+impl PieceUseKey {
+    /// The key recording that a running `writer` uses the piece or list `target`.
+    pub fn hold(target: &str, writer: &str) -> Vec<u8> {
+        format!("/blob/hold/{target}/{writer}").into_bytes()
+    }
+
+    /// Prefix covering every hold on `target`.
+    pub fn holds_of(target: &str) -> Vec<u8> {
+        format!("/blob/hold/{target}/").into_bytes()
+    }
+
+    /// The key recording that the list `root` names `piece`.
+    pub fn in_list(piece: &str, root: &str) -> Vec<u8> {
+        format!("/blob/in/{piece}/{root}").into_bytes()
+    }
+
+    /// Prefix covering every list that names `piece`.
+    pub fn lists_of(piece: &str) -> Vec<u8> {
+        format!("/blob/in/{piece}/").into_bytes()
+    }
+}
+
 impl Key for PieceOwnerKey {
     fn bytes(&self) -> Vec<u8> {
         Self::bytes_for(&self.root, &self.doc_id)

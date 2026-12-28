@@ -22,7 +22,8 @@ use crate::corekv::{
     RetryTxn, Store, Txn,
 };
 use crate::dyn_store::DynStore;
-use crate::keys::{BlobUploadKey, PieceHeldKey};
+use crate::keys::{BlobUploadKey, PieceHeldKey, PieceUseKey};
+use crate::stores::piece_holds::{PieceHold, PieceWriters};
 use crate::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, decode_whole, encode_whole, place, LayoutError, Placement, CAP,
@@ -32,6 +33,9 @@ use crate::stores::piece_layout::{
 /// The most bytes of pieces and list one commit carries, or one larger piece
 /// or list alone. A small device cannot hold a whole value in a transaction.
 pub const COMMIT_BYTES: usize = 1024 * 1024;
+
+/// The most records of a list's pieces one commit carries.
+const COMMIT_RECORDS: usize = 4096;
 
 /// What a piece read or write is refused for.
 #[derive(Debug, Error)]
@@ -174,6 +178,8 @@ impl From<PieceError> for crate::Error {
 pub struct PieceStore {
     store: DynStore,
     retry: RetryOptions,
+    writers: Arc<PieceWriters>,
+    hold: Option<Arc<PieceHold>>,
 }
 
 impl PieceStore {
@@ -192,7 +198,12 @@ impl PieceStore {
                 .into());
             }
         }
-        Ok(Self { store, retry })
+        Ok(Self {
+            store,
+            retry,
+            writers: Arc::default(),
+            hold: None,
+        })
     }
 
     /// Pieces in the already-erased `store`, refused when a value cannot hold a
@@ -207,12 +218,45 @@ impl PieceStore {
                 .into());
             }
         }
-        Ok(Self { store, retry })
+        Ok(Self {
+            store,
+            retry,
+            writers: Arc::default(),
+            hold: None,
+        })
+    }
+
+    /// This store for one writer: what it puts, or finds already stored, stays
+    /// until every clone of [`Self::hold`] is dropped.
+    #[must_use]
+    pub fn for_writer(&self) -> Self {
+        Self {
+            hold: Some(Arc::new(self.writers.begin())),
+            ..self.clone()
+        }
+    }
+
+    /// What keeps this writer's pieces. `None` for a store that is no writer's.
+    pub fn hold(&self) -> Option<Arc<PieceHold>> {
+        self.hold.clone()
+    }
+
+    /// The writers that run now.
+    pub fn writers(&self) -> &PieceWriters {
+        &self.writers
+    }
+
+    fn hold_key(&self, target: &cid::Cid) -> Option<Vec<u8>> {
+        let hold = self.hold.as_ref()?;
+        Some(held_key(PieceUseKey::hold(
+            &target.to_string(),
+            &hold.writer(),
+        )))
     }
 
     /// Stores a value's `pieces` and the `list` that names them, sharing commits.
     pub async fn put_cut(&self, pieces: &[Piece], list: &PieceList) -> crate::Result<ListRoot> {
-        self.write_cut(pieces, Some(PutList::new(list, None)))
+        self.write_cut(pieces, Some(self.list_put(list, None).await?))
             .await?;
         Ok(list.root())
     }
@@ -227,7 +271,7 @@ impl PieceStore {
     ) -> crate::Result<ListRoot> {
         let record = held_key(BlobUploadKey::bytes_for(&id.to_cid().to_string(), uploader));
         let record = Some((record, list.root_cid().to_bytes()));
-        self.write_cut(pieces, Some(PutList::new(list, record)))
+        self.write_cut(pieces, Some(self.list_put(list, record).await?))
             .await?;
         Ok(list.root())
     }
@@ -248,7 +292,7 @@ impl PieceStore {
                 held = 0;
             }
             held += bytes.len();
-            cut.pieces.push(PutPiece::new(&piece.hash(), bytes, None));
+            cut.pieces.push(self.piece_put(&piece.hash(), bytes, None));
         }
         // The list goes last: a stored list never names a piece that is not stored.
         let list_len = list.as_ref().map_or(0, |list| list.bytes.len());
@@ -262,10 +306,61 @@ impl PieceStore {
         Ok(())
     }
 
-    async fn commit(&self, cut: PutCut) -> PieceResult<()> {
-        transact::<_, ()>(&self.store, self.retry, None, Box::new(cut))
+    async fn commit<A>(&self, attempt: A) -> PieceResult<()>
+    where
+        A: RetryAttemptFn + 'static,
+    {
+        transact::<_, ()>(&self.store, self.retry, None, Box::new(attempt))
             .await
             .map_err(|error| PieceError::Store(error.into_storage()))
+    }
+
+    fn piece_put(&self, hash: &PieceHash, bytes: &[u8], record: Option<Vec<u8>>) -> PutPiece {
+        PutPiece {
+            cid: cid_bytes(hash),
+            bytes: bytes.to_vec(),
+            placement: place(bytes.len()),
+            record,
+            hold: self.hold_key(&hash.to_cid()),
+        }
+    }
+
+    /// The put of `list`. A long list's records go ahead of it in commits of
+    /// their own, after the hold on the list: a sweep of an older copy of the
+    /// list would take them otherwise.
+    async fn list_put(
+        &self,
+        list: &PieceList,
+        record: Option<(Vec<u8>, Vec<u8>)>,
+    ) -> crate::Result<PutList> {
+        let hold = self.hold_key(&list.root_cid());
+        let root = list.root_cid().to_string();
+        let mut seen = RapidHashSet::default();
+        let mut uses: Vec<Vec<u8>> = list
+            .entries()
+            .iter()
+            .filter(|entry| seen.insert(entry.hash()))
+            .map(|entry| {
+                let piece = entry.hash().to_cid().to_string();
+                held_key(PieceUseKey::in_list(&piece, &root))
+            })
+            .collect();
+        if uses.len() > COMMIT_RECORDS {
+            if let Some(hold) = &hold {
+                self.commit(PutRecords(vec![hold.clone()])).await?;
+            }
+            for records in uses.chunks(COMMIT_RECORDS) {
+                self.commit(PutRecords(records.to_vec())).await?;
+            }
+            uses.clear();
+        }
+        Ok(PutList {
+            key: list_key(&list.root_cid().to_bytes()),
+            bytes: list.encode(),
+            record,
+            hold,
+            uses,
+        })
     }
 
     /// Stores `list` under its root and returns the root.
@@ -289,7 +384,7 @@ impl PieceStore {
         record: Option<(Vec<u8>, Vec<u8>)>,
     ) -> crate::Result<ListRoot> {
         let root = list.root();
-        let attempt = Box::new(PutList::new(list, record));
+        let attempt = Box::new(self.list_put(list, record).await?);
         transact::<_, ()>(&self.store, self.retry, None, attempt)
             .await
             .map_err(|error| PieceError::Store(error.into_storage()))?;
@@ -479,7 +574,7 @@ impl PieceStore {
         bytes: &[u8],
         record: Option<Vec<u8>>,
     ) -> PieceResult<()> {
-        let attempt = Box::new(PutPiece::new(&hash, bytes, record));
+        let attempt = Box::new(self.piece_put(&hash, bytes, record));
         transact::<_, ()>(&self.store, self.retry, None, attempt)
             .await
             .map_err(|error| PieceError::Store(error.into_storage()))
@@ -670,15 +765,24 @@ struct PutList {
     /// The raw key and the value recording the list as fetched for a document or
     /// uploaded by an identity, if any.
     record: Option<(Vec<u8>, Vec<u8>)>,
+    /// The raw key of the writer's hold on the list. Written even when the list
+    /// is stored: a commit that writes nothing is not checked against a sweep.
+    hold: Option<Vec<u8>>,
+    /// The raw keys recording that the list names its pieces.
+    uses: Vec<Vec<u8>>,
 }
 
-impl PutList {
-    fn new(list: &PieceList, record: Option<(Vec<u8>, Vec<u8>)>) -> Self {
-        Self {
-            key: list_key(&list.root_cid().to_bytes()),
-            bytes: list.encode(),
-            record,
-        }
+/// One commit of empty records.
+struct PutRecords(Vec<Vec<u8>>);
+
+impl RetryAttemptFn for PutRecords {
+    fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+        Box::pin(async move {
+            for key in &self.0 {
+                txn.set(key, &[]).await?;
+            }
+            Ok(Box::new(()) as RetryAttemptValue)
+        })
     }
 }
 
@@ -687,6 +791,12 @@ impl RetryAttemptFn for PutList {
         Box::pin(async move {
             if !txn.has(&self.key).await? {
                 txn.set(&self.key, &self.bytes).await?;
+                for key in &self.uses {
+                    txn.set(key, &[]).await?;
+                }
+            }
+            if let Some(hold) = &self.hold {
+                txn.set(hold, &[]).await?;
             }
             if let Some((key, value)) = &self.record {
                 txn.set(key, value).await?;
@@ -720,17 +830,8 @@ struct PutPiece {
     placement: Placement,
     /// The raw key recording the piece as fetched for a document, if any.
     record: Option<Vec<u8>>,
-}
-
-impl PutPiece {
-    fn new(hash: &PieceHash, bytes: &[u8], record: Option<Vec<u8>>) -> Self {
-        Self {
-            cid: cid_bytes(hash),
-            bytes: bytes.to_vec(),
-            placement: place(bytes.len()),
-            record,
-        }
-    }
+    /// The raw key of the writer's hold, written as [`PutList::hold`] is.
+    hold: Option<Vec<u8>>,
 }
 
 impl RetryAttemptFn for PutPiece {
@@ -761,7 +862,7 @@ impl RetryAttemptFn for PutPiece {
                     }
                 }
             }
-            if let Some(record) = &self.record {
+            for record in self.record.iter().chain(&self.hold) {
                 txn.set(record, &[]).await?;
             }
             Ok(Box::new(()) as RetryAttemptValue)
