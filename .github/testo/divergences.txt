@@ -6,6 +6,10 @@
 # - an entry a pull request adds is printed as a warning naming that pull request.
 # A test belongs here or in known-failures/go-http.txt, never both.
 
+# Rust reports DateTime defaults in UTC. Go preserves the supplied offset
+# for the same instant, so its collection metadata has different RFC 3339 text.
+testo collection_version::datetime_default::offset_defaults_preserve_the_instant
+
 # Rust does not validate compared fields of other candidates when an indexed
 # upsert adds after ACP hides its raw match; Go conflicts on the crossing write.
 testo index::update_filter_candidates::acp::a_hidden_index_match_does_not_block_an_upsert_add
