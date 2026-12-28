@@ -797,6 +797,13 @@ impl NodeBuilder {
         self
     }
 
+    /// How often the node removes the Blob pieces nobody uses; never when unset
+    /// or zero (`defra.piece.gc.when`).
+    pub fn with_blob_sweep_interval(mut self, every: std::time::Duration) -> Self {
+        self.config.blob_sweep_interval = Some(every);
+        self
+    }
+
     /// Install the app's own access control. Only a node with a P2P
     /// transport accepts it: `build` fails without one.
     #[cfg(feature = "p2p")]

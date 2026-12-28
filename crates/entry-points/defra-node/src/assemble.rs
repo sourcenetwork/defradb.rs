@@ -117,6 +117,7 @@ where
         chunk_size,
         blob_upload_idle_age,
         blob_read_ahead,
+        blob_sweep_interval,
         vector_memory_budget,
         node_acp_enabled,
         node_acp_owner,
@@ -226,6 +227,9 @@ where
     }
     if let Some(pieces) = blob_read_ahead {
         db_options = db_options.with_blob_read_ahead(pieces);
+    }
+    if let Some(every) = blob_sweep_interval {
+        db_options = db_options.with_blob_sweep_interval(every);
     }
     if let Some(bytes) = vector_memory_budget {
         db_options = db_options.with_vector_memory_budget(bytes);
@@ -686,6 +690,10 @@ where
                     reclaim_every(store, std::time::Duration::from_secs(60), NODES_PER_SWEEP).await;
             },
         ));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(sweeps) = database.clone().start_piece_sweeps() {
+        background_tasks.push(sweeps);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(replay) = database.clone().start_parked_replay() {

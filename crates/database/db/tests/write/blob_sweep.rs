@@ -1,15 +1,20 @@
 //! A sweep removes the pieces no stored version names, and nothing else. Every
 //! value here is 131072 bytes in 32 pieces, so with its list it is 33 things.
 
+use std::future::Future;
 use std::sync::Arc;
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
 use db::write::piece_sweep::SweptPieces;
-use db::{AutoCommitMutator, DbDocMutator, DB};
+use db::{AutoCommitMutator, DbDocMutator, DbOptions, DB};
 use defra_core::{BlobBody, BlobValue, RequestContext};
 use document::{DocID, Document, NormalValue};
 use query::fetcher::{read_blob_bytes, BlobSource};
 use query::mutator::DocMutator;
 use rapidhash::RapidHashSet;
+use storage::corekv::{IterOptions, Iterator as _};
+use storage::stores::piece_keys::piece_key;
 use storage::RegolithStore;
 
 use crate::common::schema::parsed;
@@ -282,6 +287,116 @@ fn sweeps_beside_writers_of_the_same_value_lose_nothing() {
     workers::block_on(async {
         sweep(&db).await;
         assert_eq!(sweep(&db).await, SweptPieces::default());
+    })
+    .unwrap();
+}
+
+async fn stored_pieces(db: &Arc<DB>) -> u64 {
+    let txn = db.new_txn(true).await.unwrap();
+    let raw = txn.datastore().unwrap().root();
+    let options = IterOptions::new()
+        .with_prefix(piece_key(&[]))
+        .with_keys_only(true);
+    let mut pieces = raw.iterator(options).await.unwrap();
+    let mut count = 0;
+    while pieces.next().await.unwrap().is_some() {
+        count += 1;
+    }
+    pieces.close().await.unwrap();
+    drop(raw);
+    txn.discard().unwrap();
+    count
+}
+
+/// Polls `work` this many times, then drops it unfinished.
+async fn stopped_after<Work>(polls: usize, work: Work)
+where
+    Work: Future,
+{
+    let mut work = std::pin::pin!(work);
+    let mut left = polls;
+    std::future::poll_fn(|context| {
+        let ended = work.as_mut().poll(context).is_ready();
+        assert!(!ended, "the work ended within {polls} polls");
+        left -= 1;
+        if left == 0 {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.gc.interrupted")]
+fn a_sweep_stopped_part_way_leaves_the_rest_to_the_next() {
+    const VALUE: u64 = WHOLE_VALUE - 1;
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(DB::new(RegolithStore::open(dir.path()).unwrap()).unwrap());
+        db.add_collection(&RequestContext::ambient(), SDL)
+            .await
+            .unwrap();
+        let kept = create(&db, inline(&bytes(1))).await;
+        let upload = sent(&db, &bytes(2)).await;
+        db.blob_uploads().abort(&anyone(), &upload).unwrap();
+        assert_eq!(stored_pieces(&db).await, 2 * VALUE);
+
+        let mut polls = 0;
+        while stored_pieces(&db).await == 2 * VALUE {
+            polls += 1;
+            stopped_after(polls, sweep(&db)).await;
+        }
+        db.close().await.unwrap();
+        drop(db);
+        let db = Arc::new(
+            DB::open(RegolithStore::open(dir.path()).unwrap())
+                .await
+                .unwrap(),
+        );
+
+        let left = stored_pieces(&db).await - VALUE;
+        assert!(0 < left && left < VALUE, "{left} pieces left");
+        assert_eq!(sweep(&db).await.removed, left);
+        assert_eq!(sweep(&db).await, SweptPieces::default());
+        assert!(read(&db, &kept).await == bytes(1));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.gc.when")]
+fn a_database_sweeps_by_itself_only_when_told_to() {
+    let with =
+        |options| Arc::new(DB::with_options(RegolithStore::in_memory().unwrap(), options).unwrap());
+    workers::block_on(async {
+        for off in [
+            DbOptions::new(),
+            DbOptions::new().with_blob_sweep_interval(Duration::ZERO),
+        ] {
+            assert!(with(off).start_piece_sweeps().is_none());
+        }
+        let db = with(DbOptions::new().with_blob_sweep_interval(Duration::from_millis(10)));
+        db.add_collection(&RequestContext::ambient(), SDL)
+            .await
+            .unwrap();
+        let kept = create(&db, inline(&bytes(1))).await;
+        let upload = sent(&db, &bytes(2)).await;
+        db.blob_uploads().abort(&anyone(), &upload).unwrap();
+
+        let sweeps = Arc::clone(&db).start_piece_sweeps().unwrap();
+
+        let started = Instant::now();
+        while stored_pieces(&db).await != WHOLE_VALUE - 1 {
+            assert!(started.elapsed() < Duration::from_secs(30), "not swept");
+            workers::delay(Duration::from_millis(5))
+                .unwrap()
+                .await
+                .unwrap();
+        }
+        sweeps.abort();
+        assert!(read(&db, &kept).await == bytes(1));
     })
     .unwrap();
 }

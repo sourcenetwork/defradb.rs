@@ -320,6 +320,8 @@ pub struct BlobConfig {
     /// Pieces an open reader of a Blob value fetches ahead; 0 fetches none.
     #[serde(default = "default_blob_read_ahead")]
     pub read_ahead: usize,
+    /// Seconds between removals of the Blob pieces nobody uses; 0 leaves it to the operator.
+    pub sweep_interval: u64,
 }
 
 fn default_blob_read_ahead() -> usize {
@@ -335,6 +337,7 @@ impl Default for BlobConfig {
         Self {
             upload_idle_age: default_blob_upload_idle_age(),
             read_ahead: default_blob_read_ahead(),
+            sweep_interval: 0,
         }
     }
 }

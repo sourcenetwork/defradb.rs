@@ -81,6 +81,29 @@ impl DB {
         self.sweep_pieces().await
     }
 
+    /// Sweeps at the configured interval until the task is stopped; `None`
+    /// when none is configured.
+    pub fn start_piece_sweeps(self: Arc<Self>) -> Option<crate::Background> {
+        let every = self.blob_sweep_interval()?;
+        let pool = self.pool().cloned();
+        let sweeps = workers::spawn_background(
+            pool.as_ref(),
+            "db::piece_sweep",
+            move || async move {
+                let stopped = workers::every(every, || async {
+                    if let Err(error) = self.sweep_pieces().await {
+                        tracing::warn!(%error, "a sweep of unused Blob pieces failed");
+                    }
+                })
+                .await;
+                if let Err(error) = stopped {
+                    tracing::error!(%error, "unused Blob pieces are not swept: no timer could be set");
+                }
+            },
+        );
+        Some(sweeps.into())
+    }
+
     async fn sweep_pieces(self: &Arc<Self>) -> Result<SweptPieces> {
         self.blob_uploads().sweep();
         let mut swept = SweptPieces::default();
@@ -104,7 +127,9 @@ impl DB {
         }
         self.tidy(Record::Hold).await?;
         self.tidy(Record::Upload).await?;
-        tracing::info!(swept.removed, swept.freed, "Swept unused Blob pieces");
+        if swept.removed > 0 {
+            tracing::info!(swept.removed, swept.freed, "Swept unused Blob pieces");
+        }
         Ok(swept)
     }
 
@@ -114,6 +139,8 @@ impl DB {
         prefix: Vec<u8>,
         after: &mut Option<Vec<u8>>,
     ) -> Result<Option<Vec<Vec<u8>>>> {
+        // A page may be read without waiting once, and others share this worker.
+        workers::yield_now().await;
         let mut options = IterOptions::new().with_keys_only(true);
         if let Some(last) = after.take() {
             // The least key above `last`.

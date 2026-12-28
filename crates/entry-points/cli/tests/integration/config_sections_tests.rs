@@ -90,6 +90,15 @@ fn test_blob_config_defaults() {
     let config = BlobConfig::default();
     assert_eq!(config.upload_idle_age, 60);
     assert_eq!(config.read_ahead, 4);
+    assert_eq!(config.sweep_interval, 0);
+}
+
+#[test]
+fn test_blob_config_reads_sweep_interval_from_yaml() {
+    let config: BlobConfig =
+        serde_saphyr::from_str("sweep_interval: 3600\n").expect("blob config loads");
+    assert_eq!(config.sweep_interval, 3600);
+    assert_eq!(config.read_ahead, 4);
 }
 
 #[test]

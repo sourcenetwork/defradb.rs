@@ -97,6 +97,7 @@ impl Node {
             .with_max_merge_depth(config.datastore.max_merge_depth)
             .with_blob_upload_idle_age(Duration::from_secs(config.blob.upload_idle_age))
             .with_blob_read_ahead(config.blob.read_ahead)
+            .with_blob_sweep_interval(Duration::from_secs(config.blob.sweep_interval))
             .with_pool(pool.clone())
             .with_development(config.development)
             .with_store_backups(store_backups);
@@ -137,6 +138,8 @@ impl Node {
 
         let vector_rebuild_task = Some(database.clone().start_vector_rebuild_task());
         info!("Vector index rebuild worker enabled");
+
+        let piece_sweep_task = database.clone().start_piece_sweeps();
 
         let deferred_index_task = Some(database.clone().start_owed_work());
         database.start_resumed_index_backfills();
@@ -373,6 +376,7 @@ impl Node {
             compiled_query_sharing,
             downsample_task,
             vector_rebuild_task,
+            piece_sweep_task,
             deferred_index_task,
             #[cfg(feature = "vera")]
             refused_create_cleanup,

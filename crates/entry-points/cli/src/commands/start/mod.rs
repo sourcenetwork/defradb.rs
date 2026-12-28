@@ -302,6 +302,9 @@ pub struct StartArgs {
     /// Pieces an open reader of a Blob value fetches ahead (0 = none, default: 4)
     #[arg(long, env = "DEFRA_BLOB_READ_AHEAD")]
     pub blob_read_ahead: Option<usize>,
+    /// Seconds between removals of the Blob pieces nobody uses (0 = never by itself, default: 0)
+    #[arg(long, env = "DEFRA_BLOB_SWEEP_INTERVAL")]
+    pub blob_sweep_interval: Option<u64>,
 
     /// Per-peer rate limit burst capacity (max tokens). Default: 500.
     #[arg(long, env = "DEFRA_P2P_RATE_LIMIT_BURST")]
@@ -862,6 +865,9 @@ impl StartArgs {
         }
         if let Some(pieces) = self.blob_read_ahead {
             config.blob.read_ahead = pieces;
+        }
+        if let Some(seconds) = self.blob_sweep_interval {
+            config.blob.sweep_interval = seconds;
         }
         #[cfg(feature = "postgres")]
         if let Some(ref addr) = self.pg_address {
