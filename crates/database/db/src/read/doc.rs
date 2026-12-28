@@ -89,11 +89,8 @@ impl DocFetcher for DbDocFetcher {
         root: defra_core::ListRoot,
         offset: u64,
         len: u64,
-    ) -> std::result::Result<Vec<u8>, storage::Error> {
-        self.shared_txn()
-            .map_err(|error| storage::Error::Other(error.to_string()))?
-            .blob_bytes(root, offset, len)
-            .await
+    ) -> query::error::Result<Vec<u8>> {
+        self.shared_txn()?.blob_bytes(root, offset, len).await
     }
 
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {

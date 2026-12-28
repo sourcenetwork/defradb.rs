@@ -621,7 +621,7 @@ fn a_blob_is_its_identity_and_the_base64_of_the_bytes_it_holds() {
 #[test]
 fn a_blob_held_in_pieces_keeps_its_root_through_json() {
     let bytes = b"hello".to_vec();
-    let root = defra_core::PieceHash::of(&bytes);
+    let root = defra_core::ListRoot::of(&bytes);
     let value = defra_core::BlobValue::with_body(
         defra_core::BlobValue::inline(bytes.clone()).id(),
         defra_core::BlobBody::Pieces(root),
