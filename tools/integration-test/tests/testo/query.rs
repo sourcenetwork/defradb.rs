@@ -218,6 +218,7 @@ mod simple {
     mod count_filter_unknown;
     mod simple;
     mod with_aggregate_nonnillable;
+    mod with_aggregate_selector_unknown;
     mod with_average;
     mod with_average_filter;
     mod with_average_order;

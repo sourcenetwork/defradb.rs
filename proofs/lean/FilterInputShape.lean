@@ -280,4 +280,179 @@ theorem excluded_literal_is_reported (run excluded : List Outcome) (r : Outcome)
   obtain ⟨e', h, _⟩ := literal_anywhere_wins (run ++ excluded) r e (by simp [hr]) he
   exact ⟨e', h⟩
 
+/-!
+## An aggregate that answers has calculated a number
+
+`AVG(books: {field: rating})` holds a selector: the object after `books:`.
+Its input type lists the keys it may hold, and the fields `field` may name,
+which are the numeric ones. A variable may give something that is no object at
+all, such as `7`. An aggregate that skips this check still runs: it finds no
+numbers and answers `0` or `null`, or ignores the selector and counts every
+document, which reads like a real result.
+
+Inside a document an aggregate can also read the document's own values:
+`SUM(scores: {})` adds up a list of numbers, and `MAX(age: {})` reads one. There
+is nothing to name there, so such a selector has no `field`. What has to be
+right instead is `scores` or `age` itself.
+
+What must never happen: a selector that is no object, has an unknown key, or
+reads something that is not a number, is accepted. `COUNT` takes no `field`, so
+over documents only the first two apply to it.
+
+This models `check` in
+`crates/engine/query/src/query_parse/filter_shape/selector.rs`.
+-/
+
+-- What is wrong with a selector, one entry per message.
+inductive Fault where
+  -- The value is not an object.
+  | notAnObject
+  -- A key the input type does not have.
+  | unknownKey : String → Fault
+  -- `field` names something that is not a number.
+  | notANumber : String → Fault
+  -- `field` was left out.
+  | noField
+  -- The aggregate can't read the field it was given, such as `SUM(name: {})`.
+  | notTaken
+
+-- What an aggregate reads from.
+inductive Host where
+  -- Documents: a collection, `GROUP` or a relation. `field` picks the value.
+  | documents
+  -- The document's own list or number. The flag says the aggregate takes it.
+  | values : Bool → Host
+
+-- What a request gives as a selector.
+inductive Selector where
+  -- Something else than an object, which only a variable can give.
+  | other
+  -- An object with these keys, and what its `field` names, if it has one.
+  | object : List String → Option String → Selector
+
+-- One fault for each key the input type lacks, in order.
+def unknownKeys (defined : String → Bool) (keys : List String) : List Fault :=
+  -- Keep the keys that are not defined, and report each.
+  (keys.filter (fun k => !defined k)).map .unknownKey
+
+-- Every fault of a selector. `counts` says the aggregate is `COUNT`. `number`
+-- says a name may be calculated: a numeric field, or over `GROUP` also a number
+-- the inner `GROUP` selects.
+def faults (counts : Bool) (defined number : String → Bool) :
+    Host → Selector → List Fault
+  -- A field the aggregate can't read: refused whatever the selector is.
+  | .values false, _ => [.notTaken]
+  -- Not an object: nothing else can be said about it.
+  | .values true, .other => [.notAnObject]
+  -- The same over documents.
+  | .documents, .other => [.notAnObject]
+  -- The document's own values: only the keys can be wrong.
+  | .values true, .object keys _ => unknownKeys defined keys
+  -- Documents: first each key the type lacks.
+  | .documents, .object keys named => unknownKeys defined keys
+    -- Then what is wrong with `field`, if anything. `COUNT` has none.
+    ++ if counts then [] else match named with
+      -- Left out: it is required.
+      | none => [.noField]
+      -- Named: fine only when it may be calculated.
+      | some f => if number f then [] else [.notANumber f]
+
+-- No fault about keys means every key is known.
+theorem no_unknown_key (defined : String → Bool) (keys : List String)
+    (h : unknownKeys defined keys = []) : ∀ k ∈ keys, defined k = true := by
+  -- An empty report means nothing was filtered out.
+  simpa [unknownKeys] using h
+
+-- An accepted `COUNT` selector is an object that holds only known keys.
+theorem accepted_count_ignores_nothing
+    (defined number : String → Bool) (host : Host) (given : Selector)
+    (h : faults true defined number host given = []) :
+    ∃ keys named, given = .object keys named ∧ ∀ k ∈ keys, defined k = true := by
+  -- Look at what is read, and at what was given.
+  rcases host with _ | taken <;> rcases given with _ | ⟨keys, named⟩
+  -- Documents, not an object: there is a fault, so the premise is false.
+  · simp [faults] at h
+  -- Documents, an object: having no fault says no key is unknown.
+  · exact ⟨keys, named, rfl, no_unknown_key defined keys (by simpa [faults] using h)⟩
+  -- The document's own values, not an object: there is always a fault.
+  · cases taken <;> simp [faults] at h
+  -- The document's own values, an object.
+  · cases taken with
+    -- A field it can't read: there is a fault, so the premise is false.
+    | false => simp [faults] at h
+    -- A field it takes: having no fault says no key is unknown.
+    | true => exact ⟨keys, named, rfl, no_unknown_key defined keys (by simpa [faults] using h)⟩
+
+-- An accepted selector of the other four, over documents, is an object that
+-- names a number and holds only known keys.
+theorem accepted_selector_reads_a_number
+    (defined number : String → Bool) (given : Selector)
+    (h : faults false defined number .documents given = []) :
+    ∃ keys f, given = .object keys (some f) ∧ number f = true ∧
+      ∀ k ∈ keys, defined k = true := by
+  -- Look at what was given.
+  rcases given with _ | ⟨keys, named⟩
+  -- Not an object: there is a fault, so the premise is false.
+  · simp [faults] at h
+  -- An object. Look at whether `field` was given.
+  · cases named with
+    -- Left out: there is a fault, so the premise is false.
+    | none => simp [faults] at h
+    -- Given: look at whether it names a number.
+    | some f =>
+        cases hn : number f with
+        -- Not a number: there is a fault, so the premise is false.
+        | false => simp [faults, hn] at h
+        -- A number: what is left says no key is unknown.
+        | true =>
+            exact ⟨keys, f, rfl, hn, no_unknown_key defined keys (by simpa [faults, hn] using h)⟩
+
+-- An accepted selector over the document's own values reads a field the
+-- aggregate takes, and is an object that holds only known keys. It needs no
+-- `field`.
+theorem accepted_values_are_taken
+    (counts : Bool) (defined number : String → Bool) (taken : Bool) (given : Selector)
+    (h : faults counts defined number (.values taken) given = []) :
+    taken = true ∧ ∃ keys named, given = .object keys named ∧
+      ∀ k ∈ keys, defined k = true := by
+  -- Look at whether the aggregate takes the field.
+  cases taken with
+  -- It does not: there is a fault, so the premise is false.
+  | false => simp [faults] at h
+  -- It does. Look at what was given.
+  | true =>
+      rcases given with _ | ⟨keys, named⟩
+      -- Not an object: there is a fault, so the premise is false.
+      · simp [faults] at h
+      -- An object: having no fault says no key is unknown.
+      · exact ⟨rfl, keys, named, rfl, no_unknown_key defined keys (by simpa [faults] using h)⟩
+
+/-!
+## Loading only the related collections gives the same answer
+
+A relation's selector and filter are checked against the related collection.
+Loading every collection to find it is slow, so `check` in
+`crates/engine/query/src/query_parse/filter_shape/mod.rs` asks for the ones the
+walk missed by their IDs (`load_related`), and walks again. When an ID is not
+found that way, it loads every collection, so the two are the same.
+
+What must never happen: the walk answers differently than it would with every
+collection loaded.
+-/
+
+-- The walk, reduced to what matters here: it looks up each ID it needs, and
+-- its answer is made from what it found.
+def lookups (find : String → Option String) (needed : List String) : List (Option String) :=
+  -- One lookup per ID, in order.
+  needed.map find
+
+-- If the loaded collections answer every needed ID as the whole list does,
+-- the walk sees the same thing.
+theorem related_only_sees_the_same
+    (loaded all : String → Option String) (needed : List String)
+    (h : ∀ id ∈ needed, loaded id = all id) :
+    lookups loaded needed = lookups all needed := by
+  -- Two maps over one list agree when they agree on each element.
+  exact List.map_congr_left h
+
 end FilterInputShape

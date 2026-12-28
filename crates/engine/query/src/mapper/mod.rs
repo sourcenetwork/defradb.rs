@@ -21,4 +21,5 @@ pub use mutation_selection::valid_unaliased_doc_id_selection;
 pub use types::{
     Aggregate, AggregateTarget, AggregateType, Field, FullTextSearch, GeneralJoin, GroupBy, Limit,
     OrderBy, OrderCondition, OrderDirection, Requestable, Select, SelectionType, Similarity,
+    WrittenSelector,
 };

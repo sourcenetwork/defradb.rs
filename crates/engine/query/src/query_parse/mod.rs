@@ -41,4 +41,5 @@ pub use parser::{
     parse_request_with_variables, selected_operation_is_mutation, ExcludedMutation, ExplainType,
     ParsedOperation,
 };
+pub(crate) use validation::check_query_shapes;
 pub use validation::{validate_operation, validate_parsed_operation};

@@ -400,31 +400,20 @@ fn an_aggregate_over_another_owners_relation_is_refused() {
     actions.extend(vec![
         // The node's own identity adds the relation across both collections;
         // neither owner's authority covers the other's, and the aggregates
-        // below are what this scenario decides. `_betaID` is the FK the join
-        // looks up by the relation field's own name on the target, which the
-        // aggregate counts.
+        // below are what this scenario decides.
         PatchCollection {
             patch: r#"
                 [
                     { "op": "add", "path": "/Alpha/Fields/-", "value": {
-                        "Name": "beta", "Kind": "Beta", "RelationName": "alpha_beta", "IsPrimary": true
+                        "Name": "betas", "Kind": "[Beta]", "RelationName": "alpha_beta"
                     }},
-                    { "op": "add", "path": "/Alpha/Fields/-", "value": {
-                        "Name": "_betaID", "Kind": 1, "RelationName": "alpha_beta", "IsPrimary": true
-                    }}
-                ]
-            "#
-            .into(),
-            common: seed(1),
-            ..Default::default()
-        }
-        .into(),
-        PatchCollection {
-            patch: r#"
-                [
                     { "op": "add", "path": "/Beta/Fields/-", "value": {
-                        "Name": "_betaID", "Kind": 1
-                    }}
+                        "Name": "alpha", "Kind": "Alpha", "RelationName": "alpha_beta", "IsPrimary": true
+                    }},
+                    { "op": "add", "path": "/Beta/Fields/-", "value": {
+                        "Name": "_alphaID", "Kind": 1, "RelationName": "alpha_beta", "IsPrimary": true
+                    }},
+                    { "op": "add", "path": "/Beta/Fields/-", "value": { "Name": "rank", "Kind": 4 }}
                 ]
             "#
             .into(),
@@ -442,7 +431,7 @@ fn an_aggregate_over_another_owners_relation_is_refused() {
         // A node-wide caller plans the same aggregate, so the plan is a plan
         // and the refusal below is the walk's.
         Request {
-            request: "query { Alpha { COUNT(beta: {}) } }".into(),
+            request: "query { Alpha { COUNT(betas: {}) } }".into(),
             expected_data: json!({ "Alpha": [{ "COUNT": 0 }] }),
             common: seed(1),
             ..Default::default()
@@ -450,7 +439,7 @@ fn an_aggregate_over_another_owners_relation_is_refused() {
         .into(),
         // Alpha's owner cannot count Beta's documents through the relation.
         Request {
-            request: "query { Alpha { COUNT(beta: {}) } }".into(),
+            request: "query { Alpha { COUNT(betas: {}) } }".into(),
             expected_error: Some(
                 "not authorized to perform operation. Permission: get-collection".into(),
             ),
@@ -460,7 +449,7 @@ fn an_aggregate_over_another_owners_relation_is_refused() {
         .into(),
         // A simple explain reads no documents, so only the walk can refuse it.
         Request {
-            request: "query @explain { Alpha { COUNT(beta: {}) } }".into(),
+            request: "query @explain { Alpha { COUNT(betas: {}) } }".into(),
             expected_error: Some(
                 "not authorized to perform operation. Permission: get-collection".into(),
             ),
@@ -469,7 +458,7 @@ fn an_aggregate_over_another_owners_relation_is_refused() {
         }
         .into(),
         Request {
-            request: "query { Alpha { SUM(beta: {field: name}) } }".into(),
+            request: "query { Alpha { SUM(betas: {field: rank}) } }".into(),
             expected_error: Some(
                 "not authorized to perform operation. Permission: get-collection".into(),
             ),
@@ -1146,6 +1135,15 @@ fn a_relation_added_after_the_first_version_still_resolves_active() {
                     { "op": "add", "path": "/Beta/Fields/-", "value": {
                         "Name": "gammas", "Kind": "[Gamma]", "RelationName": "gamma_beta"
                     }},
+                    { "op": "add", "path": "/Gamma/Fields/-", "value": {
+                        "Name": "betas", "Kind": "[Beta]", "RelationName": "gamma_betas"
+                    }},
+                    { "op": "add", "path": "/Beta/Fields/-", "value": {
+                        "Name": "gamma", "Kind": "Gamma", "RelationName": "gamma_betas", "IsPrimary": true
+                    }},
+                    { "op": "add", "path": "/Beta/Fields/-", "value": {
+                        "Name": "_gammaID", "Kind": 1, "RelationName": "gamma_betas", "IsPrimary": true
+                    }},
                     { "op": "add", "path": "/Gamma/Fields/-", "value": {"Name": "title", "Kind": 11} }
                 ]
             "#
@@ -1175,7 +1173,7 @@ fn a_relation_added_after_the_first_version_still_resolves_active() {
         }
         .into(),
         Request {
-            request: "query { Alpha { gamma { COUNT(beta: {}) } } }".into(),
+            request: "query { Alpha { gamma { COUNT(betas: {}) } } }".into(),
             expected_error: Some(
                 "not authorized to perform operation. Permission: get-collection".into(),
             ),

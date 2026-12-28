@@ -77,7 +77,7 @@ fn in_request_order<'o>(
     ordered
 }
 
-/// Every filter in `op` against its generated input type. A collection that
+/// Every filter and aggregate selector in `op` against its generated input type. A collection that
 /// does not exist is left to the collection checks after this one.
 async fn check_filter_shapes(
     op: &ParsedOperation,
@@ -97,7 +97,7 @@ async fn check_filter_shapes(
                 if found.has_literal() {
                     break;
                 }
-                if !root.has_filter() {
+                if !root.needs_check() {
                     continue;
                 }
                 let collection = provider.get_collection(&mutation.collection_name).await?;
@@ -109,31 +109,50 @@ async fn check_filter_shapes(
         }
         ParsedOperation::Introspection { .. } | ParsedOperation::Export(_) => return Ok(()),
     };
+    let subscription = matches!(op, ParsedOperation::Subscription { .. });
+    check_root_shapes(&mut found, selects, subscription, provider).await?;
+    found.into_result()
+}
+
+/// [`check_filter_shapes`] for the root selections of a query a caller runs
+/// from text, without the rest of the request's validation.
+pub(crate) async fn check_query_shapes(
+    selects: &[Select],
+    provider: &dyn CollectionProvider,
+) -> Result<()> {
+    let mut found = filter_shape::Found::default();
+    check_root_shapes(&mut found, selects, false, provider).await?;
+    found.into_result()
+}
+
+async fn check_root_shapes(
+    found: &mut filter_shape::Found,
+    selects: &[Select],
+    subscription: bool,
+    provider: &dyn CollectionProvider,
+) -> Result<()> {
     for select in selects {
         let root = Root::Select(select);
         if found.has_literal() {
             break;
         }
-        if !root.has_filter() {
+        if !root.needs_check() {
             continue;
         }
         if select.collection_name == "_commits" {
-            filter_shape::check(&mut found, root, None, provider).await?;
-        } else if matches!(op, ParsedOperation::Subscription { .. })
-            || !is_internal_collection(&select.collection_name)
-        {
+            filter_shape::check(found, root, None, provider).await?;
+        } else if subscription || !is_internal_collection(&select.collection_name) {
             if let Some(collection) = provider.get_collection(&select.collection_name).await? {
                 // An embedded-only collection is no root of a subscription:
                 // that field error comes first, from the collection check.
-                let no_root = matches!(op, ParsedOperation::Subscription { .. })
-                    && collection.is_embedded_only;
+                let no_root = subscription && collection.is_embedded_only;
                 if !no_root {
-                    filter_shape::check(&mut found, root, Some(&collection), provider).await?;
+                    filter_shape::check(found, root, Some(&collection), provider).await?;
                 }
             }
         }
     }
-    found.into_result()
+    Ok(())
 }
 
 /// Validate that the collection referenced by a Select exists.

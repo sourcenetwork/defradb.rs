@@ -93,7 +93,7 @@ fn note_variables(
     }
 }
 
-fn print_value(value: &Value<'_, String>, out: &mut String) {
+pub(super) fn print_value(value: &Value<'_, String>, out: &mut String) {
     match value {
         Value::Variable(name) => {
             out.push('$');

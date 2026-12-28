@@ -4,9 +4,11 @@
 //! graphql-go runs two checks. Validation checks what the request wrote
 //! (literals), treating each variable as valid; if any literal is bad, those
 //! errors are the response. Otherwise coercion checks the variables, and the
-//! first bad one is the response.
+//! first bad one is the response. An aggregate's selector is checked with its
+//! filter (`selector`).
 
 mod print;
+mod selector;
 mod shape;
 mod walk;
 
@@ -16,10 +18,13 @@ use serde_json::{Map, Value as JsonValue};
 
 use crate::collection_provider::CollectionProvider;
 use crate::error::{QueryError, Result};
-use crate::mapper::{Filter, FilterSource, Mutation, PathStep, Requestable, Select};
+use crate::mapper::{
+    AggregateTarget, AggregateType, Filter, FilterSource, Mutation, PathStep, Requestable, Select,
+};
 use schema::CollectionVersion;
 
 pub(crate) use print::go_json;
+use selector::Refusal;
 use shape::{Collections, Shape};
 use walk::Skips;
 
@@ -43,29 +48,54 @@ pub(super) async fn check(
     if found.has_literal() {
         return Ok(());
     }
-    let none = Vec::new();
-    let mut walk = Walk::run(&root, collection, found.loaded.as_deref().unwrap_or(&none));
-    if walk.needs_collections() && found.loaded.is_none() {
-        let mut all = Vec::new();
-        for name in provider.list_collections().await? {
-            all.extend(provider.get_collection(&name).await?);
+    let mut walk = Walk::run(&root, collection, &found.loaded);
+    while walk.needs_collections() && !found.loaded_all {
+        if !load_related(found, &walk.missing, provider).await? {
+            found.loaded = Vec::new();
+            for name in provider.list_collections().await? {
+                found.loaded.extend(provider.get_collection(&name).await?);
+            }
+            found.loaded_all = true;
         }
-        walk = Walk::run(&root, collection, &all);
-        found.loaded = Some(all);
+        walk = Walk::run(&root, collection, &found.loaded);
     }
     found.literal = found.literal.take().or(walk.literal);
     found.variable = found.variable.take().or(walk.variable);
     Ok(())
 }
 
+/// Loads the collections a walk missed by the IDs its relations name, each as
+/// its name resolves for this request. `false` when one is not found that
+/// way, so only the whole list can answer.
+async fn load_related(
+    found: &mut Found,
+    missing: &[String],
+    provider: &dyn CollectionProvider,
+) -> Result<bool> {
+    let before = found.loaded.len();
+    for id in missing {
+        let Some(by_id) = provider.get_collection_by_collection_id(id).await? else {
+            return Ok(false);
+        };
+        let Some(related) = provider.get_collection(&by_id.name).await? else {
+            return Ok(false);
+        };
+        if related.collection_id != *id {
+            return Ok(false);
+        }
+        found.loaded.push(related);
+    }
+    Ok(found.loaded.len() > before)
+}
+
 impl Root<'_> {
-    /// Whether this root has a filter anywhere: one without has nothing to
-    /// check, so its collection is not looked up for it.
-    pub(super) fn has_filter(&self) -> bool {
+    /// Whether this root has a filter or a selector to check anywhere: one
+    /// without has its collection not looked up for it.
+    pub(super) fn needs_check(&self) -> bool {
         match self {
-            Root::Select(select) => has_filter(select),
+            Root::Select(select) => needs_check(select),
             Root::Mutation(mutation) => {
-                mutation.filter.is_some() || fields_have_filter(&mutation.fields)
+                mutation.filter.is_some() || fields_need_check(&mutation.fields)
             }
         }
     }
@@ -73,12 +103,14 @@ impl Root<'_> {
 
 /// The errors found across a request's roots, split by check: the first
 /// literal error wins, then the first variable error. The other collections
-/// are loaded at most once, the first time a relation filter needs them.
+/// are loaded at most once, the first time a relation needs them.
 #[derive(Default)]
 pub(super) struct Found {
     literal: Option<String>,
     variable: Option<String>,
-    loaded: Option<Vec<Arc<CollectionVersion>>>,
+    loaded: Vec<Arc<CollectionVersion>>,
+    /// `loaded` holds every collection, not only the related ones asked for.
+    loaded_all: bool,
 }
 
 impl Found {
@@ -103,6 +135,8 @@ struct Walk {
     variable: Option<String>,
     /// A relation's collection was not loaded, so its filter went unchecked.
     missed: bool,
+    /// The collection IDs of the relations that were not loaded.
+    missing: Vec<String>,
     /// A relation's filter went unchecked before the literal error was found,
     /// so a filter there may hold an earlier one.
     missed_before_literal: bool,
@@ -128,11 +162,12 @@ impl Walk {
             (Root::Mutation(mutation), Some(collection)) => {
                 let shape = Shape::Collection(collection);
                 walk.filter(&collections, shape, mutation.filter.as_ref());
-                walk.fields(&collections, collection, &mutation.fields);
+                walk.fields(&collections, collection, &mutation.fields, false);
             }
             _ => {}
         }
         walk.missed = collections.missed();
+        walk.missing = collections.take_missing();
         // A non-object filter the walk reached but could not name (a JSON
         // list's aggregate filter) must still not run as an empty filter.
         if walk.literal.is_none() && walk.variable.is_none() && walk.unnamed_not_object {
@@ -158,10 +193,19 @@ impl Walk {
     /// `CommitsFilterArg` filter.
     fn commit_links(&mut self, collections: &Collections<'_>, select: &Select) {
         for field in &select.fields {
-            if let Requestable::Select(sub) = field {
-                if matches!(sub.collection_name.as_str(), "links" | "heads") {
+            match field {
+                Requestable::Select(sub)
+                    if matches!(sub.collection_name.as_str(), "links" | "heads") =>
+                {
                     self.commits(collections, sub);
                 }
+                Requestable::Aggregate(aggregate) => {
+                    for target in &aggregate.targets {
+                        let own = selector::check_commits(aggregate.aggregate_type, target);
+                        self.commit_target(collections, target, own);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -183,7 +227,9 @@ impl Walk {
             Shape::Collection(collection)
         };
         self.filter(collections, shape, select.filter.as_ref());
-        self.fields(collections, collection, &select.fields);
+        // A root aggregate is parsed as a select of its collection.
+        let whole = AggregateType::parse(&select.field.name).is_some();
+        self.fields(collections, collection, &select.fields, whole);
     }
 
     fn fields<'a>(
@@ -191,10 +237,11 @@ impl Walk {
         collections: &Collections<'a>,
         collection: &'a CollectionVersion,
         fields: &[Requestable],
+        whole: bool,
     ) {
         for field in fields {
             match field {
-                Requestable::Select(sub) if !has_filter(sub) => {}
+                Requestable::Select(sub) if !needs_check(sub) => {}
                 Requestable::Select(sub) if sub.collection_name == "GROUP" => {
                     self.select(collections, collection, sub);
                 }
@@ -216,15 +263,119 @@ impl Walk {
                     }
                 }
                 Requestable::Aggregate(aggregate) => {
-                    for target in aggregate.targets.iter().filter(|t| t.filter.is_some()) {
-                        let shape = target_shape(collections, collection, &target.host_name);
-                        if let Some(shape) = shape {
-                            self.filter(collections, shape, target.filter.as_ref());
+                    for target in &aggregate.targets {
+                        if !selector::needs_check(aggregate.aggregate_type, target) {
+                            continue;
                         }
+                        let own = selector::check(
+                            collections,
+                            collection,
+                            aggregate.aggregate_type,
+                            target,
+                            fields,
+                            whole,
+                        );
+                        self.target(collections, collection, target, own, whole);
                     }
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// An aggregate's selector: the errors `own` found in its keys, then its
+    /// filter's, reported together as graphql-go reports one argument.
+    fn target<'a>(
+        &mut self,
+        collections: &Collections<'a>,
+        collection: &'a CollectionVersion,
+        target: &AggregateTarget,
+        own: Refusal,
+        whole: bool,
+    ) {
+        let filter = target.filter.as_ref();
+        let shape =
+            filter.and_then(|_| target_shape(collections, collection, &target.host_name, whole));
+        let mut messages = match own {
+            Refusal::Argument(error) => {
+                self.literal_error(collections, || error);
+                return;
+            }
+            Refusal::Selector(messages) if messages.is_empty() => {
+                if let Some(shape) = shape {
+                    self.filter(collections, shape, filter);
+                }
+                return;
+            }
+            Refusal::Selector(messages) => messages,
+        };
+        let Some(written) = &target.written else {
+            return;
+        };
+        if let Some(name) = &written.variable {
+            if let Some((filter, shape)) = filter.zip(shape) {
+                messages.extend(in_filter(if filter.not_object_value().is_some() {
+                    walk::not_object(shape).into_iter().collect()
+                } else {
+                    walk::variable_fields(collections, shape, filter.conditions())
+                }));
+            }
+            self.variable_error(name, &written.printed, messages);
+            return;
+        }
+        if let Some((filter, shape)) = filter.zip(shape) {
+            if !matches!(filter.source(), FilterSource::Variable(_)) {
+                let skips = Skips::new(filter.source().variable_positions());
+                messages.extend(in_filter(walk::literal_fields(
+                    collections,
+                    shape,
+                    filter.conditions(),
+                    &mut Vec::new(),
+                    &skips,
+                )));
+            }
+        }
+        self.literal_error(collections, || {
+            argument(&target.host_name, &written.printed, messages)
+        });
+    }
+
+    /// The selector of an aggregate over commits: what `own` found in it,
+    /// worded as the selector of any aggregate is. Commits have no filter to
+    /// check beside it.
+    fn commit_target(
+        &mut self,
+        collections: &Collections<'_>,
+        target: &AggregateTarget,
+        own: Refusal,
+    ) {
+        let messages = match own {
+            Refusal::Argument(error) => {
+                self.literal_error(collections, || error);
+                return;
+            }
+            Refusal::Selector(messages) if messages.is_empty() => return,
+            Refusal::Selector(messages) => messages,
+        };
+        let Some(written) = &target.written else {
+            return;
+        };
+        match &written.variable {
+            Some(name) => self.variable_error(name, &written.printed, messages),
+            None => self.literal_error(collections, || {
+                argument(&target.host_name, &written.printed, messages)
+            }),
+        }
+    }
+
+    /// Keeps the first literal error.
+    fn literal_error<F>(&mut self, collections: &Collections<'_>, error: F)
+    where
+        F: FnOnce() -> String,
+    {
+        if self.literal.is_none() {
+            self.missed_before_literal = collections.missed();
+            self.literal = Some(error());
         }
     }
 
@@ -261,8 +412,7 @@ impl Walk {
                         &skips,
                     );
                     if !messages.is_empty() {
-                        self.missed_before_literal = collections.missed();
-                        self.literal = Some(match filter.enclosing() {
+                        self.literal_error(collections, || match filter.enclosing() {
                             Some(enclosing) => {
                                 argument(&enclosing.name, &enclosing.printed, in_filter(messages))
                             }
@@ -314,16 +464,20 @@ impl Walk {
     }
 }
 
-/// Whether `select` or anything selected below it carries a filter: a
-/// subtree without one is not walked, so its relations are never looked up.
-fn has_filter(select: &Select) -> bool {
-    select.filter.is_some() || fields_have_filter(&select.fields)
+/// Whether `select` or anything selected below it carries a filter or a
+/// selector to check: a subtree without one is not walked, so its relations
+/// are never looked up.
+fn needs_check(select: &Select) -> bool {
+    select.filter.is_some() || fields_need_check(&select.fields)
 }
 
-fn fields_have_filter(fields: &[Requestable]) -> bool {
+fn fields_need_check(fields: &[Requestable]) -> bool {
     fields.iter().any(|field| match field {
-        Requestable::Select(sub) => has_filter(sub),
-        Requestable::Aggregate(aggregate) => aggregate.targets.iter().any(|t| t.filter.is_some()),
+        Requestable::Select(sub) => needs_check(sub),
+        Requestable::Aggregate(aggregate) => aggregate
+            .targets
+            .iter()
+            .any(|target| selector::needs_check(aggregate.aggregate_type, target)),
         _ => false,
     })
 }
@@ -335,8 +489,9 @@ fn target_shape<'a>(
     collections: &Collections<'a>,
     collection: &'a CollectionVersion,
     host: &str,
+    whole: bool,
 ) -> Option<Shape<'a>> {
-    if host == collection.name || host == "GROUP" {
+    if whole || host == "GROUP" {
         return Some(Shape::Collection(collection));
     }
     let field = collection.field_by_name(host)?;

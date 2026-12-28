@@ -30,10 +30,12 @@ pub struct Filter {
 }
 
 /// Two filters are equal when they select the same documents: where their
-/// conditions came from does not matter.
+/// conditions came from does not matter, a value that is no filter does.
 impl PartialEq for Filter {
     fn eq(&self, other: &Self) -> bool {
-        self.conditions == other.conditions && self.max_depth == other.max_depth
+        self.conditions == other.conditions
+            && self.max_depth == other.max_depth
+            && self.not_object == other.not_object
     }
 }
 
