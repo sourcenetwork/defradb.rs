@@ -55,6 +55,12 @@ impl PieceHold {
     }
 }
 
+impl std::fmt::Debug for PieceHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PieceHold").field(&self.writer).finish()
+    }
+}
+
 impl Drop for PieceHold {
     fn drop(&mut self) {
         self.writers.live.remove(&self.writer);

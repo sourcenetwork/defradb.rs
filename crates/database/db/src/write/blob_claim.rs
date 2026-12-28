@@ -95,7 +95,7 @@ async fn claim_named(
     for (field, id, root) in looked {
         let hash = id.to_cid().to_string();
         // From here on the write keeps the value, not the upload it came from.
-        let Some(mut claimed) = blob_cut::Cut::hold(db, root).await? else {
+        let Some(claimed) = blob_cut::Cut::hold(db, root).await? else {
             return Err(QueryError::BlobNotHeld { hash });
         };
         let size = id.size();
@@ -123,17 +123,25 @@ async fn claim_named(
         } else {
             let sizes = blob_cut::sizes(settings)?;
             if list.spec() == &pieces::CutSpec::fastcdc_v1(sizes) {
-                (BlobBody::Pieces(root), Some(claimed))
+                (BlobBody::Pieces(root), None)
             } else {
-                claimed = cut_again(db, list, size, sizes).await?;
-                (BlobBody::Pieces(claimed.root), Some(claimed))
+                let cut = cut_again(db, list, size, sizes).await?;
+                (BlobBody::Pieces(cut.root), Some(cut))
             }
         };
         let value = BlobValue::with_body(id, body)
             .map_err(|error| QueryError::execution(format!("claim blob: {error}")))?;
-        if let Some(cut) = cut {
-            cut.record_in(doc);
+        match cut {
+            Some(cut) => cut.record_in(doc),
+            None if matches!(value.body(), BlobBody::Pieces(_)) => doc.record_cut(root),
+            None => {}
         }
+        let upload = blob_cut::ClaimedUpload {
+            kept: db.blob_uploads().kept(),
+            uploader: who.to_owned(),
+            id,
+        };
+        claimed.hold_in(doc, Some(upload));
         doc.set(field.to_string(), NormalValue::Blob(value))
             .map_err(|error| QueryError::execution(error.to_string()))?;
     }

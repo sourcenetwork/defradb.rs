@@ -6,6 +6,8 @@
 //! A Blob field whose block will be encrypted is cut over sealed bytes, so the
 //! pieces never hold the plain value; the value's id stays over the plain bytes.
 
+use std::sync::Arc;
+
 use defra_core::blob::PieceKey;
 use defra_core::{BlobBody, BlobValue, RequestContext, SealRef};
 use document::{CutHold, Document, NormalValue};
@@ -14,10 +16,12 @@ use query::fetcher::{BlobHeld, BlobSource};
 use query::prepared::{PreparedInputKind, PreparedInputMemo, PreparedInputRequest};
 use rapidhash::RapidHashSet;
 use schema::PieceSettings;
+use storage::stores::piece_holds::PieceHold;
 
 use crate::block::builder::DocRef;
 use crate::collection::Collection;
 use crate::database::DB;
+use crate::write::blob_kept::KeptUploads;
 use crate::write::blob_writer::BlobWriter;
 
 /// Whether `written` brings the bytes of a value `doc_id` has no pieces of its own
@@ -486,10 +490,34 @@ fn seal(bytes: &[u8], key: &PieceKey) -> query::error::Result<Vec<u8>> {
     Ok(sealed)
 }
 
+/// Keeps the pieces a write uses, and ends the upload they came from once the
+/// write is stored.
+#[derive(Debug)]
+struct WriteHold {
+    _pieces: Option<Arc<PieceHold>>,
+    upload: Option<ClaimedUpload>,
+}
+
+impl CutHold for WriteHold {
+    fn stored(&self) {
+        if let Some(upload) = &self.upload {
+            upload.kept.named(&upload.uploader, upload.id);
+        }
+    }
+}
+
+/// The upload a write took its value from.
+#[derive(Debug)]
+pub(crate) struct ClaimedUpload {
+    pub(crate) kept: Arc<KeptUploads>,
+    pub(crate) uploader: String,
+    pub(crate) id: pieces::ValueId,
+}
+
 /// A stored list and what keeps it from a sweep until a version names it.
 pub(crate) struct Cut {
     pub(crate) root: pieces::ListRoot,
-    hold: Option<CutHold>,
+    hold: Option<Arc<PieceHold>>,
 }
 
 impl Cut {
@@ -505,21 +533,26 @@ impl Cut {
             .map_err(|error| crate::error::storage_query_error(error.into(), "hold blob list"))?;
         Ok(stored.then(|| Self {
             root,
-            hold: store.hold().map(|hold| hold as CutHold),
+            hold: store.hold(),
         }))
     }
 
     pub(crate) async fn finish(writer: BlobWriter) -> query::error::Result<Self> {
-        let hold = writer.pieces_hold().map(|hold| hold as CutHold);
+        let hold = writer.pieces_hold();
         let root = writer.finish().await.map_err(cut_error)?.root;
         Ok(Self { root, hold })
     }
 
     pub(crate) fn record_in(self, doc: &mut Document) {
         doc.record_cut(self.root);
-        if let Some(hold) = self.hold {
-            doc.hold_cut(hold);
-        }
+        self.hold_in(doc, None);
+    }
+
+    pub(crate) fn hold_in(self, doc: &mut Document, upload: Option<ClaimedUpload>) {
+        doc.hold_cut(Arc::new(WriteHold {
+            _pieces: self.hold,
+            upload,
+        }));
     }
 }
 
@@ -533,7 +566,11 @@ pub(crate) async fn hold_until_commit(
         return Ok(());
     }
     // An aborted transaction drops the callback, and the holds in it.
-    let release = storage::corekv::OnCommit::Sync(Box::new(move || drop(holds)));
+    let release = storage::corekv::OnCommit::Sync(Box::new(move || {
+        for hold in &holds {
+            hold.stored();
+        }
+    }));
     systemstore
         .on_commit(release)
         .await

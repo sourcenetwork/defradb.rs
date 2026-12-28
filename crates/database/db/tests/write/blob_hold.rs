@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use db::{AutoCommitMutator, DbDocMutator, DB};
-use defra_core::{BlobValue, RequestContext};
+use defra_core::{BlobBody, BlobValue, RequestContext};
 use document::{Document, NormalValue};
 use query::mutator::DocMutator;
 use rapidhash::RapidHashSet;
@@ -111,6 +111,55 @@ fn an_update_holds_its_pieces_until_its_transaction_commits() {
 
         mutator.take_txn().await.unwrap().commit().await.unwrap();
         assert_eq!(holds(&db).await.1, 0);
+    })
+    .unwrap();
+}
+
+/// Finishes an upload of a large value and answers the input that names it.
+async fn uploaded(db: &DB) -> NormalValue {
+    let mut stream = db
+        .write_blob(&RequestContext::default(), "Recording", "audio")
+        .await
+        .unwrap();
+    stream.write(bytes(LARGE)).await.unwrap();
+    let written = stream.finish().await.unwrap();
+    let named = BlobValue::with_body(written.id, BlobBody::Identity).unwrap();
+    NormalValue::Blob(named)
+}
+
+#[test]
+fn a_finished_upload_is_held_until_a_document_names_it() {
+    workers::block_on(async {
+        let db = node().await;
+        let value = uploaded(&db).await;
+        assert!(holds(&db).await.1 > 1);
+
+        let mutator = DbDocMutator::new(Arc::clone(&db), db.new_txn(false).await.unwrap());
+        let mut doc = Document::new(parsed(SDL));
+        doc.set("audio", value).unwrap();
+        drop(mutator.create("Recording", doc).await.unwrap());
+        assert!(holds(&db).await.1 > 1);
+
+        mutator.take_txn().await.unwrap().commit().await.unwrap();
+        assert_eq!(holds(&db).await.1, 0);
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_upload_is_still_held_when_the_write_that_named_it_is_discarded() {
+    workers::block_on(async {
+        let db = node().await;
+        let value = uploaded(&db).await;
+        let mutator = DbDocMutator::new(Arc::clone(&db), db.new_txn(false).await.unwrap());
+        let mut doc = Document::new(parsed(SDL));
+        doc.set("audio", value).unwrap();
+        drop(mutator.create("Recording", doc).await.unwrap());
+
+        mutator.take_txn().await.unwrap().discard().unwrap();
+        drop(mutator);
+
+        assert!(holds(&db).await.1 > 1);
     })
     .unwrap();
 }

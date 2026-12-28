@@ -18,7 +18,10 @@ use crate::{DocID, FieldOp, FieldValue, NormalValue};
 trait FieldValueSource: FnOnce(&schema::FieldKind) -> Result<NormalValue> {}
 
 /// Something a write keeps alive until its transaction ends.
-pub type CutHold = Arc<dyn std::any::Any + Send + Sync>;
+pub trait CutHold: std::fmt::Debug + Send + Sync {
+    /// The document that names the value is stored.
+    fn stored(&self) {}
+}
 
 impl<F> FieldValueSource for F where F: FnOnce(&schema::FieldKind) -> Result<NormalValue> {}
 
@@ -89,7 +92,7 @@ pub struct Document {
 
     /// What keeps the pieces of `cut_roots` from a sweep until a version names them.
     #[serde(skip)]
-    cut_holds: Vec<CutHold>,
+    cut_holds: Vec<Arc<dyn CutHold>>,
 }
 
 impl Document {
@@ -115,11 +118,11 @@ impl Document {
     }
 
     /// Keep `hold` for as long as this write may still be stored.
-    pub fn hold_cut(&mut self, hold: CutHold) {
+    pub fn hold_cut(&mut self, hold: Arc<dyn CutHold>) {
         self.cut_holds.push(hold);
     }
 
-    pub fn cut_holds(&self) -> &[CutHold] {
+    pub fn cut_holds(&self) -> &[Arc<dyn CutHold>] {
         &self.cut_holds
     }
 
