@@ -1,12 +1,12 @@
 use sqlparser::ast::{
-    AlterTableOperation, ColumnDef, ColumnOption, DataType, Expr, ObjectName, ReferentialAction,
-    TableConstraint,
+    AlterTableOperation, ColumnDef, ColumnOption, DataType, Expr, Ident, ObjectName,
+    ReferentialAction, TableConstraint,
 };
 
 use crate::error::PgCompatError;
 use crate::metadata::ParsedForeignKey;
 
-use super::{object_name_to_string, table_name_only, SqlStatement};
+use super::{graphql_name, object_name_to_string, table_name_only, SqlStatement};
 
 fn cascade_action(
     action: &Option<ReferentialAction>,
@@ -24,27 +24,33 @@ fn cascade_action(
     Ok(cascade)
 }
 
-/// The definition is written as SDL, so a name that is not a GraphQL name
-/// would be read as more SDL.
-fn refuse_unless_name(name: &str) -> Result<(), PgCompatError> {
-    if schema::is_name(name) {
-        return Ok(());
-    }
-    Err(PgCompatError::UnsupportedSql(schema::name_refusal(name)))
+/// A reference stores one pair of columns, but names every column it lists.
+fn refuse_listed<'a>(columns: impl IntoIterator<Item = &'a Ident>) -> Result<(), PgCompatError> {
+    columns
+        .into_iter()
+        .try_for_each(|column| graphql_name(&column.value).map(|_| ()))
+}
+
+/// A reference names its columns and the table it points to in the
+/// statements that follow it.
+fn refuse_foreign_key(foreign_key: &ParsedForeignKey) -> Result<(), PgCompatError> {
+    graphql_name(&foreign_key.from_column)?;
+    graphql_name(&foreign_key.to_table)?;
+    graphql_name(&foreign_key.to_column).map(|_| ())
 }
 
 pub(super) fn translate_create_table(
     ct: &sqlparser::ast::CreateTable,
 ) -> Result<SqlStatement, PgCompatError> {
     let table_name = object_name_to_string(&ct.name);
-    refuse_unless_name(&table_name)?;
+    graphql_name(&table_name)?;
 
     let mut fields = Vec::new();
     let mut pk_columns = Vec::new();
     let mut inline_fks = Vec::new();
 
     for col in &ct.columns {
-        refuse_unless_name(&col.name.value)?;
+        graphql_name(&col.name.value)?;
         if let Some(sdl_field) = column_to_sdl_field(col) {
             fields.push(sdl_field);
         }
@@ -62,6 +68,7 @@ pub(super) fn translate_create_table(
                     on_delete,
                     ..
                 } => {
+                    refuse_listed(referred_columns)?;
                     let to_table = table_name_only(foreign_table);
                     let to_column = referred_columns
                         .first()
@@ -101,6 +108,7 @@ pub(super) fn translate_create_table(
                 name,
                 ..
             } => {
+                refuse_listed(columns.iter().chain(referred_columns))?;
                 if let Some(from_col) = columns.first() {
                     let to_table = table_name_only(foreign_table);
                     let to_column = referred_columns
@@ -129,6 +137,12 @@ pub(super) fn translate_create_table(
         return Err(PgCompatError::UnsupportedSql(
             "CREATE TABLE requires at least one column".into(),
         ));
+    }
+    for column in &pk_columns {
+        graphql_name(column)?;
+    }
+    for foreign_key in &inline_fks {
+        refuse_foreign_key(foreign_key)?;
     }
 
     let sdl = format!("type {} {{\n  {}\n}}", table_name, fields.join("\n  "));
@@ -177,6 +191,7 @@ pub(super) fn translate_alter_table(
             ..
         }) = op
         {
+            refuse_listed(columns.iter().chain(referred_columns))?;
             if let Some(from_col) = columns.first() {
                 let to_table = table_name_only(foreign_table);
                 let to_column = referred_columns
@@ -199,6 +214,13 @@ pub(super) fn translate_alter_table(
                 });
             }
         }
+    }
+
+    if !foreign_keys.is_empty() {
+        graphql_name(&table_name)?;
+    }
+    for foreign_key in &foreign_keys {
+        refuse_foreign_key(foreign_key)?;
     }
 
     Ok(SqlStatement::AlterTable {

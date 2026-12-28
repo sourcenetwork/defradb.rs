@@ -402,6 +402,19 @@ fn pg_error(code: &str, message: String) -> PgWireError {
     )))
 }
 
+/// What a node access check that did not pass answers: a refusal is
+/// `insufficient_privilege`, a failure to decide an error of the node.
+fn access_error(error: query::QueryError) -> PgWireError {
+    match error {
+        query::QueryError::Transaction(query::TransactionError::Operation(message))
+            if message.starts_with("not authorized to perform operation") =>
+        {
+            pg_error("42501", message)
+        }
+        other => pg_error("XX000", other.to_string()),
+    }
+}
+
 fn format_errors(errors: &[query::QueryResponseError]) -> String {
     errors
         .iter()
