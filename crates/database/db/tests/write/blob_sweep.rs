@@ -248,32 +248,38 @@ fn a_swept_value_can_be_written_again() {
     .unwrap();
 }
 
+/// Threads, because on one thread an in-memory write never stops halfway.
 #[test]
 #[mantra_macros::req_test("defra.piece.gc.keeps")]
 fn sweeps_beside_writers_of_the_same_value_lose_nothing() {
-    workers::block_on(async {
-        let db = node().await;
-        for round in 0..40 {
-            // Left by a dropped write, so each writer finds the pieces of a value
-            // that a sweep is about to remove.
-            let mutator = DbDocMutator::new(Arc::clone(&db), db.new_txn(false).await.unwrap());
-            let plain = bytes(100 + round);
-            let dropped = recording("dropped", inline(&plain));
-            drop(mutator.create("Recording", dropped).await.unwrap());
-            mutator.take_txn().await.unwrap().discard().unwrap();
-            drop(mutator);
-
-            let (first, second) = (format!("first {round}"), format!("second {round}"));
-            let (first, second, ..) = futures::join!(
-                titled(&db, &first, inline(&plain)),
-                titled(&db, &second, inline(&plain)),
-                sweep(&db),
-                sweep(&db),
-            );
-
-            assert!(read(&db, &first).await == plain, "round {round}");
-            assert!(read(&db, &second).await == plain, "round {round}");
+    const ROUNDS: u64 = 40;
+    let db = workers::block_on(node()).unwrap();
+    std::thread::scope(|scope| {
+        let writers = [0, 1].map(|writer| {
+            let db = &db;
+            scope.spawn(move || {
+                workers::block_on(async {
+                    let mut written = Vec::new();
+                    for round in 0..ROUNDS {
+                        let title = format!("{writer} {round}");
+                        written.push(titled(db, &title, inline(&bytes(100 + round))).await);
+                    }
+                    written
+                })
+                .unwrap()
+            })
+        });
+        while !writers.iter().all(|writer| writer.is_finished()) {
+            workers::block_on(sweep(&db)).unwrap();
         }
+        for written in writers.map(|writer| writer.join().unwrap()) {
+            for (round, id) in (0..ROUNDS).zip(written) {
+                let plain = workers::block_on(read(&db, &id)).unwrap();
+                assert!(plain == bytes(100 + round), "round {round}");
+            }
+        }
+    });
+    workers::block_on(async {
         sweep(&db).await;
         assert_eq!(sweep(&db).await, SweptPieces::default());
     })
