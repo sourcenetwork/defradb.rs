@@ -76,15 +76,16 @@ impl DbMergeHandler {
         let heads =
             crate::block::builder::DocHeadsSnapshot::load(&headstore, doc.doc_short_id).await?;
         let blockstore = txn.blockstore()?;
-        let blobs = |name: &str| {
+        // A block keeps the name its field had: one the schema lost may be a renamed Blob.
+        let maybe_blob = |name: &str| {
             collection
                 .schema()
                 .field_by_name(name)
-                .is_some_and(|field| field.kind.is_blob())
+                .is_none_or(|field| field.kind.is_blob())
         };
         let mut queue: std::collections::VecDeque<(&str, Cid)> = heads
             .fields()
-            .filter(|(field, _)| blobs(field))
+            .filter(|(field, _)| maybe_blob(field))
             .flat_map(|(field, heads)| heads.iter().map(move |head| (field, *head)))
             .collect();
         let mut seen: rapidhash::RapidHashSet<(&str, Cid)> = queue.iter().copied().collect();

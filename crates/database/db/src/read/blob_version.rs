@@ -47,6 +47,9 @@ impl BlobSupply for VersionOnly {
             blockstore,
             db.options().max_merge_depth(),
         );
+        if let Some(kms) = db.kms() {
+            handler.set_kms(kms);
+        }
         match handler.blob_commit(&wanted.doc_id, source.root()).await {
             Ok(commit) => BlobFetched::Unavailable {
                 version: commit.map(|(_, cid)| cid.to_string()),
