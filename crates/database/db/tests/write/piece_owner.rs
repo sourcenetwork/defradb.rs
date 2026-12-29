@@ -375,3 +375,29 @@ fn a_retried_create_leaves_one_owner_record() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_document_without_history_owns_the_values_it_is_created_and_updated_with() {
+    workers::block_on(async {
+        let sdl = "type Recording @dagless { title: String audio: Blob }";
+        let db = node(sdl).await;
+        let doc_id = create_recording(&db, sdl, "talk", &bytes(LARGE)).await;
+        let created = audio_root(&db, &doc_id).await;
+        assert!(owns(&db, &created, &doc_id).await);
+
+        let updated = recording(sdl, "talk", &bytes(LARGE + 1));
+        AutoCommitMutator::new(Arc::clone(&db))
+            .update(
+                "Recording",
+                &doc_id,
+                updated,
+                RapidHashSet::from_iter(["audio".to_owned()]),
+            )
+            .await
+            .unwrap();
+        let root = audio_root(&db, &doc_id).await;
+        assert_ne!(root, created);
+        assert!(owns(&db, &root, &doc_id).await);
+    })
+    .unwrap();
+}
