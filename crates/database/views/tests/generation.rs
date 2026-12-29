@@ -23,12 +23,19 @@ fn every_record_reads_back_as_written() {
             building: Some(generation(2288, "bafy-b")),
             truncated: true,
             truncated_on_demand: false,
+            live_until_built: false,
+        },
+        GenerationRecord {
+            building: Some(generation(3, "bafy-b")),
+            live_until_built: true,
+            ..Default::default()
         },
         GenerationRecord {
             serving: None,
             building: Some(generation(u64::MAX, "")),
             truncated: true,
             truncated_on_demand: true,
+            live_until_built: false,
         },
     ];
     for record in records {
@@ -53,6 +60,7 @@ fn a_switchs_generation_keeps_its_role() {
             building: Some(generation(6, "bafy-b")),
             truncated: true,
             truncated_on_demand: false,
+            live_until_built: false,
         },
     ] {
         assert_eq!(GenerationRecord::decode(&record.encode()).unwrap(), record);
@@ -80,7 +88,7 @@ fn a_record_cut_short_or_with_trailing_bytes_is_refused() {
     longer.push(0);
     assert!(GenerationRecord::decode(&longer).is_err());
     assert!(GenerationRecord::decode(&[]).is_err());
-    assert!(GenerationRecord::decode(&[0xc0]).is_err());
+    assert!(GenerationRecord::decode(&[0x80]).is_err());
 }
 
 #[test]

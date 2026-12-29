@@ -146,6 +146,7 @@ pub async fn complete_build(
     record.serving = record.building.take();
     record.truncated = false;
     record.truncated_on_demand = false;
+    record.live_until_built = false;
     write_record(headstore, view, &record).await
 }
 
@@ -172,17 +173,26 @@ pub async fn fail_build(headstore: &NamespaceView, view: u32, generation: u64) -
 /// the sweep, so a later change back to a stored mode builds the view again.
 pub async fn abandon_build(headstore: &NamespaceView, view: u32, on_demand: bool) -> Result<()> {
     let mut record = read_record(headstore, view).await?;
-    let unchanged =
-        record.building.is_none() && !(on_demand && (record.truncated || record.serving.is_some()));
-    if unchanged {
-        return Ok(());
-    }
+    let before = record.clone();
     record.building = None;
     if on_demand {
-        record.truncated = false;
-        record.truncated_on_demand = false;
-        record.serving = None;
+        record = GenerationRecord::default();
     }
+    if record == before {
+        return Ok(());
+    }
+    write_record(headstore, view, &record).await
+}
+
+/// The active version of the view changes from `OnDemand` to a stored mode:
+/// its queries go on running live until a build completes, unless it is
+/// truncated (`defra.view.settings.storage.change`).
+pub async fn run_live_until_built(headstore: &NamespaceView, view: u32) -> Result<()> {
+    let mut record = read_record(headstore, view).await?;
+    if record.truncated || record.live_until_built {
+        return Ok(());
+    }
+    record.live_until_built = true;
     write_record(headstore, view, &record).await
 }
 
@@ -191,30 +201,28 @@ pub async fn abandon_build(headstore: &NamespaceView, view: u32, on_demand: bool
 /// activation wins (`defra.view.generation.latest_wins`); a version stored
 /// `OnDemand` also clears the truncated mark and stops serving the stored
 /// output, whose rows are left to the sweep, as its queries run live
-/// (`defra.view.generation.activation_storage`). The build the activation
-/// owes, [`owes_build`], starts after its commit.
+/// (`defra.view.generation.activation_storage`). A stored version that
+/// replaces an `OnDemand` one (`was_on_demand`) goes on running live until its
+/// build completes. The build the activation owes, [`owes_build`], starts
+/// after its commit.
 pub async fn activate(
     headstore: &NamespaceView,
     view: u32,
     version_id: &str,
     storage: schema::ViewStorage,
+    was_on_demand: bool,
 ) -> Result<()> {
+    if !storage.is_stored() {
+        return abandon_build(headstore, view, true).await;
+    }
     let mut record = read_record(headstore, view).await?;
-    let abandons = record
+    let before = record.clone();
+    record
         .building
-        .as_ref()
-        .is_some_and(|building| building.version_id != version_id || !storage.is_stored());
-    let live = !storage.is_stored() && (record.truncated || record.serving.is_some());
-    if !abandons && !live {
+        .take_if(|building| building.version_id != version_id);
+    record.live_until_built |= was_on_demand && !record.truncated;
+    if record == before {
         return Ok(());
-    }
-    if abandons {
-        record.building = None;
-    }
-    if live {
-        record.truncated = false;
-        record.truncated_on_demand = false;
-        record.serving = None;
     }
     write_record(headstore, view, &record).await
 }
@@ -250,6 +258,7 @@ pub async fn truncate(
         building: None,
         truncated: true,
         truncated_on_demand: on_demand,
+        live_until_built: false,
     };
     write_record(headstore, view, &record).await
 }

@@ -927,6 +927,14 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// Whether queries of the stored view `collection_id` run live now: it was
+    /// `OnDemand` before, and no build of it has completed since
+    /// (`defra.view.settings.storage.change`).
+    async fn view_runs_live(&self, collection_id: u32) -> Result<bool> {
+        let _ = collection_id;
+        Ok(false)
+    }
+
     /// Compute BM25 scores for documents matching a full-text search query.
     ///
     /// Uses the stored inverted index for the given field to compute scores
