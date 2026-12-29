@@ -18,6 +18,10 @@ use crate::database::action::{delete_refresh_records, is_switch_record, stage_ac
 use crate::error::Result;
 use crate::txn::{DbTxn, LentTxn};
 
+/// The wait on a switch a transaction started or joined: set by the
+/// transaction's commit, before the commit returns.
+pub(crate) type StartedSwitch = Arc<regolith::sync::OnceCell<Arc<views::switch_wait::SwitchWait>>>;
+
 impl crate::database::DB {
     /// The collection versions that resolve a view's query on this node, read
     /// in `txn`: the active versions bound to a registered name.
@@ -75,12 +79,12 @@ impl crate::database::DB {
     /// or refused by this node's definitions, with nothing pending
     /// (`defra.view.sync.view_only.switch_status`). A join keeps the switch's
     /// action, or writes it back where an explicit `RefreshViews` replaced it
-    /// with its own.
+    /// with its own. Returns where the switch's wait is once `txn` commits.
     pub(crate) async fn start_view_switch(
         self: &Arc<Self>,
         txn: &LentTxn,
         view: &CollectionVersion,
-    ) -> Result<()> {
+    ) -> Result<StartedSwitch> {
         let headstore = txn.headstore()?;
         let generation = Generation {
             id: self.allocate_view_generation().await?,
@@ -88,7 +92,7 @@ impl crate::database::DB {
             role: ViewRole::ViewOnly,
         };
         let started = views::generation::start_switch(&headstore, view.root_id, generation).await?;
-        self.on_switch_committed(txn, view, started.generation())?;
+        let wait = self.on_switch_committed(txn, view, started.generation())?;
         let systemstore = txn.systemstore()?;
         match started {
             SwitchStart::Started(id) => {
@@ -99,7 +103,7 @@ impl crate::database::DB {
             }
             SwitchStart::Joined(_) => {
                 if is_switch_record(&systemstore, &view.collection_id, &view.version_id).await? {
-                    return Ok(());
+                    return Ok(wait);
                 }
             }
         }
@@ -139,7 +143,7 @@ impl crate::database::DB {
                 bus.publish(events::Message::action_execution(execution));
             })))?;
         }
-        Ok(())
+        Ok(wait)
     }
 
     /// Once `txn` commits, records the switch filling `generation` of `view`
@@ -150,7 +154,9 @@ impl crate::database::DB {
         txn: &LentTxn,
         view: &CollectionVersion,
         generation: u64,
-    ) -> Result<()> {
+    ) -> Result<StartedSwitch> {
+        let started = StartedSwitch::default();
+        let wait = Arc::clone(&started);
         let db = Arc::clone(self);
         let replaced = views::Error::Abandoned {
             view: view.name.clone(),
@@ -163,10 +169,12 @@ impl crate::database::DB {
             view.root_id,
         );
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-            db.view_switches
-                .started(&id, generation, &definition, &replaced);
+            let _ = wait.set(
+                db.view_switches
+                    .started(&id, generation, &definition, &replaced),
+            );
             db.drive_view_switch(root);
         })))?;
-        Ok(())
+        Ok(started)
     }
 }

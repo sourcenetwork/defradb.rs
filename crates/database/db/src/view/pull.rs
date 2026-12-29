@@ -136,17 +136,20 @@ impl DB {
     }
 
     /// The bytes of each of `cids` that is a view block of `definition`, in
-    /// order; `None` for any other block.
+    /// order; `None` for any other block. Stops once it has read `limit`
+    /// bytes, so the answer may be shorter than `cids`
+    /// ([`views::sync::served_blocks`]).
     pub async fn view_blocks(
         &self,
         definition: Cid,
         cids: Vec<Cid>,
+        limit: usize,
     ) -> Result<Vec<Option<Vec<u8>>>> {
         let txn = self.new_txn(true).await?;
         let result = async {
             let headstore = txn.headstore()?;
             let blockstore = headstore.sibling(storage::namespace::Namespace::Blockstore);
-            Ok(views::sync::served_blocks(&blockstore, &definition, &cids).await?)
+            Ok(views::sync::served_blocks(&blockstore, &definition, &cids, limit).await?)
         }
         .await;
         let _ = txn.discard();

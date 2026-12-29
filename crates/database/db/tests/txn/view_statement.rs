@@ -782,6 +782,90 @@ fn refreshes_during_a_build_share_one_follow_up() {
     .unwrap();
 }
 
+/// A client that stops waiting for its commit while the commit's view build
+/// runs holds up nothing: other transactions begin at once, and the build,
+/// which needs transactions of its own, completes
+/// (`proofs/tla/PostCommitBuild.tla`).
+#[test]
+#[mantra_macros::req_test("defra.view.refresh")]
+fn a_commit_abandoned_during_its_view_build_blocks_no_transaction() {
+    workers::block_on(async {
+        let gate = Arc::new(CountingHold::default());
+        let db = Arc::new(
+            DB::open_with_options(
+                RegolithStore::in_memory().unwrap(),
+                db::database::DbOptions::default().with_action_start_gate(gate.clone()),
+            )
+            .await
+            .unwrap(),
+        );
+        let context = RequestContext::ambient();
+        let registry = DbTransactionRegistry::new(db.clone());
+        db.add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap();
+        registry
+            .add_view(
+                &context,
+                "Source { name }",
+                "type Everyone @storage(mode: Materialized) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        gate.armed.store(true, Ordering::SeqCst);
+
+        let handle = registry.begin_as(&context, false).await.unwrap();
+        registry
+            .refresh_views_in_txn(&context, handle.as_str(), CollectionSelector::all())
+            .await
+            .unwrap();
+        {
+            let commit = std::pin::pin!(registry.commit(&handle));
+            let started = std::pin::pin!(gate.started.wait());
+            if let futures::future::Either::Left((outcome, _)) =
+                futures::future::select(commit, started).await
+            {
+                panic!("the commit returned before its view was built: {outcome:?}");
+            }
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let begun = before(deadline, db.new_txn(false)).await;
+        begun
+            .expect("a transaction waits for a commit whose client left")
+            .unwrap()
+            .discard()
+            .unwrap();
+        gate.release.set();
+        let listed = before(deadline, async {
+            while !db.list_actions().await.unwrap().is_empty() {
+                workers::yield_now().await;
+            }
+        })
+        .await;
+        listed.expect("the abandoned commit's view build never ended");
+    })
+    .unwrap();
+}
+
+/// What `work` returns, or `None` if it has not by `deadline`.
+async fn before<F>(deadline: std::time::Instant, work: F) -> Option<F::Output>
+where
+    F: std::future::Future,
+{
+    let late = std::pin::pin!(async {
+        while std::time::Instant::now() < deadline {
+            workers::yield_now().await;
+        }
+    });
+    match futures::future::select(std::pin::pin!(work), late).await {
+        futures::future::Either::Left((output, _)) => Some(output),
+        futures::future::Either::Right(_) => None,
+    }
+}
+
 /// Adds `Users` and a stored view of it, then deletes `Users`, so the next
 /// refresh of the view starts a switch: this node no longer holds the
 /// source, so it is a view-only peer for the view

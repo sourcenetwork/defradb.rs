@@ -7,8 +7,8 @@
 //! db0 and db1 each maintain `UserView` over their own `User`, both holding
 //! the same `John`, so the group is one; db2 holds no `User` and switches to
 //! the view by pull, then takes what db0 and db1 push to it as replicators.
-//! A producer sends its pushes in commit order and each is admitted before
-//! it is answered, so once db2 serves a later group of a producer's, every
+//! A producer sends its pushes in commit order and each, following a version
+//! db2 holds, is admitted before it is answered, so once db2 serves a later group of a producer's, every
 //! earlier push of that producer was admitted.
 
 use integration_test::actions::{
@@ -162,6 +162,14 @@ fn comes_to_serve(node: &str, names: &[&str]) -> Actions {
 /// db0 and db1 maintain `UserView`, both over the same `John`; db2 is a
 /// view-only peer serving it, replicated to by both.
 fn setup() -> Vec<Actions> {
+    let mut actions = pulled();
+    actions.extend([replicate("db0"), replicate("db1")]);
+    actions
+}
+
+/// [`setup`] before db0 and db1 replicate the view to db2, which serves what
+/// it pulled.
+fn pulled() -> Vec<Actions> {
     vec![
         node("db0"),
         node("db1"),
@@ -195,8 +203,6 @@ fn setup() -> Vec<Actions> {
         built("db1"),
         receive("db2"),
         comes_to_serve("db2", &["John"]),
-        replicate("db0"),
-        replicate("db1"),
     ]
 }
 
@@ -288,4 +294,25 @@ fn a_pushed_item_of_five_mib_is_fetched_alone_and_served() {
     actions.extend(refresh("db0"));
     actions.push(comes_to_serve("db2", &[large.as_str()]));
     run(integration_test::scenario_id!(), LARGE_CLIENTS, actions);
+}
+
+/// db0 writes a version before it replicates the view to db2, so the version
+/// it pushes next follows one db2 never received: db2 takes it, fetches that
+/// history in the background and comes to serve the pushed version, and then
+/// the one that follows it.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.push.large_version")]
+#[mantra_macros::req_test("defra.view.sync.admission.ancestry_fetch")]
+fn a_push_whose_history_was_never_received_is_served() {
+    let mut actions = pulled();
+    actions.push(rename("db0", "john", "Jon"));
+    actions.extend(refresh("db0"));
+    actions.push(replicate("db0"));
+    actions.push(rename("db0", "john", "Jonathan"));
+    actions.extend(refresh("db0"));
+    actions.push(comes_to_serve("db2", &["Jonathan"]));
+    actions.push(rename("db0", "john", "Johnny"));
+    actions.extend(refresh("db0"));
+    actions.push(comes_to_serve("db2", &["Johnny"]));
+    run(integration_test::scenario_id!(), RUST_CLIENTS, actions);
 }
