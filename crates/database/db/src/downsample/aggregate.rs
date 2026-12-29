@@ -212,6 +212,10 @@ impl crate::database::DB {
             .iter()
             .any(|field| matches!(field, AggregateField::Sum | AggregateField::Avg));
         let mut pending: BTreeMap<i64, PendingWindowAggregate> = BTreeMap::new();
+        // A child series publishes closed windows in order, omitting empty
+        // ones. Its latest end also closes earlier parents with a gap at
+        // the tail. Wall time alone says nothing about a delayed child.
+        let mut covered_through = i64::MIN;
 
         for sample in samples {
             let start_nanos = bucket_start_nanos(&sample.time, plan.interval_nanos)?;
@@ -233,21 +237,13 @@ impl crate::database::DB {
                     min: None,
                     max: None,
                     source_height: sample.height,
-                    max_coverage_end_nanos: None,
                     window_end_nanos,
                 });
             entry.count += sample.count;
             entry.source_height = entry.source_height.max(sample.height);
             entry.window_end_nanos = window_end_nanos;
             if let Some(coverage_end) = sample.coverage_end {
-                let coverage_end_nanos = timestamp_nanos(&coverage_end)?;
-                entry.max_coverage_end_nanos = Some(
-                    entry
-                        .max_coverage_end_nanos
-                        .map_or(coverage_end_nanos, |current| {
-                            current.max(coverage_end_nanos)
-                        }),
-                );
+                covered_through = covered_through.max(timestamp_nanos(&coverage_end)?);
             }
 
             // Do not accumulate a sum if the plan never reads it.
@@ -277,9 +273,7 @@ impl crate::database::DB {
         for (window_start_nanos, aggregate) in pending {
             let is_complete = match &plan.source_kind {
                 SourceKind::Raw { .. } => aggregate.window_end_nanos <= complete_through_nanos,
-                SourceKind::Downsample => aggregate
-                    .max_coverage_end_nanos
-                    .is_some_and(|coverage_end| coverage_end >= aggregate.window_end_nanos),
+                SourceKind::Downsample => aggregate.window_end_nanos <= covered_through,
             };
             if !is_complete {
                 continue;
