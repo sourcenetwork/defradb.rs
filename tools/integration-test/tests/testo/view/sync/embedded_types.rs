@@ -1,12 +1,14 @@
 //! A view whose output embeds another type, `books: [BookView]`, reaches a
 //! view-only peer whole: the peer that only received the view's definition
 //! holds the embedded type, embedded only and the field a list, so it serves
-//! the view and resolves its types as the producer does.
+//! the view and resolves its types as the producer does, also when the view
+//! reads its embedded output through a relation to a collection the peer does
+//! not hold.
 
 use integration_test::actions::{
     AddCollection, AddDoc, AddView, ConnectPeers, NewNode, ReceiveView, Request,
 };
-use integration_test::scenario::{captures, Common, Eventually};
+use integration_test::scenario::{captures, m, Common, Eventually};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -156,6 +158,141 @@ fn a_view_only_peer_holds_the_views_embedded_output_types() {
             books_field("db1").into(),
             db1_type.into(),
             db1_root.into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A view type's fields as introspection reports them: the generated
+/// aggregates, `GROUP` a list of the type itself, then `extra` and `name`.
+fn view_fields(node: &str, view: &str, extra: Vec<serde_json::Value>) -> Request {
+    let mut fields = vec![
+        field("AVG", "NON_NULL", Some(("Float", "SCALAR"))),
+        field("COUNT", "NON_NULL", Some(("Int", "SCALAR"))),
+        field("GROUP", "LIST", Some((view, "OBJECT"))),
+        field("MAX", "SCALAR", None),
+        field("MIN", "SCALAR", None),
+        field("SIMILARITY", "SCALAR", None),
+        field("SUM", "NON_NULL", Some(("Float", "SCALAR"))),
+    ];
+    fields.extend(extra);
+    fields.push(field("name", "SCALAR", None));
+    Request {
+        request: format!(
+            r#"query {{
+                __type(name: "{view}") {{
+                    fields(includeDeprecated: false) {{ name type {{ kind ofType {{ name kind }} }} }}
+                }}
+            }}"#
+        )
+        .into(),
+        expected_data: json!({"__type": {"fields": fields}}),
+        common: on(node),
+        ..Default::default()
+    }
+}
+
+/// `AuthorView`'s and `BookView`'s fields, `books` a list of `BookView`.
+fn author_view_types(node: &str) -> [Request; 2] {
+    [
+        view_fields(
+            node,
+            "AuthorView",
+            vec![field("books", "LIST", Some(("BookView", "OBJECT")))],
+        ),
+        view_fields(node, "BookView", vec![]),
+    ]
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.view_only")]
+#[mantra_macros::req_test("defra.view.sync.view_only.role")]
+#[mantra_macros::req_test("defra.view.sync.view_only.embedded_types")]
+#[mantra_macros::req_test("defra.view.sync.view_only.list_fields")]
+fn a_view_only_peer_resolves_a_view_embedding_a_related_collection_it_lacks() {
+    let [db0_author, db0_book] = author_view_types("db0");
+    let [db1_author, db1_book] = author_view_types("db1");
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        without_db: true,
+        actions: vec![
+            new_node("db0").into(),
+            new_node("db1").into(),
+            AddCollection {
+                sdl: "type Author { name: String books: [Book] } \
+                      type Book { name: String author: Author }"
+                    .into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Author".into(),
+                doc_map: Some(json!({"name": "John"})),
+                common: Common {
+                    capture: captures([("john", "/docID")]),
+                    ..on("db0")
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Book".into(),
+                doc_map: Some(json!({"name": "Gents", "_authorID": m::r("john")})),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                sdl: "type AuthorView { name: String books: [BookView] } \
+                      interface BookView { name: String }"
+                    .into(),
+                query: "Author { name books { name } }".into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            db0_author.into(),
+            db0_book.into(),
+            ConnectPeers {
+                target: "db1".into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            ReceiveView {
+                from: "db0".into(),
+                view: "AuthorView".into(),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { AuthorView { name books { name } } }".into(),
+                expected_data: json!({
+                    "AuthorView": [{"name": "John", "books": [{"name": "Gents"}]}]
+                }),
+                common: Common {
+                    eventually: Some(Eventually {
+                        timeout_millis: Some(SWITCH_MILLIS),
+                        ..Default::default()
+                    }),
+                    ..on("db1")
+                },
+                ..Default::default()
+            }
+            .into(),
+            db1_author.into(),
+            db1_book.into(),
+            Request {
+                request: "query { Author { name } }".into(),
+                expected_error: Some("Cannot query field \"Author\" on type \"Query\"".into()),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
         ],
         ..Default::default()
     }
