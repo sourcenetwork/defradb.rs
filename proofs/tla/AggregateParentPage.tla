@@ -2,16 +2,20 @@
 \* Authors A, B and C have one, two and three books. A planner may page an
 \* already final list. When the runner still has to filter authors by count,
 \* it must get every candidate and page the matches once, in the final order.
-\* Rust: crates/engine/query/src/runner/query/nested.rs execute_nested_select_with_planner, apply_parent_page
+\* Rust: crates/engine/query/src/runner/query/nested.rs execute_nested_select_with_planner, apply_parent_page, order_parents
 \* Rust: crates/engine/query/src/runner/query/relation_aggregate.rs aggregate_alias_filter, compute_relation_aggregates
 EXTENDS Naturals, Sequences                         \* Use row positions and ordered lists.
 CONSTANT Bug                                       \* Each red run changes one decision.
-VARIABLES kind, bound, desc, skip, cap, step, rows  \* Query arguments, execution stage and current rows.
-vars == <<kind, bound, desc, skip, cap, step, rows>> \* A finished read may stand still.
-args == <<kind, bound, desc, skip, cap>>             \* No stage changes the request.
+VARIABLES kind, bound, desc, mixed, skip, cap, step, rows  \* Query arguments, execution stage and current rows.
+vars == <<kind, bound, desc, mixed, skip, cap, step, rows>> \* A finished read may stand still.
+args == <<kind, bound, desc, mixed, skip, cap>>             \* No stage changes the request.
 Authors == <<1, 2, 3>>                             \* Each author's count identifies it uniquely.
 Matches(rs) == SelectSeq(rs, LAMBDA n : n > bound) \* Keep just the counts above the requested threshold.
-Ordered(rs) == IF desc THEN [i \in 1..Len(rs) |-> rs[Len(rs) + 1 - i]] ELSE rs \* Descending counts reverse name order.
+\* Authors 1 and 2 share publisher A. Author 3 has publisher B.
+Ordered(rs) == LET ranked == IF desc THEN [i \in 1..Len(rs) |-> rs[Len(rs) + 1 - i]] ELSE rs  \* Highest count first if requested.
+               IN IF mixed /\ Bug # "DropPublisher"  \* When publisher is primary, keep counts in descending order within each publisher.
+                  THEN SelectSeq(ranked, LAMBDA n : n < 3) \o SelectSeq(ranked, LAMBDA n : n = 3)  \* A then B.
+                  ELSE ranked  \* A faulty sort can accidentally compare counts alone.
 Late == kind = "alias"                             \* Only this case has a predicate after the plan.
 HasFilter == kind # "plain" \/ Bug = "WrongOwner"   \* A selected count by itself does not delay paging.
 NamesCount == kind # "otherAlias" \/ Bug = "AnyAlias" \* A filter on another output is not the count predicate.
@@ -23,7 +27,8 @@ Defer == /\ HasFilter /\ NamesCount /\ PerRow      \* Only the predicate on the 
          /\ kind # "group" \/ Bug = "TakeGroup"    \* Group plans already apply their filter.
          /\ kind # "cursor" \/ Bug = "TakeCursor"  \* The cursor owns its page and page information.
          /\ PageRequested /\ Bug # "EarlyPage"     \* Never slice before the predicate.
-Final == IF Late THEN Ordered(Matches(Authors)) ELSE Authors \* Other plans start with their own final input.
+Final == IF Late THEN Matches(IF mixed THEN <<2,1,3>> ELSE IF desc THEN <<3,2,1>> ELSE Authors)  \* List the expected priority independently.
+         ELSE Authors \* Other plans start with their own final input.
 Ranks == SelectSeq([i \in 1..Len(Final) |-> i],    \* Count positions in the unpaged answer, not in the scan.
     LAMBDA i : i > skip /\ (cap = 0 \/ i <= skip + cap)) \* Zero leaves every remaining position eligible.
 Expected == [i \in 1..Len(Ranks) |-> Final[Ranks[i]]] \* Look up just the requested ranks.
@@ -36,6 +41,7 @@ Page(rs) ==                                        \* Truncate the tail and then
 Init == /\ kind \in {"alias", "plain", "otherAlias", "simple", "groupTarget", "group", "cursor"} \* Vary one reason to leave paging in the plan.
         /\ bound \in 0..3                          \* All, some, or no authors qualify.
         /\ desc \in BOOLEAN                        \* The count can also determine the final order.
+        /\ mixed \in (IF Late /\ desc THEN BOOLEAN ELSE {FALSE})  \* Try publisher first, then use count to break ties.
         /\ skip \in 0..4                           \* Include offsets past the end.
         /\ cap \in 0..3                            \* Zero also models an omitted cap.
         /\ step = "plan"                          \* Begin before the planner chooses a page.

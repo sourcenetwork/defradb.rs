@@ -158,7 +158,7 @@ impl OrderByNode {
     /// - Null < any non-null value
     /// - Same-type comparisons use natural ordering
     /// - Cross-type comparisons fall back to type name ordering
-    fn compare_values(a: Option<&JsonValue>, b: Option<&JsonValue>) -> Ordering {
+    pub(crate) fn compare_values(a: Option<&JsonValue>, b: Option<&JsonValue>) -> Ordering {
         match (a, b) {
             // Both null or missing - equal
             (None, None) => Ordering::Equal,
@@ -297,7 +297,10 @@ impl OrderByNode {
     }
 
     /// Traverse a nested JSON value to find a field at the given path.
-    fn traverse_nested_value<'a>(value: &'a JsonValue, path: &[String]) -> Option<&'a JsonValue> {
+    pub(crate) fn traverse_nested_value<'a>(
+        value: &'a JsonValue,
+        path: &[String],
+    ) -> Option<&'a JsonValue> {
         if path.is_empty() {
             return Some(value);
         }

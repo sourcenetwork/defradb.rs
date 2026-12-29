@@ -8,10 +8,23 @@ use testo::action::ActionInstance;
 type Action = ActionInstance<Actions>;
 
 fn author(actions: &mut Vec<Action>, name: &'static str, books: usize) {
+    author_at(actions, name, books, None);
+}
+
+fn author_at(
+    actions: &mut Vec<Action>,
+    name: &'static str,
+    books: usize,
+    publisher: Option<&'static str>,
+) {
+    let mut doc = json!({ "name": name });
+    if let Some(publisher) = publisher {
+        doc["_publisherID"] = json!(m::r(publisher));
+    }
     actions.push(
         AddDoc {
             collection: "Author".into(),
-            doc_map: Some(json!({ "name": name })),
+            doc_map: Some(doc),
             common: Common {
                 capture: captures([(name, "/docID")]),
                 ..Default::default()
@@ -130,6 +143,70 @@ fn pages_follow_aggregate_order() {
         }
         .into(),
     );
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions,
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_many.aggregate.parent-page")]
+fn mixed_order_keeps_publisher_before_count() {
+    let mut actions = vec![AddCollection {
+        sdl: "type Publisher { name: String authors: [Author] }
+              type Author { name: String publisher: Publisher published: [Book] }
+              type Book { number: Int author: Author }"
+            .into(),
+        ..Default::default()
+    }
+    .into()];
+    for name in ["A", "B"] {
+        actions.push(
+            AddDoc {
+                collection: "Publisher".into(),
+                doc_map: Some(json!({"name":name})),
+                common: Common {
+                    capture: captures([(name, "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    author_at(&mut actions, "alpha", 2, Some("A"));
+    author_at(&mut actions, "beta", 3, Some("B"));
+    actions.push(Request {
+        request: r#"{
+            first: Author(filter: {_alias: {n: {_gt: 1}}}, order: [{publisher: {name: ASC}}, {_alias: {n: DESC}}], limit: 1) {
+                name n: COUNT(published: {})
+            }
+            shown: Author(filter: {_alias: {n: {_gt: 1}}}, order: [{publisher: {name: ASC}}, {_alias: {n: DESC}}], limit: 1) {
+                name n: COUNT(published: {}) publisher { name }
+            }
+            reversed: Author(filter: {_alias: {n: {_gt: 1}}}, order: [{_alias: {n: DESC}}, {publisher: {name: ASC}}], limit: 1) {
+                name n: COUNT(published: {})
+            }
+        }"#.into(),
+        expected_data: json!({
+            "first": [{"name": "alpha", "n": 2}],
+            "shown": [{"name": "alpha", "n": 2, "publisher": {"name":"A"}}],
+            "reversed": [{"name": "beta", "n": 3}]
+        }),
+        ..Default::default()
+    }.into());
+    author_at(&mut actions, "gamma", 4, Some("A"));
+    actions.push(Request {
+        request: r#"{
+            Author(filter: {_alias: {n: {_gt: 1}}}, order: [{publisher: {name: ASC}}, {_alias: {n: DESC}}], offset: 1, limit: 1) {
+                name n: COUNT(published: {})
+            }
+        }"#.into(),
+        expected_data: json!({"Author": [{"name": "alpha", "n": 2}]}),
+        ..Default::default()
+    }.into());
     TestCase {
         id: integration_test::scenario_id!(),
         actions,

@@ -10,7 +10,8 @@ use web_time::Instant;
 
 use crate::error::Result;
 use crate::executor::GqlWarning;
-use crate::mapper::{Limit, Requestable, Select};
+use crate::mapper::{Limit, OrderBy, OrderDirection, Requestable, Select};
+use crate::plan::OrderByNode;
 use crate::planner::index_selection::estimate_select;
 use crate::planner::Planner;
 
@@ -18,6 +19,32 @@ use super::super::fetcher::FetcherWrapper;
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 use super::nested_profile::{NestedQueryProfile, ScopedFulltextProfile};
+
+fn order_parents(rows: &mut [JsonValue], order: &OrderBy) {
+    rows.sort_by(|left, right| {
+        for key in &order.conditions {
+            let cmp = OrderByNode::compare_values(
+                OrderByNode::traverse_nested_value(left, &key.fields),
+                OrderByNode::traverse_nested_value(right, &key.fields),
+            );
+            if !cmp.is_eq() {
+                return match key.direction {
+                    OrderDirection::Asc => cmp,
+                    OrderDirection::Desc => cmp.reverse(),
+                };
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
+}
+
+fn strip_order_fields(row: &mut JsonValue, fields: &[(String, String)]) {
+    for (relation, field) in fields {
+        if let Some(JsonValue::Object(nested)) = row.get_mut(relation) {
+            nested.remove(field);
+        }
+    }
+}
 
 fn apply_parent_page(rows: &mut Vec<JsonValue>, page: &Limit) {
     let start = usize::try_from(page.offset)
@@ -124,8 +151,23 @@ impl QueryRunner {
         let ordering_only_fields = plan_result.ordering_only_fields;
         let aggregate_internal_keys = plan_result.aggregate_internal_keys;
 
-        // Get the mapping from the plan
-        let mapping = plan.document_map().clone();
+        let mut mapping = plan.document_map().clone();
+        let post_order = super::relation_aggregate::aggregate_order(select);
+        let rendered = mapping.render_keys.len();
+        if let Some(order) = post_order {
+            // The scan already read these keys. Move hidden sort inputs through
+            // the budgeted render until the aggregate tie breakers are known.
+            for key in &order.conditions {
+                let Some(root) = key.fields.first() else {
+                    continue;
+                };
+                if mapping.try_find_index_from_render_key(root).is_none() {
+                    if let Some(index) = mapping.first_index_of_name(root) {
+                        mapping.add_render_key(index, root.as_str());
+                    }
+                }
+            }
+        }
 
         // Execute the plan and collect results
         let outcome = async {
@@ -150,19 +192,11 @@ impl QueryRunner {
                 let mut json = self.doc_to_json(plan.take_value(), &mapping)?;
                 profile.doc_render_elapsed += doc_render_start.elapsed();
 
-                // Strip ordering-only fields from nested objects.
-                // These fields were added for ORDER BY but shouldn't appear in output.
-                let ordering_only_strip_start = Instant::now();
-                for (relation_field, nested_field) in &ordering_only_fields {
-                    if let Some(obj) = json.as_object_mut() {
-                        if let Some(relation_value) = obj.get_mut(relation_field) {
-                            if let Some(nested_obj) = relation_value.as_object_mut() {
-                                nested_obj.remove(nested_field);
-                            }
-                        }
-                    }
+                if post_order.is_none() {
+                    let start = Instant::now();
+                    strip_order_fields(&mut json, &ordering_only_fields);
+                    profile.ordering_only_strip_elapsed += start.elapsed();
                 }
-                profile.ordering_only_strip_elapsed += ordering_only_strip_start.elapsed();
 
                 results.push(json)?;
             }
@@ -198,10 +232,27 @@ impl QueryRunner {
             &float32_targets,
             alias_filter,
         )?;
+        if let Some(order) = post_order {
+            order_parents(&mut results, order);
+        }
         if let Some(page) = deferred_page {
             apply_parent_page(&mut results, page);
         }
         profile.relation_aggregate_elapsed = relation_aggregate_start.elapsed();
+        if post_order.is_some()
+            && (mapping.render_keys.len() != rendered || !ordering_only_fields.is_empty())
+        {
+            let start = Instant::now();
+            for row in &mut results {
+                strip_order_fields(row, &ordering_only_fields);
+                if let Some(obj) = row.as_object_mut() {
+                    for key in &mapping.render_keys[rendered..] {
+                        obj.remove(&key.key);
+                    }
+                }
+            }
+            profile.ordering_only_strip_elapsed += start.elapsed();
+        }
 
         // For nested relation-local BM25, score the already-joined relation scope instead of
         // precomputing against the full leaf collection. This preserves correct nested ordering
