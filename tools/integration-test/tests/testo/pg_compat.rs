@@ -10,6 +10,7 @@ use testo::prelude::*;
 
 mod abort;
 mod cascade;
+mod casts;
 mod catalog;
 mod conflict_target;
 mod frames;

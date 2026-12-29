@@ -16,12 +16,21 @@ Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalo
 
 In a single-table `SELECT`, `UPDATE` or `DELETE`, or a `SELECT` with a join, a `WHERE` predicate using `LIKE` or `ILIKE` with an explicit `ESCAPE` clause fails with SQLSTATE `42601` and `unsupported SQL: ESCAPE on LIKE or ILIKE`. This includes `NOT LIKE` and `NOT ILIKE`. A rejected mutation leaves the rows unchanged.
 
+# `defra.pg_compat.literal_casts`: Only value-preserving literal casts reach a comparison or write
+
+- **Parents:** ["defra.pg_compat.signed_literals"]
+- **Scenarios:** ["pg_compat::casts::unsupported_casts_leave_scores_unchanged", "bridge::tests::literal_casts_check_the_target_before_the_destination"]
+
+In `WHERE`, `VALUES` and `SET`, `CAST` and `::` must not silently discard a conversion. For example, `CAST(1.9 AS INTEGER)` would round to 2, even for a floating-point column. The bridge does not implement that rounding and refuses the statement with SQLSTATE `42601` and `unsupported SQL: unsupported literal cast` before executing it. No row of a rejected batch is written. An uncast `1.9` still matches `1.9`, and `CAST(2 AS INTEGER)` matches `2.0`.
+
+A single cast can preserve an integer within its `smallint`, `integer` or `bigint` range, quoted text as unbounded text, a Boolean as Boolean, or `NULL` as a supported scalar. An outer sign cannot make an out-of-range cast valid. Quoted integers require an integer destination. Other conversions, including chained casts, are unsupported.
+
 # `defra.pg_compat.signed_literals`: Unary signs on SQL literals
 
 - **Parents:** ["defra"]
 - **Scenarios:** ["pg_compat::conflict_target::upsert_values_batch_is_atomic", "pg_compat::catalog::plus::prepared_plus_follows_the_column", "pg_compat::prepared::delete_refuses_unrepresentable_integer_filters", "bridge::tests::unary_plus_in_numeric_predicates_preserves_the_value", "bridge::tests::signs_require_numeric_literals", "bridge::tests::quoted_operands_follow_the_column_before_signs_apply"]
 
-In a `WHERE` comparison, `IN` list or `BETWEEN` bound, unary `+` preserves a numeric literal's value and unary `-` negates it. A cast around a literal does not change this rule. For example, `age = +22` matches the same rows as `age = 22`.
+In a `WHERE` comparison, `IN` list or `BETWEEN` bound, unary `+` preserves a numeric literal's value and unary `-` negates it. A supported literal cast does not change this rule. For example, `age = +22` matches the same rows as `age = 22`.
 
 In these predicates, `VALUES` rows and `SET` assignments, applying either sign to a string, boolean or `NULL` fails before execution with SQLSTATE `42601` and `unsupported SQL: unary sign requires a numeric literal`. Quoted text whose destination column is numeric is coerced first: text that parses as an integer or float becomes that number and the sign applies to it, so `+$1` bound to `+42` compares as `42` in an integer column. A sign inside quoted text is part of the text, not an operator.
 

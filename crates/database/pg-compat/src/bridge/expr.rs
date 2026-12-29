@@ -3,7 +3,7 @@ use std::io::{self, Write};
 
 use schema::ScalarKind;
 use serde_json::Value as JsonValue;
-use sqlparser::ast::{BinaryOperator, Expr, OrderByExpr, SelectItem, Value};
+use sqlparser::ast::{BinaryOperator, CastKind, DataType, Expr, OrderByExpr, SelectItem, Value};
 
 use crate::error::PgCompatError;
 
@@ -445,6 +445,33 @@ pub(crate) fn typed_graphql_value(
     Ok(typed_literal(expr, type_hint)?.render())
 }
 
+// Only erase a cast when the value bound for the destination already has
+// the requested representation. In particular, never round via f64 here.
+fn preserves_literal(target: &DataType, filter: &Filter<'_>, outer_minus: bool) -> bool {
+    let max = match target {
+        DataType::SmallInt(None) | DataType::Int2(None) => i64::from(i16::MAX),
+        DataType::Int(None) | DataType::Integer(None) | DataType::Int4(None) => i64::from(i32::MAX),
+        DataType::BigInt(None) | DataType::Int8(None) => i64::MAX,
+        DataType::Text | DataType::Varchar(None) | DataType::CharacterVarying(None) => {
+            return filter.is_null() || matches!(filter, Filter::Text(_));
+        }
+        DataType::Boolean => {
+            return matches!(filter, Filter::Raw(text) if matches!(text.as_ref(), "true" | "false" | "null"));
+        }
+        _ => return false,
+    };
+    // The minimum has one more unit of magnitude than the maximum.
+    // -32768::int2 would cast positive 32768 first; (-32768)::int2 fits.
+    let fits = |n: u64, negative| n <= max.unsigned_abs() + u64::from(negative && !outer_minus);
+    match filter {
+        Filter::Numeric { digits, sign, .. } => {
+            digits.parse::<u64>().is_ok_and(|n| fits(n, *sign == "-"))
+        }
+        Filter::Number(n) => n.as_i64().is_some_and(|v| fits(v.unsigned_abs(), v < 0)),
+        _ => filter.is_null(),
+    }
+}
+
 fn typed_literal<'a>(
     expr: &'a Expr,
     type_hint: Option<&ScalarKind>,
@@ -452,9 +479,22 @@ fn typed_literal<'a>(
     let mut literal = expr;
     let mut minus_count = 0usize;
     let mut signed = false;
+    let mut cast = None;
+    let unsupported_cast = || PgCompatError::UnsupportedSql("unsupported literal cast".into());
     let value = loop {
         match literal {
-            Expr::Cast { expr, .. } | Expr::Nested(expr) => literal = expr,
+            Expr::Nested(expr) => literal = expr,
+            Expr::Cast {
+                kind: CastKind::Cast | CastKind::DoubleColon,
+                expr,
+                data_type,
+                format: None,
+                ..
+            } if cast.is_none() => {
+                cast = Some((data_type, minus_count != 0));
+                literal = expr;
+            }
+            Expr::Cast { .. } => return Err(unsupported_cast()),
             Expr::UnaryOp {
                 op: sqlparser::ast::UnaryOperator::Plus,
                 expr,
@@ -479,7 +519,7 @@ fn typed_literal<'a>(
         }
     };
     let kind = type_hint.map(|kind| kind.base_kind());
-    match value {
+    let filter = match value {
         Value::Number(number, _) => {
             let is_string_field = matches!(
                 kind,
@@ -558,7 +598,11 @@ fn typed_literal<'a>(
         _ => Err(PgCompatError::UnsupportedSql(format!(
             "unsupported value: {value}"
         ))),
+    }?;
+    if cast.is_some_and(|(target, outer_minus)| !preserves_literal(target, &filter, outer_minus)) {
+        return Err(unsupported_cast());
     }
+    Ok(filter)
 }
 
 pub(crate) fn translate_order(exprs: &[OrderByExpr]) -> Result<String, PgCompatError> {
