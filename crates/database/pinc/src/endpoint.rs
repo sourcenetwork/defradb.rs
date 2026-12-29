@@ -341,6 +341,7 @@ async fn run(
         budget: Arc::new(InboundBudget::default()),
         tasks: RefCell::new(JoinSet::new()),
         waiters: RefCell::new(Vec::new()),
+        link_added: p2p::rt::Notify::new(),
         syncs: RefCell::new(RapidHashMap::new()),
         raw_topics: RefCell::new(RapidHashSet::new()),
         subscribed: RefCell::new(RapidHashSet::new()),
@@ -404,6 +405,8 @@ where
     pub(super) budget: Arc<InboundBudget>,
     tasks: RefCell<JoinSet<()>>,
     waiters: RefCell<Vec<(NodeId, Reply<()>)>>,
+    /// Told of every link tracked.
+    link_added: p2p::rt::Notify,
     pub(super) syncs: RefCell<RapidHashMap<u64, nuclei::task::AbortHandle>>,
     /// Topics whose messages are handed on as raw bytes, never decoded.
     pub(super) raw_topics: RefCell<RapidHashSet<String>>,
@@ -646,6 +649,7 @@ where
             });
             links.len() == 1
         };
+        self.link_added.notify_waiters();
         // The address the peer was seen at is one it can be dialed at again,
         // since pinc sends from the socket it listens on.
         if let Ok(stats) = connection.stats().await {
@@ -722,14 +726,30 @@ where
             .is_some_and(|links| links.iter().any(|link| link.serial > serial))
     }
 
+    /// Resolves once `peer` has a link newer than connection `serial`.
+    pub(super) async fn newer_link(&self, peer: &NodeId, serial: u64) {
+        loop {
+            let added = self.link_added.notified();
+            if self.has_newer_link(peer, serial) {
+                return;
+            }
+            added.await;
+        }
+    }
+
     /// A live connection to `peer`, if one is held.
     pub(super) fn link(&self, peer: &NodeId) -> Option<Connection<H>> {
+        self.newest_link(peer).map(|(_, connection)| connection)
+    }
+
+    /// The newest live connection to `peer` and its serial.
+    pub(super) fn newest_link(&self, peer: &NodeId) -> Option<(u64, Connection<H>)> {
         self.peers.borrow().get(peer).and_then(|links| {
             links
                 .iter()
                 .rev()
                 .find(|link| link.connection.close_reason().is_none())
-                .map(|link| link.connection.clone())
+                .map(|link| (link.serial, link.connection.clone()))
         })
     }
 

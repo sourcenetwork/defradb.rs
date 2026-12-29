@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use futures::future::{select, Either};
 use pinc::Hosted;
 
 use p2p::error::Error as P2pError;
@@ -43,7 +44,10 @@ where
             .into());
         }
         let peer = parse_node_id(peer_id.as_str()).map_err(Error::InvalidPeerId)?;
-        let connection = self.connection(&peer, socket_addrs(&addrs)).await?;
+        self.connection(&peer, socket_addrs(&addrs)).await?;
+        let (serial, connection) = self
+            .newest_link(&peer)
+            .ok_or(Error::ConnectionClosed { source: None })?;
         let (mut send, recv) =
             p2p::rt::time::timeout(OPEN_STREAM_TIMEOUT, connection.open_bi_tagged(protocol.tag))
                 .await
@@ -56,9 +60,20 @@ where
         send.set_urgency(protocol.priority.urgency())
             .await
             .map_err(|source| Error::protocol("stream urgency", source))?;
-        let (mut send, recv, pump_send, pump_recv, _) = bridge(send, recv, 0);
+        let (mut send, recv, pump_send, pump_recv, cancel) = bridge(send, recv, 0);
+        let node = Rc::clone(self);
+        let cut = async move {
+            if protocol.ends_on_newer_connection {
+                node.newer_link(&peer, serial).await;
+                cancel.fire();
+            }
+        };
         let pumps = async move {
-            futures::join!(pump_send, pump_recv);
+            let pumps = futures::future::join(pump_send, pump_recv);
+            futures::pin_mut!(pumps, cut);
+            if let Either::Right(((), pumps)) = select(pumps, cut).await {
+                pumps.await;
+            }
         };
         if self.spawn(pumps).is_none() {
             return Err(P2pError::Transport("the pinc endpoint is busy".to_owned()).into());

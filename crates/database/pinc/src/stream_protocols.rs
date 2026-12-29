@@ -104,6 +104,12 @@ pub struct StreamProtocol {
     /// [`RESET_BUSY`](crate::RESET_BUSY) before its handler runs. Defaults to
     /// [`DEFAULT_MAX_STREAMS_PER_PEER`].
     pub max_streams_per_peer: usize,
+    /// Whether an opened stream is cut once the peer has a newer connection.
+    /// A peer that was killed and came back never says so on the old one, and
+    /// the opener would wait there until the transport gives it up. Only for a
+    /// protocol whose requests are safe to repeat: two peers that dial each
+    /// other at once also have two connections. Defaults to `false`.
+    pub ends_on_newer_connection: bool,
 }
 
 impl StreamProtocol {
@@ -120,12 +126,19 @@ impl StreamProtocol {
             max_message,
             deadline,
             max_streams_per_peer: DEFAULT_MAX_STREAMS_PER_PEER,
+            ends_on_newer_connection: false,
         }
     }
 
     /// Sets [`max_streams_per_peer`](Self::max_streams_per_peer).
     pub const fn with_max_streams_per_peer(mut self, max_streams_per_peer: usize) -> Self {
         self.max_streams_per_peer = max_streams_per_peer;
+        self
+    }
+
+    /// Sets [`ends_on_newer_connection`](Self::ends_on_newer_connection).
+    pub const fn with_end_on_newer_connection(mut self) -> Self {
+        self.ends_on_newer_connection = true;
         self
     }
 

@@ -315,7 +315,8 @@ TimeOut ==
        /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, losses>>
 
 \* The link of a request is seen to have ended before the answer: the peer died,
-\* restarted or went away. The first time that is only remembered, the second
+\* restarted or went away, or it connected again and the older link is given up
+\* (crates/database/pinc/src/stream_open.rs open_protocol_stream). The first time that is only remembered, the second
 \* time the peer is marked failed for that <<document, piece>>.
 LinkLost ==
   /\ LinksBreak
