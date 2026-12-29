@@ -26,6 +26,22 @@ fn format_order_value(condition: &OrderCondition) -> String {
     result
 }
 
+/// Keeps the fields a duration reads in the scan, unrendered unless selected.
+pub(in crate::planner) fn keep_duration_fields(
+    scan_mapping: &mut DocumentMapping,
+    collection: &CollectionVersion,
+    spec: &crate::date_maths::DurationSpec,
+) {
+    for name in spec.fields() {
+        if scan_mapping.first_index_of_name(name).is_none()
+            && collection.field_by_name(name).is_some()
+        {
+            let index = scan_mapping.next_index();
+            scan_mapping.add(index, name);
+        }
+    }
+}
+
 /// Result of building scan setup: contains mappings and flags needed for plan construction.
 pub(in crate::planner) struct ScanSetup {
     pub(in crate::planner) scan_mapping: DocumentMapping,
@@ -326,6 +342,75 @@ impl Planner {
                     if scan_mapping.first_index_of_name(name).is_none() {
                         let idx = scan_mapping.next_index();
                         scan_mapping.add(idx, name);
+                    }
+                }
+            }
+        }
+
+        // Durations are computed into slots of their own. The dates they read
+        // are kept for them, and rendered only when the query selects them.
+        for field in &select.fields {
+            match field {
+                Requestable::Duration(duration) => {
+                    let output_name = duration.output_name();
+                    if scan_mapping
+                        .try_find_index_from_render_key(output_name)
+                        .is_none()
+                    {
+                        let scan_index = scan_mapping.next_index();
+                        scan_mapping.add(scan_index, crate::date_maths::DURATION_SLOT);
+                        scan_mapping.add_render_key(scan_index, output_name);
+                    }
+                    if let Some(spec) = &duration.spec {
+                        keep_duration_fields(&mut scan_mapping, collection, spec);
+                    }
+                }
+                Requestable::Aggregate(_) => {}
+                Requestable::Field(_)
+                | Requestable::Select(_)
+                | Requestable::Similarity(_)
+                | Requestable::FullTextSearch(_) => {}
+            }
+        }
+
+        // An aggregate of the documents themselves, or of their groups, reads
+        // the fields of its own selector: the dates, the filter's and the
+        // order's, whether or not the query selects them.
+        for (agg, host) in super::super::aggregates::own_document_aggregates(select) {
+            if !agg.aggregate_type.is_date_extreme()
+                && !agg.targets.iter().any(|target| target.duration.is_some())
+            {
+                continue;
+            }
+            for target in &agg.targets {
+                if !super::super::aggregates::target_reads_own_documents(target, host) {
+                    continue;
+                }
+                if let Some(spec) = &target.duration {
+                    let column = spec.column_name();
+                    if scan_mapping.first_index_of_name(&column).is_none() {
+                        let scan_index = scan_mapping.next_index();
+                        scan_mapping.add(scan_index, &column);
+                    }
+                    keep_duration_fields(&mut scan_mapping, collection, spec);
+                }
+                let filter_fields = target
+                    .filter
+                    .iter()
+                    .flat_map(|filter| filter.referenced_fields());
+                let order_fields = target.order.iter().flat_map(|order| {
+                    order
+                        .conditions
+                        .iter()
+                        .filter_map(|condition| condition.fields.first().cloned())
+                });
+                let named = target.field_name.iter().cloned();
+                for name in named.chain(filter_fields).chain(order_fields) {
+                    if scan_mapping.first_index_of_name(&name).is_none()
+                        && collection.field_by_name(&name).is_some()
+                    {
+                        let index = scan_mapping.next_index();
+                        scan_mapping.add(index, &name);
                     }
                 }
             }

@@ -677,12 +677,24 @@ fn collection_version_simple_with_all_types_adds_collection_given_types() {
                                 },
                             },
                             {
+                                "name": "DURATION",
+                                "type": { "kind": "SCALAR", "name": "Float", "ofType": null },
+                            },
+                            {
+                                "name": "EARLIEST",
+                                "type": { "kind": "SCALAR", "name": "DateTime", "ofType": null },
+                            },
+                            {
                                 "name": "GROUP",
                                 "type": {
                                     "kind": "LIST",
                                     "name": null,
                                     "ofType": { "kind": "OBJECT", "name": "Users" },
                                 },
+                            },
+                            {
+                                "name": "LATEST",
+                                "type": { "kind": "SCALAR", "name": "DateTime", "ofType": null },
                             },
                             {
                                 "name": "MAX",

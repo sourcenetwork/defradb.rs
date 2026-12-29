@@ -7,6 +7,7 @@ use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
+use crate::date_maths::DateExtremum;
 use crate::document::{documents_to_plan_docs, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
@@ -227,6 +228,18 @@ impl QueryRunner {
                             JsonValue::Null
                         }
                     }
+                    crate::mapper::AggregateType::Earliest
+                    | crate::mapper::AggregateType::Latest => {
+                        let mut extremum = DateExtremum::new(
+                            agg.aggregate_type == crate::mapper::AggregateType::Latest,
+                        );
+                        if let Some(idx) = field_index {
+                            for value in filtered_docs.iter().filter_map(|doc| doc.get(idx)) {
+                                extremum.offer(value);
+                            }
+                        }
+                        extremum.to_json()
+                    }
                 };
 
                 result.insert(output_name, value);
@@ -275,6 +288,8 @@ impl QueryRunner {
         let target_filter = target.and_then(|t| t.filter.as_ref());
         let field_name = target.and_then(|t| t.field_name.as_ref());
         let group_by = target.and_then(|t| t.group_by.as_ref());
+        let reads_dates = agg.aggregate_type.is_date_extreme()
+            || target.is_some_and(|target| target.duration.is_some());
 
         // Create a modified select that fetches the collection with the filter applied.
         // This select returns documents (not aggregates), so the planner will build
@@ -293,7 +308,14 @@ impl QueryRunner {
             None => Vec::new(),
         };
 
-        let mut select_fields = if let Some(fname) = field_name {
+        let mut select_fields = if let Some(spec) = target.and_then(|t| t.duration.as_ref()) {
+            // A duration is computed into a column of its own.
+            vec![Requestable::Duration(
+                crate::mapper::DurationField::new(Default::default())
+                    .with_spec(spec.clone())
+                    .with_alias(spec.column_name()),
+            )]
+        } else if let Some(fname) = field_name {
             // For sum/avg/etc., we need the field value
             vec![Requestable::Field(crate::mapper::Field::new(fname.clone()))]
         } else {
@@ -317,8 +339,14 @@ impl QueryRunner {
             field: crate::mapper::Field::new(collection_name.clone()),
             fields: select_fields,
             filter: target_filter.cloned(),
-            order_by: None,
-            limit: None,
+            // The documents a date calculation reads are the ones the
+            // target's order, limit and offset choose.
+            order_by: reads_dates
+                .then(|| target.and_then(|t| t.order.clone()))
+                .flatten(),
+            limit: reads_dates
+                .then(|| target.and_then(|t| t.limit.clone()))
+                .flatten(),
             group_by: None,
             general_join: None,
             doc_ids: None,
@@ -348,6 +376,7 @@ impl QueryRunner {
             collections_map.values().map(|c| (**c).clone()).collect();
 
         let mut planner = Planner::new(collections)
+            .with_request_time(self.request_time)
             .with_query_limits(self.query_limits)
             .with_fetcher(Arc::new(fetcher_arc))
             .with_acp(self.acp.clone(), identity)
@@ -382,6 +411,13 @@ impl QueryRunner {
 
         let docs = plan_drive::close_after(plan.as_mut(), outcome).await?;
 
+        // A duration column is named by the render key it was selected under.
+        let value_index = |name: &str| {
+            mapping
+                .first_index_of_name(name)
+                .or_else(|| mapping.try_find_index_from_render_key(name))
+        };
+
         // Compute the aggregate based on type
         let value = match agg.aggregate_type {
             AggregateType::Count => {
@@ -394,7 +430,7 @@ impl QueryRunner {
             }
             AggregateType::Sum => {
                 if let Some(fname) = field_name {
-                    if let Some(field_idx) = mapping.first_index_of_name(fname) {
+                    if let Some(field_idx) = value_index(fname) {
                         let float = collections_map
                             .get(&collection_name)
                             .zip(target)
@@ -419,7 +455,7 @@ impl QueryRunner {
             }
             AggregateType::Average => {
                 if let Some(fname) = field_name {
-                    if let Some(field_idx) = mapping.first_index_of_name(fname) {
+                    if let Some(field_idx) = value_index(fname) {
                         let mut sum = 0.0;
                         let mut count = 0usize;
                         for value in docs
@@ -447,7 +483,7 @@ impl QueryRunner {
             }
             AggregateType::Min => {
                 if let Some(fname) = field_name {
-                    if let Some(field_idx) = mapping.first_index_of_name(fname) {
+                    if let Some(field_idx) = value_index(fname) {
                         let mut min = Extremum::new(Extreme::Min);
                         for value in docs.iter().filter_map(|doc| doc.get(field_idx)) {
                             min.offer(value);
@@ -462,7 +498,7 @@ impl QueryRunner {
             }
             AggregateType::Max => {
                 if let Some(fname) = field_name {
-                    if let Some(field_idx) = mapping.first_index_of_name(fname) {
+                    if let Some(field_idx) = value_index(fname) {
                         let mut max = Extremum::new(Extreme::Max);
                         for value in docs.iter().filter_map(|doc| doc.get(field_idx)) {
                             max.offer(value);
@@ -474,6 +510,15 @@ impl QueryRunner {
                 } else {
                     JsonValue::Null
                 }
+            }
+            AggregateType::Earliest | AggregateType::Latest => {
+                let mut extremum = DateExtremum::new(agg.aggregate_type == AggregateType::Latest);
+                if let Some(field_idx) = field_name.and_then(|name| value_index(name)) {
+                    for value in docs.iter().filter_map(|doc| doc.get(field_idx)) {
+                        extremum.offer(value);
+                    }
+                }
+                extremum.to_json()
             }
         };
 

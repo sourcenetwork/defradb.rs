@@ -253,9 +253,14 @@ impl QueryRunner {
                 )
             );
 
+        // Durations and date extremes are the planner's: it computes them after
+        // the reader's access check.
+        let has_date_maths = select.has_date_maths();
+
         // Handle top-level aggregates specially - return single value, not array
         if is_top_level_aggregate {
-            if aggregate_filter_has_relations
+            if has_date_maths
+                || aggregate_filter_has_relations
                 || aggregate_filter_can_use_index
                 || aggregate_filter_is_point_read
                 || collection.chunk_of.is_some()
@@ -447,6 +452,7 @@ impl QueryRunner {
             || has_or_filter_index
             || has_similarity
             || has_fulltext_search
+            || has_date_maths
             // Only the planner can check a `@chunk` chunk against its parent,
             // through its shared fetcher.
             || collection.chunk_of.is_some()

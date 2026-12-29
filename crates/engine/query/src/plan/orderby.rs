@@ -231,8 +231,8 @@ impl OrderByNode {
         }
     }
 
-    /// Static version of compare_docs that doesn't require &self
-    fn compare_docs_static(
+    /// Orders two documents by `order_by`, whatever node holds them.
+    pub(crate) fn compare_docs_static(
         a: &Doc,
         b: &Doc,
         order_by: &OrderBy,
@@ -240,6 +240,43 @@ impl OrderByNode {
     ) -> Ordering {
         for condition in &order_by.conditions {
             let cmp = Self::compare_by_condition_static(a, b, condition, mapping);
+            if cmp != Ordering::Equal {
+                return cmp;
+            }
+        }
+        Ordering::Equal
+    }
+
+    /// Orders two documents by the collection's own fields, whatever alias the
+    /// request gives another field: the order of an aggregate's selector names
+    /// fields, never aliases.
+    pub(crate) fn compare_docs_by_field(
+        a: &Doc,
+        b: &Doc,
+        order_by: &OrderBy,
+        mapping: &DocumentMapping,
+    ) -> Ordering {
+        for condition in &order_by.conditions {
+            let Some((field, path)) = condition.fields.split_first() else {
+                continue;
+            };
+            let Some(index) = mapping.first_index_of_name(field) else {
+                let cmp = Self::compare_by_condition_static(a, b, condition, mapping);
+                if cmp != Ordering::Equal {
+                    return cmp;
+                }
+                continue;
+            };
+            let cmp = Self::compare_values(
+                a.get(index)
+                    .and_then(|value| Self::traverse_nested_value(value, path)),
+                b.get(index)
+                    .and_then(|value| Self::traverse_nested_value(value, path)),
+            );
+            let cmp = match condition.direction {
+                OrderDirection::Asc => cmp,
+                OrderDirection::Desc => cmp.reverse(),
+            };
             if cmp != Ordering::Equal {
                 return cmp;
             }

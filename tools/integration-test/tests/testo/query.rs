@@ -230,6 +230,9 @@ mod simple {
     mod with_count;
     mod with_count_filter;
     mod with_count_groupby;
+    mod with_date_maths;
+    mod with_date_maths_names;
+    mod with_date_maths_paths;
     mod with_deleted_field;
     mod with_doc_id;
     mod with_doc_id_filter;

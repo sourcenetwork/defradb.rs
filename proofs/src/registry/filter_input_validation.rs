@@ -52,12 +52,23 @@ pub(super) const PROPERTIES: &[Property] = &[
         // Over documents, a selector the check accepts names a number and holds only known
         // keys, so an aggregate never answers for a field it cannot read.
         family: "Filter input validation",
-        name: "accepted_selector_reads_a_number: an accepted selector over documents names a number and has no unknown key",
+        name: "accepted_selector_reads_a_number: an accepted selector over documents names a number (a date for EARLIEST and LATEST) or gives a well-formed duration, never both, and has no unknown key",
         axis: Lean,
         anchor: "crates/engine/query/src/query_parse/filter_shape/selector.rs check",
         model_ref: "FilterInputShape (lake build)",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/query/simple/with_aggregate_selector_unknown.rs an_average_of_a_date_is_refused, an_unknown_key_in_a_count_is_refused, a_group_aggregate_without_a_field_is_refused",
+        bound_by: "tools/integration-test/tests/testo/query/simple/with_aggregate_selector_unknown.rs an_average_of_a_date_is_refused, an_unknown_key_in_a_count_is_refused, a_group_aggregate_without_a_field_is_refused; tools/integration-test/tests/testo/query/simple/with_date_maths.rs a_date_extreme_of_a_field_that_is_no_date_is_refused, an_aggregate_duration_with_an_unknown_or_missing_part_is_refused",
+    },
+    Property {
+        // A selector that gives both a field and a duration is refused with
+        // that one error, never answered by choosing one of them.
+        family: "Filter input validation",
+        name: "both_given_is_one_error: a selector with both a field and a duration is refused with the one error that says so",
+        axis: Lean,
+        anchor: "crates/engine/query/src/query_parse/filter_shape/selector.rs check",
+        model_ref: "FilterInputShape (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/query/simple/with_date_maths.rs an_aggregate_takes_a_field_or_a_duration",
     },
     Property {
         // Inside a document the selector has no `field`: the list or number

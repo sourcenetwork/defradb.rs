@@ -171,6 +171,12 @@ pub(crate) fn add_aggregate_nodes(
                     node = node.with_sources(sources);
                     plan = Box::new(node);
                 }
+                AggregateType::Earliest | AggregateType::Latest => {
+                    return Err(QueryError::internal(
+                        "Unexpected date aggregate in simple query path - \
+                         this indicates a bug in query routing",
+                    ));
+                }
             }
         }
     }

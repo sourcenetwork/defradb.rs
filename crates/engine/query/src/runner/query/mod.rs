@@ -116,9 +116,10 @@ impl QueryRunner {
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<JsonValue> {
         let mut results = Map::new();
+        let runner = self.with_request_moment();
 
         for select in selects {
-            let result = self
+            let result = runner
                 .execute_select_internal(select, fetcher, caller_identity.clone(), warnings)
                 .await?;
             let key = if select.is_cursor {

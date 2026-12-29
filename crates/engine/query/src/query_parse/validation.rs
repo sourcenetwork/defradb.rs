@@ -49,10 +49,19 @@ pub async fn validate_operation(
         ParsedOperation::Mutation { mutations, .. } => {
             for mutation in mutations {
                 validate_mutation_collection(mutation, provider, graphql_text).await?;
+                if let Some(refusal) = mutation.date_maths_refusal() {
+                    return Err(QueryError::invalid_argument(refusal));
+                }
             }
         }
         ParsedOperation::Subscription { select, .. } => {
             validate_select_collection(select, provider, "Subscription").await?;
+            // Each event is read at the commit that made it, where these are not calculated.
+            if select.has_date_aggregates() {
+                return Err(QueryError::invalid_argument(
+                    crate::date_maths::DATE_AGGREGATES_AT_A_COMMIT,
+                ));
+            }
         }
         ParsedOperation::Introspection { .. } | ParsedOperation::Export(_) => {}
     }

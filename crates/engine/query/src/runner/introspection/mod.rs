@@ -32,7 +32,11 @@ use schema_model::{
     TypeRef,
 };
 
-use aggregates::{build_aggregate_types_for_collection, build_numeric_fields_enum};
+use crate::date_maths::has_date_field;
+use aggregates::{
+    build_aggregate_types_for_collection, build_numeric_fields_enum, duration_unit_enum,
+    duration_unit_name,
+};
 use collection::{build_collection_type, build_commit_type};
 use commits::{
     build_commit_count_field_arg, build_commit_fields_enum, build_commit_numeric_field_arg,
@@ -120,11 +124,27 @@ pub fn build_introspection_schema(
     // Subscriptions are served over SSE; this type only describes them.
     let mut subscription_type = Object::new("Subscription");
 
+    let dated_collections: rapidhash::RapidHashSet<&str> = collections
+        .iter()
+        .filter(|collection| has_date_field(collection))
+        .map(|collection| collection.name.as_str())
+        .collect();
+    let unit_type = duration_unit_name(collections);
+    if !dated_collections.is_empty() {
+        schema_builder = schema_builder.register(duration_unit_enum(&unit_type));
+    }
+
     // Create object types for each collection and add query fields
     for collection in collections {
         // Create object type for this collection (always register for type system)
         let targets = similarity_targets(collection, collections);
-        let obj_type = build_collection_type(collection, &id_to_name, &targets);
+        let obj_type = build_collection_type(
+            collection,
+            &id_to_name,
+            &targets,
+            &dated_collections,
+            &unit_type,
+        );
         schema_builder = schema_builder.register(obj_type);
 
         // Create filter input type
@@ -148,7 +168,7 @@ pub fn build_introspection_schema(
         schema_builder = schema_builder.register(mutation_input);
 
         // Add aggregate selector types
-        let agg_types = build_aggregate_types_for_collection(collection, &targets);
+        let agg_types = build_aggregate_types_for_collection(collection, &targets, &unit_type);
         for agg_type in agg_types {
             schema_builder = schema_builder.register(agg_type);
         }
@@ -334,6 +354,34 @@ pub fn build_introspection_schema(
                 ));
             }
             query_type = query_type.field(agg_field);
+        }
+
+        if collections.iter().any(|collection| {
+            !collection.is_embedded_only && dated_collections.contains(collection.name.as_str())
+        }) {
+            for (agg_name, description) in &[("EARLIEST", d::EARLIEST), ("LATEST", d::LATEST)] {
+                // The root field of that name is the collection's.
+                if collections
+                    .iter()
+                    .any(|collection| collection.name == *agg_name)
+                {
+                    continue;
+                }
+                let mut agg_field =
+                    Field::new(*agg_name, TypeRef::named("DateTime")).description(*description);
+                for collection in collections {
+                    if collection.is_embedded_only
+                        || !dated_collections.contains(collection.name.as_str())
+                    {
+                        continue;
+                    }
+                    agg_field = agg_field.argument(InputValue::new(
+                        &collection.name,
+                        TypeRef::named(format!("{}__DateSelector", collection.name)),
+                    ));
+                }
+                query_type = query_type.field(agg_field);
+            }
         }
     }
 

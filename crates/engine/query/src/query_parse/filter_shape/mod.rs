@@ -19,7 +19,7 @@ use serde_json::{Map, Value as JsonValue};
 use crate::collection_provider::CollectionProvider;
 use crate::error::{QueryError, Result};
 use crate::mapper::{
-    AggregateTarget, AggregateType, Filter, FilterSource, Mutation, PathStep, Requestable, Select,
+    AggregateTarget, Filter, FilterSource, Mutation, PathStep, Requestable, Select,
 };
 use schema::CollectionVersion;
 
@@ -192,6 +192,11 @@ impl Walk {
     /// collection's `_version`): Go types both as `[Commit]` with a
     /// `CommitsFilterArg` filter.
     fn commit_links(&mut self, collections: &Collections<'_>, select: &Select) {
+        if let Some(name) = date_calculation(&select.fields) {
+            self.literal_error(collections, || {
+                format!("Cannot query field \"{name}\" on type \"Commit\".")
+            });
+        }
         for field in &select.fields {
             match field {
                 Requestable::Select(sub)
@@ -205,7 +210,11 @@ impl Walk {
                         self.commit_target(collections, target, own);
                     }
                 }
-                _ => {}
+                Requestable::Select(_)
+                | Requestable::Field(_)
+                | Requestable::Similarity(_)
+                | Requestable::FullTextSearch(_)
+                | Requestable::Duration(_) => {}
             }
         }
     }
@@ -228,7 +237,7 @@ impl Walk {
         };
         self.filter(collections, shape, select.filter.as_ref());
         // A root aggregate is parsed as a select of its collection.
-        let whole = AggregateType::parse(&select.field.name).is_some();
+        let whole = select.is_root_aggregate();
         self.fields(collections, collection, &select.fields, whole);
     }
 
@@ -278,7 +287,21 @@ impl Walk {
                         self.target(collections, collection, target, own, whole);
                     }
                 }
-                _ => {}
+                Requestable::Duration(duration) => {
+                    if let Some(error) =
+                        selector::duration_field_error(collection, &duration.written)
+                    {
+                        self.literal_error(collections, || error);
+                    }
+                }
+                Requestable::Field(field) if field.name == "DURATION" => {
+                    if let Some(error) = selector::bare_duration_error(collection) {
+                        self.literal_error(collections, || error);
+                    }
+                }
+                Requestable::Field(_)
+                | Requestable::Similarity(_)
+                | Requestable::FullTextSearch(_) => {}
             }
         }
     }
@@ -464,6 +487,19 @@ impl Walk {
     }
 }
 
+/// The first date calculation selected of a commit, or of a group of commits,
+/// which hold no dates to calculate with.
+fn date_calculation(fields: &[Requestable]) -> Option<&'static str> {
+    fields.iter().find_map(|field| match field {
+        Requestable::Duration(_) => Some("DURATION"),
+        Requestable::Aggregate(aggregate) if aggregate.aggregate_type.is_date_extreme() => {
+            Some(aggregate.aggregate_type.as_str())
+        }
+        Requestable::Select(sub) if sub.collection_name == "GROUP" => date_calculation(&sub.fields),
+        _ => None,
+    })
+}
+
 /// Whether `select` or anything selected below it carries a filter or a
 /// selector to check: a subtree without one is not walked, so its relations
 /// are never looked up.
@@ -478,7 +514,9 @@ fn fields_need_check(fields: &[Requestable]) -> bool {
             .targets
             .iter()
             .any(|target| selector::needs_check(aggregate.aggregate_type, target)),
-        _ => false,
+        Requestable::Duration(_) => true,
+        Requestable::Field(field) => field.name == "DURATION",
+        Requestable::Similarity(_) | Requestable::FullTextSearch(_) => false,
     })
 }
 

@@ -62,6 +62,8 @@ mod prepare_parse_tests;
 mod query;
 mod remembered;
 mod remote_authority;
+#[cfg(test)]
+mod request_moment_tests;
 mod scoped_fetcher;
 #[cfg(test)]
 #[path = "scoped_fetcher_install_tests.rs"]
@@ -209,6 +211,9 @@ pub struct QueryRunner {
     pub(crate) se_transport: Option<Arc<dyn SeQueryTransport>>,
     /// App read validator, checked after ACP on every read path.
     pub(crate) retry_inputs: Option<crate::prepared::PreparedInputMemo>,
+    /// The time of the request this runner serves, which every `UTC_NOW` in it
+    /// reads; mutations read the same one.
+    pub(crate) request_time: Option<chrono::DateTime<chrono::FixedOffset>>,
     pub(crate) read_validator: Option<Arc<dyn crate::access_hooks::ReadValidator>>,
     /// App write validator, checked before ACP on every mutation.
     pub(crate) write_validator: Option<Arc<dyn crate::access_hooks::WriteValidator>>,
@@ -280,6 +285,7 @@ impl QueryRunner {
             read_validator: None,
             write_validator: None,
             retry_inputs: None,
+            request_time: None,
             #[cfg(feature = "testing")]
             plan_ready: None,
             se_transport: None,
@@ -387,6 +393,18 @@ impl QueryRunner {
     pub fn with_collection_truncator(mut self, truncator: Arc<dyn CollectionTruncator>) -> Self {
         self.collection_truncator = Some(truncator);
         self
+    }
+
+    /// This runner with the time of the request set, which every `UTC_NOW` of
+    /// the request reads: a request run outside a turn has none yet, and each
+    /// of its root selections would read the clock for itself.
+    pub(crate) fn with_request_moment(&self) -> std::borrow::Cow<'_, Self> {
+        if self.request_time.is_some() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut runner = self.clone();
+        runner.request_time = Some(chrono::Utc::now().fixed_offset());
+        std::borrow::Cow::Owned(runner)
     }
 
     /// Set the document ACP for permission checks.

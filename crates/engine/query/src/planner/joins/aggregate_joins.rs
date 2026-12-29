@@ -11,11 +11,11 @@ use schema::CollectionVersion;
 use crate::document::DocumentMapping;
 use crate::error::Result;
 use crate::mapper::{Requestable, Select};
-use crate::plan::{IndexScanNode, JoinSide, ScanNode, TypeJoinMany};
+use crate::plan::{DurationNode, IndexScanNode, JoinSide, ScanNode, TypeJoinMany};
 use crate::planner::PlanNode;
 
 use super::super::builder::Planner;
-use super::aggregate_join_reuse::{scan_filter, AggregateJoin};
+use super::aggregate_join_reuse::{drops_nulls, scan_filter, AggregateJoin};
 use super::SelectionJoinInfo;
 
 impl Planner {
@@ -44,13 +44,14 @@ impl Planner {
 
                     let relation_field_name = &target.host_name;
                     let scan_filter = scan_filter(agg.aggregate_type, target);
+                    let drops_nulls = drops_nulls(agg.aggregate_type, target);
 
                     // An aggregate whose scan filter and fields an earlier aggregate's join
                     // already covers reads that join's rows, under that join's key.
                     // compute_relation_aggregates() applies its own order, limit and offset.
                     if let Some(join) = aggregate_joins
                         .iter()
-                        .find(|join| join.serves(target, scan_filter.as_ref()))
+                        .find(|join| join.serves(target, scan_filter.as_ref(), drops_nulls))
                     {
                         if let Some(ref internal_key) = join.internal_key {
                             aggregate_internal_keys.insert(
@@ -73,6 +74,7 @@ impl Planner {
                     // own join instead. This diverges from Go, whose Targetable.equal
                     // ignores groupBy and silently degrades the grouped count.
                     let already_joined = target.group_by.is_none()
+                        && target.duration.is_none()
                         && selection_join_info
                             .get(relation_field_name.as_str())
                             .is_some_and(|info| {
@@ -325,6 +327,17 @@ impl Planner {
                     let mut child_scan_mapping =
                         self.build_scan_mapping_for_join(&target_collection, &child_mapping);
 
+                    // A duration is computed into a column of its own, rendered
+                    // so the aggregate reads it; the dates it measures between
+                    // are not rendered.
+                    let duration_column = target.duration.as_ref().map(|spec| {
+                        let column = spec.column_name();
+                        let index = child_scan_mapping.next_index();
+                        child_scan_mapping.add(index, &column);
+                        child_scan_mapping.add_render_key(index, &column);
+                        (spec, index)
+                    });
+
                     // Determine the mapping index for this aggregate's relation data.
                     // When a selection already uses this relation (e.g., `books2020: book(...)`),
                     // we need a separate index so the aggregate gets independent, unfiltered data.
@@ -510,6 +523,25 @@ impl Planner {
                     child_plan =
                         self.maybe_wrap_with_acp_filter(child_plan, &target_collection, None);
 
+                    // Measured after the permission filter, so only on documents
+                    // the reader may read.
+                    if let Some((spec, index)) = duration_column {
+                        let node = DurationNode::new(
+                            child_plan,
+                            child_scan_mapping.clone(),
+                            spec.clone(),
+                            self.request_now(),
+                            index,
+                        )?;
+                        // The average of a field leaves out the nulls before the
+                        // target's limit, and so does the average of a duration.
+                        child_plan = Box::new(if drops_nulls {
+                            node.dropping_null()
+                        } else {
+                            node
+                        });
+                    }
+
                     // Set up child mapping in parent for TypeJoin (after sub-join modifications)
                     mapping.set_child_at(effective_relation_index, child_scan_mapping.clone());
 
@@ -571,6 +603,7 @@ impl Planner {
                     aggregate_joins.push(AggregateJoin::new(
                         relation_field_name,
                         scan_filter.as_ref(),
+                        drops_nulls,
                         &child_scan_mapping,
                         internal_key,
                     ));

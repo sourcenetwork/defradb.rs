@@ -15,6 +15,7 @@ fn runner() -> QueryRunner {
             FieldDescription::new("0", "_docID", FieldKind::doc_id(), CType::LwwRegister),
             FieldDescription::new("1", "name", FieldKind::string(), CType::LwwRegister),
             FieldDescription::new("2", "age", FieldKind::int(), CType::LwwRegister),
+            FieldDescription::new("3", "born", FieldKind::datetime(), CType::LwwRegister),
         ],
     );
     QueryRunner::new(MockFetcher::new(), vec![author])
@@ -51,6 +52,26 @@ fn a_selector_with_an_unknown_key_over_commits_is_refused_before_it_runs() {
         assert_eq!(
             refused("{ _commits { COUNT(links: {junk: 1}) } }").await,
             "Argument \"links\" has invalid value {junk: 1}.\nIn field \"junk\": Unknown field."
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.date.aggregate.invalid")]
+fn a_date_aggregate_that_is_not_valid_is_refused_before_it_runs() {
+    workers::block_on(async {
+        assert_eq!(
+            refused("{ EARLIEST(Author: {field: name}) }").await,
+            "Argument \"Author\" has invalid value {field: name}.\nIn field \"field\": Expected type \"AuthorDateFieldsArg\", found name."
+        );
+        assert_eq!(
+            refused("{ AVG(Author: {duration: {from: born, to: name, unit: DAYS}}) }").await,
+            "Argument \"Author\" has invalid value {duration: {from: born, to: name, unit: DAYS}}.\nIn field \"duration\": In field \"to\": Expected type \"AuthorDurationArg\", found name."
+        );
+        assert_eq!(
+            refused("{ AVG(Author: {}) }").await,
+            "Argument \"Author\" has invalid value {}.\nIn field \"field\": Expected \"AuthorNumericFieldsArg!\", found null."
         );
     })
     .unwrap()

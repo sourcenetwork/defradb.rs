@@ -132,6 +132,7 @@ impl QueryRunner {
             || filter_has_relations
             || order_has_relations
             || has_similarity
+            || select.has_date_maths()
             || has_secondary_relation_id
             || collection.chunk_of.is_some()
         {
@@ -163,6 +164,7 @@ impl QueryRunner {
         }
 
         let mut planner = Planner::new(collections)
+            .with_request_time(self.request_time)
             .with_query_limits(self.query_limits)
             .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_cutters(self.cutters.clone());

@@ -228,7 +228,8 @@ impl QueryRunner {
             if field.name == "_docID" {
                 // _docID is already at index 0, just add render key
                 mapping.add_render_key(0, field.output_name());
-                has_docid_render = true;
+                // Under an alias it is not where the enrichment looks for it.
+                has_docid_render |= field.output_name() == "_docID";
                 continue;
             }
             let index = mapping.next_index();
@@ -242,7 +243,7 @@ impl QueryRunner {
         let has_sub_select = mutation
             .fields
             .iter()
-            .any(|r| matches!(r, Requestable::Select(_)));
+            .any(|r| matches!(r, Requestable::Select(_) | Requestable::Duration(_)));
         if has_sub_select && !has_docid_render {
             mapping.add_render_key(0, "_docID");
         }

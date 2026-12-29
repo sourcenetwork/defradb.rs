@@ -42,6 +42,42 @@ impl QueryRunner {
         Ok(obj)
     }
 
+    /// Adds the duration each `DURATION` of `select` measures on `doc`, as the
+    /// document was when it was read.
+    pub(crate) fn render_durations(
+        &self,
+        doc: &Document,
+        select: &Select,
+        obj: &mut serde_json::Map<String, JsonValue>,
+    ) -> Result<()> {
+        let now = self
+            .request_time
+            .unwrap_or_else(|| chrono::Utc::now().fixed_offset());
+        for field in &select.fields {
+            let Requestable::Duration(duration) = field else {
+                continue;
+            };
+            let value = match &duration.spec {
+                Some(spec) => {
+                    let read = |end: &crate::date_maths::DurationEnd| match end {
+                        crate::date_maths::DurationEnd::Field(name) => doc
+                            .get(name)
+                            .map(crate::json_convert::normal_value_to_json)
+                            .transpose(),
+                        crate::date_maths::DurationEnd::UtcNow => Ok(None),
+                    };
+                    let (from, to) = (read(&spec.from)?, read(&spec.to)?);
+                    spec.evaluate(now, from.as_ref(), to.as_ref())
+                        .and_then(serde_json::Number::from_f64)
+                        .map_or(JsonValue::Null, JsonValue::Number)
+                }
+                None => JsonValue::Null,
+            };
+            obj.insert(duration.output_name().to_string(), value);
+        }
+        Ok(())
+    }
+
     /// Fetch version (commit) data for a document.
     ///
     /// Returns an array of commit objects filtered to composite commits (fieldName = "_C")
@@ -153,6 +189,9 @@ impl QueryRunner {
                 Requestable::FullTextSearch(_) => {
                     // Full-text search is not applicable in commit context
                 }
+                Requestable::Duration(_) => {
+                    // Durations are not applicable in commit context
+                }
             }
         }
 
@@ -210,7 +249,8 @@ impl QueryRunner {
                 }
                 Requestable::Aggregate(_)
                 | Requestable::Similarity(_)
-                | Requestable::FullTextSearch(_) => {}
+                | Requestable::FullTextSearch(_)
+                | Requestable::Duration(_) => {}
             }
         }
         JsonValue::Object(obj)

@@ -9,7 +9,8 @@ use serde_json::Value as JsonValue;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::mapper::{AggregateTarget, Filter, Limit};
+use crate::mapper::{AggregateTarget, Filter, Limit, OrderBy};
+use crate::plan::OrderByNode;
 use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
 
 use super::{select_target_items, NumericSourceMeta};
@@ -37,6 +38,7 @@ pub struct AverageNode {
     grouped_mode: bool,
     aggregate_filter: Option<Filter>,
     aggregate_limit: Option<Limit>,
+    aggregate_order: Option<OrderBy>,
     child_aggregate_source: Option<(usize, String)>,
     child_target: Option<AggregateTarget>,
     exec_info: ExecInfo,
@@ -63,6 +65,7 @@ impl AverageNode {
             grouped_mode: false,
             aggregate_filter: None,
             aggregate_limit: None,
+            aggregate_order: None,
             child_aggregate_source: None,
             child_target: None,
             exec_info: ExecInfo::default(),
@@ -95,6 +98,11 @@ impl AverageNode {
         self
     }
 
+    pub fn with_order(mut self, order: OrderBy) -> Self {
+        self.aggregate_order = Some(order);
+        self
+    }
+
     fn extract_numeric(value: Option<&JsonValue>) -> Option<f64> {
         match value {
             Some(JsonValue::Number(n)) => n.as_f64(),
@@ -106,7 +114,7 @@ impl AverageNode {
         let mut sum = 0.0;
         let mut count = 0usize;
 
-        let filtered: Vec<&Doc> = docs
+        let mut filtered: Vec<&Doc> = docs
             .iter()
             .filter(|d| !d.hidden)
             .filter(|d| {
@@ -119,6 +127,12 @@ impl AverageNode {
                 }
             })
             .collect();
+
+        if let Some(ref order) = self.aggregate_order {
+            filtered.sort_by(|a, b| {
+                OrderByNode::compare_docs_static(a, b, order, &self.document_mapping)
+            });
+        }
 
         let limited: Box<dyn Iterator<Item = &&Doc>> = if let Some(ref limit) = self.aggregate_limit
         {

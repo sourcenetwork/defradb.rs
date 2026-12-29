@@ -5,6 +5,7 @@
 
 use rapidhash::{HashMapExt, RapidHashMap};
 
+use crate::document::DocumentMapping;
 use crate::error::Result;
 use crate::mapper::Select;
 use crate::plan::{CachedViewFetcher, LimitNode, OrderByNode, SelectNode};
@@ -22,7 +23,9 @@ impl Planner {
         collection: &schema::CollectionVersion,
     ) -> Result<PlanResult> {
         // Build the target (view) mapping
-        let mapping = self.build_mapping(select, collection)?;
+        Self::check_date_maths_of_view(select)?;
+        let mut mapping = self.build_mapping(select, collection)?;
+        Self::keep_view_duration_fields(select, collection, &mut mapping);
 
         // Create the cached view fetcher
         let mut fetcher =
@@ -33,15 +36,30 @@ impl Planner {
             fetcher = fetcher.with_fetcher(doc_fetcher.clone());
         }
 
+        let cached = self.add_duration_field_nodes(Box::new(fetcher), select, &mapping)?;
+
         // Wrap in SelectNode (matches Go's structure: selectNode -> scanNode)
-        let mut plan: Box<dyn PlanNode> = if let Some(ref filter) = select.filter {
-            Box::new(
-                SelectNode::new(Box::new(fetcher), mapping.clone()).with_filter(filter.clone()),
-            )
+        let plan: Box<dyn PlanNode> = if let Some(ref filter) = select.filter {
+            Box::new(SelectNode::new(cached, mapping.clone()).with_filter(filter.clone()))
         } else {
-            Box::new(SelectNode::new(Box::new(fetcher), mapping.clone()))
+            Box::new(SelectNode::new(cached, mapping.clone()))
         };
 
+        Ok(PlanResult {
+            plan: Self::order_and_limit_view(plan, select, &mapping),
+            index_scan: None,
+            ordering_only_fields: Vec::new(),
+            aggregate_internal_keys: RapidHashMap::new(),
+            warnings: Vec::new(),
+        })
+    }
+
+    /// `plan` ordered, then limited, as the outer select of a query of a view asks.
+    pub(super) fn order_and_limit_view(
+        mut plan: Box<dyn PlanNode>,
+        select: &Select,
+        mapping: &DocumentMapping,
+    ) -> Box<dyn PlanNode> {
         if let Some(ref order_by) = select.order_by {
             let mut order = OrderByNode::new(plan, order_by.clone(), mapping.clone());
             if let Some(ref limit) = select.limit {
@@ -57,13 +75,6 @@ impl Planner {
                 plan = Box::new(LimitNode::new(plan, effective_limit, limit.offset));
             }
         }
-
-        Ok(PlanResult {
-            plan,
-            index_scan: None,
-            ordering_only_fields: Vec::new(),
-            aggregate_internal_keys: RapidHashMap::new(),
-            warnings: Vec::new(),
-        })
+        plan
     }
 }

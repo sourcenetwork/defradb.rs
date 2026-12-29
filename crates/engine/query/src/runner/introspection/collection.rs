@@ -1,10 +1,11 @@
-use rapidhash::RapidHashMap;
+use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, FieldDescription, FieldKind, ScalarArrayKind, ScalarKind};
 
 use super::descriptions as d;
 use super::schema_model::{
     FieldDef as Field, InputValueDef as InputValue, ObjectDef as Object, TypeRef,
 };
+use crate::date_maths::has_date_field;
 
 const SIMILARITY_DESCRIPTION: &str = "\nReturns how similar the given vector is to the specified field's value. The metric is\n whichever one the field's vector index was created with, defaulting to cosine similarity\n when the field has no vector index. Higher values are more similar for every metric.\n";
 
@@ -17,6 +18,8 @@ pub(super) fn build_collection_type(
     collection: &CollectionVersion,
     id_to_name: &RapidHashMap<String, String>,
     similarity_targets: &[&FieldDescription],
+    dated_collections: &RapidHashSet<&str>,
+    unit_type: &str,
 ) -> Object {
     let mut obj = Object::new(&collection.name);
     let coll_name = &collection.name;
@@ -155,6 +158,63 @@ pub(super) fn build_collection_type(
             agg_field = agg_field.argument(arg);
         }
         named_fields.push((agg_name.to_string(), agg_field));
+    }
+
+    // DURATION, EARLIEST and LATEST, for a collection with a DateTime field
+    // and no field of the same name. EARLIEST and LATEST are also the
+    // collection's when only the documents of a one-to-many relation have dates.
+    let has_dates = has_date_field(collection);
+    if has_dates && collection.field_by_name("DURATION").is_none() {
+        named_fields.push((
+            "DURATION".to_string(),
+            Field::new("DURATION", TypeRef::named("Float"))
+                .description(d::DURATION)
+                .argument(InputValue::new(
+                    "from",
+                    TypeRef::named_nn(format!("{coll_name}DurationArg")),
+                ))
+                .argument(InputValue::new(
+                    "to",
+                    TypeRef::named_nn(format!("{coll_name}DurationArg")),
+                ))
+                .argument(InputValue::new("unit", TypeRef::named_nn(unit_type))),
+        ));
+    }
+    let mut date_args: Vec<(String, InputValue)> = Vec::new();
+    if has_dates {
+        date_args.push((
+            "GROUP".to_string(),
+            InputValue::new(
+                "GROUP",
+                TypeRef::named(format!("{coll_name}__DateSelector")),
+            ),
+        ));
+    }
+    for field in &collection.fields {
+        if let Some((target, true)) = relation_target(&field.kind, id_to_name, coll_name) {
+            if dated_collections.contains(target.as_str()) {
+                date_args.push((
+                    field.name.clone(),
+                    InputValue::new(
+                        &field.name,
+                        TypeRef::named(format!("{target}__DateSelector")),
+                    ),
+                ));
+            }
+        }
+    }
+    date_args.sort_by(|a, b| a.0.cmp(&b.0));
+    if !date_args.is_empty() {
+        for (name, description) in [("EARLIEST", d::EARLIEST), ("LATEST", d::LATEST)] {
+            if collection.field_by_name(name).is_some() {
+                continue;
+            }
+            let field = date_args.iter().cloned().fold(
+                Field::new(name, TypeRef::named("DateTime")).description(description),
+                |field, (_, arg)| field.argument(arg),
+            );
+            named_fields.push((name.to_string(), field));
+        }
     }
 
     // _similarity: takes args for each numeric array field's similarity selector

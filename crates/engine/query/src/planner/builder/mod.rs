@@ -10,6 +10,7 @@ mod grouped_similarity;
 mod index_methods;
 mod ordering_only;
 mod scan_setup;
+pub(in crate::planner) use scan_setup::keep_duration_fields;
 pub(crate) mod se_detection;
 
 pub(in crate::planner) use cursor::expand_cursor_plan;
@@ -21,6 +22,7 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use std::sync::Arc;
 
 use acp::DocumentACP;
+use chrono::{DateTime, FixedOffset};
 use identity::Did;
 use schema::CollectionVersion;
 use tracing::{debug, instrument};
@@ -106,6 +108,10 @@ pub struct Planner {
     pub(crate) query_limits: QueryLimits,
     /// Pre-computed index entry counts for the root select's filter.
     pub(crate) index_estimates: Option<SelectEstimates>,
+    /// The time of the request, which every `UTC_NOW` of a plan reads: the
+    /// clock is read once, when the planner is made, unless the request gave
+    /// its time.
+    request_time: DateTime<FixedOffset>,
 }
 
 impl Planner {
@@ -153,7 +159,21 @@ impl Planner {
             fts_scores: RapidHashMap::new(),
             query_limits: QueryLimits::default(),
             index_estimates: None,
+            request_time: chrono::Utc::now().fixed_offset(),
         }
+    }
+
+    /// Set the time of the request, which `UTC_NOW` stands for.
+    pub fn with_request_time(mut self, request_time: Option<DateTime<FixedOffset>>) -> Self {
+        if let Some(request_time) = request_time {
+            self.request_time = request_time;
+        }
+        self
+    }
+
+    /// The time of the request.
+    pub(crate) fn request_now(&self) -> DateTime<FixedOffset> {
+        self.request_time
     }
 
     /// Set a document fetcher for on-demand data loading.
@@ -377,7 +397,8 @@ impl Planner {
                 Requestable::Aggregate(agg) => Some(agg.output_name()),
                 Requestable::Similarity(sim) => Some(sim.output_name()),
                 Requestable::FullTextSearch(fts) => Some(fts.output_name()),
-                _ => None,
+                Requestable::Duration(duration) => Some(duration.output_name()),
+                Requestable::Field(_) | Requestable::Select(_) => None,
             })
             .collect();
         // Deduplicate (in case of name collisions)
@@ -821,6 +842,9 @@ impl Planner {
             &[select.field.output_name().to_string()],
             reads_gated,
         )?;
+
+        // Durations are measured from the rows the reader may read.
+        plan = self.add_duration_nodes(plan, select, &scan_mapping)?;
 
         // Apply the alias filter on the scores, before GroupBy/Aggregates/OrderBy/Limit.
         plan = self.add_similarity_nodes(plan, select, &scan_mapping, &collection)?;

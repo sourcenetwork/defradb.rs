@@ -10,6 +10,7 @@ mod chunk_parent;
 mod chunk_read;
 pub(crate) mod chunk_similarity;
 mod cursor;
+mod duration;
 mod general_join;
 pub mod groupby;
 pub(crate) mod grouped_similarity;
@@ -32,8 +33,8 @@ pub mod view_cache;
 
 use crate::mapper::Filter;
 pub use aggregate::{
-    AverageNode, AvgSourceMeta, CountNode, CountSourceMeta, MaxNode, MaxSourceMeta, MinNode,
-    MinSourceMeta, SumNode, SumSourceMeta,
+    AverageNode, AvgSourceMeta, CountNode, CountSourceMeta, EarliestNode, LatestNode, MaxNode,
+    MaxSourceMeta, MinNode, MinSourceMeta, SumNode, SumSourceMeta,
 };
 pub use alldocs::AllDocsNode;
 pub use bm25::BM25Node;
@@ -45,6 +46,7 @@ pub(crate) use chunk_parent::{chunk_fields, parent_fields, ChunkCutCache, ChunkF
 pub(crate) use chunk_read::ChunkReadCheck;
 pub use chunk_similarity::{ChunkPassageScanNode, ChunkSimilarityNode, ChunkSimilarityScanNode};
 pub use cursor::{CursorDirection, CursorNode, CursorPageInfo};
+pub use duration::DurationNode;
 pub(crate) use general_join::node::GeneralJoinFields;
 pub use general_join::GeneralJoinNode;
 pub use groupby::{ChildSelectMeta, DocumentGroup, GroupAlias, GroupByNode, InnerAggregateDef};

@@ -130,7 +130,8 @@ impl QueryRunner {
             }
             ExplainType::Execute => {
                 // Execute mode: run the query and collect metrics
-                self.execute_explain_with_vars(query, caller_identity, variables, warnings, fetcher)
+                self.with_request_moment()
+                    .execute_explain_with_vars(query, caller_identity, variables, warnings, fetcher)
                     .await
             }
             ExplainType::Predict => {

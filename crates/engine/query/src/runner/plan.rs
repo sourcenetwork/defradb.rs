@@ -99,6 +99,12 @@ pub(crate) fn build_mapping(
                 mapping.add(index, "BM25");
                 mapping.add_render_key(index, fts.output_name());
             }
+            Requestable::Duration(_) => {
+                return Err(QueryError::internal(
+                    "Unexpected duration in simple query path - \
+                     this indicates a bug in query routing",
+                ));
+            }
         }
     }
 

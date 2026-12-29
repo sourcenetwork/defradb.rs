@@ -84,7 +84,9 @@ impl Planner {
         // These are not in the schema, so they need dedicated slots in the join mapping.
         for render_key in &render_mapping.render_keys {
             if let Some(field_name) = render_mapping.try_find_name_from_index(render_key.index) {
-                if matches!(field_name, "BM25" | "SIMILARITY") {
+                if matches!(field_name, "BM25" | "SIMILARITY")
+                    || field_name == crate::date_maths::DURATION_SLOT
+                {
                     let new_index = mapping.next_index();
                     mapping.add(new_index, field_name);
                     mapping.add_render_key(new_index, &render_key.key);

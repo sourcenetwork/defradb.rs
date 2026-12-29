@@ -370,6 +370,10 @@ impl Planner {
             &child_scan_mapping,
             &target_collection,
         )?;
+        // A `DURATION` the nested select asks for is measured on each child the
+        // reader may read.
+        child_plan =
+            self.add_duration_field_nodes(child_plan, nested_select, &child_scan_mapping)?;
         // Explain shows the user's whole filter on the top select, as when it ran there.
         let scores = nested_select
             .fields
