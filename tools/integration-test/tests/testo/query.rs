@@ -34,6 +34,7 @@ mod commits {
     mod with_filter_compound;
     mod with_filter_in;
     mod with_filter_neq;
+    mod with_group;
     mod with_height_filter;
     mod with_link_delta;
     mod with_nested_links;
@@ -322,6 +323,7 @@ mod simple {
     mod with_order_filter;
     mod with_restart;
     mod with_similarity;
+    mod with_similarity_flat_index_limits;
     mod with_similarity_hnsw_repeated_vectors;
     mod with_similarity_hnsw_small_index;
     mod with_similarity_or_alias;

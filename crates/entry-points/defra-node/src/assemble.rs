@@ -713,6 +713,10 @@ where
     #[cfg(feature = "p2p")]
     let mut application_topics = None;
     #[cfg(feature = "p2p")]
+    let local_peer_id = p2p_setup
+        .as_ref()
+        .map(|setup| defra_pinc::PeerId::new(setup.local_peer_id.clone()));
+    #[cfg(feature = "p2p")]
     let p2p = p2p_setup.map(|setup| {
         application_topics = setup.application_topics;
         setup.system
@@ -739,6 +743,19 @@ where
         runtime
     });
 
+    let node_signs = !identity_only;
+    let shutdown_started = Arc::new(AtomicBool::new(false));
+    #[cfg(feature = "p2p")]
+    let stream_node = Arc::new(crate::NodeHandle::new(
+        Arc::clone(&runner),
+        node_signs,
+        node_identity_did.clone(),
+        node_query_identity.clone(),
+        network.as_ref().map(|network| network.requests().clone()),
+        Arc::clone(&shutdown_started),
+        local_peer_id.unwrap_or_else(|| defra_pinc::PeerId::new(String::new())),
+    ));
+
     Ok(Node {
         database,
         txn_registry: registry,
@@ -757,7 +774,7 @@ where
         document_acp,
         embedding_config,
         node_identity_did,
-        node_signs: !identity_only,
+        node_signs,
         node_query_identity,
         _signing_key_hold: signing_key_hold,
         network,
@@ -777,15 +794,22 @@ where
         compiled_queries,
         #[cfg(all(test, not(target_arch = "wasm32")))]
         prolly_reclaim,
+        #[cfg(feature = "p2p")]
+        _stream_node_stop: crate::stream_protocols::StopOnDrop {
+            stopped: Arc::clone(&shutdown_started),
+            peer: p2p.as_ref().map(Arc::downgrade).unwrap_or_default(),
+        },
         #[cfg(feature = "managed-p2p")]
         p2p,
+        #[cfg(feature = "p2p")]
+        stream_node,
         #[cfg(feature = "p2p")]
         application_topics,
         #[cfg(not(target_arch = "wasm32"))]
         purge: crate::purge::PurgeGate::new(extras.purge_handler, extras.development),
         #[cfg(not(target_arch = "wasm32"))]
         wipe_target: extras.wipe_target,
-        shutdown_started: AtomicBool::new(false),
+        shutdown_started,
         shutdown_finished: AtomicBool::new(false),
         shutdown_failure: OnceCell::new(),
         shutdown_notify: Notify::new(),

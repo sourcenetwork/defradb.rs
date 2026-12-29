@@ -714,6 +714,9 @@ impl ExternalDocumentAcp {
                     .await?
                     .filter(|owed| self.same_actor(&owed.creator, actor))
                     .ok_or_else(|| Self::not_found(entry, actor))?;
+                if owed.create_refused() {
+                    return Ok(OwedOutcome::Owed(Box::new(registration_entry(owed, false))));
+                }
                 let authority = asked.command_authority(actor, owed.command())?;
                 // Kept as it was presented: only one of the two ways of
                 // presenting a delegation admits it.
@@ -728,7 +731,7 @@ impl ExternalDocumentAcp {
                     .rewrite(&owed, |record| {
                         record.authority = Some(authority);
                         record.request_bound = request_bound;
-                        record.state = OwedState::Staged;
+                        record.restage();
                         record.attempts = 0;
                         record.last_error = None;
                     })
@@ -771,6 +774,8 @@ impl ExternalDocumentAcp {
             }
         };
         self.submit_object(object).await?;
+        // What follows the entry belongs to other objects.
+        self.wake.wake_now();
         Ok(match self.entries(OwedFilter::Entry(entry)).await?.pop() {
             Some(left) if left.discarded => {
                 self.acknowledge(std::slice::from_ref(&left)).await?;

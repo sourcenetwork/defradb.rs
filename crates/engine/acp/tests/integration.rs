@@ -15,6 +15,8 @@ mod cross_object_ttu;
 mod exact_observation;
 #[path = "integration/individual_actor_relation.rs"]
 mod individual_actor_relation;
+#[path = "integration/link_gate.rs"]
+mod link_gate;
 #[path = "integration/local_tests.rs"]
 mod local_tests;
 #[path = "integration/nac_policy_upgrade.rs"]

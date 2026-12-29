@@ -125,7 +125,7 @@ Plumbing/glue crates with no novel modelable invariant; behavior covered by
 integration tests, Go FFI parity, or unit tests. One line each on why.
 
 - **blockstore** — content-addressing + LRU caching + a clean trait surface; merge-tracking already modeled at protocol level; CID verify reduces to the assumed hash boundary.
-- **cli** — clap parsing + composition-root wiring; syncers/pushers delegate to db_merge/p2p/acp already modeled by B3 + replicator slices.
+- **cli** — clap parsing + composition-root wiring; syncers/pushers delegate to db_merge/p2p/acp already modeled by B3 + replicator slices. Exception: the client endpoint check (`validate_endpoint`) is modeled by the Client endpoint family (`ClientEndpoint.tla`, `ClientEndpoint.lean`).
 - **crypto** — stateless sign/verify/encrypt/hash/encode; correctness rests on vetted RustCrypto crates; round-trips pinned by go_compat parity tests.
 - **cursor** — pure base64url codec; round-trip + Go byte-parity pinned by go_fixtures cross-language tests.
 - **datastore** — txn-wrapper + namespace-prefix shim; lifecycle enforced by Rust ownership; real isolation lives in storage backends.

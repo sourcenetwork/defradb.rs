@@ -1,6 +1,7 @@
 //! The write path: the mutators that produce document deltas.
 pub mod autocommit;
 pub(crate) mod create;
+pub(crate) mod dagless;
 pub mod doc;
 pub(crate) mod genesis_reader;
 pub(crate) mod prepare;
