@@ -23,10 +23,17 @@ pub(super) fn view_prefix(start: &[u8], view_collection: u32) -> Vec<u8> {
     buf
 }
 
-/// The uvarint `bytes` starts with and what follows it.
+/// The greatest uvarint written in two bytes. Every one-byte and two-byte
+/// form is the only one of its value; a longer form is only written above it.
+const MAX_TWO_BYTES: u64 = 2287;
+
+/// The uvarint `bytes` starts with and what follows it, or `None` when it is
+/// not in the form `encode_uvarint_ascending` writes: a value in more bytes
+/// than it needs would read back as a key whose bytes are others.
 pub(super) fn uvarint(bytes: &[u8]) -> Option<(u64, &[u8])> {
     let (width, value) = read_uvarint(bytes)?;
-    Some((value, &bytes[width..]))
+    let shortest = bytes[0] < 0xF8 || (value > MAX_TWO_BYTES && bytes[1] != 0);
+    shortest.then_some((value, &bytes[width..]))
 }
 
 /// A uvarint that fits a `u32`, and what follows it.

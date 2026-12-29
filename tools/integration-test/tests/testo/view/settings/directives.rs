@@ -178,3 +178,33 @@ fn a_setting_on_a_collection_is_refused() {
     }
     .execute();
 }
+
+/// `sdl generate` reads files and starts no node, so no scenario covers it.
+#[test]
+#[mantra_macros::req_test("defra.view.settings.set")]
+fn sdl_generate_takes_the_directives() {
+    let dir = tempfile::tempdir().unwrap();
+    let generate = |name: &str, sdl: &str| {
+        let input = dir.path().join(name);
+        std::fs::write(&input, sdl).unwrap();
+        let output = integration_test::cli_command(integration_test::rust_binary())
+            .args(["sdl", "generate", input.to_str().unwrap(), "-o", "-"])
+            .output()
+            .expect("run defradb");
+        assert!(
+            output.status.success(),
+            "sdl generate failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let with = generate(
+        "with.graphql",
+        "type UserView @storage(mode: OnDemand) @headMerge(mode: Off) @sourceRetention(mode: NoHistory) { name: String }",
+    );
+    assert!(with.contains("type UserView"));
+    assert_eq!(
+        with,
+        generate("without.graphql", "type UserView { name: String }")
+    );
+}

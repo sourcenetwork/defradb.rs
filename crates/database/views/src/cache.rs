@@ -15,9 +15,8 @@ use storage::keys::utils::decode_uvarint_ascending;
 
 /// Builds the view `name` (`view`) whole in the caller's transaction: a new
 /// `generation` holding `rows`, served from that transaction's commit; the
-/// sweep removes the one it replaces. A build inside an explicit transaction, and the
-/// build `AddView` runs, take this path; an autocommit refresh writes a page
-/// per transaction instead.
+/// sweep removes the one it replaces. Only tests build this way: every build
+/// the node runs writes a page per transaction (`DB::paged_refresh`).
 pub async fn replace_cache_rows(
     headstore: &NamespaceView,
     datastore: &NamespaceView,
