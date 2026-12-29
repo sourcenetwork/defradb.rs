@@ -205,6 +205,12 @@ impl ViewPuller {
             return Ok(PeerPull::default());
         };
         let LocalTree { tree, nodes, .. } = local;
+        if let (PullInto::Switch(switch), 1..) = (&into, served.count) {
+            // The peer answered, so the switch is no longer waiting for one.
+            let reason = views::switch_status::pulling(&switch.definition, 0, served.count);
+            self.set_switch_status((*switch).clone(), reason, served.count)
+                .await?;
+        }
         let walk = pull.walk(&nodes, &tree, WALK_FRONTIER).await?;
         let switch = match into {
             PullInto::Switch(switch) => Some(switch),

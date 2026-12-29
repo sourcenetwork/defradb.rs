@@ -1,8 +1,9 @@
 //! The refreshes waiting on view-only peers' switches in this process
 //! (`defra.view.sync.view_only.refresh`): a refresh that starts or joins a
 //! switch returns once the switch completes, and fails once another
-//! activation, a refresh's rebuild or a truncate replaces it
-//! (`defra.view.sync.view_only.second_activation`).
+//! activation, a refresh's rebuild, a truncate, a delete or a deactivation of
+//! the view ends it (`defra.view.sync.view_only.second_activation`,
+//! `defra.view.refresh`).
 //!
 //! Each view keeps the latest switch it has heard of, ended or not. Its
 //! start, its end and a refresh's lookup can arrive in any order: a switch's
@@ -178,6 +179,18 @@ impl SwitchWaits {
             if current.generation == generation {
                 current.finish(outcome);
             }
+        }
+    }
+    /// Ends the latest switch of `view`, if it runs, for `reason`: once the
+    /// view has no active version, nothing else ends it
+    /// (`proofs/tla/ViewSwitchWait.tla`).
+    pub fn end_latest(&self, view: &schema::CollectionVersion, reason: crate::AbandonReason) {
+        if let Some(running) = self.running(&view.collection_id) {
+            running.finish(Err(crate::Error::Abandoned {
+                view: view.name.clone(),
+                reason,
+            }
+            .to_string()));
         }
     }
 }
