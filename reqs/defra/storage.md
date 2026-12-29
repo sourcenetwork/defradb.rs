@@ -509,6 +509,13 @@ As in Go DefraDB, a one-to-many relation field such as `Author.published` is an 
 
 Over the index suite's ten users (ages 20, 23, 28, 30, 32, 33, 42, 44, 48, 55), `User(filter: {age: {_geq: 28, _leq: 33}}) { name }` on `age: Int @index` returns Fred, John, Islam, Andy with `indexFetches: 4`; `filter: {age: {_gt: 28, _lt: 44}}` on `age: Int @index(direction: DESC)` returns Addo, Andy, Islam, John with `indexFetches: 4`; and the empty range `{_gt: 44, _lt: 30}` returns `[]` with `indexFetches: 0`. Both bounds limit the index scan, not just the lower one.
 
+# `defra.index.range_filter.float32`: Float32 ranges agree with a full scan
+
+- **Parents:** ["defra.index.range_filter"]
+- **Scenarios:** ["index::float32_range::rounded_endpoints_match_the_unindexed_filter"]
+
+A `Float32` score of 1 matches `_gt: 0.99999999` and `_lt: 1.00000001`, but neither strict comparison against 1. The stored binary value of `0.1` is `0.10000000149011612`, so it matches `_gt: 0.1` but not `_gt: 0.10000000149011612`. The same document IDs match without an index, with a score index, or with a descending score after an equality prefix. Go narrows the threshold itself; Rust keeps the precision of the filter.
+
 # `defra.txn`: Transactions
 
 - **Parents:** ["defra"]
