@@ -195,6 +195,20 @@ async fn has(database: &Arc<DB>, key: Vec<u8>) -> crate::Result<bool> {
     found
 }
 
+/// Whether a document the node holds owns the block `genesis`. A document
+/// purged from a `@branchable` collection leaves its blocks merged in the
+/// collection's history, but no document owns them any more, so the node
+/// does not hold it (`defra.backup.car.import.populated`).
+pub(super) async fn owned(database: &Arc<DB>, genesis: &Cid) -> crate::Result<bool> {
+    let txn = database.new_txn(true).await?;
+    let found = async {
+        crate::docid::map::block_has_owners(&txn.systemstore()?, &genesis.to_string()).await
+    }
+    .await;
+    let _ = txn.discard();
+    found
+}
+
 /// Records the backup `header` and `trailer` name as imported whole, while
 /// `caller` may still import, and applies `revocations`: each only while its
 /// document or collection still carries this caller's created mark under

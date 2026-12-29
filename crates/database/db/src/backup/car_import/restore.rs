@@ -607,17 +607,24 @@ impl Restore {
     }
 
     /// Whether the document whose genesis is `genesis` is one this backup
-    /// creates: the node has not merged it and no other caller holds its
+    /// creates: the node does not hold it and no other caller holds its
     /// genesis mark, or an earlier run of this import created it for this
     /// caller. Its genesis is marked created in the next store write, before
     /// any of its blocks is stored, so a run cut short after storing them
     /// still knows the document as this backup's.
+    ///
+    /// The node holds a document whose genesis it merged and a document of
+    /// the node still owns: one purged from a `@branchable` collection keeps
+    /// its blocks merged in the collection's history with no owner, and a
+    /// backup holding it creates it again, its owner and relationships with
+    /// it (`defra.backup.car.import.populated`).
     async fn created(&mut self, genesis: &Cid) -> crate::Result<bool> {
         let held = self
             .blockstore
             .is_merged(genesis)
             .await
-            .map_err(BackupError::from)?;
+            .map_err(BackupError::from)?
+            && record::owned(&self.database, genesis).await?;
         let header = self
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
