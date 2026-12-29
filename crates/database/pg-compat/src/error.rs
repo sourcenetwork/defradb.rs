@@ -15,6 +15,8 @@ pub enum PgCompatError {
     DuplicateAlias(String),
     #[error("missing FROM-clause entry for table \"{0}\"")]
     MissingFromEntry(String),
+    #[error("column \"{0}\" specified more than once")]
+    DuplicateColumn(String),
     #[error("column reference \"{0}\" is ambiguous")]
     AmbiguousColumn(String),
     #[error("relation \"{0}\" does not exist")]
