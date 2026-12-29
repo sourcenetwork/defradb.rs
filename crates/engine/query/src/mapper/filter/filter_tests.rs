@@ -919,6 +919,29 @@ fn aggregate_count_distinguishes_properties_from_lengths() {
 }
 
 #[test]
+fn logical_aggregate_filters_keep_counts_on_their_own_values() {
+    let filter = Filter::from_conditions(map([
+        (
+            "metadata".to_string(),
+            json!({"_or": [{"_count": {"_eq": 7}}, {"_count": {"_eq": 8}}]}),
+        ),
+        (
+            "scores".to_string(),
+            json!({"_and": [{"_count": {"_eq": 2}}, {"_or": null}]}),
+        ),
+    ]));
+    for (count, scores, expected) in [
+        (7, json!([null, 7]), true),
+        (8, json!([4, 5]), true),
+        (2, json!([4, 5]), false),
+        (7, json!([7]), false),
+    ] {
+        let row = json!({"metadata": {"_count": count}, "scores": scores});
+        assert_eq!(filter.matches_json_object(&row).unwrap(), expected);
+    }
+}
+
+#[test]
 fn test_filter_op_parse_array_ops() {
     assert_eq!(FilterOp::parse("_any"), Some(FilterOp::Any));
     assert_eq!(FilterOp::parse("_all"), Some(FilterOp::All));

@@ -31,6 +31,7 @@ impl Filter {
         for (key, expected) in self.conditions() {
             if let Some(op) = FilterOp::parse(key) {
                 match op {
+                    FilterOp::And | FilterOp::Or | FilterOp::Not if expected.is_null() => continue,
                     FilterOp::And => {
                         let arr = expected
                             .as_array()
@@ -96,6 +97,15 @@ impl Filter {
         Ok(true)
     }
 
+    fn matches_any_object(&self, items: &[JsonValue], depth: usize) -> Result<bool> {
+        for item in items.iter().filter(|item| item.is_object()) {
+            if self.matches_json_object_at_depth(item, depth)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Evaluate the filter against a JSON object (document).
     ///
     /// Used for relation aggregate filters where each related document is tested
@@ -121,6 +131,7 @@ impl Filter {
             if let Some(op) = super::op::value_operator(key, obj) {
                 // Operator condition
                 match op {
+                    FilterOp::And | FilterOp::Or | FilterOp::Not if expected.is_null() => continue,
                     FilterOp::And => {
                         let arr = expected
                             .as_array()
@@ -184,31 +195,35 @@ impl Filter {
                     .and_then(|o| o.get(key))
                     .unwrap_or(&JsonValue::Null);
 
+                // A property predicate on an object list must hold on one member.
+                // In particular, `_count` here is a property, not the list length.
+                if let (Some(items), Some(ops)) = (field_value.as_array(), expected.as_object()) {
+                    if super::op::has_nested_fields(ops, field_value) {
+                        let filter =
+                            Filter::from_conditions_with_max_depth(ops.clone(), self.max_depth());
+                        if !filter.matches_any_object(items, depth + 1)? {
+                            return Ok(false);
+                        }
+                        continue;
+                    }
+                }
+
                 // expected should be an object with operator conditions
                 if let Some(conditions_obj) = expected.as_object() {
                     let f = Filter::from_conditions_with_max_depth(
                         conditions_obj.clone(),
                         self.max_depth(),
                     );
-                    if super::op::has_nested_fields(conditions_obj, field_value) {
-                        // As on the row path, match properties on the object or
-                        // on any one object in a list, not on the list length.
-                        if let Some(items) = field_value.as_array() {
-                            let mut matched = false;
-                            for item in items.iter().filter(|item| item.is_object()) {
-                                if f.matches_json_object_at_depth(item, depth + 1)? {
-                                    matched = true;
-                                    break;
-                                }
-                            }
-                            if !matched {
-                                return Ok(false);
-                            }
-                        } else if !f.matches_json_object_at_depth(field_value, depth + 1)? {
+                    // Logical keys alone say nothing about the fields inside them.
+                    if field_value.is_object() || f.has_field_conditions() {
+                        if !f.matches_json_object_at_depth(field_value, depth + 1)? {
                             return Ok(false);
                         }
-                    } else if !f.matches_scalar_value_at_depth(field_value, depth + 1)? {
-                        return Ok(false);
+                    } else {
+                        // Operator conditions on the field value
+                        if !f.matches_scalar_value_at_depth(field_value, depth + 1)? {
+                            return Ok(false);
+                        }
                     }
                 } else {
                     // Direct equality check: {field: value}
