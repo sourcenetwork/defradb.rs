@@ -846,9 +846,9 @@ impl P2POperations for PincP2PAdapter {
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
         let effective_collections = if collections.is_empty() {
             if let Some(ref pusher) = self.doc_pusher {
-                pusher
-                    .without_unsyncable_views(pusher.list_collections()?)
-                    .await?
+                let every = pusher.list_collections()?;
+                pusher.warn_unsyncable_views(&every).await?;
+                every
             } else {
                 return Err(P2PError::unsupported(
                     "no database context to list collections",

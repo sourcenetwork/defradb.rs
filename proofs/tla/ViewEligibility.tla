@@ -109,10 +109,10 @@
 \*                                                  served generation)
 \*   crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs refuse_unsyncable_views,
 \*                                                  refuse_unsyncable_view_pull (the add and
-\*                                                  SyncDocuments refusals), without_unsyncable_views
-\*                                                  (a replicator set for every collection leaves out
-\*                                                  each view a named add would refuse, so it is never
-\*                                                  sent there; the send check still guards every send)
+\*                                                  SyncDocuments refusals), warn_unsyncable_views
+\*                                                  (a replicator set for every collection keeps each
+\*                                                  view a named add would refuse and logs it; the send
+\*                                                  check holds back every push of it until it syncs)
 \*   crates/database/views/src/sync/maintained.rs  taking_generations, maintained_here (HeldBack:
 \*                                                  only a live view-only generation takes other
 \*                                                  nodes' versions, and a node every live

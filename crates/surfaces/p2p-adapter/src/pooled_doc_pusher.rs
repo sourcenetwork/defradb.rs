@@ -321,9 +321,10 @@ impl TransportDocPusher for PooledDocPusher {
         })
     }
 
-    async fn without_unsyncable_views(&self, collections: Vec<String>) -> P2PResult<Vec<String>> {
+    async fn warn_unsyncable_views(&self, collections: &[String]) -> P2PResult<()> {
+        let collections = collections.to_vec();
         run_on_pool!(self, |inner| async move {
-            inner.without_unsyncable_views(collections).await
+            inner.warn_unsyncable_views(&collections).await
         })
     }
 
