@@ -324,7 +324,7 @@ impl LensedAutoCommitFetcher {
         &self,
         collection: &std::sync::Arc<schema::CollectionVersion>,
         cid: &str,
-        expected_doc_id: Option<&str>,
+        expected_doc_ids: Option<&[String]>,
         caller_identity: Option<&identity::Did>,
     ) -> query::error::Result<Vec<Document>> {
         let kms = self.db.kms();
@@ -333,7 +333,7 @@ impl LensedAutoCommitFetcher {
                 VersionedFetcher::with_kms(Some(txn), kms, caller_identity.cloned())
                     .get_documents_at_cid(
                         cid,
-                        expected_doc_id,
+                        expected_doc_ids,
                         Some(collection.resolved_root_id()),
                         collection.clone(),
                     )

@@ -36,9 +36,8 @@ impl QueryRunner {
     /// Reconstructs the document as it existed at the specified commit CID
     /// by walking the merkle DAG backwards and replaying CRDT deltas.
     ///
-    /// CID queries require `cid` argument and optionally `docID` for validation.
-    /// For document CIDs, returns a single-element array. For collection CIDs
-    /// (branchable collections), returns all documents visible at that state.
+    /// Each CID selects its owners within the collection, optionally restricted
+    /// to the `docID` list. A shared field or collection CID can have many owners.
     ///
     /// ACP filtering is applied after document reconstruction: documents the
     /// caller lacks read permission for are excluded from results.
@@ -58,16 +57,10 @@ impl QueryRunner {
             ));
         }
 
-        // Get expected docID from select.doc_ids (optional validation)
-        let expected_doc_id = select.doc_ids.as_ref().and_then(|ids| ids.first());
-
         // Collection schema: scopes the fetch below, then builds the mapping.
         let collection = self.get_collection(&select.collection_name).await?;
         collection.require_history(AT_COMMIT)?;
 
-        // Fetch document(s) at the specified CIDs.
-        // For collection-level CIDs (branchable), this returns multiple documents.
-        // For document-level CIDs, this returns a single document.
         let mut seen_cids = RapidHashSet::new();
         let mut documents = Vec::new();
         let mut chunk_reads = ChunkReads::default();
@@ -81,12 +74,7 @@ impl QueryRunner {
             }
 
             match fetcher
-                .get_documents_at_cid(
-                    &collection,
-                    cid,
-                    expected_doc_id.map(|s| s.as_str()),
-                    reader.as_ref(),
-                )
+                .get_documents_at_cid(&collection, cid, select.doc_ids.as_deref(), reader.as_ref())
                 .await
             {
                 Ok(docs) => {

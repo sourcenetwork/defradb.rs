@@ -227,6 +227,7 @@ mod simple {
     mod with_cid_branchable;
     mod with_cid_doc_id;
     mod with_cid_doc_id_branchable;
+    mod with_cid_owners;
     mod with_cid_shared_field;
     mod with_count;
     mod with_count_filter;

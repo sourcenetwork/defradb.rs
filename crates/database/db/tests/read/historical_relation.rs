@@ -86,11 +86,11 @@ impl DocFetcher for Unrecorded {
         &self,
         collection: &Arc<schema::CollectionVersion>,
         cid: &str,
-        expected_doc_id: Option<&str>,
+        expected_doc_ids: Option<&[String]>,
         caller_identity: Option<&identity::Did>,
     ) -> Result<Vec<Document>> {
         self.0
-            .get_documents_at_cid(collection, cid, expected_doc_id, caller_identity)
+            .get_documents_at_cid(collection, cid, expected_doc_ids, caller_identity)
             .await
     }
 

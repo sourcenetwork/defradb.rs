@@ -900,7 +900,7 @@ impl DocFetcher for LensedDocFetcher {
         &self,
         collection: &std::sync::Arc<schema::CollectionVersion>,
         cid: &str,
-        expected_doc_id: Option<&str>,
+        expected_doc_ids: Option<&[String]>,
         caller_identity: Option<&identity::Did>,
     ) -> query::error::Result<Vec<Document>> {
         use crate::read::versioned::VersionedFetcher;
@@ -914,7 +914,7 @@ impl DocFetcher for LensedDocFetcher {
         versioned_fetcher
             .get_documents_at_cid(
                 cid,
-                expected_doc_id,
+                expected_doc_ids,
                 Some(collection.resolved_root_id()),
                 collection.clone(),
             )

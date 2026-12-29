@@ -84,9 +84,9 @@ impl VersionedFetcher {
         collection: Arc<CollectionVersion>,
     ) -> Result<Document> {
         let docs = self
-            .get_documents_at_cid(
+            .read_at_cid(
                 cid_str,
-                expected_doc_id,
+                expected_doc_id.as_ref().map(std::slice::from_ref),
                 Some(collection.resolved_root_id()),
                 collection,
             )
@@ -110,19 +110,34 @@ impl VersionedFetcher {
 
     /// Reconstruct documents at the specified CID.
     ///
-    /// For document-level CIDs, returns a single document.
-    /// For collection-level CIDs (branchable collections), walks the collection DAG
-    /// and returns all documents visible at that collection state.
+    /// A shared field CID can have several owners. A collection CID names a
+    /// snapshot. In either case, restrict the owners to `expected_doc_ids`
+    /// when supplied, resolving aliases in the same transaction as the block.
     ///
     /// `collection_short_id` gates membership: documents of another collection
     /// are dropped before ACP and reconstruction.
     pub async fn get_documents_at_cid(
         &self,
         cid_str: &str,
-        expected_doc_id: Option<&str>,
+        expected_doc_ids: Option<&[String]>,
         collection_short_id: Option<u32>,
         collection: Arc<CollectionVersion>,
     ) -> Result<Vec<Document>> {
+        self.read_at_cid(cid_str, expected_doc_ids, collection_short_id, collection)
+            .await
+    }
+
+    // Both the single borrowed ID and a parsed request list can be used in place.
+    async fn read_at_cid<S>(
+        &self,
+        cid_str: &str,
+        expected_doc_ids: Option<&[S]>,
+        collection_short_id: Option<u32>,
+        collection: Arc<CollectionVersion>,
+    ) -> Result<Vec<Document>>
+    where
+        S: AsRef<str> + Sync,
+    {
         let txn = self.txn.as_deref().ok_or(Error::TxnNotActive)?;
 
         // Parse the CID
@@ -138,7 +153,7 @@ impl VersionedFetcher {
                     .pruned_target(
                         txn,
                         &target_cid,
-                        expected_doc_id,
+                        expected_doc_ids,
                         collection_short_id,
                         &collection,
                     )
@@ -153,50 +168,53 @@ impl VersionedFetcher {
             }
         };
 
-        // Check if this is a collection block (branchable collection CID)
+        let expected = if let Some(ids) = expected_doc_ids {
+            // Validate the target first: even an empty selection must report
+            // an unknown CID. A known block needs no owner or snapshot walk.
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut canonical = RapidHashSet::with_capacity(ids.len());
+            for id in ids {
+                canonical.insert(self.canonical_doc_id(txn, id.as_ref()).await?);
+            }
+            Some(canonical)
+        } else {
+            None
+        };
+
         if matches!(&target_block.delta, CrdtDelta::Collection(_)) {
-            let expected = match expected_doc_id {
-                Some(expected) => Some(self.canonical_doc_id(txn, expected).await?),
-                None => None,
-            };
             return self
                 .get_documents_at_collection_cid(
                     txn,
                     &target_cid,
                     &target_block,
                     collection_short_id,
-                    expected,
+                    expected.as_ref(),
                     collection,
                 )
                 .await;
         }
 
         // Regular document CID path
-        let owners = self
+        let mut owners = self
             .resolve_doc_ids(txn, &target_cid, &target_block)
             .await?
             .ok_or_else(|| {
                 Error::Serialization("cid either does not exist or belong to document".to_string())
             })?;
-        let selected_owners = if let Some(expected) = expected_doc_id {
-            let canonical_expected = self.canonical_doc_id(txn, expected).await?;
-            if !owners.iter().any(|owner| owner == &canonical_expected) {
-                return Err(Error::Serialization(
-                    "cid either does not exist or belong to document".to_string(),
-                ));
-            }
-            vec![canonical_expected]
-        } else if owners.is_empty() {
+        if let Some(expected) = expected {
+            owners.retain(|owner| expected.contains(owner));
+        }
+        if owners.is_empty() {
             return Err(Error::Serialization(
                 "cid either does not exist or belong to document".to_string(),
             ));
-        } else {
-            owners
-        };
+        }
 
         // Membership gate, before ACP and the DAG walk.
-        let mut members = Vec::with_capacity(selected_owners.len());
-        for owner in selected_owners {
+        let mut members = Vec::with_capacity(owners.len());
+        for owner in owners {
             if self.is_member(txn, collection_short_id, &owner).await? {
                 members.push(owner);
             }
@@ -250,7 +268,7 @@ impl VersionedFetcher {
         start_cid: &Cid,
         start_block: &Block,
         collection_short_id: Option<u32>,
-        expected_doc_id: Option<String>,
+        expected_doc_ids: Option<&RapidHashSet<String>>,
         collection: Arc<CollectionVersion>,
     ) -> Result<Vec<Document>> {
         // Walk the collection DAG backwards to find all document composite CIDs.
@@ -276,10 +294,8 @@ impl VersionedFetcher {
                             .and_then(|owners| owners.into_iter().next())
                         {
                             // Membership and docID gates; a mismatch is a skip.
-                            if !self.is_member(txn, collection_short_id, &doc_id).await?
-                                || expected_doc_id
-                                    .as_deref()
-                                    .is_some_and(|expected| expected != doc_id)
+                            if expected_doc_ids.is_some_and(|ids| !ids.contains(&doc_id))
+                                || !self.is_member(txn, collection_short_id, &doc_id).await?
                             {
                                 continue;
                             }
@@ -498,20 +514,30 @@ impl VersionedFetcher {
 
     /// The document whose retained priority entries name `cid`, when this read
     /// names a commit a history prune deleted.
-    async fn pruned_target(
+    async fn pruned_target<S>(
         &self,
         txn: &DbTxn,
         cid: &Cid,
-        expected_doc_id: Option<&str>,
+        expected_doc_ids: Option<&[S]>,
         collection_short_id: Option<u32>,
         collection: &CollectionVersion,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<String>>
+    where
+        S: AsRef<str> + Sync,
+    {
         let systemstore = txn.systemstore()?;
         let mut short_ids = Vec::new();
-        if let Some(expected) = expected_doc_id {
-            let canonical = self.canonical_doc_id(txn, expected).await?;
-            if let Some(doc_ref) = crate::docid::map::get_doc_ref(&systemstore, &canonical).await? {
-                short_ids.push(doc_ref.doc_short_id);
+        if let Some(ids) = expected_doc_ids {
+            // Aliases share a short ID. Only a local retained entry may name
+            // its owner in a pruning error.
+            for id in ids {
+                if let Some(doc_ref) =
+                    crate::docid::map::get_doc_ref(&systemstore, id.as_ref()).await?
+                {
+                    if collection_short_id.is_none_or(|root| root == doc_ref.collection_short_id) {
+                        short_ids.push(doc_ref.doc_short_id);
+                    }
+                }
             }
         } else if collection_short_id.is_some() && collection.retention_max_depth.is_some() {
             let datastore = txn.datastore()?;

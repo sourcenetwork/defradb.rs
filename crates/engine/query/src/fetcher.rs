@@ -878,9 +878,9 @@ pub trait DocFetcher: MaybeSendSync {
 
     /// Reconstruct documents at the specified CID, scoped to a collection.
     ///
-    /// For document-level CIDs, returns a single document.
-    /// For collection-level CIDs (branchable collections), returns all
-    /// documents visible at that collection state.
+    /// Return each owner of the block or document in the collection snapshot
+    /// once. Restrict to `expected_doc_ids` after resolving aliases: `None`
+    /// accepts all owners, whereas an empty slice accepts none.
     ///
     /// `collection` is the queried collection: documents belonging to
     /// another collection are excluded, so a foreign collection's commit CID
@@ -895,10 +895,10 @@ pub trait DocFetcher: MaybeSendSync {
         &self,
         collection: &std::sync::Arc<schema::CollectionVersion>,
         cid: &str,
-        expected_doc_id: Option<&str>,
+        expected_doc_ids: Option<&[String]>,
         caller_identity: Option<&Did>,
     ) -> Result<Vec<Document>> {
-        let _ = (collection, cid, expected_doc_id, caller_identity);
+        let _ = (collection, cid, expected_doc_ids, caller_identity);
         Err(crate::error::QueryError::execution(
             "CID-based time-travel queries are not supported by this fetcher".to_string(),
         ))

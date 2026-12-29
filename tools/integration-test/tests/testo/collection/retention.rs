@@ -382,6 +382,58 @@ fn a_version_read_past_a_prune_fails() {
     .execute();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.retention.prune")]
+fn a_pruned_target_checks_every_listed_owner() {
+    let missing = "failed to get block in blockstore: ipld: could not find";
+    let read = |collection: &str, second: &str, error: &str| -> Actions {
+        Request {
+            request: Text::concat([
+                Text::from(format!(r#"query {{ {collection}(cid: ""#)),
+                Text::reference("genesis"),
+                Text::from(r#"", docID: [""#),
+                Text::reference("chris"),
+                Text::from(r#"", ""#),
+                Text::reference(second),
+                Text::from(r#""]) { name } }"#),
+            ]),
+            expected_error: Some(error.into()),
+            ..Default::default()
+        }
+        .into()
+    };
+    let actions = vec![
+        collection(RETAINED),
+        collection("type Other { name: String }"),
+        add(),
+        Request {
+            request: "query { User { _version { cid } } }".into(),
+            common: Common {
+                capture: captures([("genesis", "/data/User/0/_version/0/cid")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        add_as("chris", json!({ "name": "Chris" })),
+        update(22),
+        update(23),
+        prune(1),
+        read(
+            "User",
+            "john",
+            "its history was pruned to the collection's @retention depth",
+        ),
+        read("User", "chris", missing),
+        read("Other", "john", missing),
+    ];
+    TestCase {
+        id: integration_test::scenario_id!(),
+        ..rust_only(actions)
+    }
+    .execute();
+}
+
 /// John read at the captured `head`.
 fn version_read(expected: Option<Value>, error: Option<&str>) -> Actions {
     Request {

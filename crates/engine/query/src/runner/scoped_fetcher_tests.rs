@@ -258,7 +258,7 @@ impl DocFetcher for Recording {
         &self,
         _collection: &Arc<schema::CollectionVersion>,
         _cid: &str,
-        _expected_doc_id: Option<&str>,
+        _expected_doc_ids: Option<&[String]>,
         _caller_identity: Option<&Did>,
     ) -> Result<Vec<Document>> {
         self.note("get_documents_at_cid");

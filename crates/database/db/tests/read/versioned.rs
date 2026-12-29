@@ -118,21 +118,30 @@ fn collection_cid_doc_id_filter_accepts_an_alias() {
         txn.commit().await.unwrap();
 
         let version_txn = db.new_txn(true).await.unwrap();
-        let documents = VersionedFetcher::new(Arc::new(version_txn))
-            .get_documents_at_cid(
-                &collection_cid.to_string(),
-                Some(&alias),
-                Some(COLLECTION_SHORT_ID),
-                Arc::new(crate::common::schema::version("v1")),
-            )
-            .await
-            .unwrap();
-
-        let ids: Vec<_> = documents
-            .iter()
-            .filter_map(|document| document.id().map(|id| id.to_string()))
-            .collect();
-        assert_eq!(ids, vec![wanted_doc_id]);
+        let fetcher = VersionedFetcher::new(Arc::new(version_txn));
+        let expected = ["unmapped".to_owned(), alias, wanted_doc_id.clone()];
+        let schema = Arc::new(crate::common::schema::version("v1"));
+        for cid in [collection_cid, wanted_cid] {
+            let cid = cid.to_string();
+            for ids in [&expected[1..2], &expected[..2], &expected[1..]] {
+                let documents = fetcher
+                    .get_documents_at_cid(
+                        &cid,
+                        Some(ids),
+                        Some(COLLECTION_SHORT_ID),
+                        schema.clone(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(documents.len(), 1);
+                assert_eq!(documents[0].id().unwrap().to_string(), wanted_doc_id);
+            }
+            let empty = fetcher
+                .get_documents_at_cid(&cid, Some(&[]), Some(COLLECTION_SHORT_ID), schema.clone())
+                .await
+                .unwrap();
+            assert!(empty.is_empty());
+        }
     })
     .unwrap()
 }

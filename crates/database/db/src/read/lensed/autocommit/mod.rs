@@ -351,10 +351,10 @@ impl DocFetcher for LensedAutoCommitFetcher {
         &self,
         collection: &std::sync::Arc<schema::CollectionVersion>,
         cid: &str,
-        expected_doc_id: Option<&str>,
+        expected_doc_ids: Option<&[String]>,
         caller_identity: Option<&identity::Did>,
     ) -> query::error::Result<Vec<Document>> {
-        self.get_documents_at_cid_impl(collection, cid, expected_doc_id, caller_identity)
+        self.get_documents_at_cid_impl(collection, cid, expected_doc_ids, caller_identity)
             .await
     }
 
