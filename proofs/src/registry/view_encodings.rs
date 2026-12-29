@@ -32,6 +32,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "View encodings (#3647 stage 1)",
+        name: "steps_le / within_limit_fits / within_limit_is_accepted / red_one_deeper_does_not_fit / red_no_higher_limit / red_limit_of_128",
+        axis: Lean,
+        anchor: "crates/foundation/defra-core/src/view_block/output.rs MAX_OUTPUT_DEPTH/check_output_depth/OutputDocument::from_json/OutputDocument::from_entries; crates/foundation/defra-core/src/view_block/item.rs ViewItem::decode",
+        model_ref: "ViewOutputDepth (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View encodings (#3647 stage 1)",
         name: "keyFits_real / keyFits_sound / keyFits_unknown_kind / admitHeader_iff / admitHeader_writer / red_bytes_check_alone / red_cut_kind_joins_groups",
         axis: Lean,
         anchor: "crates/foundation/defra-core/src/view_block/grouping.rs GroupShape::check; crates/foundation/defra-core/src/view_block/header.rs GroupHeader::admit",

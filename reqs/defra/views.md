@@ -297,6 +297,12 @@ A view stored `OnDemand` stores nothing: each query runs the view's query and le
 
 A view stored `Materialized` (the default) or `MaterializedPerPull` stores its output and is built, maintained and refreshed as `defra.view.generation` and `defra.view.maintenance` describe. On a node without view sync the two behave the same: they differ only in how the node answers a peer's pull, which is stage 2 of #3647. A stored output holds the values the view's query and lens return live, which are JSON values, so no output holds a NaN or an infinity: an `AVG` over no values is `0` in a stored view as in a live query. The one exception is a float negative zero, which a stored output holds, and a query of the stored view returns, as `0`, since DAG-CBOR has no negative zero (`defra.view.sync.admission.invalid`): a stored view over a `Float` field holding `-0.0` returns `0` where a live query of the field, or an `OnDemand` view, returns negative zero (`defra.query.float_json_boundary`). This deliberately diverges from Go, whose materialized view returns `-0.0` as a live query does.
 
+# `defra.view.settings.storage.nesting`: A stored output nests at most 126 levels
+
+- **Parents:** ["defra.view.settings.storage"]
+
+An output document of a stored view may hold objects and arrays inside each other up to 126 levels deep, the document itself being the first. A build that produces a deeper one fails, as any failed build does (`defra.view.generation.failed_build`), with `view output nests <depth> levels; maximum is 126`. With a view over a `JSON` field `meta`, a source document whose `meta` is 125 arrays one inside the other gives an output of 126 levels, which is stored and returned as a live query returns it; one with 126 arrays fails the `AddView` or `RefreshViews` with `refresh materialized views error: view output nests 127 levels; maximum is 126`. A view stored `OnDemand` stores nothing and has no such limit. 126 is the deepest output that every node can read back from a view block (`defra.view.sync.admission.invalid`), so every node uses the same limit and it is not configurable. This deliberately diverges from Go, which has no such limit.
+
 # `defra.view.settings.storage.change`: Changing `ViewStorage`
 
 - **Parents:** ["defra.view.settings.storage"]
