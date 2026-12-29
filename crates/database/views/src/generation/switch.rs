@@ -40,9 +40,7 @@ pub async fn start_switch(
     generation: Generation,
 ) -> Result<SwitchStart> {
     let record = read_record(headstore, view).await?;
-    if let Some(running) =
-        running_switch(&record).filter(|running| running.version_id == generation.version_id)
-    {
+    if let Some(running) = switch_to(&record, &generation.version_id) {
         return Ok(SwitchStart::Joined(running.id));
     }
     let id = generation.id;
@@ -65,6 +63,15 @@ pub fn running_switch(record: &GenerationRecord) -> Option<&Generation> {
         .building
         .as_ref()
         .filter(|building| building.role == ViewRole::ViewOnly)
+}
+
+/// The switch to the definition `version_id` that `record` names as running,
+/// if one does.
+pub fn switch_to<'record>(
+    record: &'record GenerationRecord,
+    version_id: &str,
+) -> Option<&'record Generation> {
+    running_switch(record).filter(|running| running.version_id == version_id)
 }
 
 /// Why the switch filling `generation` of the view `name` no longer runs,
