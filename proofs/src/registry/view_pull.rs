@@ -5,6 +5,17 @@ pub(super) const CRATES: &str = "views, db, pinc, p2p-adapter (view pull and sta
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        // A pull holds one batch of blocks and the version the walk is in,
+        // never whatever the peer cares to send.
+        family: "View pull and staging",
+        name: "no_entry_of_a_passed_group / keep_loses_nothing_of_a_live_group / only_the_walks_group_is_held / batch_splits / batch_makes_progress / batch_is_bounded: letting go of a group the walk has passed loses no version that could become whole, only the walk's own group stays held, and blocks are taken in batches that skip and repeat nothing, always progress, and exceed the limit by less than one reply",
+        axis: Lean,
+        anchor: "crates/database/views/src/sync/received.rs Assembly::pass, Assembly::entries; crates/database/pinc/src/prolly_pull/pull.rs Pull::fetch_within; crates/database/views/src/sync/answer.rs served_blocks; crates/surfaces/p2p-adapter/src/view_pull/puller.rs Run",
+        model_ref: "ViewPullWindow (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
         // A policy or a scope that commits while a pull runs stops it at that
         // commit: each page reads the definitions in its own transaction.
         family: "View pull and staging",

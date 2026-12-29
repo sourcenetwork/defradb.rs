@@ -8,7 +8,7 @@
 //! headers their comparison needs, missing history first, and admits them
 //! (`defra.view.sync.admission`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +29,11 @@ use crate::{P2PError, P2PResult};
 
 /// How many differences one step of the walk hands over.
 const WALK_PAGE: NonZeroUsize = NonZeroUsize::new(256).expect("256 is not zero");
+
+/// The bytes of blocks a pull takes before it puts them together and admits
+/// the versions that became whole: it holds at most this, one more reply, and
+/// the one version the walk is in (`proofs/lean/ViewPullWindow.lean`).
+const BATCH_BYTES: usize = 64 << 20;
 
 /// How many of the peer's nodes the walk holds beyond its open path.
 const WALK_FRONTIER: NonZeroUsize = NonZeroUsize::new(64).expect("64 is not zero");
@@ -363,55 +368,65 @@ impl Run<'_> {
         loop {
             let mut differences = Vec::new();
             let done = self.walk.next(&mut differences, WALK_PAGE).await?;
-            let wanted = self.assembly.entries(&differences);
-            let headers = self.fetch(wanted).await?;
-            let more = self.fetch(headers).await?;
-            if !more.is_empty() {
-                self.fetch(more).await?;
+            let mut wanted = VecDeque::from(self.assembly.entries(&differences));
+            while !wanted.is_empty() {
+                let blocks = self.batch(&mut wanted).await?;
+                // The headers the items name come next, so a version is whole
+                // and leaves as soon as its items are here.
+                for header in self.assembly.blocks(blocks).into_iter().rev() {
+                    wanted.push_front(header);
+                }
+                let versions = self.assembly.complete();
+                if !versions.is_empty() {
+                    Box::pin(self.admit(versions)).await?;
+                }
             }
-            let versions = self.assembly.complete();
-            if !versions.is_empty() {
-                Box::pin(self.admit(versions)).await?;
-            }
+            self.assembly.pass();
             if done {
                 return Ok(());
             }
         }
     }
 
-    /// Fetches `cids` into the assembly, reading those this node holds
-    /// locally, and returns the headers the items name that are still
-    /// wanted.
-    async fn fetch(&mut self, cids: Vec<Cid>) -> P2PResult<Vec<Cid>> {
-        if cids.is_empty() {
-            return Ok(Vec::new());
+    /// Takes blocks from the front of `wanted`, up to [`BATCH_BYTES`],
+    /// reading those this node holds locally. A block the peer does not serve
+    /// is left out.
+    async fn batch(&mut self, wanted: &mut VecDeque<Cid>) -> P2PResult<Vec<(Cid, Vec<u8>)>> {
+        let asked: Vec<Cid> = wanted.iter().take(WALK_PAGE.get()).copied().collect();
+        let found = self.local_blocks(asked).await?;
+        let mut blocks = Vec::with_capacity(found.len());
+        let mut missing = VecDeque::new();
+        let mut held = 0;
+        for bytes in found {
+            let Some(cid) = wanted.pop_front() else {
+                break;
+            };
+            match bytes {
+                Some(bytes) => {
+                    held += bytes.len();
+                    blocks.push((cid, bytes));
+                }
+                None => missing.push_back(cid),
+            }
         }
-        let mut blocks = self.local_blocks(cids.clone()).await?;
-        let missing: Vec<Cid> = cids
-            .into_iter()
-            .filter(|cid| !blocks.iter().any(|(held, _)| held == cid))
-            .collect();
-        if !missing.is_empty() {
-            blocks.extend(self.walk.fetch_blocks(missing).await?);
+        let limit = BATCH_BYTES.saturating_sub(held);
+        blocks.extend(self.walk.fetch_within(&mut missing, limit).await?);
+        for cid in missing.into_iter().rev() {
+            wanted.push_front(cid);
         }
-        Ok(self.assembly.blocks(blocks))
+        Ok(blocks)
     }
 
-    async fn local_blocks(&self, cids: Vec<Cid>) -> P2PResult<Vec<(Cid, Vec<u8>)>> {
+    /// The blocks `cids` names that this node holds, in order, until they
+    /// reach [`BATCH_BYTES`].
+    async fn local_blocks(&self, cids: Vec<Cid>) -> P2PResult<Vec<Option<Vec<u8>>>> {
         let db = Arc::clone(&self.puller.db);
         let definition = self.definition;
-        let asked = cids.clone();
-        let found = self
-            .puller
+        self.puller
             .on_worker(Target::LeastLoaded, move || async move {
-                db.view_blocks(definition, asked).await
+                db.view_blocks(definition, cids, BATCH_BYTES).await
             })
-            .await?;
-        Ok(cids
-            .into_iter()
-            .zip(found)
-            .filter_map(|(cid, bytes)| Some((cid, bytes?)))
-            .collect())
+            .await
     }
 
     /// Fetches the headers comparing `versions` needs, round by round, then

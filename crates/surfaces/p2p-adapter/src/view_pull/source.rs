@@ -105,12 +105,17 @@ impl ViewPullNodes {
     }
 
     /// The view blocks of the definition `cids` names, in one read.
-    async fn blocks(&self, cids: Vec<Cid>) -> defra_pinc::Result<Vec<Option<Vec<u8>>>> {
+    /// The blocks `cids` names, in order, until they reach `limit` bytes.
+    async fn blocks(
+        &self,
+        cids: Vec<Cid>,
+        limit: usize,
+    ) -> defra_pinc::Result<Vec<Option<Vec<u8>>>> {
         let db = Arc::clone(&self.db);
         let pool = db.pool().cloned();
         let definition = self.definition;
         workers::run_on(pool.as_ref(), Target::LeastLoaded, move || async move {
-            db.view_blocks(definition, cids).await
+            db.view_blocks(definition, cids, limit).await
         })
         .await
         .map_err(|error| failed("reading view blocks", error))?
@@ -125,7 +130,7 @@ impl NodeSource for ViewPullNodes {
     }
 
     async fn block(&mut self, cid: &Cid) -> defra_pinc::Result<Option<Vec<u8>>> {
-        Ok(self.blocks(vec![*cid]).await?.pop().flatten())
+        Ok(self.blocks(vec![*cid], usize::MAX).await?.pop().flatten())
     }
 
     /// Reads the request's nodes in one read and its blocks in another, then
@@ -150,7 +155,7 @@ impl NodeSource for ViewPullNodes {
         let mut blocks = if others.is_empty() {
             Vec::new()
         } else {
-            self.blocks(others).await?
+            self.blocks(others, budget).await?
         }
         .into_iter();
         let mut page = Vec::new();
