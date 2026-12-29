@@ -72,7 +72,7 @@ impl From<&Number> for JsonNumber {
 }
 
 #[derive(Clone, Copy, Eq)]
-pub(super) struct Jsonb<'row>(&'row Value);
+pub(in crate::handler) struct Jsonb<'row>(&'row Value);
 
 impl PartialEq for Jsonb<'_> {
     fn eq(&self, other: &Self) -> bool {
@@ -126,7 +126,7 @@ impl Hash for Jsonb<'_> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Key<'row> {
+pub(in crate::handler) enum Key<'row> {
     Value(&'row Value),
     Jsonb(Jsonb<'row>),
     Float(u64),
@@ -159,7 +159,7 @@ impl<'row> Key<'row> {
         Self::Float(if number == 0.0 { 0 } else { number.to_bits() })
     }
 
-    fn new(ty: &Type, value: &'row Value) -> PgWireResult<Self> {
+    pub(in crate::handler) fn new(ty: &Type, value: &'row Value) -> PgWireResult<Self> {
         if *ty == Type::JSONB {
             return Ok(Self::Jsonb(Jsonb(value)));
         }

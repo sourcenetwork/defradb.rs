@@ -347,17 +347,21 @@ impl DefraQueryHandler {
         bridge::translate_statement(&statement, primary.as_ref()).map_err(super::translation_error)
     }
 
-    pub(super) async fn field_types_for(&self, table: &str) -> Option<FieldTypeMap> {
+    async fn field_types_for(&self, table: &str) -> Option<FieldTypeMap> {
+        let collection = self.collections.get_collection(table).await.ok()??;
+        Some(Self::field_types(&collection))
+    }
+
+    pub(super) fn field_types(collection: &schema::CollectionVersion) -> FieldTypeMap {
         use schema::FieldKind;
 
-        let collection = self.collections.get_collection(table).await.ok()??;
         let mut types = FieldTypeMap::with_capacity(collection.fields.len());
         for field in &collection.fields {
             if let FieldKind::Scalar(scalar) = &field.kind {
                 types.insert(field.name.clone(), *scalar);
             }
         }
-        Some(types)
+        types
     }
 
     async fn handle_upsert(

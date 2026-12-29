@@ -302,14 +302,6 @@ pub(super) fn describe_query(query: &mut Query) -> crate::Result<Option<JoinPlan
     });
     match super::dml::translate_query(query, None)? {
         super::SqlStatement::Join(plan) => Ok(Some(plan)),
-        super::SqlStatement::SetOperation {
-            left_query,
-            right_query,
-            ..
-        } => {
-            super::set_ops::operands(&left_query, &right_query)?;
-            Ok(None)
-        }
         _ => Ok(None),
     }
 }

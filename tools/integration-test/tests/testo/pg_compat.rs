@@ -18,6 +18,7 @@ mod join_width;
 mod predicate_depth;
 mod prepared;
 mod regclass;
+mod set_positions;
 mod tls;
 
 const LIMIT: Duration = Duration::from_secs(30);
