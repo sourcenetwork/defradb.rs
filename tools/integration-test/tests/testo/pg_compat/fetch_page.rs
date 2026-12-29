@@ -88,6 +88,15 @@ impl Session for Pages {
                 format!("{base} FETCH FIRST 1.5 ROWS ONLY"),
                 "invalid FETCH quantity: 1.5",
             ),
+            (
+                "(SELECT code FROM Items FETCH FIRST 1.5 ROWS ONLY) UNION SELECT code FROM Items"
+                    .into(),
+                "invalid FETCH quantity: 1.5",
+            ),
+            (
+                format!("SELECT code FROM Items EXCEPT (({base} FETCH FIRST 1 ROW WITH TIES))"),
+                "FETCH WITH TIES",
+            ),
         ] {
             let message = format!("unsupported SQL: {message}");
             assert_error(sql(&mut client, &query).await, &query, "42601", &message);
@@ -95,18 +104,21 @@ impl Session for Pages {
             assert_error(read_rows(&mut client).await, &query, "42601", &message);
         }
         let prepared = format!("{base} OFFSET 1 ROW FETCH NEXT $1 ROWS ONLY");
-        send_describe(&mut client, &prepared).await?;
-        assert_eq!(read_rows(&mut client).await?.fields, fields);
-        for (value, expected) in [(b'1', &["B"][..]), (b'0', &[]), (b'2', &["B", "C"])] {
-            let bind = [0, 0, 0, 0, 0, 1, 0, 0, 0, 1, value, 0, 0];
-            send_requests(
-                &mut client,
-                &[(b'B', &bind), (b'D', b"P\0"), (b'E', &[0; 5]), (b'S', b"")],
-            )
-            .await?;
-            let output = read_rows(&mut client).await?;
-            assert_eq!(output.fields, fields);
-            assert_eq!(output.column(), expected);
+        let union = format!("({base} FETCH FIRST 0 ROWS ONLY) UNION ALL ({prepared})");
+        for query in [&prepared, &union] {
+            send_describe(&mut client, query).await?;
+            assert_eq!(read_rows(&mut client).await?.fields, fields, "{query}");
+            for (value, expected) in [(b'1', &["B"][..]), (b'0', &[]), (b'2', &["B", "C"])] {
+                let bind = [0, 0, 0, 0, 0, 1, 0, 0, 0, 1, value, 0, 0];
+                send_requests(
+                    &mut client,
+                    &[(b'B', &bind), (b'D', b"P\0"), (b'E', &[0; 5]), (b'S', b"")],
+                )
+                .await?;
+                let output = read_rows(&mut client).await?;
+                assert_eq!(output.fields, fields, "{query}");
+                assert_eq!(output.column(), expected, "{query}");
+            }
         }
         Ok(())
     }

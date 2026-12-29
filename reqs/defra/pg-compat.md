@@ -155,6 +155,8 @@ For an ordinary collection query, `FETCH FIRST ROW ONLY` returns at most one row
 
 Describe and execution reject unsupported forms with SQLSTATE `42601`. The message starts with `unsupported SQL: ` and ends with `LIMIT with FETCH`, `FETCH WITH TIES`, `FETCH PERCENT` or `FETCH with JOIN` for those combinations. A bound on a distinct or aggregate result or outside a parenthesized query reports `FETCH requires an ordinary SELECT`. A fractional count of `1.5` reports `invalid FETCH quantity: 1.5`.
 
+The same checks apply to an ordinary `SELECT` in either parenthesized operand of a set operation. A fractional count in the left operand of `UNION` or `WITH TIES` in the right operand of `EXCEPT` fails before a column description is returned. Describing `UNION ALL` with a count parameter is valid before binding it. Each operand limits only its own rows.
+
 # `defra.pg_compat.where.nulls`: Negation does not turn an unknown predicate into a match
 
 - **Parents:** ["defra"]

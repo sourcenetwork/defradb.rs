@@ -35,14 +35,8 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         if let Some(plan) = join::describe_query(query)? {
             return Ok(DescribeTarget::Join(plan));
         }
-        let mut level = query.as_ref();
-        loop {
-            fetch_limit(level, true)?;
-            let SetExpr::Query(inner) = level.body.as_ref() else {
-                break;
-            };
-            level = inner;
-        }
+        fetch_limit(query, true)?;
+        describe_operand_fetch(&query.body)?;
     }
     match &statement {
         Statement::Query(_)
@@ -57,6 +51,29 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         Some(table) => DescribeTarget::Table(table),
         None => DescribeTarget::Synthetic,
     })
+}
+
+/// Execute translates each set arm separately, but Describe otherwise only
+/// looks up the left table. Check every parenthesized query before promising
+/// a header. A parameter need not have a value until Bind.
+fn describe_operand_fetch(mut body: &SetExpr) -> crate::Result<()> {
+    let mut pending = Vec::new();
+    loop {
+        match body {
+            SetExpr::Query(inner) => {
+                fetch_limit(inner, true)?;
+                body = &inner.body;
+            }
+            SetExpr::SetOperation { left, right, .. } => {
+                pending.push(right.as_ref());
+                body = left;
+            }
+            _ => match pending.pop() {
+                Some(next) => body = next,
+                None => return Ok(()),
+            },
+        }
+    }
 }
 
 /// FETCH limits the final rows. Only an ordinary SELECT can push that
