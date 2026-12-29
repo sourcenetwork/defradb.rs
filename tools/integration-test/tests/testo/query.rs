@@ -41,6 +41,7 @@ mod commits {
     mod with_status;
 }
 mod aggregate_introspection;
+mod aggregate_window;
 mod bm25 {
     mod filtered_acp;
     mod filtered_candidates;

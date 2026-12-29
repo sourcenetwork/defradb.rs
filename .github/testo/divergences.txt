@@ -6,6 +6,14 @@
 # - an entry a pull request adds is printed as a warning naming that pull request.
 # A test belongs here or in known-failures/go-http.txt, never both.
 
+# Both reject ordering through the books list. Rust uses the collection order diagnostic:
+# Argument "order" has invalid value {books: {price: ASC}}.\nIn field "books": Unknown field.
+# Go names the enclosing selector: Argument "Author" has invalid value {field: age, order: {books: {price: ASC}}}.\nIn field "order": In field "books": Unknown field.
+testo query::aggregate_window::invalid_windows
+# Both reject a string offset. Rust uses the integer parser's "expected integer value";
+# Go reports: Argument "Book" has invalid value {offset: "x"}.\nIn field "offset": Expected type "Int", found "x".
+testo query::aggregate_window::non_integer_page
+
 # Rust does not validate compared fields of other candidates when an indexed
 # upsert adds after ACP hides its raw match; Go conflicts on the crossing write.
 testo index::update_filter_candidates::acp::a_hidden_index_match_does_not_block_an_upsert_add

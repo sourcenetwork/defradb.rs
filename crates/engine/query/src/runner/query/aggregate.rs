@@ -250,12 +250,7 @@ impl QueryRunner {
         }
     }
 
-    /// Execute a top-level aggregate with filters that reference relations.
-    ///
-    /// This function uses the planner to build a join plan so relation data is
-    /// available for filter evaluation, then counts the filtered results.
-    /// Unlike `execute_top_level_aggregate`, this handles filters like:
-    /// `_count(Book: {filter: {author: {age: {_gt: 30}}}})`
+    /// Reduce the target's page of readable matches, including joined and indexed inputs.
     pub(crate) async fn execute_top_level_aggregate_with_planner(
         &self,
         select: &Select,
@@ -270,25 +265,18 @@ impl QueryRunner {
             Some(Requestable::Aggregate(a)) => a,
             _ => return Ok(JsonValue::Null),
         };
-        let output_name = agg.output_name().to_string();
         let target = agg.targets.first();
-        let target_filter = target.and_then(|t| t.filter.as_ref());
         let field_name = target.and_then(|t| t.field_name.as_ref());
         let group_by = target.and_then(|t| t.group_by.as_ref());
 
-        // Create a modified select that fetches the collection with the filter applied.
-        // This select returns documents (not aggregates), so the planner will build
-        // a proper join plan with the relation filter.
-        let collection_name = target
-            .map(|t| t.host_name.clone())
-            .unwrap_or_else(|| select.collection_name.clone());
+        let collection_name = target.map_or(&select.collection_name, |t| &t.host_name);
 
         let collections_map = self.collections_map().await?;
         let group_fields = match group_by {
             Some(gb) => gb.resolved_fields(
                 collections_map
-                    .get(&collection_name)
-                    .ok_or_else(|| QueryError::collection_not_found(&collection_name))?,
+                    .get(collection_name)
+                    .ok_or_else(|| QueryError::collection_not_found(collection_name))?,
             )?,
             None => Vec::new(),
         };
@@ -313,29 +301,10 @@ impl QueryRunner {
         }
 
         let filter_select = Select {
-            collection_name: collection_name.clone(),
-            field: crate::mapper::Field::new(collection_name.clone()),
             fields: select_fields,
-            filter: target_filter.cloned(),
-            order_by: None,
-            limit: None,
-            group_by: None,
-            general_join: None,
-            doc_ids: None,
-            cid: None,
-            depth: None,
-            arrival_collection: None,
-            arrival_after: 0,
-            json_field: None,
-            show_deleted: false,
-            is_encrypted: false,
-            exhaustive: false,
-            selection_type: crate::mapper::SelectionType::Object,
-            document_mapping: crate::document::DocumentMapping::default(),
-            is_cursor: false,
-            cursor_params: None,
-            cursor_page_info: crate::mapper::CursorPageInfoFields::default(),
-            cursor_aliases: crate::mapper::CursorAliases::default(),
+            filter: target.and_then(|t| t.filter.clone()),
+            order_by: target.and_then(|t| t.order.clone()),
+            ..Select::new(collection_name)
         };
 
         // Execute with the planner to get filtered documents
@@ -365,6 +334,14 @@ impl QueryRunner {
         let plan_result = planner.plan_with_index_info(&filter_select)?;
         warnings.extend(plan_result.warnings);
         let mut plan = plan_result.plan;
+        // Page above the read checks, not in the index scan: a candidate the
+        // reader cannot see must not consume a place in the aggregate's input.
+        if let Some(page) = target.and_then(|t| t.limit.as_ref()) {
+            let cap = page.limit.filter(|&n| n != 0);
+            if cap.is_some() || page.offset != 0 {
+                plan = Box::new(crate::plan::LimitNode::new(plan, cap, page.offset));
+            }
+        }
         let mapping = plan.document_map().clone();
 
         // Execute the plan and collect results
@@ -396,7 +373,7 @@ impl QueryRunner {
                 if let Some(fname) = field_name {
                     if let Some(field_idx) = mapping.first_index_of_name(fname) {
                         let float = collections_map
-                            .get(&collection_name)
+                            .get(collection_name)
                             .zip(target)
                             .is_some_and(|(collection, target)| {
                                 crate::plan::aggregate::target_stores_floats(collection, target)
@@ -477,9 +454,6 @@ impl QueryRunner {
             }
         };
 
-        // Return just the value (not wrapped in an object with output_name)
-        // The caller will insert this with the correct key
-        let _ = output_name; // suppress unused warning
         Ok(value)
     }
 }

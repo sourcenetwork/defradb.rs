@@ -74,7 +74,8 @@ impl Planner {
                 child_scan_mapping.clone(),
                 depth + 1,
                 ancestor_exhaustive || select.exhaustive,
-                None, // Nested relation filters handled differently
+                None,  // Nested relation filters handled differently
+                false, // Only an ordering supplied by the nested joins is needed here.
                 &{
                     let mut child_scope_path = scope_path.to_vec();
                     child_scope_path.push(output_name.clone());

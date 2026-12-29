@@ -61,12 +61,12 @@ impl Planner {
         depth: usize,
         ancestor_exhaustive: bool,
         parent_filter: Option<&crate::mapper::Filter>,
+        mut source_ordered: bool,
         scope_path: &[String],
     ) -> JoinResult {
         // Internal keys for aggregate relation data when there's a collision with a relation selection.
         let mut aggregate_internal_keys: RapidHashMap<String, (String, String)> =
             RapidHashMap::new();
-        let mut join_provides_ordering = false;
 
         // Check recursion depth to prevent stack overflow
         if depth > MAX_NESTING_DEPTH {
@@ -125,7 +125,7 @@ impl Planner {
                 parent_collection,
                 &mut mapping,
                 &mut aggregate_internal_keys,
-                &mut join_provides_ordering,
+                &mut source_ordered,
                 depth,
                 ancestor_exhaustive,
                 parent_filter,
@@ -140,6 +140,7 @@ impl Planner {
             parent_collection,
             parent_filter,
             &joined_relations,
+            &mut source_ordered,
         )?;
         plan = self.apply_aggregate_joins(
             plan,
@@ -150,11 +151,6 @@ impl Planner {
             &selection_join_info,
         )?;
 
-        Ok((
-            plan,
-            mapping,
-            aggregate_internal_keys,
-            join_provides_ordering,
-        ))
+        Ok((plan, mapping, aggregate_internal_keys, source_ordered))
     }
 }
