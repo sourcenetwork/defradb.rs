@@ -214,6 +214,17 @@ Saved in a caller's transaction, the documents are not visible outside it until 
 
 After purging alice from a `User { name: String, age: Int }` collection, a full scan of `User` returns no row for alice and no trace of a document that cannot be resolved. With a unique index on `name`, the purged document's index entries are gone too: adding a new document with `name: "alice"` afterwards succeeds instead of failing with `can not index a doc's field(s) that violates unique index`.
 
+# `defra.purge.fulltext`: Delete and purge remove a document from full-text search once
+
+- **Parents:** ["defra.purge"]
+- **Scenarios:** ["mutation::purge::purging_a_deleted_document_preserves_the_survivors_score", "db::collection::purge::purge_removes_fulltext_postings_and_statistics_once", "db::collection::purge::purge_after_interrupted_truncate_removes_only_outstanding_entries", "db::collection::purge::peer_writes_after_interrupted_truncate_do_not_lose_the_indexed_value"]
+
+With `harvest` and `orchard` in an `@fulltext` field, deleting `orchard` leaves one indexed document, an average field length of one word and no posting for `orchard`. Purging the deleted document succeeds, counts one and removes it even from `showDeleted: true`, without changing those statistics or the remaining document's positive `BM25` score for `harvest`. Purging `orchard` while it is still live gives the same result. Repeating either purge succeeds with count zero and changes nothing. Purging from a missing collection fails with `collection '<name>' not found`.
+
+If full truncate stops after hiding the documents but before removing their values, purging a marked document by ID still removes its outstanding postings and corpus contribution. A document deleted before the truncate is not subtracted again. Retrying the truncate does not change which contributions remain to be removed. If a peer's edit or delete arrives first, it removes the old contribution without making the hidden document searchable again. A later purge leaves the remaining documents' scores unchanged.
+
+These rules hold when the interruption preceded an upgrade, including for a nonempty field made entirely of stop words. Its document counts toward corpus size even though it has no posting. An interrupted truncate of a `@dagless` collection also leaves cleanup due for the retained rows.
+
 # `defra.purge.mappings`: Purge removes every DocID alias of the document
 
 - **Parents:** ["defra.purge"]
