@@ -619,10 +619,12 @@ Separate `COUNT(books: {})` and `COUNT(articles: {})` count each relation; a sin
 # `go.query.one_to_many_to_one.order`: Ordering by a field two relations deep
 
 - **Parents:** ["go.query.one_to_many_to_one"]
-- **Scenarios:** ["query.one_to_many_to_one.test-multiple-order-by-with-depth-greater-than-one", "query.one_to_many_to_one.test-multiple-order-by-with-depth-greater-than-one-order-switched", "query.one_to_many_to_one.test-one-to-many-to-one-deep-order-by-sub-type-of-both-desc-and-asc"]
+- **Scenarios:** ["query.one_to_many_to_one.test-multiple-order-by-with-depth-greater-than-one", "query.one_to_many_to_one.test-multiple-order-by-with-depth-greater-than-one-order-switched", "query.one_to_many_to_one.test-one-to-many-to-one-deep-order-by-sub-type-of-both-desc-and-asc", "query::one_to_many_to_one::order_variable::nested_order_variable_matches_literal"]
 - **Scope:** "TestOneToManyToOneDeepOrderBySubTypeOfBothDescAndAsc excludes the secondary-index multiplier; TestMultipleOrderByWithDepthGreaterThanOneOrderSwitched uses 'query @exhaustive' so books without a publisher are kept under the secondary-index multiplier"
 
 `Book(order: [{rating: ASC}, {publisher: {yearOpened: DESC}}])` and the switched order sort by multiple keys including a related field, with books lacking a publisher sorting last on `yearOpened: DESC`; `book(order: {publisher: {yearOpened: DESC|ASC}}, limit: 1)` under each author picks the newest or oldest (a book with no publisher counts as oldest).
+
+Passing the order as a variable preserves the same related fields, directions and tie breakers as the literal order. With publisher year first and rating second, `limit: 1` selects the lowest rating among the books tied for the requested year.
 
 # `go.query.one_to_one_multiple.join`: Resolving two one-to-one relations
 
