@@ -1,4 +1,5 @@
 mod commits {
+    mod array_counts;
     mod branchables {
         mod add;
         mod cid;

@@ -32,7 +32,7 @@ mod grouping;
 mod nested_filter;
 mod rendering;
 
-use aggregate::is_commit_aggregate_only_selection;
+use aggregate::is_history_summary;
 
 // Every formerly private helper moved into a child uses `pub(super)`. This
 // preserves its original effective visibility to the `commits` module and all
@@ -325,7 +325,7 @@ impl QueryRunner {
             }
         }
 
-        if select.group_by.is_none() && is_commit_aggregate_only_selection(select) {
+        if select.group_by.is_none() && is_history_summary(select) {
             let aggregate_docs: Vec<document::CommitRow> =
                 work_items.into_iter().map(|(commit, _)| commit).collect();
             work_items = vec![(document::CommitRow::default(), Some(aggregate_docs))];
