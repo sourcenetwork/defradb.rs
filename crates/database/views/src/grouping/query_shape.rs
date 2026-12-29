@@ -75,6 +75,12 @@ impl QueryShape {
         for field in fields {
             if field.get("Targets").is_some() {
                 hosts_here = true;
+            } else if field
+                .get("Name")
+                .and_then(Value::as_str)
+                .is_some_and(is_relation_id)
+            {
+                self.relations = true;
             } else if field.get("Fields").is_some() {
                 if !is_system_selection(field) {
                     self.relations = true;
@@ -145,6 +151,17 @@ fn is_system_selection(field: &Value) -> bool {
         .is_some_and(|name| name.starts_with('_') || name == "GROUP")
 }
 
+/// Whether `name` is a relation's ID field, `_<relation>ID`. The side of the
+/// relation that stores the link holds the ID itself, and the other side reads
+/// it from the related document; the name does not say which side this is.
+fn is_relation_id(name: &str) -> bool {
+    name != "_docID"
+        && name
+            .strip_prefix('_')
+            .and_then(|name| name.strip_suffix("ID"))
+            .is_some_and(|relation| !relation.is_empty())
+}
+
 /// Whether a selection's filter reaches past a field of its own document.
 fn filter_reads_relation(select: &Value) -> bool {
     select
@@ -161,7 +178,7 @@ fn document_conditions_reach(conditions: &Map<String, Value>) -> bool {
         .iter()
         .any(|(key, value)| match FilterOp::parse(key) {
             Some(op) if op.is_logical() => nested(value).any(document_conditions_reach),
-            _ => nested(value).any(field_conditions_reach),
+            _ => is_relation_id(key) || nested(value).any(field_conditions_reach),
         })
 }
 

@@ -56,6 +56,38 @@ fn book() -> CollectionVersion {
     collection("Book", vec![scalar("title")])
 }
 
+fn one_to_one(name: &str, target: &str, is_primary: bool) -> FieldDescription {
+    let field = FieldDescription::new(
+        name,
+        name,
+        FieldKind::Relation {
+            collection_id: format!("id-{target}"),
+            is_array: false,
+        },
+        CType::None,
+    );
+    if is_primary {
+        field.as_primary()
+    } else {
+        field
+    }
+}
+
+/// `Publisher { book: Book @primary }` and its `Book`: the publisher stores
+/// the link.
+fn publisher_and_book() -> [CollectionVersion; 2] {
+    [
+        collection(
+            "Publisher",
+            vec![scalar("name"), one_to_one("book", "Book", true)],
+        ),
+        collection(
+            "Book",
+            vec![scalar("title"), one_to_one("publisher", "Publisher", false)],
+        ),
+    ]
+}
+
 #[test]
 fn a_node_without_the_root_collection_is_view_only() {
     let view = view("Author { name }");
@@ -110,4 +142,23 @@ fn a_filter_or_an_aggregate_through_a_relation_reads_its_collection() {
 fn a_filter_on_own_fields_reads_nothing_else() {
     let view = view(r#"Author(filter: {name: {_eq: "Ada"}}) { name }"#);
     assert_eq!(view_role(&view, &[author()]).unwrap(), ViewRole::Maintains);
+}
+
+#[test]
+fn a_relations_id_reads_the_other_collection_only_where_it_is_not_stored() {
+    let [publisher, book] = publisher_and_book();
+    let secondary = view("Book { title _publisherID }");
+    assert_eq!(
+        view_role(&secondary, std::slice::from_ref(&book)).unwrap(),
+        ViewRole::ViewOnly
+    );
+    assert_eq!(
+        view_role(&secondary, &[publisher.clone(), book]).unwrap(),
+        ViewRole::Maintains
+    );
+    let primary = view("Publisher { name _bookID }");
+    assert_eq!(
+        view_role(&primary, &[publisher]).unwrap(),
+        ViewRole::Maintains
+    );
 }
