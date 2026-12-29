@@ -237,6 +237,7 @@ Field instantiations:
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_conserves`: *(no axioms)*
 - `VectorDropPending.page_is_ordered_prefix`, `page_within_cap`, `runs_delete_only_selected_positions`, `sparse_page_work_within_cap`: `[propext, Quot.sound]`
+- `Float32Range.same_rows`: `[propext, Classical.choice, Quot.sound]`; `Float32Range.strict_loses`: `[propext]`
 - `FloatJsonBoundary.signed_range`, `FloatJsonBoundary.outside_range`: `[propext, Quot.sound]`
 - `FloatJsonBoundary.exact_boundary`, `FloatJsonBoundary.saturating_boundary_loses_value`: `[propext]`
 - `FloatJsonBoundary.signed_zero`, `FloatJsonBoundary.casting_zero_loses_sign`: *(no axioms)*
