@@ -4,6 +4,14 @@ use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
 
+fn unused_index(reason: &str) -> serde_json::Value {
+    json!({"warnings": [{
+        "code": "VECTOR_INDEX_UNUSED",
+        "detail": {"field": "embedding", "reason": reason},
+        "message": "similarity query on field 'embedding' did not use the vector index"
+    }]})
+}
+
 #[test]
 #[mantra_macros::req_test("defra.query.simple.similarity.global_aggregate")]
 fn a_page_limits_global_results_not_their_inputs() {
@@ -54,11 +62,7 @@ fn a_page_limits_global_results_not_their_inputs() {
             ),
         ] {
             let expected_extensions = if collection == "Indexed" && fields.contains("SUM") {
-                json!({"warnings": [{
-                    "code": "VECTOR_INDEX_UNUSED",
-                    "detail": {"field": "embedding", "reason": "globalAggregate"},
-                    "message": "similarity query on field 'embedding' did not use the vector index"
-                }]})
+                unused_index("globalAggregate")
             } else {
                 m::any_of(json!([null, {}]))
             };
@@ -70,6 +74,19 @@ fn a_page_limits_global_results_not_their_inputs() {
             };
             case.actions.push(request.into());
         }
+    }
+    for (order, options, reason) in [
+        ("DESC", "", "noLimit"),
+        ("DESC", ", limit: 1, showDeleted: true", "showDeleted"),
+        ("ASC", ", limit: 1", "notOrderedBySimilarityDesc"),
+    ] {
+        let request = Request {
+            request: format!("{{ Indexed(order: {{_alias: {{s: {order}}}}}{options}) {{ amount s: SIMILARITY(embedding: {{vector: [1, 0]}}) total: SUM(field: amount) }} }}").into(),
+            expected_data: json!({"Indexed": [{"amount":null,"s":null,"total":60}]}),
+            expected_extensions: unused_index(reason),
+            ..Default::default()
+        };
+        case.actions.push(request.into());
     }
     case.execute();
 }

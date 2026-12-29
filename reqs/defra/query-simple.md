@@ -548,7 +548,7 @@ On a field with `@index(vector: {dimensions: 3, hnsw: {metric: COSINE}})`, `User
 
 When a query orders by similarity and computes `SUM(field: amount)` or `COUNT(field: amount)` across documents, `limit` applies to the result. With amounts 10, 20 and 30, `limit: 1` still gives 60 and 3 with or without a vector index. A per-document list count still describes only that document.
 
-When the aggregate alone prevents use of an index on `embedding`, the response includes `VECTOR_INDEX_UNUSED` with detail `{"field": "embedding", "reason": "globalAggregate"}`. An unindexed field raises no warning. The same top-one request without a global aggregate, including `COUNT(embedding: {})`, can still use the index without a warning.
+When the aggregate alone prevents use of an index on `embedding`, the response includes `VECTOR_INDEX_UNUSED` with detail `{"field": "embedding", "reason": "globalAggregate"}`. If the query already cannot use the index, the aggregate does not replace the original reason. For example, an unbounded total reports `noLimit`, a request including deleted documents reports `showDeleted`, and ascending similarity reports `notOrderedBySimilarityDesc`. An unindexed field raises no warning. The same top-one request without a global aggregate, including `COUNT(embedding: {})`, can still use the index without a warning.
 
 # `defra.query.simple.similarity.flat_index_limits`: Flat cosine indexes rank their stored f32 vectors
 

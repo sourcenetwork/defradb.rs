@@ -257,6 +257,30 @@ pub(crate) fn route_raw(
     query: &SimilarityQuery,
     indexes: &[IndexDescription],
 ) -> Result<VectorRoute, NotRouted> {
+    route_candidate(query, indexes).map(RouteCandidate::into_owned)
+}
+
+/// Borrow the query vector until the planner accepts the page.
+pub(super) struct RouteCandidate<'a> {
+    index_id: u32,
+    query_vector: &'a [f64],
+    k: usize,
+}
+
+impl RouteCandidate<'_> {
+    pub(super) fn into_owned(self) -> VectorRoute {
+        VectorRoute {
+            index_id: self.index_id,
+            query_vector: self.query_vector.to_vec(),
+            k: self.k,
+        }
+    }
+}
+
+pub(super) fn route_candidate<'a>(
+    query: &'a SimilarityQuery,
+    indexes: &[IndexDescription],
+) -> Result<RouteCandidate<'a>, NotRouted> {
     if query.show_deleted {
         return Err(NotRouted::ShowDeleted);
     }
@@ -292,9 +316,9 @@ pub(crate) fn route_raw(
         });
     }
 
-    Ok(VectorRoute {
+    Ok(RouteCandidate {
         index_id,
-        query_vector: similarity.vector.clone(),
+        query_vector: &similarity.vector,
         k: limit.saturating_add(query.offset),
     })
 }
