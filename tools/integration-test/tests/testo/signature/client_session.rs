@@ -125,6 +125,41 @@ fn a_client_that_signs_a_block_outside_the_graph_is_refused() {
     );
 }
 
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.key_spelling")]
+fn a_key_in_capital_letters_is_refused_and_writes_nothing() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            ClientSigningSession {
+                request: CREATE.into(),
+                misstep: Some(SigningMisstep::KeyInCapitals),
+                expected_error: Some(
+                    "the public key is not valid: client signing takes an Ed25519 public key in hex"
+                        .into(),
+                ),
+                check_closed_after_refusal: true,
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Users { name } }".into(),
+                expected_data: json!({"Users": []}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(&[ClientType::RustHttp]),
+        ..Default::default()
+    }
+    .execute();
+}
+
 fn approved_batches(id: &'static str, batches: Vec<Vec<serde_json::Value>>) {
     let expected = batches
         .iter()
