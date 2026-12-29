@@ -26,6 +26,23 @@ struct UpsertOutcome {
     row_count: usize,
 }
 
+fn set_assignments(statement: &sqlparser::ast::Statement) -> Option<&[sqlparser::ast::Assignment]> {
+    use sqlparser::ast::{OnConflictAction, OnInsert, Statement};
+    match statement {
+        Statement::Update { assignments, .. } => Some(assignments),
+        Statement::Insert(insert) => {
+            let OnInsert::OnConflict(conflict) = insert.on.as_ref()? else {
+                return None;
+            };
+            match &conflict.action {
+                OnConflictAction::DoUpdate(update) => Some(&update.assignments),
+                OnConflictAction::DoNothing => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 fn upsert_error(errors: &[query::QueryResponseError]) -> PgWireError {
     use query::executor::{
         PERMISSION_DENIED_ERROR_CODE, TXN_CONFLICT_ERROR_CODE, TXN_RETRY_EXHAUSTED_ERROR_CODE,
@@ -88,16 +105,18 @@ impl DefraQueryHandler {
         let Some(parsed) = bridge::parse_statement(sql).map_err(super::translation_error)? else {
             return Ok(Response::EmptyQuery);
         };
-        let statement = match self.translate_sql(parsed).await {
+        let txn_id = client.metadata().get(TXN_ID_KEY).cloned();
+        let caller = auth::session_caller(client);
+        let statement = match self
+            .translate_sql(parsed, txn_id.as_deref(), caller.as_ref())
+            .await
+        {
             Ok(stmt) => stmt,
             Err(e) => {
                 warn!(error = %e, sql, "SQL translation failed");
                 return Err(e);
             }
         };
-
-        let txn_id = client.metadata().get(TXN_ID_KEY).cloned();
-        let caller = auth::session_caller(client);
 
         match statement {
             SqlStatement::Query(graphql) => {
@@ -324,6 +343,8 @@ impl DefraQueryHandler {
     async fn translate_sql(
         &self,
         statement: sqlparser::ast::Statement,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<SqlStatement> {
         use sqlparser::ast::{SetExpr, Statement};
 
@@ -340,24 +361,66 @@ impl DefraQueryHandler {
                     .map_err(super::translation_error);
             }
         }
-        let primary = match bridge::statement_table(&statement) {
-            Some(name) => self.field_types_for(&name).await,
-            None => None,
+        let primary = match (
+            bridge::statement_table(&statement),
+            set_assignments(&statement),
+        ) {
+            (Some(name), Some(assignments)) => Some(
+                self.assignment_types(&name, assignments, txn_id, caller)
+                    .await?,
+            ),
+            (Some(name), None) => self.field_types_for(&name).await,
+            (None, _) => None,
         };
         bridge::translate_statement(&statement, primary.as_ref()).map_err(super::translation_error)
     }
 
+    // Scalar hints cannot distinguish registers from counters. Check every
+    // target against the same schema before even the first upsert row runs.
+    async fn assignment_types(
+        &self,
+        table: &str,
+        assignments: &[sqlparser::ast::Assignment],
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<FieldTypeMap> {
+        let collection = self
+            .session_collections(txn_id, caller)?
+            .get_collection(table)
+            .await
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?
+            .ok_or_else(|| pg_error("42P01", format!("relation \"{table}\" does not exist")))?;
+        for assignment in assignments {
+            let field = bridge::dml::assignment_target_name(&assignment.target)
+                .map_err(super::translation_error)?;
+            if collection
+                .field_by_name(&field)
+                .is_some_and(|f| f.crdt_type.is_counter())
+            {
+                return Err(pg_error(
+                    "0A000",
+                    format!("cannot assign to counter column \"{field}\""),
+                ));
+            }
+        }
+        Ok(Self::scalar_types(&collection))
+    }
+
     pub(super) async fn field_types_for(&self, table: &str) -> Option<FieldTypeMap> {
+        let collection = self.collections.get_collection(table).await.ok()??;
+        Some(Self::scalar_types(&collection))
+    }
+
+    fn scalar_types(collection: &schema::CollectionVersion) -> FieldTypeMap {
         use schema::FieldKind;
 
-        let collection = self.collections.get_collection(table).await.ok()??;
         let mut types = FieldTypeMap::with_capacity(collection.fields.len());
         for field in &collection.fields {
             if let FieldKind::Scalar(scalar) = &field.kind {
                 types.insert(field.name.clone(), *scalar);
             }
         }
-        Some(types)
+        types
     }
 
     async fn handle_upsert(

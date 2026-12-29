@@ -203,6 +203,10 @@ Generic `CrdtField` core:
 - `CrdtField.dup_absorb`: *(no axioms)*
 - `CrdtField.nonidem_has_dup_witness`: `[propext, Classical.choice, Quot.sound]`
 
+SQL counter assignments (`PgCounterAssignment`):
+
+- `PgCounterAssignment.register_only`, `no_increment`: `[propext, Quot.sound]`
+
 Field instantiations:
 
 - `CounterReconcile.counterCM`: `[propext]`
