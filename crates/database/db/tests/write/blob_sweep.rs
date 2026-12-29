@@ -144,6 +144,38 @@ fn a_dropped_value_goes_whole_and_only_once() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.gc.dagless")]
+fn a_document_without_history_keeps_the_value_it_holds_and_no_other() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let sdl = SDL.replace("@retention(maxDepth: 1)", "@dagless");
+        db.add_collection(&RequestContext::ambient(), &sdl)
+            .await
+            .unwrap();
+        let mut doc = Document::new(parsed(&sdl));
+        doc.set("title", NormalValue::String("talk".into()))
+            .unwrap();
+        doc.set("audio", inline(&bytes(1))).unwrap();
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+        let id = mutator.create("Recording", doc).await.unwrap().doc_id;
+        assert_eq!(sweep(&db).await.removed, 0);
+        assert_eq!(read(&db, &id).await, bytes(1));
+
+        replace(&db, &id, &bytes(2)).await;
+        assert_eq!(sweep(&db).await.removed, WHOLE_VALUE);
+        assert_eq!(read(&db, &id).await, bytes(2));
+
+        replace(&db, &id, &bytes(1)).await;
+        assert_eq!(sweep(&db).await.removed, WHOLE_VALUE);
+        assert_eq!(read(&db, &id).await, bytes(1));
+
+        mutator.delete("Recording", &id).await.unwrap();
+        assert_eq!(sweep(&db).await.removed, WHOLE_VALUE);
+    })
+    .unwrap();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.piece.gc.streaming")]
 fn a_sweep_beside_an_upload_keeps_it_until_it_is_aborted() {
     workers::block_on(async {

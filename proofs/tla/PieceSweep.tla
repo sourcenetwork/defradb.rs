@@ -10,6 +10,11 @@
 \* while a writer counts on pieces that no version names yet. It leaves records
 \* saying so, called holds, and a hold counts while its writer is running.
 \*
+\* One of the two writers writes a document that keeps no history. It has no
+\* version: its value is named only by what the document holds now. Below, that
+\* counts as its version, and replacing the value or deleting the document
+\* drops it. The sweep finds it by asking the document itself.
+\*
 \* The sweep looks at the records, decides, and deletes. The world may change
 \* between its look and its delete. The storage engine notices when something
 \* the sweep looked at has changed, and then the sweep deletes nothing.
@@ -20,7 +25,8 @@
 \* version is kept and no writer runs, everything is removed (AllIsRemoved).
 \*
 \* Code it models: crates/engine/storage/src/stores/piece_store.rs
-\* PieceStore::write_cut, and crates/database/db/src/write/piece_sweep.rs.
+\* PieceStore::write_cut, and crates/database/db/src/write/piece_sweep.rs
+\* DB::list_is_used and DB::document_holds.
 EXTENDS FiniteSets
 
 \* The guards. Each RED configuration turns one off.
@@ -29,11 +35,15 @@ CONSTANTS
   HoldRootFirst,   \* a writer holds its list before it counts the list's pieces
   ValidateScan,    \* a delete fails when the records it looked at have changed
   AliveAfterScan,  \* the sweep asks who is running after it looked at the holds
-  ForgetDead       \* a hold of a writer that stopped counts for nothing
+  ForgetDead,      \* a hold of a writer that stopped counts for nothing
+  AskDocuments     \* the sweep asks a document what it holds now
 
 \* The two writers and the two values. Both values contain the one piece.
 Writers == {"w1", "w2"}
 Values == {"v1", "v2"}
+
+\* The writers whose documents keep their history. The other one's does not.
+WithHistory == {"w1"}
 
 VARIABLES
   valueOf,   \* which value each writer stores
@@ -180,10 +190,14 @@ Stored(t) ==
     [] t[1] = "count" -> t[2] \in counted /\ t[2] \notin list
     [] t[1] = "piece" -> piece
 
+\* The uses the sweep can find. A document without history is found only by
+\* asking it.
+Seen == IF AskDocuments THEN named ELSE named \cap WithHistory
+
 \* What uses target `t` now: the versions naming a list, or the values that
 \* count on the piece.
 UseOf(t) == IF t[1] = "piece" THEN counted
-            ELSE {w \in named : valueOf[w] = t[2]}
+            ELSE {w \in Seen : valueOf[w] = t[2]}
 
 \* The holds on target `t` that are stored now.
 HoldOf(t) == IF t[1] = "piece" THEN holdPiece

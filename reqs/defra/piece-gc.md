@@ -19,6 +19,13 @@ An aborted upload, an update that replaces a value, a merge that loses, and a pu
 
 A sweep of a node holding live values and one aborted upload removes the upload's pieces and none of the pieces the documents name: with two `Recording` documents whose `audio` values are named by their kept versions and an aborted upload of 131072 bytes beside them, `POST /api/v0/pieces/gc` answers 200 `{"removed": 32}`, and a `Range: bytes=0-1023` request over each document answers 206 with the same bytes it answered before the sweep. A piece one kept version still references is kept whatever became of the others: with two `Recording` documents that share a piece and one of them deleted, `POST /api/v0/pieces/gc` answers 200 `{"removed": 0}` and the surviving document answers `Range: bytes=0-1023` with 206, since a delete keeps the deleted document's versions and a piece is collected only once no kept version references it (`defra.piece.shared`). A sweep after a delete therefore removes nothing of the deleted document's value, and the shared piece stays as long as either document still has a kept version naming it: once a purge drops the deleted document's blocks or a prune drops the versions that name them, a sweep removes the pieces and the list that document's value no longer shares with a kept version, unless an active upload or open transaction still holds them (`defra.piece.gc.committed`), in which case they stay until that hold ends.
 
+# `defra.piece.gc.dagless`: A document without history keeps the value it holds
+
+- **Parents:** ["defra.piece.gc"]
+- **Scenarios:** ["blob::gc::a_document_without_history_keeps_only_the_value_it_holds", "blob_sweep::a_document_without_history_keeps_the_value_it_holds_and_no_other"]
+
+A `@dagless` collection keeps no versions (`defra.dagless`), so a value of its documents is used exactly while a document holds it. With `type Recording @dagless { title: String audio: Blob @pieces(min: 4, avg: 4, max: 4) }` and a document holding a value of 131072 bytes, `POST /api/v0/pieces/gc` answers 200 `{"removed": 0}` and the value still reads. After an update to another value of 131072 bytes the same request answers 200 `{"removed": 33}` for the replaced one, with no prune before it, and after a delete of the document it answers 200 `{"removed": 33}` for the other.
+
 # `defra.piece.gc.upgrade`: A database an earlier build wrote loses no value to its first sweep
 
 - **Parents:** ["defra.piece.gc"]
