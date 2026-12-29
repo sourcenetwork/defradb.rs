@@ -18,6 +18,7 @@ mod run;
 mod state;
 mod upload;
 
+pub(crate) use awaited::unfinished;
 pub use report::{ImportReport, SkippedRelationship};
 
 use std::sync::Arc;

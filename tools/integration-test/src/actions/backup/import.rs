@@ -8,6 +8,7 @@ use crate::clients::{CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
 use car::{ArchiveReader, Event, ReaderOptions, Record, StateRecord};
+use cid::Cid;
 use db::backup::{BackupUpload, ImportReport, SkippedRelationship, UPLOAD_FRAMES};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -80,9 +81,17 @@ pub struct ImportBackup {
     /// The in-process client pushes the frames before the first that holds a
     /// relationship record, then stops the upload before the file ended, as
     /// a caller whose connection broke does, and waits for the import to
-    /// settle: the action answers `{"stopped": true}`.
+    /// settle: the action answers `{"stopped": true, "header": <CID>}`, the
+    /// CID of the file's header record, which names the unfinished import.
     #[serde(default)]
     pub stop_before_relationships: bool,
+    /// The in-process client pushes the frames before the first that holds a
+    /// relationship record, runs this import, a second upload of a file,
+    /// whole, then goes on with its own: what a run whose upload stalled
+    /// there meets once another run went past it
+    /// (`defra.backup.car.import.access_control`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_relationships: Option<Box<ImportBackup>>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -101,7 +110,10 @@ impl Op for ImportBackup {
     }
 
     fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
-        match self.between_frames.is_some() || self.stop_before_relationships {
+        match self.between_frames.is_some()
+            || self.stop_before_relationships
+            || self.before_relationships.is_some()
+        {
             true => self.run_framed(state),
             false => self.run(state),
         }
@@ -161,8 +173,9 @@ impl Action for ImportBackup {
 
 impl ImportBackup {
     /// The file pushed a frame at a time, each applied before the next is
-    /// sent: `between_frames` runs after each, and `stop_before_relationships`
-    /// stops the upload at the first frame holding a relationship record.
+    /// sent: `between_frames` runs after each, `before_relationships` runs
+    /// once before the first frame holding a relationship record, and
+    /// `stop_before_relationships` stops the upload there.
     fn run_framed(&self, state: &mut State) -> crate::Result<Value> {
         if !self.files.is_empty() || self.piece.is_some() {
             return Err(Failure::unsupported(
@@ -173,16 +186,22 @@ impl ImportBackup {
         let path = self.path(state)?;
         let keys = identities(state, self.identity.as_deref(), self.passphrase.as_deref())?;
         let bytes = plain(&path, keys, false)?;
-        let frames = frames(&bytes)?;
+        let (header, frames) = frames(&bytes)?;
         let node = state.node_on(self.common.node())?;
         let scope = state.scope_as(None, identity);
         let mut upload = state
             .block_on(scope.scoped(&node).import_backup())
             .map_err(|e| Failure::operation(e.to_string()))?;
+        let mut interleaved = self.before_relationships.as_deref();
         for frame in frames {
+            if frame.relationship {
+                if let Some(import) = interleaved.take() {
+                    import.execute(state);
+                }
+            }
             if self.stop_before_relationships && frame.relationship {
                 state.block_on(stop(upload))?;
-                return Ok(json!({ "stopped": true }));
+                return Ok(json!({ "stopped": true, "header": header.to_string() }));
             }
             if let Err(failure) = state.block_on(applied(&mut upload, frame.bytes)) {
                 return self.whole(Err(failure));
@@ -279,8 +298,9 @@ impl ImportBackup {
             &self.revoke_after_first_piece,
             &self.between_frames,
             self.stop_before_relationships,
+            &self.before_relationships,
         ) {
-            (None, None, None, false) => Ok(()),
+            (None, None, None, false, None) => Ok(()),
             _ => Err(Failure::unsupported(
                 "backup.import piece: only the in-process client pushes the file itself",
             )),
@@ -398,14 +418,18 @@ struct Frame<'file> {
     body: bool,
 }
 
-/// `bytes` cut into their frames, by the seek table at the file's end, then
-/// the table's own bytes.
-fn frames(bytes: &[u8]) -> crate::Result<Vec<Frame<'_>>> {
+/// The CID of the header record of the file `bytes`, and the bytes cut into
+/// their frames, by the seek table at the file's end, then the table's own
+/// bytes.
+fn frames(bytes: &[u8]) -> crate::Result<(Cid, Vec<Frame<'_>>)> {
     let refused = |e: car::Error| Failure::operation(format!("backup frames: {e}"));
     let mut whole = ArchiveReader::new(ReaderOptions::default()).map_err(refused)?;
     events(&mut whole, bytes).map_err(refused)?;
     whole.end();
     while whole.next_event().map_err(refused)?.is_some() {}
+    let header = whole
+        .root()
+        .ok_or_else(|| Failure::operation("backup frames: the file names no header".to_owned()))?;
     let entries = whole
         .seek_table()
         .map(|table| table.entries().to_vec())
@@ -444,7 +468,7 @@ fn frames(bytes: &[u8]) -> crate::Result<Vec<Frame<'_>>> {
         relationship: false,
         body,
     });
-    Ok(frames)
+    Ok((header, frames))
 }
 
 /// The events `reader` gives for `bytes`, fed as it has room.

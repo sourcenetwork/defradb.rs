@@ -795,6 +795,11 @@ fn owned_and_open_names(owned: usize) -> Value {
     Value::Array(names)
 }
 
+/// What an upload stopped before the file's relationships answers.
+fn stopped() -> Value {
+    json!({ "stopped": true, "header": m::cid() })
+}
+
 /// A document an import creates under a policy is closed from its commit
 /// until its owner relationship lands, and a public one until every
 /// relationship of the file is stored: a stranger reads none of them after
@@ -822,29 +827,133 @@ fn a_document_an_import_creates_is_never_public_while_the_import_runs() {
 
 /// An upload stopped before the file's relationships leaves the documents
 /// it committed closed, the public one included: neither a stranger, an
-/// anonymous caller nor their owner reads them. The same caller's import of
-/// the whole file then finishes it: the owner reads their document, and
-/// everyone the public one.
+/// anonymous caller nor their owner reads them. Two owned documents, so one
+/// of them is committed and closed to its owner, whose relationship has not
+/// landed. The same caller's import of the whole file then finishes it: the
+/// owner reads their documents, and everyone the public one.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.access_control")]
 fn a_stopped_imports_documents_stay_closed_until_its_caller_finishes_it() {
-    let mut actions = owned_and_open_documents_on_db0(1, false);
+    let mut actions = owned_and_open_documents_on_db0(2, false);
     actions.extend([
         node("db1"),
         ImportBackup {
             stop_before_relationships: true,
-            expected_data: json!({ "stopped": true }),
+            expected_data: stopped(),
             common: on("db1"),
             ..Default::default()
         }
         .into(),
+        // The stop settles the two documents whose records ended before the
+        // relationships, so an owned one is committed, closed to its owner.
         users_read_by("db1", 3, json!([])).into(),
         users_read_anonymously("db1", json!([])).into(),
         users_read_by("db1", 1, json!([])).into(),
         import("db1", ""),
         users_read_by("db1", 3, json!([{ "name": "Open" }])).into(),
         users_read_anonymously("db1", json!([{ "name": "Open" }])).into(),
-        users_read_by("db1", 1, owned_and_open_names(1)).into(),
+        users_read_by("db1", 1, owned_and_open_names(2)).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A run of the file that stalled after its documents' records, while a
+/// second run of it by the same caller merged them, released what they
+/// awaited and recorded the file, records nothing as it settles: whether a
+/// document awaits its owner is read in the write that would record it, and
+/// the second run merged them all. The stranger reads the public document,
+/// the owner every document, and an export of the node runs.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_stalled_run_records_nothing_on_what_a_finished_run_merged() {
+    let mut actions = owned_and_open_documents_on_db0(2, false);
+    actions.extend([
+        node("db1"),
+        ImportBackup {
+            before_relationships: Some(Box::new(ImportBackup {
+                expected_data: json!({}),
+                common: on("db1"),
+                ..Default::default()
+            })),
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_by("db1", 3, json!([{ "name": "Open" }])).into(),
+        users_read_by("db1", 1, owned_and_open_names(2)).into(),
+        export("db1", "again.car"),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A document whose genesis another caller's stopped run marked as its own
+/// but never committed awaits its owner when a second caller's run commits
+/// it: that run did not create it, so a relationship on it, or on any
+/// document the first run committed, refuses the second run, and the
+/// stranger reads none of the documents either run committed.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_document_another_callers_stopped_run_marked_stays_closed_after_a_refusal() {
+    let mut actions = owned_and_open_documents_on_db0(2, false);
+    actions.extend([
+        node("db1"),
+        ImportBackup {
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: as_seed("db1", 5),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            expected_error: Some(Text::from(", which this import did not create")),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_by("db1", 3, json!([])).into(),
+        users_read_anonymously("db1", json!([])).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// An export refuses while an import's documents await their owners, since
+/// it would write them with none: after an upload stopped before the
+/// relationships, the export names the unfinished backup by its header CID
+/// and says to import it again. Once the same caller's import of the whole
+/// file finishes it, the export runs.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_export_refuses_while_an_import_is_unfinished() {
+    let mut actions = owned_and_open_documents_on_db0(2, false);
+    let mut stop = on("db1");
+    stop.capture = captures([("header", "/header")]);
+    actions.extend([
+        node("db1"),
+        ImportBackup {
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: stop,
+            ..Default::default()
+        }
+        .into(),
+        ExportBackup {
+            file: "again.car".into(),
+            expected_error: Some(Text::concat([
+                Text::from("the import of backup "),
+                Text::reference("header"),
+                Text::from(
+                    " is unfinished, so documents it created have no owner yet: import that \
+                     file again to finish it, then export",
+                ),
+            ])),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        import("db1", ""),
+        export("db1", "again.car"),
     ]);
     run_on(&[ClientType::InProcess], actions);
 }
@@ -861,7 +970,7 @@ fn a_purged_document_a_stopped_import_created_awaits_nothing_once_added_again() 
         node("db1"),
         ImportBackup {
             stop_before_relationships: true,
-            expected_data: json!({ "stopped": true }),
+            expected_data: stopped(),
             common: on("db1"),
             ..Default::default()
         }
@@ -912,7 +1021,7 @@ fn a_stopped_imports_branchable_documents_stay_closed_until_its_caller_finishes_
         node("db1"),
         ImportBackup {
             stop_before_relationships: true,
-            expected_data: json!({ "stopped": true }),
+            expected_data: stopped(),
             common: on("db1"),
             ..Default::default()
         }
@@ -1046,7 +1155,7 @@ fn an_incremental_never_closes_a_document_an_earlier_file_created() {
         ImportBackup {
             file: "inc.car".into(),
             stop_before_relationships: true,
-            expected_data: json!({ "stopped": true }),
+            expected_data: stopped(),
             common: on("db1"),
             ..Default::default()
         }

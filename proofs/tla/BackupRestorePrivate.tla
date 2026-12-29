@@ -56,11 +56,16 @@
 \* takes every run's marks of the file, whoever ran it, which for the one
 \* caller here is the same set, and another caller's run stores every
 \* relationship only if none names what an earlier run created, so what it
-\* opens is public in the backup; a run that finds the file recorded
-\* releases too, for a run cut off as another recorded it; each file's mark
-\* on an object is its own (one key per holder), so one file's release never
-\* opens what another still holds; a purge forgets the marks of each
-\* document it removes (collection/acp.rs release_purged_doc_objects).
+\* opens is public in the backup; two runs of the file at once, and where a
+\* run decides whether a document awaits its owner (in the write that
+\* records it, from the merges committed by then), are modelled in
+\* BackupRestorePrivateRuns.tla; each file's mark on an object is its own
+\* (one key per holder), so one file's release never opens what another
+\* still holds; a purge forgets the marks of each document it removes
+\* (collection/acp.rs release_purged_doc_objects); an export refuses while
+\* any mark is left (car_export/run.rs write, awaited.rs unfinished), since
+\* it would write a marked document with no owner, and a refusal changes
+\* nothing modelled here.
 \*
 \* Code it models:
 \*   crates/database/db/src/backup/car_import/restore/batch.rs Restore::heads

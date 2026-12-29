@@ -594,8 +594,14 @@ impl Restore {
                     continue;
                 }
                 if staging && !staged {
-                    self.stage_created(&doc_id, &span.collection_id, span.created, span.fresh)
-                        .map_err(fail)?;
+                    self.stage_created(
+                        &doc_id,
+                        &span.collection_id,
+                        span.genesis,
+                        span.created,
+                        span.fresh,
+                    )
+                    .map_err(fail)?;
                     staged = true;
                 }
                 self.awaited.insert(
@@ -613,8 +619,14 @@ impl Restore {
                 continue;
             }
             if staging && !staged {
-                self.stage_created(&doc_id, &span.collection_id, span.created, span.fresh)
-                    .map_err(fail)?;
+                self.stage_created(
+                    &doc_id,
+                    &span.collection_id,
+                    span.genesis,
+                    span.created,
+                    span.fresh,
+                )
+                .map_err(fail)?;
                 staged = true;
             }
             // The byte bound is met before this head joins the batch, so no
@@ -685,15 +697,18 @@ impl Restore {
         Ok(())
     }
 
-    /// Stages `doc_id` as a document this run merges a head of: when the run
-    /// `created` it, its created mark is published once one of its heads
-    /// merges; when the node had not merged its genesis (`fresh`) and its
-    /// collection has a policy, it awaits its owner from before any head of
-    /// it merges ([`super::super::awaited`]).
+    /// Stages `doc_id`, whose first block is `genesis`, as a document this
+    /// run merges a head of: when the run `created` it, its created mark is
+    /// published once one of its heads merges; when the node had not merged
+    /// its genesis as the record arrived (`fresh`) and its collection has a
+    /// policy, it awaits its owner from before any head of it merges, unless
+    /// the write that records that reads its genesis merged by then
+    /// ([`super::super::awaited::write`]).
     fn stage_created(
         &mut self,
         doc_id: &str,
         collection_id: &str,
+        genesis: Option<Cid>,
         created: bool,
         fresh: bool,
     ) -> crate::Result<()> {
@@ -712,6 +727,7 @@ impl Restore {
                 policy_id: policy.id,
                 resource: policy.resource_name,
                 object_id: doc_id.to_owned(),
+                genesis,
             });
         }
         Ok(())

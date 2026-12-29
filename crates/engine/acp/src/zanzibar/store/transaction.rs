@@ -161,6 +161,40 @@ impl TransactionZanzibarStore {
         Ok(())
     }
 
+    /// The holder of one record under `policy_id` that an object awaits its
+    /// owner, if any is left: what a backup export must not write as having
+    /// no owner (`defra.backup.car.export`).
+    pub async fn awaited_holder(&self, policy_id: &str) -> Result<Option<Vec<u8>>> {
+        let prefix = format!("/zanzibar/{policy_id}/awaited/");
+        let start = prefix.len();
+        let opts = IterOptions::new()
+            .with_validation(self.validated)
+            .with_keys_only(true)
+            .with_prefix(prefix.into_bytes());
+        let mut iter = self
+            .view
+            .iterator(opts)
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))?;
+        let Some(kv) = iter
+            .next()
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        // `<resource>/<object>/<holder>`: neither a resource name nor an
+        // object ID holds a `/`, and the holder is whatever follows.
+        let mut parts = kv.key[start..].splitn(3, |byte| *byte == b'/');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(_), Some(_), Some(holder)) => Ok(Some(holder.to_vec())),
+            _ => Err(Error::Serialization(format!(
+                "awaited-owner record {} names no holder",
+                String::from_utf8_lossy(&kv.key)
+            ))),
+        }
+    }
+
     fn relationship_key(policy_id: &str, rel: &Relationship) -> String {
         format!("/zanzibar/{}{}", policy_id, rel.storage_key())
     }

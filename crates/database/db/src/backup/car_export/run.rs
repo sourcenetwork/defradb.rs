@@ -200,6 +200,19 @@ async fn write(
         car::check_state(state)?;
     }
     check_documents(snapshot, scope, options, chain.as_ref(), output, gate).await?;
+    // An import that stopped or was refused left what it created awaiting
+    // its owner: written now, it would have none in the file
+    // (`defra.backup.car.import.access_control`).
+    for collection in &scope.collections {
+        let Some(policy) = &collection.policy else {
+            continue;
+        };
+        if let Some(header) =
+            crate::backup::car_import::unfinished(snapshot.acpstore.clone(), &policy.id).await?
+        {
+            return Err(BackupError::UnfinishedImport(header).into());
+        }
+    }
     output.ready();
 
     let mut writer = ArchiveWriter::new(WriterOptions::default())?;

@@ -377,15 +377,7 @@ impl Restore {
             let truncated = BackupError::Archive(car::Error::Truncated).into();
             return Err(self.stopped(truncated).await);
         };
-        // A recorded file had every relationship stored by the run that
-        // recorded it, and a run stores them only when none names what
-        // another run of the file created: what any run of it left awaiting
-        // since, one cut off as that run recorded it included, has no owner
-        // in the backup (`defra.backup.car.import.access_control`).
         if self.recorded.is_some() {
-            if self.local_acp {
-                super::awaited::release(&self.caller, &self.database, header).await?;
-            }
             return Ok(ImportReport::default());
         }
         // Every relationship of the file is stored, so what the import's
@@ -993,10 +985,17 @@ impl Restore {
                         encstore.set(&cid.to_bytes(), bytes).await?;
                     }
                     let systemstore = txn.systemstore()?;
+                    let blockstore = txn.blockstore()?;
                     let mark_value = record::caller_value(&caller);
                     if let (Some(header), false) = (header, awaiting.is_empty()) {
-                        super::awaited::write(txn.acpstore()?, &systemstore, &header, &awaiting)
-                            .await?;
+                        super::awaited::write(
+                            txn.acpstore()?,
+                            &systemstore,
+                            &blockstore,
+                            &header,
+                            &awaiting,
+                        )
+                        .await?;
                     }
                     for mark in marks.iter() {
                         if let Some(held) = systemstore.get(mark).await? {
@@ -1006,7 +1005,6 @@ impl Restore {
                         }
                         systemstore.set(mark, &mark_value).await?;
                     }
-                    let blockstore = txn.blockstore()?;
                     let now = now_unix();
                     for (cid, bytes) in puts.iter() {
                         let merge_key = ToMergeIndexKey::new(*cid).bytes();

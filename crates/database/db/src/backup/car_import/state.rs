@@ -813,10 +813,12 @@ async fn activate_unserved(
                                     policy_id: policy.id.clone(),
                                     resource: policy.resource_name.clone(),
                                     object_id: collection_id.clone(),
+                                    genesis: None,
                                 };
                                 super::awaited::write(
                                     txn.acpstore()?,
                                     &systemstore,
+                                    &txn.blockstore()?,
                                     &header,
                                     std::slice::from_ref(&awaiting),
                                 )

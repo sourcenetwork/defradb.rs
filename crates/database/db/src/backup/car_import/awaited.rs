@@ -6,28 +6,33 @@
 //! commits a document it creates long before that document's owner arrives,
 //! and local document access control holds a document with no owner public.
 //! Before the import commits a document of a collection with a policy whose
-//! genesis the node had not merged, it records in the store write before
+//! genesis the node has not merged, it records in the store write before
 //! that merge that the document awaits its owner, and it records the same
 //! for a `@branchable` collection with a policy in the write that activates
 //! it: local document access control lets nobody act on an object with no
 //! owner and such a record
-//! (`acp::zanzibar::store::TransactionZanzibarStore::await_owner`). A stopped
-//! or refused import leaves its records, so what it created stays closed
-//! until a run of the file stores every relationship; that run takes the
-//! records away ([`release`]) and an object no relationship names, public in
-//! the backup, is public on the node.
+//! (`acp::zanzibar::store::TransactionZanzibarStore::await_owner`). Whether
+//! the genesis is merged is read in that write, not when the document's
+//! record arrived: another run of the file may have merged the document,
+//! released its records and recorded the file since, and a record written
+//! after that would stay. A stopped or refused import leaves its records, so
+//! what it created stays closed until a run of the file stores every
+//! relationship; that run takes the records away ([`release`]) and an object
+//! no relationship names, public in the backup, is public on the node.
 //!
 //! Each record is indexed under the backup's header, whoever's import wrote
 //! it: a run of the file that stores every relationship has stored the owner
 //! of each object any run of it created, since a relationship on what
 //! another caller's run created refuses the import, so what is left has no
-//! owner in the backup.
+//! owner in the backup. An export refuses while any record is left
+//! ([`unfinished`]): it would write those objects with no owner.
 
 use std::sync::Arc;
 
 use cid::Cid;
 use defra_core::RequestContext;
-use storage::corekv::IterOptions;
+use storage::corekv::{IterOptions, Key};
+use storage::keys::blockstore::{BlockstoreKey, ToMergeIndexKey};
 
 use crate::backup::BackupError;
 use crate::DB;
@@ -39,12 +44,14 @@ const AWAITED: &str = "/backup/awaited/";
 const RELEASE_PAGE: usize = 1024;
 
 /// A document or collection an import created, under `policy_id` and
-/// `resource`, that awaits its owner: `object_id` is the DocID, or the
-/// collection ID of a `@branchable` collection.
+/// `resource`, that awaits its owner: `object_id` is the DocID, with the
+/// document's `genesis`, or the collection ID of a `@branchable` collection,
+/// with none.
 pub(super) struct Awaiting {
     pub(super) policy_id: String,
     pub(super) resource: String,
     pub(super) object_id: String,
+    pub(super) genesis: Option<Cid>,
 }
 
 /// The prefix of the index entries the imports of `header` wrote.
@@ -52,13 +59,20 @@ fn prefix(header: &Cid) -> Vec<u8> {
     format!("{AWAITED}{header}/").into_bytes()
 }
 
-/// Writes, in the store write whose ACP and system namespaces are
-/// `acpstore` and `systemstore`, that each of `awaiting` awaits its owner,
-/// held by the backup `header`, and indexes each under `header`. A blind
-/// write of both.
+/// Writes, in the store write whose ACP, system and block namespaces are
+/// `acpstore`, `systemstore` and `blockstore`, that each of `awaiting`
+/// awaits its owner, held by the backup `header`, and indexes each under
+/// `header`. A document whose genesis this write reads as merged, held
+/// whole with no to-merge mark and owned by a document of the node, gets no
+/// record: a run of the file merged it and wrote its own before that merge.
+/// A document purged from a `@branchable` collection keeps its blocks merged
+/// with no owner, and a backup holding it creates it again, so it gets one.
+/// The reads join the write, so a merge of it that commits meanwhile runs
+/// this write again.
 pub(super) async fn write(
     acpstore: datastore::NamespaceView,
     systemstore: &datastore::NamespaceView,
+    blockstore: &datastore::NamespaceView,
     header: &Cid,
     awaiting: &[Awaiting],
 ) -> crate::Result<()> {
@@ -66,6 +80,16 @@ pub(super) async fn write(
     let store = acp::zanzibar::store::TransactionZanzibarStore::new(acpstore);
     let prefix = prefix(header);
     for object in awaiting {
+        if let Some(genesis) = object.genesis {
+            let merged = blockstore.has(&BlockstoreKey::new(genesis).bytes()).await?
+                && !blockstore
+                    .has(&ToMergeIndexKey::new(genesis).bytes())
+                    .await?
+                && crate::docid::map::block_has_owners(systemstore, &genesis.to_string()).await?;
+            if merged {
+                continue;
+            }
+        }
         store
             .await_owner(
                 &object.policy_id,
@@ -88,13 +112,34 @@ pub(super) async fn write(
     Ok(())
 }
 
+/// The header of a backup whose import left a record under `policy_id`,
+/// read in the store whose ACP namespace is `acpstore`: an export of the
+/// node then would write what that import created with no owner.
+pub(crate) async fn unfinished(
+    acpstore: datastore::NamespaceView,
+    policy_id: &str,
+) -> crate::Result<Option<Cid>> {
+    let store = acp::zanzibar::store::TransactionZanzibarStore::new(acpstore);
+    let Some(holder) = store.awaited_holder(policy_id).await.map_err(corrupt)? else {
+        return Ok(None);
+    };
+    let header = Cid::try_from(holder.as_slice()).map_err(|error| {
+        BackupError::Corrupt(format!(
+            "an awaited-owner record's holder is not a backup header: {error}"
+        ))
+    })?;
+    Ok(Some(header))
+}
+
 /// Releases every record the imports of `header` wrote, a page per
 /// transaction that checks `caller` may still import. Called once a run of
-/// the file stored every relationship, and by a run that finds the file
-/// recorded: an object whose owner the file holds has it by then, and one no
-/// relationship names is public in the backup. A record another backup's
-/// import wrote for the same object is its own, and keeps the object closed
-/// until that import releases it.
+/// the file stored every relationship: an object whose owner the file holds
+/// has it by then, and one no relationship names is public in the backup.
+/// Every record of the file is written before the merge of what it closes,
+/// in a write that reads that merge, so none is written after this run
+/// merged what it closes. A record another backup's import wrote for the
+/// same object is its own, and keeps the object closed until that import
+/// releases it.
 pub(super) async fn release(
     caller: &RequestContext,
     database: &Arc<DB>,

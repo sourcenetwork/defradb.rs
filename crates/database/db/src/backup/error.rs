@@ -101,6 +101,12 @@ pub enum BackupError {
     /// chain, not the node, holds those, so the import cannot restore them.
     #[error("backup holds document access control policies and relationships, which a node on remote document ACP cannot restore: import it into a node with local document ACP, or export it again without the collections that have a policy")]
     RemoteAcp,
+    /// An export of a node holding documents or collections whose import,
+    /// of the backup whose header CID this names, stopped or was refused
+    /// before their owners landed: written now, they would have no owner in
+    /// the file (`defra.backup.car.import.access_control`).
+    #[error("the import of backup {0} is unfinished, so documents it created have no owner yet: import that file again to finish it, then export")]
+    UnfinishedImport(Cid),
     /// A full backup naming the files of a chain: an import reads one file,
     /// and a full backup is the first of a chain, naming none
     /// (`defra.backup.car.verify.chain`).
