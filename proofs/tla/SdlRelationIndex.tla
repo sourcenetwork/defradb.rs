@@ -27,7 +27,8 @@ Cases == { \* Each row is one independent declaration, not a choice between diff
   CaseOf("Prepend", "title", <<D("author"), A("boss")>>, <<A("title"), D("_authorID"), A("_bossID")>>), \* Title goes first.
   CaseOf("Alias", "author", <<A("title"), D("_authorID")>>, <<A("title"), D("_authorID")>>), \* Its ID already appears.
   CaseOf("Included", "author", <<D("boss"), A("author")>>, <<D("_bossID"), A("_authorID")>>), \* Both need IDs.
-  CaseOf("Cover", "", <<A("address"), D("title")>>, <<A("_addressID"), D("title")>>), \* The unique key leads.
+  CaseOf("Cover", "", <<D("address")>>, <<D("_addressID")>>), \* A single unique ID suffices.
+  CaseOf("Composite", "", <<A("address"), D("title")>>, <<A("_addressID"), D("title")>>), \* A pair can repeat its first ID.
   CaseOf("Later", "", <<A("title"), D("address")>>, <<A("title"), D("_addressID")>>), \* A trailing ID cannot cover.
   CaseOf("NonUnique", "", <<A("address")>>, <<A("_addressID")>>), \* The key resolves before uniqueness fails.
   CaseOf("UnknownType", "", <<A("address"), D("missing")>>, <<>>), \* Missing wins over uniqueness.
@@ -85,13 +86,15 @@ Name == /\ phase = "name" /\ phase' = "cover" \* Decide the name before checking
         /\ label' = (IF item.path = "Cover" /\ Fault # "Custom" THEN <<"custom", 1>> \* Only this example supplies a name.
                      ELSE IF Base \in Taken /\ Fault # "Suffix" THEN <<Base, 2>> ELSE <<Base, 1>>) \* Skip an occupied name.
         /\ UNCHANGED <<item, keys, terms, answer>> \* The order is final.
-\* A later address does not cover the automatic index; only its leading position does.
-Leading == (terms[1][1] = "_addressID" /\ Fault # "Cover") \/ \* Check only the first term.
-           (Fault = "Later" /\ (\E i \in DOMAIN terms : terms[i][1] = "_addressID")) \* A bug would count later terms.
-\* The non-unique case must not publish a covering index.
+\* The first component decides whether the index must be unique, not whether it is sufficient.
+Leading == terms[1][1] = "_addressID" \* Check the resolved field, not its spelling.
+Standalone == (Leading /\ Len(terms) = 1 /\ Fault # "Cover") \* Reuse just a standalone ID.
+              \/ (Leading /\ Fault = "Composite") \* A broken rule accepts any suffix.
+              \/ (Fault = "Later" /\ (\E i \in DOMAIN terms : terms[i][1] = "_addressID")) \* A trailing ID does not suffice either.
+\* Reject a non-unique leading key before checking whether the index can replace the automatic one.
 Cover == /\ phase = "cover" /\ phase' = "done" \* Decide whether another index is needed.
-         /\ answer' = (IF ~Leading THEN "automatic" \* Without coverage add the unique ID index.
-                       ELSE IF item.path = "NonUnique" /\ Fault # "Unique" THEN "refused" ELSE "covered") \* Only a unique one suffices.
+         /\ answer' = (IF Leading /\ item.path = "NonUnique" /\ Fault # "Unique" THEN "refused" \* Do not accept a non-unique key.
+                       ELSE IF Standalone THEN "covered" ELSE "automatic") \* Keep a unique ID beside the pair.
          /\ UNCHANGED <<item, keys, terms, label>> \* Do not change any user term.
 \* Only terminal states can pause, so a blocked nonterminal stage cannot hide behind stuttering.
 Next == Build \/ Read \/ Missing \/ Place \/ Name \/ Cover \/ (phase = "done" /\ UNCHANGED vars) \* One stage runs per step.
@@ -106,8 +109,9 @@ INV_Unknown == phase \in {"done", "name"} /\ item.want = <<>> => \* A bad input 
 INV_Name == phase = "cover" => label = (CASE item.path = "Cover" -> <<"custom", 1>> \* Preserve the supplied name.
                                        [] item.path = "Type" -> <<"_authorID", 2>> \* This base is already taken.
                                        [] OTHER -> <<item.want[1][1], 1>>) \* Other names come from the expected head.
-\* The automatic index survives all but unique leading coverage or a refusal.
-INV_Cover == phase = "done" /\ item.want # <<>> => answer = (CASE item.path = "Cover" -> "covered" \* Reuse the leading unique key.
+\* A pair still needs another index on just the ID. Check the cases independently of the decision.
+INV_Cover == phase = "done" /\ item.want # <<>> => answer = (CASE item.path = "Cover" -> "covered" \* Reuse the single unique key.
+                                                           [] item.path = "Composite" -> "automatic" \* Reject a second owner even with a different suffix.
                                                            [] item.path = "NonUnique" -> "refused" \* A non-unique key cannot replace it.
                                                            [] OTHER -> "automatic") \* Every other case needs the extra key.
 \* Check every fixture through completion.

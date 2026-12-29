@@ -144,8 +144,9 @@ Worker auto sizing (`WorkerAutoCount`):
 SDL relation index keys (`SdlRelationIndex`):
 
 - `aliases`, `no_local_key`: *(no axioms)*
-- `next_component`, `leading`, `later`: `[propext]`
+- `next_component`, `leading`, `non_unique`, `later`: `[propext]`
 - `explicit_position`, `implicit_position`: `[propext, Quot.sound]`
+- `composite`: `[propext, Classical.choice, Quot.sound]`
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 

@@ -252,6 +252,124 @@ fn only_local_keys_cover_one_to_one_indexes() {
 
 #[test]
 #[mantra_macros::req_test("defra.index.definition.sdl-relation")]
+fn a_composite_key_cannot_share_a_one_to_one_address() {
+    let mut actions = vec![
+        NewNode {
+            database_dir: Some(String::new()),
+            ..Default::default()
+        }
+        .into(),
+        schema(
+            r#"type User @index(unique: true, includes: [{field: "address"}, {field: "name"}]) {
+                  name: String address: Address @primary
+               }
+               type Address { street: String user: User }"#,
+        ),
+        AddDoc {
+            collection: "Address".into(),
+            doc_map: Some(json!({"street": "Main"})),
+            common: Common {
+                capture: captures([("home", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({"name": "John", "_addressID": m::r("home")})),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for (restart, candidate) in [
+        (false, json!({"name": "Jane", "_addressID": m::r("home")})),
+        (true, json!({"_addressID": m::r("home")})),
+    ] {
+        if restart {
+            actions.push(Restart::default().into());
+        }
+        actions.push(
+            AddDoc {
+                collection: "User".into(),
+                doc_map: Some(candidate),
+                expected_error: Some(
+                    "can not index a doc's field(s) that violates unique index".into(),
+                ),
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(
+            Request {
+                request: "{ Address { user { name } } User { name _addressID } }".into(),
+                expected_data: json!({
+                    "Address": [{"user": {"name": "John"}}],
+                    "User": [{"name": "John", "_addressID": m::r("home")}]
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    run(integration_test::scenario_id!(), actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.definition.sdl-relation")]
+fn a_composite_key_allows_siblings_on_the_many_side() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            schema(
+                r#"type Book @index(unique: true, includes: [{field: "author"}, {field: "title"}]) {
+                    title: String author: Author
+                }
+                type Author { name: String books: [Book] }"#,
+            ),
+            listed(
+                "Book",
+                vec![index(
+                    1,
+                    "Book__authorID_ASC",
+                    true,
+                    &[("_authorID", false), ("title", false)],
+                )],
+            ),
+            AddDoc {
+                collection: "Author".into(),
+                doc_map: Some(json!({"name": "Ada"})),
+                common: Common {
+                    capture: captures([("ada", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Book".into(),
+                doc_map: Some(json!({"title": "A", "_authorID": m::r("ada")})),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Book".into(),
+                doc_map: Some(json!({"title": "B", "_authorID": m::r("ada")})),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "{ Author { books(order: {title: ASC}) { title } } }".into(),
+                expected_data: json!({"Author": [{"books": [{"title": "A"}, {"title": "B"}]}]}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.definition.sdl-relation")]
 fn a_non_unique_leading_relation_is_refused() {
     run(
         integration_test::scenario_id!(),

@@ -2,7 +2,7 @@
 An SDL author can name a relation or its stored ID in any position. The
 builder records the keys it actually made, then reads every directive with
 that same table. It must not change directions, add a second leading key,
-or mistake a later one-to-one key for a covering index.
+or mistake uniqueness of a pair for uniqueness of the relation alone.
 Rust: crates/engine/query/src/sdl_parse/builder.rs SdlParser::build_collection.
 -/
 namespace SdlRelationIndex
@@ -80,17 +80,27 @@ theorem implicit_position (xs : List Term) (own : Term) (absent : own.1 ∉ xs.m
 inductive Coverage where
   | automatic | covered | refused -- Add the unique index, reuse it, or reject the directive.
 
--- Only the leading key participates in coverage.
+-- A unique pair can repeat its first component. Only a singleton can replace the automatic key.
 def coverage (id : Nat) (unique : Bool) (terms : List Term) : Coverage := -- Check the user's index.
   if terms.head?.map Prod.fst = some id then -- Does it start with the one-to-one ID?
-    if unique then .covered else .refused -- A covering index must be unique.
+    if !unique then .refused else -- Reject a non-unique leading ID.
+    if terms.length = 1 then .covered else .automatic -- Keep the standalone constraint for a tuple.
   else .automatic -- A later key cannot replace the automatic index.
 
--- A leading primary relation follows exactly the rule for the ID itself.
-theorem leading (obj id : Nat) (desc unique : Bool) (rest : List Term) : -- Any direction or suffix is allowed.
-    coverage id unique ((key ⟨obj, some id⟩, desc) :: rest) = -- Resolve the object in front.
-      (if unique then .covered else .refused) := by -- Only uniqueness decides the outcome.
-  simp [coverage, key] -- The head is the stored ID.
+-- A unique standalone relation key covers exactly its stored ID, in either direction.
+theorem leading (obj id : Nat) (desc : Bool) : -- Choose either sort direction.
+    coverage id true [(key ⟨obj, some id⟩, desc)] = .covered := by -- Reuse this single unique key.
+  simp [coverage, key] -- The resolved ID is the only component.
+
+-- With any suffix the index can distinguish two names at the same address.
+theorem composite (id : Nat) (desc : Bool) (next : Term) (rest : List Term) : -- At least two components.
+    coverage id true ((id, desc) :: next :: rest) = .automatic := by -- Keep the standalone key.
+  simp [coverage] -- A list with two or more terms cannot have length one.
+
+-- Extra components do not excuse a non-unique leading relation.
+theorem non_unique (id : Nat) (desc : Bool) (rest : List Term) : -- The suffix may also be empty.
+    coverage id false ((id, desc) :: rest) = .refused := by -- Reject before considering the suffix.
+  simp [coverage] -- The ID is first and uniqueness is false.
 
 -- A different first key leaves the automatic index in place regardless of the tail.
 theorem later (id first : Nat) (diff : first ≠ id) (d u : Bool) (xs : List Term) : -- Another key comes first.

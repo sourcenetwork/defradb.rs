@@ -432,11 +432,8 @@ impl<'a> SdlParser<'a> {
         // Both spellings of a primary relation point at the same stored field.
         let mut index_keys = RapidHashMap::with_capacity(type_def.fields.len() + 1);
 
-        // Track primary relation FK fields that may need auto-created indexes.
-        // The bool indicates whether the FK index must be unique (one-to-one) or not
-        // (one-to-many / unidirectional). We defer auto-index creation until after
-        // type-level indexes are processed so user-defined covering indexes win.
-        let mut auto_fk_indexes: Vec<(String, bool)> = Vec::new();
+        // Check one-to-one keys after resolving both field and type directives.
+        let mut one_to_one_keys = Vec::new();
 
         // Add implicit _docID field
         // NOTE: Go uses CType::None (0) for _docID, not LwwRegister (1)
@@ -653,12 +650,8 @@ impl<'a> SdlParser<'a> {
                                 .is_some_and(|counterpart| !counterpart.is_array),
                         };
 
-                        // Track primary one-to-one FK fields for potential auto-index creation.
-                        // Go does not auto-create one-to-many FK indexes; those require
-                        // an explicit @index on the relation field.
-                        // We defer coverage checks until all user-defined indexes exist.
                         if is_one_to_one {
-                            auto_fk_indexes.push((id_field_name.clone(), true));
+                            one_to_one_keys.push(id_field_name);
                         }
                     }
                     fields.push(id_field);
@@ -739,44 +732,39 @@ impl<'a> SdlParser<'a> {
             });
         }
 
-        // Create auto-indexes for primary FK fields that aren't covered by user indexes.
-        // We deferred this until after type-level indexes so we can check coverage.
-        // Go's behavior: if user defines ANY index with FK field as first field,
-        // that determines uniqueness and suppresses auto-creation.
-        // Sort alphabetically to match Go's deterministic index ID assignment.
-        auto_fk_indexes.sort_by(|a, b| a.0.cmp(&b.0));
-        auto_fk_indexes.dedup_by(|a, b| a.0 == b.0);
-        for (fk_field_name, requires_unique) in &auto_fk_indexes {
-            // Check if any existing index has this FK field as its first field
-            let covering_index = indexes.iter().find(|idx| {
-                idx.fields
-                    .first()
-                    .map(|f| f.name == *fk_field_name)
-                    .unwrap_or(false)
-            });
-
-            if let Some(existing_index) = covering_index {
-                if *requires_unique && !existing_index.unique {
+        // Assign automatic index IDs in field-name order.
+        one_to_one_keys.sort_unstable();
+        one_to_one_keys.dedup();
+        for fk_field_name in one_to_one_keys {
+            let mut covered = false;
+            for index in &indexes {
+                if index.fields.first().is_none_or(|f| f.name != fk_field_name) {
+                    continue;
+                }
+                if !index.unique {
                     return Err(QueryError::parse(
                         "one-to-one relation must have a unique index",
                     ));
                 }
+                // Unique (address, name) still admits two names at one address.
+                covered |= index.fields.len() == 1;
+            }
+            if covered {
                 continue;
             }
 
-            // No user index - create auto FK index with the required uniqueness.
             let idx_name =
-                generate_index_name(&type_def.name, fk_field_name, &existing_index_names);
+                generate_index_name(&type_def.name, &fk_field_name, &existing_index_names);
             existing_index_names.push(idx_name.clone());
             index_id_counter += 1;
             indexes.push(IndexDescription {
                 name: idx_name,
                 id: index_id_counter,
                 fields: vec![IndexedFieldDescription {
-                    name: fk_field_name.clone(),
+                    name: fk_field_name,
                     descending: false,
                 }],
-                unique: *requires_unique,
+                unique: true,
                 kind: None,
                 auto_generated: true,
             });
