@@ -141,6 +141,11 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
+Relation aggregate parent pages (`AggregateParentPage`):
+
+- `AggregateParentPage.trim_exact`, `filtered_page`: `[propext, Classical.choice, Quot.sound]`
+- `AggregateParentPage.planner_page`: `[propext]`
+
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):

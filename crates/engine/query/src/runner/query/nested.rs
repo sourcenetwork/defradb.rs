@@ -10,7 +10,7 @@ use web_time::Instant;
 
 use crate::error::Result;
 use crate::executor::GqlWarning;
-use crate::mapper::{Requestable, Select};
+use crate::mapper::{Limit, Requestable, Select};
 use crate::planner::index_selection::estimate_select;
 use crate::planner::Planner;
 
@@ -18,6 +18,17 @@ use super::super::fetcher::FetcherWrapper;
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 use super::nested_profile::{NestedQueryProfile, ScopedFulltextProfile};
+
+fn apply_parent_page(rows: &mut Vec<JsonValue>, page: &Limit) {
+    let start = usize::try_from(page.offset)
+        .unwrap_or(usize::MAX)
+        .min(rows.len());
+    // Trim the suffix first so draining only moves the rows on the page.
+    if let Some(limit) = page.limit.filter(|&limit| limit > 0) {
+        rows.truncate(start.saturating_add(usize::try_from(limit).unwrap_or(usize::MAX)));
+    }
+    rows.drain(..start);
+}
 
 impl QueryRunner {
     /// Execute a query with nested selections using the Planner.
@@ -91,7 +102,22 @@ impl QueryRunner {
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
         }
-        let plan_result = planner.plan_with_index_info(select)?;
+        let alias_filter = super::relation_aggregate::aggregate_alias_filter(select);
+        let deferred_page = select.limit.as_ref().filter(|page| {
+            alias_filter.is_some()
+                && select.group_by.is_none()
+                && !select.is_cursor
+                && (page.offset > 0 || page.limit.is_some_and(|limit| limit > 0))
+        });
+        let plan_result = if deferred_page.is_some() {
+            // Only the parent page waits. Child selections and aggregate targets
+            // keep their own windows, and the original select still owns the page.
+            let mut unpaged = select.clone();
+            unpaged.limit = None;
+            planner.plan_with_index_info(&unpaged)?
+        } else {
+            planner.plan_with_index_info(select)?
+        };
         profile.plan_build_elapsed = plan_build_start.elapsed();
         warnings.extend(plan_result.warnings);
         let mut plan = plan_result.plan;
@@ -165,12 +191,16 @@ impl QueryRunner {
         // Post-process relation-based aggregates
         // For aggregates like _count(books: {}), compute the value from joined data
         let relation_aggregate_start = Instant::now();
-        let results = self.compute_relation_aggregates(
+        let mut results = self.compute_relation_aggregates(
             results,
             select,
             &aggregate_internal_keys,
             &float32_targets,
+            alias_filter,
         )?;
+        if let Some(page) = deferred_page {
+            apply_parent_page(&mut results, page);
+        }
         profile.relation_aggregate_elapsed = relation_aggregate_start.elapsed();
 
         // For nested relation-local BM25, score the already-joined relation scope instead of

@@ -473,6 +473,13 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 
 `averageRating: AVG(published: {field: rating})` (and MIN, MAX, SUM) returns the per-author aggregate (AVG 4.7 for 4.9 and 4.5; MIN 4.5; MAX 4.9; SUM 9.4), and the alias can filter authors (`filter: {_alias: {totalRating: {_gt: 5}}}`) or order them (`order: {_alias: {totalRating: DESC}}`).
 
+# `defra.query.one_to_many.aggregate.parent-page`: Page parents that match a relation aggregate
+
+- **Parents:** ["go.query.one_to_many.aggregate"]
+- **Scenarios:** ["query::one_to_many::aggregate_parent_page::pages_count_matching_parents", "query::one_to_many::aggregate_parent_page::pages_follow_aggregate_order", "query::one_to_many::aggregate_parent_page::paging_preserves_alias_validation"]
+
+For a non-grouped query filtered on a relation aggregate through `_alias`, `offset` skips matching parents in the requested order and `limit` takes at most that many of the remaining parents. An omitted or zero limit takes all remaining matches. An exhausted page returns `[]` without an error. With authors A, B and C publishing one, two and three books, `publishedCount: COUNT(published: {})` filtered by `_gt: 1` gives B then C in ascending name order, one on each page of size one, even if `published(limit: 1)` displays just one book. Ordering those matches by `publishedCount` descending gives C first. Filtering on an unselected `missing` alias still fails with `field or alias not found. Name: missing`.
+
 # `go.query.one_to_many.aggregate.sum-ordered-paging`: SUM with order, limit, offset and parent filters
 
 - **Parents:** ["go.query.one_to_many.aggregate"]
