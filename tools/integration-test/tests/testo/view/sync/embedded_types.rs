@@ -7,7 +7,7 @@
 
 use integration_test::actions::{
     AddCollection, AddDoc, AddView, ConnectPeers, NewNode, ReceiveView, Request, ViewBuildStatus,
-    WaitForViewBuild,
+    ViewGrouping, ViewSyncRefusal, WaitForViewBuild,
 };
 use integration_test::scenario::{captures, m, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -207,7 +207,7 @@ fn author_view_types(node: &str) -> [Request; 2] {
 }
 
 /// `AuthorView` is grouped by its root document, so it does not sync: db1's
-/// switch to it stays unfinished and its queries return nothing, while its
+/// switch to it stays unfinished, listed with why, and its queries return nothing, while its
 /// types resolve as on db0.
 #[test]
 #[mantra_macros::req_test("defra.view.sync.view_only")]
@@ -215,7 +215,11 @@ fn author_view_types(node: &str) -> [Request; 2] {
 #[mantra_macros::req_test("defra.view.sync.view_only.embedded_types")]
 #[mantra_macros::req_test("defra.view.sync.view_only.list_fields")]
 #[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+#[mantra_macros::req_test("defra.view.sync.view_only.switch_status")]
 fn a_view_only_peer_resolves_a_view_embedding_a_related_collection_it_lacks() {
+    let refusal = ViewSyncRefusal::Scope {
+        grouping: ViewGrouping::RootDocument,
+    };
     let [db0_author, db0_book] = author_view_types("db0");
     let [db1_author, db1_book] = author_view_types("db1");
     TestCase {
@@ -284,6 +288,7 @@ fn a_view_only_peer_resolves_a_view_embedding_a_related_collection_it_lacks() {
                 collection_id: Text::reference("cid"),
                 subject: Some(Text::reference("cid")),
                 status: ViewBuildStatus::InProgress,
+                reason: Some(refusal.text("AuthorView")),
                 pending: Some(0),
                 common: on("db1"),
                 ..Default::default()

@@ -19,7 +19,8 @@ pub(super) fn build_collection_type(
 ) -> Object {
     let mut obj = Object::new(&collection.name);
     let coll_name = &collection.name;
-    let is_view = collection.query.is_some();
+    // A view-only peer holds a view's embedded types without the view's query.
+    let is_view = collection.query.is_some() || collection.is_embedded_only;
 
     // We'll collect fields as Field objects (not just name+type) so we can add args
     let mut named_fields: Vec<(String, Field)> = Vec::new();
