@@ -178,12 +178,13 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
         Ok(())
     }
 
+    /// Logs at warn level, with its refusal text, each view among
     /// `collections`, the node's every collection a replicator set with no
-    /// collections takes, without the views this node will not sync: each
-    /// one left out is logged at warn level with its refusal text
+    /// collections takes, that this node will not sync yet: the replicator
+    /// keeps it, and the send check holds back its pushes until it syncs
     /// (`defra.view.sync.eligibility.every_collection`).
-    async fn without_unsyncable_views(&self, collections: Vec<String>) -> P2PResult<Vec<String>> {
-        Ok(collections)
+    async fn warn_unsyncable_views(&self, _collections: &[String]) -> P2PResult<()> {
+        Ok(())
     }
 
     /// Refuses a `SyncDocuments` naming a view this node will not sync, with
@@ -702,21 +703,20 @@ impl TransportDocPusher for DbTransportDocPusher {
         Ok(())
     }
 
-    async fn without_unsyncable_views(&self, collections: Vec<String>) -> P2PResult<Vec<String>> {
-        let mut kept = Vec::with_capacity(collections.len());
+    async fn warn_unsyncable_views(&self, collections: &[String]) -> P2PResult<()> {
         for collection in collections {
-            match self.db.view_sync_refusal(&collection).await {
+            match self.db.view_sync_refusal(collection).await {
                 Ok(Some(refusal)) if refusal.refuses_add() => {
                     tracing::warn!(
                         collection = %collection,
-                        "{refusal}; a replicator for every collection leaves it out"
+                        "{refusal}; a replicator for every collection keeps it, and pushes it once it syncs"
                     );
                 }
-                Ok(_) => kept.push(collection),
+                Ok(_) => {}
                 Err(error) => return Err(P2PError::internal(error.to_string())),
             }
         }
-        Ok(kept)
+        Ok(())
     }
 
     async fn refuse_unsyncable_view_pull(&self, collection: &str) -> P2PResult<()> {
