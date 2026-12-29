@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use defra_core::view_block::check_output_depth;
 use query::{DocFetcher, QueryRunner};
 use rapidhash::RapidHashSet;
 use schema::CollectionVersion;
@@ -27,10 +28,17 @@ where
     F: DocFetcher + 'static,
 {
     let rows = run(fetcher, view, collections, registered, lenses, false).await?;
-    rows.iter()
-        .map(serde_json::to_vec)
-        .collect::<serde_json::Result<_>>()
-        .map_err(Error::SerializeItem)
+    rows.iter().map(output_bytes).collect()
+}
+
+/// The bytes a build carries one output document as. An output nested too
+/// deep to be stored is refused here, while it is still a value: the JSON
+/// parser that reads the bytes back has a limit of its own, and its error
+/// names neither the view's depth nor the limit
+/// (`defra.view.settings.storage.nesting`).
+fn output_bytes(output: &Value) -> Result<Vec<u8>> {
+    check_output_depth(output)?;
+    serde_json::to_vec(output).map_err(Error::SerializeItem)
 }
 
 /// Runs `view`'s query as [`run_view_query`] does, and returns each output
@@ -65,7 +73,7 @@ where
                 })
                 .collect();
             let source = source.ok_or_else(|| Error::OutputWithoutSource(view.name.clone()))?;
-            let bytes = serde_json::to_vec(&Value::Object(output)).map_err(Error::SerializeItem)?;
+            let bytes = output_bytes(&Value::Object(output))?;
             Ok((source, bytes))
         })
         .collect()
