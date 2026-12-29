@@ -141,6 +141,12 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
+SDL relation index keys (`SdlRelationIndex`):
+
+- `aliases`, `no_local_key`: *(no axioms)*
+- `next_component`, `leading`, `later`: `[propext]`
+- `explicit_position`, `implicit_position`: `[propext, Quot.sound]`
+
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):

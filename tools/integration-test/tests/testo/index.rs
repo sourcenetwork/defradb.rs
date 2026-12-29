@@ -87,6 +87,7 @@ mod query_with_unique_index_only_filter;
 mod range_filter;
 mod remove_indexed_field;
 mod resume_after_open;
+mod sdl_relation;
 mod status;
 mod unique_refusal_code;
 mod unique_writer;

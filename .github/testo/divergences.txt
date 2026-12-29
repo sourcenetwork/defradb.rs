@@ -125,6 +125,18 @@ testo mutation::add::field_kinds::one_to_one_to_one::with_txn::transactional_cre
 testo txn::unique_filter_read::a_nil_writers_unique_filter_read_does_not_fail_the_commit
 testo txn::unique_filter_read::a_unique_eq_filter_read_does_not_fail_the_commit
 testo txn::unique_filter_read::a_unique_in_filter_read_does_not_fail_the_commit
+# Go prepends `_authorID` descending to `by_publisher` despite the explicit ascending `_authorID` in second position.
+# Rust respects the written order without adding a duplicate.
+testo index::sdl_relation::includes_keep_order_directions_and_explicit_keys
+# Go refuses the list with "the given field does not exist. Name: _booksID"; Rust never invents an ID for a list.
+testo index::sdl_relation::only_local_keys_cover_one_to_one_indexes
+# Go rejects Rust's type-level spelling with 'Unknown argument "fields" on directive "@index".'
+testo index::sdl_relation::relation_id_lookups_match_a_scan_across_restart
+# Go refuses `boss: Self` with "no type found for given name. Field: boss, Kind: Self"; Rust resolves it like `boss: Staff`.
+testo index::sdl_relation::self_and_named_relations_list_their_local_keys
+# Go reports "making a new index on a non-existing property. Field: missing". Rust names the enclosing type too,
+# using the same "@index on type Book references unknown field 'missing'" diagnostic as a type directive.
+testo index::sdl_relation::unknown_included_fields_are_refused
 # Rust refuses a second unnamed index on the same field (#3320); Go creates it as `User_name_ASC_2`.
 testo index::new_duplicate::index_new_same_generated_index_twice_is_refused
 # Rust refuses an index that repeats a listed one under another name (#3320); Go creates the copy.

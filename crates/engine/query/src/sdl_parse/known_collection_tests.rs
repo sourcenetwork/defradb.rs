@@ -144,14 +144,24 @@ fn an_array_relation_to_a_known_collection() {
 
 #[test]
 fn an_indexed_relation_to_a_known_collection_indexes_its_id_field() {
-    assert_same_as_one_sdl(&[AUTHOR, "type Book { title: String author: Author @index }"]);
-    let apart = one_at_a_time(&[AUTHOR, "type Book { title: String author: Author @index }"]);
-    let indexed: Vec<&str> = named(&apart, "Book")
-        .indexes
-        .iter()
-        .flat_map(|index| index.fields.iter().map(|field| field.name.as_str()))
-        .collect();
-    assert_eq!(indexed, ["_authorID"]);
+    for book in [
+        "type Book { title: String author: Author @index }",
+        r#"type Book @index(fields: ["author"]) { title: String author: Author }"#,
+        r#"type Book @index(fields: ["_authorID"]) { title: String author: Author }"#,
+        r#"type Book { title: String author: Author @index(includes: ["author"]) }"#,
+        r#"type Book { title: String author: Author @index(includes: ["_authorID"]) }"#,
+    ] {
+        assert_same_as_one_sdl(&[AUTHOR, book]);
+        let apart = one_at_a_time(&[AUTHOR, book]);
+        let [index] = named(&apart, "Book").indexes.as_slice() else {
+            panic!("expected one index for {book}");
+        };
+        assert_eq!(index.name, "Book__authorID_ASC");
+        let [field] = index.fields.as_slice() else {
+            panic!("expected one component for {book}");
+        };
+        assert_eq!(field.name, "_authorID");
+    }
 }
 
 #[test]
