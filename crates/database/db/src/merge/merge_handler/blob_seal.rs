@@ -20,7 +20,7 @@ pub(super) async fn record_named(
         crate::docid::map::set_list_named(&systemstore, &root, cid)
             .await
             .map_err(MergeError::Database)?;
-        crate::docid::map::set_value_list(&systemstore, &value.id(), &root)
+        crate::docid::map::set_value_list(&systemstore, &value)
             .await
             .map_err(MergeError::Database)?;
     }

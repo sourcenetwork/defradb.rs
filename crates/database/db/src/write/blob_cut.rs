@@ -183,6 +183,17 @@ async fn cut_fields(
                     (BlobBody::Pieces(cut.root), Some(cut))
                 }
             }
+            BlobBody::Pieces(root)
+                if sealed.contains(&field.name)
+                    && doc
+                        .claims()
+                        .iter()
+                        .any(|claim| claim.root == *root && claim.held.is_some()) =>
+            {
+                return Err(query::error::QueryError::BlobClaimNotLocal {
+                    hash: id.to_cid().to_string(),
+                });
+            }
             BlobBody::Pieces(root) if sealed.contains(&field.name) => {
                 let bytes = if doc.cut_roots().contains(root) {
                     query::fetcher::read_blob_bytes(
@@ -566,9 +577,7 @@ pub(crate) async fn record_values(
     }
     for name in doc.field_names() {
         if let Some(NormalValue::Blob(blob)) = doc.get(name) {
-            if let Some(root) = blob.pieces_root() {
-                crate::docid::map::set_value_list(systemstore, &blob.id(), &root).await?;
-            }
+            crate::docid::map::set_value_list(systemstore, blob).await?;
         }
     }
     Ok(())

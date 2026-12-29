@@ -280,6 +280,9 @@ pub enum QueryError {
     #[error("value not held by this writer. Hash: {hash}")]
     BlobNotHeld { hash: String },
 
+    #[error("cannot claim a value stored differently whose pieces are not local. Hash: {hash}")]
+    BlobClaimNotLocal { hash: String },
+
     #[error("reading bytes from pieces failed. Field: {field}: {source}")]
     BlobPieceRead {
         field: String,
@@ -651,6 +654,7 @@ impl QueryError {
             | Self::BlobBytesInPieces { .. }
             | Self::BlobNotLocal { .. }
             | Self::BlobNotHeld { .. }
+            | Self::BlobClaimNotLocal { .. }
             | Self::BlobPieceRead { .. }
             | Self::BlobCut(_)
             | Self::AcpRegistrationCheckFailed { .. }

@@ -120,6 +120,49 @@ impl BlobFetch {
     }
 }
 
+/// Asks which of `holders`, documents that hold one Blob value, the writer may read.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlobHolders {
+    /// Whom the write acts as, and whether node access control lets it bypass
+    /// the policies.
+    pub identity: Option<String>,
+    pub dac_bypass: bool,
+    pub holders: Vec<BlobHolder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlobHolder {
+    pub collection_id: String,
+    pub doc_id: String,
+}
+
+impl BlobHolders {
+    pub fn request(&self) -> crate::prepared::PreparedInputRequest {
+        crate::prepared::PreparedInputRequest::new(
+            crate::prepared::PreparedInputKind::BlobReadable,
+            serde_json::to_vec(self).expect("Blob holders are serializable"),
+        )
+    }
+
+    pub fn from_request(request: &crate::prepared::PreparedInputRequest) -> Result<Self> {
+        serde_json::from_slice(request.exact_request()).map_err(|error| {
+            crate::error::QueryError::execution(format!("invalid Blob holders request: {error}"))
+        })
+    }
+
+    /// The answer: the place of the first holder the writer may read.
+    pub fn answer(readable: Option<usize>) -> Result<Arc<[u8]>> {
+        serde_json::to_vec(&readable)
+            .map(Arc::from)
+            .map_err(|error| crate::error::QueryError::execution(error.to_string()))
+    }
+
+    pub fn readable(answer: &[u8]) -> Result<Option<usize>> {
+        serde_json::from_slice(answer)
+            .map_err(|error| crate::error::QueryError::execution(error.to_string()))
+    }
+}
+
 /// How a [`BlobFetch`] ended.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BlobFetched {

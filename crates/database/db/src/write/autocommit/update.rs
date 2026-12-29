@@ -161,6 +161,7 @@ impl AutoCommitMutator {
             &mut doc,
             context,
             Some(&modified_fields),
+            self.prepared_inputs.as_ref(),
         )
         .await?;
         let sealed = crate::write::blob_cut::sealed_on_stored_update(
@@ -425,6 +426,9 @@ impl AutoCommitMutator {
         }
         for hold in attempt.input.cut_holds() {
             current_doc.hold_cut(hold.clone());
+        }
+        for claim in attempt.input.claims() {
+            current_doc.record_claim(claim.clone());
         }
         let has_cut_pieces = modified_fields.iter().any(|field| {
             matches!(

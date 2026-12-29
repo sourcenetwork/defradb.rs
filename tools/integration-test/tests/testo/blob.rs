@@ -1,3 +1,4 @@
+mod claim;
 mod cutter;
 mod declare;
 mod default_value;

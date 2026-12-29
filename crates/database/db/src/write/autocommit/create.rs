@@ -204,9 +204,15 @@ impl AutoCommitMutator {
         }
         // The numbers the creates below take.
         let first = self.creates.load(std::sync::atomic::Ordering::Relaxed);
+        crate::write::blob_claim::claim_each(
+            &self.db,
+            &collection,
+            &mut prepared,
+            context,
+            self.prepared_inputs.as_ref(),
+        )
+        .await?;
         for (ordinal, doc) in (first..).zip(&mut prepared) {
-            crate::write::blob_claim::claim_blobs(&self.db, &collection, doc, context, None)
-                .await?;
             let sealed = crate::write::blob_cut::sealed_on_create(&collection, doc, context);
             let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), ordinal);
             crate::write::blob_cut::cut_blobs(&self.db, &collection, doc, &sealed, seals, None)

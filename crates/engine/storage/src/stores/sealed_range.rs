@@ -13,6 +13,11 @@ use crate::stores::piece_store::{PieceError, PieceStore};
 /// The bytes a sealed value grows by: its 12-byte nonce and 16-byte tag.
 const OVERHEAD: u64 = 28;
 
+/// How many plain bytes `stored` sealed bytes hold.
+pub fn plain_len(stored: u64) -> Option<u64> {
+    stored.checked_sub(OVERHEAD)
+}
+
 /// The stored bytes [`read_sealed`] reads for `len` plain bytes from `offset`, of a
 /// value of `stored` stored bytes.
 pub fn sealed_ranges(offset: u64, len: u64, stored: u64) -> Vec<Range<u64>> {

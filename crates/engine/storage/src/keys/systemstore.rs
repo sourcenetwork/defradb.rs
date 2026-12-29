@@ -828,7 +828,7 @@ impl PieceHeldKey {
 /// Structure: `/blob/hold/[PieceCID | ListRootCID]/[Writer]`  →  (empty)
 /// Structure: `/blob/in/[PieceCID]/[ListRootCID]`  →  (empty)
 /// Structure: `/blob/named/[ListRootCID]/[FieldBlockCID]`  →  (empty)
-/// Structure: `/blob/value/[ValueHashCID]/[ListRootCID]`  →  (empty)
+/// Structure: `/blob/value/[ValueHashCID]/[ListRootCID]`  →  seal reference, or (empty)
 pub struct PieceUseKey;
 
 impl PieceUseKey {

@@ -93,6 +93,23 @@ pub struct Document {
     /// What keeps the pieces of `cut_roots` from a sweep until a version names them.
     #[serde(skip)]
     cut_holds: Vec<Arc<dyn CutHold>>,
+
+    /// The Blob values this write took from another document.
+    #[serde(skip)]
+    claims: Vec<BlobClaim>,
+}
+
+/// A Blob value a write took from a document its writer may read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobClaim {
+    /// The field of the written document.
+    pub field: String,
+    pub value: defra_core::ValueId,
+    /// The document the value was taken from, and the list it has there.
+    pub doc_id: String,
+    pub root: defra_core::ListRoot,
+    /// The pieces the node holds, when some are missing here.
+    pub held: Option<Vec<defra_core::PieceHash>>,
 }
 
 impl Document {
@@ -126,6 +143,17 @@ impl Document {
         &self.cut_holds
     }
 
+    /// Remember where this write took a value from: the commit asks again
+    /// whether it still may.
+    pub fn record_claim(&mut self, claim: BlobClaim) {
+        self.claims.retain(|known| known.field != claim.field);
+        self.claims.push(claim);
+    }
+
+    pub fn claims(&self) -> &[BlobClaim] {
+        &self.claims
+    }
+
     /// The roots of every Blob list this write cut.
     pub fn cut_roots(&self) -> &[defra_core::ListRoot] {
         &self.cut_roots
@@ -151,6 +179,7 @@ impl Document {
             unread_fields: 0,
             cut_roots: Vec::new(),
             cut_holds: Vec::new(),
+            claims: Vec::new(),
         }
     }
 

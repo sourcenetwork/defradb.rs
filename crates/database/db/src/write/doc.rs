@@ -387,8 +387,15 @@ impl DocMutator for DbDocMutator {
 
         let inputs = Some(&self.prepared_inputs);
         pipeline::embed(&self.db, &collection, &mut doc, inputs).await?;
-        crate::write::blob_claim::claim_blobs(&self.db, &collection, &mut doc, context, None)
-            .await?;
+        crate::write::blob_claim::claim_blobs(
+            &self.db,
+            &collection,
+            &mut doc,
+            context,
+            None,
+            Some(&self.prepared_inputs),
+        )
+        .await?;
         let sealed = crate::write::blob_cut::sealed_on_create(&collection, &doc, context);
         let seals = crate::write::blob_cut::Seals::of(Some(&self.prepared_inputs), ordinal);
         crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals, None)
@@ -606,6 +613,7 @@ impl DocMutator for DbDocMutator {
             &mut doc,
             context,
             Some(&modified_fields),
+            Some(&self.prepared_inputs),
         )
         .await?;
         let sealed = crate::write::blob_cut::sealed_on_update(

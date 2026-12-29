@@ -22,6 +22,7 @@
 
 mod arrivals;
 pub(crate) mod atomic;
+mod blob_readable;
 mod chunk_access;
 mod commits;
 mod commits_height;

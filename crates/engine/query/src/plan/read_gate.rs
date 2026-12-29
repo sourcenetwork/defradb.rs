@@ -46,7 +46,7 @@ impl ReadGate {
     }
 
     /// Whether the reader may read `doc_id`.
-    async fn allows(&self, doc_id: &str) -> Result<bool> {
+    pub(crate) async fn allows(&self, doc_id: &str) -> Result<bool> {
         let allowed = match &self.acp {
             Some(acp) => acp.allows(doc_id).await?,
             None => true,

@@ -14,8 +14,10 @@
 \* not read when it was stored (OnlyReadable), or names a value that is gone
 \* (ClaimedIsStored). What must happen: the writer gets an answer (Answered).
 \*
-\* Code it models: crates/database/db/src/write/blob_claim.rs claim_blobs, and
-\* crates/database/db/src/write/piece_sweep.rs DB::sweep_list.
+\* Code it models: crates/database/db/src/write/blob_source.rs find (Check) and
+\* confirm (Commit), and crates/database/db/src/write/piece_sweep.rs
+\* DB::sweep_list (Sweep). The code also keeps a sweep from the value while it
+\* copies it. The model leaves that out: the two promises hold without it.
 
 \* The guards. Each RED configuration turns one off.
 CONSTANTS
@@ -59,11 +61,11 @@ Changed ==
   \/ ValidateSource /\ ~source
 
 \* The writer's document is stored and names the value from now on. When what
-\* the check read has changed, the engine refuses and the check runs again.
+\* the check read has changed, the writer is refused and stores nothing.
 Commit ==
   /\ phase = "checked"
   /\ IF Changed
-       THEN phase' = "start" /\ UNCHANGED fair
+       THEN phase' = "refused" /\ UNCHANGED fair
        ELSE phase' = "claimed" /\ fair' = allowed
   /\ UNCHANGED <<allowed, source, stored, sawRight>>
 
@@ -96,6 +98,6 @@ OnlyReadable == phase = "claimed" => fair
 \* The value the writer's document names is stored.
 ClaimedIsStored == phase = "claimed" => stored
 
-\* The writer gets an answer in the end, however often the check runs again.
+\* The writer gets an answer in the end.
 Answered == <>(phase \in {"claimed", "refused"})
 =============================================================================

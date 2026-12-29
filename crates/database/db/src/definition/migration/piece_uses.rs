@@ -99,7 +99,7 @@ async fn name_blocks(txn: &DbTxn, root: ListRoot, doc_id: &str) -> Result<()> {
         if may_name(&block, root) {
             set_list_named(&systemstore, &root, &cid).await?;
             if let Some(value) = named_value(&block, root) {
-                set_value_list(&systemstore, &value.id(), &root).await?;
+                set_value_list(&systemstore, &value).await?;
             }
         }
         for parent in block.heads.into_iter().flatten() {

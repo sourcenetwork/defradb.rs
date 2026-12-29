@@ -1,13 +1,15 @@
 use std::sync::Arc;
 
 use chrono::{FixedOffset, Utc};
+use document::Document;
 use identity::Did;
 use rapidhash::{HashMapExt, RapidHashMap};
+use schema::CollectionVersion;
 
 use crate::error::{QueryError, Result};
 use crate::executor::QueryRequest;
 use crate::mapper::MutationType;
-use crate::prepared::{PreparedMutation, PreparedMutations};
+use crate::prepared::{PreparedInputMemo, PreparedMutation, PreparedMutations};
 use crate::query_parse::{validate_operation, ParsedOperation};
 
 use super::{DocFetcher, QueryRunner};
@@ -366,8 +368,7 @@ impl QueryRunner {
                     }
                 }
                 entry.creates.extend(
-                    mutator
-                        .prepare_creates_as(&context, &mutation.collection_name, docs)
+                    this.prepare_creates(&context, &prepared.inputs, collection, docs)
                         .await?,
                 );
             } else {
@@ -420,9 +421,8 @@ impl QueryRunner {
                         let doc = input
                             .to_create_input()
                             .to_document_with_schema_and_time(collection, Some(request_time))?;
-                        entry.creates.push(
-                            mutator
-                                .prepare_write_as(&context, &mutation.collection_name, doc, None)
+                        entry.creates.extend(
+                            this.prepare_creates(&context, &prepared.inputs, collection, vec![doc])
                                 .await?,
                         );
                     }
@@ -542,5 +542,40 @@ impl QueryRunner {
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let prepared = Arc::new(prepared);
         Ok(Some(prepared))
+    }
+
+    /// `docs` prepared for creation. A signed create names its Blob values
+    /// before the first attempt, so what that asks is answered here.
+    async fn prepare_creates(
+        &self,
+        context: &defra_core::RequestContext,
+        inputs: &PreparedInputMemo,
+        collection: &CollectionVersion,
+        docs: Vec<Document>,
+    ) -> Result<Vec<Document>> {
+        let mutator = self
+            .mutator
+            .as_ref()
+            .ok_or_else(|| QueryError::execution("preparation has no document mutator"))?;
+        if !collection.fields.iter().any(|field| field.kind.is_blob()) {
+            return mutator
+                .prepare_creates_as(context, &collection.name, docs)
+                .await;
+        }
+        let mutator = mutator
+            .with_prepared_inputs(inputs.clone())
+            .unwrap_or_else(|| mutator.clone());
+        loop {
+            let prepared = mutator
+                .prepare_creates_as(context, &collection.name, docs.clone())
+                .await;
+            let request = match prepared {
+                Err(QueryError::NeedsInput(request)) => request,
+                other => return other,
+            };
+            inputs
+                .answer_wave(&request, |wave| self.resolve_wave(inputs, wave))
+                .await?;
+        }
     }
 }
