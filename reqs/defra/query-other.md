@@ -432,6 +432,15 @@ A relation query returns the same matching documents when the child foreign key 
 
 A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8}}})`, also via an alias `{_alias: {books: {...}}}`) keeps authors with at least one matching book but still renders all their books; a filter on the child selection (`published(filter: ...)`) narrows only the rendered list, and two aliased children with different filters are independent. Relation conditions nest in `_and`, `_or` and `_not` (e.g. `_and: [{_not: {published: {rating: {_gt: 4.8}}}}, {_not: {published: {rating: {_lt: 4.8}}}}]` returns only the author whose only book is rated 4.8) and accept `_like` / `_ilike`.
 
+# `defra.query.one_to_many.filter.root-projection`: Root matches do not depend on nested output fields
+
+- **Parents:** ["go.query.one_to_many.filter"]
+- **Scenarios:** ["query::one_to_many::with_root_filter_projection::matching_post_first", "query::one_to_many::with_root_filter_projection::matching_post_last", "query::one_to_many::with_root_filter_projection::aliased_title", "query::one_to_many::with_root_filter_projection::an_id_named_title_does_not_replace_the_filter_input", "query::one_to_many::with_root_filter_projection::nested_author_name"]
+
+If A wrote `x` and `y` and B wrote `z`, `posts(filter: {author: {posts: {title: {_eq: "x"}}}})` returns `x` and `y` in either insertion order. Omitting `author`, selecting nested titles, aliasing them, or requesting only nested IDs gives the same root matches. Each selected list still contains both of A's posts, with only the requested keys. In the reverse direction, `users` filtered by `posts.author.name` can return the author's ID without exposing the name.
+
+With `author { posts { title: _docID } }`, the predicate still compares the stored title with `x`. Each nested `title` in the response contains the requested document ID, not the stored title.
+
 # `go.query.one_to_many.child-docid`: Selecting children by docID
 
 - **Parents:** ["go.query.one_to_many"]

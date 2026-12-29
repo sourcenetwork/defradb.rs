@@ -149,6 +149,9 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
+Root relation predicates (`RootFilterProjection`): `membership`, `public_keys`,
+`change_projection` and `missing_key_loses_match` use `[propext, Quot.sound]`.
+
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):

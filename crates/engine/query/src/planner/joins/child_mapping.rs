@@ -2,7 +2,7 @@
 
 use schema::CollectionVersion;
 
-use crate::document::DocumentMapping;
+use crate::document::{DocumentMapping, ROOT_FILTER_ALIAS};
 use crate::mapper::{Filter, Requestable, Select};
 
 /// Enrich child_scan_mapping with fields needed by aggregates that target this relation.
@@ -159,6 +159,40 @@ pub(super) fn enrich_child_scan_mapping_from_order_by(
             }
         }
     }
+}
+
+/// Follow one selected hop without pushing the root predicate into the child.
+/// The evaluator reads schema keys, even when the selection uses an alias.
+pub(super) fn retain_root_filter_inputs<'a>(
+    mapping: &mut DocumentMapping,
+    conditions: &[&'a super::RootConditions],
+    relation: &str,
+) -> Vec<&'a super::RootConditions> {
+    let mut children = Vec::new();
+    for branch in conditions {
+        Filter::visit_fields(branch, &mut |name, value| {
+            if name == relation {
+                if let Some(child) = value.as_object() {
+                    children.push(child);
+                }
+            }
+        });
+    }
+    for child in &children {
+        Filter::visit_fields(child, &mut |key, _| {
+            if let Some(index) = mapping.first_index_of_name(key) {
+                if let Some(visible) = mapping.render_keys.iter_mut().find(|rk| rk.key == *key) {
+                    if visible.index == index {
+                        return;
+                    }
+                    // In `title: _docID`, compare the real title but return the ID.
+                    visible.key.insert_str(0, ROOT_FILTER_ALIAS);
+                }
+                mapping.add_render_key(index, key);
+            }
+        });
+    }
+    children
 }
 
 /// Multi-level filter paths starting with this relation, with the leading segment stripped.

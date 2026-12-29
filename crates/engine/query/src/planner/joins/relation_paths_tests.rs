@@ -244,6 +244,34 @@ fn json_sub_path_filter_through_relation_plans() {
 }
 
 #[test]
+fn inherited_title_does_not_bypass_unknown_child_field_validation() {
+    workers::block_on(async {
+        let planner = Planner::new(vec![users(), posts()]);
+        let nested = Select::new("posts")
+            .with_field_name("posts")
+            .with_field(Field::new("_docID"))
+            .with_filter(filter(json!({"unknownTitle": {"_eq": "x"}})));
+        let author = Select::new("users")
+            .with_field_name("author")
+            .with_select(nested);
+        let select = Select::new("posts")
+            .with_field(Field::new("title"))
+            .with_select(author)
+            .with_filter(filter(
+                json!({"author": {"posts": {"title": {"_eq": "x"}}}}),
+            ));
+
+        let err = planner.plan(&select).err().unwrap();
+        assert!(matches!(
+            err,
+            QueryError::FilterFieldNotSelected { field, collection }
+                if field == "unknownTitle" && collection == "posts"
+        ));
+    })
+    .unwrap()
+}
+
+#[test]
 fn sub_selection_on_json_field_is_go_validation_error() {
     workers::block_on(async {
         let planner = Planner::new(vec![json_blob(false)]);

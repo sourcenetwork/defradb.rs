@@ -22,11 +22,19 @@ impl Filter {
     /// Get all field names referenced by this filter
     pub fn referenced_fields(&self) -> Vec<String> {
         let mut fields = Vec::new();
-        Self::collect_fields(self.conditions(), &mut fields);
+        Self::visit_fields(self.conditions(), &mut |key, _| {
+            if !fields.contains(key) {
+                fields.push(key.clone());
+            }
+        });
         fields
     }
 
-    fn collect_fields(conditions: &Map<String, JsonValue>, fields: &mut Vec<String>) {
+    /// Visit every field at this level, including repeated references in logical branches.
+    pub(crate) fn visit_fields<'a>(
+        conditions: &'a Map<String, JsonValue>,
+        visit: &mut impl FnMut(&'a String, &'a JsonValue),
+    ) {
         for (key, value) in conditions {
             // Skip logical operators
             if FilterOp::parse(key).is_some() {
@@ -34,20 +42,17 @@ impl Filter {
                     JsonValue::Array(arr) => {
                         for item in arr {
                             if let JsonValue::Object(obj) = item {
-                                Self::collect_fields(obj, fields);
+                                Self::visit_fields(obj, visit);
                             }
                         }
                     }
                     JsonValue::Object(obj) => {
-                        Self::collect_fields(obj, fields);
+                        Self::visit_fields(obj, visit);
                     }
                     _ => {}
                 }
             } else {
-                // This is a field name
-                if !fields.contains(key) {
-                    fields.push(key.clone());
-                }
+                visit(key, value);
             }
         }
     }
