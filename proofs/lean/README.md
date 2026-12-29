@@ -149,6 +149,11 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
+Patched self-relations (`PatchedSelfLink`): `patch` and `many` depend only on `propext`,
+`sibling` uses no axioms and `duplicate` uses `propext` and `Quot.sound`.
+A local link reads the patched opposite. A sibling keeps its own definition, and only
+a singular opposite on a primary link calls for uniqueness.
+
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):
