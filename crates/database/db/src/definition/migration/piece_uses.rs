@@ -15,7 +15,8 @@ use crate::error::{Error, Result};
 use crate::txn::DbTxn;
 use crate::write::piece_sweep::cid_of;
 
-const PIECE_USES_MARKER: &[u8] = b"/migration/piece-uses/v1";
+/// `v1` databases have no `/blob/value/` records, so they do the work again.
+const PIECE_USES_MARKER: &[u8] = b"/migration/piece-uses/v2";
 
 impl DB {
     /// Record what uses every stored Blob value, once.

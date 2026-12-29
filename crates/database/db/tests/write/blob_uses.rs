@@ -14,7 +14,10 @@ use super::blob_sweep::{
     bytes, create, inline, prune, read, recording, replace, sweep, SDL, WHOLE_VALUE,
 };
 
-const MARKER: &[u8] = b"s/migration/piece-uses/v1";
+const MARKER: &[u8] = b"s/migration/piece-uses/v2";
+/// What a build that kept no records by hash left behind.
+const EARLIER: &[u8] = b"s/migration/piece-uses/v1";
+const VALUE: &[u8] = b"s/blob/value/";
 
 async fn open(store: &Arc<RegolithStore>) -> Arc<DB> {
     Arc::new(DB::open_from_arc(Arc::clone(store)).await.unwrap())
@@ -43,10 +46,10 @@ async fn keys_under(store: &RegolithStore, prefix: &[u8]) -> Vec<Vec<u8>> {
     keys
 }
 
-/// Leaves the store as a build without the records would have.
-async fn forget_uses(store: &RegolithStore) {
+/// Deletes every key under `prefixes`, each of which must hold something.
+async fn forget_uses(store: &RegolithStore, prefixes: &[&[u8]]) {
     let mut keys = Vec::new();
-    for prefix in [b"s/blob/named/".as_slice(), b"s/blob/in/", MARKER] {
+    for prefix in prefixes {
         let found = keys_under(store, prefix).await;
         assert!(!found.is_empty(), "nothing under {prefix:?}");
         keys.extend(found);
@@ -66,7 +69,7 @@ fn values_stored_without_records_stay_until_their_versions_go() {
         let id = create(&db, inline(&bytes(1))).await;
         replace(&db, &id, &bytes(2)).await;
         drop(db);
-        forget_uses(&store).await;
+        forget_uses(&store, &[b"s/blob/named/", b"s/blob/in/", MARKER]).await;
 
         let db = open(&store).await;
         assert_eq!(sweep(&db).await.removed, 0, "both versions are kept");
@@ -94,10 +97,32 @@ fn an_encrypted_value_stored_without_records_stays() {
             .await
             .unwrap();
         drop(db);
-        forget_uses(&store).await;
+        forget_uses(&store, &[b"s/blob/named/", b"s/blob/in/", MARKER]).await;
 
         let db = open(&store).await;
         assert_eq!(sweep(&db).await.removed, 0);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.gc.upgrade")]
+fn a_value_an_earlier_build_recorded_can_be_named_after_the_upgrade() {
+    workers::block_on(async {
+        let (store, db) = node().await;
+        create(&db, inline(&bytes(1))).await;
+        let recorded = keys_under(&store, VALUE).await;
+        assert!(!recorded.is_empty(), "nothing under /blob/value/");
+        drop(db);
+        forget_uses(&store, &[VALUE, MARKER]).await;
+        let mut txn = store.new_txn(false).await.unwrap();
+        txn.set(EARLIER, &[]).await.unwrap();
+        txn.commit().await.unwrap();
+
+        let db = open(&store).await;
+
+        assert_eq!(keys_under(&store, VALUE).await, recorded);
+        assert_eq!(keys_under(&store, MARKER).await.len(), 1);
     })
     .unwrap();
 }
