@@ -4,8 +4,8 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddDoc, BlobGet, ConnectPeers, Kill, NewNode, Request,
-    Restart, UpdateDoc,
+    Actions, AddCollection, AddDACPolicy, AddDoc, BlobGet, ConnectPeers, Kill, NewNode, PeerInfo,
+    Request, Restart, UpdateDoc,
 };
 use integration_test::m;
 use integration_test::nodes::ProcessBinary;
@@ -440,29 +440,55 @@ fn free_port() -> u16 {
         .port()
 }
 
-#[test]
-#[mantra_macros::req_test("defra.piece.fetch.retry")]
-fn a_peer_killed_and_back_at_once_still_serves_the_rest() {
-    let value = bytes_of(LARGE);
+/// Two joined nodes whose writer is a process on a port of its own, so it can
+/// be killed and come back as the same peer. With `dials_back` it dials the
+/// reader whenever it starts.
+fn killable_writer(dials_back: bool) -> Vec<Actions> {
     let port = free_port().to_string();
-    let mut actions = subscribed_peers(Some((4, 4, 4)), false);
-    for action in &mut actions {
-        if let Actions::NewNode(node) = action {
-            if node.common.node() == WRITER {
-                *node = NewNode {
-                    start_args: ["--no-p2p=false", "--pinc-bind-port", port.as_str()]
-                        .map(Into::into)
-                        .into(),
-                    process: Some(ProcessBinary::Rust),
-                    database_dir: Some(String::new()),
-                    // It keeps its identity here, so it comes back as the same peer.
-                    keyring: true,
-                    common: on(WRITER),
-                    ..Default::default()
-                };
+    let mut start_args: Vec<Text> = ["--no-p2p=false", "--pinc-bind-port", port.as_str()]
+        .map(Into::into)
+        .into();
+    if dials_back {
+        start_args.extend(["--peers".into(), Text::reference("reader")]);
+    }
+    let mut actions = Vec::new();
+    for action in subscribed_peers(Some((4, 4, 4)), false) {
+        match action {
+            Actions::NewNode(node) if node.common.node() == WRITER => {
+                actions.push(
+                    PeerInfo {
+                        common: Common {
+                            capture: captures([("reader", "/addresses/0")]),
+                            ..on(READER)
+                        },
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                actions.push(
+                    NewNode {
+                        start_args: start_args.clone(),
+                        process: Some(ProcessBinary::Rust),
+                        database_dir: Some(String::new()),
+                        // It keeps its identity here, so it comes back as the same peer.
+                        keyring: true,
+                        common: on(WRITER),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
             }
+            action => actions.push(action),
         }
     }
+    actions
+}
+
+/// The reader reads a part, the writer is killed and started again, and the
+/// reader reads on at once.
+fn reads_on_after_a_kill(dials_back: bool) {
+    let value = bytes_of(LARGE);
+    let mut actions = killable_writer(dials_back);
     actions.extend([
         added_by_writer(&value),
         reader_sees_hash(&value),
@@ -481,4 +507,16 @@ fn a_peer_killed_and_back_at_once_still_serves_the_rest() {
         reader_gets("bytes=8192-16383", partial(&value, 8192, 16383)),
     ]);
     over_http(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.fetch.retry")]
+fn a_peer_killed_and_back_at_once_still_serves_the_rest() {
+    reads_on_after_a_kill(false);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.fetch.retry")]
+fn a_killed_peer_that_dials_back_serves_the_rest() {
+    reads_on_after_a_kill(true);
 }
