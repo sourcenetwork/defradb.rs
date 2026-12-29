@@ -355,6 +355,48 @@ impl StartProcess {
         self.logs.urls.load().len()
     }
 
+    /// Stop the process where it is, without ending it.
+    #[cfg(unix)]
+    pub fn freeze(&self) -> crate::Result<()> {
+        self.signal(libc::SIGSTOP)
+    }
+
+    /// Kill the process with SIGKILL and wait until it is gone. Another clone
+    /// of the test's state may hold it, so dropping it is not enough.
+    #[cfg(unix)]
+    pub fn kill(&self) -> crate::Result<()> {
+        self.signal(libc::SIGKILL)?;
+        // SAFETY: `siginfo_t` is plain data, valid when zeroed.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // WNOWAIT leaves the exit status for the child's own wait on drop.
+        let flags = libc::WEXITED | libc::WNOWAIT;
+        // SAFETY: `info` outlives the call, and the ID is this process's child.
+        match unsafe { libc::waitid(libc::P_PID, self.child.id(), &mut info, flags) } {
+            0 => Ok(()),
+            _ => Err(StartError::Setup(std::io::Error::last_os_error()).into()),
+        }
+    }
+
+    #[cfg(unix)]
+    fn signal(&self, signal: libc::c_int) -> crate::Result<()> {
+        // SAFETY: kill(2) takes no pointers, and the child is not reaped
+        // before it is dropped, so its ID is still its own.
+        match unsafe { libc::kill(self.child.id() as libc::pid_t, signal) } {
+            0 => Ok(()),
+            _ => Err(StartError::Setup(std::io::Error::last_os_error()).into()),
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub fn freeze(&self) -> crate::Result<()> {
+        Err(crate::Error::operation("no SIGSTOP on this platform".to_owned()))
+    }
+
+    #[cfg(not(unix))]
+    pub fn kill(&self) -> crate::Result<()> {
+        Err(crate::Error::operation("no SIGKILL on this platform".to_owned()))
+    }
+
     /// Wait for the node to serve again after `seen` ready lines, and answer
     /// the URL it serves at.
     pub fn wait_restarted(&self, seen: usize) -> crate::Result<String> {

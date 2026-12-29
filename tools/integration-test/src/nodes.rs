@@ -294,6 +294,16 @@ pub struct Started {
 }
 
 impl Started {
+    /// Stop the process where it is, without ending it.
+    pub fn freeze(&self) -> crate::Result<()> {
+        self.node.freeze()
+    }
+
+    /// Kill the process with SIGKILL and wait until it is gone.
+    pub fn kill(&self) -> crate::Result<()> {
+        self.node.kill()
+    }
+
     /// How many times the node has said it serves HTTP.
     pub fn ready_count(&self) -> usize {
         self.node.ready_count()

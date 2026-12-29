@@ -4,8 +4,8 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddDoc, BlobGet, ConnectPeers, Kill, NewNode, PeerInfo,
-    Request, Restart, UpdateDoc,
+    Actions, AddCollection, AddDACPolicy, AddDoc, BlobGet, ConnectPeers, Kill, KillWhileReading,
+    NewNode, PeerInfo, Request, Restart, UpdateDoc,
 };
 use integration_test::m;
 use integration_test::nodes::ProcessBinary;
@@ -519,4 +519,29 @@ fn a_peer_killed_and_back_at_once_still_serves_the_rest() {
 #[mantra_macros::req_test("defra.piece.fetch.retry")]
 fn a_killed_peer_that_dials_back_serves_the_rest() {
     reads_on_after_a_kill(true);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.fetch.retry")]
+fn a_read_under_way_goes_on_when_its_killed_peer_dials_back() {
+    let value = bytes_of(LARGE);
+    let mut actions = killable_writer(true);
+    actions.extend([
+        added_by_writer(&value),
+        reader_sees_hash(&value),
+        reader_gets("bytes=0-8191", partial(&value, 0, 8191)),
+        KillWhileReading {
+            read: BlobGet {
+                doc_id: Text::reference("doc0_0"),
+                common: on(READER),
+                ..get(Some("bytes=8192-16383"), partial(&value, 8192, 16383))
+            },
+            // The transport alone takes over ten seconds to give the old link up.
+            within_millis: 5_000,
+            common: on(WRITER),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    over_http(actions);
 }

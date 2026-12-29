@@ -281,6 +281,7 @@ client_actions! {
         ObserveDocumentAccess,
         HoldCommit,
         Kill,
+        KillWhileReading,
         ReleaseCommit,
         Purge,
         WaitMergeHeld,
