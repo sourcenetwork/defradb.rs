@@ -5,9 +5,10 @@
 
 use datastore::NamespaceView;
 use prolly::Hash;
-use schema::ViewStorage;
+use schema::{CollectionVersion, ViewStorage};
 use storage::corekv::{IterOptions, Key};
 use storage::keys::view::ViewTreeRootKey;
+use storage::keys::CollectionKey;
 use storage::stores::prolly_nodes::node_key;
 
 use crate::error::{Error, Result};
@@ -49,6 +50,29 @@ pub async fn start(
         write_root(headstore, view, generation, None).await?;
     }
     Ok(())
+}
+
+/// [`start`] for a build that was asked for in an earlier transaction, under
+/// the storage `view`'s definition has now: a patch may have changed it since
+/// `view` was read. The definition is read with a validated get, so a patch
+/// that commits first aborts this transaction, and one that commits later
+/// finds the generation recorded and changes its tree itself.
+pub async fn start_active(
+    headstore: &NamespaceView,
+    systemstore: &NamespaceView,
+    view: &CollectionVersion,
+    generation: u64,
+) -> Result<()> {
+    let stored = systemstore
+        .get(&CollectionKey::new(&view.version_id).bytes())
+        .await?
+        .ok_or_else(|| Error::NoActiveVersion(view.version_id.clone()))?;
+    let stored: CollectionVersion =
+        serde_json::from_slice(&stored).map_err(|source| Error::CorruptDefinition {
+            version_id: view.version_id.clone(),
+            source,
+        })?;
+    start(headstore, view.root_id, generation, stored.view_storage).await
 }
 
 /// Removes the root key of every generation of the view `view`, so the

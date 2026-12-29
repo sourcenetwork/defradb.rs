@@ -94,7 +94,7 @@ impl crate::database::DB {
                 // A build the switch replaced has no task left to end it.
                 self.sweep_view_generations_on_commit(&txn.datastore()?)
                     .await?;
-                views::tree::start(&headstore, view.root_id, id, view.view_storage).await?;
+                views::tree::start_active(&headstore, &systemstore, view, id).await?;
             }
             SwitchStart::Joined(_) => {
                 if is_switch_record(&systemstore, &view.collection_id, &view.version_id).await? {
