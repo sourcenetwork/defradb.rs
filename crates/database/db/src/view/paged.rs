@@ -50,12 +50,22 @@ impl crate::database::DB {
             });
         }
         let builds = Arc::new(builds);
-        Box::pin(self.start_builds(context.clone(), builds.clone())).await?;
+        let built = Box::pin(self.run_builds(context, builds.clone(), actions)).await;
+        if built.is_err() {
+            Box::pin(self.fail_builds(builds)).await;
+        }
+        built
+    }
+
+    async fn run_builds(
+        self: &Arc<Self>,
+        context: Option<defra_core::RequestContext>,
+        builds: Arc<Vec<Build>>,
+        actions: Arc<Vec<ActionExecutionLease>>,
+    ) -> Result<()> {
+        Box::pin(self.start_builds(context, builds.clone())).await?;
         for build in builds.iter() {
-            if let Err(error) = Box::pin(self.fill_generation(build)).await {
-                Box::pin(self.fail_generation(build)).await;
-                return Err(error);
-            }
+            Box::pin(self.fill_generation(build)).await?;
         }
         Box::pin(self.switch_builds(builds, actions)).await
     }
@@ -208,22 +218,28 @@ impl crate::database::DB {
         output
     }
 
-    /// Ends a failed build, so the view keeps serving what it served. A
-    /// failure to record that leaves the build to be replaced by the next.
-    async fn fail_generation(self: &Arc<Self>, build: &Build) {
-        let build = build.clone();
+    /// Ends every build of a batch one of whose builds failed, since the batch
+    /// switches together or not at all: each view keeps serving what it
+    /// served, and none is left building with nothing running it
+    /// (`proofs/tla/ViewBuildBatch.tla`). A build already switched or replaced
+    /// is left as it is. A failure to record that leaves each build to be
+    /// replaced by the view's next.
+    async fn fail_builds(self: &Arc<Self>, builds: Arc<Vec<Build>>) {
         let result: Result<()> = self
             .transact_db_with_txn(move |txn| {
-                let build = build.clone();
+                let builds = builds.clone();
                 Box::pin(async move {
-                    generation::fail_build(&txn.headstore()?, build.view.root_id, build.generation)
-                        .await?;
+                    let headstore = txn.headstore()?;
+                    for build in builds.iter() {
+                        generation::fail_build(&headstore, build.view.root_id, build.generation)
+                            .await?;
+                    }
                     Ok::<_, Error>(())
                 })
             })
             .await;
         if let Err(error) = result {
-            tracing::warn!(%error, "a failed view build could not be ended");
+            tracing::warn!(%error, "the builds of a failed view build batch could not be ended");
         }
         self.sweep_view_generations();
     }
