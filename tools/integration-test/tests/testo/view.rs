@@ -19,6 +19,7 @@ mod generation {
 }
 mod settings {
     mod directives;
+    mod nesting;
     mod patches;
 }
 mod simple {
