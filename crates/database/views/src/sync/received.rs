@@ -5,7 +5,9 @@
 //! (`defra.view.sync.admission.complete`, `.invalid`,
 //! `.header_fits_view`, `.parents_once`). Nothing is stored here: a version
 //! is held in memory until its admission stores it, so one the pull fetched
-//! only in part is dropped with the pull.
+//! only in part is dropped with the pull, or as soon as the walk has passed
+//! its group: the tree names all of a group's entries together, so nothing
+//! more of it can come ([`Assembly::pass`], `proofs/lean/ViewPullWindow.lean`).
 
 use std::collections::BTreeMap;
 
@@ -13,7 +15,7 @@ use cid::Cid;
 use defra_core::block::generate_cid_from_bytes;
 use defra_core::view_block::{GroupHeader, GroupShape, GroupingId, ViewItem};
 use prolly::Difference;
-use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use rapidhash::{HashMapExt, RapidHashMap};
 use storage::keys::view::ViewPositionKey;
 
 use super::refusal::Refusal;
@@ -42,6 +44,18 @@ struct Pending {
     header: Option<(GroupHeader, Vec<u8>)>,
     items: BTreeMap<u64, (Cid, Vec<u8>)>,
     waiting: Vec<(Cid, Vec<u8>, GroupingId, u32)>,
+    /// The latest group whose entry gave something of this version.
+    group: Option<GroupingId>,
+}
+
+impl Pending {
+    fn incomplete(&self, header: Cid) -> Refusal {
+        Refusal::Incomplete {
+            header,
+            count: self.header.as_ref().map_or(0, |(header, _)| header.count),
+            sent: self.items.len() + self.waiting.len(),
+        }
+    }
 }
 
 /// The versions of one pull, under one view definition.
@@ -52,7 +66,13 @@ pub struct Assembly {
     entries: RapidHashMap<Cid, (GroupingId, u32)>,
     pending: RapidHashMap<Cid, Pending>,
     refused: RapidHashMap<Cid, Refusal>,
-    asked: RapidHashSet<Cid>,
+    /// The blocks asked for, each with the group whose entry led to it.
+    asked: RapidHashMap<Cid, GroupingId>,
+    /// The group the walk is in.
+    reached: Option<GroupingId>,
+    /// The entries of passed groups whose blocks never came: how many, and
+    /// the first.
+    unsent: Option<(Cid, usize)>,
 }
 
 impl Assembly {
@@ -65,7 +85,9 @@ impl Assembly {
             entries: RapidHashMap::new(),
             pending: RapidHashMap::new(),
             refused: RapidHashMap::new(),
-            asked: RapidHashSet::new(),
+            asked: RapidHashMap::new(),
+            reached: None,
+            unsent: None,
         }
     }
 
@@ -76,6 +98,9 @@ impl Assembly {
     pub fn entries(&mut self, differences: &[Difference]) -> Vec<Cid> {
         let mut wanted = Vec::new();
         for difference in differences {
+            if let Some((grouping_id, _)) = parse_tree_key(&difference.key) {
+                self.reached = self.reached.max(Some(grouping_id));
+            }
             let Some(value) = &difference.right else {
                 continue;
             };
@@ -86,7 +111,7 @@ impl Assembly {
                 continue;
             };
             self.entries.insert(cid, (grouping_id, index));
-            if self.asked.insert(cid) {
+            if self.asked.insert(cid, grouping_id).is_none() {
                 wanted.push(cid);
             }
         }
@@ -109,7 +134,7 @@ impl Assembly {
                 }
                 Some((grouping_id, index)) => {
                     if let Some(header) = self.item(cid, bytes, grouping_id, index) {
-                        if self.asked.insert(header) {
+                        if self.asked.insert(header, grouping_id).is_none() {
                             wanted.push(header);
                         }
                     }
@@ -118,6 +143,33 @@ impl Assembly {
             }
         }
         wanted
+    }
+
+    /// Lets go of every group before the one the walk is in, once the blocks
+    /// of its entries were asked for: a version of it that is not whole can
+    /// never become so, and is refused as incomplete.
+    pub fn pass(&mut self) {
+        let Some(reached) = self.reached else {
+            return;
+        };
+        self.asked.retain(|_, group| *group >= reached);
+        let refused = &mut self.refused;
+        let unsent = &mut self.unsent;
+        self.entries.retain(|cid, (group, _)| {
+            let kept = *group >= reached;
+            if !kept && !refused.contains_key(cid) {
+                unsent.get_or_insert((*cid, 0)).1 += 1;
+            }
+            kept
+        });
+        self.pending.retain(|cid, pending| {
+            let kept = pending.group.is_some_and(|group| group >= reached);
+            if !kept {
+                let refusal = pending.incomplete(*cid);
+                refused.entry(*cid).or_insert(refusal);
+            }
+            kept
+        });
     }
 
     /// The versions now whole, each leaving the assembly.
@@ -153,33 +205,26 @@ impl Assembly {
     /// incomplete, and the blocks its entries name that it never sent, each
     /// with why. A pull with none of them covered the peer's whole answer.
     pub fn finish(mut self) -> Vec<(Cid, Refusal)> {
-        let unsent = std::mem::take(&mut self.entries)
-            .into_keys()
-            .filter(|cid| !self.refused.contains_key(cid));
-        let (count, first) = unsent.fold((0, None), |(count, first), cid| {
-            (count + 1, first.or(Some(cid)))
-        });
-        if let Some(cid) = first {
+        for cid in std::mem::take(&mut self.entries).into_keys() {
+            if !self.refused.contains_key(&cid) {
+                self.unsent.get_or_insert((cid, 0)).1 += 1;
+            }
+        }
+        if let Some((cid, count)) = self.unsent {
             self.refused.insert(cid, Refusal::NotSent { cid, count });
         }
         for (cid, pending) in std::mem::take(&mut self.pending) {
-            let refusal = match &pending.header {
-                Some((header, _)) => Refusal::Incomplete {
-                    header: cid,
-                    count: header.count,
-                    sent: pending.items.len(),
-                },
-                None => Refusal::Incomplete {
-                    header: cid,
-                    count: 0,
-                    sent: pending.items.len() + pending.waiting.len(),
-                },
-            };
+            let refusal = pending.incomplete(cid);
             self.refused.entry(cid).or_insert(refusal);
         }
         let mut refused: Vec<(Cid, Refusal)> = self.refused.into_iter().collect();
         refused.sort_by_key(|(cid, _)| cid.to_bytes());
         refused
+    }
+
+    /// How many versions are held that are not whole.
+    pub fn held(&self) -> usize {
+        self.pending.len()
     }
 
     /// The shape every group of the pull's view has.
@@ -241,6 +286,7 @@ impl Assembly {
             );
         }
         let pending = self.pending.entry(cid).or_default();
+        pending.group = pending.group.max(position);
         pending.grouping_id = Some(grouping_id);
         pending.header = Some((header, bytes));
         let waiting = std::mem::take(&mut pending.waiting);
@@ -276,6 +322,7 @@ impl Assembly {
             return None;
         }
         let pending = self.pending.entry(header).or_default();
+        pending.group = pending.group.max(Some(grouping_id));
         if pending.header.is_some() {
             self.place(header, cid, bytes, grouping_id, index);
         } else {

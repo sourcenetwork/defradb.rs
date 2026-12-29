@@ -116,9 +116,22 @@ impl Pull {
     /// this returns, never taken as an error; the caller checks each block
     /// against its CID.
     pub async fn fetch_blocks(&mut self, cids: Vec<Cid>) -> Result<Vec<(Cid, Vec<u8>)>> {
-        let mut wanted = VecDeque::from(cids);
+        self.fetch_within(&mut VecDeque::from(cids), usize::MAX)
+            .await
+    }
+
+    /// [`fetch_blocks`](Self::fetch_blocks), taking from the front of
+    /// `wanted` until the blocks reach `limit` bytes: they exceed it by less
+    /// than one reply, and what is left of `wanted` is still to fetch
+    /// (`proofs/lean/ViewPullWindow.lean`).
+    pub async fn fetch_within(
+        &mut self,
+        wanted: &mut VecDeque<Cid>,
+        limit: usize,
+    ) -> Result<Vec<(Cid, Vec<u8>)>> {
         let mut blocks = Vec::new();
-        while !wanted.is_empty() {
+        let mut bytes_taken = 0;
+        while !wanted.is_empty() && bytes_taken < limit {
             let asked: Vec<Cid> = wanted.iter().take(MAX_NODES_PER_REQUEST).copied().collect();
             let count = asked.len();
             let mut request = ProllyNodeRequest::new(asked);
@@ -138,6 +151,7 @@ impl Pull {
                     return Err(self.unanswered("it sent a block out of the order asked"));
                 }
                 wanted.pop_front();
+                bytes_taken += bytes.len();
                 blocks.push((cid, bytes.into_vec()));
             }
         }
@@ -277,6 +291,16 @@ where
     /// see [`Pull::fetch_blocks`].
     pub async fn fetch_blocks(&mut self, cids: Vec<Cid>) -> Result<Vec<(Cid, Vec<u8>)>> {
         self.pull.fetch_blocks(cids).await
+    }
+
+    /// Fetches blocks from the front of `wanted` until they reach `limit`
+    /// bytes: see [`Pull::fetch_within`].
+    pub async fn fetch_within(
+        &mut self,
+        wanted: &mut VecDeque<Cid>,
+        limit: usize,
+    ) -> Result<Vec<(Cid, Vec<u8>)>> {
+        self.pull.fetch_within(wanted, limit).await
     }
 
     /// Ends the pull, letting the peer go.
