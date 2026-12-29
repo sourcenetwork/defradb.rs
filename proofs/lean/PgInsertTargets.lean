@@ -1,8 +1,8 @@
 /-!
 An INSERT gives a name to each value. A second copy of a name would
 replace the first value when the row becomes an object. Check the names
-before building any row. Models validate_insert_targets in
-crates/database/pg-compat/src/bridge/dml.rs.
+before promising a result or building any row.
+Rust: crates/database/pg-compat/src/bridge/dml.rs validate_insert_targets.
 -/
 namespace PgInsertTargets -- Keep this target-list rule separate from other SQL rules.
 

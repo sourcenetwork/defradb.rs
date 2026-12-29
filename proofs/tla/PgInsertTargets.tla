@@ -1,33 +1,36 @@
 -------------------------- MODULE PgInsertTargets --------------------------
-\* A client supplies one or two rows, with or without conflict handling.
-\* A repeated target must never reach the executor on any of those paths.
-\* Models validate_insert_targets in crates/database/pg-compat/src/bridge/dml.rs.
+\* A client can ask what an INSERT returns or run it without asking first.
+\* Both entry points check the same names. Neither may accept a duplicate.
+\* Row counts and ON CONFLICT are handled only after translation checks them.
+\* Rust: crates/database/pg-compat/src/bridge/dml.rs validate_insert_targets, describe_target, translate_insert.
 EXTENDS Naturals, Sequences  \* Count positions in the list of column names.
-\* A red run omits the check on one of the routes.
-CONSTANT Bypass
-\* Pick the target list and route, then scan one column at a time.
-VARIABLES names, route, pos, seen, outcome
-\* Three positions include non-adjacent repeats and a fully distinct list.
-Init ==  \* Start a statement before reading its first target.
-    /\ names \in [1..3 -> {"a", "b", "c"}]  \* Try every three-name list.
-    \* These routes all share a target list, whatever the values.
-    /\ route \in {"single", "batch", "conflict"}
-    \* No target has been read and no row has been sent.
-    /\ pos = 1 /\ seen = {} /\ outcome = "reading"
-\* Scan before dispatch, then leave the terminal decision unchanged.
-Next ==  \* One step checks at most one new target.
-    /\ UNCHANGED <<names, route>>  \* We cannot change the client's statement.
-    /\ IF outcome # "reading" THEN UNCHANGED <<pos, seen, outcome>>  \* The decision is final.
-       ELSE IF pos > Len(names)  \* Have we checked the last name?
-            \* Only a fully checked statement may write.
-            THEN /\ outcome' = "execute" /\ UNCHANGED <<pos, seen>>
-            ELSE IF names[pos] \in seen /\ route # Bypass  \* Does this route catch the repeat?
-                 \* Stop on the first repeated name, before any row runs.
-                 THEN /\ outcome' = "42701" /\ UNCHANGED <<pos, seen>>
-                 \* Remember the new target and advance to the next one.
-                 ELSE /\ seen' = seen \cup {names[pos]} /\ pos' = pos + 1
-                      /\ UNCHANGED outcome  \* The scan is not finished yet.
-\* Successful dispatch is equivalent to every pair of positions naming different fields.
-INV_Targets == outcome = "reading" \/ ((outcome = "execute") =  \* Check both possible final decisions.
-    (\A i,j \in DOMAIN names : i # j => names[i] # names[j]))  \* Distinct positions need distinct names.
+CONSTANT Fault  \* A red run drops one call or forgets an earlier name.
+VARIABLES names, entry, pos, seen, outcome  \* The request, the scan and its answer.
+
+Init ==  \* Start before either entry point has looked at a name.
+    /\ names \in [1..3 -> {"a", "b", "c"}]  \* Include adjacent and separated repeats.
+    /\ entry \in {"describe", "translate"}  \* The two independent calls to the validator.
+    /\ pos = 1 /\ seen = {} /\ outcome = "checking"  \* Nothing is decided yet.
+
+Success == IF entry = "describe" THEN "describe result" ELSE "build rows"  \* Only translation can build a row.
+Decide(answer) ==  \* Finish without inspecting another name.
+    /\ outcome' = answer  \* Return either success or the duplicate-column error.
+    /\ UNCHANGED <<pos, seen>>  \* The scan stops here.
+
+Next ==  \* Both entry points use the same target scan.
+    /\ UNCHANGED <<names, entry>>  \* The statement and the caller stay the same.
+    /\ CASE outcome # "checking" -> UNCHANGED <<pos, seen, outcome>>  \* A final decision stays final.
+         [] entry = Fault -> Decide(Success)  \* Bug: this entry point never calls the validator.
+         [] pos > Len(names) -> Decide(Success)  \* Every name passed.
+         [] OTHER -> IF names[pos] \in seen  \* Did an earlier position already use this name?
+                     THEN Decide("42701")  \* Refuse before returning metadata or building rows.
+                     ELSE /\ seen' = IF Fault = "forget" THEN {names[pos]}  \* Bug: remember only the last name.
+                                     ELSE seen \cup {names[pos]}  \* Normally remember every earlier name.
+                          /\ pos' = pos + 1  \* Look at the next column.
+                          /\ UNCHANGED outcome  \* The check is still in progress.
+
+\* Each entry point must accept distinct names and refuse every list with a repeat.
+INV_Targets == outcome = "checking" \/  \* Judge only a finished decision.
+    outcome = IF \A i,j \in DOMAIN names : i # j => names[i] # names[j]  \* Compare all positions independently.
+              THEN Success ELSE "42701"  \* A repeat has exactly one permitted answer.
 =============================================================================

@@ -9,10 +9,10 @@ const TESTS: &str = "crates/database/pg-compat/src/bridge/tests.rs repeated_targ
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "PG insert targets",
-        name: "INV_Targets: repeated targets cannot reach a write, including in a batch or upsert",
+        name: "INV_Targets: Describe and translation independently reject every repeated target",
         axis: Tla,
         anchor: ANCHOR,
-        model_ref: "MC_PgInsertTargets_{Green,Red_Single,Red_Batch,Red_Conflict}.cfg",
+        model_ref: "MC_PgInsertTargets_{Green,Red_Describe,Red_Translate,Red_Forget}.cfg",
         tiers: &[Boundary],
         bound_by: TESTS,
     },
