@@ -5,6 +5,17 @@ pub(super) const CRATES: &str = "views, db, pinc, p2p-adapter (view pull and sta
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        // A policy or a scope that commits while a pull runs stops it at that
+        // commit: each page reads the definitions in its own transaction.
+        family: "View pull and staging",
+        name: "INV_NothingTakenRefused: no page of a pull is saved once this node's own definitions refuse the view",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/pull.rs DB::view_pull_local, DB::admit_view_versions; crates/database/db/src/view/sync_eligibility.rs DB::view_take_refusal_in",
+        model_ref: "MC_ViewPageCheck_{Green,Red_LookAtStart,Red_NoValidation}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
         // One group, one pull at a time, two responders whose trees move
         // between the answer and the fetches. Admission needs the header and
         // every item. A pull holds what it fetched in memory until admission;
