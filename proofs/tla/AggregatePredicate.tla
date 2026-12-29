@@ -4,7 +4,9 @@
 \* Rust: crates/engine/query/src/planner/joins/aggregate_joins.rs apply_aggregate_joins
 \* Rust: crates/engine/query/src/mapper/filter/json_match.rs matches_json_object_at_depth, matches_scalar_value_at_depth
 \* Rust: crates/engine/query/src/plan/aggregate/target_items.rs select_target_items
----- MODULE AggregatePredicate ---- \* Check one book or array element at a time.
+\* Rust: crates/engine/query/src/runner/query/relation_aggregate.rs compute_relation_aggregates
+---- MODULE AggregatePredicate ---- \* Check each matcher and the window on joined books.
+EXTENDS Sequences \* An ordered page can start with a null score.
 CONSTANT Fault \* Choose one broken rule, or none for the correct implementation.
 VARIABLES target, score, clause, phase, answer \* Record the input, stage and matcher result.
 vars == <<target, score, clause, phase, answer>> \* All the facts held between steps.
@@ -21,6 +23,7 @@ Plan == /\ phase = "plan" \* Decide whether the raw scan can test the predicate.
                      THEN "join" ELSE "scan" \* Local fields are ready without a join.
         /\ UNCHANGED <<target, score, clause, answer>> \* Scheduling changes no input.
 Match == /\ phase \in {"scan", "join"} \* The scan or the joined row now supplies the value.
+         /\ target # "average" \* The ordered average uses a page rather than a single comparison.
          /\ LET scalar == (target = "array" /\ Fault # "array") \/ \* Inline entries use the scalar matcher.
                           (target # "array" /\ Wrapped /\ Fault = "scalar") \* Plant the shallow-key bug.
                 number == IF target = "publisher" THEN Rank ELSE score \* Read the right number.
@@ -33,12 +36,22 @@ Finish == /\ phase = "matched" \* Forward the matcher's decision.
           /\ answer' = IF Fault = "swallow" /\ answer = "error" THEN "skip" ELSE answer \* Only a broken caller hides errors.
           /\ phase' = "done" \* The caller can now include or skip the row, or fail.
           /\ UNCHANGED <<target, score, clause>> \* The original input remains available for checking.
-Next == Plan \/ Match \/ Finish \/ (phase = "done" /\ UNCHANGED vars) \* A completed request can rest.
-Spec == Init /\ [][Next]_vars \* Start with any example and follow the stages in order.
+\* Three books in position order all have publishers. The first has no score.
+AverageStart == /\ target = "average" /\ score = 10 /\ clause \in {"first", "next"} \* Try both offsets.
+                /\ phase = "join" /\ answer = "pending" \* The publisher condition is deferred.
+Page == /\ target = "average" /\ phase = "join" \* Evaluate only on joined rows.
+        /\ LET books == <<"null", "ten", "twenty">> \* Values in position order.
+               eligible == IF Fault = "page" THEN books ELSE SelectSeq(books, LAMBDA v : v # "null") \* Drop nulls first.
+           IN answer' = eligible[IF clause = "first" THEN 1 ELSE 2] \* Limit one, offset zero or one.
+        /\ phase' = "done" /\ UNCHANGED <<target, score, clause>> \* Return the selected score.
+Next == Plan \/ Match \/ Page \/ Finish \/ (phase = "done" /\ UNCHANGED vars) \* A completed request can rest.
+Spec == (Init \/ AverageStart) /\ [][Next]_vars \* Start with any example and follow the stages in order.
+AveragePage == (phase = "done" /\ target = "average") => \* A null never occupies a slot.
+               answer = (IF clause = "first" THEN "ten" ELSE "twenty") \* The first two non-null scores.
 \* No publisher predicate is pushed into the book scan.
 WaitForJoin == target = "publisher" => phase # "scan" \* A scan lacks the rank.
 \* A valid object predicate returns the answer for its own field.
-ObjectAnswer == (phase = "done" /\ target # "array" /\ clause \notin {"bad", "null"}) => \* Check only real comparisons.
+ObjectAnswer == (phase = "done" /\ target \in {"book", "publisher"} /\ clause \notin {"bad", "null"}) => \* Check only real comparisons.
                 answer = Decision((IF target = "publisher" THEN score = 1 ELSE score = 5) # (clause = "not")) \* Reverse only for negation.
 \* A valid array predicate compares the number directly.
 ArrayAnswer == (phase = "done" /\ target = "array" /\ clause \notin {"bad", "null"}) => \* Check only scalar comparisons.

@@ -8,7 +8,7 @@ use crate::plan::{compare_json_values, resolve_nested_field};
 
 /// Select the items a relation or inline-array aggregate target reads.
 pub(crate) fn select_target_items<'a>(
-    items: &'a [JsonValue],
+    items: impl IntoIterator<Item = &'a JsonValue>,
     target: &AggregateTarget,
 ) -> Result<Vec<&'a JsonValue>> {
     let mut selected = if let Some(filter) = &target.filter {
@@ -26,7 +26,7 @@ pub(crate) fn select_target_items<'a>(
         }
         selected
     } else {
-        items.iter().collect()
+        items.into_iter().collect()
     };
 
     if let Some(ref order) = target.order {

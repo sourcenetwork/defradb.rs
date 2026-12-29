@@ -491,9 +491,11 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 # `defra.query.one_to_many.aggregate.logical-filter`: Logical filters on a relation aggregate
 
 - **Parents:** ["go.query.one_to_many.aggregate"]
-- **Scenarios:** ["query::one_to_many::with_logical_aggregate_filters::child_fields", "query::one_to_many::with_logical_aggregate_filters::negated_child", "query::one_to_many::with_logical_aggregate_filters::publisher_and", "query::one_to_many::with_logical_aggregate_filters::publisher_or", "query::one_to_many::with_logical_aggregate_filters::publisher_not", "query::one_to_many::with_logical_aggregate_filters::null_logical_operand", "query::one_to_many::with_logical_aggregate_filters::inline_scores"]
+- **Scenarios:** ["query::one_to_many::with_logical_aggregate_filters::child_fields", "query::one_to_many::with_logical_aggregate_filters::negated_child", "query::one_to_many::with_logical_aggregate_filters::publisher_and", "query::one_to_many::with_logical_aggregate_filters::publisher_or", "query::one_to_many::with_logical_aggregate_filters::publisher_not", "query::one_to_many::with_logical_aggregate_filters::null_logical_operand", "query::one_to_many::with_logical_aggregate_filters::inline_scores", "query::one_to_many::with_logical_aggregate_filters::average_skips_nulls_before_paging"]
 
 For books with scores 1 and 5 and respective publisher ranks 5 and 1, `SUM(books: {field: score, filter: {score: {_gt: 2}}})` returns 5. A single `_and` or `_or` clause returns the same sum, and `_not` returns 1. Under `publisher`, the same operators on `rank` test the publisher of each book: `publisher: {_and: [{rank: {_gt: 2}}]}` sums to 1, as does `_or`, while `_not` sums to 5. A null logical operand adds no restriction. A filter that matches no books gives 0. An inline array of scores still tests each number itself, so `{_and: [{_gt: 2}]}` sums to 5.
+
+A filter on a joined publisher does not let a null score consume a place in an ordered `AVG` page. With scores `null, 10, 20` in position order and `filter: {publisher: {}}`, a limit of one gives `10`, and adding offset one gives `20`. `COUNT` still counts all three matching books.
 
 # `defra.query.one_to_many.aggregate.beside-paged-selection`: Aggregates beside a paged selection read every matching child
 
