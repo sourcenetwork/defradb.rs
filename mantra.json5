@@ -83,6 +83,7 @@
             { path: "crates/database/db/tests/index/", source: "content", pattern: "*/legacy_json.rs" },
             { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
+            { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/document_id.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
             // BLS is refused by three verifiers no integration client speaks:
             // a Postgres cleartext password, a pinc peer-identity challenge,

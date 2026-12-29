@@ -6,6 +6,24 @@ pub(super) const CRATES: &str = "db-index, db-merge";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Index-maintenance consistency",
+        name: "INV_Missing / INV_Plan / INV_Rows — identity keys survive backfill, deferred maintenance and selective upgrades",
+        axis: Tla,
+        anchor: "crates/database/db/src/index/manager/value_extraction.rs IndexManager::index_field_values; crates/database/db/src/index/manager/live.rs LiveDocs::get_for_index; crates/database/db/src/definition/migration/format.rs DB::rebuild_indexes_owed",
+        model_ref: "MC_DocumentIdIndex_{Green,Red_MapOnly,Red_Ordinary,Red_Missing,Red_Live,Red_Backfill,Red_Read,Red_Drain,Red_Delete,Red_SkipId,Red_SkipJson,Red_All,Red_NoClear}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/index/deferred/document_id.rs live_and_backfilled_keys_survive_upgrade_and_delete, counter_moves_keep_the_public_id, public_order_and_bounds_ignore_short_id_order; tools/integration-test/tests/testo/index/document_id.rs document_id_pages_and_lookup_match_the_scan",
+    },
+    Property {
+        family: "Index-maintenance consistency",
+        name: "DocumentIdIndex.assigned_wins / hydrated_matches_live / missing_refused / ordinary_null / distinct / old_identity / selective — public IDs are distinct terms, not nullable fields",
+        axis: Lean,
+        anchor: "crates/database/db/src/index/manager/value_extraction.rs IndexManager::index_field_values; crates/database/db/src/index/manager/live.rs LiveDocs::get_for_index; crates/database/db/src/definition/migration/format.rs DB::rebuild_indexes_owed",
+        model_ref: "DocumentIdIndex (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/index/deferred/document_id.rs identity_is_required_only_for_the_identity_column, live_and_backfilled_keys_survive_upgrade_and_delete",
+    },
+    Property {
+        family: "Index-maintenance consistency",
         name: "onDocumentUpdate_correct / _no_stale / _none_missing",
         axis: Lean,
         anchor: "crates/database/db (index) index maintenance",
@@ -135,7 +153,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Index-maintenance consistency",
-        name: "INV_FreshAttempt / INV_OpenCompatible / INV_FailureKeepsStamp / INV_FutureRefusedUntouched / INV_LegacyIntact — rebuild older indexes before stamping, only ordered JSON indexes from formats 5–7, and refuse future formats",
+        name: "INV_FreshAttempt / INV_OpenCompatible / INV_FailureKeepsStamp / INV_FutureRefusedUntouched / INV_LegacyIntact — rebuild older indexes before stamping, ordered JSON indexes from formats 5–7, and refuse future formats",
         axis: Tla,
         anchor: "crates/database/db/src/definition/migration/format.rs CURRENT_INDEX_FORMAT, DB::stored_index_format, DB::migrate_index_format, DB::rebuild_indexes_owed; crates/database/db/src/database/mod.rs DB::finish_open; crates/database/db/src/index/deferred/drain.rs; crates/database/db/src/index/manager/deferred.rs",
         model_ref: "MC_IndexFormatGuard_{Green,Red_SkipRebuild,Red_EarlyStamp,Red_DeleteLegacy,Red_UnguardedRecord,Red_StaleProgress,Red_Future,Red_SkipJson}.cfg",

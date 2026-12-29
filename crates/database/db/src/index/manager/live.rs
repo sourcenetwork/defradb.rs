@@ -93,6 +93,24 @@ impl<'a> LiveDocs<'a> {
         Ok(as_stored)
     }
 
+    /// Stored hints omit the public ID. Only fetch it for an identity column
+    /// when a lens has not already needed it.
+    pub(crate) async fn get_for_index(
+        &mut self,
+        doc_short_id: u64,
+        needs_id: bool,
+    ) -> Result<Option<Document>> {
+        let Some(mut doc) = self.get(doc_short_id).await? else {
+            return Ok(None);
+        };
+        if needs_id && doc.id().is_none() {
+            if let Some(id) = crate::docid::map::get_doc_id(self.systemstore, doc_short_id).await? {
+                doc.set_id(id.parse()?);
+            }
+        }
+        Ok(Some(doc))
+    }
+
     /// The document as the transforms on its version's path make it, or
     /// `None` once it is deleted.
     pub(crate) async fn get(&mut self, doc_short_id: u64) -> Result<Option<Document>> {

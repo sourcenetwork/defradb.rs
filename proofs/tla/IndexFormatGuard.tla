@@ -9,7 +9,8 @@
 \* prefix. A crash or rebuild failure leaves the stamp old and retry safe.
 \* Each attempt uses a fresh reindex token. A pre-upgrade walk cursor is
 \* never resumed, and a retry starts rebuilding each collection again.
-\* Format 8 rebuilds ordered JSON indexes in formats 5, 6 and 7: backfill
+\* This projection excludes identity indexes (see DocumentIdIndex.tla);
+\* format 8 is current for it. Formats 5, 6 and 7 need JSON repair: backfill
 \* could have mixed native scalar keys with JSON leaf keys. Format 5 also
 \* lacked empty-array entries. A model collection represents one index;
 \* vector indexes are not ordered JSON indexes. Collections ranges over
@@ -33,7 +34,7 @@ ASSUME /\ Rebuild \in BOOLEAN /\ StampLast \in BOOLEAN /\ RefuseFuture \in BOOLE
 ASSUME /\ JsonCollections \subseteq Collections /\ RebuildJson \in BOOLEAN
 VARIABLES stamp, initialStamp, rebuilt, phase, legacyIntact, wrote, oldRecords, staleProgress, attemptDone
 vars == <<stamp, initialStamp, rebuilt, phase, legacyIntact, wrote, oldRecords, staleProgress, attemptDone>>
-JsonFormats == {"Format5", "Format6", "Format7"}  \* Only ordered JSON keys are stale.
+JsonFormats == {"Format5", "Format6", "Format7"}  \* Ordered JSON keys are stale here.
 Stamps == {"Old", "None", "Current", "Future"} \cup JsonFormats
 TypeOK == /\ stamp \in Stamps
           /\ initialStamp \in Stamps

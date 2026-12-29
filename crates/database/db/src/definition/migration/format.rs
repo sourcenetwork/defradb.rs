@@ -22,7 +22,8 @@ use crate::DB;
 /// deferred position records; version 8 indexes reloaded JSON scalars and
 /// arrays as JSON leaves, just like fresh writes. A store may contain both
 /// native and leaf keys for one document, so the rebuild clears both first.
-pub const CURRENT_INDEX_FORMAT: u32 = 8;
+/// Version 9 replaces null `_docID` columns with public document IDs.
+pub const CURRENT_INDEX_FORMAT: u32 = 9;
 
 /// Systemstore key holding the format the indexes on disk were written with.
 pub use storage::keys::systemstore::INDEX_FORMAT_KEY;
@@ -107,16 +108,18 @@ impl DB {
         let stored = self.stored_index_format().await?;
         self.check_index_format().await?;
         match stored {
-            Some(CURRENT_INDEX_FORMAT) => return self.rebuild_indexes_owed(false).await,
-            Some(5..=7) => self.rebuild_indexes_owed(true).await?,
+            Some(CURRENT_INDEX_FORMAT) => {
+                return self.rebuild_indexes_owed(CURRENT_INDEX_FORMAT).await
+            }
+            Some(format @ 5..=8) => self.rebuild_indexes_owed(format).await?,
             _ => self.rebuild_every_index(stored).await?,
         }
         self.stamp_index_format().await
     }
 
-    /// Include failed JSON indexes in the upgrade obligation too. They stay
+    /// Include failed indexes in the upgrade obligation too. They stay
     /// unavailable until non-fatal settlement can clear and rebuild their keys.
-    async fn rebuild_indexes_owed(&self, json: bool) -> Result<()> {
+    async fn rebuild_indexes_owed(&self, format: u32) -> Result<()> {
         for schema in self.get_all_active_collections_internal()? {
             if schema.indexes.is_empty() {
                 continue;
@@ -130,13 +133,15 @@ impl DB {
             let mut reset = false;
             {
                 let datastore = txn.datastore()?;
-                let indexes = if json {
+                let indexes = if format < CURRENT_INDEX_FORMAT {
                     collection.rebuilt_indexes()
                 } else {
                     collection.write_indexes()
                 };
                 for index in indexes {
-                    if json && uses_json_leaves(index, collection.schema()) {
+                    if (format < 9 && crate::index::indexes_doc_id(index))
+                        || (format < 8 && uses_json_leaves(index, collection.schema()))
+                    {
                         reset = true;
                         changed.push(index.id);
                         continue;
@@ -159,7 +164,7 @@ impl DB {
             info!(
                 collection = %schema.name,
                 indexes = ?changed,
-                "rebuilding indexes with a different maintenance mode or JSON encoding"
+                "rebuilding indexes with a different maintenance mode or key encoding"
             );
             if let Err(error) = self.reindex_indexes(&schema.name, changed, reset).await {
                 warn!(collection = %schema.name, error = %error, "index rebuild failed");
