@@ -448,6 +448,10 @@ impl DocFetcher for FetcherWrapper {
             })
     }
 
+    async fn view_runs_live(&self, collection_id: u32) -> Result<bool> {
+        self.get_fetcher().view_runs_live(collection_id).await
+    }
+
     async fn open_view_cache_stream(
         &self,
         collection_id: u32,

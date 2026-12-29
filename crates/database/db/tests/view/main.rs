@@ -3,6 +3,7 @@
 mod common;
 
 mod generation_scope;
+mod live_until_built;
 mod ops;
 mod positions;
 mod pull;
