@@ -141,10 +141,6 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
-Counter upgrade (`CounterUpgrade`): `framing` and `roundtrip` depend only on `propext`.
-`reopened` uses no axioms. These check that a binary document number ends before its field,
-that the identifier maps agree and that a settled signed counter survives another open.
-
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):
@@ -213,6 +209,8 @@ Field instantiations:
 - `CounterReconcile.counter_not_idempotent`: `[propext, Quot.sound]`
 - `CounterReconcile.counter_two_converge`: `[propext]`
 - `CounterReconcile.counter_three_converge`: `[propext]`
+- `CounterUpgrade.framing`, `CounterUpgrade.roundtrip`: `[propext]`. The binary document number ends before the field and both identifier maps agree.
+- `CounterUpgrade.reopened`: *(no axioms)*. A settled signed counter survives reopening.
 - `PriorityReconcile.lwwCM`: `[propext, Classical.choice, Quot.sound]`
 - `PriorityReconcile.lww_idempotent`: `[propext, Classical.choice, Quot.sound]`
 - `PriorityReconcile.lww_dup_safe`: `[propext, Classical.choice, Quot.sound]`
