@@ -34,7 +34,8 @@ pub enum Admitted {
     /// already held it or a version that follows it.
     Superseded,
     /// No generation of its definition takes other nodes' versions: none is
-    /// live any more, or this node maintains the view.
+    /// live any more, this node maintains the view, or the view no longer
+    /// syncs here.
     NoGeneration,
 }
 
