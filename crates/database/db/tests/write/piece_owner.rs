@@ -385,12 +385,21 @@ fn a_document_without_history_owns_the_values_it_is_created_and_updated_with() {
         let created = audio_root(&db, &doc_id).await;
         assert!(owns(&db, &created, &doc_id).await);
 
-        let updated = recording(sdl, "talk", &bytes(LARGE + 1));
-        AutoCommitMutator::new(Arc::clone(&db))
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+        let mut doc = mutator
+            .get_for_update("Recording", &doc_id)
+            .await
+            .unwrap()
+            .expect("the document is stored");
+        doc.set(
+            "audio",
+            NormalValue::Blob(BlobValue::inline(bytes(LARGE + 1))),
+        )
+        .unwrap();
+        mutator
             .update(
                 "Recording",
-                &doc_id,
-                updated,
+                doc,
                 RapidHashSet::from_iter(["audio".to_owned()]),
             )
             .await
