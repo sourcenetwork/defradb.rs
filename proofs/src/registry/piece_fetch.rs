@@ -70,7 +70,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "EveryReadEnds — with only the client's own steps sure to happen, every read ends answered, failed as unavailable or cancelled, never left running forever",
         axis: Tla,
         anchor: "crates/database/p2p/src/piece_fetch/mod.rs PieceFetches",
-        model_ref: "MC_PieceFetch_{Green_Live,Red_NoDeadline,Red_FailuresForgotten,Red_LossesNeverCount}.cfg",
+        model_ref: "MC_PieceFetch_{Green_Live,Green_Live_Lost,Red_NoDeadline,Red_FailuresForgotten,Red_LossesNeverCount}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

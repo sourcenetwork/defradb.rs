@@ -91,6 +91,12 @@ CONSTANTS
   AskLiarOnce,    \* a peer that sent bad bytes is never asked for a piece again
   EnforceDeadline \* a waiting fetch times out and moves to another peer
 
+\* What the world may do. Every safety configuration allows all of it; the check
+\* that every read ends takes it in two parts, or it would run for minutes.
+CONSTANTS
+  LinksBreak, \* a link may be seen to have ended before an answer
+  Upheavals   \* the client may crash and lose the right to a document
+
 \* The two limits: fetches running at once on the node, and for one read.
 CONSTANTS SLOTS, READSLOTS
 
@@ -312,17 +318,18 @@ TimeOut ==
 \* restarted or went away. The first time that is only remembered, the second
 \* time the peer is marked failed for that <<document, piece>>.
 LinkLost ==
-  \E f \in fetches :
-    LET t == <<f.q, f.doc, f.p>>
-        again == t \in lostPeers
-        fails == IF again THEN CountLosses ELSE ~ForgiveOneLoss
-    IN
-    /\ f.phase \in {"pending", "stalled"}
-    /\ fetches' = fetches \ {f}
-    /\ lostPeers' = lostPeers \cup {t}
-    /\ failedPeers' = IF fails THEN WithFailure(f.q, f.doc, f.p) ELSE failedPeers
-    /\ failedByOneLoss' = (failedByOneLoss \/ (fails /\ ~again))
-    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, askedLostEarly>>
+  /\ LinksBreak
+  /\ \E f \in fetches :
+       LET t == <<f.q, f.doc, f.p>>
+           again == t \in lostPeers
+           fails == IF again THEN CountLosses ELSE ~ForgiveOneLoss
+       IN
+       /\ f.phase \in {"pending", "stalled"}
+       /\ fetches' = fetches \ {f}
+       /\ lostPeers' = lostPeers \cup {t}
+       /\ failedPeers' = IF fails THEN WithFailure(f.q, f.doc, f.p) ELSE failedPeers
+       /\ failedByOneLoss' = (failedByOneLoss \/ (fails /\ ~again))
+       /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, askedLostEarly>>
 
 \* The server refuses a pending request: the asking peer may not read the
 \* document now or the server has no ownership record for it. No bytes are sent
@@ -369,6 +376,7 @@ CommitBytes ==
 \* restart; stored pieces, ownership records and bad bytes stay. What the
 \* client knew about its peers is forgotten.
 Crash ==
+  /\ Upheavals
   /\ ~crashed
   /\ crashed' = TRUE
   /\ fetches' = {}
@@ -380,6 +388,7 @@ Crash ==
 \* The one revocation: the client loses the right to read one document at the
 \* server from now on.
 Revoke ==
+  /\ Upheavals
   /\ ~revoked
   /\ \E doc \in access :
        /\ revoked' = TRUE
