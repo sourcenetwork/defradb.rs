@@ -68,7 +68,11 @@ An increment whose commit has returned is never lost by its counter index, even 
 - **Parents:** ["defra.index"]
 - **Scenarios:** ["index::document_id::document_id_pages_and_lookup_match_the_scan", "deferred::document_id::public_order_and_bounds_ignore_short_id_order", "deferred::document_id::live_and_backfilled_keys_survive_upgrade_and_delete", "deferred::document_id::counter_moves_keep_the_public_id", "deferred::document_id::identity_is_required_only_for_the_identity_column"]
 
-An ordered `_docID` column holds the public ID string, including in composite and unique indexes. Creating the index before or after the documents gives the same ascending and descending pages and equality matches as a scan. An exclusive lower bound on an ordered index scan returns only IDs above it in public ID order. A counter update keeps the ID in the moved entry, and deleting a document removes only its entries. Opening a store through format 8 replaces old null ID entries before use without rebuilding unrelated format 8 indexes. Missing ordinary nullable fields still index as null. Extracting an `_docID` term from a document without an assigned ID fails with `invalid document: document must have an ID`. Unlike Go, the indexed equality lookup returns the same document as the unindexed lookup.
+An ordered `_docID` column holds the public ID string, including in composite and unique indexes. Creating the index before or after the documents gives the same ascending and descending pages and equality matches as a scan. An exclusive lower bound on an ordered index scan returns only IDs above it in public ID order. A counter update keeps the ID in the moved entry, and deleting a document removes only its entries.
+
+Opening a store through format 8 replaces old null ID entries before use. Other format 8 indexes need no encoding repair for this change. They may still be rebuilt if their maintenance mode changed or a rebuild was already pending.
+
+Missing ordinary nullable fields still index as null. Extracting an `_docID` term from a document without an assigned ID fails with `invalid document: document must have an ID`. Unlike Go, the indexed equality lookup returns the same document as the unindexed lookup.
 
 # `defra.index.offset_limit`: Ordered index paging reserves offset in its scan budget
 
