@@ -129,9 +129,10 @@ impl super::Planner {
                     // Check if this field is a relation
                     if let Some(field) = collection.field_by_name(field_name) {
                         if field.kind.is_relation() {
-                            // Check if this is a {_docID: {...}} pattern AND the FK field exists locally.
-                            // For "primary" relations (FK on this side), we can transform to use the FK.
-                            // For "secondary" relations (FK on other side), we can't transform - need join.
+                            // A secondary ID can have a schema slot but is populated only by the join.
+                            if !field.is_primary {
+                                continue;
+                            }
                             let fk_field_name =
                                 schema::CollectionVersion::relation_id_field_name(field_name);
                             let has_local_fk = collection.field_by_name(&fk_field_name).is_some();
