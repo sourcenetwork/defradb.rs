@@ -118,7 +118,7 @@ impl Filter {
         }
 
         for (key, expected) in self.conditions() {
-            if let Some(op) = FilterOp::parse(key) {
+            if let Some(op) = super::op::value_operator(key, obj) {
                 // Operator condition
                 match op {
                     FilterOp::And => {
@@ -186,25 +186,29 @@ impl Filter {
 
                 // expected should be an object with operator conditions
                 if let Some(conditions_obj) = expected.as_object() {
-                    // Check if the nested conditions are operators or field-based
-                    // If they're operators, use matches_scalar_value on the field value
-                    // If they're field-based, recursively use matches_json_object
-                    let has_field_conditions =
-                        conditions_obj.keys().any(|k| FilterOp::parse(k).is_none());
                     let f = Filter::from_conditions_with_max_depth(
                         conditions_obj.clone(),
                         self.max_depth(),
                     );
-                    if has_field_conditions {
-                        // Nested field access - recursively match
-                        if !f.matches_json_object_at_depth(field_value, depth + 1)? {
+                    if super::op::has_nested_fields(conditions_obj, field_value) {
+                        // As on the row path, match properties on the object or
+                        // on any one object in a list, not on the list length.
+                        if let Some(items) = field_value.as_array() {
+                            let mut matched = false;
+                            for item in items.iter().filter(|item| item.is_object()) {
+                                if f.matches_json_object_at_depth(item, depth + 1)? {
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                            if !matched {
+                                return Ok(false);
+                            }
+                        } else if !f.matches_json_object_at_depth(field_value, depth + 1)? {
                             return Ok(false);
                         }
-                    } else {
-                        // Operator conditions on the field value
-                        if !f.matches_scalar_value_at_depth(field_value, depth + 1)? {
-                            return Ok(false);
-                        }
+                    } else if !f.matches_scalar_value_at_depth(field_value, depth + 1)? {
+                        return Ok(false);
                     }
                 } else {
                     // Direct equality check: {field: value}

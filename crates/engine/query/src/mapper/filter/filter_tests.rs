@@ -901,6 +901,24 @@ fn scalar_list_count_preserves_object_properties() {
 }
 
 #[test]
+fn aggregate_count_distinguishes_properties_from_lengths() {
+    let equals = |n| {
+        Filter::from_conditions(map([(
+            "metadata".to_string(),
+            json!({"_count": {"_eq": n}}),
+        )]))
+    };
+    for metadata in [json!({"_count": 7}), json!([{"_count": 8}, {"_count": 7}])] {
+        let book = json!({"metadata": metadata});
+        assert!(equals(7).matches_json_object(&book).unwrap());
+        assert!(!equals(2).matches_json_object(&book).unwrap());
+    }
+    let book = json!({"metadata": [null, 7]});
+    assert!(equals(2).matches_json_object(&book).unwrap());
+    assert!(!equals(7).matches_json_object(&book).unwrap());
+}
+
+#[test]
 fn test_filter_op_parse_array_ops() {
     assert_eq!(FilterOp::parse("_any"), Some(FilterOp::Any));
     assert_eq!(FilterOp::parse("_all"), Some(FilterOp::All));

@@ -1,6 +1,8 @@
 //! `_count` compares the number of slots in the list, not any of their values.
 
 use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
+use integration_test::m;
+use integration_test::scenario::{captures, Common};
 use integration_test::test_case::TestCase;
 use serde_json::{json, Value};
 
@@ -83,4 +85,51 @@ fn indexed_count_includes_null_elements_but_not_null_lists() {
         ..Default::default()
     }
     .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.inline_array.filter.count")]
+fn relation_aggregate_reads_the_count_property() {
+    let mut actions: Vec<Actions> = vec![
+        AddCollection {
+            sdl: "type Author { name: String published: [Book] }
+                  type Book { metadata: JSON author: Author }"
+                .into(),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Author".into(),
+            doc_map: Some(json!({"name": "Ada"})),
+            common: Common {
+                capture: captures([("author", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for count in [7, 8] {
+        actions.push(
+            AddDoc {
+                collection: "Book".into(),
+                doc_map: Some(json!({"_authorID": m::r("author"), "metadata": {"_count": count}})),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.push(
+        Request {
+            request: r#"query { Author {
+                COUNT(published: {filter: {metadata: {_count: {_eq: 7}}}})
+                unmatched: COUNT(published: {filter: {metadata: {_count: {_eq: 2}}}})
+            } }"#
+                .into(),
+            expected_data: json!({"Author": [{"COUNT": 1, "unmatched": 0}]}),
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase::from_actions(actions).execute();
 }

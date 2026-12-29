@@ -243,9 +243,11 @@ For `DateTime!`, `Blob!` and `JSON!` fields a create with an explicit null fails
 # `defra.query.inline_array.filter.count`: Filter a scalar list by its length
 
 - **Parents:** ["go.query.inline_array.filter"]
-- **Scenarios:** ["query::inline_array::with_filter_count::count_compares_the_length_of_a_scalar_list", "query::inline_array::with_filter_count::indexed_count_includes_null_elements_but_not_null_lists"]
+- **Scenarios:** ["query::inline_array::with_filter_count::count_compares_the_length_of_a_scalar_list", "query::inline_array::with_filter_count::indexed_count_includes_null_elements_but_not_null_lists", "query::inline_array::with_filter_count::relation_aggregate_reads_the_count_property"]
 
 As a Rust extension, `{tags: {_count: {_eq: 2}}}` matches a scalar list with two positions, including a null or repeated element. An empty list has length zero; a missing or null list never matches `_count`. All comparisons in the `IntOperatorBlock` must hold for that length. An `_any` in the same block still tests elements, not the length. An index on the list does not change the answer.
+
+On a JSON object, `_count` remains a property name, including in a relation aggregate filter. With two published books whose metadata contains `_count` values `7` and `8`, `COUNT(published: {filter: {metadata: {_count: {_eq: 7}}}})` returns one and the same comparison with `2` returns zero.
 
 # `go.query.inline_array.filter.none`: `_none` on inline arrays
 

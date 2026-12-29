@@ -2,7 +2,8 @@
 \* A reader filters rows by length. Some rows have no list, a list may have
 \* blank slots, and an element index can help with _any but cannot tell length.
 \* An array of objects instead keeps its old search for a property named _count.
-\* Rust: crates/engine/query/src/mapper/filter/op.rs FilterOp::parse, has_nested_fields
+\* Rust: crates/engine/query/src/mapper/filter/op.rs FilterOp::parse, value_operator, has_nested_fields
+\* Rust: crates/engine/query/src/mapper/filter/json_match.rs matches_json_object_at_depth
 \* Rust: crates/engine/query/src/mapper/filter/filter_impl.rs Filter::eval_conditions
 \* Rust: crates/engine/query/src/mapper/filter/eval/operators.rs eval_op, eval_conditions_on_value
 \* Rust: crates/engine/query/src/planner/index_selection/types.rs FieldCondition::parse_with_path
@@ -14,7 +15,7 @@ VARIABLE read  \* Distinguish an empty result from a query not yet run.
 
 \* A zero slot stands for an explicit null; no real element is zero.
 Lists == [empty |-> <<>>, pair |-> <<7, 8>>, blank |-> <<0, 7>>, one |-> <<7>>, repeat |-> <<9, 9>>]
-Rows == DOMAIN Lists \cup {"absent", "objects"}  \* Add a null list and two objects whose _count properties are 7 and 8.
+Rows == DOMAIN Lists \cup {"absent", "objects", "book"}  \* Include both a list of objects and a joined book.
 Queries == {"two", "zero", "positive", "belowOne", "three", "seven", "both"}  \* The last query also requires an element equal to 7.
 
 \* Each query applies an integer comparison to the number it receives.
@@ -37,6 +38,7 @@ Count(q, xs) ==  \* Apply the integer test to the list as a whole.
 \* The field's shape determines which question the reader asks.
 Match(q, r) ==  \* Decide whether row r belongs in the answer to query q.
   IF r = "absent" THEN Fault = "NullIsEmpty" /\ Pass(q, 0)  \* Only a faulty reader counts a missing list as empty.
+  ELSE IF r = "book" THEN Fault # "Aggregate" /\ Pass(q, 7)  \* Treating a joined object's property as a list operator would miss the book.
   ELSE IF r = "objects" THEN  \* Search for the named property, not the number of objects.
     IF Fault = "Objects" THEN Pass(q, 2) ELSE \E n \in {7, 8} : Pass(q, n)  \* Either object's property can match.
   ELSE /\ Count(q, Lists[r])  \* A present list must pass the length test.
@@ -50,8 +52,8 @@ Spec == Init /\ [][Read]_<<answers, read>>  \* Repeating a read never changes th
 
 \* Once a query runs, it must return exactly the independently listed rows.
 Expected == [two |-> {"pair", "blank", "repeat"}, zero |-> {"empty"},  \* Length includes blanks and repeats.
-             positive |-> {"pair", "blank", "repeat", "one", "objects"},  \* Both object properties are positive.
-             belowOne |-> {"empty"}, three |-> {}, seven |-> {"objects"},  \* Check range, impossible length and property lookup.
+             positive |-> {"pair", "blank", "repeat", "one", "objects", "book"},  \* The property on the book is positive too.
+             belowOne |-> {"empty"}, three |-> {}, seven |-> {"objects", "book"},  \* A property, not a list length.
              both |-> {"pair", "blank"}]  \* The repeated nines have length two but contain no seven.
 
 \* The first read and every later read must agree with the expected rows for every query.

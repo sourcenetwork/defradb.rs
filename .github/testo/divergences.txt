@@ -17,6 +17,9 @@ testo collection::truncate::under_writers::truncate_finishes_while_writers_updat
 testo query::inline_array::with_filter_count::count_compares_the_length_of_a_scalar_list
 # Go also rejects `_count` on an indexed nullable Int list; Rust counts every slot, including nulls.
 testo query::inline_array::with_filter_count::indexed_count_includes_null_elements_but_not_null_lists
+# Inside a relation COUNT filter Rust reads the JSON property named `_count`;
+# Go treats that property as an operator and reports "unknown operator. Operator: _count".
+testo query::inline_array::with_filter_count::relation_aggregate_reads_the_count_property
 # Go's HNSW search returns a duplicate instead of the one vector its graph cannot
 # reach, added after 41 identical ones; Rust ranks every live vector of an index this small.
 testo query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_after_duplicates

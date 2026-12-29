@@ -146,20 +146,24 @@ impl FilterOp {
 
 /// `_count` is a length operator on scalar lists, but remains a property
 /// name on JSON objects, including objects reached through an array.
+pub(super) fn value_operator(key: &str, actual: &serde_json::Value) -> Option<FilterOp> {
+    let op = FilterOp::parse(key)?;
+    if op == FilterOp::Count
+        && (actual.is_object()
+            || actual
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item.is_object() || item.is_array())))
+    {
+        return None;
+    }
+    Some(op)
+}
+
 pub(super) fn has_nested_fields(
     ops: &serde_json::Map<String, serde_json::Value>,
     actual: &serde_json::Value,
 ) -> bool {
-    ops.keys().any(|key| match FilterOp::parse(key) {
-        None => true,
-        Some(FilterOp::Count) => {
-            actual.is_object()
-                || actual.as_array().is_some_and(|items| {
-                    items.iter().any(|item| item.is_object() || item.is_array())
-                })
-        }
-        Some(_) => false,
-    })
+    ops.keys().any(|key| value_operator(key, actual).is_none())
 }
 
 /// A field condition with a bare scalar normalized to `{_eq: value}`.
