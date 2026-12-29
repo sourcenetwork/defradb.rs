@@ -43,7 +43,9 @@
 \*      still closed (INV_OpenOnFinish);
 \*   3. a document an earlier file of the chain left public is closed while
 \*      this file is imported (INV_ChainedStaysOpen);
-\*   4. the backup is recorded without every owner it holds (INV_OwnersLand).
+\*   4. the backup is recorded without every owner it holds (INV_OwnersLand);
+\*   5. a refused run leaves an owned document readable
+\*      (INV_RefusedStaysClosed).
 \* And the import always ends, recorded or refused, once the uploader stops
 \* stopping it (PROP_Ends); without a forged relationship the same caller's
 \* run ends recorded (PROP_Finishes).
@@ -62,7 +64,11 @@
 \* BackupRestorePrivateRuns.tla; each file's mark on an object is its own
 \* (one key per holder), so one file's release never opens what another
 \* still holds; a purge forgets the marks of each document it removes
-\* (collection/acp.rs release_purged_doc_objects); an export refuses while
+\* (collection/acp.rs release_purged_doc_objects), and a release keeps the
+\* mark of a document whose owner the file holds and the node does not,
+\* purged after this run stored that owner and created again by another
+\* run, then leaves the file unrecorded for that run's caller to finish
+\* (awaited.rs release, Restore::end); an export refuses while
 \* any mark is left (car_export/run.rs write, awaited.rs unfinished), since
 \* it would write a marked document with no owner, and a refusal changes
 \* nothing modelled here.
@@ -320,6 +326,12 @@ INV_ChainedStaysOpen == Readable("chained")
 
 \* A recorded backup's owners are all on the node.
 INV_OwnersLand == recorded => Owned \subseteq owner
+
+\* A refused run leaves closed every owned document it created: the batch
+\* the forged relationship refuses stores none of its owners, and its marks
+\* stay. Stated for the refused state alone, so a RED reaches the refusal.
+INV_RefusedStaysClosed ==
+  phase = "refused" => \A d \in Owned : ~Readable(d)
 
 \* The import ends: recorded, or refused with no run left.
 PROP_Ends == <>(phase = "done" \/ (phase = "refused" /\ runs = MaxRuns))

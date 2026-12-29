@@ -31,8 +31,10 @@ use std::sync::Arc;
 
 use cid::Cid;
 use defra_core::RequestContext;
+use rapidhash::RapidHashSet;
 use storage::corekv::{IterOptions, Key};
 use storage::keys::blockstore::{BlockstoreKey, ToMergeIndexKey};
+use zanzibar::store::ZanzibarStore;
 
 use crate::backup::BackupError;
 use crate::DB;
@@ -131,28 +133,46 @@ pub(crate) async fn unfinished(
     Ok(Some(header))
 }
 
-/// Releases every record the imports of `header` wrote, a page per
-/// transaction that checks `caller` may still import. Called once a run of
-/// the file stored every relationship: an object whose owner the file holds
-/// has it by then, and one no relationship names is public in the backup.
-/// Every record of the file is written before the merge of what it closes,
-/// in a write that reads that merge, so none is written after this run
-/// merged what it closes. A record another backup's import wrote for the
-/// same object is its own, and keeps the object closed until that import
-/// releases it.
+/// Releases the records the imports of `header` wrote, a page per
+/// transaction that checks `caller` may still import, and answers whether
+/// none is left. Called once a run of the file stored every relationship:
+/// an object whose owner the file holds has it by then, and one no
+/// relationship names is public in the backup. Every record of the file is
+/// written before the merge of what it closes, in a write that reads that
+/// merge, so none is written after this run merged what it closes, unless
+/// the object was purged since and another run of the file created it
+/// again: `owned` names the objects the file holds an owner for
+/// (`<policy>/<resource>/<object>`), and one of them with no owner on the
+/// node is that object, whose record stays for that run to release. A
+/// record another backup's import wrote for the same object is its own, and
+/// keeps the object closed until that import releases it.
 pub(super) async fn release(
     caller: &RequestContext,
     database: &Arc<DB>,
     header: Cid,
-) -> crate::Result<()> {
+    owned: Arc<RapidHashSet<String>>,
+) -> crate::Result<bool> {
     let prefix = Arc::new(prefix(&header));
+    // The records kept so far: each page reads them again from the start of
+    // the range, so the last page, which reads the whole range, counts them
+    // all in its own transaction.
+    let mut kept = 0usize;
     loop {
-        let (caller, checking, prefix) =
-            (caller.clone(), Arc::clone(database), Arc::clone(&prefix));
-        let released = database
+        let limit = RELEASE_PAGE + kept;
+        let (caller, checking, prefix, owned) = (
+            caller.clone(),
+            Arc::clone(database),
+            Arc::clone(&prefix),
+            Arc::clone(&owned),
+        );
+        let (read, held) = database
             .transact_db(move |txn| {
-                let (caller, checking, prefix) =
-                    (caller.clone(), Arc::clone(&checking), Arc::clone(&prefix));
+                let (caller, checking, prefix, owned) = (
+                    caller.clone(),
+                    Arc::clone(&checking),
+                    Arc::clone(&prefix),
+                    Arc::clone(&owned),
+                );
                 Box::pin(async move {
                     crate::backup::allowed_in(&caller, &checking, txn).await?;
                     let systemstore = txn.systemstore()?;
@@ -164,7 +184,7 @@ pub(super) async fn release(
                         .with_validation(true);
                     let mut iter = systemstore.iterator(opts).await?;
                     let mut keys = Vec::new();
-                    while keys.len() < RELEASE_PAGE {
+                    while keys.len() < limit {
                         match iter.next().await.map_err(crate::Error::Storage)? {
                             Some(pair) => keys.push(pair.key.to_vec()),
                             None => break,
@@ -174,20 +194,40 @@ pub(super) async fn release(
                     let store =
                         acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
                     let holder = header.to_bytes();
+                    let mut held = 0usize;
                     for key in &keys {
-                        let (policy_id, resource, object_id) = entry(&key[prefix.len()..])?;
+                        let rest = &key[prefix.len()..];
+                        let (policy_id, resource, object_id) = entry(rest)?;
+                        // Read in this write: a purge that commits meanwhile
+                        // runs the page again.
+                        let recreated = owned.contains(&*String::from_utf8_lossy(rest))
+                            && store
+                                .get_relation_subjects(
+                                    policy_id,
+                                    resource,
+                                    object_id,
+                                    acp::OWNER_RELATION,
+                                )
+                                .await
+                                .map_err(corrupt)?
+                                .is_empty();
+                        if recreated {
+                            held += 1;
+                            continue;
+                        }
                         store
                             .release_owner(policy_id, resource, object_id, &holder)
                             .await
                             .map_err(corrupt)?;
                         systemstore.delete(key).await?;
                     }
-                    Ok(keys.len())
+                    Ok((keys.len(), held))
                 })
             })
             .await?;
-        if released < RELEASE_PAGE {
-            return Ok(());
+        kept = held;
+        if read < limit {
+            return Ok(kept == 0);
         }
         workers::yield_now().await;
     }

@@ -958,6 +958,60 @@ fn an_export_refuses_while_an_import_is_unfinished() {
     run_on(&[ClientType::InProcess], actions);
 }
 
+/// A run that stored every relationship takes away only what it gave an
+/// owner. While it has not yet taken its records away, one of its owned
+/// documents is purged and another run of the file creates it again, then
+/// stops before its relationships. The first run then ends: the stranger
+/// reads only the public document, and the file stays unrecorded, so the
+/// same caller sending it again gives the document its owner.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_finished_run_keeps_closed_what_a_purge_let_another_run_create_again() {
+    // Exactly one batch of relationships, stored before the trailer's frame.
+    const OWNED: usize = 64;
+    let mut actions = owned_and_open_documents_on_db0(OWNED, false);
+    let mut ada = as_seed("db0", 1);
+    ada.capture = captures([("ada", "/data/Users/0/_docID")]);
+    actions.extend([
+        Request {
+            request: r#"query { Users(filter: {name: {_eq: "Ada 0"}}) { _docID } }"#.into(),
+            common: ada,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        ImportBackup {
+            before_trailer: vec![
+                PurgeDocs {
+                    collection: "Users".into(),
+                    doc_ids: vec![Text::reference("ada")],
+                    expected_count: Some(1),
+                    common: on("db1"),
+                    ..Default::default()
+                }
+                .into(),
+                ImportBackup {
+                    stop_before_relationships: true,
+                    expected_data: stopped(),
+                    common: on("db1"),
+                    ..Default::default()
+                }
+                .into(),
+            ],
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_by("db1", 3, json!([{ "name": "Open" }])).into(),
+        users_read_anonymously("db1", json!([{ "name": "Open" }])).into(),
+        import("db1", ""),
+        users_read_by("db1", 3, json!([{ "name": "Open" }])).into(),
+        users_read_by("db1", 1, owned_and_open_names(OWNED)).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
 /// A purge ends what a document awaits: after an upload stopped before the
 /// relationships, the public document it created is purged and added again
 /// under the same DocID with no identity, and everyone reads it, as any

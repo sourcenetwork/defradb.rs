@@ -213,6 +213,11 @@ pub(super) struct Restore {
     /// before it marked the DocID (`defra.backup.car.import.access_control`).
     /// Only such documents, so as many as the file names at most.
     foreign: RapidHashSet<String>,
+    /// The objects this file holds an owner relationship for, as
+    /// `<policy>/<resource>/<object>`: the release keeps the record of one
+    /// that has no owner on the node, which a purge removed and another run
+    /// of the file created again (`defra.backup.car.import.access_control`).
+    owned: RapidHashSet<String>,
     /// The relationships this file's import removes, moved with the completion
     /// that records it (`defra.backup.car.format.state`).
     revocations: Vec<(String, zanzibar::types::Relationship)>,
@@ -341,6 +346,7 @@ impl Restore {
             held_relationships: Vec::new(),
             report: ImportReport::default(),
             foreign: RapidHashSet::new(),
+            owned: RapidHashSet::new(),
             revocations: Vec::new(),
         })
     }
@@ -384,9 +390,15 @@ impl Restore {
         // documents await is on the node: a document with an owner in the
         // file has it, and one with none is public in the backup. Never on a
         // stop or a refusal, which keep their documents closed
-        // (`defra.backup.car.import.access_control`).
+        // (`defra.backup.car.import.access_control`). A record the release
+        // keeps is another run's, on an object created again since this run
+        // stored its owner: the file is left unrecorded, so that run's
+        // caller sending it again gives the object its owner.
         if self.local_acp {
-            super::awaited::release(&self.caller, &self.database, header).await?;
+            let owned = Arc::new(std::mem::take(&mut self.owned));
+            if !super::awaited::release(&self.caller, &self.database, header, owned).await? {
+                return Ok(self.report);
+            }
         }
         let revocations = std::mem::take(&mut self.revocations);
         record::record(
@@ -549,6 +561,12 @@ impl Restore {
                     return Err(BackupError::RemoteAcp.into());
                 }
                 self.body().await?;
+                if relationship.relation == acp::OWNER_RELATION {
+                    self.owned.insert(format!(
+                        "{}/{}/{}",
+                        relationship.policy, relationship.resource, relationship.object
+                    ));
+                }
                 self.relationships.push(relationship);
                 if self.relationships.len() >= RELATIONSHIPS {
                     self.flush_relationships().await?;

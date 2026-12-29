@@ -92,6 +92,14 @@ pub struct ImportBackup {
     /// (`defra.backup.car.import.access_control`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_relationships: Option<Box<ImportBackup>>,
+    /// The in-process client pushes the frames before the one that holds the
+    /// trailer, each applied, then runs these actions and goes on with its
+    /// own: what happens while a run that stored every relationship has not
+    /// yet taken its records away (`defra.backup.car.import.access_control`).
+    /// The file needs a frame a section, so the relationships end before
+    /// the trailer's frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_trailer: Vec<crate::actions::Actions>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -113,6 +121,7 @@ impl Op for ImportBackup {
         match self.between_frames.is_some()
             || self.stop_before_relationships
             || self.before_relationships.is_some()
+            || !self.before_trailer.is_empty()
         {
             true => self.run_framed(state),
             false => self.run(state),
@@ -174,12 +183,21 @@ impl Action for ImportBackup {
 impl ImportBackup {
     /// The file pushed a frame at a time, each applied before the next is
     /// sent: `between_frames` runs after each, `before_relationships` runs
-    /// once before the first frame holding a relationship record, and
-    /// `stop_before_relationships` stops the upload there.
+    /// once before the first frame holding a relationship record,
+    /// `stop_before_relationships` stops the upload there, and
+    /// `before_trailer` runs before the frame holding the trailer.
     fn run_framed(&self, state: &mut State) -> crate::Result<Value> {
         if !self.files.is_empty() || self.piece.is_some() {
             return Err(Failure::unsupported(
                 "backup.import betweenFrames or stopBeforeRelationships: one file, cut by its frames",
+            ));
+        }
+        // A framed upload pushes whole frames and never a first piece, so
+        // the revocation would never run and the import would go on with
+        // the permission granted.
+        if self.revoke_after_first_piece.is_some() {
+            return Err(Failure::unsupported(
+                "backup.import revokeAfterFirstPiece: the upload is pushed in pieces, not by its frames",
             ));
         }
         let identity = self.common.client_identity(Self::name())?;
@@ -193,10 +211,17 @@ impl ImportBackup {
             .block_on(scope.scoped(&node).import_backup())
             .map_err(|e| Failure::operation(e.to_string()))?;
         let mut interleaved = self.before_relationships.as_deref();
+        let mut trailer_seen = false;
         for frame in frames {
             if frame.relationship {
                 if let Some(import) = interleaved.take() {
                     import.execute(state);
+                }
+            }
+            if frame.trailer {
+                trailer_seen = true;
+                for action in &self.before_trailer {
+                    action.execute(state);
                 }
             }
             if self.stop_before_relationships && frame.relationship {
@@ -214,6 +239,11 @@ impl ImportBackup {
             return Err(Failure::operation(
                 "backup.import stopBeforeRelationships: the file holds no relationship record"
                     .to_owned(),
+            ));
+        }
+        if !self.before_trailer.is_empty() && !trailer_seen {
+            return Err(Failure::operation(
+                "backup.import beforeTrailer: no frame of the file holds its trailer".to_owned(),
             ));
         }
         self.whole(
@@ -299,8 +329,9 @@ impl ImportBackup {
             &self.between_frames,
             self.stop_before_relationships,
             &self.before_relationships,
+            self.before_trailer.is_empty(),
         ) {
-            (None, None, None, false, None) => Ok(()),
+            (None, None, None, false, None, true) => Ok(()),
             _ => Err(Failure::unsupported(
                 "backup.import piece: only the in-process client pushes the file itself",
             )),
@@ -416,6 +447,8 @@ struct Frame<'file> {
     relationship: bool,
     /// It holds a document record, or a frame before it did.
     body: bool,
+    /// It holds the trailer.
+    trailer: bool,
 }
 
 /// The CID of the header record of the file `bytes`, and the bytes cut into
@@ -460,13 +493,22 @@ fn frames(bytes: &[u8]) -> crate::Result<(Cid, Vec<Frame<'_>>)> {
             bytes: frame,
             relationship,
             body,
+            trailer: events
+                .iter()
+                .any(|event| matches!(event, Event::Trailer { .. })),
         });
         at = end;
     }
+    let rest = &bytes[at..];
+    let trailer = events(&mut reader, rest)
+        .map_err(refused)?
+        .iter()
+        .any(|event| matches!(event, Event::Trailer { .. }));
     frames.push(Frame {
-        bytes: &bytes[at..],
+        bytes: rest,
         relationship: false,
         body,
+        trailer,
     });
     Ok((header, frames))
 }
