@@ -245,23 +245,29 @@ For `DateTime!`, `Blob!` and `JSON!` fields a create with an explicit null fails
 # `go.query.inline_array.filter.all`: `_all` on inline arrays
 
 - **Parents:** ["go.query.inline_array.filter"]
-- **Scenarios:** ["query.inline_array.test-query-inline-boolean-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-float-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-int-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-not-null-boolean-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-not-null-float-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-not-null-int-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-not-null-string-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-string-array-with-all-filter-and-null-value-succeeds", "query.inline_array.test-query-inline-string-array-with-all-filter-succeeds"]
+- **Scenarios:** ["query.inline_array.test-query-inline-boolean-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-float-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-int-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-not-null-boolean-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-not-null-float-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-not-null-int-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-not-null-string-array-with-all-filter-succeeds", "query.inline_array.test-query-inline-string-array-with-all-filter-and-null-value-succeeds", "query.inline_array.test-query-inline-string-array-with-all-filter-succeeds", "query_float32_lists::float32_list_quantifiers_distinguish_empty_lists_null_lists_and_null_elements"]
 
 `Users(filter: {field: {_all: {...}}})` returns docs whose every element satisfies the condition (`_all: {_neq: null}` excludes arrays holding a null; `_all: {_lt: 70}` keeps `[0, 60]`) for String, Int, Float and Boolean arrays, nillable or not; a doc whose array is null does not match `_all: {_eq: null}`.
+
+On `[Float32!]` and `[Float32]`, `_all: {_gt: 1}` accepts `[2]` and the empty list but not a null list. A null element fails that comparison.
 
 # `go.query.inline_array.filter.any`: `_any` on inline arrays
 
 - **Parents:** ["go.query.inline_array.filter"]
-- **Scenarios:** ["query.inline_array.test-query-inline-boolean-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-float-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-int-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-not-null-boolean-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-not-null-float-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-not-null-int-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-not-null-string-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-string-array-with-any-filter-and-null-value-succeeds", "query.inline_array.test-query-inline-string-array-with-any-filter-succeeds"]
+- **Scenarios:** ["query.inline_array.test-query-inline-boolean-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-float-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-int-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-not-null-boolean-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-not-null-float-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-not-null-int-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-not-null-string-array-with-any-filter-succeeds", "query.inline_array.test-query-inline-string-array-with-any-filter-and-null-value-succeeds", "query.inline_array.test-query-inline-string-array-with-any-filter-succeeds", "query_float32_lists::float32_list_quantifiers_distinguish_empty_lists_null_lists_and_null_elements"]
 
 `_any` returns docs with at least one matching element (`_any: {_eq: null}` matches `[null, "second"]`, `_any: {_gt: 70}` matches `[50, 80]`) for String, Int, Float and Boolean arrays; a null array does not match `_any: {_eq: null}`.
+
+For `[Float32!]` and `[Float32]`, `_any: {_gt: 1}` accepts `[0, 2]` and `[2]` but not an empty or null list. It also accepts `[null, 2]` on `[Float32]`.
 
 # `go.query.inline_array.filter.none`: `_none` on inline arrays
 
 - **Parents:** ["go.query.inline_array.filter"]
-- **Scenarios:** ["query.inline_array.test-query-inline-boolean-array-with-none-filter", "query.inline_array.test-query-inline-float-array-with-none-filter", "query.inline_array.test-query-inline-int-array-with-none-filter", "query.inline_array.test-query-inline-non-null-boolean-array-with-none-filter", "query.inline_array.test-query-inline-non-null-float-array-with-none-filter", "query.inline_array.test-query-inline-non-null-int-array-with-none-filter", "query.inline_array.test-query-inline-non-null-string-array-with-none-filter", "query.inline_array.test-query-inline-string-array-with-none-filter"]
+- **Scenarios:** ["query.inline_array.test-query-inline-boolean-array-with-none-filter", "query.inline_array.test-query-inline-float-array-with-none-filter", "query.inline_array.test-query-inline-int-array-with-none-filter", "query.inline_array.test-query-inline-non-null-boolean-array-with-none-filter", "query.inline_array.test-query-inline-non-null-float-array-with-none-filter", "query.inline_array.test-query-inline-non-null-int-array-with-none-filter", "query.inline_array.test-query-inline-non-null-string-array-with-none-filter", "query.inline_array.test-query-inline-string-array-with-none-filter", "query_float32_lists::float32_list_quantifiers_distinguish_empty_lists_null_lists_and_null_elements"]
 
 `_none` returns docs where no element matches (`_none: {_eq: null}` keeps arrays without nulls, `_none: {_gt: 70}` keeps `[0, 60]`, `_none: {_neq: true}` keeps `[true, true]`) for String, Int, Float and Boolean arrays.
+
+On `[Float32!]` and `[Float32]`, `_none: {_gt: 1}` accepts `[0]` and the empty list but not a null list or a list containing `2`.
 
 # `go.query.inline_array.filter.eq`: Whole-array equality
 

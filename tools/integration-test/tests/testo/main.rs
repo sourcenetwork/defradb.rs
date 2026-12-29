@@ -29,6 +29,7 @@ mod pg_compat;
 mod proximity;
 mod quarantine;
 mod query;
+mod query_float32_lists;
 mod searchable_encryption;
 mod signature;
 mod subscription;
