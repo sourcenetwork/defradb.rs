@@ -110,7 +110,7 @@ fn served_document() -> Value {
                     "schemas": m::object(json!({
                         "collection": m::object(json!({
                             "properties": m::object(json!({
-                                "IsMaterialized": m::object(json!({})),
+                                "IsMaterialized": m::nonempty(),
                             })),
                         })),
                     })),
