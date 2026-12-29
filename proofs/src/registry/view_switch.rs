@@ -40,6 +40,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // A switch looks at this node's own definitions before each pull, and
+        // lists why it pulls nothing for as long as they refuse the view.
+        family: "View switch and sync eligibility (#3647 stage 2)",
+        name: "INV_NoRefusedPull / INV_ListedFollows / INV_ListedAsMeant: no pull of a switch starts from a look that found the view refused by this node's own definitions, once the wake each definition change sends is used up, a waiting switch lists a refusal exactly while one holds, and it never lists the progress of a pull that ended",
+        axis: Tla,
+        anchor: "crates/surfaces/p2p-adapter/src/view_pull/switch.rs SwitchPull; crates/database/db/src/view/switch_run.rs DB::view_switch_refusal, DB::set_view_switch_status; crates/database/db/src/view/switch.rs DB::start_view_switch; crates/database/db/src/view/sync_eligibility.rs DB::observe_view_sync",
+        model_ref: "MC_ViewSwitchRefusal_{Green,Red_NoCheck,Red_NoWake,Red_WakeOnDifference,Red_Remembered}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
         // Each node decides eligibility from its own policies, its active
         // definition's scope and the view's own state (truncated, OnDemand), and every
         // send, replay and admission path checks it as it runs.
