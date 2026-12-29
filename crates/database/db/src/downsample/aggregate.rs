@@ -213,8 +213,19 @@ impl crate::database::DB {
             .any(|field| matches!(field, AggregateField::Sum | AggregateField::Avg));
         let mut pending: BTreeMap<i64, PendingWindowAggregate> = BTreeMap::new();
 
+        // Samples arrive in commit-height order. Saving a height is safe
+        // only if all earlier samples belong to this or an earlier bucket.
+        // Check even open buckets before publishing any completed window.
+        let mut previous_start = i64::MIN;
         for sample in samples {
             let start_nanos = bucket_start_nanos(&sample.time, plan.interval_nanos)?;
+            if start_nanos < previous_start {
+                return Err(Error::Other(format!(
+                    "downsample source '{}' moves back to an earlier window at commit height {}",
+                    plan.source.name, sample.height
+                )));
+            }
+            previous_start = start_nanos;
             let window_end_nanos =
                 start_nanos
                     .checked_add(plan.interval_nanos)
