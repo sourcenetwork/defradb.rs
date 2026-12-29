@@ -14,6 +14,18 @@
 \* from the pusher with ViewGroupRequest, one page at a time, recording each
 \* stored item under the marker (d/vt/[view]/[header CID]/[output index]).
 \*
+\* A version is compared with the group's heads by walking its history, so
+\* the receiver needs the headers between them. A whole push whose history is
+\* local is admitted at once. One whose history is missing is staged with all
+\* of its items, and the receiver asks the pusher and then its other peers
+\* for the headers in the background; once they came, or every peer was
+\* asked, it is admitted. So no push waits for a peer before it is answered.
+\*
+\* The receiver answers a push "taken" only when the version is saved:
+\* admitted or staged. Saving can fail (the store fails, or a policy lands
+\* after the push was judged): then the push gets no such answer, because a
+\* sender that hears "taken" never sends that version again.
+\*
 \* The pusher answers a group fetch from its position keys, which hold its
 \* CURRENT head of the group, and names that head's header. If the pusher
 \* has moved on (it now serves another version), the answer's items are not
@@ -44,6 +56,10 @@
 \*     (INV_ItemsAccounted);
 \*   - a stored header is neither admitted nor staged (INV_HeaderStaged);
 \*   - an invalid item is stored (INV_OnlyValid);
+\*   - a push is answered "taken" and its version was not saved
+\*     (INV_TakenIsSaved);
+\*   - a version whose history is missing is admitted before the peers were
+\*     asked for it (INV_HistoryAsked);
 \*   - a pusher on which the view is not eligible for sync pushes a version
 \*     (PushOnlyEligible).
 \* WHAT MUST HAPPEN. Once a version is staged it is eventually admitted or
@@ -67,8 +83,10 @@
 \* block checked before anything is stored by
 \* crates/database/views/src/sync/pushed.rs check_pushed, and taken by
 \* crates/surfaces/p2p-adapter/src/view_push/intake.rs PushIntake::take: an
-\* inline version is admitted by crates/database/views/src/sync/admit.rs
-\* admit_versions, which also deletes any marker range it had (unstage); a
+\* inline version goes to crates/database/db/src/view/staging.rs
+\* DB::take_pushed_version, which admits it when its history is local, by
+\* crates/database/views/src/sync/admit.rs admit_versions, which also deletes
+\* any marker range it had (unstage), and otherwise stages it with its items; a
 \* deferred one is staged by crates/database/views/src/sync/staging.rs
 \* stage_version (the d/vt/ marker, keys/view/staging.rs ViewStagingKey).
 \* Page is PushIntake::round: the ViewGroupRequest of
@@ -78,7 +96,10 @@
 \* validated read of the marker; its moved-on answer is
 \* PushIntake::take_served, its not-served and invalid answers end in
 \* drop_staged. Admit is PushIntake::fetch_step, which admits only
-\* Staged::whole, all items recorded, through admit_versions.
+\* Staged::whole, all items recorded, through admit_versions. History is
+\* PushIntake::ancestors, which asks the pusher first and then every other
+\* connected peer. ArriveUnsaved is ViewPushReceiver::receive ending without
+\* a "taken" answer when PushIntake::take saved nothing.
 
 \* Integers for positions and counts, FiniteSets for set sizes.
 EXTENDS Integers, FiniteSets
@@ -114,6 +135,17 @@ CONSTANTS OnIneligible
 \* on the pusher; FALSE (RED) pushes every commit, eligible or not.
 CONSTANTS PushCheck
 
+\* Gaps: the versions whose history the receiver lacks when they arrive.
+CONSTANTS Gaps
+\* CanFail: whether saving a pushed version can fail.
+CONSTANTS CanFail
+\* TakenOnlySaved: TRUE (the design) answers "taken" only for a version that
+\* was saved; FALSE (RED) answers it whatever became of the version.
+CONSTANTS TakenOnlySaved
+\* AskHistory: TRUE (the design) admits a version whose history is missing
+\* only after the peers were asked for it; FALSE (RED) admits it right away.
+CONSTANTS AskHistory
+
 \* The switches hold sensible values.
 ASSUME /\ MovedOn \in {"Take", "Borrow", "Retry"}
        /\ AdmitWhenLocal \in BOOLEAN /\ RecordPages \in BOOLEAN
@@ -121,6 +153,8 @@ ASSUME /\ MovedOn \in {"Take", "Borrow", "Retry"}
        /\ OnBad \in {"Drop", "Retry", "Store"} /\ DropMovedOn \in BOOLEAN
        /\ OnIneligible \in {"Refuse", "Silent"}
        /\ PushCheck \in BOOLEAN
+       /\ Gaps \subseteq 1..MaxV
+       /\ {CanFail, TakenOnlySaved, AskHistory} \subseteq BOOLEAN
 
 \* The versions the pusher can write.
 Versions == 1..MaxV
@@ -143,10 +177,13 @@ VARIABLES
   recorded,  \* recorded[v]: the positions recorded under v's marker
   fetching,  \* fetching[v]: the next position to fetch for v (0: no fetch running)
   admitted,  \* the versions the receiver has admitted
-  eligible   \* the view is eligible for sync on the pusher
+  eligible,  \* the view is eligible for sync on the pusher
+  asked,     \* the versions whose missing history the peers were asked for
+  taken,     \* ghost: the versions whose push was answered "taken"
+  saved      \* ghost: the versions that were ever staged or admitted
 
 \* Every variable, for stuttering and fairness.
-vars == <<served, net, hdrs, items, staged, recorded, fetching, admitted, eligible>>
+vars == <<served, net, hdrs, items, staged, recorded, fetching, admitted, eligible, asked, taken, saved>>
 
 \* Every variable holds a value of its kind.
 TypeOK ==
@@ -159,6 +196,9 @@ TypeOK ==
   /\ fetching \in [Versions -> 0..2]                       \* fetch cursors
   /\ admitted \subseteq Versions                           \* admitted versions
   /\ eligible \in BOOLEAN                                  \* eligible or not
+  /\ asked \subseteq Gaps                                  \* asked only where history is missing
+  /\ taken \subseteq Versions                              \* pushes answered
+  /\ saved \subseteq Versions                              \* versions once kept
 
 \* At the start the pusher has written nothing and the receiver holds nothing.
 Init ==
@@ -171,6 +211,9 @@ Init ==
   /\ fetching = [v \in Versions |-> 0]       \* no fetch running
   /\ admitted = {}                           \* nothing admitted
   /\ eligible = TRUE                         \* the view starts eligible
+  /\ asked = {}                              \* nobody was asked
+  /\ taken = {}                              \* nothing was answered
+  /\ saved = {}                              \* nothing was ever kept
 
 \* The pusher commits its next version, which becomes the one it serves, and
 \* pushes it at the commit while the view is eligible there.
@@ -179,25 +222,27 @@ Commit ==
   /\ served' = served + 1                                  \* the new version is served
   /\ net' = IF eligible \/ ~PushCheck                     \* eligible (the bug: whatever)
              THEN net \cup {served + 1} ELSE net            \* so it is pushed; else not
-  /\ UNCHANGED <<hdrs, items, staged, recorded, fetching, admitted, eligible>> \* receiver untouched
+  /\ UNCHANGED <<hdrs, items, staged, recorded, fetching, admitted, eligible, asked, taken, saved>> \* receiver untouched
 
 \* The view stops being eligible for sync on the pusher, for good here.
 Leave ==
   /\ eligible                                              \* it was eligible
   /\ eligible' = FALSE                                     \* and is not any more
-  /\ UNCHANGED <<served, net, hdrs, items, staged, recorded, fetching, admitted>> \* nothing else
+  /\ UNCHANGED <<served, net, hdrs, items, staged, recorded, fetching, admitted, asked, taken, saved>> \* nothing else
 
 \* A push is lost on the way (a dropped broadcast).
 Lose(v) ==
   /\ v \in net                                             \* it was in flight
   /\ net' = net \ {v}                                      \* and is gone
-  /\ UNCHANGED <<served, hdrs, items, staged, recorded, fetching, admitted, eligible>> \* nothing else
+  /\ UNCHANGED <<served, hdrs, items, staged, recorded, fetching, admitted, eligible, asked, taken, saved>> \* nothing else
 
 \* A push of version v reaches the receiver.
 \*  - v already admitted: acknowledged as taken, nothing changes;
 \*  - inline with an invalid item: refused, and nothing of it is stored;
-\*  - inline: header and items stored and v admitted in one transaction,
-\*    which also deletes any marker range v had;
+\*  - inline with its history local: header and items stored and v admitted
+\*    in one transaction, which also deletes any marker range v had;
+\*  - inline with its history missing: header and items stored under its
+\*    marker in one transaction, every item recorded, so no page is fetched;
 \*  - deferred: the header is stored with its marker (the marker before
 \*    anything it must account for) and a fetch starts, unless one runs.
 Arrive(v) ==
@@ -207,6 +252,13 @@ Arrive(v) ==
        THEN UNCHANGED <<hdrs, items, staged, recorded, fetching, admitted>> \* already held
      ELSE IF Inline(v) /\ Refused(v)
        THEN UNCHANGED <<hdrs, items, staged, recorded, fetching, admitted>> \* refused whole (ViewBlockInvalid)
+     ELSE IF Inline(v) /\ v \in Gaps \ asked /\ AskHistory
+       THEN /\ hdrs' = hdrs \cup {v}                                    \* header stored
+            /\ items' = items \cup {<<v, i>> : i \in 1..Count(v)}       \* its own items stored
+            /\ staged' = staged \cup {v}                                \* with a marker
+            /\ recorded' = [recorded EXCEPT ![v] = 1..Count(v)]         \* every item recorded
+            /\ fetching' = [fetching EXCEPT ![v] = 0]                   \* no page to fetch
+            /\ UNCHANGED admitted                                       \* nothing admitted yet
      ELSE IF Inline(v)
        THEN /\ hdrs' = hdrs \cup {v}                                    \* header stored
             /\ items' = items \cup {<<v, i>> : i \in 1..Count(v)}       \* its own items stored
@@ -218,7 +270,26 @@ Arrive(v) ==
             /\ staged' = staged \cup {v}                                \* with a marker
             /\ fetching' = [fetching EXCEPT ![v] = IF @ = 0 THEN 1 ELSE @] \* fetch from position 1
             /\ UNCHANGED <<items, recorded, admitted>>                  \* nothing admitted
-  /\ UNCHANGED <<served, eligible>>                        \* the pusher is not involved
+  /\ taken' = IF Inline(v) /\ Refused(v) /\ v \notin admitted
+               THEN taken ELSE taken \cup {v}               \* refused, or answered "taken"
+  /\ saved' = saved \cup staged' \cup admitted'            \* what was kept is noted
+  /\ UNCHANGED <<served, eligible, asked>>                 \* the pusher is not involved
+
+\* A push of version v reaches the receiver, which cannot save it. It gets no
+\* "taken" answer (RED: it does).
+ArriveUnsaved(v) ==
+  /\ CanFail /\ v \in net /\ v \notin admitted            \* a push that had to be saved
+  /\ net' = net \ {v}                                      \* it is delivered
+  /\ taken' = IF TakenOnlySaved THEN taken ELSE taken \cup {v} \* the answer, or the bug
+  /\ UNCHANGED <<served, hdrs, items, staged, recorded, fetching, admitted, eligible, asked, saved>> \* nothing kept
+
+\* The receiver asked the pusher and then its other peers for the history
+\* staged version v lacks: the headers came, or every peer was asked.
+History(v) ==
+  /\ v \in staged /\ v \in Gaps \ asked                   \* v waits for its history
+  /\ recorded[v] = 1..Count(v)                             \* and is whole otherwise
+  /\ asked' = asked \cup {v}                               \* the peers were asked
+  /\ UNCHANGED <<served, net, hdrs, items, staged, recorded, fetching, admitted, eligible, taken, saved>> \* nothing else
 
 \* One page (one position here) of the fetch for staged version v. The
 \* pusher answers with the header it serves now, s, and s's item there.
@@ -274,7 +345,8 @@ Page(v) ==
           \* RED "Retry": the mismatching answer is dropped and v asked for
           \* again; nothing ever changes, so this is no step at all.
           ELSE FALSE
-  /\ UNCHANGED <<served, net, admitted, eligible>>         \* the pusher and the heads stay
+  /\ saved' = saved \cup staged'                           \* a version staged instead is noted
+  /\ UNCHANGED <<served, net, admitted, eligible, asked, taken>> \* the pusher and the heads stay
 
 \* Staged version v is admitted: with the guard, only once every position its
 \* output count names is recorded under its marker. Admission deletes the
@@ -284,21 +356,23 @@ Admit(v) ==
   /\ v \in hdrs                                            \* its header is local
   /\ v \notin admitted                                     \* not admitted yet
   /\ AdmitWhenLocal => recorded[v] = 1..Count(v)           \* every item recorded (the guard)
+  /\ (AskHistory /\ v \in Gaps) => v \in asked             \* the peers were asked for its history
   /\ admitted' = admitted \cup {v}                         \* admitted
   /\ staged' = staged \ {v}                                \* marker deleted
   /\ recorded' = [recorded EXCEPT ![v] = {}]               \* with its item records
   /\ fetching' = [fetching EXCEPT ![v] = 0]                \* no fetch left
-  /\ UNCHANGED <<served, net, hdrs, items, eligible>>      \* nothing else
+  /\ UNCHANGED <<served, net, hdrs, items, eligible, asked, taken, saved>> \* nothing else
 
 \* Every step the system can take.
 Next ==
   \/ Commit                                                \* the pusher writes a version
   \/ Leave                                                 \* the view stops being eligible there
-  \/ \E v \in Versions : Lose(v) \/ Arrive(v) \/ Page(v) \/ Admit(v) \* the rest
+  \/ \E v \in Versions : \/ Lose(v) \/ Arrive(v) \/ ArriveUnsaved(v) \* a push ends
+                         \/ Page(v) \/ History(v) \/ Admit(v) \* the fetch goes on
 
-\* Fetch pages eventually get through and a complete version is admitted.
+\* Fetch pages and history requests eventually get through and a complete version is admitted.
 \* The pusher need not keep writing and pushes may all be lost.
-Fairness == \A v \in Versions : WF_vars(Page(v)) /\ WF_vars(Admit(v))
+Fairness == \A v \in Versions : WF_vars(Page(v)) /\ WF_vars(History(v)) /\ WF_vars(Admit(v))
 
 \* The whole behaviour.
 Spec == Init /\ [][Next]_vars /\ Fairness
@@ -317,6 +391,13 @@ INV_HeaderStaged == \A v \in hdrs : v \in admitted \/ v \in staged
 
 \* No item of an invalid version is ever stored.
 INV_OnlyValid == \A it \in items : it[1] \notin BadVs
+
+\* A push answered "taken" had its version saved: staged or admitted.
+INV_TakenIsSaved == taken \subseteq saved
+
+\* A version whose history was missing is admitted only once the peers were
+\* asked for it.
+INV_HistoryAsked == \A v \in admitted \cap Gaps : v \in asked
 
 \* A pusher on which the view is not eligible for sync never pushes: every
 \* push put on the network starts while the view is eligible there.

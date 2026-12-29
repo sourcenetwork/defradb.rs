@@ -15,40 +15,110 @@ use views::sync::{Admitted, GroupPage, ReceivedVersion, Staged, StagedMarker};
 use crate::database::DB;
 use crate::error::{Error, Result};
 
+/// What became of a version a peer pushed (`proofs/tla/ViewPush.tla`'s
+/// `INV_TakenIsSaved`: only the first two answer the push as taken).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakenVersion {
+    /// It was admitted, or was held already.
+    Held,
+    /// It is staged, to be admitted in the background.
+    Staged,
+    /// Nothing of it was saved: this node takes nothing of its definition
+    /// any more.
+    NotTaken,
+}
+
 impl DB {
+    /// Takes `version`, pushed whole, whose `marker` names its view, the
+    /// peer that pushed it and its header: admits it when the history it is
+    /// compared by is local, and otherwise stages it with its items, so the
+    /// peers are asked for that history in the background and not before the
+    /// push is answered (`defra.view.sync.push.large_version`).
+    pub async fn take_pushed_version(
+        self: &Arc<Self>,
+        view: u32,
+        version: ReceivedVersion,
+        marker: StagedMarker,
+    ) -> Result<TakenVersion> {
+        let definition = version.header.view.to_string();
+        let versions = Arc::new(vec![version]);
+        let missing = self
+            .view_missing_ancestors(
+                view,
+                definition.clone(),
+                Arc::clone(&versions),
+                Arc::new(Vec::new()),
+            )
+            .await?;
+        if missing.is_empty() {
+            let outcomes = self
+                .admit_view_versions(view, definition, versions, Arc::new(Vec::new()))
+                .await?;
+            return Ok(match outcomes.first() {
+                Some(Admitted::New | Admitted::Superseded) => TakenVersion::Held,
+                Some(Admitted::NoGeneration) | None => TakenVersion::NotTaken,
+            });
+        }
+        let Some(version) = versions.first() else {
+            return Ok(TakenVersion::NotTaken);
+        };
+        let items = (0..)
+            .zip(version.items.iter().map(|(_, bytes)| bytes.clone()))
+            .collect();
+        self.stage_view_version(
+            view,
+            version.header_cid,
+            version.header.clone(),
+            marker,
+            items,
+        )
+        .await
+    }
+
     /// Stages the version `header_cid` of the view `view`, with `marker`
-    /// naming its view, the peer that brings it in and its header. A
-    /// version already held in every live generation of its definition, or
-    /// one no generation of which is live, is not staged; returns whether
-    /// it was.
+    /// naming its view, the peer that brings it in and its header, and with
+    /// `items`, the checked items that came with it, in one transaction. A
+    /// version already held in every live generation of its definition is
+    /// not staged, nor is one no generation of which is live, or of a view
+    /// this node's definitions refuse.
     pub async fn stage_view_version(
         self: &Arc<Self>,
         view: u32,
         header_cid: Cid,
         header: GroupHeader,
         marker: StagedMarker,
-    ) -> Result<bool> {
-        let (header, marker) = (Arc::new(header), Arc::new(marker));
+        items: Vec<(u32, Vec<u8>)>,
+    ) -> Result<TakenVersion> {
+        let staged = Arc::new((header, marker, items));
+        let db = Arc::clone(self);
         self.transact_db_with_txn(move |txn| {
-            let (header, marker) = (header.clone(), marker.clone());
+            let (db, staged) = (db.clone(), staged.clone());
             Box::pin(async move {
+                let (header, marker, items) = &*staged;
                 let headstore = txn.headstore()?;
                 let datastore = txn.datastore()?;
                 let definition = header.view.to_string();
+                if let Some(refusal) = db.view_take_refusal_in(txn, view, &definition).await? {
+                    tracing::debug!(view, %refusal, "a version of an ineligible view is not staged");
+                    return Ok::<_, Error>(TakenVersion::NotTaken);
+                }
                 let held = views::sync::held_everywhere(
                     &headstore,
                     &datastore,
                     view,
                     &definition,
                     header_cid,
-                    &header,
+                    header,
                 )
                 .await?;
-                if held != Some(false) {
-                    return Ok::<_, Error>(false);
+                match held {
+                    None => return Ok(TakenVersion::NotTaken),
+                    Some(true) => return Ok(TakenVersion::Held),
+                    Some(false) => {}
                 }
-                views::sync::stage_version(&datastore, view, header_cid, &marker).await?;
-                Ok(true)
+                views::sync::stage_version(&datastore, view, header_cid, marker).await?;
+                views::sync::record_staged_items(&datastore, view, header_cid, items).await?;
+                Ok(TakenVersion::Staged)
             })
         })
         .await

@@ -1,10 +1,14 @@
 //! Taking a pushed version in on a view-only peer (`defra.view.sync.admission`,
 //! `proofs/tla/ViewPush.tla`'s `Arrive`, `Page` and `Admit`).
 //!
-//! A version pushed whole is admitted as a pulled one is: the headers its
-//! comparison needs are fetched from the pusher first, then it goes into
-//! every live generation of its definition, and the head choice decides what
-//! the group serves (`defra.view.sync.merge.head_choice`). A version pushed
+//! A version pushed whole is admitted before its push is answered when this
+//! node holds the headers its comparison needs: it goes into every live
+//! generation of its definition, and the head choice decides what the group
+//! serves (`defra.view.sync.merge.head_choice`). When headers are missing it
+//! is staged with its items, so no answer waits for a peer, and is admitted
+//! once the pusher, then every other connected peer, was asked for them
+//! (`defra.view.sync.admission.ancestry_fetch`). A push is answered as taken
+//! only once its version is admitted or staged. A version pushed
 //! with its header alone is staged under a durable marker and its items are
 //! fetched a page at a time, from the pusher first and then from any
 //! connected peer serving it, each page recorded under the marker; it is
@@ -24,11 +28,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cid::Cid;
-use db::ViewSwitchDriver;
+use db::{TakenVersion, ViewSwitchDriver};
 use defra_core::view_block::GroupHeader;
 use defra_pinc::prolly_pull::Pull;
 use defra_pinc::{MessageSigner, PincTransport};
 use p2p::message::{ViewGroupRequest, ViewPullRequest, ViewRef};
+use p2p::rt::Semaphore;
 use p2p::transport::PeerId;
 use rapidhash::fast::RandomState;
 use regolith::sync::{HopscotchMap, OnceCell};
@@ -49,16 +54,20 @@ const FIRST_BACKOFF: Duration = Duration::from_millis(250);
 /// The longest backoff between fetch rounds.
 const MAX_BACKOFF: Duration = Duration::from_secs(600);
 
-/// How long fetching the headers one admission compares with takes at most;
-/// past it the version is admitted without the rest (`OnMissing` =
-/// "Compete").
+/// How long asking one peer for the headers an admission compares with takes
+/// at most; past it the next peer is asked, and past the last one the version
+/// is admitted without the rest (`OnMissing` = "Compete").
 const ANCESTRY_LIMIT: Duration = Duration::from_secs(20);
 
-/// The most rounds of header fetches one admission takes.
+/// The most rounds of header fetches one admission takes with one peer.
 const MAX_ANCESTRY_ROUNDS: usize = 64;
 
+/// The most staged versions fetched, or admitted, at once: the others wait
+/// their turn, holding nothing in memory.
+const MAX_ACTIVE_FETCHES: usize = 16;
+
 /// Where a taken push goes, set once the peer's transport exists: a push
-/// taken before that is acknowledged and not admitted.
+/// that arrives before it is not answered.
 pub type IntakeCell = Arc<OnceCell<Arc<PushIntake>>>;
 
 /// A new, unset intake cell.
@@ -74,6 +83,14 @@ pub struct PushIntake {
     edge: edge::Edge,
     switches: Arc<dyn ViewSwitchDriver>,
     fetches: HopscotchMap<Cid, String, RandomState>,
+    active: Semaphore,
+}
+
+/// The headers fetched so far to compare one version.
+#[derive(Default)]
+struct Fetched {
+    blocks: Vec<(Cid, Vec<u8>)>,
+    headers: Vec<(Cid, GroupHeader)>,
 }
 
 /// What one round of asking peers for a staged version's next page did.
@@ -108,6 +125,7 @@ impl PushIntake {
             edge,
             switches,
             fetches: HopscotchMap::with_hasher(RandomState::new()),
+            active: Semaphore::new(MAX_ACTIVE_FETCHES),
         })
     }
 
@@ -133,7 +151,10 @@ impl PushIntake {
 
     /// Takes `version`, which `peer` pushed for the view `collection`
     /// (short ID `view`) and the gate took. `building` says its definition
-    /// is the one a build or switch here fills.
+    /// is the one a build or switch here fills. Returns whether it was
+    /// admitted, held already, or staged to be admitted in the background;
+    /// `false` when this node takes nothing of its definition any more. An
+    /// error saved nothing.
     pub async fn take(
         self: &Arc<Self>,
         peer: &PeerId,
@@ -141,41 +162,47 @@ impl PushIntake {
         view: u32,
         version: PushedVersion,
         building: bool,
-    ) {
-        match version {
+    ) -> P2PResult<bool> {
+        let taken = match version {
             PushedVersion::Whole(version) => {
-                if let Err(error) = self.admit_whole(peer, collection, view, version).await {
-                    tracing::debug!(%peer, collection, %error, "a pushed view version was not admitted");
-                }
+                self.take_whole(peer, collection, view, version).await?
             }
             PushedVersion::HeaderOnly { header_cid, header } => {
-                if let Err(error) = self.stage(peer, collection, view, header_cid, header).await {
-                    tracing::debug!(%peer, collection, %error, "a pushed view version was not staged");
-                }
+                self.stage(peer, collection, view, header_cid, header)
+                    .await?
             }
-        }
+        };
         if building {
             self.switches.switch_started(view);
         }
+        Ok(taken != TakenVersion::NotTaken)
     }
 
-    /// Admits a version pushed whole, with the headers its comparison needs
-    /// fetched from `peer` first.
-    async fn admit_whole(
-        &self,
+    /// Admits a version pushed whole, or stages it and starts fetching the
+    /// history it lacks.
+    async fn take_whole(
+        self: &Arc<Self>,
         peer: &PeerId,
         collection: &str,
         view: u32,
         version: ReceivedVersion,
-    ) -> P2PResult<Admitted> {
-        let ancestors = self.ancestors(peer, collection, view, &version).await;
-        let db = Arc::clone(&self.db);
-        let outcome = self
+    ) -> P2PResult<TakenVersion> {
+        let header_cid = version.header_cid;
+        let marker = StagedMarker {
+            collection: collection.to_owned(),
+            peer: peer.to_string(),
+            header: version.header_bytes.clone(),
+        };
+        let db = self.db()?;
+        let taken = self
             .on_worker(admission_target(view), move || async move {
-                db.admit_view_staged(view, version, ancestors).await
+                db.take_pushed_version(view, version, marker).await
             })
             .await?;
-        Ok(outcome)
+        if taken == TakenVersion::Staged {
+            self.spawn_fetch(view, header_cid, collection.to_owned());
+        }
+        Ok(taken)
     }
 
     /// Stages a version pushed with its header alone, and starts its fetch.
@@ -186,7 +213,7 @@ impl PushIntake {
         view: u32,
         header_cid: Cid,
         header: GroupHeader,
-    ) -> P2PResult<()> {
+    ) -> P2PResult<TakenVersion> {
         let header_bytes = header
             .encode()
             .map_err(|error| P2PError::transport(error.to_string()))?;
@@ -195,17 +222,17 @@ impl PushIntake {
             peer: peer.to_string(),
             header: header_bytes,
         };
-        let db = Arc::clone(&self.db);
-        let staged = self
+        let db = self.db()?;
+        let taken = self
             .on_worker(admission_target(view), move || async move {
-                db.stage_view_version(view, header_cid, header, marker)
+                db.stage_view_version(view, header_cid, header, marker, Vec::new())
                     .await
             })
             .await?;
-        if staged {
+        if taken == TakenVersion::Staged {
             self.spawn_fetch(view, header_cid, collection.to_owned());
         }
-        Ok(())
+        Ok(taken)
     }
 
     /// Starts the fetch of the staged version `header`, unless one runs.
@@ -221,11 +248,34 @@ impl PushIntake {
         let intake = Arc::clone(self);
         self.edge
             .spawn_service(async move {
-                intake.fetch(view, header).await;
-                intake.fetches.remove(&header);
+                loop {
+                    intake.fetch(view, header).await;
+                    intake.fetches.remove(&header);
+                    if !intake.is_staged(view, header).await
+                        || intake
+                            .fetches
+                            .insert_if_absent(header, collection.clone())
+                            .is_some()
+                    {
+                        break;
+                    }
+                }
                 intake.publish_staged(&collection);
             })
             .detach();
+    }
+
+    /// Whether the version `header` is staged: one staged again while its
+    /// last fetch was ending found that fetch listed and started none.
+    async fn is_staged(&self, view: u32, header: Cid) -> bool {
+        let Ok(db) = self.db() else {
+            return false;
+        };
+        self.on_worker(Target::LeastLoaded, move || async move {
+            db.view_staged(view, header).await
+        })
+        .await
+        .is_ok_and(|staged| staged.is_some())
     }
 
     /// Reports the view `collection`'s staged versions: those whose fetch
@@ -242,8 +292,12 @@ impl PushIntake {
     /// Fetches the staged version `header` until it is admitted or dropped.
     async fn fetch(self: &Arc<Self>, view: u32, header: Cid) {
         let mut backoffs = 0u32;
-        loop {
-            match Box::pin(self.fetch_step(view, header)).await {
+        while self.db.strong_count() > 0 {
+            let step = {
+                let _active = self.active.acquire().await;
+                Box::pin(self.fetch_step(view, header)).await
+            };
+            match step {
                 Ok(Some(Round::Progress)) => backoffs = 0,
                 Ok(None) => return,
                 Ok(Some(Round::Unserved)) => {
@@ -297,11 +351,9 @@ impl PushIntake {
         }
         let pusher = defra_pinc::parse_canonical_peer_id(&staged.marker.peer).ok();
         if let Some(version) = staged.whole() {
-            let collection = staged.marker.collection.clone();
-            let ancestors = match &pusher {
-                Some(peer) => self.ancestors(peer, &collection, view, &version).await,
-                None => Vec::new(),
-            };
+            let ancestors = self
+                .ancestors(pusher.as_ref(), &staged.marker.collection, view, &version)
+                .await;
             let db = self.db()?;
             let outcome = self
                 .on_worker(admission_target(view), move || async move {
@@ -316,18 +368,20 @@ impl PushIntake {
         Ok(Some(Box::pin(self.round(&staged, pusher)).await?))
     }
 
-    /// Asks the pusher, then every other connected peer, for the staged
-    /// version's next page, until one serves it.
-    async fn round(self: &Arc<Self>, staged: &Staged, pusher: Option<PeerId>) -> P2PResult<Round> {
-        let mut peers: Vec<PeerId> = pusher.iter().cloned().collect();
+    /// The peers asked for a version: `pusher`, then every other connected
+    /// one.
+    async fn peers(&self, pusher: Option<&PeerId>) -> P2PResult<Vec<PeerId>> {
         let connected = p2p::P2PTransport::connected_peers(&self.transport)
             .await
             .map_err(|error| P2PError::transport(error.to_string()))?;
-        peers.extend(
-            connected
-                .into_iter()
-                .filter(|peer| Some(peer) != pusher.as_ref()),
-        );
+        let others = connected.into_iter().filter(|peer| Some(peer) != pusher);
+        Ok(pusher.cloned().into_iter().chain(others).collect())
+    }
+
+    /// Asks the pusher, then every other connected peer, for the staged
+    /// version's next page, until one serves it.
+    async fn round(self: &Arc<Self>, staged: &Staged, pusher: Option<PeerId>) -> P2PResult<Round> {
+        let peers = self.peers(pusher.as_ref()).await?;
         let from = staged.next_index();
         let grouping_id = staged
             .header
@@ -474,51 +528,69 @@ impl PushIntake {
     }
 
     /// The headers comparing `version` with its group's heads needs that
-    /// this node lacks, fetched from `peer` round by round within
-    /// [`ANCESTRY_LIMIT`]; whatever could not be fetched is left out.
+    /// this node lacks, fetched from `pusher` and then, while any is still
+    /// missing, from every other connected peer, round by round within
+    /// [`ANCESTRY_LIMIT`] each; whatever no peer gave is left out.
     async fn ancestors(
         &self,
-        peer: &PeerId,
+        pusher: Option<&PeerId>,
         collection: &str,
         view: u32,
         version: &ReceivedVersion,
     ) -> Vec<(Cid, Vec<u8>)> {
-        let mut fetched = Vec::new();
-        let walk = self.walk_ancestors(peer, collection, view, version, &mut fetched);
-        if let Err(error) = self
-            .edge
-            .timeout(ANCESTRY_LIMIT, walk)
-            .await
-            .unwrap_or_else(|_| Err(P2PError::transport("the ancestry fetch ran out of time")))
-        {
-            tracing::debug!(%peer, header = %version.header_cid, %error, "a view version's history was fetched in part");
+        let mut fetched = Fetched::default();
+        let peers = match self.peers(pusher).await {
+            Ok(peers) => peers,
+            Err(error) => {
+                tracing::debug!(%error, "the connected peers could not be listed");
+                pusher.cloned().into_iter().collect()
+            }
+        };
+        for peer in &peers {
+            let walk = self.walk_ancestors(peer, collection, view, version, &mut fetched);
+            let whole = self
+                .edge
+                .timeout(ANCESTRY_LIMIT, walk)
+                .await
+                .unwrap_or_else(|_| Err(P2PError::transport("the ancestry fetch ran out of time")));
+            match whole {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::debug!(%peer, header = %version.header_cid, %error, "a view version's history was fetched in part");
+                }
+            }
         }
-        fetched
+        fetched.blocks
     }
 
+    /// Asks `peer` for the headers still missing, adding those it gives to
+    /// `fetched`; returns whether none is missing any more.
     async fn walk_ancestors(
         &self,
         peer: &PeerId,
         collection: &str,
         view: u32,
         version: &ReceivedVersion,
-        fetched: &mut Vec<(Cid, Vec<u8>)>,
-    ) -> P2PResult<()> {
+        fetched: &mut Fetched,
+    ) -> P2PResult<bool> {
         let versions = Arc::new(vec![version.clone()]);
         let definition = version.header.view;
         let shape = self.shape(collection).await?;
-        let mut headers: Vec<(Cid, GroupHeader)> = Vec::new();
+        let mut whole = false;
         let mut unavailable = BTreeSet::new();
         let mut pull: Option<Pull> = None;
         for _ in 0..MAX_ANCESTRY_ROUNDS {
-            let db = Arc::clone(&self.db);
-            let (asked, known) = (Arc::clone(&versions), Arc::new(headers.clone()));
+            let db = self.db()?;
+            let (asked, known) = (Arc::clone(&versions), Arc::new(fetched.headers.clone()));
             let missing: Vec<Cid> = self
                 .on_worker(Target::LeastLoaded, move || async move {
                     db.view_missing_ancestors(view, definition.to_string(), asked, known)
                         .await
                 })
-                .await?
+                .await?;
+            whole = missing.is_empty();
+            let missing: Vec<Cid> = missing
                 .into_iter()
                 .filter(|cid| !unavailable.contains(&cid.to_bytes()))
                 .collect();
@@ -541,8 +613,8 @@ impl PushIntake {
                     .map(|(_, bytes)| (bytes, check_ancestor(&cid, bytes, &shape)));
                 match header {
                     Some((bytes, Ok(header))) => {
-                        fetched.push((cid, bytes.clone()));
-                        headers.push((cid, header));
+                        fetched.blocks.push((cid, bytes.clone()));
+                        fetched.headers.push((cid, header));
                     }
                     _ => {
                         unavailable.insert(cid.to_bytes());
@@ -553,7 +625,7 @@ impl PushIntake {
         if let Some(pull) = pull {
             pull.finish().await?;
         }
-        Ok(())
+        Ok(whole)
     }
 
     /// The blocks `cids` names, as `peer` serves them on a pull's stream of

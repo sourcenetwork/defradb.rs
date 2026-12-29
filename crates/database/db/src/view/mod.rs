@@ -16,4 +16,5 @@ pub(crate) mod sweep;
 pub use client::ViewError;
 pub use pull::{LocalTree, PulledView};
 pub use push::{PushArrival, ViewVersionSender, WrittenVersions};
+pub use staging::TakenVersion;
 pub use switch_run::{RunningSwitch, ViewSwitchDriver};
