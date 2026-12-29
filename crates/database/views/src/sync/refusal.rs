@@ -42,6 +42,25 @@ pub enum Refusal {
         /// Why.
         reason: String,
     },
+    /// A view item's own bytes are not a canonical item, so the version it is
+    /// of is not known.
+    #[error("view item {cid} is invalid: {reason}")]
+    ItemBytes {
+        /// The item's CID.
+        cid: Cid,
+        /// Why.
+        reason: String,
+    },
+    /// The peer's view-level tree names blocks it did not send.
+    #[error(
+        "the peer did not send {count} of the blocks its view-level tree names, such as {cid}"
+    )]
+    NotSent {
+        /// One of them.
+        cid: Cid,
+        /// How many it did not send.
+        count: usize,
+    },
     /// A block sits at a position of the peer's view-level tree that is not
     /// its own: another group's, or another index.
     #[error("block {cid} is not the one its position {index} of its group names")]
