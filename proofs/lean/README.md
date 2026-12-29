@@ -97,6 +97,9 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 - `CliRootdir.same_destination`, `CliRootdir.external_unchanged`: *(no axioms)*. Relative and absolute spellings of the root agree, and an absolute child keeps its own destination.
 
+Root relation predicates (`RootFilterProjection`): `membership`, `public_keys`,
+`change_projection` and `missing_key_loses_match` use `[propext, Quot.sound]`.
+
 - `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
 
 View ACP cleanup and action recovery:
@@ -148,9 +151,6 @@ Collection cache (`CollectionCacheLayers`):
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
-
-Root relation predicates (`RootFilterProjection`): `membership`, `public_keys`,
-`change_projection` and `missing_key_loses_match` use `[propext, Quot.sound]`.
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
