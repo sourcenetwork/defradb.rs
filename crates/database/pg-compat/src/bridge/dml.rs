@@ -8,7 +8,7 @@ use crate::error::PgCompatError;
 use super::aggregate;
 use super::expr::{
     bind_where, expr_to_field_name, graphql_string, translate_limit_expr, translate_order,
-    translate_projection, translate_synthetic_query, translate_where, typed_graphql_value,
+    translate_projection, translate_synthetic_query, translate_where, JsonInputs,
 };
 use super::join;
 use super::params::statement_table;
@@ -208,10 +208,11 @@ pub(super) fn translate_insert(
         }
     }
 
+    let mut inputs = JsonInputs::default();
     let input_objects = rows
         .iter()
         .map(|row| {
-            let values = input_values(&col_names, row, field_types)?;
+            let values = input_values(&col_names, row, field_types, &mut inputs)?;
             Ok(input_object(&col_names, &values))
         })
         .collect::<Result<Vec<_>, PgCompatError>>()?;
@@ -225,8 +226,8 @@ pub(super) fn translate_insert(
     let mutation_name = format!("add_{}", table_name);
 
     let graphql = format!(
-        "mutation {{ {}(input: {}) {{ {} }} }}",
-        mutation_name, input_str, return_fields
+        "mutation{} {{ {mutation_name}(input: {input_str}) {{ {return_fields} }} }}",
+        inputs.declarations()
     );
 
     Ok(SqlStatement::Mutation {
@@ -234,6 +235,7 @@ pub(super) fn translate_insert(
         table_name,
         mutation_name,
         kind: MutationKind::Insert,
+        variables: inputs.into_variables(),
         returning: insert.returning.as_ref().map(|_| return_fields),
     })
 }
@@ -243,11 +245,12 @@ fn input_values(
     col_names: &[&str],
     row: &[Expr],
     field_types: Option<&FieldTypeMap>,
+    inputs: &mut JsonInputs,
 ) -> Result<Vec<String>, PgCompatError> {
     col_names
         .iter()
         .zip(row)
-        .map(|(col, val)| typed_graphql_value(val, field_types.and_then(|ft| ft.get(*col))))
+        .map(|(col, val)| inputs.value("row", val, field_types.and_then(|ft| ft.get(*col))))
         .collect()
 }
 
@@ -279,6 +282,7 @@ fn translate_upsert(
         ));
     }
 
+    let mut assignments = JsonInputs::default();
     let update_fields = match &conflict.action {
         OnConflictAction::DoUpdate(do_update) => {
             if do_update.selection.is_some() {
@@ -290,7 +294,7 @@ fn translate_upsert(
             for assign in &do_update.assignments {
                 let col = assignment_target_name(&assign.target)?;
                 let type_hint = field_types.and_then(|ft| ft.get(col.as_str()));
-                let val = typed_graphql_value(&assign.value, type_hint)?;
+                let val = assignments.value("set", &assign.value, type_hint)?;
                 fields.push(format!("{}: {}", col, val));
             }
             Some(format!("{{{}}}", fields.join(", ")))
@@ -327,31 +331,47 @@ fn translate_upsert(
     let update_mutation_name = format!("update_{}", table_name);
     let mut rows = Vec::with_capacity(values_rows.len());
     for row in values_rows {
-        let values = input_values(col_names, row, field_types)?;
+        let mut insert_inputs = JsonInputs::default();
+        let values = input_values(col_names, row, field_types, &mut insert_inputs)?;
         let input = input_object(col_names, &values);
-        let insert_graphql =
-            format!("mutation {{ {insert_mutation_name}(input: {input}) {{ {return_fields} }} }}");
-        // Only SQL NULL renders as bare null. Text 'null' is quoted.
+        let insert_graphql = format!(
+            "mutation{} {{ {insert_mutation_name}(input: {input}) {{ {return_fields} }} }}",
+            insert_inputs.declarations()
+        );
+        // Null keys are distinct, including a JSON field stored as null.
         if target.iter().any(|&(_, index)| values[index] == "null") {
             rows.push(UpsertRow {
                 insert_graphql,
                 check_graphql: None,
                 update_graphql: None,
+                insert_inputs,
+                check_inputs: JsonInputs::default(),
+                update_inputs: JsonInputs::default(),
             });
             continue;
         }
         let mut parts = Vec::with_capacity(target.len());
+        let mut check_inputs = JsonInputs::default();
+        let mut update_inputs = assignments.clone();
         for &(name, index) in &target {
             let value = &values[index];
+            check_inputs.include(&insert_inputs, value);
+            if update_fields.is_some() {
+                update_inputs.include(&insert_inputs, value);
+            }
             parts.push(format!("{name}: {{_eq: {value}}}"));
         }
         let filter = parts.join(", ");
         rows.push(UpsertRow {
             insert_graphql,
-            check_graphql: Some(format!("query {{ {table_name}(filter: {{{filter}}}) {{ _docID }} }}")),
+            insert_inputs,
+            check_graphql: Some(format!("query{} {{ {table_name}(filter: {{{filter}}}) {{ _docID }} }}", check_inputs.declarations())),
+            check_inputs,
             update_graphql: update_fields.as_ref().map(|fields| format!(
-                "mutation {{ {update_mutation_name}(filter: {{{filter}}}, input: {fields}) {{ {return_fields} }} }}"
+                "mutation{} {{ {update_mutation_name}(filter: {{{filter}}}, input: {fields}) {{ {return_fields} }} }}",
+                update_inputs.declarations()
             )),
+            update_inputs,
         });
     }
 
@@ -391,12 +411,13 @@ pub(super) fn translate_update(
         ));
     }
 
+    let mut inputs = JsonInputs::default();
     let mut input_fields = Vec::with_capacity(assignments.len());
     for assign in assignments {
         let col = assignment_target_name(&assign.target)?;
         validate_assignment_value(&col, &assign.value)?;
         let type_hint = field_types.and_then(|ft| ft.get(col.as_str()));
-        let val = typed_graphql_value(&assign.value, type_hint)?;
+        let val = inputs.value("set", &assign.value, type_hint)?;
         input_fields.push(format!("{}: {}", col, val));
     }
     let input_str = format!("{{{}}}", input_fields.join(", "));
@@ -413,10 +434,9 @@ pub(super) fn translate_update(
     let mutation_name = format!("update_{}", table_name);
 
     let graphql = format!(
-        "mutation {{ {}({}) {{ {} }} }}",
-        mutation_name,
-        args.join(", "),
-        return_fields
+        "mutation{} {{ {mutation_name}({}) {{ {return_fields} }} }}",
+        inputs.declarations(),
+        args.join(", ")
     );
 
     Ok(SqlStatement::Mutation {
@@ -424,6 +444,7 @@ pub(super) fn translate_update(
         table_name,
         mutation_name,
         kind: MutationKind::Update,
+        variables: inputs.into_variables(),
         returning: returning.map(|_| return_fields),
     })
 }
@@ -458,6 +479,7 @@ pub(super) fn translate_delete(
         graphql,
         table_name,
         mutation_name,
+        variables: None,
         kind: MutationKind::Delete {
             selector,
             returning: delete.returning.is_some(),

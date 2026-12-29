@@ -166,7 +166,7 @@ fn scalar_keys(state: &mut State) {
             "CREATE TABLE Payloads (id BIGINT, amount JSONB, label TEXT)",
             "CREATE TABLE Rates (rate FLOAT8)",
             "INSERT INTO Payloads (id, amount, label) VALUES \
-             (9007199254740992, 1.5, '1.5'), (9007199254740993, '1.5', '1.5')",
+             (9007199254740992, 1.5, '1.5'), (9007199254740993, '\"1.5\"', '1.5')",
             "INSERT INTO Rates (rate) VALUES (1.5)",
         ],
         [
@@ -178,7 +178,7 @@ fn scalar_keys(state: &mut State) {
              JOIN Payloads r ON l.amount = r.amount GROUP BY l.id, r.id",
             "SELECT l.amount, l.label, COUNT(*) AS n FROM Payloads l \
              JOIN Payloads r ON l.id = r.id GROUP BY l.amount, l.label",
-            "INSERT INTO Payloads (id, amount) VALUES (2, 2), (3, '2')",
+            "INSERT INTO Payloads (id, amount) VALUES (2, 2), (3, '\"2\"')",
             "SELECT r.id FROM Payloads l JOIN Payloads r ON l.id = r.amount",
             "SELECT l.id FROM Payloads l JOIN Payloads r ON l.amount = r.id",
         ],

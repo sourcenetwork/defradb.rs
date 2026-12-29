@@ -147,6 +147,7 @@ pub enum SqlStatement {
     Query(String),
     Mutation {
         graphql: String,
+        variables: Option<serde_json::Value>,
         table_name: String,
         mutation_name: String,
         kind: MutationKind,
@@ -230,6 +231,9 @@ pub struct UpsertRow {
     pub insert_graphql: String,
     /// `None` for `DO NOTHING`.
     pub update_graphql: Option<String>,
+    pub(crate) insert_inputs: expr::JsonInputs,
+    pub(crate) check_inputs: expr::JsonInputs,
+    pub(crate) update_inputs: expr::JsonInputs,
 }
 
 /// Parse a SQL string and translate it to a structured statement (no type coercion).

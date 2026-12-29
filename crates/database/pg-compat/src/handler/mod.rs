@@ -101,10 +101,12 @@ impl DefraQueryHandler {
     async fn execute_on(
         executor: &dyn QueryExecutor,
         graphql: &str,
+        inputs: &crate::bridge::expr::JsonInputs,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
-        let request = Self::session_request(QueryRequest::new(graphql), caller);
+        let mut request = Self::session_request(QueryRequest::new(graphql), caller);
+        request.variables = inputs.variables();
         Self::execute_request_on(executor, request, txn_id).await
     }
 
@@ -116,6 +118,22 @@ impl DefraQueryHandler {
     ) -> PgWireResult<query::QueryResponse> {
         let request = Self::session_request(request, caller);
         Self::execute_request_on(self.executor.as_ref(), request, txn_id).await
+    }
+
+    fn session_collections(
+        &self,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Arc<dyn CollectionProvider>> {
+        let Some(id) = txn_id else {
+            return Ok(Arc::clone(&self.collections));
+        };
+        let handle = id
+            .parse()
+            .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
+        self.executor
+            .collections_in_txn(session_context(caller), &handle)
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))
     }
 
     fn session_request(mut request: QueryRequest, caller: Option<&Caller>) -> QueryRequest {
@@ -158,6 +176,7 @@ fn commit_error(error: query::QueryError) -> PgWireError {
 
 struct Mutation<'a> {
     graphql: &'a str,
+    variables: Option<serde_json::Value>,
     name: &'a str,
     /// None when the GraphQL selection is only for internal row counting.
     returning: Option<(Arc<schema::CollectionVersion>, &'a str)>,
@@ -218,9 +237,10 @@ impl DefraQueryHandler {
         debug!(graphql = mutation.graphql, "Translated to GraphQL mutation");
 
         let mut request = QueryRequest::new(mutation.graphql);
-        if let MutationKind::Delete { selector, .. } = &kind {
-            request.variables = selector.variables();
-        }
+        request.variables = match &kind {
+            MutationKind::Delete { selector, .. } => selector.variables(),
+            _ => mutation.variables,
+        };
         let response = self.execute_request(request, txn_id, caller).await?;
 
         if response.has_errors() {
@@ -384,6 +404,7 @@ fn execution_tag(kind: &MutationKind, row_count: usize) -> Response {
 
 fn translation_error(err: crate::error::PgCompatError) -> PgWireError {
     let code = match err {
+        crate::error::PgCompatError::InvalidJson => "22P02",
         crate::error::PgCompatError::DuplicateAlias(_) => "42712",
         crate::error::PgCompatError::MissingFromEntry(_)
         | crate::error::PgCompatError::MissingRelation(_) => "42P01",

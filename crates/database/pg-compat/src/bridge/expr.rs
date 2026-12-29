@@ -445,6 +445,82 @@ pub(crate) fn typed_graphql_value(
     Ok(typed_literal(expr, type_hint)?.render())
 }
 
+/// Bind JSON as data: object keys need not be GraphQL names. An upsert can
+/// use the same value for its insert, existence check and update predicate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct JsonInputs(std::collections::BTreeMap<String, std::sync::Arc<JsonValue>>);
+
+impl JsonInputs {
+    pub(super) fn value(
+        &mut self,
+        prefix: &str,
+        expr: &Expr,
+        hint: Option<&ScalarKind>,
+    ) -> Result<String, PgCompatError> {
+        let literal = typed_literal(expr, hint)?;
+        let (Filter::Text(text), Some(ScalarKind::NillableJson)) =
+            (&literal, hint.map(|kind| kind.base_kind()))
+        else {
+            return Ok(literal.render());
+        };
+        let value: JsonValue =
+            serde_json::from_str(text).map_err(|_| PgCompatError::InvalidJson)?;
+        if value.is_null() {
+            return Ok("null".into());
+        }
+        let name = format!("{prefix}{}", self.0.len());
+        let reference = format!("${name}");
+        self.0.insert(name, std::sync::Arc::new(value));
+        Ok(reference)
+    }
+
+    pub(super) fn declarations(&self) -> String {
+        if self.0.is_empty() {
+            return String::new();
+        }
+        let mut text = String::from("(");
+        for name in self.0.keys() {
+            if text.len() > 1 {
+                text.push_str(", ");
+            }
+            text.push('$');
+            text.push_str(name);
+            text.push_str(": JSON");
+        }
+        text.push(')');
+        text
+    }
+
+    pub(super) fn include(&mut self, source: &Self, reference: &str) {
+        if let Some(name) = reference.strip_prefix('$') {
+            self.0.insert(name.to_owned(), source.0[name].clone());
+        }
+    }
+
+    /// An atomic upsert may be retried. Each request owns its inputs.
+    pub(crate) fn variables(&self) -> Option<JsonValue> {
+        (!self.0.is_empty()).then(|| {
+            JsonValue::Object(
+                self.0
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.as_ref().clone()))
+                    .collect(),
+            )
+        })
+    }
+
+    pub(crate) fn into_variables(self) -> Option<JsonValue> {
+        (!self.0.is_empty()).then(|| {
+            JsonValue::Object(
+                self.0
+                    .into_iter()
+                    .map(|(key, value)| (key, std::sync::Arc::unwrap_or_clone(value)))
+                    .collect(),
+            )
+        })
+    }
+}
+
 fn typed_literal<'a>(
     expr: &'a Expr,
     type_hint: Option<&ScalarKind>,
