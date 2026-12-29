@@ -28,7 +28,7 @@ fn overflowing_float32_inputs_leave_no_writes() {
                 actions.push(
                     Request {
                         request: format!(r#"mutation {{ {op}input: {{label: "changed", {field}: {value}}}) {{ label }} }}"#).into(),
-                        expected_error: Some(format!(r#"In field "{field}": {position}Expected type "Float32", found {number}."#).into()),
+                        expected_error: Some(format!(r#"In field "{field}": {position}Expected type "Float32", found {number}."#)),
                         ..Default::default()
                     }
                     .into(),
