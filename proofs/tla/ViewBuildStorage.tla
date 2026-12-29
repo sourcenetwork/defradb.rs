@@ -24,7 +24,7 @@
 \*
 \* Code it models:
 \*   crates/database/views/src/tree/root_key.rs      start_active (StartRead, StartCommit)
-\*   crates/database/db/src/view/paged.rs            DB::start_builds, the transaction it runs in
+\*   crates/database/db/src/view/paged.rs            DB::start_builds, whose transaction this is
 \*   crates/database/db/src/view/switch.rs           DB::start_view_switch, which starts a switch's
 \*                                                   generation the same way
 \*   crates/database/views/src/tree/from_positions.rs change_storage (PatchRead, PatchCommit)
