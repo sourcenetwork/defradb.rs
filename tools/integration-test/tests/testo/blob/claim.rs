@@ -213,7 +213,11 @@ fn an_update_and_an_explicit_transaction_name_the_value() {
     let mut actions = alices_recording(&value);
     actions.extend([
         bob_reads_source(true),
-        TxnBegin::default().into(),
+        TxnBegin {
+            common: acting_as(BOB),
+            ..Default::default()
+        }
+        .into(),
         AddDoc {
             txn: Some(0),
             common: acting_as(BOB),
@@ -222,6 +226,7 @@ fn an_update_and_an_explicit_transaction_name_the_value() {
         .into(),
         TxnCommit {
             txn: 0,
+            common: acting_as(BOB),
             ..Default::default()
         }
         .into(),

@@ -337,6 +337,14 @@ testo blob::read::a_value_over_the_cap_is_refused_and_hash_and_size_still_answer
 testo blob::read::bytes_alone_is_the_whole_value_in_padded_base64
 # Go has no Blob value named by its hash, so it refuses the write with another error.
 testo blob::upload::a_write_naming_a_value_nobody_uploaded_is_refused
+# Go has no Blob value named by its hash, so it refuses the write with another error.
+testo blob::claim::a_reader_names_the_value_and_nobody_else_does
+# Go has no Blob value named by its hash, so it refuses the write with another error.
+testo blob::claim::a_revoked_reader_no_longer_names_the_value
+# Go has no Blob value named by its hash, so it refuses the write with another error.
+testo blob::claim::a_signed_create_names_the_value_its_writer_may_read
+# Go has no Blob value named by its hash, so it refuses the write with another error.
+testo blob::claim::an_update_and_an_explicit_transaction_name_the_value
 # Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
 testo blob::write::a_create_answers_the_blob_object_the_query_reads_back
 # Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.

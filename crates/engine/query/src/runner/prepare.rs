@@ -338,6 +338,7 @@ impl QueryRunner {
                 .context()
                 .into_owned()
                 .or_encryption(mutation.encryption())
+                .with_identity(self.acting_identity(identity.as_ref()))
                 .with_creator(identity.as_ref().map(ToString::to_string));
             if mutation.mutation_type == MutationType::Add {
                 let docs = self
