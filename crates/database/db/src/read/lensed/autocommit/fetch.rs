@@ -13,6 +13,42 @@ use crate::read::versioned::VersionedFetcher;
 use super::LensedAutoCommitFetcher;
 
 impl LensedAutoCommitFetcher {
+    /// The short ids naming documents of `collection_name` among `doc_ids`,
+    /// resolved in the read transaction the short-id stream would open.
+    pub(super) async fn resolve_doc_short_ids_impl(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> query::error::Result<Option<Vec<u64>>> {
+        let collection = self
+            .db
+            .get_collection(collection_name)
+            .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
+            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+
+        let txn = self.db.new_txn(true).await.map_err(|e| {
+            query::error::QueryError::execution(format!("failed to create txn: {}", e))
+        })?;
+        let systemstore = txn.systemstore().map_err(|e| {
+            query::error::QueryError::execution(format!("failed to get systemstore: {}", e))
+        })?;
+
+        let short_ids = collection
+            .resolve_input_doc_short_ids(&systemstore, doc_ids)
+            .await
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))?;
+
+        drop(systemstore);
+        txn.discard().map_err(|e| {
+            query::error::QueryError::execution(format!(
+                "failed to discard lensed read transaction: {}",
+                e
+            ))
+        })?;
+
+        Ok(Some(short_ids))
+    }
+
     pub(super) async fn get_all_impl(
         &self,
         collection_name: &str,

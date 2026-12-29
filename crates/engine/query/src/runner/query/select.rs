@@ -241,7 +241,7 @@ impl QueryRunner {
             );
 
         // A live top-level aggregate whose target filter narrows to an exact
-        // `_docID` goes through the planner so `ScanNode::point_id_for` issues
+        // `_docID` goes through the planner so `ScanNode::open_named` issues
         // a validated `get_by_ids` point read even when the collection has no
         // secondary indexes.
         let aggregate_filter_is_point_read = !select.show_deleted
@@ -252,7 +252,7 @@ impl QueryRunner {
                     [target] if target.limit.is_none()
                         && target.order.is_none()
                         && target.filter.as_ref().is_some_and(|tf| {
-                            crate::plan::ScanNode::point_id_for(None, Some(tf)).is_some()
+                            crate::plan::ScanNode::reads_only_named(&collection, None, Some(tf))
                         })
                 )
             );

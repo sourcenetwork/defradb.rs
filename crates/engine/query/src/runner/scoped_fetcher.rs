@@ -401,6 +401,17 @@ impl DocFetcher for ScopedFetcher {
             .await
     }
 
+    async fn resolve_doc_short_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> Result<Option<Vec<u64>>> {
+        self.allowed(collection_name)?;
+        self.inner
+            .resolve_doc_short_ids(collection_name, doc_ids)
+            .await
+    }
+
     async fn stream_all_with_deleted(
         &self,
         collection_name: &str,

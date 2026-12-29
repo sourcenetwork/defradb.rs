@@ -489,10 +489,14 @@ impl Planner {
 
         // Check if an index can be used for the filter or ordering.
         // Index selection works for both pre-loaded docs and fetcher-based loading.
-        // An exact ID bounds the source to one document. A scope-field index
+        // Named IDs bound the source to those documents. A scope-field index
         // must not turn that read back into a scan of every document it owns.
-        let point_id = ScanNode::point_id_for(select.doc_ids.as_deref(), select.filter.as_ref());
-        let point_read = !select.show_deleted && point_id.is_some();
+        let point_read = !select.show_deleted
+            && ScanNode::reads_only_named(
+                &collection,
+                select.doc_ids.as_deref(),
+                select.filter.as_ref(),
+            );
         let (index_scan, index_provides_ordering) = if vector_route.is_some() || point_read {
             (None, false)
         } else if let Some(ref fetcher) = self.fetcher {
@@ -588,11 +592,11 @@ impl Planner {
             // Keep separately supplied document IDs out of the scan filter.
             if let Some(ref doc_ids) = select.doc_ids {
                 scan = scan.with_doc_ids(doc_ids.clone());
-            } else if let Some(id) = point_id {
-                // Preserve conjunctive `_docID: {_eq: ...}` point reads when a
-                // complex filter (e.g. `_and` with a nested JSON or relation
-                // conjunct) is deferred to a post-join SelectNode.
-                scan = scan.with_point_doc_id(id.to_owned());
+            } else if let Some(ids) = ScanNode::doc_ids_named_by(None, select.filter.as_ref()) {
+                // Preserve conjunctive `_docID` point reads when a complex
+                // filter (e.g. `_and` with a nested JSON or relation conjunct)
+                // is deferred to a post-join SelectNode.
+                scan = scan.with_filter_doc_ids(ids);
             }
             // Push scalar filter to ScanNode (matches Go DefraDB plan construction).
             // For complex filters, strip _alias conditions: they reference aliased

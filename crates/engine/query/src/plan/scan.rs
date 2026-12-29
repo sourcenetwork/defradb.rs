@@ -31,20 +31,32 @@ pub(crate) const MAX_VECTOR_CANDIDATES: usize = 4096;
 /// keeping the scheduler handoff amortized over a useful batch.
 pub(super) const ROWS_PER_SLICE: u32 = 64;
 
-fn point_id_in_conditions(conditions: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
-    if let Some(id) = conditions
+/// The documents a filter names by a conjunctive `_docID` equality or `_in`
+/// list of ids; the first one found, since each bounds the result by itself.
+fn doc_ids_in_conditions(
+    conditions: &serde_json::Map<String, serde_json::Value>,
+) -> Option<Vec<String>> {
+    let named = conditions
         .get("_docID")
         .and_then(|value| value.as_object())
-        .and_then(|ops| ops.get("_eq"))
-        .and_then(|value| value.as_str())
-    {
-        return Some(id);
+        .and_then(|ops| {
+            if let Some(id) = ops.get("_eq").and_then(|value| value.as_str()) {
+                return Some(vec![id.to_owned()]);
+            }
+            ops.get("_in")?
+                .as_array()?
+                .iter()
+                .map(|id| id.as_str().map(str::to_owned))
+                .collect()
+        });
+    if named.is_some() {
+        return named;
     }
     conditions
         .get("_and")
         .and_then(|value| value.as_array())?
         .iter()
-        .find_map(|item| point_id_in_conditions(item.as_object()?))
+        .find_map(|item| doc_ids_in_conditions(item.as_object()?))
 }
 
 /// ScanNode scans documents from a collection.
@@ -72,14 +84,13 @@ pub struct ScanNode {
     filter: Option<Filter>,
     /// Optional document IDs supplied separately from the scan filter
     doc_ids: Option<Vec<String>>,
-    /// Exact document ID derived from the query filter when the full filter is
-    /// evaluated above this scan (e.g., a complex `_and` combining `_docID`
-    /// with a nested JSON or relation conjunct).
-    point_doc_id: Option<String>,
+    /// Document IDs the query filter names when the full filter is evaluated
+    /// above this scan (e.g., a complex `_and` combining `_docID` with a
+    /// nested JSON or relation conjunct).
+    filter_doc_ids: Option<Vec<String>>,
     /// Documents this scan is restricted to, by short id.
     ///
-    /// The fetcher seeks each short id. Multiple [`ScanNode::doc_ids`] still
-    /// filter a collection stream; a single document id also uses a direct seek.
+    /// The fetcher seeks each short id.
     /// A query that already knows which documents it wants, such as one
     /// narrowed by a vector index, costs what it asked for rather than the
     /// size of the collection.
@@ -162,7 +173,7 @@ impl ScanNode {
             document_mapping,
             filter: None,
             doc_ids: None,
-            point_doc_id: None,
+            filter_doc_ids: None,
             doc_short_ids: None,
             chunk_source_index: None,
             chunk_source_ids: None,
@@ -190,6 +201,40 @@ impl ScanNode {
             exec_info: ExecInfo::default(),
             fields_per_doc,
         }
+    }
+
+    /// The named documents alone, in the order a collection scan gives them.
+    /// `None` when they have to be found by reading the collection.
+    async fn open_named(
+        &self,
+        fetcher: &dyn DocFetcher,
+        ids: &[String],
+    ) -> Result<Option<Box<dyn DocStream>>> {
+        if ids.len() == 1 {
+            let docs = fetcher
+                .get_by_ids(&self.collection.name, ids)
+                .await?
+                .into_docs();
+            return Ok(Some(Box::new(crate::doc_stream::VecStream::new(
+                docs.into_iter().map(|doc| (doc, false)).collect(),
+            ))));
+        }
+        // A chunk collection hides stored copies that a short id would reach.
+        if self.collection.chunk_of.is_some() {
+            return Ok(None);
+        }
+        let Some(mut short_ids) = fetcher
+            .resolve_doc_short_ids(&self.collection.name, ids)
+            .await?
+        else {
+            return Ok(None);
+        };
+        short_ids.sort_unstable();
+        short_ids.dedup();
+        let stream = fetcher
+            .stream_by_doc_short_ids(&self.collection.name, &short_ids, false)
+            .await?;
+        Ok(Some(self.projected(stream)))
     }
 
     /// `stream`, told which fields this scan reads so it decodes no others.
@@ -492,10 +537,10 @@ impl ScanNode {
         self
     }
 
-    /// Set an exact document ID derived from the query filter when the full
-    /// filter is evaluated above this scan rather than pushed into `ScanNode`.
-    pub(crate) fn with_point_doc_id(mut self, doc_id: String) -> Self {
-        self.point_doc_id = Some(doc_id);
+    /// Set the document IDs the query filter names when the full filter is
+    /// evaluated above this scan rather than pushed into `ScanNode`.
+    pub(crate) fn with_filter_doc_ids(mut self, doc_ids: Vec<String>) -> Self {
+        self.filter_doc_ids = Some(doc_ids);
         self
     }
 
@@ -523,25 +568,36 @@ impl ScanNode {
         self
     }
 
-    /// A root equality is conjunctive with the remaining filter. Keep that
-    /// filter on the fetched document; narrowing cannot satisfy its other terms.
-    fn point_id(&self) -> Option<&str> {
-        if let Some(ids) = self.doc_ids.as_deref() {
-            return (ids.len() == 1).then(|| ids[0].as_str());
+    /// The documents this scan can be narrowed to. Naming them is conjunctive
+    /// with the remaining filter, which stays on the fetched documents.
+    fn named_doc_ids(&self) -> Option<Vec<String>> {
+        if self.doc_ids.is_none() && self.filter_doc_ids.is_some() {
+            return self.filter_doc_ids.clone();
         }
-        self.point_doc_id
-            .as_deref()
-            .or_else(|| Self::point_id_for(None, self.filter.as_ref()))
+        Self::doc_ids_named_by(self.doc_ids.as_deref(), self.filter.as_ref())
     }
 
-    pub(crate) fn point_id_for<'a>(
-        doc_ids: Option<&'a [String]>,
-        filter: Option<&'a Filter>,
-    ) -> Option<&'a str> {
+    /// The document IDs a query names, by its argument or by its filter.
+    /// `None` when it names none, so its source is the whole collection.
+    pub(crate) fn doc_ids_named_by(
+        doc_ids: Option<&[String]>,
+        filter: Option<&Filter>,
+    ) -> Option<Vec<String>> {
         if let Some(ids) = doc_ids {
-            return (ids.len() == 1).then(|| ids[0].as_str());
+            return (!ids.is_empty()).then(|| ids.to_vec());
         }
-        point_id_in_conditions(filter?.conditions())
+        doc_ids_in_conditions(filter?.conditions())
+    }
+
+    /// Whether a live read of these documents bounds itself to the ones it
+    /// names, so no index should turn it back into a wider scan.
+    pub(crate) fn reads_only_named(
+        collection: &CollectionVersion,
+        doc_ids: Option<&[String]>,
+        filter: Option<&Filter>,
+    ) -> bool {
+        Self::doc_ids_named_by(doc_ids, filter)
+            .is_some_and(|ids| ids.len() == 1 || collection.chunk_of.is_none())
     }
 
     pub(crate) fn with_chunk_source_index(mut self, index_name: String) -> Self {
@@ -634,16 +690,12 @@ impl PlanNode for ScanNode {
                 // get_by_ids excludes deleted documents; showDeleted retains
                 // the existing stream so tombstones keep their deletion status.
                 if !self.show_deleted && self.doc_short_ids.is_none() {
-                    if let Some(id) = self.point_id() {
-                        let docs = fetcher
-                            .get_by_ids(&self.collection.name, &[id.to_owned()])
-                            .await?
-                            .into_docs();
-                        self.stream = Some(Box::new(crate::doc_stream::VecStream::new(
-                            docs.into_iter().map(|doc| (doc, false)).collect(),
-                        )));
-                        self.initialized = true;
-                        return Ok(());
+                    if let Some(ids) = self.named_doc_ids() {
+                        if let Some(stream) = self.open_named(fetcher.as_ref(), &ids).await? {
+                            self.stream = Some(stream);
+                            self.initialized = true;
+                            return Ok(());
+                        }
                     }
                 }
                 if let (Some(index), Some(ids)) =
@@ -1134,6 +1186,24 @@ mod stream_tests {
     #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
     #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
     impl DocFetcher for CountingFetcher {
+        async fn resolve_doc_short_ids(
+            &self,
+            _collection_name: &str,
+            doc_ids: &[String],
+        ) -> Result<Option<Vec<u64>>> {
+            Ok(Some(
+                doc_ids
+                    .iter()
+                    .filter_map(|id| {
+                        let position = self.docs.iter().position(|(doc, _)| {
+                            doc.id().is_some_and(|doc_id| doc_id.to_string() == *id)
+                        })?;
+                        Some(position as u64 + 1)
+                    })
+                    .collect(),
+            ))
+        }
+
         /// A mock has no storage, so a document's short id is its 1-based position
         /// in the collection, mirroring how the real allocator hands them out.
         async fn stream_by_doc_short_ids(
@@ -1276,6 +1346,74 @@ mod stream_tests {
     }
 
     #[test]
+    fn several_named_documents_are_read_in_scan_order_without_a_scan() {
+        workers::block_on(async {
+            let ids: Vec<String> = ["first", "second"]
+                .map(|seed| document::DocID::new_v0_from_seed(seed).to_string())
+                .to_vec();
+            let pulled = Arc::new(AtomicUsize::new(0));
+            let mut docs = vec![(crate::test_utils::test_doc(&[]), false); 100];
+            for id in &ids {
+                let id = document::DocID::from_string(id).unwrap();
+                docs.push((
+                    Document::with_id(id, crate::test_utils::test_collection(&[])),
+                    false,
+                ));
+            }
+            let fetcher = Arc::new(CountingFetcher {
+                docs,
+                pulled: pulled.clone(),
+            });
+            let named = vec![
+                ids[1].clone(),
+                "missing".to_string(),
+                ids[0].clone(),
+                ids[1].clone(),
+            ];
+            let scan = || {
+                ScanNode::new(collection_fixture(), mapping_fixture()).with_fetcher(fetcher.clone())
+            };
+            let filter = |value: serde_json::Value| {
+                Filter::from_conditions(value.as_object().unwrap().clone())
+            };
+            for mut node in [
+                scan().with_doc_ids(named.clone()),
+                scan().with_filter(filter(serde_json::json!({"_docID": {"_in": named}}))),
+                scan().with_filter(filter(
+                    serde_json::json!({"_and": [{"_docID": {"_in": named}}]}),
+                )),
+                scan().with_filter_doc_ids(named.clone()),
+            ] {
+                node.init().await.unwrap();
+                let mut found = Vec::new();
+                while node.next().await.unwrap() {
+                    found.push(node.value().doc_id().unwrap().to_string());
+                }
+                assert_eq!(found, ids);
+            }
+            let mut none = scan().with_filter(filter(serde_json::json!({"_docID": {"_in": []}})));
+            none.init().await.unwrap();
+            assert!(!none.next().await.unwrap());
+            assert_eq!(pulled.load(Ordering::SeqCst), 0);
+
+            let mut every = scan().with_doc_ids(Vec::new());
+            every.init().await.unwrap();
+            while every.next().await.unwrap() {}
+            assert_eq!(pulled.load(Ordering::SeqCst), 102);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_list_with_something_else_than_ids_names_no_documents() {
+        let filter = Filter::from_conditions(serde_json::Map::from_iter([(
+            "_docID".to_string(),
+            serde_json::json!({"_in": ["doc", null]}),
+        )]));
+        assert_eq!(ScanNode::doc_ids_named_by(None, Some(&filter)), None);
+    }
+
+    #[test]
     fn scan_node_pulls_only_what_is_consumed() {
         workers::block_on(async {
             let pulled = Arc::new(AtomicUsize::new(0));
@@ -1347,7 +1485,7 @@ mod stream_tests {
     }
 
     #[test]
-    fn point_id_for_handles_nested_and_without_lifting_or_or_not() {
+    fn named_ids_come_from_nested_and_but_not_from_or_or_not() {
         let nested_and = Filter::from_conditions(serde_json::Map::from_iter([(
             "_and".to_string(),
             serde_json::json!([
@@ -1356,8 +1494,8 @@ mod stream_tests {
             ]),
         )]));
         assert_eq!(
-            ScanNode::point_id_for(None, Some(&nested_and)),
-            Some("doc-nested")
+            ScanNode::doc_ids_named_by(None, Some(&nested_and)),
+            Some(vec!["doc-nested".to_string()])
         );
 
         let or_filter = Filter::from_conditions(serde_json::Map::from_iter([(
@@ -1367,13 +1505,13 @@ mod stream_tests {
                 {"meta": {"k": {"_eq": "v"}}}
             ]),
         )]));
-        assert_eq!(ScanNode::point_id_for(None, Some(&or_filter)), None);
+        assert_eq!(ScanNode::doc_ids_named_by(None, Some(&or_filter)), None);
 
         let not_filter = Filter::from_conditions(serde_json::Map::from_iter([(
             "_not".to_string(),
             serde_json::json!({"_docID": {"_eq": "doc-not"}}),
         )]));
-        assert_eq!(ScanNode::point_id_for(None, Some(&not_filter)), None);
+        assert_eq!(ScanNode::doc_ids_named_by(None, Some(&not_filter)), None);
 
         let and_with_or = Filter::from_conditions(serde_json::Map::from_iter([(
             "_and".to_string(),
@@ -1382,11 +1520,11 @@ mod stream_tests {
                 {"meta": {"k": {"_eq": "v"}}}
             ]),
         )]));
-        assert_eq!(ScanNode::point_id_for(None, Some(&and_with_or)), None);
+        assert_eq!(ScanNode::doc_ids_named_by(None, Some(&and_with_or)), None);
     }
 
     #[test]
-    fn with_point_doc_id_seeks_without_changing_explain() {
+    fn filter_doc_ids_seek_without_changing_explain() {
         workers::block_on(async {
             let id = document::DocID::new_v0_from_seed("point-doc-id");
             let doc = Document::with_id(id.clone(), crate::test_utils::test_collection(&[]));
@@ -1399,7 +1537,7 @@ mod stream_tests {
             });
             let mut node = ScanNode::new(collection_fixture(), mapping_fixture())
                 .with_fetcher(fetcher)
-                .with_point_doc_id(id.to_string());
+                .with_filter_doc_ids(vec![id.to_string()]);
 
             let explain = node.explain();
             assert_eq!(explain["scanNode"]["filter"], serde_json::json!(null));

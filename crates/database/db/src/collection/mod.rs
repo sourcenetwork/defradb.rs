@@ -877,6 +877,25 @@ impl Collection {
         .await
     }
 
+    /// The short ids of the documents `doc_ids` name in this collection.
+    /// Malformed, unknown and foreign ids are skipped, as in `get_by_doc_id`.
+    pub(crate) async fn resolve_input_doc_short_ids(
+        &self,
+        systemstore: &NamespaceView,
+        doc_ids: &[String],
+    ) -> Result<Vec<u64>> {
+        let mut short_ids = Vec::with_capacity(doc_ids.len());
+        for doc_id in doc_ids {
+            let Ok(doc_id) = DocID::from_string(doc_id) else {
+                continue;
+            };
+            if let Some(short_id) = self.resolve_doc_short_id(systemstore, &doc_id).await? {
+                short_ids.push(short_id);
+            }
+        }
+        Ok(short_ids)
+    }
+
     /// Resolve an input DocID or alias to its local short ID and canonical
     /// genesis-derived DocID.
     pub(crate) async fn resolve_doc_identity(

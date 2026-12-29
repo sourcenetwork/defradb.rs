@@ -110,6 +110,7 @@ mod execute {
     mod delete;
     mod group;
     mod index_name;
+    mod named_documents;
     mod query_deleted_docs;
     mod scan;
     mod top_level;

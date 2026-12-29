@@ -323,8 +323,10 @@ impl QueryRunner {
         if let Some(ids) = select.doc_ids.as_deref().filter(|ids| !ids.is_empty()) {
             return Ok(point_prediction(ids, fields_per_doc));
         }
-        if let Some(id) = crate::plan::ScanNode::point_id_for(None, select.filter.as_ref()) {
-            return Ok(point_prediction(&[id.to_string()], fields_per_doc));
+        if crate::plan::ScanNode::reads_only_named(collection, None, select.filter.as_ref()) {
+            let ids = crate::plan::ScanNode::doc_ids_named_by(None, select.filter.as_ref())
+                .unwrap_or_default();
+            return Ok(point_prediction(&ids, fields_per_doc));
         }
         if let Some(prediction) = self
             .predict_index_scan(select, collection, collections, fields_per_doc)

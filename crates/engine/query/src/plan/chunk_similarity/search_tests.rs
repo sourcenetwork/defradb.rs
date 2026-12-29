@@ -241,6 +241,14 @@ impl DocFetcher for Index {
         unreachable!("the search never reads a whole collection")
     }
 
+    async fn resolve_doc_short_ids(
+        &self,
+        _collection_name: &str,
+        _doc_ids: &[String],
+    ) -> Result<Option<Vec<u64>>> {
+        Ok(None)
+    }
+
     async fn stream_by_doc_short_ids(
         &self,
         collection: &str,

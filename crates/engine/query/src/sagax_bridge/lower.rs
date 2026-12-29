@@ -588,7 +588,7 @@ pub(crate) fn lower_select(
         || select.cid.is_some()
         || select.doc_ids.is_some()
         || (!select.show_deleted
-            && crate::plan::ScanNode::point_id_for(None, select.filter.as_ref()).is_some())
+            && crate::plan::ScanNode::reads_only_named(collection, None, select.filter.as_ref()))
         || select.depth.is_some()
         || select.arrival_collection.is_some()
         || select.json_field.is_some()
@@ -691,7 +691,7 @@ fn lower_top_level_aggregate(
         && target
             .filter
             .as_ref()
-            .is_some_and(|f| crate::plan::ScanNode::point_id_for(None, Some(f)).is_some())
+            .is_some_and(|f| crate::plan::ScanNode::reads_only_named(collection, None, Some(f)))
     {
         return Ok(None);
     }

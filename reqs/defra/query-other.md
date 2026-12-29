@@ -142,6 +142,13 @@ Passing `null` for `depth`, `cid`, `docID`, `order`, `limit`, `offset` or `group
 
 `{custom: {_eq: {tree: "oak", age: 450}}}` matches documents whose JSON equals that object (deep, including nested arrays in order); `_eq: null` matches a null value but not `{}`; an object literal never matches strings, numbers, bools or arrays. A path filter (`{custom: {tree: {_eq: "oak"}}}`, `{custom: {nested: {_eq: {foo: "bar"}}}}`) compares the value at that path, combines under `_and`, and works inside `COUNT(Users: {filter: ...})` (returns 1).
 
+# `defra.query.named_documents`: Reading documents named by a list of IDs
+
+- **Parents:** ["defra.query"]
+- **Scenarios:** ["explain.execute.named_documents.a_filter_on_a_list_of_ids_reads_only_those_documents"]
+
+`filter: {_docID: {_in: [...]}}`, alone, inside `_and` or next to other fields, returns the documents of the collection the list names that match the rest of the filter. IDs that are malformed, unknown, deleted, repeated or from another collection add nothing, and an empty list returns nothing. Without an `order` the documents come in the order of an unfiltered query, whatever the order of the list. `showDeleted: true` includes deleted documents. The query reads only the named documents: `@explain(type: execute)` reports at most one `docFetches` per distinct ID and no `indexFetches`, also when another field in the filter is indexed. With `showDeleted: true` it reads the whole collection.
+
 # `defra.query.json.sub-paths`: JSON path filters and scalar sub-selections
 
 - **Parents:** ["go.query.json"]

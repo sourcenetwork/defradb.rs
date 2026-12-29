@@ -125,7 +125,7 @@ pub async fn estimate_select(
     };
     if select.show_deleted
         || select.cursor_params.is_some()
-        || ScanNode::point_id_for(select.doc_ids.as_deref(), Some(filter)).is_some()
+        || ScanNode::reads_only_named(collection, select.doc_ids.as_deref(), Some(filter))
     {
         return Ok(None);
     }

@@ -517,6 +517,18 @@ pub trait DocFetcher: MaybeSendSync {
         show_deleted: bool,
     ) -> Result<Box<dyn crate::doc_stream::DocStream>>;
 
+    /// The short ids of the documents `doc_ids` name in the collection.
+    /// Malformed, unknown and foreign ids are skipped.
+    ///
+    /// `None` when this fetcher has no short ids to give: the caller then
+    /// reads the collection. Required, so a wrapper cannot lose the lookup
+    /// silently.
+    async fn resolve_doc_short_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> Result<Option<Vec<u64>>>;
+
     /// Stream documents from a collection with their deletion status.
     ///
     /// Unlike [`Self::get_all_with_deleted`], the returned stream yields one
@@ -1072,6 +1084,14 @@ mod tests {
     impl DocFetcher for SingleDocOnlyFetcher {
         async fn get_all(&self, _collection_name: &str) -> Result<Vec<Document>> {
             unreachable!()
+        }
+
+        async fn resolve_doc_short_ids(
+            &self,
+            _collection_name: &str,
+            _doc_ids: &[String],
+        ) -> Result<Option<Vec<u64>>> {
+            Ok(None)
         }
 
         async fn stream_by_doc_short_ids(

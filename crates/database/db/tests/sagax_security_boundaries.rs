@@ -977,6 +977,16 @@ impl DocFetcher for FaultInjectingFetcher {
             .await
     }
 
+    async fn resolve_doc_short_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> QueryResult<Option<Vec<u64>>> {
+        self.inner
+            .resolve_doc_short_ids(collection_name, doc_ids)
+            .await
+    }
+
     async fn stream_by_doc_short_ids(
         &self,
         collection_name: &str,

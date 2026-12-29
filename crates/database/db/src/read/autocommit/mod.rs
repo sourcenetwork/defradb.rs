@@ -245,6 +245,40 @@ impl DocFetcher for AutoCommitFetcher {
         )))
     }
 
+    async fn resolve_doc_short_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> query::error::Result<Option<Vec<u64>>> {
+        let collection = self
+            .db
+            .get_collection(collection_name)
+            .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
+            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+
+        let txn = self.db.new_txn(true).await.map_err(|e| {
+            query::error::QueryError::execution(format!("failed to create txn: {}", e))
+        })?;
+        let systemstore = txn.systemstore().map_err(|e| {
+            query::error::QueryError::execution(format!("failed to get systemstore: {}", e))
+        })?;
+
+        let short_ids = collection
+            .resolve_input_doc_short_ids(&systemstore, doc_ids)
+            .await
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))?;
+
+        if let Err(e) = txn.discard() {
+            warn!(
+                collection = %collection_name,
+                error = %e,
+                "Failed to discard read-only transaction after resolve_doc_short_ids"
+            );
+        }
+
+        Ok(Some(short_ids))
+    }
+
     async fn stream_all_with_deleted(
         &self,
         collection_name: &str,

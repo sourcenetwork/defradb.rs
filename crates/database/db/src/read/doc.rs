@@ -190,6 +190,21 @@ impl DocFetcher for DbDocFetcher {
         )))
     }
 
+    async fn resolve_doc_short_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> query::error::Result<Option<Vec<u64>>> {
+        let (collection, _datastore, systemstore) =
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
+
+        let short_ids = collection
+            .resolve_input_doc_short_ids(&systemstore, doc_ids)
+            .await
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))?;
+        Ok(Some(short_ids))
+    }
+
     async fn stream_all_with_deleted(
         &self,
         collection_name: &str,
