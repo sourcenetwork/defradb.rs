@@ -4,12 +4,14 @@
 //! listing's `Sync` read, and the look after each definition change that logs
 //! a view becoming ineligible once.
 
+use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
 use views::eligibility::{
     definition_refusal, generation_refusal, view_sync_eligibility, SyncCauses, SyncRefusal,
     SyncStatus,
 };
 
+use crate::collection::ops::registered_collection_names;
 use crate::error::Result;
 use crate::txn::DbTxn;
 
@@ -31,7 +33,8 @@ impl crate::database::DB {
         let txn = self.new_txn(true).await?;
         let status = async {
             let versions = self.get_all_collection_versions_with_txn(&txn).await?;
-            if find_view(&versions, collection).is_none() {
+            let registered = registered_collection_names(&txn.systemstore()?).await?;
+            if find_view(&versions, &registered, collection).is_none() {
                 return Ok(None);
             }
             let refusal = self.view_sync_refusal_in(&txn, collection).await?;
@@ -48,7 +51,8 @@ impl crate::database::DB {
         collection: &str,
     ) -> Result<Option<SyncRefusal>> {
         let versions = self.get_all_collection_versions_with_txn(txn).await?;
-        let Some(view) = find_view(&versions, collection) else {
+        let registered = registered_collection_names(&txn.systemstore()?).await?;
+        let Some(view) = find_view(&versions, &registered, collection) else {
             return Ok(None);
         };
         let held = self.held_collections(txn).await?;
@@ -167,14 +171,20 @@ impl crate::database::DB {
     }
 }
 
-/// The active view `collection` names, by name or collection ID.
+/// The active view `collection` names: by the name it is registered under,
+/// which can differ from its definition's, or by collection ID.
 fn find_view<'versions>(
     versions: &'versions [CollectionVersion],
+    registered: &RapidHashMap<String, String>,
     collection: &str,
 ) -> Option<&'versions CollectionVersion> {
+    let named = registered.get(collection).and_then(|version_id| {
+        versions
+            .iter()
+            .find(|version| version.version_id == *version_id)
+    });
+    let collection_id = named.map_or(collection, |version| version.collection_id.as_str());
     versions.iter().find(|version| {
-        version.is_active
-            && version.query.is_some()
-            && (version.name == collection || version.collection_id == collection)
+        version.is_active && version.query.is_some() && version.collection_id == collection_id
     })
 }

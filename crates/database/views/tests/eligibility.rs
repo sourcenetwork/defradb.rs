@@ -181,6 +181,24 @@ fn a_source_reached_by_a_relation_filter_or_aggregate_is_read() {
     }
 }
 
+/// A relation may be named with a leading underscore, as an operator is.
+#[test]
+fn a_filter_on_a_relation_named_like_an_operator_reads_its_collection() {
+    let author = collection("Author", vec![scalar("name"), relation("_books", "Book")]);
+    let held = [author, with_policy(book())];
+    for filter in [
+        r#"{_books: {title: {_eq: "x"}}}"#,
+        r#"{_or: [{name: {_eq: "a"}}, {_books: {title: {_eq: "x"}}}]}"#,
+    ] {
+        let source = format!("Author(filter: {filter}) {{ name }}");
+        let refusal = refusal(&view("UserView", &source), &held, false);
+        assert!(
+            matches!(&refusal, Some(SyncRefusal::Policy { collection, .. }) if collection == "Book"),
+            "{source}: {refusal:?}"
+        );
+    }
+}
+
 /// The ID of a relation the document does not store is read from the related
 /// document, so its collection is a source.
 #[test]
