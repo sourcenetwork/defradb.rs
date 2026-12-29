@@ -20,14 +20,17 @@
 \*
 \* The node holds two documents before the import: one with an owner
 \* registered in its document access control, and one with no registration
-\* at all. The backup changes both, and also creates a third document. Each
+\* at all. The backup changes both, and also creates a third document. A
+\* fourth was purged from a `@branchable` collection: the collection's
+\* history keeps its blocks merged, but no document of the node owns them,
+\* so the node does not hold it and the backup creates it again. Each
 \* document's changes in the backup are signed by its owner and by a
 \* stranger, an identity with no relationship on this node.
 \*
 \* The backup's relationships name the owned document twice (its owner, as
 \* the node holds it, and the stranger as a writer, which the node does not
-\* hold), the unregistered document once (the stranger), the created
-\* document once (its owner), and a recreated document: one an earlier file
+\* hold), the unregistered document once (the stranger), the created and
+\* the purged documents once each (their owner), and a recreated document: one an earlier file
 \* of the chain created, whose owner and reader relationships that import
 \* added and recorded, purged since and added again on the node under the
 \* same owner, the reader granted again on the node, so no created mark
@@ -76,10 +79,15 @@
 \*   8. the import records as added a relationship it did not add
 \*      (INV_RecordsOnlyAdded);
 \*   9. a relationship the chain added on what it created and the file no
-\*      longer holds outlives the import's record (INV_RevokesChain).
+\*      longer holds outlives the import's record (INV_RevokesChain);
+\*  10. a document the backup creates, the purged one among them, is
+\*      recorded without its owner (INV_CreatedOwned).
 \* And the import always ends (PROP_Ends).
 \*
 \* Code it models:
+\*   crates/database/db/src/backup/car_import/restore.rs Restore::created
+\*     a document is held only when its genesis is merged and a document
+\*     of the node owns it (record.rs owned)
 \*   crates/database/db/src/backup/car_import/restore.rs Restore::new  the
 \*     one merge handler every document and collection of the import merges
 \*     through, with no document access control hook, built with
@@ -116,6 +124,7 @@ CONSTANTS
   Validated,       \* TRUE when the read that accepts a held relationship takes part in the commit's validation
   HeldToRecord,    \* TRUE in a RED: accepted and skipped relationships are recorded as ones the import added
   RevokeMarkCheck, \* TRUE when a revocation removes a relationship only while its object reads this caller's created mark
+  HeldByOwner,     \* TRUE when a document is held only if a document of the node owns its merged genesis, not by the merged mark alone
   Report           \* TRUE when skipped relationships go into the import's result
 
 ASSUME DocCheck \in BOOLEAN
@@ -126,12 +135,13 @@ ASSUME MarkCheck \in BOOLEAN
 ASSUME Validated \in BOOLEAN
 ASSUME HeldToRecord \in BOOLEAN
 ASSUME RevokeMarkCheck \in BOOLEAN
+ASSUME HeldByOwner \in BOOLEAN
 ASSUME Report \in BOOLEAN
 
 \* The documents whose blocks the backup holds: one the node held under a
-\* registered owner, one it held with no registration, and one the backup
-\* creates.
-Docs == {"owned", "unregistered", "created"}
+\* registered owner, one it held with no registration, one the backup
+\* creates, and one the node purged whose blocks it keeps merged.
+Docs == {"owned", "unregistered", "created", "purged"}
 
 \* The documents the node held before the import.
 Held == {"owned", "unregistered"}
@@ -163,9 +173,11 @@ Judged(b) == DocCheck /\ b[1] \in Held /\ b[1] \in Registered /\ ~MayChange(b[2]
 \* file's document and the chain's), what another caller's import created,
 \* and what no import created (the node's own, a recreated document among
 \* them).
-Ours == {"created", "chained"}
+\* The purged document is this import's creation, unless a RED takes its
+\* merged genesis for a document the node holds.
+Ours == {"created", "chained"} \cup (IF HeldByOwner THEN {"purged"} ELSE {})
 Theirs == {"theirs"}
-Unmarked == {"owned", "unregistered", "recreated"}
+Unmarked == {"owned", "unregistered", "recreated"} \cup (IF HeldByOwner THEN {} ELSE {"purged"})
 
 \* The owner relationship the admin may revoke while the import runs.
 OwnerRel == <<"owned", "owner">>
@@ -188,7 +200,7 @@ Forged == <<"theirs", "stranger">>
 \* The backup's relationships, with the forged one when the file carries it.
 Rels(f) ==
   {OwnerRel, <<"owned", "stranger">>, <<"unregistered", "stranger">>,
-   <<"created", "owner">>, <<"recreated", "owner">>}
+   <<"created", "owner">>, <<"purged", "owner">>, <<"recreated", "owner">>}
   \cup (IF f THEN {Forged} ELSE {})
 
 \* Where the import is: merging blocks; in its relationship transaction;
@@ -453,6 +465,12 @@ INV_Reported == state \in {"related", "recorded"} => reported = skipped
 \* The import records as added only relationships on what this caller's
 \* imports created.
 INV_RecordsOnlyAdded == \A r \in recordedSet : r[1] \in Ours
+
+\* Once the import is recorded, and before a later incremental revokes
+\* anything, every document the backup creates has its owner.
+INV_CreatedOwned ==
+  (state = "recorded" /\ ~childDone) =>
+    {<<"created", "owner">>, <<"purged", "owner">>} \subseteq grants
 
 \* Once the import is recorded, the chained document's reader, which the
 \* file no longer holds, is gone.

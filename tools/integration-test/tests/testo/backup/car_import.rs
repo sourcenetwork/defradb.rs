@@ -2946,6 +2946,85 @@ fn an_import_from_before_a_purge_restores_the_document_a_later_backup_purged() {
     ]);
 }
 
+/// A policied document purged from a `@branchable` collection keeps its
+/// blocks in the collection's history, but the node no longer holds the
+/// document: a backup taken before the purge, imported into the same node,
+/// creates it again with its owner, so it stays private to that owner rather
+/// than coming back unregistered, and so public
+/// (`defra.backup.car.import.access_control`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn an_import_restores_the_owner_of_a_document_purged_from_a_branchable_collection() {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut ada = as_seed("db0", 1);
+    ada.capture = captures([("ada", "/docID")]);
+    run(vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @branchable @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Ada" })),
+            common: ada,
+            ..Default::default()
+        }
+        .into(),
+        export("db0", ""),
+        PurgeDocs {
+            collection: "Users".into(),
+            doc_ids: vec![Text::reference("ada")],
+            expected_count: Some(1),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        // The owner relationship is restored, not skipped.
+        import("db0", ""),
+        // A stranger reads nothing; the owner reads the document and, owning
+        // it, may grant it.
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [] }),
+            common: as_seed("db0", 2),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [{ "name": "Ada" }] }),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            target_identity_seed: Some(2),
+            collection: "Users".into(),
+            doc_id: Text::reference("ada"),
+            relation: "reader".into(),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+}
+
 /// A full-text index comes back on an empty node and scores as it did.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.faithful")]
