@@ -189,6 +189,8 @@ impl crate::database::DB {
             }
             let collections = std::sync::Arc::clone(&self.collections);
             let registered_name = actual_name.to_owned();
+            let switches = std::sync::Arc::clone(&self.view_switches);
+            let deactivated = (!new_schema.is_active).then(|| new_schema.clone());
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                 collections.rcu(|old| {
                     let mut cache = old.clone();
@@ -206,6 +208,9 @@ impl crate::database::DB {
                     }
                     cache
                 });
+                if let Some(deactivated) = &deactivated {
+                    switches.end_latest(deactivated, views::AbandonReason::Deactivated);
+                }
             })))?;
         }
         if let Some(collection_id) = lens_collection {

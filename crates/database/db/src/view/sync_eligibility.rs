@@ -77,7 +77,8 @@ impl crate::database::DB {
             return Ok(Some(refusal));
         }
         let versions = self.get_all_collection_versions_with_txn(txn).await?;
-        let Some(view) = find_view(&versions, collection) else {
+        let registered = registered_collection_names(&txn.systemstore()?).await?;
+        let Some(view) = find_view(&versions, &registered, collection) else {
             return Ok(None);
         };
         self.generation_scope_refusal_in(txn, &versions, view.root_id, definition)
