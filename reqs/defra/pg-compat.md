@@ -162,11 +162,13 @@ For two simple table queries, statement and portal `Describe` and execution use 
 
 `UNION ALL` keeps every occurrence. `UNION`, `INTERSECT` and `EXCEPT` return each qualifying row once, comparing all projected values by position, not field names or unselected values. Two nulls match in the same position. Corresponding columns have the same PostgreSQL type, with a common floating-point result for mixed numeric types.
 
+When a `Float32` and a `Float64` share a position, both comparison and output use the exact widening of the stored `Float32`. A `Float32` entered as `0.1` matches `0.10000000149011612` in the other column, not `0.1`. `UNION ALL` returns that widened value even when the other side is empty.
+
 `INTERSECT ALL` and `EXCEPT ALL` report `42601`, `unsupported SQL: unsupported set operator`, rather than silently discarding repeated rows.
 
 Describe and execution report `42601`, `each UNION query must have the same number of columns`, for unequal widths and `42804`, `UNION types text and bigint cannot be matched`, for incompatible types (using the actual operator and types). A missing column on either side reports `42703`, `column "absent" does not exist`; a missing table reports `42P01`, `relation "Missing" does not exist`. A join, grouped or aggregate operand reports `0A000`, `set operation requires SELECT`. An error reading either side fails the query instead of returning the other side alone.
 
-For example, execution with `WHERE nope = 1` on either side reports `XX000` and:
+No `DataRow` may precede an error. For example, execution with `WHERE nope = 1` on either side reports `XX000` and:
 ```
 Argument "filter" has invalid value {nope: {_eq: 1}}.
 In field "nope": Unknown field.

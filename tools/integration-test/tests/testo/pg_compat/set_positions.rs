@@ -4,8 +4,8 @@ use testo::prelude::*;
 
 use super::prepared::send_requests;
 use super::{
-    assert_error, read_rows, run_session, send_describe, send_parse, sql, Session, TcpStream,
-    WireError,
+    assert_server_error, read_message, read_rows, run_session, send_describe, send_parse, sql,
+    Session, TcpStream, WireError,
 };
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -53,6 +53,9 @@ fn invalid_set_inputs_fail_before_returning_rows() {
 
 impl Session for SetPositions {
     type Output = ();
+    // CREATE TABLE maps REAL to Float64. Use an actual Float32 source.
+    const SCHEMA: Option<&'static str> =
+        Some("type Samples { seq: Int rate: Float32 wide: Float64 }");
 
     async fn exchange(
         self,
@@ -176,7 +179,68 @@ async fn equality(client: &mut TcpStream) -> Result<(), WireError> {
         &[[Some("2.0")], [Some("1.5")]],
     )
     .await?;
+
+    sql(
+        client,
+        "INSERT INTO Samples (seq, rate, wide) VALUES \
+         (1, 0.1, 0.10000000149011612), (2, 0.5, 0.1), (3, NULL, NULL)",
+    )
+    .await?;
+    let widened = [Some("0.10000000149011612")];
+    check(
+        client,
+        "SELECT rate FROM Samples UNION ALL SELECT wide FROM Samples WHERE seq = 0",
+        [("rate", 701)],
+        &[widened, [Some("0.5")], null],
+    )
+    .await?;
+    check(
+        client,
+        "SELECT rate FROM Samples INTERSECT SELECT wide FROM Samples",
+        [("rate", 701)],
+        &[widened, null],
+    )
+    .await?;
+    check(
+        client,
+        "SELECT wide FROM Samples UNION SELECT rate FROM Samples",
+        [("wide", 701)],
+        &[widened, [Some("0.1")], [Some("0.5")], null],
+    )
+    .await?;
+    check(
+        client,
+        "SELECT wide FROM Samples EXCEPT SELECT rate FROM Samples",
+        [("wide", 701)],
+        &[[Some("0.1")]],
+    )
+    .await?;
     Ok(())
+}
+
+// The ordinary row reader drops earlier DataRows when a later error arrives.
+async fn error_without_rows(
+    client: &mut TcpStream,
+    query: &str,
+    code: &str,
+    message: &str,
+) -> Result<(), WireError> {
+    let mut body = Vec::new();
+    let mut failed = false;
+    loop {
+        match read_message(client, &mut body).await? {
+            b'D' => panic!("{query}: received a partial DataRow"),
+            b'E' => {
+                assert_server_error(&body, code, message, query);
+                failed = true;
+            }
+            b'Z' => {
+                assert!(failed, "{query}: expected {code} {message}");
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
 }
 
 async fn errors(client: &mut TcpStream) -> Result<(), WireError> {
@@ -186,12 +250,13 @@ async fn errors(client: &mut TcpStream) -> Result<(), WireError> {
     ] {
         send_parse(client, query).await?;
         send_requests(client, &[(b'B', &[0; 8]), (b'E', &[0; 5]), (b'S', &[])]).await?;
-        assert_error(
-            read_rows(client).await,
+        error_without_rows(
+            client,
             query,
             "XX000",
             "Argument \"filter\" has invalid value {nope: {_eq: 1}}.\nIn field \"nope\": Unknown field.",
-        );
+        )
+        .await?;
     }
     for (query, code, message) in [
         (
@@ -241,11 +306,11 @@ async fn errors(client: &mut TcpStream) -> Result<(), WireError> {
         ),
     ] {
         send_describe(client, query).await?;
-        assert_error(read_rows(client).await, query, code, message);
+        error_without_rows(client, query, code, message).await?;
         for request in [(b'D', b"P\0".as_slice()), (b'E', &[0; 5])] {
             send_parse(client, query).await?;
             send_requests(client, &[(b'B', &[0; 8]), request, (b'S', &[])]).await?;
-            assert_error(read_rows(client).await, query, code, message);
+            error_without_rows(client, query, code, message).await?;
         }
     }
     Ok(())

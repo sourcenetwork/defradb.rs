@@ -3,7 +3,7 @@
 \* checks both SELECT lists before announcing the left header. It reads the
 \* rows in each list's order and only then decides which copies to send.
 \* Rust: crates/database/pg-compat/src/handler/query_set_ops.rs
-\* bind_set_operation, translate_set_arm and apply_set_op.
+\* bind_set_operation, translate_set_arm, read_set_arm and apply_set_op.
 EXTENDS Naturals, Sequences, FiniteSets             \* Count occurrences, including copies.
 CONSTANT Mode                                      \* A red run breaks one decision.
 VARIABLES op, shape, fault, phase, header, rows    \* The request, stage and observed answer.
@@ -11,9 +11,12 @@ vars == <<op, shape, fault, phase, header, rows>>  \* All the state of one excha
 L == <<"name", "name">>                          \* Repeating a field still gives two positions.
 R == IF shape = "repeat" THEN <<"title", "title">> ELSE <<"title", "name">> \* Right sources.
 Labels == <<"writer", "name">>                   \* The first left field has an alias.
-A == [name |-> "Ada", title |-> "Dr"]            \* A left document.
-B == [name |-> "null", title |-> "Notes"]        \* A right document with an actual null.
-C == [name |-> "Ada", title |-> "Ada"]           \* A right match under either projection.
+\* For the numeric pair, use separate symbols for the exact widening of 0.1f32 and the decimal 0.1.
+Common == IF shape = "wide" THEN "widened" ELSE "Ada" \* The shared value after column conversion.
+A == [name |-> Common, title |-> "Dr"]            \* A left document.
+B == IF shape = "wide" THEN [name |-> "decimal", title |-> "decimal"] \* An actual double is distinct.
+     ELSE [name |-> "null", title |-> "Notes"]    \* The text example has a real null.
+C == [name |-> Common, title |-> Common]           \* The right document matches after widening.
 Project(doc, fields) == <<doc[fields[1]], doc[fields[2]]>> \* Look up by source at each ordinal.
 Left == <<Project(A, L), Project(A, L)>>           \* Two rows with the same projected key.
 Right == <<Project(B, R), Project(C, R)>>          \* A distinct row and a common row.
@@ -24,7 +27,7 @@ Copies(a, b) == CASE op = "all" -> a + b          \* Keep every copy for UNION A
                   [] op = "intersect" -> IF a > 0 /\ b > 0 THEN 1 ELSE 0 \* Present in both.
                   [] OTHER -> IF a > 0 /\ b = 0 THEN 1 ELSE 0 \* Present only on the left.
 Init == /\ op \in {"all", "union", "intersect", "except"} \* Try each supported operator.
-        /\ shape \in {"repeat", "reverse"}        \* Both right list shapes matter.
+        /\ shape \in {"repeat", "reverse", "wide"} \* Try both list shapes and a mixed-precision pair.
         /\ fault \in {"ok", "width", "type", "read"} \* Either binding or reading can fail.
         /\ phase = "bind"                        \* Start before Describe.
         /\ header = <<>> /\ rows = <<>>          \* Nothing has been promised yet.
@@ -35,16 +38,17 @@ Bind == /\ phase = "bind"                        \* Check width and types before
         /\ UNCHANGED <<op, shape, fault, rows>>   \* Describe produces no rows.
 Read == /\ phase = "read"                        \* Execute after binding both lists.
         /\ phase' = IF fault = "read" /\ Mode # "partial" THEN "error" ELSE "done" \* Fail the whole request.
-        /\ LET right == CASE fault = "read" -> <<>> \* A failed read has no usable rows.
-                           [] Mode = "names" -> <<Project(B, L), Project(C, L)>> \* Wrong source list.
+        /\ LET right == IF fault = "read" THEN <<>> ELSE \* A failed read has no usable rows.
+                         CASE Mode = "names" -> <<Project(B, L), Project(C, L)>> \* Wrong source list.
+                           [] Mode = "decimal" /\ shape = "wide" -> <<Right[1], Right[1]>> \* Lose the match by reading the short decimal.
                            [] OTHER -> Right      \* Use the right-hand projection.
                combined == Left \o right          \* UNION ALL concatenates the two streams.
                kept(k) == CASE op = "all" -> Count(combined, k) \* All occurrences count.
                             [] op = "union" -> IF k \in {combined[i] : i \in DOMAIN combined} THEN 1 ELSE 0 \* Insert once.
-                            [] (Count(right, k) > 0) # (op = "intersect") -> 0 \* Filter left keys.
-                            [] Count(Left, k) > 0 -> 1 \* A qualifying left key survives once.
-                            [] OTHER -> 0         \* No left row to send.
-           IN rows' = IF phase' = "error" THEN <<>> ELSE \* An error cannot send a partial answer.
+                            [] OTHER -> IF Count(Left, k) > 0 /\ ((Count(right, k) > 0) = (op = "intersect")) \* Keep left keys present for INTERSECT or absent for EXCEPT.
+                                        THEN 1 ELSE 0 \* Each qualifying left key survives once.
+           IN rows' = IF phase' = "error" THEN    \* An error cannot send a partial answer.
+              (IF Mode = "leak" THEN Left ELSE <<>>) ELSE \* A broken server sends rows before the error.
               [k \in Keys |-> IF Mode = "copies" /\ op # "all" /\ kept(k) > 0 /\ Count(Left, k) > 1 \* Wrong: send left copies too.
                             THEN Count(Left, k) ELSE kept(k)] \* Normally send only the retained rows.
         /\ UNCHANGED <<op, shape, fault, header>> \* Execute keeps the described header.

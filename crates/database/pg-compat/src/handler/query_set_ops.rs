@@ -194,7 +194,8 @@ impl DefraQueryHandler {
 
     async fn read_set_arm(
         &self,
-        table: &str,
+        arm: &SetArm<'_>,
+        fields: &[FieldInfo],
         graphql: String,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
@@ -203,13 +204,28 @@ impl DefraQueryHandler {
         if response.has_errors() {
             return Err(pg_error("XX000", format_errors(&response.errors)));
         }
-        match response
+        let Some(Value::Array(mut rows)) = response
             .data
-            .and_then(|mut data| data.get_mut(table).map(Value::take))
-        {
-            Some(Value::Array(rows)) => Ok(rows),
-            _ => Ok(Vec::new()),
+            .and_then(|mut data| data.get_mut(&arm.table).map(Value::take))
+        else {
+            return Ok(Vec::new());
+        };
+        // JSON spells a REAL with its shortest decimal. Restore the stored
+        // binary32 before both set comparison and double-precision output.
+        for (column, field) in arm.columns.iter().zip(fields) {
+            if column.ty != Type::FLOAT4 || *field.datatype() != Type::FLOAT8 {
+                continue;
+            }
+            for row in &mut rows {
+                let Some(cell) = row.get_mut(&column.source) else {
+                    continue;
+                };
+                if let Some(number) = cell.as_f64() {
+                    *cell = Value::from(f64::from(number as f32));
+                }
+            }
         }
+        Ok(rows)
     }
 
     pub(super) async fn handle_set_operation(
@@ -231,10 +247,10 @@ impl DefraQueryHandler {
         let right_graphql = right.translate_set_arm()?;
         debug!(left = %left_graphql, right = %right_graphql, "Executing set operation");
         let left_docs = self
-            .read_set_arm(&left.table, left_graphql, txn_id, caller)
+            .read_set_arm(&left, &fields, left_graphql, txn_id, caller)
             .await?;
         let right_docs = self
-            .read_set_arm(&right.table, right_graphql, txn_id, caller)
+            .read_set_arm(&right, &fields, right_graphql, txn_id, caller)
             .await?;
         apply_set_op(
             &left.columns,
