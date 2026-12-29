@@ -33,16 +33,16 @@ impl DB {
     }
 
     /// Reads the scope of view `name`'s definition received from a peer, with
-    /// stored select `query` and lens `transform`, once its lens is local.
+    /// stored select `query` and lens `transform`, once its lens is local, so
+    /// that this node's lens store keeps each module's declaration.
     pub async fn read_received_view_scope(
         &self,
         name: &str,
         query: &serde_json::Value,
         transform: Option<&str>,
-    ) -> Result<views::grouping::ViewScope> {
-        Ok(
-            views::grouping::read_received_view(name, query, transform, self.lens_store().as_ref())
-                .await?,
-        )
+    ) -> Result<()> {
+        views::grouping::read_received_view(name, query, transform, self.lens_store().as_ref())
+            .await?;
+        Ok(())
     }
 }
