@@ -26,5 +26,5 @@ pub(super) const PROPERTIES: &[Property] = &[Property {
     anchor: "crates/database/db/src/definition/migration/piece_uses.rs DB::record_piece_uses, DB::record_uses_of, DB::record_naming_blocks, may_name; crates/engine/storage/src/stores/piece_store.rs PieceStore::record_list",
     model_ref: "MC_PieceUseUpgrade_{Green,Red_MarkFirst,Red_SkipUnreadable,Red_SweepEarly}.cfg",
     tiers: &[Boundary],
-    bound_by: "crates/database/db/tests/write/piece_uses.rs values_stored_without_records_stay_until_their_versions_go, an_encrypted_value_stored_without_records_stays",
+    bound_by: "crates/database/db/tests/write/blob_uses.rs values_stored_without_records_stay_until_their_versions_go, an_encrypted_value_stored_without_records_stays",
 }];

@@ -22,7 +22,7 @@ A sweep of a node holding live values and one aborted upload removes the upload'
 # `defra.piece.gc.upgrade`: A database an earlier build wrote loses no value to its first sweep
 
 - **Parents:** ["defra.piece.gc"]
-- **Scenarios:** ["piece_uses::values_stored_without_records_stay_until_their_versions_go", "piece_uses::an_encrypted_value_stored_without_records_stays"]
+- **Scenarios:** ["blob_uses::values_stored_without_records_stay_until_their_versions_go", "blob_uses::an_encrypted_value_stored_without_records_stays"]
 
 A build before the sweep stored large values without recording which versions name them. The first open by a build with a sweep records it for every value the database holds, before anything can ask for a sweep, so `POST /api/v0/pieces/gc` straight after that open answers 200 `{"removed": 0}` when every value is named by a kept version, and each value goes later as any other does, once no kept version names it. An open that is stopped part way does the whole work again at the next open, and an open after a finished one does none of it. A version whose encryption key the node does not hold counts as naming every value its document has, so such a value may stay longer than it needs to and never goes too early.
 
