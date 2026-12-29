@@ -63,6 +63,9 @@ impl crate::database::DB {
         let name_key = CollectionNameKey::new(actual_name);
         {
             let systemstore = txn.systemstore()?;
+            let replaces_on_demand = !old_schema.is_active
+                && new_schema.is_active
+                && crate::view::activation::serves_on_demand(&systemstore, actual_name).await?;
             let key = CollectionKey::new(old_version_id);
             let data = serde_json::to_vec(&new_schema).map_err(|e| {
                 Error::collection_schema_json(
@@ -93,6 +96,21 @@ impl crate::database::DB {
             {
                 crate::database::action::retire_view_refresh(&systemstore, old_schema).await?;
             }
+            if new_schema.is_active && !old_schema.is_active {
+                self.activate_view_generation(txn, &new_schema, replaces_on_demand)
+                    .await?;
+            }
+            // An `OnDemand` view patched to a stored mode goes on running
+            // live until its build completes.
+            if new_schema.is_active
+                && old_schema.is_active
+                && new_schema.query.is_some()
+                && !old_schema.view_storage.is_stored()
+                && new_schema.view_storage.is_stored()
+            {
+                views::generation::run_live_until_built(&txn.headstore()?, new_schema.root_id)
+                    .await?;
+            }
             // The active version patched to `OnDemand` runs live at once: a
             // running build is abandoned and the truncated mark cleared
             // (`defra.view.settings.storage.change`). An inactive version's
@@ -119,6 +137,7 @@ impl crate::database::DB {
                     &txn.headstore()?,
                     &txn.datastore()?,
                     new_schema.root_id,
+                    &new_schema.version_id,
                     new_schema.view_storage,
                 )
                 .await?;

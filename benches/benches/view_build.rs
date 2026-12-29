@@ -9,8 +9,13 @@
 //! `Materialized` each page also edits the generation's kept view-level tree;
 //! under `MaterializedPerPull` it keeps none, as every build did before the
 //! tree existed, so the gap between the two is the tree's cost.
+//!
+//! Each build leaves the generation it replaced to the sweep. It is swept
+//! between builds, outside the time measured, so no build runs beside the
+//! sweep of the one before or over a store that grows with the iterations.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use db::DB;
@@ -58,9 +63,19 @@ fn bench_view_build(c: &mut Criterion) {
         for mode in MODES {
             let db = rt.block_on(fixture(sources, mode));
             group.bench_with_input(BenchmarkId::new(mode, sources), &db, |b, db| {
-                b.iter(|| {
-                    rt.block_on(db.refresh_views(db::CollectionSelector::default()))
-                        .unwrap()
+                b.iter_custom(|iters| {
+                    rt.block_on(async {
+                        let mut timed = Duration::ZERO;
+                        for _ in 0..iters {
+                            let started = Instant::now();
+                            db.refresh_views(db::CollectionSelector::default())
+                                .await
+                                .unwrap();
+                            timed += started.elapsed();
+                            db.drain_view_sweep().await.unwrap();
+                        }
+                        timed
+                    })
                 });
             });
         }

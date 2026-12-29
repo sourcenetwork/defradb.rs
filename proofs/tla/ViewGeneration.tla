@@ -44,6 +44,9 @@
 \* no build, and what was stored is swept; a stored one is built, and until then
 \* queries read the served generation or, when the version before stored nothing,
 \* run live under the new definition.
+\* The key h/vg/ remembers that such a view still runs live, until a build of it
+\* completes or a truncate empties it: "nothing served" alone does not say so,
+\* as a new view has nothing served either, and returns nothing.
 \*
 \* An action record's key names the view and the definition its build is of, not
 \* the generation. So a new build of the same definition writes over a failed
@@ -65,7 +68,9 @@
 \* truncated view serves anything but an empty generation; a change the drain
 \* took is missing from the served generation; an activation leaves the view
 \* on an old definition waiting for a build that never comes, or with nothing to
-\* serve and nothing on its way; an All-scope refresh returns
+\* serve and nothing on its way; a view that ran live turns empty while its first
+\* stored output is built, or a new view shows live output before its first build
+\* completes; an All-scope refresh returns
 \* output older than the sources were when it was called; a refresh reports success
 \* for a build that failed or was abandoned, or the result of a build it did not
 \* wait for; an action record
@@ -149,7 +154,8 @@ CONSTANTS
   ActivateStorage, \* "New": an activation goes by the storage of the version activated | "Old": by that of the version it replaces
   InactivePatch, \* "SaveOnly": patching an inactive version's storage only saves it | "Applies": it acts on the served view at once
   TreeStorage,   \* "Materialized": a new generation gets a tree only under Materialized | "Every": under any storage
-  PatchMark      \* "Clear": patching the active version to OnDemand clears the truncated mark | "Keep": it stays
+  PatchMark,     \* "Clear": patching the active version to OnDemand clears the truncated mark | "Keep": it stays
+  LiveUntil      \* "Built": a view that ran live goes on until its first stored output is built | "PatchDrops": a patch to a stored setting ends it at once | "ActivateDrops": an activation does | "Always": every view with nothing served runs live
 
 \* A slot number for "no generation".
 None == 0
@@ -158,7 +164,7 @@ Gens == 1..G
 \* The three storage settings a node can choose for the view.
 Storages == {"OnDemand", "PerPull", "Materialized"}
 \* A transaction that has not read h/vg/ yet holds this instead of a read.
-NoSnap == [s |-> -1, b |-> -1, t |-> FALSE, o |-> FALSE]
+NoSnap == [s |-> -1, b |-> -1, t |-> FALSE, o |-> FALSE, l |-> FALSE]
 \* A waiting refresh names this instead of a generation while it waits for the queued follow-up.
 FollowUp == -1
 
@@ -189,10 +195,12 @@ ASSUME ActivateStorage \in {"New", "Old"}
 ASSUME InactivePatch \in {"SaveOnly", "Applies"}
 ASSUME TreeStorage \in {"Materialized", "Every"}
 ASSUME PatchMark \in {"Clear", "Keep"}
+ASSUME LiveUntil \in {"Built", "PatchDrops", "ActivateDrops", "Always"}
 
 VARIABLES
   vg,          \* h/vg/: s the served generation, b the building one (None when neither), t the truncated mark,
-               \* o whether that mark was set while the view was OnDemand
+               \* o whether that mark was set while the view was OnDemand,
+               \* l whether the view, stored now, ran live before and still does until a build completes
   active,      \* the view definition the user activated last
   setting,     \* per definition: the storage this node's record of that view version has
   status,      \* per slot: "free" (unused), "live" (its keys may exist), "swept" (its keys were removed)
@@ -235,7 +243,7 @@ vars == <<vg, active, setting, status, gdef, pages, pos, cnt, split, level, reco
 \* What each variable may hold.
 TypeOK ==
   \* h/vg/ names slots or None, and a truthful mark.
-  /\ vg \in [s : 0..G, b : 0..G, t : BOOLEAN, o : BOOLEAN]
+  /\ vg \in [s : 0..G, b : 0..G, t : BOOLEAN, o : BOOLEAN, l : BOOLEAN]
   \* The active definition is one of the definitions.
   /\ active \in Defs
   \* Each version's storage is one of the three settings.
@@ -271,13 +279,21 @@ UseRefresh == refLeft' = IF Endless = "On" THEN refLeft ELSE refLeft - 1
 storage == setting[active]
 \* Whether this view gets owed notes at all: only a stored, incrementally maintained view does.
 Noted == Scope = "Incremental" /\ storage # "OnDemand"
+\* Whether a view that turns stored now goes on running live: it did so until now and is not truncated.
+StaysLive == ~vg.t /\ (vg.l \/ storage = "OnDemand")
+\* What a query of the view returns now: nothing, the served generation, or its query run live.
+Answer == IF vg.t THEN "nothing"
+          ELSE IF storage = "OnDemand" THEN "live"
+          ELSE IF vg.s # None THEN "stored"
+          ELSE IF vg.l \/ LiveUntil = "Always" THEN "live"
+          ELSE "nothing"
 \* The slots that are generations of h/vg/ value v, None left out.
 Named(v) == {v.s, v.b} \ {None}
 
 \* The view is created: its first build starts at once, in slot 1, under Def0.
 Init ==
   \* Nothing served yet; slot 1 is building; not truncated.
-  /\ vg = [s |-> None, b |-> 1, t |-> FALSE, o |-> FALSE]
+  /\ vg = [s |-> None, b |-> 1, t |-> FALSE, o |-> FALSE, l |-> FALSE]
   \* The first definition is active.
   /\ active = Def0
   \* Every version is Materialized by default.
@@ -521,8 +537,8 @@ SwitchCommit(g) ==
                 f == IF queued THEN Alloc ELSE None
             IN
             /\ queued => FreeGens # {}
-            \* g is served; the follow-up builds; the mark clears unless the bug keeps it.
-            /\ vg' = [s |-> g, b |-> f, t |-> IF Mark = "Never" THEN v.t ELSE FALSE, o |-> v.o]
+            \* g is served, so nothing runs live any more; the follow-up builds; the mark clears unless the bug keeps it.
+            /\ vg' = [s |-> g, b |-> f, t |-> IF Mark = "Never" THEN v.t ELSE FALSE, o |-> v.o, l |-> FALSE]
             \* The follow-up's slot comes to life under the active definition.
             /\ status' = StatusBorn(f)
             /\ gdef' = GdefBorn(f, active)
@@ -608,7 +624,7 @@ Activate(d) ==
   /\ IF ActivationStorage(d) = "OnDemand" THEN
             \* d stores nothing, so nothing is built: queries run live under d at once. What is
             \* stored is unused (the sweep takes it), any build is abandoned, and the mark clears.
-            /\ vg' = [s |-> None, b |-> None, t |-> FALSE, o |-> FALSE]
+            /\ vg' = [s |-> None, b |-> None, t |-> FALSE, o |-> FALSE, l |-> FALSE]
             /\ record' = RecordDropped(vg.b)
             /\ cstate' = CallersDropped(vg.b)
             /\ abandoned' = AbandonedWith(vg.b)
@@ -638,8 +654,9 @@ Activate(d) ==
             \* served, queries read the served generation, or, with none, run live under d.
             /\ FreeGens # {}
             /\ LET n == Alloc IN
-               \* d is stored: any mark stops counting as one made while OnDemand.
-               /\ vg' = [vg EXCEPT !.b = n, !.o = FALSE]
+               \* d is stored: any mark stops counting as one made while OnDemand. A view that ran
+               \* live, under an OnDemand version or still waiting for its first build, goes on so.
+               /\ vg' = [vg EXCEPT !.b = n, !.o = FALSE, !.l = LiveUntil # "ActivateDrops" /\ StaysLive]
                /\ status' = StatusBorn(n)
                /\ gdef' = GdefBorn(n, d)
                /\ cnt' = CntBorn(n)
@@ -764,7 +781,7 @@ TruncateView ==
        ELSE /\ FreeGens # {}
             /\ LET n == Alloc IN
                \* The new generation is served, nothing builds, and the view is marked.
-               /\ vg' = [s |-> n, b |-> None, t |-> TRUE, o |-> FALSE]
+               /\ vg' = [s |-> n, b |-> None, t |-> TRUE, o |-> FALSE, l |-> FALSE]
                /\ status' = StatusBorn(n)
                /\ gdef' = GdefBorn(n, active)
                \* It is complete as it is: empty.
@@ -802,8 +819,9 @@ SetStorage(d, st) ==
             /\ FreeGens # {}
             /\ LET n == Alloc IN
                \* The view is stored now: a mark from an OnDemand truncate stops counting as one made
-               \* while OnDemand, so a patch back to OnDemand must clear it.
-               /\ vg' = [vg EXCEPT !.b = n, !.o = FALSE]
+               \* while OnDemand, so a patch back to OnDemand must clear it. Unless it is marked, it ran
+               \* live until now and goes on so until the build completes.
+               /\ vg' = [vg EXCEPT !.b = n, !.o = FALSE, !.l = LiveUntil # "PatchDrops" /\ StaysLive]
                /\ status' = StatusBorn(n)
                /\ gdef' = GdefBorn(n, active)
                /\ cnt' = CntBorn(n)
@@ -818,7 +836,7 @@ SetStorage(d, st) ==
        [] (d = active \/ InactivePatch = "Applies") /\ st = "OnDemand" ->
             \* To OnDemand: every generation is unused (the sweep takes them), any build is abandoned,
             \* and the mark clears, so the view runs live at once (the bug keeps it).
-            /\ vg' = [vg EXCEPT !.s = None, !.b = None, !.t = IF PatchMark = "Clear" THEN FALSE ELSE vg.t]
+            /\ vg' = [vg EXCEPT !.s = None, !.b = None, !.l = FALSE, !.t = IF PatchMark = "Clear" THEN FALSE ELSE vg.t]
             /\ record' = RecordDropped(vg.b)
             /\ cstate' = CallersDropped(vg.b)
             /\ abandoned' = AbandonedWith(vg.b)
@@ -987,12 +1005,24 @@ INV_OnDemandLive == storage = "OnDemand" => Named(vg) = {}
 \* OnDemand: a patch of a truncated stored view to OnDemand runs it live at once.
 INV_OnDemandMarkOwn == (storage = "OnDemand" /\ vg.t) => vg.o
 
+\* A view whose storage nobody has changed was never OnDemand, so no query of it runs live: until its
+\* first build completes it returns nothing.
+INV_NewViewNotLive == storeLeft = StoreChanges => Answer # "live"
+
 \* Every safety property at once.
 Safety == /\ INV_ServingComplete /\ INV_AbandonedNeverServes /\ INV_SweepSafe /\ INV_DeadGenEmpty
           /\ INV_CountsScoped /\ INV_OneBuild /\ INV_RecordIffBuilding /\ INV_BuildingIsActive
           /\ INV_TruncatedServesEmpty /\ INV_MarkMeansEmpty /\ INV_NoLostChange /\ INV_RefreshFresh
           /\ INV_TreesLive /\ INV_ServesActive /\ INV_OnDemandLive /\ INV_FailureListed
-          /\ INV_OnDemandMarkOwn
+          /\ INV_OnDemandMarkOwn /\ INV_NewViewNotLive
+
+\* A view that runs live never turns empty by itself: only a truncate makes it return nothing, and
+\* only a completed build makes it return stored output.
+PROP_LiveUntilBuilt == [][(Answer = "live" /\ ~vg'.t) => Answer' # "nothing"]_vars
+
+\* A view that returns nothing starts running live only as an OnDemand view: a view whose first
+\* build still runs or has failed returns nothing, and never shows its query's live output.
+PROP_NothingUntilBuilt == [][(Answer = "nothing" /\ Answer' = "live") => storage' = "OnDemand"]_vars
 
 \* ---------------------------------------------------------------------------
 \* What must eventually hold.
