@@ -84,6 +84,45 @@ fn a_root_filter_through_a_relation_is_grouped_by_root() {
     );
 }
 
+/// The side of a relation that does not store the link reads its ID from the
+/// related document, and the query does not say which side it is on.
+#[test]
+fn a_relations_id_is_grouped_by_root() {
+    for source in [
+        "Book { title _publisherID }",
+        "Book { title publisher: _publisherID }",
+        r#"Book(filter: {_publisherID: {_eq: "x"}}) { title }"#,
+        r#"Book(filter: {_or: [{title: {_eq: "a"}}, {_not: {_publisherID: {_eq: null}}}]}) { title }"#,
+    ] {
+        assert_eq!(scope(source), QueryScope::Root, "{source}");
+    }
+}
+
+#[test]
+fn the_documents_own_id_is_single() {
+    for source in [
+        "Book { _docID title }",
+        r#"Book(filter: {_docID: {_eq: "x"}}) { title }"#,
+    ] {
+        assert_eq!(scope(source), QueryScope::Single, "{source}");
+    }
+}
+
+/// A JSON path is written as a relation's field is, and an inline array is
+/// aggregated as a relation is, so each is taken as the relation.
+#[test]
+fn what_may_be_a_relation_is_taken_as_one() {
+    assert_eq!(
+        scope(r#"Log(filter: {data: {topic: {_eq: "x"}}}) { address }"#),
+        QueryScope::Root
+    );
+    assert_eq!(scope("Book { title COUNT(tags: {}) }"), QueryScope::Host);
+    assert_eq!(
+        scope(r#"Log(filter: {topics: {_any: {_eq: "x"}}}) { address }"#),
+        QueryScope::Single
+    );
+}
+
 #[test]
 fn a_relation_filter_inside_a_selection_is_grouped_by_root() {
     assert_eq!(
