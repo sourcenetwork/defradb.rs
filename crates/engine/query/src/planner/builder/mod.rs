@@ -87,6 +87,9 @@ pub struct Planner {
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
     /// A view's outputs carry their source document as their `_docID`.
     pub(crate) view_sources: bool,
+    /// The stored views that run live now, by root ID
+    /// ([`DocFetcher::view_runs_live`]).
+    pub(super) live_views: rapidhash::RapidHashSet<u32>,
     /// Optional ACP for permission filtering in plans
     acp: Option<Arc<dyn DocumentACP>>,
     pub(super) acp_registration_projection: Option<Arc<crate::txn::AcpRegistrationProjection>>,
@@ -146,6 +149,7 @@ impl Planner {
             cutters: Default::default(),
             lens_store: None,
             view_sources: false,
+            live_views: Default::default(),
             acp: None,
             acp_registration_projection: None,
             identity_did: None,
@@ -188,6 +192,13 @@ impl Planner {
     /// their `_docID` (`QueryRunner::with_view_sources`).
     pub fn with_view_sources(mut self) -> Self {
         self.view_sources = true;
+        self
+    }
+
+    /// The stored views that run live now, by root ID
+    /// (`runner::live_views::live_views`).
+    pub(crate) fn with_live_views(mut self, views: rapidhash::RapidHashSet<u32>) -> Self {
+        self.live_views = views;
         self
     }
 
@@ -355,9 +366,11 @@ impl Planner {
             .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?
             .clone();
 
-        // A view this node stores reads its stored output; an `OnDemand` one runs live.
+        // A view this node stores reads its stored output; an `OnDemand` one runs
+        // live, and goes on so until its first stored output is built.
         if let Some(ref query_source) = collection.query {
-            if collection.view_storage.is_stored() {
+            if collection.view_storage.is_stored() && !self.live_views.contains(&collection.root_id)
+            {
                 return self.build_cached_view_plan(select, &collection);
             }
             return self.build_view_plan(select, &collection, query_source);

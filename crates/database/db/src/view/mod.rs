@@ -1,6 +1,7 @@
 //! Views: adding, refreshing and collecting them, and the materialized-view
 //! refresh itself.
 
+pub(crate) mod activation;
 pub(crate) mod builds;
 #[cfg(test)]
 mod cache_replace;

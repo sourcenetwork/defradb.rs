@@ -635,6 +635,11 @@ impl DocFetcher for ScopedFetcher {
         Err(Self::refused())
     }
 
+    /// Refused as [`Self::open_view_cache_stream`] is.
+    async fn view_runs_live(&self, _collection_id: u32) -> Result<bool> {
+        Err(Self::refused())
+    }
+
     async fn index_candidate_short_ids(
         &self,
         collection_name: &str,

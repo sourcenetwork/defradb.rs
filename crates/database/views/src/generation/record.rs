@@ -32,6 +32,11 @@ pub struct GenerationRecord {
     pub truncated: bool,
     /// Whether the mark was set while the view was stored `OnDemand`.
     pub truncated_on_demand: bool,
+    /// Whether the view, stored now, was `OnDemand` before and still runs its
+    /// queries live: until a build completes, or a truncate empties it
+    /// (`defra.view.settings.storage.change`). A new view, which serves
+    /// nothing before its first build either, does not have it.
+    pub live_until_built: bool,
 }
 
 const SERVING: u8 = 1;
@@ -40,8 +45,14 @@ const TRUNCATED: u8 = 1 << 2;
 const TRUNCATED_ON_DEMAND: u8 = 1 << 3;
 const SERVING_VIEW_ONLY: u8 = 1 << 4;
 const BUILDING_VIEW_ONLY: u8 = 1 << 5;
-const KNOWN: u8 =
-    SERVING | BUILDING | TRUNCATED | TRUNCATED_ON_DEMAND | SERVING_VIEW_ONLY | BUILDING_VIEW_ONLY;
+const LIVE_UNTIL_BUILT: u8 = 1 << 6;
+const KNOWN: u8 = SERVING
+    | BUILDING
+    | TRUNCATED
+    | TRUNCATED_ON_DEMAND
+    | SERVING_VIEW_ONLY
+    | BUILDING_VIEW_ONLY
+    | LIVE_UNTIL_BUILT;
 
 fn is_view_only(generation: &Option<Generation>) -> bool {
     generation
@@ -62,6 +73,7 @@ impl GenerationRecord {
             (self.truncated_on_demand, TRUNCATED_ON_DEMAND),
             (is_view_only(&self.serving), SERVING_VIEW_ONLY),
             (is_view_only(&self.building), BUILDING_VIEW_ONLY),
+            (self.live_until_built, LIVE_UNTIL_BUILT),
         ]
         .iter()
         .filter(|(set, _)| *set)
@@ -118,6 +130,7 @@ impl GenerationRecord {
             building,
             truncated: flags & TRUNCATED != 0,
             truncated_on_demand: flags & TRUNCATED_ON_DEMAND != 0,
+            live_until_built: flags & LIVE_UNTIL_BUILT != 0,
         })
     }
 }
@@ -149,6 +162,18 @@ pub async fn serving_generation(headstore: &NamespaceView, view: u32) -> Result<
             .serving
             .map(|generation| generation.id)),
         None => Ok(None),
+    }
+}
+
+/// Whether queries of the stored view `view` run live, as it was `OnDemand`
+/// and no build of it has completed since. Read like [`serving_generation`].
+pub async fn runs_live(headstore: &NamespaceView, view: u32) -> Result<bool> {
+    match headstore
+        .get_parts(&ViewGenerationKey::new(view).bytes(), &[])
+        .await?
+    {
+        Some(bytes) => Ok(GenerationRecord::decode(&bytes)?.live_until_built),
+        None => Ok(false),
     }
 }
 
