@@ -31,7 +31,8 @@ pub enum Admitted {
     /// Every live generation of its definition already held it or a version
     /// that follows it.
     Superseded,
-    /// No generation of its definition is live any more.
+    /// No generation of its definition is live any more, or the view no
+    /// longer syncs on this node.
     NoGeneration,
 }
 

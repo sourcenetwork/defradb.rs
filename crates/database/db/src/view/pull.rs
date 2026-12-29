@@ -201,7 +201,12 @@ impl DB {
     }
 
     /// Admits `versions` of `definition` of the view `view` in one
-    /// transaction, with `ancestors` the headers fetched to compare them.
+    /// transaction, with `ancestors` the headers fetched to compare them. The
+    /// view's eligibility is read in it (`DB::view_take_refusal_in`), so a
+    /// policy or a scope that commits while the pull runs admits none of the
+    /// versions after it: [`Admitted::NoGeneration`]
+    /// (`defra.view.sync.eligibility.becomes_ineligible`,
+    /// `proofs/tla/ViewPageCheck.tla`).
     pub async fn admit_view_versions(
         self: &Arc<Self>,
         view: u32,
@@ -210,10 +215,16 @@ impl DB {
         ancestors: Arc<Vec<(Cid, Vec<u8>)>>,
     ) -> Result<Vec<Admitted>> {
         let definition = Arc::new(definition);
+        let db = Arc::clone(self);
         self.transact_db_with_txn(move |txn| {
+            let db = db.clone();
             let (definition, versions, ancestors) =
                 (definition.clone(), versions.clone(), ancestors.clone());
             Box::pin(async move {
+                if let Some(refusal) = db.view_take_refusal_in(txn, view, &definition).await? {
+                    tracing::debug!(view, %refusal, "a page of an ineligible view is not admitted");
+                    return Ok(vec![Admitted::NoGeneration; versions.len()]);
+                }
                 Ok::<_, Error>(
                     Box::pin(views::sync::admit_versions(
                         &txn.headstore()?,
