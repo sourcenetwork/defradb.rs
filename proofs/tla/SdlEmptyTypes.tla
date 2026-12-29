@@ -7,12 +7,12 @@ CONSTANT Bug                                                      \* Each red ru
 VARIABLES pos, mode, depth, marks                                  \* Next token, text kind, nesting, edits.
 vars == <<pos, mode, depth, marks>>                                \* All of the reader's memory.
 \* Each empty token stands for a whole matching header and empty body.
-Input == <<"quote", "empty", "escapedQuote", "empty", "quote",     \* A string including an escaped quote.
+Input == <<"quote", "empty", "escapedQuote", "empty", "open", "quote", \* The unmatched brace is string content.
            "block", "empty", "escapedBlock", "empty", "block",     \* A block including escaped triple quotes.
            "hash", "empty", "quote", "lineEnd",                   \* A comment with an unmatched quote.
-           "open", "open", "close", "empty", "close",              \* Nested data is not a declaration.
+           "open", "empty", "open", "close", "empty", "close",     \* Lookalikes before and after an inner body.
            "empty", "empty">>                                     \* Two real definitions finish the file.
-Real == {20, 21}                                                  \* Only the final two positions should change.
+Real == {Len(Input) - 1, Len(Input)}                               \* Only the final two positions should change.
 Init == /\ pos = 1                                                \* Start at the first token.
         /\ mode = "code"                                         \* No quote or comment is open.
         /\ depth = 0                                              \* Nothing surrounds the reader.
@@ -23,16 +23,20 @@ NextMode(t) == CASE mode = "code" ->                               \* In code we
                          [] t = "block" /\ Bug # "Block" -> "block" \* Three quotes start a block.
                          [] t = "hash" /\ Bug # "Comment" -> "comment" \* A hash starts a comment.
                          [] OTHER -> mode                          \* Otherwise keep reading code.
-                 [] mode = "comment" -> IF t = "lineEnd" THEN "code" ELSE mode \* Ignore even quotes until newline.
-                 [] mode = "quote" -> IF t = "quote" \/ (Bug = "Escape" /\ t = "escapedQuote") THEN "code" ELSE mode \* Escapes do not close strings.
-                 [] OTHER -> IF t = "block" \/ (Bug = "BlockEscape" /\ t = "escapedBlock") THEN "code" ELSE mode \* Only unescaped triples end blocks.
+                 [] mode = "comment" -> IF t = "lineEnd" /\ Bug # "LineEnd" THEN "code" ELSE mode \* Newline ends the comment.
+                 [] mode = "quote" -> IF (t = "quote" /\ Bug # "QuoteEnd") \/ \* A closing quote resumes code.
+                                         (Bug = "Escape" /\ t = "escapedQuote") THEN "code" ELSE mode \* Escapes do not end strings.
+                 [] OTHER -> IF (t = "block" /\ Bug # "BlockEnd") \/ \* A closing triple quote resumes code.
+                                (Bug = "BlockEscape" /\ t = "escapedBlock") THEN "code" ELSE mode \* Escaped triples stay in the block.
+\* Only punctuation outside strings and comments can change the nesting level.
+NextDepth(t) == IF mode # "code" /\ Bug # "TextBrace" THEN depth    \* Protected braces are only text.
+                ELSE CASE t = "open" /\ Bug # "Open" -> depth + 1   \* Enter a body or argument list.
+                       [] t = "close" /\ Bug # "Close" -> depth - 1 \* Return to the enclosing level.
+                       [] OTHER -> depth                           \* Other tokens leave the level alone.
 Step == /\ pos <= Len(Input)                                       \* A token remains.
         /\ LET t == Input[pos] IN                                  \* Read just this token.
            /\ mode' = NextMode(t)                                  \* Remember whether text continues.
-           /\ depth' = CASE mode # "code" -> depth                 \* Quoted punctuation cannot nest.
-                         [] t = "open" -> depth + 1                \* Enter a body or argument list.
-                         [] t = "close" -> depth - 1               \* Return to the enclosing level.
-                         [] OTHER -> depth                         \* No change for ordinary tokens.
+           /\ depth' = NextDepth(t)                                \* Check the brace in its original context.
            /\ marks' = IF t = "empty" /\ mode = "code"             \* Only consider empty bodies in code.
                           /\ (depth = 0 \/ Bug = "Nested")         \* Require a top-level definition.
                           /\ Bug # "Skip"                          \* Do not disable real insertions.
