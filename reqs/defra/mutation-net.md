@@ -255,11 +255,13 @@ The hubless topic peer list contains connected peers, not confirmed subscribers.
 
 - **Parents:** ["defra.net.peers.sticky_disconnect"]
 - **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_cannot_connect_back", "net::pinc_sticky_disconnect::a_peer_that_dialed_in_cannot_connect_back_after_being_disconnected"]
-- **Scope:** "The admission-response-before-close window is forced by the crate regression a_close_while_the_connected_event_waits_does_not_fail_the_admitted_dial. Testo cannot hold the endpoint's event queue full to force that window."
+- **Scope:** "The admission-response-before-close window is forced by the crate regression a_close_while_the_connected_event_waits_does_not_fail_the_admitted_dial. Testo cannot hold the endpoint's event queue full to force that window. The adapter returns early if it sees a connected peer, but a link can appear between that check and the dial. The crate tests a_refused_probe_on_a_held_link_closes_it and a_failed_probe_on_a_held_link_keeps_it cover that re-probe."
 
 Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A failed `ConnectPeers` reports `failed to connect:` followed by its actual cause. A known remote `DENIED` close is an authorization error naming `dial: peer refused the connection`; a transport that reports only a handshake close keeps that cause rather than inventing a denial reason. A's active peers do not list B meanwhile. An explicit new dial is reported connected only after the remote application answers; elapsed time without a refusal is not admission.
 
 Once the remote application has answered with a valid admission response, a later close is a disconnect, not a failed `ConnectPeers`. Waiting for room to deliver the connected event does not change the admitted dial's result.
+
+When an explicit dial reaches pinc and finds an existing link, it probes that link again. A remote `DENIED` close ends the link and fails the dial with the same authorization error. Any other probe failure reports its cause and leaves the link up, unless the peer closed it. A peer leaves the active peer list only when its last link ends.
 
 # `defra.net.peers.sticky_disconnect.pinc_lift`: Over pinc, an explicit connect or a replicator lifts the disconnect
 

@@ -11,18 +11,21 @@ use std::time::Duration;
 use async_trait::async_trait;
 use edge::{Edge, Scope, Task};
 use futures::Sink;
+use net::tls::{ClientConfig, ServerConfig, TlsAcceptor, TlsConnector};
 use nuclei::io::{AsyncReadExt, AsyncWriteExt};
 use nuclei::net::{TcpListener, TcpStream};
 use nuclei::time::{timeout, Instant};
 use pgwire::api::query::SimpleQueryHandler;
 use pgwire::api::results::{Response, Tag};
-use pgwire::api::{ClientInfo, ClientPortalStore, PgWireServerHandlers};
+use pgwire::api::{ClientInfo, ClientPortalStore, ErrorHandler, PgWireServerHandlers};
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::PgWireBackendMessage;
 use query::{
     QueryExecutor, QueryRequest, QueryResponse, StaticCollectionProvider, TransactionHandle,
 };
 use regolith::sync::{Event, SegQueue};
+use rustls::pki_types::{PrivateKeyDer, ServerName};
+use rustls::RootCertStore;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -67,6 +70,29 @@ impl PgWireServerHandlers for Gated {
     }
 }
 
+/// Records whether the query handler saw the session as secure.
+#[derive(Clone)]
+struct SecureProbe(Arc<AtomicBool>);
+
+#[async_trait]
+impl SimpleQueryHandler for SecureProbe {
+    async fn do_query<C>(&self, client: &mut C, _query: &str) -> PgWireResult<Vec<Response>>
+    where
+        C: ClientInfo + ClientPortalStore + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        C::Error: std::fmt::Debug,
+        PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
+    {
+        self.0.store(client.is_secure(), Ordering::SeqCst);
+        Ok(vec![Response::Execution(Tag::new("SELECT"))])
+    }
+}
+
+impl PgWireServerHandlers for SecureProbe {
+    fn simple_query_handler(&self) -> Arc<impl SimpleQueryHandler> {
+        Arc::new(self.clone())
+    }
+}
+
 /// A client connected to a listener, and the server's task on `edge` for
 /// that one connection.
 async fn connection<H>(edge: &Edge, handlers: H) -> (TcpStream, Task<pg_compat::Result<()>>)
@@ -84,8 +110,18 @@ where
 }
 
 /// Completes the startup of `client`.
-async fn start_up(client: &mut TcpStream) {
-    send(client, &startup()).await;
+async fn start_up<S>(client: &mut S)
+where
+    S: nuclei::io::AsyncRead + nuclei::io::AsyncWrite + Unpin,
+{
+    start_up_with(client, &startup()).await;
+}
+
+async fn start_up_with<S>(client: &mut S, startup: &[u8])
+where
+    S: nuclei::io::AsyncRead + nuclei::io::AsyncWrite + Unpin,
+{
+    send(client, startup).await;
     until_ready(client).await;
 }
 
@@ -104,8 +140,19 @@ fn startup() -> Vec<u8> {
     bytes
 }
 
+fn anonymous_startup_packet() -> Vec<u8> {
+    let mut body = 196_608u32.to_be_bytes().to_vec();
+    body.extend_from_slice(b"user\0anonymous\0database\0test\0\0");
+    let mut bytes = (body.len() as u32 + 4).to_be_bytes().to_vec();
+    bytes.extend_from_slice(&body);
+    bytes
+}
+
 /// The next backend message, with its length checked before its body is read.
-async fn receive(client: &mut TcpStream) -> (u8, Vec<u8>) {
+async fn receive<S>(client: &mut S) -> (u8, Vec<u8>)
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
     let mut header = [0u8; 5];
     client.read_exact(&mut header).await.unwrap();
     let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
@@ -116,7 +163,10 @@ async fn receive(client: &mut TcpStream) -> (u8, Vec<u8>) {
 }
 
 /// The backend messages up to and including ReadyForQuery, bodies included.
-async fn messages_until_ready(client: &mut TcpStream) -> Vec<(u8, Vec<u8>)> {
+async fn messages_until_ready<S>(client: &mut S) -> Vec<(u8, Vec<u8>)>
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
     let mut messages = Vec::new();
     loop {
         let (kind, body) = receive(client).await;
@@ -130,7 +180,10 @@ async fn messages_until_ready(client: &mut TcpStream) -> Vec<(u8, Vec<u8>)> {
 
 /// The types of the backend messages up to and including ReadyForQuery,
 /// and the body of the first.
-async fn until_ready(client: &mut TcpStream) -> (Vec<u8>, Vec<u8>) {
+async fn until_ready<S>(client: &mut S) -> (Vec<u8>, Vec<u8>)
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
     let mut messages = messages_until_ready(client).await;
     let first = messages.first_mut().map(|(_, body)| std::mem::take(body));
     (
@@ -294,9 +347,61 @@ async fn shut_down(scope: Scope, mut client: TcpStream, server: Task<Result<(), 
     assert!(matches!(served, Ok(Ok(()))), "{served:?}");
 }
 
-async fn send(client: &mut TcpStream, bytes: &[u8]) {
+async fn send<S>(client: &mut S, bytes: &[u8])
+where
+    S: nuclei::io::AsyncWrite + Unpin,
+{
     client.write_all(bytes).await.unwrap();
     client.flush().await.unwrap();
+}
+
+fn tls_pair() -> (
+    Arc<ServerConfig>,
+    ClientConfig,
+    rustls::pki_types::CertificateDer<'static>,
+) {
+    let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let key = PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+    let server = ServerConfig::builder_with_provider(net::tls::provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certified.cert.der().clone()], key)
+        .unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(certified.cert.der().clone()).unwrap();
+    let client = ClientConfig::builder_with_provider(net::tls::provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    (Arc::new(server), client, certified.cert.der().clone())
+}
+
+async fn connection_with_tls<H>(
+    edge: &Edge,
+    handlers: H,
+    acceptor: Option<TlsAcceptor>,
+    require_tls: bool,
+) -> (TcpStream, Task<pg_compat::Result<()>>)
+where
+    H: PgWireServerHandlers + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.get_ref().local_addr().unwrap();
+    let client = TcpStream::connect(address).await.unwrap();
+    let (socket, peer) = listener.accept().await.unwrap();
+    let server = edge
+        .spawn(pg_compat::wire::serve_with_tls(
+            socket,
+            peer,
+            handlers,
+            edge.clone(),
+            acceptor,
+            require_tls,
+        ))
+        .within(Duration::MAX);
+    (client, server)
 }
 
 #[test]
@@ -343,6 +448,383 @@ fn a_client_that_starts_tls_directly_is_closed() {
         assert!(rest.is_empty());
         let served = timeout(Duration::from_secs(5), server).await;
         assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_tls_session_reports_secure_and_serves_queries() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, client_config, _certificate) = tls_pair();
+        let secure = Arc::new(AtomicBool::new(false));
+        let (mut client, server) = connection_with_tls(
+            &edge,
+            SecureProbe(Arc::clone(&secure)),
+            Some(TlsAcceptor::from(acceptor)),
+            false,
+        )
+        .await;
+
+        send(&mut client, &[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]).await;
+        let mut accepted = [0u8; 1];
+        client.read_exact(&mut accepted).await.unwrap();
+        assert_eq!(accepted, *b"S");
+
+        let mut client = TlsConnector::from(Arc::new(client_config))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                client,
+            )
+            .await
+            .unwrap();
+        start_up(&mut client).await;
+        send(&mut client, &message(b'Q', b"SELECT 1\0")).await;
+        assert_eq!(until_ready(&mut client).await.0, b"CZ");
+        assert!(
+            secure.load(Ordering::SeqCst),
+            "ClientInfo::is_secure is true"
+        );
+
+        drop(client);
+        let served = timeout(Duration::from_secs(5), server).await;
+        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_direct_tls_session_serves_queries() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, client_config, _certificate) = tls_pair();
+        let secure = Arc::new(AtomicBool::new(false));
+        let (client, server) = connection_with_tls(
+            &edge,
+            SecureProbe(Arc::clone(&secure)),
+            Some(TlsAcceptor::from(acceptor)),
+            false,
+        )
+        .await;
+
+        let mut client = TlsConnector::from(Arc::new(client_config))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                client,
+            )
+            .await
+            .unwrap();
+        start_up(&mut client).await;
+        send(&mut client, &message(b'Q', b"SELECT 1\0")).await;
+        assert_eq!(until_ready(&mut client).await.0, b"CZ");
+        assert!(
+            secure.load(Ordering::SeqCst),
+            "ClientInfo::is_secure is true"
+        );
+
+        drop(client);
+        let served = timeout(Duration::from_secs(5), server).await;
+        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+    })
+    .unwrap();
+}
+
+/// A startup is not a typed message. Its first length byte is not a tag, so a
+/// 16 MiB length meets the startup limit, not the typed-frame check, which
+/// would read bytes 1..5 and report `invalid frontend message length`.
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.length")]
+fn a_startup_is_not_checked_as_a_typed_frame() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (mut client, server) = direct_tls_connection(&edge).await;
+
+        send(&mut client, &[0x01, 0, 0, 0, 0, 3, 0, 0]).await;
+        let (code, message) = refusal(&mut client).await;
+        assert_eq!(code, "08P01");
+        assert!(message.starts_with("Invalid message length"), "{message}");
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A startup shorter than its length word and protocol version is refused
+/// when the length word arrives. Without its minimum, pgwire keeps waiting for
+/// eight bytes that never come, until the startup deadline.
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.length")]
+fn a_short_startup_is_refused_before_the_startup_deadline() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (mut client, server) = direct_tls_connection(&edge).await;
+
+        send(&mut client, &7_u32.to_be_bytes()).await;
+        assert_eq!(
+            refusal(&mut client).await,
+            (
+                "08P01".to_string(),
+                "invalid frontend message length".to_string()
+            )
+        );
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A TLS session started directly, before any startup bytes.
+async fn direct_tls_connection(
+    edge: &Edge,
+) -> (
+    net::tls::ClientTlsStream<TcpStream>,
+    Task<pg_compat::Result<()>>,
+) {
+    let (acceptor, client_config, _certificate) = tls_pair();
+    let (client, server) =
+        connection_with_tls(edge, Defaults, Some(TlsAcceptor::from(acceptor)), false).await;
+    let client = TlsConnector::from(Arc::new(client_config))
+        .connect(
+            ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+            client,
+        )
+        .await
+        .unwrap();
+    (client, server)
+}
+
+/// The fatal error that ends the session, then the end of the stream. The
+/// error must arrive within `LIMIT`, far short of the startup deadline.
+async fn refusal<S>(client: &mut S) -> (String, String)
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
+    let (kind, body) = timeout(LIMIT, receive(client))
+        .await
+        .expect("the server answers at once");
+    assert_eq!(kind, b'E');
+    assert!(body.starts_with(b"SFATAL\0"), "{body:?}");
+    let mut rest = Vec::new();
+    // A TLS peer may end the stream without a close_notify, so only the bytes
+    // and the deadline are checked, not the kind of end.
+    let _ended = timeout(LIMIT, client.read_to_end(&mut rest))
+        .await
+        .expect("the server closes the connection after its error");
+    assert!(rest.is_empty(), "{rest:?}");
+    error_fields(&body)
+}
+
+/// Counts the errors pgwire's error handler is given.
+struct CountedErrors(Arc<AtomicUsize>);
+
+impl ErrorHandler for CountedErrors {
+    fn on_error<C>(&self, _client: &C, _error: &mut PgWireError)
+    where
+        C: ClientInfo,
+    {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct CountingErrors(Arc<AtomicUsize>);
+
+impl PgWireServerHandlers for CountingErrors {
+    fn error_handler(&self) -> Arc<impl ErrorHandler> {
+        Arc::new(CountedErrors(Arc::clone(&self.0)))
+    }
+}
+
+/// A malformed first packet, before any SSL or GSS request has been answered,
+/// ends the session with the framing error and reaches the error handler.
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.length")]
+fn a_malformed_first_packet_is_refused_before_ssl_negotiation() {
+    // A paused clock can advance to the deadline before the OS delivers TCP data.
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        for (packet, message) in [
+            // Shorter than the length word and a protocol version.
+            (7_u32, "invalid frontend message length"),
+            // One byte over the 16 MiB a startup may declare.
+            (
+                16 * 1024 * 1024 + 1,
+                "Invalid message length, expected max 16777216, actual: 16777217",
+            ),
+        ] {
+            let errors = Arc::new(AtomicUsize::new(0));
+            let (mut client, server) = connection(&edge, CountingErrors(Arc::clone(&errors))).await;
+
+            send(&mut client, &packet.to_be_bytes()).await;
+            assert_eq!(
+                refusal(&mut client).await,
+                ("08P01".to_string(), message.to_string())
+            );
+            assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+            assert_eq!(errors.load(Ordering::SeqCst), 1, "{message}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
+fn the_real_pg_server_with_tls_serves_an_upgraded_and_a_direct_session() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (server_config, client_config, _certificate) = tls_pair();
+        let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reservation.local_addr().unwrap();
+        drop(reservation);
+        let server = pg_compat::PgServer::new(
+            address,
+            Arc::new(GatedExecutor::released()),
+            Arc::new(StaticCollectionProvider::new(vec![
+                schema::CollectionVersion::new(
+                    "Users",
+                    "version",
+                    "collection",
+                    vec![schema::FieldDescription::new(
+                        "name",
+                        "name",
+                        schema::FieldKind::Scalar(schema::ScalarKind::String),
+                        schema::CType::LwwRegister,
+                    )],
+                ),
+            ])),
+            None,
+            scope.edge().clone(),
+        )
+        .with_tls_config(server_config);
+        let task = scope
+            .edge()
+            .spawn(async move { server.run().await.map_err(|error| error.to_string()) });
+        timeout(LIMIT, async {
+            while TcpStream::connect(address).await.is_err() {
+                edge.sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the TLS server starts listening");
+
+        let mut plain = TcpStream::connect(address).await.unwrap();
+        send(&mut plain, &[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]).await;
+        let mut accepted = [0u8; 1];
+        plain.read_exact(&mut accepted).await.unwrap();
+        assert_eq!(accepted, *b"S");
+        let mut upgraded = TlsConnector::from(Arc::new(client_config.clone()))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                plain,
+            )
+            .await
+            .unwrap();
+        start_up_with(&mut upgraded, &anonymous_startup_packet()).await;
+        drop(upgraded);
+
+        let plain = TcpStream::connect(address).await.unwrap();
+        let mut direct_config = client_config;
+        direct_config.alpn_protocols = vec![pg_compat::POSTGRES_ALPN.to_vec()];
+        let mut direct = TlsConnector::from(Arc::new(direct_config))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                plain,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            direct.get_ref().1.alpn_protocol(),
+            Some(pg_compat::POSTGRES_ALPN),
+            "libpq requires ALPN on direct TLS"
+        );
+        start_up_with(&mut direct, &anonymous_startup_packet()).await;
+        drop(direct);
+
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, task).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
+fn bytes_pipelined_after_an_ssl_request_fail_the_upgrade_at_once() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, _client_config, _certificate) = tls_pair();
+        let (mut client, server) =
+            connection_with_tls(&edge, Defaults, Some(TlsAcceptor::from(acceptor)), false).await;
+
+        let mut pipelined = vec![0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f];
+        pipelined.extend_from_slice(&[0x16, 0x03, 0x01, 0x00, 0x05]);
+        send(&mut client, &pipelined).await;
+        let mut accepted = [0u8; 1];
+        client.read_exact(&mut accepted).await.unwrap();
+        assert_eq!(accepted, *b"S");
+
+        let served = timeout(Duration::from_secs(5), server).await;
+        assert!(
+            matches!(&served, Ok(Ok(Err(error))) if error.to_string().contains("unencrypted data after SSLRequest")),
+            "{served:?}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
+fn require_tls_refuses_a_plaintext_startup() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, _client_config, _certificate) = tls_pair();
+        let (mut client, server) =
+            connection_with_tls(&edge, Defaults, Some(TlsAcceptor::from(acceptor)), true).await;
+
+        send(&mut client, &startup()).await;
+        let (kind, body) = receive(&mut client).await;
+        assert_eq!(kind, b'E');
+        assert_eq!(
+            error_fields(&body),
+            (
+                "28000".to_string(),
+                "TLS is required on this Postgres endpoint".to_string()
+            )
+        );
+        let mut rest = Vec::new();
+        client.read_to_end(&mut rest).await.unwrap();
+        assert!(rest.is_empty());
+        assert!(matches!(
+            timeout(Duration::from_secs(5), server).await,
+            Ok(Ok(Ok(())))
+        ));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
+fn require_tls_refuses_a_plaintext_cancel_request() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, _client_config, _certificate) = tls_pair();
+        let (mut client, server) =
+            connection_with_tls(&edge, Defaults, Some(TlsAcceptor::from(acceptor)), true).await;
+
+        let mut cancel = vec![0, 0, 0, 16, 0x04, 0xd2, 0x16, 0x2e];
+        cancel.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 2]);
+        send(&mut client, &cancel).await;
+        let (kind, body) = receive(&mut client).await;
+        assert_eq!(kind, b'E');
+        assert_eq!(
+            error_fields(&body),
+            (
+                "28000".to_string(),
+                "TLS is required on this Postgres endpoint".to_string()
+            )
+        );
+        assert!(matches!(
+            timeout(Duration::from_secs(5), server).await,
+            Ok(Ok(Ok(())))
+        ));
     })
     .unwrap();
 }
@@ -756,6 +1238,32 @@ async fn anonymous_startup(client: &mut TcpStream) {
     timeout(LIMIT, until_ready(client))
         .await
         .expect("the server completes startup");
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.budget")]
+fn a_full_listener_keeps_its_clients_and_refuses_an_extra_socket() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (address, server) = real_server(&edge, &scope, Arc::new(UnusedExecutor)).await;
+        let mut held = Vec::with_capacity(pg_compat::PgServer::MAX_CONNECTIONS);
+        for _ in 0..pg_compat::PgServer::MAX_CONNECTIONS {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            anonymous_startup(&mut client).await;
+            held.push(client);
+        }
+        let mut extra = TcpStream::connect(address).await.unwrap();
+        assert_eq!(
+            timeout(LIMIT, extra.read(&mut [0])).await.unwrap().unwrap(),
+            0
+        );
+        let mut active = held.pop().unwrap();
+        send(&mut active, &sync_message()).await;
+        assert_eq!(timeout(LIMIT, receive(&mut active)).await.unwrap().0, b'Z');
+        shut_down(scope, active, server).await;
+    })
+    .unwrap();
 }
 
 /// Runs `sql` on `client`: the kinds of the messages answering it and the

@@ -13,6 +13,7 @@ use crate::planner::index_selection::{
 };
 
 use super::super::plan;
+use super::super::version::AT_COMMIT;
 use super::super::{DocFetcher, QueryRunner};
 
 impl QueryRunner {
@@ -101,6 +102,7 @@ impl QueryRunner {
             if cids.is_empty() {
                 // The refusal still runs, so `cid: []` is refused like `docID: []`.
                 let collection = self.get_collection(&select.collection_name).await?;
+                collection.require_history(AT_COMMIT)?;
                 self.refuse_graph_only_through_relations(select, &collection)
                     .await?;
                 return Ok(JsonValue::Array(vec![]));
