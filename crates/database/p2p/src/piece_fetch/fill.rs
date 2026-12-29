@@ -30,7 +30,7 @@ where
             }
             let loads = self.peer_loads();
             let holder = self.holders.get(&key.root);
-            let peer = pick_peer(&self.peers, &loads, &self.bad_peers, &fetch.failed, holder);
+            let peer = pick_peer(&self.peers, &loads, &self.bad_peers, fetch, holder);
             let Some(peer) = peer else {
                 if let Some(read) = self.reads.get_mut(&read_id) {
                     read.queue.push_front(key);

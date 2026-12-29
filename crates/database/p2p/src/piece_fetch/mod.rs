@@ -81,6 +81,7 @@ where
                             readers: vec![read],
                             running: None,
                             failed: RapidHashSet::default(),
+                            lost: RapidHashSet::default(),
                         },
                     );
                     queue.push_back(key.clone());
@@ -137,6 +138,15 @@ where
             Outcome::Failed => {
                 if let Some(entry) = self.fetches.get_mut(&key) {
                     entry.failed.insert(peer);
+                }
+                self.requeue_front(owner, &key);
+                self.end_stuck(vec![key]);
+            }
+            Outcome::Lost => {
+                if let Some(entry) = self.fetches.get_mut(&key) {
+                    if !entry.lost.insert(peer.clone()) {
+                        entry.failed.insert(peer);
+                    }
                 }
                 self.requeue_front(owner, &key);
                 self.end_stuck(vec![key]);

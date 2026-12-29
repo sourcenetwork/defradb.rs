@@ -31,8 +31,11 @@
 \* every fetch and read in progress while keeping stored pieces and ownership
 \* records (after a crash the caller re-issues its reads, which find what was
 \* kept). What it knew about its peers was in memory, so a crash forgets it. A connection may drop or a peer may never answer, so every fetch has
-\* a deadline; a refusal, a timeout or a dropped connection marks that peer as
-\* failed for that <<document, piece>> and moves the fetch to another peer.
+\* a deadline; a refusal or a timeout marks that peer as failed for that
+\* <<document, piece>> and moves the fetch to another peer. A link that is seen
+\* to have ended says less: the peer may have restarted and be back. So that
+\* peer is asked for the piece once more, after every other peer that may be
+\* asked, and only a second lost link marks it as failed.
 \* That mark lasts as long as some read still wants the document: a peer that
 \* was busy once may be asked again by a later read.
 \* A good answer stores the bytes and the ownership record in one commit. Bad
@@ -50,7 +53,9 @@
 \* that holds READSLOTS running fetches never sends one more
 \* (ReadSlotsBounded); no fetch outlives the reads that need it, or it would
 \* hold a slot for nobody (FetchIsWanted); a peer's failure is not held
-\* against it once nobody reads the document (FailuresAreCurrent); there
+\* against it once nobody reads the document (FailuresAreCurrent); one lost link
+\* never makes a peer count as failed (OneLossIsForgiven), and a peer whose link
+\* was lost is not asked again while another may be (LostAskedLast); there
 \* is never more than one fetch for a <<document, piece>> (OneFetchPerPiece);
 \* a peer that sent bad bytes is never asked for any piece again until the
 \* client restarts (LiarNotAskedAgain); every read that starts also ends:
@@ -79,6 +84,9 @@ CONSTANTS
   ReleaseAtEnd,   \* a read that ends hands over or drops the fetches it holds
   RememberFailures, \* a refusal or a timeout is held against the peer
   ForgetAtEnd,    \* failures are forgotten when nobody reads the document
+  ForgiveOneLoss, \* the first lost link is not held against the peer
+  CountLosses,    \* the second lost link is a failure
+  LostGoLast,     \* a peer whose link was lost is asked after every other
   ShareFetch,     \* two reads missing the same <<document, piece>> share one fetch
   AskLiarOnce,    \* a peer that sent bad bytes is never asked for a piece again
   EnforceDeadline \* a waiting fetch times out and moves to another peer
@@ -110,6 +118,7 @@ VARIABLES
   pendingBytes,  \* pieces whose ownership record was committed and bytes not yet
   badStored,     \* pieces whose bad bytes the client stored
   failedPeers,   \* triples <<peer, doc, piece>> a peer refused, timed out or dropped
+  lostPeers,     \* triples <<peer, doc, piece>> whose link ended once before an answer
   badPeers,      \* the peers that sent bad bytes since the client started
   fetches,       \* the fetches: records [doc, p, r, q, phase]
   rstat,         \* each read's state: "idle", "running", "answered", "failed" or "cancelled"
@@ -117,9 +126,14 @@ VARIABLES
   sentUnreadable,\* whether the server ever sent bytes for a document not readable then
   sentUnowned,   \* whether the server ever sent bytes for a <<doc, piece>> it did not own
   askedLiar,     \* whether a request ever went to a peer already in badPeers
-  overReadSlots  \* whether a read holding READSLOTS running fetches ever sent one more
+  overReadSlots, \* whether a read holding READSLOTS running fetches ever sent one more
+  failedByOneLoss, \* whether a first lost link ever marked a peer as failed
+  askedLostEarly \* whether a lost peer was ever asked while another could be
 
-vars == <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, fetches, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+vars == <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, lostPeers, badPeers, fetches, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, failedByOneLoss, askedLostEarly>>
+
+\* The variables only a lost link and the choice of a peer change.
+losses == <<lostPeers, failedByOneLoss, askedLostEarly>>
 
 \* The phases a fetch passes through: "new" (waiting for a slot), "pending"
 \* (request sent, waiting for an answer) or "stalled" (connection dropped, only
@@ -161,6 +175,11 @@ FailuresAfterEnd(r) ==
   IF ForgetAtEnd /\ OtherReaders(r, DocOf[r]) = {}
   THEN {t \in failedPeers : t[2] /= DocOf[r]}
   ELSE failedPeers
+\* The lost links still remembered when read r ends: they go with the failures.
+LostAfterEnd(r) ==
+  IF OtherReaders(r, DocOf[r]) = {}
+  THEN {t \in lostPeers : t[2] /= DocOf[r]}
+  ELSE lostPeers
 \* The failures held after peer q failed for <<doc, p>>.
 WithFailure(q, doc, p) ==
   IF RememberFailures THEN failedPeers \cup {<<q, doc, p>>} ELSE failedPeers
@@ -170,6 +189,12 @@ WithFailure(q, doc, p) ==
 AllowedPeer(q, doc, p) ==
   /\ <<q, doc, p>> \notin failedPeers
   /\ (AskLiarOnce => q \notin badPeers)
+
+\* Peer q may be asked for <<doc, p>> now: one whose link was lost waits until
+\* no other peer may be asked.
+Turn(q, doc, p) ==
+  \/ <<q, doc, p>> \notin lostPeers
+  \/ \A o \in PEERS : AllowedPeer(o, doc, p) => <<o, doc, p>> \in lostPeers
 
 \* The server may read document doc for the asking peer: only checked when the
 \* guard is on.
@@ -198,6 +223,9 @@ Init ==
   /\ pendingBytes = {}
   /\ badStored = {}
   /\ failedPeers = {}
+  /\ lostPeers = {}
+  /\ failedByOneLoss = FALSE
+  /\ askedLostEarly = FALSE
   /\ badPeers = {}
   /\ fetches = {}
   /\ rstat = [r \in Reads |-> "idle"]
@@ -212,7 +240,7 @@ StartRead ==
   \E r \in Reads :
     /\ rstat[r] = "idle"
     /\ rstat' = [rstat EXCEPT ![r] = "running"]
-    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, fetches, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, fetches, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, losses>>
 
 \* The caller of a running read gives up: it went away or its own time ran out.
 CancelRead ==
@@ -221,7 +249,8 @@ CancelRead ==
     /\ rstat' = [rstat EXCEPT ![r] = "cancelled"]
     /\ fetches' = AfterEnd(r)
     /\ failedPeers' = FailuresAfterEnd(r)
-    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+    /\ lostPeers' = LostAfterEnd(r)
+    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, failedByOneLoss, askedLostEarly>>
 
 \* The client starts a fetch for a missing piece of a running read while some
 \* peer may still be asked: one fetch per <<document, piece>> when sharing is
@@ -234,7 +263,7 @@ StartFetch ==
     /\ (ShareFetch => NoFetchFor(DocOf[r], p))
     /\ ((~ShareFetch) => NoFetchForRead(r, DocOf[r], p))
     /\ fetches' = fetches \cup {[doc |-> DocOf[r], p |-> p, r |-> r, q |-> Nobody, phase |-> "new"]}
-    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, losses>>
 
 \* A waiting fetch gets a slot, picks a peer that may be asked now, and sends
 \* it the request. When the slot guards are on, it waits until the node has a
@@ -243,12 +272,14 @@ SendFetch ==
   \E f \in fetches, q \in PEERS :
     /\ f.phase = "new"
     /\ AllowedPeer(q, f.doc, f.p)
+    /\ (LostGoLast => Turn(q, f.doc, f.p))
     /\ (RespectSlots => Running < SLOTS)
     /\ (RespectReadSlots => RunningOf(f.r) < READSLOTS)
     /\ fetches' = (fetches \ {f}) \cup {[f EXCEPT !.phase = "pending", !.q = q]}
+    /\ askedLostEarly' = (askedLostEarly \/ ~Turn(q, f.doc, f.p))
     /\ askedLiar' = (askedLiar \/ (q \in badPeers))
     /\ overReadSlots' = (overReadSlots \/ (RunningOf(f.r) >= READSLOTS))
-    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, rstat, crashed, sentUnreadable, sentUnowned>>
+    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, rstat, crashed, sentUnreadable, sentUnowned, lostPeers, failedByOneLoss>>
 
 \* A waiting fetch ends when no peer is left that it may ask.
 DropFetch ==
@@ -256,7 +287,7 @@ DropFetch ==
     /\ f.phase = "new"
     /\ \A q \in PEERS : ~AllowedPeer(q, f.doc, f.p)
     /\ fetches' = fetches \ {f}
-    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, losses>>
 
 \* The connection drops for a pending request: no answer can come; only the
 \* deadline can end the fetch.
@@ -264,7 +295,7 @@ Stall ==
   \E f \in fetches :
     /\ f.phase = "pending"
     /\ fetches' = (fetches \ {f}) \cup {[f EXCEPT !.phase = "stalled"]}
-    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, losses>>
 
 \* The deadline fires: the fetch ends, its peer is marked failed for that
 \* <<document, piece>>, and a later StartFetch picks another peer. Only
@@ -275,7 +306,23 @@ TimeOut ==
        /\ f.phase \in {"pending", "stalled"}
        /\ fetches' = fetches \ {f}
        /\ failedPeers' = WithFailure(f.q, f.doc, f.p)
-       /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+       /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, losses>>
+
+\* The link of a request is seen to have ended before the answer: the peer died,
+\* restarted or went away. The first time that is only remembered, the second
+\* time the peer is marked failed for that <<document, piece>>.
+LinkLost ==
+  \E f \in fetches :
+    LET t == <<f.q, f.doc, f.p>>
+        again == t \in lostPeers
+        fails == IF again THEN CountLosses ELSE ~ForgiveOneLoss
+    IN
+    /\ f.phase \in {"pending", "stalled"}
+    /\ fetches' = fetches \ {f}
+    /\ lostPeers' = lostPeers \cup {t}
+    /\ failedPeers' = IF fails THEN WithFailure(f.q, f.doc, f.p) ELSE failedPeers
+    /\ failedByOneLoss' = (failedByOneLoss \/ (fails /\ ~again))
+    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, askedLostEarly>>
 
 \* The server refuses a pending request: the asking peer may not read the
 \* document now or the server has no ownership record for it. No bytes are sent
@@ -286,7 +333,7 @@ AnswerRefuse ==
     /\ ~(MayRead(f.doc) /\ ServerOwns(f.q, f.doc, f.p))
     /\ fetches' = fetches \ {f}
     /\ failedPeers' = WithFailure(f.q, f.doc, f.p)
-    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, losses>>
 
 \* The server sends the bytes for a pending request: good bytes from either
 \* peer, bad bytes only from the liar. A bad answer is thrown away and the peer
@@ -308,7 +355,7 @@ AnswerBytes ==
     /\ stored' = IF (bytes = "good") /\ OneCommit THEN stored \cup {<<f.doc, f.p>>} ELSE stored
     /\ pendingBytes' = IF (bytes = "good") /\ (~OneCommit) THEN pendingBytes \cup {<<f.doc, f.p>>} ELSE pendingBytes
     /\ badPeers' = IF (bytes = "bad") /\ VerifyBytes THEN badPeers \cup {f.q} ELSE badPeers
-    /\ UNCHANGED <<access, revoked, serverOwned, failedPeers, rstat, crashed, askedLiar, overReadSlots>>
+    /\ UNCHANGED <<access, revoked, serverOwned, failedPeers, rstat, crashed, askedLiar, overReadSlots, losses>>
 
 \* The second commit when bytes and record are not committed together: the
 \* bytes of a recorded piece land in stored.
@@ -316,7 +363,7 @@ CommitBytes ==
   \E pair \in pendingBytes :
     /\ pendingBytes' = pendingBytes \ {pair}
     /\ stored' = stored \cup {pair}
-    /\ UNCHANGED <<access, revoked, serverOwned, owned, badStored, failedPeers, badPeers, fetches, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+    /\ UNCHANGED <<access, revoked, serverOwned, owned, badStored, failedPeers, badPeers, fetches, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, losses>>
 
 \* The one crash: every fetch in progress is dropped and reads in progress
 \* restart; stored pieces, ownership records and bad bytes stay. What the
@@ -326,8 +373,9 @@ Crash ==
   /\ crashed' = TRUE
   /\ fetches' = {}
   /\ failedPeers' = {}
+  /\ lostPeers' = {}
   /\ badPeers' = {}
-  /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, rstat, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+  /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, rstat, sentUnreadable, sentUnowned, askedLiar, overReadSlots, failedByOneLoss, askedLostEarly>>
 
 \* The one revocation: the client loses the right to read one document at the
 \* server from now on.
@@ -336,7 +384,7 @@ Revoke ==
   /\ \E doc \in access :
        /\ revoked' = TRUE
        /\ access' = access \ {doc}
-       /\ UNCHANGED <<serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, fetches, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+       /\ UNCHANGED <<serverOwned, owned, stored, pendingBytes, badStored, failedPeers, badPeers, fetches, rstat, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, losses>>
 
 \* A running read answers: allowed only when every piece of its document (and,
 \* when the guard is off, of the other document) is owned.
@@ -347,7 +395,8 @@ AnswerRead ==
     /\ rstat' = [rstat EXCEPT ![r] = "answered"]
     /\ fetches' = AfterEnd(r)
     /\ failedPeers' = FailuresAfterEnd(r)
-    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+    /\ lostPeers' = LostAfterEnd(r)
+    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, failedByOneLoss, askedLostEarly>>
 
 \* A running read fails as unavailable: some piece of its document is missing
 \* and no peer is left that may be asked for it.
@@ -359,7 +408,8 @@ FailRead ==
     /\ rstat' = [rstat EXCEPT ![r] = "failed"]
     /\ fetches' = AfterEnd(r)
     /\ failedPeers' = FailuresAfterEnd(r)
-    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots>>
+    /\ lostPeers' = LostAfterEnd(r)
+    /\ UNCHANGED <<access, revoked, serverOwned, owned, stored, pendingBytes, badStored, badPeers, crashed, sentUnreadable, sentUnowned, askedLiar, overReadSlots, failedByOneLoss, askedLostEarly>>
 
 \* What may happen next: any one of the steps above.
 Next ==
@@ -370,6 +420,7 @@ Next ==
   \/ DropFetch
   \/ Stall
   \/ TimeOut
+  \/ LinkLost
   \/ AnswerRefuse
   \/ AnswerBytes
   \/ CommitBytes
@@ -404,6 +455,7 @@ TypeOK ==
   /\ pendingBytes \subseteq DOCS \X PIECES
   /\ badStored \subseteq DOCS \X PIECES
   /\ failedPeers \subseteq PEERS \X DOCS \X PIECES
+  /\ lostPeers \subseteq PEERS \X DOCS \X PIECES
   /\ badPeers \subseteq PEERS
   /\ \A f \in fetches : /\ f.doc \in DOCS /\ f.p \in PIECES /\ f.r \in Reads /\ f.q \in PEERS \cup {Nobody} /\ f.phase \in Phases
   /\ \A r \in Reads : rstat[r] \in {"idle", "running", "answered", "failed", "cancelled"}
@@ -412,6 +464,8 @@ TypeOK ==
   /\ sentUnowned \in BOOLEAN
   /\ askedLiar \in BOOLEAN
   /\ overReadSlots \in BOOLEAN
+  /\ failedByOneLoss \in BOOLEAN
+  /\ askedLostEarly \in BOOLEAN
 
 \* No bytes were sent for a document the asking peer could not read then.
 ServedOnlyToReaders == sentUnreadable = FALSE
@@ -432,6 +486,10 @@ ReadSlotsBounded == overReadSlots = FALSE
 FetchIsWanted == \A f \in fetches : rstat[f.r] = "running"
 \* A failure is only held while some read wants the document.
 FailuresAreCurrent == \A t \in failedPeers : \E r \in Reads : rstat[r] = "running" /\ DocOf[r] = t[2]
+\* One lost link never made a peer count as failed.
+OneLossIsForgiven == failedByOneLoss = FALSE
+\* A peer whose link was lost was never asked while another could be.
+LostAskedLast == askedLostEarly = FALSE
 \* Never more than one fetch for a <<document, piece>>.
 OneFetchPerPiece == \A f1, f2 \in fetches : ((f1.doc = f2.doc) /\ (f1.p = f2.p)) => (f1 = f2)
 \* A peer caught sending bad bytes is asked for no piece again.
