@@ -56,7 +56,8 @@ pub async fn start(
 /// the storage `view`'s definition has now: a patch may have changed it since
 /// `view` was read. The definition is read with a validated get, so a patch
 /// that commits first aborts this transaction, and one that commits later
-/// finds the generation recorded and changes its tree itself.
+/// finds the generation recorded and changes its tree itself. A definition
+/// deleted since is left to the build's query, which fails with why.
 pub async fn start_active(
     headstore: &NamespaceView,
     systemstore: &NamespaceView,
@@ -65,14 +66,19 @@ pub async fn start_active(
 ) -> Result<()> {
     let stored = systemstore
         .get(&CollectionKey::new(&view.version_id).bytes())
-        .await?
-        .ok_or_else(|| Error::NoActiveVersion(view.version_id.clone()))?;
-    let stored: CollectionVersion =
-        serde_json::from_slice(&stored).map_err(|source| Error::CorruptDefinition {
-            version_id: view.version_id.clone(),
-            source,
-        })?;
-    start(headstore, view.root_id, generation, stored.view_storage).await
+        .await?;
+    let storage = match stored {
+        Some(stored) => {
+            serde_json::from_slice::<CollectionVersion>(&stored)
+                .map_err(|source| Error::CorruptDefinition {
+                    version_id: view.version_id.clone(),
+                    source,
+                })?
+                .view_storage
+        }
+        None => view.view_storage,
+    };
+    start(headstore, view.root_id, generation, storage).await
 }
 
 /// Removes the root key of every generation of the view `view`, so the
