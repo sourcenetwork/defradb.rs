@@ -149,10 +149,6 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
-Nullable CBOR integers (`NullableCborInteger`): `exact` and `declared` depend only on `propext`. `sameVote` uses no axioms.
-The first preserves each absent or integer reading, in order, across the codec round trip.
-The second checks that a field's conversion still applies to each present reading and skips nulls.
-
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):
@@ -256,6 +252,10 @@ Field instantiations:
 - `GroupedSumJsonBoundary.signed_range`, `GroupedSumJsonBoundary.outside_range`, `GroupedSumJsonBoundary.upper_boundary`: `[propext, Quot.sound]`
 - `GroupedSumJsonBoundary.observed_float_stays_float`, `GroupedSumJsonBoundary.sagax_whole_ignores_observed_float`, `GroupedSumJsonBoundary.observed_positive_zero_tokens`, `GroupedSumJsonBoundary.rounded_int_max_stays_signed`: *(no axioms)*
 - `GroupedSumJsonBoundary.inclusive_upper_bound_loses_value`, `GroupedSumJsonBoundary.omitting_lower_bound_loses_value`, `GroupedSumJsonBoundary.ignoring_observed_float_loses_volcano_spelling`, `GroupedSumJsonBoundary.ignoring_source_kind_loses_signed_max`: *(no axioms)*
+
+Nullable CBOR integers (`NullableCborInteger`): `exact` and `declared` depend only on `propext`. `sameVote` uses no axioms.
+The first preserves each absent or integer reading, in order, across the codec round trip.
+The second checks that a field's conversion still applies to each present reading and skips nulls.
 
 `nonidem_has_dup_witness` is the generic core's only classical lemma (it pulls in
 `Classical.choice` via `Classical.byContradiction`), and it is the trivial
