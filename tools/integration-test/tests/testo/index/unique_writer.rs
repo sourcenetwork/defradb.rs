@@ -2,24 +2,34 @@
 //! DocIDs are content-addressed, so the writer's DocID in the text is fixed.
 
 use integration_test::actions::{Actions, AddCollection, AddDoc, UpdateDoc};
+use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
-use serde_json::json;
+use serde_json::{json, Value};
 
 const VIOLATION: &str = "can not index a doc's field(s) that violates unique index";
 
-fn add(name: &str, age: i64, capture: Option<&str>, error: Option<String>) -> Actions {
+fn add(name: &str, age: i64, capture: &str) -> Actions {
     AddDoc {
         collection: "User".into(),
         doc_map: Some(json!({ "name": name, "age": age })),
-        expected_error: error,
         common: Common {
-            capture: capture.map_or_else(Default::default, |c| captures([(c, "/docID")])),
+            capture: captures([(capture, "/docID")]),
             ..Default::default()
         },
         ..Default::default()
     }
     .into()
+}
+
+fn writer_error(message: &str) -> Value {
+    json!({
+        "result": null,
+        "error": m::all(json!([
+            m::substring(message),
+            m::not(json!({ "$match": "substring", "value": m::r("holder") })),
+        ])),
+    })
 }
 
 #[test]
@@ -31,21 +41,30 @@ fn a_unique_index_error_names_the_writer_and_its_value() {
             ..Default::default()
         }
         .into(),
-        add("alice", 1, Some("holder"), None),
-        add(
-            "alice",
-            2,
-            None,
-            Some(format!("{VIOLATION}. DocID: {ALICE_2}, name: alice")),
-        ),
-        add("bob", 3, Some("bob"), None),
+        add("alice", 1, "holder"),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": "alice", "age": 2 })),
+            expected_data: writer_error(&format!("{VIOLATION}. DocID: {ALICE_2}, name: alice")),
+            common: Common {
+                envelope: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        add("bob", 3, "bob"),
         UpdateDoc {
             collection: "User".into(),
             doc_id: Text::reference("bob"),
             doc_map: json!({ "name": "alice" }),
-            expected_error: Some(format!(
+            expected_data: writer_error(&format!(
                 "failed to update index: {VIOLATION}. DocID: {BOB_3}, name: alice. IndexName: User_name_ASC"
             )),
+            common: Common {
+                envelope: true,
+                ..Default::default()
+            },
             ..Default::default()
         }
         .into(),
