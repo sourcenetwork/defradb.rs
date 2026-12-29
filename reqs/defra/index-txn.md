@@ -131,6 +131,13 @@ A query without `order` filtered through a composite index returns documents in 
 
 A range filter (`_gt` etc.) on the first field of a composite index, ASC or DESC, alone or with further filters, is served by an index range scan and returns the matching documents.
 
+# `defra.index.query.composite-range-end`: A range includes the whole final group
+
+- **Parents:** ["go.index.order.composite-range"]
+- **Scenarios:** ["index::composite_range_end::the_last_age_includes_every_rank"]
+
+On an index over age then rank, `age <= 7` returns every row aged 7, including a null rank sorted descending. `age < 7` returns none of those rows. Both scan directions agree with filtering the full index.
+
 # `go.index.relation.one-to-many-filter`: Filters through one-to-many and many-to-one indexes
 
 - **Parents:** ["go.index.relation"]
