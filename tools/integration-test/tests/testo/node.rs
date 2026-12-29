@@ -14,6 +14,7 @@ mod node_acp_owner;
 mod openapi_document;
 mod purge;
 mod query_timeout;
+mod rootdir;
 mod storage_checkpoint;
 mod storage_stats;
 mod storage_tuning;

@@ -127,7 +127,7 @@ pub(crate) fn open_keyring(config: &Config) -> Result<Box<dyn keyring::Keyring>>
     match opened_backend(config)? {
         OpenedBackend::YubiKey => yubikey::open(),
         OpenedBackend::File => {
-            let path = resolve_keyring_path(config)?;
+            let path = config.keyring_path();
             let secret =
                 keyring::load_secret_from_env().map_err(|e| Error::Keyring(e.to_string()))?;
             let kr = keyring::FileKeyring::open(&path, &secret[..])
@@ -144,7 +144,7 @@ pub(crate) fn open_keyring(config: &Config) -> Result<Box<dyn keyring::Keyring>>
                     eprintln!(
                         "WARNING: no D-Bus session available; using systemd-creds keyring \
                          instead of secret-service. Keys are stored as .cred files in {:?}.",
-                        resolve_keyring_path(config).unwrap_or_default()
+                        config.keyring_path()
                     );
                     tracing::warn!(
                         "no D-Bus session available; falling back to systemd-creds keyring"
@@ -164,19 +164,10 @@ pub(crate) fn open_keyring(config: &Config) -> Result<Box<dyn keyring::Keyring>>
 
 #[cfg(target_os = "linux")]
 fn open_systemd_creds(config: &Config) -> Result<Box<dyn keyring::Keyring>> {
-    let path = resolve_keyring_path(config)?;
+    let path = config.keyring_path();
     let kr =
         keyring::SystemdCredsKeyring::open(&path).map_err(|e| Error::Keyring(e.to_string()))?;
     Ok(Box::new(kr))
-}
-
-fn resolve_keyring_path(config: &Config) -> Result<PathBuf> {
-    let path = PathBuf::from(&config.keyring.path);
-    if path.is_absolute() {
-        Ok(path)
-    } else {
-        Ok(config.rootdir.join(path))
-    }
 }
 
 #[cfg(test)]

@@ -6,6 +6,10 @@
 # - an entry a pull request adds is printed as a warning naming that pull request.
 # A test belongs here or in known-failures/go-http.txt, never both.
 
+# Go drops scores of 1 for _gt: 0.99999999 even without an index. Rust keeps
+# the original threshold and returns the same rows with or without an index.
+testo index::float32_range::rounded_endpoints_match_the_unindexed_filter
+
 # Rust does not validate compared fields of other candidates when an indexed
 # upsert adds after ACP hides its raw match; Go conflicts on the crossing write.
 testo index::update_filter_candidates::acp::a_hidden_index_match_does_not_block_an_upsert_add
