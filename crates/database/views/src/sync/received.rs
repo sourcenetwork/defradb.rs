@@ -48,6 +48,7 @@ struct Pending {
 pub struct Assembly {
     definition: Cid,
     shape: GroupShape,
+    /// The peer's entries whose blocks have not come yet.
     entries: RapidHashMap<Cid, (GroupingId, u32)>,
     pending: RapidHashMap<Cid, Pending>,
     refused: RapidHashMap<Cid, Refusal>,
@@ -102,7 +103,7 @@ impl Assembly {
                 self.refuse_entry(cid, Refusal::CidMismatch { cid });
                 continue;
             }
-            match self.entries.get(&cid).copied() {
+            match self.entries.remove(&cid) {
                 Some((grouping_id, ViewPositionKey::EMPTY_GROUP_INDEX)) => {
                     self.header(cid, bytes, Some(grouping_id));
                 }
@@ -148,9 +149,19 @@ impl Assembly {
             .collect()
     }
 
-    /// Ends the assembly: the versions refused, and those the peer left
-    /// incomplete, each with why.
+    /// Ends the assembly: the versions refused, those the peer left
+    /// incomplete, and the blocks its entries name that it never sent, each
+    /// with why. A pull with none of them covered the peer's whole answer.
     pub fn finish(mut self) -> Vec<(Cid, Refusal)> {
+        let unsent = std::mem::take(&mut self.entries)
+            .into_keys()
+            .filter(|cid| !self.refused.contains_key(cid));
+        let (count, first) = unsent.fold((0, None), |(count, first), cid| {
+            (count + 1, first.or(Some(cid)))
+        });
+        if let Some(cid) = first {
+            self.refused.insert(cid, Refusal::NotSent { cid, count });
+        }
         for (cid, pending) in std::mem::take(&mut self.pending) {
             let refusal = match &pending.header {
                 Some((header, _)) => Refusal::Incomplete {
@@ -252,9 +263,8 @@ impl Assembly {
             Err(error) => {
                 self.refused.insert(
                     cid,
-                    Refusal::Item {
+                    Refusal::ItemBytes {
                         cid,
-                        header: cid,
                         reason: error.to_string(),
                     },
                 );
