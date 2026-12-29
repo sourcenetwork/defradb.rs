@@ -7,7 +7,8 @@ use crate::NormalValue;
 
 // Re-export CBOR encoding functions
 pub use crate::encoding_cbor::{
-    cbor_to_normal_value, lossless_float_json_to_cbor, normal_value_to_cbor, register_json_to_cbor,
+    cbor_to_normal_value, cbor_to_register_value, lossless_float_json_to_cbor,
+    normal_value_to_cbor, register_json_to_cbor,
 };
 
 /// Format a DateTime to RFC3339 matching Go's time.RFC3339Nano behavior.

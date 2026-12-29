@@ -439,6 +439,7 @@ fn lww_legacy_arrays_remain_readable_when_the_declared_kind_does_not_fit() {
             .materialize_for(lww, crdt::stored::PartSchema::Field(&field))
             .unwrap();
         assert_eq!(wire(&loaded), stored.value);
+        assert_eq!(loaded, value);
         let schema = schema::CollectionBuilder::new("Test", "bafytest")
             .field(field)
             .build();
@@ -447,10 +448,33 @@ fn lww_legacy_arrays_remain_readable_when_the_declared_kind_does_not_fit() {
         }
         .materialize(schema, &Crdts::default())
         .unwrap();
+        assert_eq!(doc.get("value"), Some(&value));
         assert_eq!(
             document::encoding::normal_value_to_json(doc.get("value").unwrap()).unwrap(),
             items
         );
+    }
+}
+
+#[test]
+fn untyped_replay_preserves_the_legacy_vote_without_rounding_large_integers() {
+    let lww = crdt(CType::LwwRegister);
+    for (n, expected) in [
+        (1, vec![0x82, 0xf6, 0xf9, 0x3c, 0]),
+        (
+            9_007_199_254_740_993,
+            vec![0x82, 0xf6, 0x1b, 0, 0x20, 0, 0, 0, 0, 0, 1],
+        ),
+    ] {
+        let value = NormalValue::NillableIntElementArray(vec![None, Some(n)]);
+        let state = lww_state(
+            &field(FieldKind::nillable_int_array(), CType::LwwRegister),
+            &value,
+            2,
+        );
+        let untyped = lww.materialize(state.part()).unwrap();
+        let vote = crdt::field::LwwField::stored("value".into(), 2, &untyped).unwrap();
+        assert_eq!(vote.value, expected);
     }
 }
 

@@ -1,5 +1,7 @@
 -- Rust: crates/building-blocks/document/src/encoding_cbor.rs cbor_to_normal_value, normal_value_to_cbor
 -- Rust: crates/building-blocks/crdt/src/stored.rs Part::materialize_for
+-- Rust: crates/building-blocks/document/src/encoding_cbor.rs cbor_to_register_value
+-- Rust: crates/building-blocks/crdt/src/field/lww.rs LwwField::materialize
 namespace NullableCborInteger
 
 -- A caller decodes a list with an absent first reading. A missing reading
@@ -33,5 +35,18 @@ theorem declared (items : List (Option Int)) (convert : Int → Float) :
   | nil => rfl                                         -- an empty array stays empty
   | cons first rest ih =>                              -- each item is projected separately
     cases first <;> simp only [List.map_cons, encode, decode, ih] -- no conversion for a missing item
+
+-- Two peers compare stored bytes to break a tie. Without a declared type,
+-- a null first item must still use the old vote, not the client encoding.
+def register (legacy client : List Item → List Nat) (items : List Item) := -- two possible encodings
+  match items with
+  | .absent :: _ => legacy items                     -- no first reading to identify the type
+  | _ => client items                                 -- other lists keep the shared encoding
+
+-- A newer client decoder cannot change which peer wins a tie on a null-first block.
+theorem sameVote (old new : List Item → List Nat) (rest incumbent : List Item)
+    (other : List Nat) (h : old (.absent :: rest) = old incumbent) : -- the same old vote in two spellings
+    (other < register old new (.absent :: rest)) ↔ (other < old incumbent) := by
+  rw [show register old new (.absent :: rest) = old incumbent from h] -- compare equal bytes on both peers
 
 end NullableCborInteger

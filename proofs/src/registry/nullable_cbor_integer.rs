@@ -1,8 +1,8 @@
 use super::{Axis, Property, Tier};
 
 pub(super) const CRATES: &str = "document, crdt, integration-test";
-const PLAN: &str = "crates/building-blocks/document/src/encoding_cbor.rs cbor_to_normal_value, normal_value_to_cbor; crates/building-blocks/crdt/src/stored.rs Part::materialize_for";
-const CASE: &str = "tools/integration-test/tests/testo/mutation/add/field_kinds/nullable_cbor.rs nullable_integers_keep_their_wire_values; crates/building-blocks/crdt/tests/integration/field_contract.rs a_legacy_null_leading_integer_list_still_reads_as_declared_floats, lww_legacy_arrays_remain_readable_when_the_declared_kind_does_not_fit";
+const PLAN: &str = "crates/building-blocks/document/src/encoding_cbor.rs cbor_to_normal_value, normal_value_to_cbor, cbor_to_register_value; crates/building-blocks/crdt/src/stored.rs Part::materialize_for; crates/building-blocks/crdt/src/field/lww.rs LwwField::materialize";
+const CASE: &str = "tools/integration-test/tests/testo/mutation/add/field_kinds/nullable_cbor.rs nullable_integers_keep_their_wire_values; crates/building-blocks/crdt/tests/integration/field_contract.rs a_legacy_null_leading_integer_list_still_reads_as_declared_floats, lww_legacy_arrays_remain_readable_when_the_declared_kind_does_not_fit, untyped_replay_preserves_the_legacy_vote_without_rounding_large_integers";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -10,7 +10,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "Keep nullable integer CBOR values exact",
         axis: Axis::Lean,
         anchor: PLAN,
-        model_ref: "NullableCborInteger.exact / declared",
+        model_ref: "NullableCborInteger.exact / declared / sameVote",
         tiers: &[Tier::Behavioral],
         bound_by: CASE,
     },
@@ -20,7 +20,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Axis::Tla,
         anchor: PLAN,
         model_ref:
-            "MC_NullableCborInteger_{Green,Red_First,Red_Mixed,Red_Empty,Red_Drop,Red_Round,Red_Json}.cfg",
+            "MC_NullableCborInteger_{Green,Red_First,Red_Mixed,Red_Empty,Red_Drop,Red_Round,Red_Json,Red_Vote}.cfg",
         tiers: &[Tier::Behavioral],
         bound_by: CASE,
     },

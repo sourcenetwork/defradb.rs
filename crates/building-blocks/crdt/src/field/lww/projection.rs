@@ -2,7 +2,7 @@
 //! Only the declared kind can distinguish a Blob from an array of small integers.
 
 use ciborium::Value;
-use document::encoding::cbor_to_normal_value;
+use document::encoding::cbor_to_register_value;
 use document::NormalValue;
 use schema::{FieldDescription, FieldKind, ScalarArrayKind, ScalarKind};
 
@@ -26,10 +26,10 @@ pub(super) fn project(field: &FieldDescription, item: Value) -> crate::Result<No
             }
             (ScalarKind::NillableJson, item) => json(item).map(NormalValue::Json),
             // Includes byte strings and GraphQL's text Blobs.
-            (_, item) => cbor_to_normal_value(item).ok(),
+            (_, item) => cbor_to_register_value(item).ok(),
         },
         FieldKind::ScalarArray(kind) => array(*kind, item),
-        _ => cbor_to_normal_value(item).ok(),
+        _ => cbor_to_register_value(item).ok(),
     };
     value.ok_or_else(|| FieldCrdtError::Decode {
         field: field.name.clone(),
@@ -196,7 +196,7 @@ fn float(item: Value) -> Option<f64> {
 fn array(kind: ScalarArrayKind, item: Value) -> Option<NormalValue> {
     use ScalarArrayKind as Kind;
     let Value::Array(items) = item else {
-        return cbor_to_normal_value(item).ok();
+        return cbor_to_register_value(item).ok();
     };
     let boolean = |item: Value| item.as_bool();
     let int = |item: Value| i64::try_from(i128::from(item.as_integer()?)).ok();
