@@ -72,9 +72,10 @@ impl crate::database::DB {
     /// Starts, in `txn`, the switch of `view` to its active definition, or
     /// joins the one of that definition already running, and records its
     /// action: `IN_PROGRESS`, waiting for a peer that serves the definition,
-    /// with nothing pending (`defra.view.sync.view_only.switch_status`). A
-    /// join keeps the switch's action, or writes it back where an explicit
-    /// `RefreshViews` replaced it with its own.
+    /// or refused by this node's definitions, with nothing pending
+    /// (`defra.view.sync.view_only.switch_status`). A join keeps the switch's
+    /// action, or writes it back where an explicit `RefreshViews` replaced it
+    /// with its own.
     pub(crate) async fn start_view_switch(
         self: &Arc<Self>,
         txn: &LentTxn,
@@ -105,7 +106,13 @@ impl crate::database::DB {
         delete_refresh_records(&systemstore, &view.collection_id).await?;
         let (action, subject) = (Action::REFRESH_DATASTORE, view.version_id.as_str());
         stage_action_start(&systemstore, &view.collection_id, action, subject).await?;
-        let reason = views::switch_status::waiting_for_peer(&view.version_id);
+        let refusal = self
+            .view_take_refusal_in(txn, view.root_id, &view.version_id)
+            .await?;
+        let reason = match refusal {
+            Some(refusal) => views::switch_status::refused(&view.version_id, &refusal),
+            None => views::switch_status::waiting_for_peer(&view.version_id),
+        };
         let pending = 0;
         systemstore
             .set(
