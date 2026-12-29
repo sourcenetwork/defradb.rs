@@ -20,14 +20,21 @@ CONSTANTS TrackPrefix, CheckCatalog, PerObject, HonorActionRecord, Tombstone, Tw
 \* TrackPrefix records whether a partial provider registration remembers its prefix.
 \* CheckCatalog keeps cleanup from taking an object a committed view already uses.
 \* PerObject decides one object at a time instead of abandoning the whole batch.
-\* HonorActionRecord reads a materialized view's durable action record before cleanup.
+\* HonorActionRecord reads the request's durable record before cleanup.
 \* Tombstone leaves a finished cleanup marker that forces a later AddView to re-register.
 \* TwinAfterRead enables the twin that checked the provider after the catalog read.
 \* AtomicClaim makes the catalog read and the cleanup claim one transaction.
 \* PartialTwin makes the twin commit only the first view.
-\* TrackAction gives a materialized AddView its refresh action record, durable
-\* before any provider registration. Since builds start after the commit
-\* (crates/database/db/src/view/builds.rs DB::build_views), AddView writes none.
+\* TrackAction gives the AddView a durable record, written before any provider
+\* registration and deleted by the commit that adds the views. "Action record"
+\* here is that record. In the code it is the request's standalone cleanup
+\* obligation: DbTransactionRegistry::add_view_collections checkpoints it before
+\* it calls the provider, add_view_attempt retires it in the AddView transaction
+\* (DB::retire_standalone_view_cleanup), and settle_failed_add_view reads whether
+\* it is still owed (DB::standalone_view_cleanup_is_owed) to learn if a lost
+\* commit landed. It is not the REFRESH_DATASTORE build record: stage_build_records
+\* writes that one inside the AddView transaction, so it exists only once the views
+\* do, cleanup never reads it, and ViewTxnBuildStart models it.
 Objects == {"first", "second"} \* The provider objects of a two-view AddView.
 VARIABLES phase, outcome, actionTracked, actionRecord, reg, mine, needed, seen, claimed, cleaned, attempted, actionFailed, twinChecked, cleanupErrors \* Request, provider, and durable state.
 vars == <<phase, outcome, actionTracked, actionRecord, reg, mine, needed, seen, claimed, cleaned, attempted, actionFailed, twinChecked, cleanupErrors>> \* Every value a step may change.
@@ -35,8 +42,8 @@ vars == <<phase, outcome, actionTracked, actionRecord, reg, mine, needed, seen, 
 Init == \* Nothing is registered, committed, or cleaned up yet.
   /\ phase = "start" \* The request has not reached the provider.
   /\ outcome = "none" \* It has no commit outcome yet.
-  /\ actionTracked = TrackAction \* A materialized AddView may have a refresh action record.
-  /\ actionRecord = TrackAction \* A tracked AddView writes the refresh action record before provider registration.
+  /\ actionTracked = TrackAction \* An AddView that registers objects has its record.
+  /\ actionRecord = TrackAction \* It is durable before provider registration.
   /\ reg = [o \in Objects |-> FALSE] \* The provider holds neither object.
   /\ mine = {} \* The request has not recorded any object as registered by it.
   /\ needed = {} \* No committed view depends on an object yet.
@@ -54,7 +61,7 @@ RegisterAll == \* The provider registers every object of this request.
   /\ mine' = Objects \* The request remembers both as its registrations.
   /\ UNCHANGED <<outcome, actionTracked, actionRecord, needed, seen, claimed, cleaned, attempted, actionFailed, twinChecked, cleanupErrors>> \* Registration commits no view and cleans nothing.
 
-\* The refresh action record, already written, stays for reconciliation.
+\* The record, already written, stays for cleanup to read.
 RegisterPartial == \* The provider registers the first object and refuses the second.
   /\ phase = "start" /\ phase' = "ended" /\ outcome' = "failed" \* The refusal is a known failure.
   /\ reg' = [reg EXCEPT !["first"] = TRUE] \* The provider holds the first object anyway.
@@ -91,7 +98,7 @@ TwinCommitAfterCleanup == \* A twin that checked before the claim commits after 
 CommitOk == \* This request commits and learns that it landed.
   /\ phase = "registered" /\ needed = {} \* Its definitions do not exist yet.
   /\ phase' = "done" /\ outcome' = "committed" /\ needed' = Objects \* The committed views now depend on both objects.
-  /\ actionRecord' = FALSE \* The same commit deleted the refresh action record.
+  /\ actionRecord' = FALSE \* The same commit deleted the record.
   /\ UNCHANGED <<actionTracked, reg, mine, seen, claimed, cleaned, attempted, actionFailed, twinChecked, cleanupErrors>> \* Success cleans nothing.
 
 CommitFail == \* The commit answers a known failure.
@@ -108,7 +115,7 @@ CommitUnknownLost == \* The commit does not land and its answer is lost.
   /\ phase = "registered" /\ phase' = "ended" /\ outcome' = "unknown" \* The request sees the same error.
   /\ UNCHANGED <<actionTracked, actionRecord, reg, mine, needed, seen, claimed, cleaned, attempted, actionFailed, twinChecked, cleanupErrors>> \* Nothing durable was written.
 
-Keep == \* A materialized request keeps everything when its action record is gone.
+Keep == \* A request keeps everything when its record is gone.
   /\ phase = "ended" /\ outcome = "unknown" \* The answer was lost.
   /\ actionTracked /\ ~actionRecord /\ HonorActionRecord \* The durable record proves the deleting commit landed.
   /\ phase' = "done" \* The request returns its error without cleanup.
@@ -140,7 +147,7 @@ Undo(providerOk) == \* Cleanup attempts provider removal and then settles its cl
   /\ \E o \in claimed: attempted' = attempted \cup {o} \* Do not retry this object during this cleanup.
   /\ reg' = [o \in Objects |-> IF providerOk /\ o \in claimed THEN FALSE ELSE reg[o]] \* Only successful removal changes provider state.
   /\ cleaned' = IF Tombstone THEN cleaned \cup claimed ELSE cleaned \* A tombstone makes the next AddView check the provider again.
-  /\ actionFailed' = IF SettleOnlyTracked THEN actionTracked ELSE TRUE \* Only a materialized view has an action to fail.
+  /\ actionFailed' = IF SettleOnlyTracked THEN actionTracked ELSE TRUE \* Only a request with a record has one to settle.
   /\ phase' = "read" /\ claimed' = {} \* Continue with any remaining eligible objects.
   /\ UNCHANGED <<outcome, actionTracked, actionRecord, mine, needed, seen, twinChecked>> \* Undo defines and forgets no view.
 
@@ -155,7 +162,7 @@ Spec == Init /\ [][Next]_vars \* Start empty and take only the listed steps.
 
 \* Every object a committed view depends on stays registered.
 INV_CommittedKeeps == \A o \in needed: reg[o]
-\* A materialized unknown commit proved landed by its missing action record keeps its objects and action.
+\* An unknown commit proved landed by its missing record keeps its objects and settles nothing.
 INV_UnknownSettled == outcome = "unknown" /\ actionTracked /\ ~actionRecord => (attempted = {} /\ ~actionFailed)
 \* An AddView without an action record cleans up without settling an action.
 INV_NoActionSettles == actionTracked \/ ~actionFailed

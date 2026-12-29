@@ -11,8 +11,8 @@
 \* itself and releases its claim without touching a replacement. Cleanup
 \* evidence is modeled separately by ViewRetiredBatch.
 \* Rust: database/action/view_outcome.rs DB::reconcile_view_actions,
-\* called by txn/registry/views.rs add_view_collections and view/ops.rs
-\* refresh_views_as; database/action/view_recovery.rs batch_owns_action and
+\* called by view/builds.rs run_view_builds, the build AddView and RefreshViews
+\* start once they have committed; database/action/view_recovery.rs batch_owns_action and
 \* its drive.rs runs recovery via the existing owed::Drive; action.rs
 \* retirement deletes the owner key and WriteAction::run checks it inside the
 \* action start transaction. The event bus and the store cannot commit
