@@ -581,6 +581,13 @@ Every merge commits a consistent state. A pending-log entry leaves the log only 
 
 A background merge of a DiskANN index that does not commit adds one to the `defradb.vector.merge.errors` counter, with the labels `collection`, `index` and `reason`: `failed` for any reason other than a transaction conflict, and `conflict` for a conflict with a concurrent update of a node being merged. A failure is also logged at `error` level, with the message `DiskANN merge failed; its pending backlog is not draining` and the fields `collection`, `index` and `error`, so a node at the default log level shows it. The merge changes nothing, so the pending entries stay and the next sweep tries again. A conflict is retried by the next sweep and logged at `warn` level only.
 
+# `defra.index.owed_reindex.vector_metric`: A rebuild changes the search path, not the score
+
+- **Parents:** ["go.index.vector.scoring"]
+- **Scenarios:** ["index::owed_reindex::a_rebuild_keeps_the_vector_metric_without_searching_the_index"]
+
+While a collection owes a rebuild, `SIMILARITY` scans without reading the index but keeps the metric of the field's first built vector index. Against `[1,0]`, a DOT field ranks `[2,2]` (2) ahead of `[1,0]` (1) both before and after the rebuild settles. Explicit COSINE and an unindexed field both rank `[1,0]` first.
+
 # `defra.index.owed_reindex.resume`: A migration's reindex that stops part way resumes
 
 - **Parents:** ["go.index.backfill"]

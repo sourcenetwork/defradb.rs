@@ -365,16 +365,26 @@ pub fn first_indexed_similarity<'a>(
 /// shape. Routing and the unrouted scan both resolve through here, so the
 /// ranking a query gets does not depend on whether the index was used.
 pub fn scoring_metric(
-    indexes: &[IndexDescription],
+    collection: &schema::CollectionVersion,
     field_name: &str,
     requested: Option<DistanceMetric>,
 ) -> DistanceMetric {
     if let Some(metric) = requested {
         return metric;
     }
-    vector_indexes_on(indexes, field_name)
-        .first()
-        .map(|(_, vector)| vector.metric)
+    collection
+        .indexes
+        .iter()
+        .find_map(|index| {
+            let metric = index.vector()?.metric;
+            (index.fields.first()?.name == field_name).then_some(metric)
+        })
+        .or_else(|| {
+            collection
+                .rebuilding_vector_metrics
+                .iter()
+                .find_map(|(field, metric)| (field == field_name).then_some(*metric))
+        })
         .unwrap_or_default()
 }
 

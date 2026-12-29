@@ -58,7 +58,7 @@ impl Planner {
             .fetcher
             .clone()
             .ok_or_else(|| QueryError::internal("a routed similarity query has no fetcher"))?;
-        let metric = scoring_metric(&chunks.indexes, &similarity.target_field, similarity.metric);
+        let metric = scoring_metric(chunks, &similarity.target_field, similarity.metric);
         Ok(Some(Box::new(ChunkPassageScanNode::new(
             chunks.clone(),
             mapping.clone(),

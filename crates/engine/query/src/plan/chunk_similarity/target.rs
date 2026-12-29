@@ -75,7 +75,7 @@ impl ChunkTarget {
             field: similarity.target_field.clone(),
             vector: similarity.vector.clone(),
             metric: crate::planner::vector_routing::scoring_metric(
-                &chunks.indexes,
+                chunks,
                 &similarity.target_field,
                 similarity.metric,
             )

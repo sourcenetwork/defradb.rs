@@ -33,7 +33,6 @@ impl Planner {
         mapping: &DocumentMapping,
         collection: &schema::CollectionVersion,
     ) -> Result<Box<dyn PlanNode>> {
-        let indexes = &collection.indexes;
         for field in &select.fields {
             if let Requestable::Similarity(sim) = field {
                 if self.chunk_target(collection, sim).is_some() {
@@ -65,7 +64,7 @@ impl Planner {
                     similarity_index,
                     sim.vector.clone(),
                     crate::planner::vector_routing::scoring_metric(
-                        indexes,
+                        collection,
                         &sim.target_field,
                         sim.metric,
                     )

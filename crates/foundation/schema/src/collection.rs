@@ -86,6 +86,11 @@ pub struct CollectionVersion {
     )]
     pub indexes: Vec<IndexDescription>,
 
+    /// Scoring rules for built vector indexes hidden during a rebuild, in
+    /// declaration order. No index IDs: these cannot be used for routing.
+    #[serde(skip)]
+    pub rebuilding_vector_metrics: Box<[(String, crate::DistanceMetric)]>,
+
     /// Encrypted indexes for searchable encryption
     #[serde(
         rename = "EncryptedIndexes",
@@ -285,6 +290,7 @@ impl CollectionVersion {
             previous_version: None,
             fields,
             indexes: Vec::new(),
+            rebuilding_vector_metrics: Box::default(),
             encrypted_indexes: Vec::new(),
             fulltext_indexes: Vec::new(),
             policy: None,
