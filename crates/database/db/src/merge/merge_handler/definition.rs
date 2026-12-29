@@ -662,20 +662,6 @@ impl DbMergeHandler {
     }
 }
 
-/// The collection ID a definition block's initial version carries.
-///
-/// The block is hashed over a delta that includes the policy, so its CID is
-/// the version ID. The collection ID is the CID of the same delta without it,
-/// which is what the author derived and what peers must agree on: a policy
-/// mints a new version of the same collection, never a different one.
-///
-/// Only a governed block splits the two. A policy reaches the delta solely
-/// under a declared root, so an ungoverned block carries no `policy_cid` from
-/// this tree and reads its collection ID off its own CID exactly as it always
-/// has. Requiring the root as well as the policy keeps that true of a block
-/// from anywhere else: a writer that put a `policy` link on an ungoverned
-/// definition would otherwise have us derive a collection ID no author ever
-/// derived, and silently stop being its replica.
 /// The local settings of the version of `collection_id` active on this node,
 /// read with validated gets, so a patch of them that commits first aborts the
 /// merge and its re-run copies the patched values. The defaults when no
@@ -698,6 +684,20 @@ async fn active_view_settings(
         .unwrap_or_default())
 }
 
+/// The collection ID a definition block's initial version carries.
+///
+/// The block is hashed over a delta that includes the policy, so its CID is
+/// the version ID. The collection ID is the CID of the same delta without it,
+/// which is what the author derived and what peers must agree on: a policy
+/// mints a new version of the same collection, never a different one.
+///
+/// Only a governed block splits the two. A policy reaches the delta solely
+/// under a declared root, so an ungoverned block carries no `policy_cid` from
+/// this tree and reads its collection ID off its own CID exactly as it always
+/// has. Requiring the root as well as the policy keeps that true of a block
+/// from anywhere else: a writer that put a `policy` link on an ungoverned
+/// definition would otherwise have us derive a collection ID no author ever
+/// derived, and silently stop being its replica.
 fn collection_id_of(version_id: &Cid, block: &Block) -> Result<String, MergeError> {
     let CrdtDelta::CollectionDefinition(payload) = &block.delta else {
         return Ok(version_id.to_string());
