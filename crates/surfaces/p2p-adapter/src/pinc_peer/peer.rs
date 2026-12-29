@@ -400,12 +400,10 @@ impl PincPeer {
             transport.clone(),
             transport.message_signer(),
         ));
-        let switch_scope = edge.scope();
-        let switch_pull: Arc<dyn db::ViewSwitchDriver> =
-            Arc::new(crate::view_pull::SwitchPull::new(
-                Arc::clone(&view_puller),
-                switch_scope.edge().clone(),
-            ));
+        let view_scope = edge.scope();
+        let switch_pull: Arc<dyn db::ViewSwitchDriver> = Arc::new(
+            crate::view_pull::SwitchPull::new(Arc::clone(&view_puller), view_scope.edge().clone()),
+        );
         if let Err(error) = database.set_view_switch_driver(&switch_pull).await {
             tracing::warn!(%error, "could not resume the view switches that run");
         }
@@ -413,11 +411,13 @@ impl PincPeer {
             &database,
             transport.clone(),
             transport.message_signer(),
-            edge.clone(),
+            view_scope.edge().clone(),
             Arc::clone(&switch_pull),
         );
         if view_intake.set(Arc::clone(&intake)).is_ok() {
-            edge.spawn_service(async move { intake.resume().await })
+            view_scope
+                .edge()
+                .spawn_service(async move { intake.resume().await })
                 .detach();
         }
         let mut adapter = PincP2PAdapter::with_full_context(
@@ -455,7 +455,7 @@ impl PincPeer {
             Consumers {
                 services: vec![event_handler_task, replication_task, view_push_task],
                 merges,
-                switches: switch_scope,
+                views: view_scope,
             },
             failure_recorder_task,
             edge.clone(),
