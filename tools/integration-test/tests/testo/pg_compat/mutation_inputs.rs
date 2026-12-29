@@ -40,6 +40,7 @@ impl Session for MutationInputs {
         sql(&mut client, "CREATE TABLE Matches (k INTEGER)").await?;
         sql(&mut client, "INSERT INTO Items (n) VALUES (1)").await?;
         let read = "SELECT n FROM Items";
+        let read_matches = "SELECT k FROM Matches";
         let message = "unsupported SQL: UPDATE and DELETE require a single table";
         for populated in [false, true] {
             if populated {
@@ -50,11 +51,21 @@ impl Session for MutationInputs {
                 "DELETE FROM Items USING Matches WHERE n = 1",
                 "UPDATE Items SET n = 2 FROM Matches WHERE n = k RETURNING n",
                 "DELETE FROM Items USING Matches WHERE n = k RETURNING n",
+                "UPDATE Items JOIN Matches ON n = k SET n = 2",
+                "DELETE FROM Items JOIN Matches ON n = k",
+                "DELETE FROM Items, Matches",
+                "DELETE Matches FROM Items",
             ] {
                 assert_error(sql(&mut client, query).await, query, "42601", message);
                 send_describe(&mut client, query).await?;
                 assert_error(read_rows(&mut client).await, query, "42601", message);
                 assert_eq!(sql(&mut client, read).await?.column(), ["1"], "{query}");
+                let matches = sql(&mut client, read_matches).await?;
+                if populated {
+                    assert_eq!(matches.column(), ["1"], "{query}");
+                } else {
+                    assert!(matches.rows.is_empty(), "{query}");
+                }
             }
         }
         sql(&mut client, "UPDATE Items SET n = 2 WHERE n = 1").await?;
