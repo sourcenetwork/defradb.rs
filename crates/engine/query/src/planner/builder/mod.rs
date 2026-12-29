@@ -449,9 +449,19 @@ impl Planner {
                 .filter
                 .as_ref()
                 .is_some_and(|filter| !filter.conditions().is_empty());
+            // A global aggregate's limit pages its output, not the similarity-ranked input.
             if rows_rejected_above_the_scan || gated_chunk_rank || filter_has_conditions {
                 if let Some(field) = warning_field {
                     warnings.push(vector_routing::vector_index_unused_warning_for_filter(
+                        field,
+                    ));
+                }
+                None
+            } else if !sim_query.similarities.is_empty()
+                && select.fields.iter().any(groupby::is_global_aggregate)
+            {
+                if let Some(field) = warning_field {
+                    warnings.push(vector_routing::vector_index_unused_warning_for_aggregate(
                         field,
                     ));
                 }

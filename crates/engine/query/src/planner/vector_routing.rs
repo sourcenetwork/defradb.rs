@@ -320,6 +320,11 @@ pub fn vector_index_unused_warning_for_filter(field: &str) -> GqlWarning {
     build_warning("filter", field)
 }
 
+/// A top-k scan would discard inputs needed to calculate the aggregate.
+pub(super) fn vector_index_unused_warning_for_aggregate(field: &str) -> GqlWarning {
+    build_warning("globalAggregate", field)
+}
+
 /// The `VECTOR_INDEX_UNUSED` warning for a fetcher that does not support
 /// vector search, which keeps the query from ever reaching `route()`. Ours:
 /// the reference has no fetcher abstraction to decline through.

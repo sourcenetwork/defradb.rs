@@ -541,6 +541,15 @@ A selection nested inside `_version`'s `links` or `heads` is returned as `_commi
 
 On a field with `@index(vector: {dimensions: 3, hnsw: {metric: COSINE}})`, `User(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with `sim: SIMILARITY(vector: {...})` returns the k nearest documents after skipping m, reading only those through the index (`@explain(type: execute)` shows a positive index-fetch count and k doc fetches; Go reports 1, defradb.rs the index entries the search read, see `defra.explain.execute.vector_index_fetches`). Updated vectors are re-ranked, deleted documents are excluded, and similarity ignores magnitude (`[10,0,0]` and `[1,0,0]` both score 1).
 
+# `defra.query.simple.similarity.global_aggregate`: Similarity pages do not narrow a global aggregate
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_global_aggregate::a_page_limits_global_results_not_their_inputs"]
+
+When a query orders by similarity and computes `SUM(field: amount)` or `COUNT(field: amount)` across documents, `limit` applies to the result. With amounts 10, 20 and 30, `limit: 1` still gives 60 and 3 with or without a vector index. A per-document list count still describes only that document.
+
+When the aggregate alone prevents use of an index on `embedding`, the response includes `VECTOR_INDEX_UNUSED` with detail `{"field": "embedding", "reason": "globalAggregate"}`. An unindexed field raises no warning. The same top-one request without a global aggregate, including `COUNT(embedding: {})`, can still use the index without a warning.
+
 # `defra.query.simple.similarity.flat_index_limits`: Flat cosine indexes rank their stored f32 vectors
 
 - **Parents:** ["go.query.simple.similarity"]

@@ -13,6 +13,12 @@ use crate::plan::{
 use crate::planner::PlanNode;
 use rapidhash::RapidHashMap;
 
+/// A global aggregate consumes the whole input, unlike a relation or list aggregate per row.
+pub(super) fn is_global_aggregate(field: &Requestable) -> bool {
+    matches!(field, Requestable::Aggregate(agg)
+        if agg.targets.iter().all(|target| target.host_name.is_empty()))
+}
+
 impl super::Planner {
     /// Apply GroupBy/OrderBy/Limit nodes to the plan.
     ///
@@ -376,27 +382,14 @@ impl super::Planner {
                 }
             }
 
-            // 6. Count simple (non-per-row) aggregates to determine if we need AllDocsNode.
-            // Relation-based and inline-array aggregates use child_aggregate_source and
-            // operate per-row (each parent gets its own aggregate). They do NOT need
-            // AllDocsNode. Only simple field aggregates (e.g., _sum(Age: {})) need it
-            // because they accumulate across all documents.
-            let simple_aggregate_count = select
+            // 6. Multiple global aggregates share the original documents via current_group_docs().
+            if select
                 .fields
                 .iter()
-                .filter(|f| {
-                    if let Requestable::Aggregate(agg) = f {
-                        // Simple aggregate: all targets have empty host_name
-                        agg.targets.iter().all(|t| t.host_name.is_empty())
-                    } else {
-                        false
-                    }
-                })
-                .count();
-
-            // If there are multiple simple aggregates, wrap in AllDocsNode so they all
-            // can access the original documents via current_group_docs()
-            if simple_aggregate_count > 1 {
+                .filter(|field| is_global_aggregate(field))
+                .nth(1)
+                .is_some()
+            {
                 plan = Box::new(AllDocsNode::new(plan, scan_mapping.clone()));
             }
 
