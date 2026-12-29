@@ -17,7 +17,7 @@ fn add(collection: &str, key: &str, fields: Value) -> Actions {
     .into()
 }
 
-fn posts(predicate: &str, projection: &str, expected: Value) {
+fn library() -> Vec<Actions> {
     let mut actions: Vec<Actions> = vec![
         AddCollection {
             sdl: r#"
@@ -55,6 +55,11 @@ fn posts(predicate: &str, projection: &str, expected: Value) {
             }),
         ));
     }
+    actions
+}
+
+fn posts(predicate: &str, projection: &str, expected: Value) {
+    let mut actions = library();
     actions.push(
         Request {
             request: format!(
@@ -103,6 +108,74 @@ fn two_author_aliases_do_not_replace_predicate_evidence() {
             {"title":"y", "writer":{"name":"A"}, "by":{"label":"A"}}
         ]),
     );
+}
+
+const BY_A: &str =
+    r#"_or: [{author: {name: {_eq: "A"}}}, {author: {posts: {title: {_eq: "missing"}}}}]"#;
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_many.child-filter-paths")]
+fn shared_filter_counts_before_projecting_the_author() {
+    let mut actions = library();
+    for (fields, rows) in [
+        ("title", json!([{"title":"x"}, {"title":"y"}])),
+        (
+            "title author { label: name }",
+            json!([
+                {"title":"x","author":{"label":"A"}},
+                {"title":"y","author":{"label":"A"}}
+            ]),
+        ),
+        (
+            "title writer: author { label: name } by: author { name }",
+            json!([
+                {"title":"x","writer":{"label":"A"},"by":{"name":"A"}},
+                {"title":"y","writer":{"label":"A"},"by":{"name":"A"}}
+            ]),
+        ),
+    ] {
+        actions.push(
+            Request {
+                request: format!(
+                    "{{ users(order: {{name: ASC}}) {{
+                    name posts(filter: {{{BY_A}}}) {{ {fields} }}
+                    total: COUNT(posts: {{filter: {{{BY_A}}}}})
+                    page: COUNT(posts: {{filter: {{{BY_A}}}, offset: 1, limit: 1}})
+                }} }}"
+                )
+                .into(),
+                expected_data: json!({"users":[
+                    {"name":"A","posts":m::unordered(rows),"total":2,"page":1},
+                    {"name":"B","posts":[],"total":0,"page":0}
+                ]}),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_many.child-filter-paths")]
+fn inherited_author_filter_keeps_its_private_input() {
+    let mut actions = library();
+    actions.push(
+        Request {
+            request: format!(
+                r#"{{ users(filter: {{posts: {{author: {{name: {{_eq:"A"}}}}}}}}) {{
+                name posts(filter: {{{BY_A}}}) {{ title }}
+            }} }}"#
+            )
+            .into(),
+            expected_data: json!({"users":[
+                {"name":"A","posts":m::unordered(json!([{"title":"x"},{"title":"y"}]))}
+            ]}),
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase::from_actions(actions).execute();
 }
 
 #[test]

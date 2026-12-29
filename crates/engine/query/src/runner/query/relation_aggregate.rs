@@ -88,22 +88,9 @@ impl QueryRunner {
             return Ok(results);
         }
 
-        // Collect which relation fields are explicitly selected and their requested fields (for cleanup later)
-        let _selected_relations: RapidHashSet<String> = select
-            .fields
-            .iter()
-            .filter_map(|f| {
-                if let Requestable::Select(s) = f {
-                    Some(s.field.name.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        // For each selected relation, collect the fields that were explicitly requested.
-        // Any fields NOT in this set were added for aggregate filter evaluation and should be cleaned up.
-        let selected_relation_fields: RapidHashMap<String, RapidHashSet<String>> = select
+        // Keep the actual selection for each output key, including aliases.
+        // Its predicate ran before projection, when all filter fields were present.
+        let selected_relation_fields: RapidHashMap<&str, (&Select, RapidHashSet<String>)> = select
             .fields
             .iter()
             .filter_map(|f| {
@@ -130,7 +117,7 @@ impl QueryRunner {
                             }
                         }
                     }
-                    Some((s.field.output_name().to_string(), fields))
+                    Some((s.field.output_name(), (s.as_ref(), fields)))
                 } else {
                     None
                 }
@@ -196,16 +183,33 @@ impl QueryRunner {
                         // then direct relation name, then fall back to alias
                         let relation_data = aggregate_internal_keys
                             .get(output_name)
-                            .and_then(|(_, internal_key)| obj.get(internal_key.as_str()))
-                            .or_else(|| obj.get(relation_name.as_str()))
+                            .and_then(|(_, internal_key)| obj.get_key_value(internal_key.as_str()))
+                            .or_else(|| obj.get_key_value(relation_name.as_str()))
                             .or_else(|| {
                                 relation_alias_map
                                     .get(relation_name.as_str())
-                                    .and_then(|alias| obj.get(*alias))
+                                    .and_then(|alias| obj.get_key_value(*alias))
                             });
-                        if let Some(relation_data) = relation_data {
+                        if let Some((key, relation_data)) = relation_data {
                             if let JsonValue::Array(items) = relation_data {
-                                use crate::plan::aggregate::select_target_items;
+                                use crate::plan::aggregate::{
+                                    page_target_items, select_target_items,
+                                };
+                                // A projection such as `author { label: name }` no longer
+                                // contains `author.name`. Only reuse a predicate applied to
+                                // these exact rows, never one from a sibling or private join.
+                                let matched = target.filter.as_ref().is_some_and(|filter| {
+                                    selected_relation_fields.get(key.as_str()).is_some_and(
+                                        |(selection, _)| {
+                                            selection.field.name == *relation_name
+                                                && selection.filter.as_ref().is_some_and(
+                                                    |applied| {
+                                                        applied.conditions() == filter.conditions()
+                                                    },
+                                                )
+                                        },
+                                    )
+                                });
                                 // A deferred filter or a reused join can supply nulls
                                 // even though AVG normally excludes them on the scan.
                                 // They must not consume a slot in the target's page.
@@ -216,7 +220,14 @@ impl QueryRunner {
                                         let present = items.iter().filter(|row| {
                                             row.get(field).is_some_and(|v| !v.is_null())
                                         });
-                                        select_target_items(present, target)?
+                                        if matched {
+                                            page_target_items(present.collect(), target)
+                                        } else {
+                                            select_target_items(present, target)?
+                                        }
+                                    }
+                                    _ if matched => {
+                                        page_target_items(items.iter().collect(), target)
                                     }
                                     _ => select_target_items(items, target)?,
                                 };
@@ -364,8 +375,8 @@ impl QueryRunner {
                 // but weren't in the original selection. For example, if the selection was
                 // `published { name }` but the aggregate filter needed `rating`, we need to remove
                 // `rating` from each item in `published` after aggregate computation.
-                for (relation_name, allowed_fields) in &selected_relation_fields {
-                    if let Some(JsonValue::Array(items)) = obj.get_mut(relation_name) {
+                for (relation_name, (_, allowed_fields)) in &selected_relation_fields {
+                    if let Some(JsonValue::Array(items)) = obj.get_mut(*relation_name) {
                         for item in items.iter_mut() {
                             if let JsonValue::Object(item_obj) = item {
                                 // Remove fields that weren't in the original selection

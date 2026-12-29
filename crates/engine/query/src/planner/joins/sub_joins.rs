@@ -61,13 +61,18 @@ impl Planner {
             let Some(index) = child_scan_mapping.first_index_of_name(name) else {
                 continue;
             };
-            let output_index = child_scan_mapping.next_index();
-            if let Some(key) = child_scan_mapping
-                .render_keys
-                .iter_mut()
-                .find(|key| key.index == index)
-            {
-                key.index = output_index;
+            // Aggregates, ordering and inherited filters can also add a key
+            // here. Only a projected relation has a join to fill a new slot.
+            let projected = child_scan_mapping.render_keys.iter().position(|key| {
+                key.index == index
+                    && nested_select.fields.iter().any(|field| {
+                        matches!(field, Requestable::Select(s)
+                            if s.field.name == *name && s.field.output_name() == key.key)
+                    })
+            });
+            if let Some(position) = projected {
+                let output_index = child_scan_mapping.next_index();
+                child_scan_mapping.render_keys[position].index = output_index;
                 child_scan_mapping.add(output_index, name);
             }
         }

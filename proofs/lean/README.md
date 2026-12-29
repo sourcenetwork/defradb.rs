@@ -193,7 +193,7 @@ Filtering posts through the author's other posts (`ChildFilterPaths`):
 
 - `ChildFilterPaths.stop`: `[propext]`. A JSON property does not add a join.
 - `answer`, `first_hop_misses`: `[propext, Classical.choice, Quot.sound]`. A name alone cannot tell us whether the author wrote a particular post.
-- `private_slot`: `[propext, Quot.sound]`. Fetching evidence does not change the displayed fields.
+- `private_slot`: `[propext, Quot.sound]`. Showing the author does not change the selected titles or their order.
 
 Retry clock after a delivery (`RetrySchedule.Delivery`):
 
