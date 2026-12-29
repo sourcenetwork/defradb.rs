@@ -226,6 +226,56 @@ fn a_staged_version_is_not_served_until_every_item_is_local() {
     .unwrap();
 }
 
+/// Replaces `db`'s empty `Users` with the one `sdl` defines.
+async fn replace_users(db: &Arc<DB>, sdl: &str) {
+    db.delete_collection("Users").await.unwrap();
+    db.add_collection(&defra_core::RequestContext::ambient(), sdl)
+        .await
+        .unwrap();
+}
+
+/// A staged version that became whole after the source gained a policy stays
+/// staged, since its push is not sent again, and is admitted once the policy
+/// is gone.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.becomes_ineligible")]
+#[mantra_macros::req_test("defra.view.sync.admission.staged_reclaim")]
+fn a_staged_version_refused_by_a_policy_is_kept_until_it_is_taken() {
+    workers::block_on(async {
+        let (producer, view) = producer("Jon").await;
+        let version = pushed(&producer, &view).await;
+        let (peer, _) = view_only_peer().await;
+        let marker = StagedMarker {
+            collection: view.collection_id.clone(),
+            peer: "pusher".into(),
+            header: version.header_bytes.clone(),
+        };
+        peer.stage_view_version(
+            view.root_id,
+            version.header_cid,
+            version.header.clone(),
+            marker,
+        )
+        .await
+        .unwrap();
+
+        replace_users(
+            &peer,
+            r#"type Users @policy(id: "policy", resource: "users") { name: String }"#,
+        )
+        .await;
+        assert_eq!(admit(&peer, &view, &version).await, Admitted::NoGeneration);
+        assert_eq!(peer.view_staged_markers().await.unwrap().len(), 1);
+        assert!(served(&peer, &view).await.is_empty());
+
+        replace_users(&peer, "type Users { name: String }").await;
+        assert_eq!(admit(&peer, &view, &version).await, Admitted::New);
+        assert!(peer.view_staged_markers().await.unwrap().is_empty());
+        assert_eq!(served(&peer, &view).await, ["Jon"]);
+    })
+    .unwrap();
+}
+
 #[test]
 #[mantra_macros::req_test("defra.view.sync.admission.staged_reclaim")]
 fn a_dropped_staged_version_leaves_nothing_and_records_no_more_items() {
