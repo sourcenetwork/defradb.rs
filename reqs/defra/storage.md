@@ -509,6 +509,13 @@ As in Go DefraDB, a one-to-many relation field such as `Author.published` is an 
 
 Over the index suite's ten users (ages 20, 23, 28, 30, 32, 33, 42, 44, 48, 55), `User(filter: {age: {_geq: 28, _leq: 33}}) { name }` on `age: Int @index` returns Fred, John, Islam, Andy with `indexFetches: 4`; `filter: {age: {_gt: 28, _lt: 44}}` on `age: Int @index(direction: DESC)` returns Addo, Andy, Islam, John with `indexFetches: 4`; and the empty range `{_gt: 44, _lt: 30}` returns `[]` with `indexFetches: 0`. Both bounds limit the index scan, not just the lower one.
 
+# `defra.index.range_filter.float32`: Float32 ranges agree with a full scan
+
+- **Parents:** ["defra.index.range_filter"]
+- **Scenarios:** ["index::float32_range::rounded_endpoints_match_the_unindexed_filter"]
+
+A `Float32` score of 1 matches `_gt: 0.99999999` and `_lt: 1.00000001`, but neither strict comparison against 1. The stored binary value of `0.1` is `0.10000000149011612`, so it matches `_gt: 0.1` but not `_gt: 0.10000000149011612`. The same document IDs match without an index, with a score index, or with a descending score after an equality prefix. Go narrows the threshold itself; Rust keeps the precision of the filter.
+
 # `defra.txn`: Transactions
 
 - **Parents:** ["defra"]
@@ -841,6 +848,13 @@ A field path can follow a relation in either direction: `fields: ["file.content"
 - **Scenarios:** ["query::bm25::relation_paths::a_nested_one_to_many_selection_scores_each_child", "query::bm25::relation_paths::a_nested_one_to_one_selection_scores_the_parent", "query::bm25::relation_paths::a_nested_selection_filters_and_orders_by_its_score"]
 
 `BM25` can be selected on a nested one-to-many (`File { functions { score: BM25(…) } }`) or one-to-one (`Function { file { score: BM25(…) } }`) selection, and that selection can filter (`filter: {_alias: {score: {_gt: 0}}}`) and order (`order: {_alias: {score: DESC}}`) by its score.
+
+# `defra.bm25.nested_page`: Paging by a nested score
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::relation_paths::nested_pages_rank_the_sum_of_all_fields"]
+
+When a parent orders its children by `score: BM25(query: "rust", fields: ["name", "content"])` descending, each child's score is the sum of its scores on all listed local fields, even if it leads on none of them. `offset` and `limit` return the same children, in the same order and with the same scores, as that slice of the unbounded ranking. An offset past the last child returns an empty list without an error. `fields: []` fails with `parse error: BM25 requires a non-empty 'fields' argument`.
 
 # `defra.bm25.relation_acp`: A relation path scores only from documents the reader can read
 

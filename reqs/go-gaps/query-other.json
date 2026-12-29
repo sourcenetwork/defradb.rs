@@ -206,10 +206,14 @@
   },
   {
     "id": "go.query.commits.group",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "Searched for `_commits(groupBy:` in tests; none. The group-level selection error is not asserted for commits either."
+    "verdict": "covered",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/query/commits/with_group.rs::query_commits_empty_group",
+      "tools/integration-test/tests/testo/query/commits/with_group.rs::query_commits_keyed_groups",
+      "tools/integration-test/tests/testo/query/commits/with_doc_id_group_order.rs::query_commits_ordered_and_grouped_by_doc_id"
+    ],
+    "evidence": "Empty keys preserve all matching members and their count; keyed groups partition by value, support ordering and reject non-group fields.",
+    "note": ""
   },
   {
     "id": "go.query.commits.null-args",
