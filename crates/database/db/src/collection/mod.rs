@@ -128,6 +128,10 @@ pub(super) const VERSION_KEY_PREFIX: &[u8] = b"/v/";
 /// Marker byte indicating a document is deleted (matches Go's DeletedObjectMarker).
 pub(super) const DELETED_MARKER: u8 = 0x01;
 
+/// Full truncate hides the row before it removes the indexes. Readers still
+/// test marker presence; a DocID purge also needs to know who owes cleanup.
+pub(super) const TRUNCATE_MARKER: u8 = 0x02;
+
 /// A collection of documents with a shared schema.
 #[derive(Debug, Clone)]
 pub struct Collection {

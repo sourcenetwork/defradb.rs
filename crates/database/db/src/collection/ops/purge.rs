@@ -183,10 +183,9 @@ impl crate::database::DB {
 
         for (doc_short_id, canonical_doc_id, aliases) in &targets {
             let doc_short_id = *doc_short_id;
-            // Logical deletion already removed the index entries. Replaying it
-            // from the retained value would subtract the BM25 statistics twice.
+            let deleted_key = collection.deleted_key(doc_short_id);
             if let Some(doc) = collection
-                .get_with_datastore(&datastore, doc_short_id, canonical_doc_id)
+                .indexed_document(&datastore, doc_short_id, canonical_doc_id, &deleted_key)
                 .await?
             {
                 index_manager
@@ -195,7 +194,7 @@ impl crate::database::DB {
             }
             for key in [
                 collection.doc_key(doc_short_id),
-                collection.deleted_key(doc_short_id),
+                deleted_key,
                 collection.version_key(doc_short_id),
                 PrimaryDataStoreKey::new(collection.resolved_root_id(), doc_short_id).bytes(),
             ] {

@@ -339,10 +339,27 @@ impl Collection {
         Ok(true)
     }
 
-    /// Set a document's deletion marker without reading the document. Every
-    /// local writer of the document reads the marker validated, so once this
-    /// commits a writer that read it absent conflicts and its re-run finds
-    /// the document gone.
+    /// Read the value that still owns index entries, including a row hidden
+    /// by full truncate before its separate cleanup transaction ran.
+    pub(crate) async fn indexed_document(
+        &self,
+        datastore: &NamespaceView,
+        doc_short_id: u64,
+        doc_id: &DocID,
+        deleted_key: &[u8],
+    ) -> Result<Option<Document>> {
+        match datastore.get(deleted_key).await?.as_deref() {
+            None | Some([TRUNCATE_MARKER]) => self
+                .get_with_datastore_include_deleted(datastore, doc_short_id, doc_id, false)
+                .await
+                .map(|value| value.map(|(doc, _)| doc)),
+            Some(_) => Ok(None),
+        }
+    }
+
+    /// Hide the document for full truncate without reading its value. An
+    /// existing marker keeps its meaning: a logical delete already removed
+    /// the index entries, whereas a previous truncate still owes that work.
     pub(crate) async fn set_deletion_marker(
         &self,
         datastore: &NamespaceView,
@@ -352,10 +369,11 @@ impl Collection {
             // What a dagless writer reads to tell a deleted document.
             self.delete_version(datastore, doc_short_id).await?;
         }
-        datastore
-            .set(&self.deleted_key(doc_short_id), &[DELETED_MARKER])
-            .await
-            .map_err(Error::from)
+        let key = self.deleted_key(doc_short_id);
+        if !datastore.has(&key).await? {
+            datastore.set(&key, &[TRUNCATE_MARKER]).await?;
+        }
+        Ok(())
     }
 
     /// Check if a document is deleted, in a read the commit validates.
