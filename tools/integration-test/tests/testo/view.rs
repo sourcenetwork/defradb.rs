@@ -25,6 +25,7 @@ mod sync {
     mod pull;
     mod push;
     mod push_admission;
+    mod role_in_a_set;
     mod switch;
     mod view_only;
 }
