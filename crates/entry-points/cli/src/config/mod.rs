@@ -125,15 +125,11 @@ impl Config {
         // Load from config file if it exists, otherwise use defaults
         let config_path = rootdir.join("config.yaml");
         let mut config = if config_path.exists() {
-            let mut cfg = Self::load_from_file(&config_path)?;
-            cfg.rootdir = rootdir.clone();
-            cfg
+            Self::load_from_file(&config_path)?
         } else {
-            Self {
-                rootdir: rootdir.clone(),
-                ..Default::default()
-            }
+            Self::default()
         };
+        config.rootdir = rootdir;
 
         // Override with CLI flags (environment variables are handled by clap)
         // This now returns an error if any flag value is invalid
@@ -217,20 +213,24 @@ impl Config {
         .map_err(Error::InvalidRetrySchedule)
     }
 
-    /// Resolve the rootdir path
+    /// Anchor the root before resolving children, even on the first run
+    /// when there is no directory to canonicalize.
     fn resolve_rootdir(cli_rootdir: Option<&str>) -> Result<PathBuf> {
-        if let Some(dir) = cli_rootdir {
-            return Ok(PathBuf::from(dir));
-        }
+        let root = if let Some(dir) = cli_rootdir {
+            PathBuf::from(dir)
+        } else if let Ok(dir) = std::env::var("DEFRA_ROOTDIR") {
+            PathBuf::from(dir)
+        } else {
+            dirs::home_dir()
+                .ok_or(Error::HomeDirectory)?
+                .join(".defradb")
+        };
 
-        // Check environment variable
-        if let Ok(dir) = std::env::var("DEFRA_ROOTDIR") {
-            return Ok(PathBuf::from(dir));
+        if root.is_absolute() {
+            Ok(root)
+        } else {
+            Ok(std::env::current_dir()?.join(root))
         }
-
-        // Use default: $HOME/.defradb
-        let home = dirs::home_dir().ok_or(Error::HomeDirectory)?;
-        Ok(home.join(".defradb"))
     }
 
     /// Load configuration from a YAML file
@@ -376,14 +376,15 @@ impl Config {
     pub fn resolve_paths(&mut self) {
         let rootdir = &self.rootdir;
 
-        // Datastore path
-        if !self.datastore.path.is_empty() && !Path::new(&self.datastore.path).is_absolute() {
-            self.datastore.path = rootdir.join(&self.datastore.path).display().to_string();
-        }
-
-        // Keyring path
-        if !self.keyring.path.is_empty() && !Path::new(&self.keyring.path).is_absolute() {
-            self.keyring.path = rootdir.join(&self.keyring.path).display().to_string();
+        // A non-UTF-8 working directory cannot go into a String. Leave the
+        // child relative in that case so the getters join it losslessly.
+        for path in [&mut self.datastore.path, &mut self.keyring.path] {
+            if path.is_empty() || Path::new(path).is_absolute() {
+                continue;
+            }
+            if let Ok(full) = rootdir.join(path.as_str()).into_os_string().into_string() {
+                *path = full;
+            }
         }
 
         // The hub CA a `wss://` carrier is trusted with
@@ -443,7 +444,6 @@ impl Config {
     }
 
     /// Get the full keyring path
-    #[allow(dead_code)]
     pub fn keyring_path(&self) -> PathBuf {
         if Path::new(&self.keyring.path).is_absolute() {
             PathBuf::from(&self.keyring.path)
