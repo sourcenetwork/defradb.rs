@@ -28,6 +28,7 @@ mod sync {
 }
 mod settings {
     mod directives;
+    mod nesting;
     mod patches;
     mod storage;
 }
