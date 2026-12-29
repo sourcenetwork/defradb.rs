@@ -34,8 +34,8 @@ We prove:
   (`no_reading_tells_them_apart`). RED witness
   `red_id_taken_as_own_is_single`: taking a relation's ID field as the root's
   own makes a query that reads another document `Single`;
-* the combined group kind is `Collection` exactly when either stage is `All`
-  (`combine_collection_iff`), and otherwise follows the design's 2-by-2 table
+* the combined group kind is `all` exactly when either stage is `All`
+  (`combine_all_iff`), and otherwise follows the design's 2-by-2 table
   (`combine_table`);
 * a group's members are the union of the inputs of its outputs: each output's
   inputs are members of its group (`members_pin`), a coarser grouping's group
@@ -67,7 +67,8 @@ from a peer by `read_received_view` (the same file), which
 `crates/surfaces/p2p-adapter/src/transport_version_syncer.rs`
 (`read_received_view_scope`) calls once the lens is local. `Kind` maps to
 the input group header's `GroupKind` (owned by the block model,
-`ViewBlockEncoding.lean`), whose `Source` is `sourceDocument` here.
+`ViewBlockEncoding.lean`), whose `Collection` is `all` here and in `ViewScope`:
+the header keys the whole view's one group by the view's collection ID.
 -/
 
 namespace ViewInputScope
@@ -327,7 +328,7 @@ inductive Query where
   -- Keyed by the tuple of host docIDs.
   | hostTuple
   -- Keyed by the group-key values.
-  | groupKey
+  | groupBy
   -- Potentially every document.
   | all
   deriving DecidableEq, Repr
@@ -338,7 +339,7 @@ def derive (s : Shape) : Query :=
   -- Anything that can read every document is `All`.
   if s.whole then .all
   -- Every document sharing the group-key values.
-  else if s.groupBy then .groupKey
+  else if s.groupBy then .groupBy
   -- Aggregates under more than one host.
   else if 2 ≤ s.hosts then .hostTuple
   -- Aggregates under one host.
@@ -360,7 +361,7 @@ theorem derive_hostTuple (r : Bool) (n : Nat) (h : 2 ≤ n) :
   -- The `groupBy` and whole-collection rows do not apply; the hosts row does.
   simp [derive, h]
 /-- `groupBy`: keyed by the group-key values. -/
-theorem derive_groupKey (r : Bool) (n : Nat) : derive ⟨r, n, true, false⟩ = .groupKey := by
+theorem derive_groupBy (r : Bool) (n : Nat) : derive ⟨r, n, true, false⟩ = .groupBy := by
   -- The whole-collection row does not apply; the `groupBy` row does.
   simp [derive]
 /-- Whole-collection aggregates, `order`, `limit` or `offset`: `All`. -/
@@ -516,7 +517,7 @@ theorem red_id_taken_as_own_is_single :
 /-- The kind of a view's input groups. -/
 inductive Kind where
   -- A group of one: query `Single`, lens `Single`.
-  | sourceDocument
+  | source
   -- Relations without aggregates.
   | root
   -- Aggregates under one host.
@@ -524,31 +525,31 @@ inductive Kind where
   -- Aggregates under several hosts.
   | hostTuple
   -- `groupBy`.
-  | groupKey
+  | groupBy
   -- A lens `Fn`.
-  | lensFunction
+  | lensFn
   -- All scope, from either stage.
-  | collection
+  | all
   deriving DecidableEq, Repr
 
 /-- Combine the query's scope and the lens's net scope into the group kind. -/
 def combine : Query → Module → Kind
   -- Either stage `All`: one group, the whole view.
-  | .all, _ => .collection
-  | _, .all => .collection
+  | .all, _ => .all
+  | _, .all => .all
   -- A lens `Fn` groups by its grouping ID.
-  | _, .fn => .lensFunction
+  | _, .fn => .lensFn
   -- A lens `Single` keeps the query's key.
-  | .single, .single => .sourceDocument
+  | .single, .single => .source
   | .root, .single => .root
   | .host, .single => .host
   | .hostTuple, .single => .hostTuple
-  | .groupKey, .single => .groupKey
+  | .groupBy, .single => .groupBy
 
-/-- **`All` from either stage.** The view is one `Collection` group, refreshed in
+/-- **`All` from either stage.** The view is one group, refreshed in
     full, exactly when the query or the lens is `All`. -/
-theorem combine_collection_iff (q : Query) (l : Module) :
-    combine q l = .collection ↔ (q = .all ∨ l = .all) := by
+theorem combine_all_iff (q : Query) (l : Module) :
+    combine q l = .all ↔ (q = .all ∨ l = .all) := by
   -- Check all 18 cases.
   cases q <;> cases l <;> decide
 
@@ -556,12 +557,12 @@ theorem combine_collection_iff (q : Query) (l : Module) :
     per lens grouping ID; lens `Single` gives one group per document for a
     `Single` query and one per query key for a grouped query. -/
 theorem combine_table :
-    combine .single .single = .sourceDocument ∧
-    combine .single .fn = .lensFunction ∧
+    combine .single .single = .source ∧
+    combine .single .fn = .lensFn ∧
     combine .root .single = .root ∧ combine .host .single = .host ∧
-    combine .hostTuple .single = .hostTuple ∧ combine .groupKey .single = .groupKey ∧
-    combine .root .fn = .lensFunction ∧ combine .host .fn = .lensFunction ∧
-    combine .hostTuple .fn = .lensFunction ∧ combine .groupKey .fn = .lensFunction := by
+    combine .hostTuple .single = .hostTuple ∧ combine .groupBy .single = .groupBy ∧
+    combine .root .fn = .lensFn ∧ combine .host .fn = .lensFn ∧
+    combine .hostTuple .fn = .lensFn ∧ combine .groupBy .fn = .lensFn := by
   -- Each entry is computed.
   decide
 
