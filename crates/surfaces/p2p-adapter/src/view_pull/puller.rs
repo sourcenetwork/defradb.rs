@@ -264,6 +264,18 @@ impl ViewPuller {
         .await
     }
 
+    /// Why this node's definitions let `switch` pull nothing, if they do.
+    pub(crate) async fn switch_refusal(
+        &self,
+        switch: RunningSwitch,
+    ) -> P2PResult<Option<views::eligibility::SyncRefusal>> {
+        let db = Arc::clone(&self.db);
+        self.on_worker(Target::LeastLoaded, move || async move {
+            db.view_switch_refusal(&switch).await
+        })
+        .await
+    }
+
     /// The switch that runs for the view `view`, if one does.
     pub(crate) async fn running_switch(&self, view: u32) -> P2PResult<Option<RunningSwitch>> {
         let db = Arc::clone(&self.db);

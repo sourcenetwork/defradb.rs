@@ -6,6 +6,9 @@
 //! An attempt that finds no serving peer, or does not complete, waits a
 //! jittered backoff capped at 10 minutes, keeping what it admitted; a start or
 //! a join of the switch ends the wait at once. The switch has no deadline.
+//! While this node's own definitions refuse the view, no peer is asked: the
+//! switch lists why and waits until that changes
+//! (`proofs/tla/ViewSwitchRefusal.tla`).
 
 use std::hash::BuildHasher;
 use std::sync::Arc;
@@ -15,7 +18,8 @@ use db::{RunningSwitch, ViewSwitchDriver};
 use p2p::rt::Notify;
 use p2p::transport::PeerId;
 use rapidhash::fast::RandomState;
-use regolith::sync::HopscotchMap;
+use regolith::sync::{HopscotchMap, Notified};
+use views::eligibility::SyncRefusal;
 
 use super::ViewPuller;
 use crate::P2PResult;
@@ -35,6 +39,8 @@ pub struct SwitchPull {
     puller: Arc<ViewPuller>,
     edge: edge::Edge,
     loops: Arc<HopscotchMap<u32, Arc<Notify>, RandomState>>,
+    /// Told after each commit that may have changed this node's definitions.
+    definitions: Arc<Notify>,
 }
 
 impl SwitchPull {
@@ -44,6 +50,7 @@ impl SwitchPull {
             puller,
             edge,
             loops: Arc::new(HopscotchMap::with_hasher(RandomState::new())),
+            definitions: Arc::new(Notify::new()),
         }
     }
 
@@ -67,6 +74,9 @@ impl SwitchPull {
     async fn run(self, view: u32, wake: Arc<Notify>) {
         let mut state = LoopState::default();
         loop {
+            // Made before the round looks at the definitions, so it hears of
+            // every change the round did not see.
+            let changed = self.definitions.notified();
             let switch = match self.puller.running_switch(view).await {
                 Ok(switch) => switch,
                 Err(error) => {
@@ -92,16 +102,87 @@ impl SwitchPull {
             }
             state.collection_id = Some(switch.collection_id.clone());
             telemetry::set_view_switch_pending(&switch.collection_id, true);
-            telemetry::record_view_switch_attempt(&switch.collection_id);
-            match Box::pin(self.attempt(&switch, &mut state)).await {
-                Ok(true) => continue,
-                Ok(false) => {}
+            let refusal = match self.refusal(&switch).await {
+                Ok(refusal) => refusal,
                 Err(error) => {
-                    tracing::debug!(view, %error, "a view switch attempt failed");
+                    tracing::warn!(view, %error, "could not read whether a view's switch is refused");
+                    state.backoff(&self.edge, &wake).await;
+                    continue;
+                }
+            };
+            if refusal.is_none() {
+                if state.refusal.is_some() {
+                    state.backoffs = 0;
+                }
+                telemetry::record_view_switch_attempt(&switch.collection_id);
+                match Box::pin(self.attempt(&switch, &mut state)).await {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::debug!(view, %error, "a view switch attempt failed");
+                    }
                 }
             }
-            state.backoff(&self.edge, &wake).await;
+            state.refusal = refusal;
+            self.wait(&switch, &mut state, &wake, changed).await;
         }
+    }
+
+    /// Why this node's definitions refuse the view `switch` is of, if they
+    /// do, which it then lists (`defra.view.sync.view_only.switch_status`).
+    async fn refusal(&self, switch: &RunningSwitch) -> P2PResult<Option<SyncRefusal>> {
+        let refusal = self.puller.switch_refusal(switch.clone()).await?;
+        if let Some(refusal) = &refusal {
+            let reason = views::switch_status::refused(&switch.definition, refusal);
+            self.puller
+                .set_switch_status(switch.clone(), reason, 0)
+                .await?;
+        }
+        Ok(refusal)
+    }
+
+    /// Waits out the backoff after a round of `switch`, or until it is
+    /// started or joined again. A commit that may have changed definitions,
+    /// which `changed` hears of, ends the wait only when it changed whether
+    /// the view is refused or which switch runs, so an unrelated one costs no
+    /// pull and does not lengthen the backoff.
+    async fn wait(
+        &self,
+        switch: &RunningSwitch,
+        state: &mut LoopState,
+        wake: &Notify,
+        mut changed: Notified<'_>,
+    ) {
+        let seen = state.refusal.clone();
+        let mut rest = std::pin::pin!(state.backoff(&self.edge, wake));
+        loop {
+            let over = futures_lite::future::or(
+                async {
+                    rest.as_mut().await;
+                    true
+                },
+                async {
+                    changed.await;
+                    false
+                },
+            )
+            .await;
+            if over {
+                return;
+            }
+            changed = self.definitions.notified();
+            if !self.unchanged(switch, seen.as_ref()).await {
+                return;
+            }
+        }
+    }
+
+    /// Whether `switch` still runs and is refused, or not, as `seen` says.
+    async fn unchanged(&self, switch: &RunningSwitch, seen: Option<&SyncRefusal>) -> bool {
+        let running = self.puller.running_switch(switch.view).await;
+        let refusal = self.puller.switch_refusal(switch.clone()).await;
+        matches!(running, Ok(Some(running)) if running.generation == switch.generation)
+            && matches!(refusal, Ok(refusal) if refusal.as_ref() == seen)
     }
 
     /// Ends the loop of `view`, unless a switch started meanwhile and no
@@ -178,12 +259,9 @@ impl SwitchPull {
                 (reason, pull.count - settled)
             }
         };
-        if state.listed.as_ref() != Some(&(reason.clone(), pending)) {
-            self.puller
-                .set_switch_status(switch.clone(), reason.clone(), pending)
-                .await?;
-            state.listed = Some((reason, pending));
-        }
+        self.puller
+            .set_switch_status(switch.clone(), reason, pending)
+            .await?;
         Ok(false)
     }
 }
@@ -191,6 +269,10 @@ impl SwitchPull {
 impl ViewSwitchDriver for SwitchPull {
     fn switch_started(&self, view: u32) {
         self.wake(view);
+    }
+
+    fn definitions_changed(&self) {
+        self.definitions.notify_waiters();
     }
 }
 
@@ -205,8 +287,8 @@ struct LoopState {
     backoffs: u32,
     /// The peer that failed last, asked last next time.
     failed: Option<PeerId>,
-    /// The status last listed, so an unchanged one is not written again.
-    listed: Option<(String, u64)>,
+    /// Why this node's definitions refused the view in the last round.
+    refusal: Option<SyncRefusal>,
 }
 
 impl LoopState {
