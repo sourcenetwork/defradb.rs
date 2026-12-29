@@ -101,8 +101,14 @@ impl DefraQueryHandler {
 
         match statement {
             SqlStatement::Query { graphql, columns } => {
-                self.handle_query_single(&graphql, &columns, txn_id.as_deref(), caller.as_ref())
-                    .await
+                self.handle_query_single(
+                    &graphql,
+                    &columns,
+                    txn_id.as_deref(),
+                    caller.as_ref(),
+                    false,
+                )
+                .await
             }
             SqlStatement::Mutation {
                 graphql,
@@ -280,7 +286,20 @@ impl DefraQueryHandler {
                     .await
             }
             SqlStatement::Distinct { inner } => {
-                self.handle_distinct(*inner, client, txn_id, caller).await
+                let SqlStatement::Query { graphql, columns } = *inner else {
+                    return Err(pg_error(
+                        "0A000",
+                        "DISTINCT only supported on simple SELECT".into(),
+                    ));
+                };
+                self.handle_query_single(
+                    &graphql,
+                    &columns,
+                    txn_id.as_deref(),
+                    caller.as_ref(),
+                    true,
+                )
+                .await
             }
             SqlStatement::SetOperation {
                 left_query,

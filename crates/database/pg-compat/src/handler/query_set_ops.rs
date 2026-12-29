@@ -152,9 +152,10 @@ impl DefraQueryHandler {
             .map(|source| bridge::expr::SelectColumn {
                 source: source.to_owned(),
                 alias: None,
+                casts: Vec::new(),
             })
             .collect();
-        self.handle_query_single(&outer_graphql, &columns, txn_id, caller)
+        self.handle_query_single(&outer_graphql, &columns, txn_id, caller, false)
             .await
     }
 }

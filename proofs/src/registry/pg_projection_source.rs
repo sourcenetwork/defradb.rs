@@ -19,7 +19,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Postgres projection sources",
         name: "output_names / labels_do_not_rebind / repeated_source",
         axis: Lean,
-        anchor: "crates/database/pg-compat/src/encode.rs projection_schema, encode_projection",
+        anchor: "crates/database/pg-compat/src/encode.rs projection_schema, encode_rows",
         model_ref: "PgProjectionSource (lake build)",
         tiers: &[Boundary],
         bound_by: CASES,

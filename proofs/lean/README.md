@@ -164,6 +164,11 @@ SQL projection sources (`PgProjectionSource`):
 - `PgProjectionSource.output_names`, `labels_do_not_rebind`: `[propext]`
 - `PgProjectionSource.repeated_source`: *(no axioms)*
 
+Projected column casts (`PgProjectedCasts`):
+
+- `PgProjectedCasts.checked`, `half_even`: `[propext, Quot.sound]`. A successful integer conversion fits every intermediate width. A halfway magnitude rounds to an even integer.
+- `PgProjectedCasts.boundaries`: `[propext, Classical.choice, Quot.sound]`. The lower bound is inclusive and the upper bound is exclusive, even when a wider cast follows.
+
 Explain prediction (`ExplainPrediction`):
 
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*

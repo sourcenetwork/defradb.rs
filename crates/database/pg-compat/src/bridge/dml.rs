@@ -41,6 +41,7 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         while let SetExpr::Query(inner) = body {
             body = inner.body.as_ref();
         }
+        set_ops::check_operand_casts(body)?;
         if let SetExpr::Select(select) = body {
             if select.from.len() == 1
                 && !aggregate::is_aggregate_query(select)

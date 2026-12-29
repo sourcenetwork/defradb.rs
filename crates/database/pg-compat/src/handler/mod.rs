@@ -4,7 +4,6 @@ pub(crate) mod catalog;
 mod execute;
 mod protocol;
 mod query_aggregate;
-mod query_distinct;
 mod query_join;
 mod query_set_ops;
 
@@ -170,10 +169,21 @@ impl DefraQueryHandler {
         columns: &[crate::bridge::expr::SelectColumn],
         txn_id: Option<&str>,
         caller: Option<&Caller>,
+        distinct: bool,
     ) -> PgWireResult<Response> {
         debug!(graphql, "Translated to GraphQL query");
 
         let table_name = extract_table_name_from_graphql(graphql);
+        let collection = self
+            .collections
+            .get_collection(&table_name)
+            .await
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?
+            .ok_or_else(|| {
+                pg_error("42P01", format!("relation \"{table_name}\" does not exist"))
+            })?;
+        let mut keys = Vec::with_capacity(columns.len());
+        let fields = encode::projection_schema(&collection, columns, |key| keys.push(key))?;
         let response = self.execute_graphql(graphql, txn_id, caller).await?;
 
         if response.has_errors() {
@@ -190,19 +200,7 @@ impl DefraQueryHandler {
             _ => return Ok(encode::encode_empty_response("SELECT 0")),
         };
 
-        let collection = self
-            .collections
-            .get_collection(&table_name)
-            .await
-            .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-
-        match collection {
-            Some(col) => encode::encode_projection(docs, &col, columns),
-            None => Err(pg_error(
-                "42P01",
-                format!("relation \"{}\" does not exist", table_name),
-            )),
-        }
+        encode::encode_rows(docs, fields, keys.iter().copied(), distinct)
     }
 
     async fn handle_mutation_single(
@@ -391,7 +389,7 @@ fn translation_error(err: crate::error::PgCompatError) -> PgWireError {
     pg_error(code, err.to_string())
 }
 
-fn pg_error(code: &str, message: String) -> PgWireError {
+pub(crate) fn pg_error(code: &str, message: String) -> PgWireError {
     PgWireError::UserError(Box::new(pgwire::error::ErrorInfo::new(
         "ERROR".to_owned(),
         code.to_owned(),

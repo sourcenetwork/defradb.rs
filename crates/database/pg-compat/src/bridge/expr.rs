@@ -1,9 +1,12 @@
 use std::borrow::Cow;
 use std::io::{self, Write};
 
+use pgwire::api::Type;
 use schema::ScalarKind;
 use serde_json::Value as JsonValue;
-use sqlparser::ast::{BinaryOperator, Expr, OrderByExpr, SelectItem, Value};
+use sqlparser::ast::{
+    BinaryOperator, CastKind, DataType, Expr, OrderByExpr, SelectItem, TimezoneInfo, Value,
+};
 
 use crate::error::PgCompatError;
 
@@ -576,7 +579,7 @@ pub(crate) fn translate_order(
             });
             if let Some(column) = matches.next() {
                 field = &column.source;
-                if matches.any(|other| other.source != field) {
+                if matches.any(|other| other.source != field || other.casts != column.casts) {
                     return Err(PgCompatError::UnsupportedSql(format!(
                         "ambiguous ORDER BY column: {id}"
                     )));
@@ -609,26 +612,38 @@ pub(crate) fn translate_limit_expr(expr: &Expr) -> Result<String, PgCompatError>
 pub struct SelectColumn {
     pub source: String,
     pub alias: Option<String>,
+    pub casts: Vec<Type>,
 }
 
 pub(crate) fn translate_projection(items: &[SelectItem]) -> crate::Result<Vec<SelectColumn>> {
     items
         .iter()
         .map(|item| {
-            let (source, alias) = match item {
-                SelectItem::UnnamedExpr(expr) => (projection_expr_to_field(expr)?, None),
-                SelectItem::ExprWithAlias { expr, alias } => (
-                    projection_expr_to_field(expr)?,
-                    Some(super::join::alias_name(alias).into_owned()),
-                ),
-                SelectItem::Wildcard(_) => ("*".to_string(), None),
+            let (expr, alias) = match item {
+                SelectItem::UnnamedExpr(expr) => (expr, None),
+                SelectItem::ExprWithAlias { expr, alias } => {
+                    (expr, Some(super::join::alias_name(alias).into_owned()))
+                }
+                SelectItem::Wildcard(_) => {
+                    return Ok(SelectColumn {
+                        source: "*".to_string(),
+                        alias: None,
+                        casts: Vec::new(),
+                    })
+                }
                 _ => {
                     return Err(PgCompatError::UnsupportedSql(format!(
                         "unsupported SELECT item: {item}"
                     )))
                 }
             };
-            Ok(SelectColumn { source, alias })
+            let mut casts = Vec::new();
+            let source = projection_expr_to_field(expr, &mut casts)?;
+            Ok(SelectColumn {
+                source,
+                alias,
+                casts,
+            })
         })
         .collect()
 }
@@ -650,14 +665,48 @@ pub(super) fn projection_fields(columns: &[SelectColumn]) -> String {
     fields
 }
 
-fn projection_expr_to_field(expr: &Expr) -> Result<String, PgCompatError> {
-    match expr {
+fn projection_expr_to_field(
+    mut expr: &Expr,
+    casts: &mut Vec<Type>,
+) -> Result<String, PgCompatError> {
+    while let Expr::Cast {
+        kind: CastKind::Cast | CastKind::DoubleColon,
+        expr: inner,
+        data_type,
+        format: None,
+    } = peel_nested(expr)
+    {
+        let target = match data_type {
+            DataType::SmallInt(None) | DataType::Int2(None) => Type::INT2,
+            DataType::Integer(None) | DataType::Int(None) | DataType::Int4(None) => Type::INT4,
+            DataType::BigInt(None) | DataType::Int8(None) => Type::INT8,
+            DataType::Real | DataType::Float4 | DataType::Float(Some(1..=24)) => Type::FLOAT4,
+            DataType::DoublePrecision
+            | DataType::Float8
+            | DataType::Float(None | Some(25..=53)) => Type::FLOAT8,
+            DataType::Text => Type::TEXT,
+            DataType::Boolean | DataType::Bool => Type::BOOL,
+            DataType::Bytea => Type::BYTEA,
+            DataType::JSONB => Type::JSONB,
+            DataType::Timestamp(None, TimezoneInfo::Tz | TimezoneInfo::WithTimeZone) => {
+                Type::TIMESTAMPTZ
+            }
+            _ => {
+                return Err(PgCompatError::UnsupportedSql(
+                    "unsupported projected column cast".into(),
+                ))
+            }
+        };
+        casts.push(target);
+        expr = inner;
+    }
+    casts.reverse();
+    match peel_nested(expr) {
         Expr::Identifier(ident) => Ok(ident.value.clone()),
         Expr::CompoundIdentifier(parts) => parts
             .last()
             .map(|p| p.value.clone())
             .ok_or_else(|| PgCompatError::UnsupportedSql("empty compound identifier".into())),
-        Expr::Cast { expr, .. } => projection_expr_to_field(expr),
         _ => Err(PgCompatError::UnsupportedSql(format!(
             "unsupported SELECT expression: {}",
             expr

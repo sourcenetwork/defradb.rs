@@ -1,3 +1,5 @@
+mod projected_cast;
+
 use std::sync::Arc;
 
 use futures::stream;
@@ -9,6 +11,12 @@ use serde_json::Value as JsonValue;
 
 use crate::bridge::{expr::SelectColumn, Cell};
 use crate::types::field_kind_to_pg_type;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a> {
+    name: &'a str,
+    cast: Option<projected_cast::IntegerCast<'a>>,
+}
 
 /// Build a PG response from a GraphQL JSON result and collection schema.
 ///
@@ -25,7 +33,8 @@ pub fn encode_response(
     encode_rows(
         data,
         build_field_infos(&fields),
-        fields.iter().map(|(name, _)| name.as_str()),
+        fields.iter().map(|(name, _)| Source { name, cast: None }),
+        false,
     )
 }
 
@@ -34,8 +43,8 @@ pub fn encode_response(
 pub(crate) fn projection_schema<'a>(
     collection: &'a CollectionVersion,
     columns: &'a [SelectColumn],
-    mut source: impl FnMut(&'a str),
-) -> Vec<FieldInfo> {
+    mut source: impl FnMut(Source<'a>),
+) -> PgWireResult<Vec<FieldInfo>> {
     let mut fields = Vec::with_capacity(columns.len());
     for column in columns {
         if column.source == "*" {
@@ -44,7 +53,10 @@ pub(crate) fn projection_schema<'a>(
                 .iter()
                 .filter(|field| field.kind.is_scalar())
             {
-                source(&field.name);
+                source(Source {
+                    name: &field.name,
+                    cast: None,
+                });
                 fields.push(FieldInfo::new(
                     field.name.clone(),
                     None,
@@ -59,48 +71,59 @@ pub(crate) fn projection_schema<'a>(
             .field_by_name(&column.source)
             .map(|field| field_kind_to_pg_type(&field.kind))
             .unwrap_or(Type::TEXT);
-        source(&column.source);
+        let cast = projected_cast::bind(&ty, &column.casts)?;
+        source(Source {
+            name: &column.source,
+            cast,
+        });
         let label = column.alias.as_ref().unwrap_or(&column.source);
         fields.push(FieldInfo::new(
             label.clone(),
             None,
             None,
-            ty,
+            column.casts.last().cloned().unwrap_or(ty),
             FieldFormat::Text,
         ));
     }
-    fields
+    Ok(fields)
 }
 
-pub(crate) fn encode_projection(
-    data: &[JsonValue],
-    collection: &CollectionVersion,
-    columns: &[SelectColumn],
-) -> PgWireResult<Response> {
-    let mut keys = Vec::with_capacity(columns.len());
-    let fields = projection_schema(collection, columns, |key| keys.push(key));
-    encode_rows(data, fields, keys.iter().copied())
-}
-
-fn encode_rows<'a>(
+pub(crate) fn encode_rows<'a>(
     data: &[JsonValue],
     fields: Vec<FieldInfo>,
-    keys: impl Iterator<Item = &'a str> + Clone,
+    keys: impl Iterator<Item = Source<'a>> + Clone,
+    distinct: bool,
 ) -> PgWireResult<Response> {
     let schema = Arc::new(fields);
 
     let mut rows = Vec::with_capacity(data.len());
     for doc in data {
         let mut encoder = DataRowEncoder::new(schema.clone());
-        for (name, field) in keys.clone().zip(schema.iter()) {
-            encode_value(&mut encoder, doc.get(name), field.datatype())?;
+        for (source, field) in keys.clone().zip(schema.iter()) {
+            let value = doc.get(source.name);
+            if let (Some(cast), Some(cell)) = (source.cast, value.filter(|v| !v.is_null())) {
+                encoder.encode_field(&projected_cast::integer_value(cell, cast)?)?;
+            } else {
+                encode_value(&mut encoder, value, field.datatype())?;
+            }
         }
-        rows.push(Ok(encoder.take_row()));
+        rows.push(encoder.take_row());
+    }
+
+    // Compare the projected cells, including null and length markers. Two
+    // different floats may round to the same integer. Borrow row bytes rather
+    // than keeping a second copy of every result.
+    if distinct {
+        use rapidhash::{HashSetExt, RapidHashSet};
+        let mut seen = RapidHashSet::new();
+        let keep: Vec<_> = rows.iter().map(|row| seen.insert(&row.data[..])).collect();
+        let mut keep = keep.into_iter();
+        rows.retain(|_| keep.next().unwrap());
     }
 
     Ok(Response::Query(QueryResponse::new(
         schema,
-        stream::iter(rows),
+        stream::iter(rows.into_iter().map(Ok)),
     )))
 }
 

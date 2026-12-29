@@ -1,7 +1,7 @@
 -- A reader asks for the city Oslo under the heading country. A different
 -- field actually contains Norway. The listener must keep Oslo and its type,
 -- even if the reader asks for the same city under two different headings.
--- Rust: crates/database/pg-compat/src/encode.rs projection_schema, encode_projection
+-- Rust: crates/database/pg-compat/src/encode.rs projection_schema, encode_rows
 namespace PgProjectionSource -- Look up a stored type for Describe or a value for Execute.
 
 structure Column where -- Each requested position has two names with different jobs.

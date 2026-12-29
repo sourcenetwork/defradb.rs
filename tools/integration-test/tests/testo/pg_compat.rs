@@ -17,6 +17,7 @@ mod grouped_join;
 mod join_width;
 mod predicate_depth;
 mod prepared;
+mod projected_casts;
 mod projection_sources;
 mod regclass;
 mod tls;

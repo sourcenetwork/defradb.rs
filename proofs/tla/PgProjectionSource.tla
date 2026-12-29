@@ -5,7 +5,7 @@
 \* Execute must then refuse the sort without sending a row.
 \* Rust: crates/database/pg-compat/src/bridge/dml.rs describe_target, translate_query
 \* Rust: crates/database/pg-compat/src/bridge/expr.rs translate_projection, projection_fields, translate_order
-\* Rust: crates/database/pg-compat/src/encode.rs projection_schema, encode_projection
+\* Rust: crates/database/pg-compat/src/encode.rs projection_schema, encode_rows
 EXTENDS Naturals, Sequences \* Number the two output positions in SQL order.
 CONSTANT Mode \* Break exactly one decision in each negative run.
 VARIABLES src, label, phase, header, row, qualified, orderKey \* The request, binding and response.
