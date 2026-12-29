@@ -1,3 +1,13 @@
+# `defra.cli.config.rootdir`: A relative root selects the same files as its absolute path
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::rootdir::relative_and_absolute_roots_share_paths", "node::rootdir::checkpoint_uses_the_selected_root_once", "node::rootdir::empty_file_keyring_opens_under_the_selected_root"]
+
+From a fixed working directory, `--rootdir workspace`, `DEFRA_ROOTDIR=workspace` and the absolute path to `workspace` select the same `workspace/config.yaml`, datastore and file keyring. The flag wins over the environment. Relative `datastore.path` and `keyring.path` start at that root exactly once, even before the directories exist. Absolute paths stay unchanged. A newly created `config.yaml` keeps the defaults `data` and `keys` relative to its own directory.
+
+When the selected store has no manifest, `defradb storage checkpoint <destination>` exits 1 with `Error: invalid datastore type: storage checkpoint source has no manifest: <absolute store path>` and creates neither store nor checkpoint.
+With a new file keyring, `defradb keyring list` creates the selected directory, prints `No keys found in the keyring.` and exits 0. On Unix, a relative root stays in the actual working directory even if its name contains non-UTF-8 bytes.
+
 # `defra.cli.config.go_layout`: A Go-written `config.yaml` loads with every key it sets
 
 - **Parents:** ["go.node"]
