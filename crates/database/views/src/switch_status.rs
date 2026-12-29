@@ -2,6 +2,8 @@
 //! a build whose `Reason` says what it waits on and whose `Pending` counts
 //! the versions still to admit.
 
+use crate::eligibility::SyncRefusal;
+
 /// The `Reason` of a switch to the definition `view_cid` while no connected
 /// peer serves it.
 pub fn waiting_for_peer(view_cid: &str) -> String {
@@ -15,6 +17,12 @@ pub fn waiting_for_peer(view_cid: &str) -> String {
 /// build or superseded there.
 pub fn pulling(view_cid: &str, admitted: u64, count: u64) -> String {
     format!("switching to definition {view_cid}: {admitted} of {count} versions admitted")
+}
+
+/// The `Reason` of a switch to the definition `view_cid` while the view does
+/// not sync on this node for `refusal`, so nothing is pulled.
+pub fn refused(view_cid: &str, refusal: &SyncRefusal) -> String {
+    format!("switching to definition {view_cid}: {refusal}")
 }
 
 /// `reason` after an attempt that found the invalid block `cid` in the

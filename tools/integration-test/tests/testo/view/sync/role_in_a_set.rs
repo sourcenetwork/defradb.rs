@@ -5,7 +5,7 @@
 
 use integration_test::actions::{
     AddCollection, AddView, GetCollections, PatchCollection, RefreshViews, TxnBegin, TxnCommit,
-    ViewBuildStatus, WaitForViewBuild,
+    ViewBuildStatus, ViewGrouping, ViewSyncRefusal, WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -13,7 +13,11 @@ use integration_test::ClientType;
 
 #[test]
 #[mantra_macros::req_test("defra.view.sync.view_only.role")]
+#[mantra_macros::req_test("defra.view.sync.view_only.switch_status")]
 fn a_node_without_one_collection_of_a_set_is_view_only_for_a_view_that_reads_it() {
+    let refusal = ViewSyncRefusal::Scope {
+        grouping: ViewGrouping::RootDocument,
+    };
     TestCase {
         id: integration_test::scenario_id!(),
         client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
@@ -67,7 +71,9 @@ fn a_node_without_one_collection_of_a_set_is_view_only_for_a_view_that_reads_it(
                 collection_id: Text::reference("view"),
                 subject: Some(Text::reference("cid")),
                 status: ViewBuildStatus::InProgress,
-                reason: Some("waiting for a peer that serves definition".into()),
+                // The view is grouped by its root document, so it does not
+                // sync yet and the switch says so.
+                reason: Some(refusal.text("UserView")),
                 pending: Some(0),
                 ..Default::default()
             }
