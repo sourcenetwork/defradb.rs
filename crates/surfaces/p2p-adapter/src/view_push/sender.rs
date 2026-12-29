@@ -87,30 +87,40 @@ impl ViewPusher {
     }
 
     /// Subscribes to the topics of the views among `collection_ids`
-    /// (`defra.view.sync.push.topic`).
+    /// (`defra.view.sync.push.topic`). A topic that cannot be joined keeps
+    /// none of the others from being joined; the first failure is returned.
     pub async fn subscribe_views(&self, collection_ids: &[String]) -> P2PResult<()> {
+        let mut result = Ok(());
         for collection_id in collection_ids {
             if self.is_view(collection_id)? {
-                self.transport
+                let joined = self
+                    .transport
                     .subscribe_raw(view_topic(collection_id))
-                    .await
-                    .map_err(|error| P2PError::transport(error.to_string()))?;
+                    .await;
+                result = result.and(joined.map(drop).map_err(|error| {
+                    P2PError::transport(format!("view {collection_id}'s topic: {error}"))
+                }));
             }
         }
-        Ok(())
+        result
     }
 
-    /// Unsubscribes from the topics of the views among `collection_ids`.
+    /// Unsubscribes from the topics of the views among `collection_ids`, each
+    /// whatever became of the others; the first failure is returned.
     pub async fn unsubscribe_views(&self, collection_ids: &[String]) -> P2PResult<()> {
+        let mut result = Ok(());
         for collection_id in collection_ids {
             if self.is_view(collection_id)? {
-                self.transport
+                let left = self
+                    .transport
                     .unsubscribe(DefraTopic::Custom(view_topic(collection_id)))
-                    .await
-                    .map_err(|error| P2PError::transport(error.to_string()))?;
+                    .await;
+                result = result.and(left.map(drop).map_err(|error| {
+                    P2PError::transport(format!("view {collection_id}'s topic: {error}"))
+                }));
             }
         }
-        Ok(())
+        result
     }
 
     /// Whether `topic` is a view's topic.
