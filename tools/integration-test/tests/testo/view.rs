@@ -19,6 +19,7 @@ mod generation {
 }
 mod sync {
     mod eligibility;
+    mod role_in_a_set;
     mod view_only;
 }
 mod settings {
