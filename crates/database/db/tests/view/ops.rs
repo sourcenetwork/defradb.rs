@@ -356,15 +356,10 @@ fn a_view_collection_with_an_index_one_insert_outgrows_is_refused_whoever_create
 fn a_failed_build_leaves_no_view_of_its_batch_building() {
     workers::block_on(async {
         let db = with_view("OrdersView").await;
+        // The node holds the view's source, so it builds the view itself, and
+        // only the build reads the query's fields.
         let mut broken = materialized("BrokenView");
-        let select = query::parse_query_with_limits(
-            "query { Missing { total } }",
-            None,
-            query::QueryLimits::default(),
-        )
-        .unwrap()
-        .remove(0);
-        broken.query = Some(QuerySource::new(query::select_to_go_json(&select)));
+        broken.query = Some(QuerySource::new(serde_json::json!({ "Name": "Orders" })));
         db.create_view_collections_as(
             &defra_core::RequestContext::ambient(),
             vec![broken],
@@ -374,9 +369,11 @@ fn a_failed_build_leaves_no_view_of_its_batch_building() {
         .await
         .expect("store the broken view");
 
-        db.refresh_views(CollectionSelector::all())
+        let error = db
+            .refresh_views(CollectionSelector::all())
             .await
-            .expect_err("a view over a missing collection cannot be built");
+            .expect_err("a view whose query has no fields cannot be built");
+        assert!(error.to_string().contains("missing 'Fields'"), "{error}");
 
         let txn = db.new_txn(true).await.unwrap();
         for name in ["OrdersView", "BrokenView"] {
