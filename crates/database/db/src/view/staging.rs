@@ -142,7 +142,8 @@ impl DB {
 
     /// Admits `version`, a staged version now whole, as a pulled version is
     /// admitted, with `ancestors` the headers fetched to compare it; the
-    /// admission deletes its marker and items.
+    /// admission deletes its marker and items. [`Admitted::NoGeneration`]
+    /// leaves it staged.
     pub async fn admit_view_staged(
         self: &Arc<Self>,
         view: u32,

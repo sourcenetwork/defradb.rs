@@ -84,6 +84,10 @@ enum Round {
     Unserved,
     /// Some peer could not be reached: ask again later.
     Unreachable,
+    /// The version is whole, but this node takes nothing of the view now. Its
+    /// push was acknowledged and is not sent again, so it stays staged and is
+    /// tried again later (`proofs/tla/ViewPageCheck.tla`).
+    Refused,
 }
 
 impl PushIntake {
@@ -251,7 +255,7 @@ impl PushIntake {
                     }
                     self.backoff(&mut backoffs).await;
                 }
-                Ok(Some(Round::Unreachable)) => self.backoff(&mut backoffs).await,
+                Ok(Some(Round::Unreachable | Round::Refused)) => self.backoff(&mut backoffs).await,
                 Err(error) => {
                     tracing::debug!(%header, %error, "a staged view version's fetch failed");
                     self.backoff(&mut backoffs).await;
@@ -298,12 +302,16 @@ impl PushIntake {
                 Some(peer) => self.ancestors(peer, &collection, view, &version).await,
                 None => Vec::new(),
             };
-            let db = Arc::clone(&self.db);
-            self.on_worker(admission_target(view), move || async move {
-                db.admit_view_staged(view, version, ancestors).await
-            })
-            .await?;
-            return Ok(None);
+            let db = self.db()?;
+            let outcome = self
+                .on_worker(admission_target(view), move || async move {
+                    db.admit_view_staged(view, version, ancestors).await
+                })
+                .await?;
+            return Ok(match outcome {
+                Admitted::New | Admitted::Superseded => None,
+                Admitted::NoGeneration => Some(Round::Refused),
+            });
         }
         Ok(Some(Box::pin(self.round(&staged, pusher)).await?))
     }
