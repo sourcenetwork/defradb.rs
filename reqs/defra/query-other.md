@@ -604,6 +604,15 @@ Separate `COUNT(books: {})` and `COUNT(articles: {})` count each relation; a sin
 
 `Author { book { publisher { ... } } }` with `Book.publisher: [Publisher]` renders each book's own publishers (zero, one or two) under the right author, and authors without books get an empty list.
 
+# `defra.query.nested_list_page`: Each nested list has its own ordered page
+
+- **Parents:** ["go.query.one_to_many_to_many.joins", "go.query.one_to_many.child-order-paging"]
+- **Scenarios:** ["query::one_to_many_to_many::pages::each_book_pages_its_own_chapters", "query::one_to_many_to_many::pages::a_book_page_does_not_change_the_count_or_the_chapter_page", "query::one_to_many_to_many::pages::a_single_parent_can_also_hold_a_paged_list", "query::one_to_many_to_many::pages::a_zero_limit_keeps_all_matches_for_the_deferred_page"]
+
+`Author { books { chapters(order: {title: ASC}, offset: 1) { title } } }` skips the first chapter of each book, just as a query starting at `Book` does. A book with chapters A, B, C returns B and C, only B with `limit: 1`, and an empty list at `offset: 3`. Aliases and an independent page of books do not change the chapter page or the author's book count.
+
+`limit: 0` places no upper bound on a relation list. With `offset: 1`, the book still returns B and C.
+
 # `go.query.one_to_many_to_one.joins`: Two-hop links
 
 - **Parents:** ["go.query.one_to_many_to_one"]

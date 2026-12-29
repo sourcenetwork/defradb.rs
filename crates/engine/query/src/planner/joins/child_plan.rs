@@ -236,7 +236,13 @@ impl Planner {
 
         // Extract nested limit/offset and order_by for child index selection and
         // per-parent application in TypeJoin.
-        let nested_limit = nested_select.limit.as_ref().and_then(|l| l.limit);
+        // An explicit zero is unbounded. Streaming joins must not stop at the
+        // first match before the deferred page can see the other children.
+        let nested_limit = nested_select
+            .limit
+            .as_ref()
+            .and_then(|l| l.limit)
+            .filter(|&limit| limit != 0);
         let nested_offset = nested_select.limit.as_ref().map(|l| l.offset).unwrap_or(0);
         let nested_order_by = nested_select.order_by.clone();
 

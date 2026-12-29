@@ -177,6 +177,7 @@ mod one_to_many_multiple {
 }
 mod one_to_many_to_many {
     mod joins;
+    mod pages;
 }
 mod one_to_many_to_one {
     mod joins;

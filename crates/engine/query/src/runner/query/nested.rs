@@ -352,56 +352,79 @@ impl QueryRunner {
         mut results: Vec<JsonValue>,
         select: &Select,
     ) -> Vec<JsonValue> {
-        // Collect relation fields with limits
-        let mut relation_limits: Vec<(String, u64, u64)> = Vec::new(); // (field_name, limit, offset)
-        for requestable in &select.fields {
-            if let Requestable::Select(nested_select) = requestable {
-                if nested_select.field.name == "GROUP" {
-                    continue; // _group is handled by GroupByNode
-                }
-                if nested_select.general_join.is_some() {
-                    continue; // GeneralJoinNode pages each parent's matches
-                }
-                if let Some(ref limit) = nested_select.limit {
-                    let limit_val = limit.limit.unwrap_or(0); // 0 means no limit
-                    let offset_val = limit.offset;
-                    if limit_val > 0 || offset_val > 0 {
-                        relation_limits.push((
-                            nested_select.field.output_name().to_string(),
-                            limit_val,
-                            offset_val,
-                        ));
-                    }
-                }
+        let windows = RelationWindow::collect(select);
+        if !windows.is_empty() {
+            for result in &mut results {
+                RelationWindow::apply(&windows, result);
             }
         }
+        results
+    }
+}
 
-        if relation_limits.is_empty() {
-            return results;
-        }
+/// Only retain paths to deferred pages. A to-one selection or an unpaged
+/// list may still contain a paged descendant.
+struct RelationWindow<'a> {
+    key: &'a str,
+    offset: usize,
+    end: Option<usize>,
+    children: Vec<Self>,
+}
 
-        for result in &mut results {
-            if let JsonValue::Object(ref mut obj) = result {
-                for (field_name, limit, offset) in &relation_limits {
-                    if let Some(JsonValue::Array(items)) = obj.get_mut(field_name) {
-                        let offset = *offset as usize;
-                        let total = items.len();
-                        if offset >= total {
-                            *items = Vec::new();
-                        } else {
-                            let remaining: Vec<JsonValue> = items.drain(offset..).collect();
-                            *items = if *limit > 0 {
-                                remaining.into_iter().take(*limit as usize).collect()
-                            } else {
-                                remaining
-                            };
+impl<'a> RelationWindow<'a> {
+    fn collect(select: &'a Select) -> Vec<Self> {
+        select
+            .fields
+            .iter()
+            .filter_map(|field| {
+                let Requestable::Select(child) = field else {
+                    return None;
+                };
+                // GroupBy and GeneralJoin already page their own rows. Ordinary
+                // relations inside those rows still need their deferred pages.
+                let page = child
+                    .limit
+                    .as_ref()
+                    .filter(|_| child.field.name != "GROUP" && child.general_join.is_none());
+                let offset = page.map_or(0, |p| usize::try_from(p.offset).unwrap_or(usize::MAX));
+                let end = page
+                    .and_then(|p| p.limit)
+                    .filter(|&limit| limit != 0)
+                    .and_then(|limit| usize::try_from(limit).ok())
+                    .map(|limit| offset.saturating_add(limit));
+                let children = Self::collect(child);
+                (offset != 0 || end.is_some() || !children.is_empty()).then_some(Self {
+                    key: child.field.output_name(),
+                    offset,
+                    end,
+                    children,
+                })
+            })
+            .collect()
+    }
+
+    fn apply(windows: &[Self], row: &mut JsonValue) {
+        for window in windows {
+            match row.get_mut(window.key) {
+                Some(JsonValue::Array(items)) => {
+                    // Cut the tail before moving the surviving prefix. Only
+                    // descend into rows that will actually be displayed.
+                    if let Some(end) = window.end {
+                        items.truncate(end);
+                    }
+                    if window.offset > 0 {
+                        items.drain(..window.offset.min(items.len()));
+                    }
+                    if !window.children.is_empty() {
+                        for item in items {
+                            Self::apply(&window.children, item);
                         }
                     }
                 }
+                Some(child @ JsonValue::Object(_)) => Self::apply(&window.children, child),
+                _ => {}
             }
         }
-
-        results
     }
 }
 
