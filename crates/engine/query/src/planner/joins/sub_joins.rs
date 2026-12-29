@@ -34,6 +34,7 @@ impl Planner {
         depth: usize,
         ancestor_exhaustive: bool,
         scope_path: &[String],
+        inherited_order_paths: &[&[String]],
     ) -> Result<bool> {
         let target_collection = child.target_collection.clone();
         let relation_field_name = child.relation_field_name.clone();
@@ -58,10 +59,11 @@ impl Planner {
         // when both an aggregate and selection target the same relation.
         // Leaf selections only need secondary ID joins. Skip the full planner
         // call to avoid another large frame for synthetic order dependencies.
-        let needs_recursive_joins = nested_select
-            .fields
-            .iter()
-            .any(|field| matches!(field, Requestable::Select(_) | Requestable::Aggregate(_)))
+        let needs_recursive_joins = !inherited_order_paths.is_empty()
+            || nested_select
+                .fields
+                .iter()
+                .any(|field| matches!(field, Requestable::Select(_) | Requestable::Aggregate(_)))
             || nested_select
                 .order_by
                 .as_ref()
@@ -80,6 +82,7 @@ impl Planner {
                     child_scope_path.push(output_name.clone());
                     child_scope_path
                 },
+                inherited_order_paths,
             )?;
             child_plan = nested_joins_result.0;
             // Merge nested aggregate internal keys into our collection

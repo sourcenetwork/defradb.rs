@@ -127,13 +127,12 @@ impl QueryRunner {
                 // Strip ordering-only fields from nested objects.
                 // These fields were added for ORDER BY but shouldn't appear in output.
                 let ordering_only_strip_start = Instant::now();
-                for (relation_field, nested_field) in &ordering_only_fields {
-                    if let Some(obj) = json.as_object_mut() {
-                        if let Some(relation_value) = obj.get_mut(relation_field) {
-                            if let Some(nested_obj) = relation_value.as_object_mut() {
-                                nested_obj.remove(nested_field);
-                            }
-                        }
+                for (path, key) in &ordering_only_fields {
+                    let parent = path
+                        .split('.')
+                        .try_fold(&mut json, |value, field| value.get_mut(field));
+                    if let Some(JsonValue::Object(obj)) = parent {
+                        obj.remove(key);
                     }
                 }
                 profile.ordering_only_strip_elapsed += ordering_only_strip_start.elapsed();

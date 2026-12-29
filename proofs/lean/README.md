@@ -151,6 +151,12 @@ Worker auto sizing (`WorkerAutoCount`):
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
+Ordering publishers by a book's author (`OrderChain`):
+
+- `OrderChain.forwarded`: `[propext, Quot.sound]`. Each join passes on the remaining path.
+- `materialized`, `same_page`: *(no axioms)*
+- `projected`: `[propext]`. A sort key does not become an extra result field.
+
 Hybrid pinc identity (`PincHybridIdentity`):
 
 - `context_is_the_domain_separator`, `same_seed_same_identity`: *(no axioms)*

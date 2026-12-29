@@ -126,39 +126,33 @@ pub(super) fn enrich_child_scan_mapping_from_parent_filter(
     }
 }
 
-/// Enrich child_scan_mapping with fields from parent ORDER BY on this relation.
-///
-/// Fields are added as render_keys so they're available in the merged JSON for ordering.
-/// They won't appear in the final output unless they're also in the selection set.
-pub(super) fn enrich_child_scan_mapping_from_order_by(
+/// Make the next key available to the parent's comparator, and pass any
+/// remaining relation paths to the child planner, even for selected joins.
+pub(super) fn enrich_child_scan_mapping_from_order_by<'a>(
     child_scan_mapping: &mut DocumentMapping,
-    select: &Select,
-    relation_field_name: &str,
-) {
-    // Check if parent's order_by references fields in this relation.
-    // If so, add those fields to child_scan_mapping.render_keys so they're
-    // available in the merged JSON for ordering. The fields won't appear in
-    // the final output unless they're also in the selection set.
-    if let Some(ref order_by) = select.order_by {
-        for condition in &order_by.conditions {
-            // Check if this order condition starts with this relation field
-            if condition.fields.len() > 1 && condition.fields[0] == *relation_field_name {
-                // Get the nested field name (e.g., "verified" from ["author", "verified"])
-                let nested_field = &condition.fields[1];
-                // Find the schema index for this field
-                if let Some(idx) = child_scan_mapping.first_index_of_name(nested_field) {
-                    // Add render_key if not already present
-                    if !child_scan_mapping
-                        .render_keys
-                        .iter()
-                        .any(|rk| rk.key == *nested_field)
-                    {
-                        child_scan_mapping.add_render_key(idx, nested_field);
-                    }
-                }
+    select: &'a Select,
+    nested_select: &Select,
+    inherited: &'a [&'a [String]],
+) -> Vec<&'a [String]> {
+    let mut child_paths = Vec::new();
+    for path in super::selection::order_paths(select, inherited) {
+        if path[0] != nested_select.field.name && path[0] != nested_select.field.output_name() {
+            continue;
+        }
+        let key = &path[1];
+        if let Some(index) = child_scan_mapping.first_index_of_name(key) {
+            if child_scan_mapping
+                .try_find_index_from_render_key(key)
+                .is_none()
+            {
+                child_scan_mapping.add_render_key(index, key);
             }
         }
+        if path.len() > 2 {
+            child_paths.push(&path[1..]);
+        }
     }
+    child_paths
 }
 
 /// Multi-level filter paths starting with this relation, with the leading segment stripped.

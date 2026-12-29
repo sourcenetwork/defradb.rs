@@ -2,48 +2,49 @@
 
 use crate::mapper::{Requestable, Select};
 
-/// `(relation output key, field key)` pairs that ORDER BY joined in only to
-/// sort on, stripped from each rendered document afterwards.
-///
-/// An order path segment names a field or, through `_alias`, its alias, so a
-/// segment matches a selection by either. A nested relation the selection
-/// renders is never ordering-only.
+/// Strip helper keys at the first unselected level. The root mapping already
+/// hides an unselected first relation; below it joins store rendered objects.
 pub(super) fn ordering_only_fields(select: &Select) -> Vec<(String, String)> {
-    let Some(order_by) = &select.order_by else {
-        return Vec::new();
-    };
-    order_by
-        .conditions
-        .iter()
-        .filter(|condition| condition.fields.len() > 1)
-        .filter_map(|condition| {
-            let (relation, field) = (&condition.fields[0], &condition.fields[1]);
-            let Some(nested) = select
-                .fields
-                .iter()
-                .find_map(|requestable| match requestable {
-                    Requestable::Select(nested)
-                        if names(&nested.field.name, nested.field.output_name(), relation) =>
-                    {
-                        Some(nested)
-                    }
-                    _ => None,
-                })
-            else {
-                return Some((relation.clone(), field.clone()));
-            };
-            let rendered = nested.fields.iter().any(|requestable| match requestable {
-                Requestable::Field(f) => names(&f.name, f.output_name(), field),
-                Requestable::Select(s) => names(&s.field.name, s.field.output_name(), field),
-                _ => false,
-            });
-            (!rendered).then(|| (nested.field.output_name().to_string(), field.clone()))
-        })
-        .collect()
+    let mut hidden = Vec::new();
+    if let Some(order) = &select.order_by {
+        for condition in &order.conditions {
+            if condition.fields.len() > 1 {
+                collect_hidden(select, &condition.fields, "", &mut hidden);
+            }
+        }
+    }
+    hidden
 }
 
-fn names(name: &str, output_name: &str, segment: &str) -> bool {
-    name == segment || output_name == segment
+fn collect_hidden(
+    select: &Select,
+    path: &[String],
+    parent: &str,
+    hidden: &mut Vec<(String, String)>,
+) {
+    let key = &path[0];
+    let mut rendered = false;
+    for field in &select.fields {
+        match field {
+            Requestable::Field(f) => rendered |= f.output_name() == key,
+            Requestable::Select(child) => {
+                let output = child.field.output_name();
+                rendered |= output == key;
+                if path.len() > 1 && (child.field.name == *key || output == key) {
+                    // GraphQL output names cannot contain dots.
+                    if parent.is_empty() {
+                        collect_hidden(child, &path[1..], output, hidden);
+                    } else {
+                        collect_hidden(child, &path[1..], &format!("{parent}.{output}"), hidden);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !parent.is_empty() && !rendered {
+        hidden.push((parent.to_owned(), key.clone()));
+    }
 }
 
 #[cfg(test)]

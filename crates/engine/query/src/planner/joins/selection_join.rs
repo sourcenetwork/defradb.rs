@@ -36,6 +36,7 @@ impl Planner {
         ancestor_exhaustive: bool,
         parent_filter: Option<&Filter>,
         scope_path: &[String],
+        inherited_order_paths: &[&[String]],
     ) -> Result<Box<dyn PlanNode>> {
         if let Some(join) = &nested_select.general_join {
             return self.apply_general_join(plan, nested_select, join, parent_collection, mapping);
@@ -95,10 +96,11 @@ impl Planner {
             relation_field_name,
             &target_collection,
         );
-        child_mapping::enrich_child_scan_mapping_from_order_by(
+        let child_order_paths = child_mapping::enrich_child_scan_mapping_from_order_by(
             &mut child_scan_mapping,
             select,
-            relation_field_name,
+            nested_select,
+            inherited_order_paths,
         );
 
         let relation_paths = select
@@ -184,6 +186,7 @@ impl Planner {
             depth,
             ancestor_exhaustive,
             scope_path,
+            &child_order_paths,
         )?;
 
         if child.relation_field.kind.is_array() {
@@ -207,6 +210,7 @@ impl Planner {
                 mapping,
                 parent_filter,
                 is_synthetic_order_relation,
+                !child_order_paths.is_empty(),
                 depth,
                 ancestor_exhaustive,
             )?;
