@@ -182,6 +182,7 @@ fn a_write_names_a_value_another_document_holds() {
         let owned = db::docid::map::owns_pieces(&systemstore, &root, &copy.to_string())
             .await
             .unwrap();
+        drop(systemstore);
         txn.discard().unwrap();
         assert!(owned, "the copy has the pieces as its own");
     })

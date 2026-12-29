@@ -4,7 +4,8 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc,
-    DeleteDACActorRelationship, DeleteDoc, DisconnectPeers, Request,
+    DeleteDACActorRelationship, DeleteDoc, DisconnectPeers, NewNode, Request, TxnBegin, TxnCommit,
+    UpdateDoc,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -181,6 +182,83 @@ fn a_revoked_reader_no_longer_names_the_value() {
         refused_as(&value, acting_as(BOB)),
         delete_source(acting_as(ALICE)),
         refused_as(&value, acting_as(ALICE)),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+/// A node that signs builds a create's blocks before the write runs.
+#[test]
+#[mantra_macros::req_test("defra.blob.write.claim")]
+fn a_signed_create_names_the_value_its_writer_may_read() {
+    let value = bytes_of(LARGE);
+    let mut actions: Vec<Actions> = vec![NewNode {
+        enable_signing: true,
+        ..Default::default()
+    }
+    .into()];
+    actions.extend(alices_recording(&value));
+    actions.extend([
+        refused_as(&value, acting_as(BOB)),
+        bob_reads_source(true),
+        names_as(&value, BOB),
+        reads_named("Recording", &value, acting_as(BOB)),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.write.claim")]
+fn an_update_and_an_explicit_transaction_name_the_value() {
+    let value = bytes_of(LARGE);
+    let mut actions = alices_recording(&value);
+    actions.extend([
+        bob_reads_source(true),
+        TxnBegin::default().into(),
+        AddDoc {
+            txn: Some(0),
+            common: acting_as(BOB),
+            ..names("Recording", &value)
+        }
+        .into(),
+        TxnCommit {
+            txn: 0,
+            ..Default::default()
+        }
+        .into(),
+        reads_named("Recording", &value, acting_as(BOB)),
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({ "title": "empty" })),
+            common: Common {
+                capture: captures([("empty", "/docID")]),
+                ..acting_as(BOB)
+            },
+            ..Default::default()
+        }
+        .into(),
+        UpdateDoc {
+            collection: "Recording".into(),
+            doc_id: Text::reference("empty"),
+            doc_map: json!({
+                "audio": { "hash": blob_hash(&value), "size": value.len() },
+            }),
+            common: acting_as(BOB),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"query { Recording(filter: {title: {_eq: "empty"}}) { audio { bytes } } }"#
+                .into(),
+            expected_data: json!({
+                "Recording": [{ "audio": { "bytes": STANDARD.encode(&value) } }]
+            }),
+            common: Common {
+                compare: Some(true),
+                ..acting_as(BOB)
+            },
+            ..Default::default()
+        }
+        .into(),
     ]);
     TestCase::from_actions(actions).execute();
 }
