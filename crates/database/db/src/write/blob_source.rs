@@ -108,8 +108,8 @@ async fn holders(
     let mut seen = RapidHashSet::default();
     let mut holders = Vec::new();
     for stored in value_lists(systemstore, hash).await? {
-        let root = stored.root();
-        let name = root.to_cid().to_string();
+        let root = stored.root().to_cid();
+        let name = root.to_string();
         let mut doc_ids = Vec::new();
         for block in names_under(systemstore, PieceUseKey::blocks_naming(&name)).await? {
             if is_stored(&blockstore, &block).await? {
@@ -117,7 +117,7 @@ async fn holders(
             }
         }
         for doc_id in names_under(systemstore, PieceOwnerKey::prefix_for(&name)).await? {
-            let holds = db.document_holds(systemstore, datastore, &doc_id, &root.to_cid());
+            let holds = db.document_holds(systemstore, datastore, &doc_id, &root);
             if holds.await? == Some(true) {
                 doc_ids.push(doc_id);
             }
@@ -197,14 +197,15 @@ async fn names(
     root: ListRoot,
 ) -> Result<bool> {
     let blockstore = systemstore.sibling(Namespace::Blockstore);
-    let name = root.to_cid().to_string();
+    let root = root.to_cid();
+    let name = root.to_string();
     for block in names_under(systemstore, PieceUseKey::blocks_naming(&name)).await? {
         let owned = BlockCIDToDocIDKey::bytes_for(&block, doc_id);
         if systemstore.get(&owned).await?.is_some() && is_stored(&blockstore, &block).await? {
             return Ok(true);
         }
     }
-    let holds = db.document_holds(systemstore, datastore, doc_id, &root.to_cid());
+    let holds = db.document_holds(systemstore, datastore, doc_id, &root);
     Ok(holds.await? == Some(true))
 }
 
