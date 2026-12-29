@@ -290,6 +290,7 @@ mod simple {
     mod with_group_doc_id;
     mod with_group_doc_ids;
     mod with_group_filter;
+    mod with_group_filter_inputs;
     mod with_group_limit;
     mod with_group_limit_offset;
     mod with_group_max;

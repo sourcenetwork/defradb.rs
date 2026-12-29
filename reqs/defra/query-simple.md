@@ -371,6 +371,15 @@ Root `limit`/`offset` page the group rows; `GROUP(limit: n, offset: m)` pages do
 
 `SUM(GROUP: {field: Age})` returns each group's total over Int (negative values included) or Float fields, ignoring documents where the field is unset; an empty collection returns no rows.
 
+# `defra.query.simple.group.filter_inputs`: Filtering members without selecting them
+
+- **Parents:** ["go.query.simple.group.aggregate"]
+- **Scenarios:** ["query::simple::with_group_filter_inputs::group_predicates_do_not_require_a_member_projection"]
+
+`COUNT` and `AVG` over `GROUP` can filter on a field other than the grouping key or the value being averaged. Omitting `GROUP { Name }` does not change which members match a filter on `Name` or add `Name` to the result.
+
+A logical `_or` on `Name` selects which members contribute their `Points` to `AVG`. Filtering on an unknown `Missing` field still fails with `In field "Missing": Unknown field.`.
+
 # `go.query.simple.group.aggregate.average`: `AVG(GROUP: {field})`
 
 - **Parents:** ["go.query.simple.group.aggregate"]
