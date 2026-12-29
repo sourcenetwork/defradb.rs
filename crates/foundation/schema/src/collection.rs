@@ -142,6 +142,17 @@ pub struct CollectionVersion {
     /// that is not a view. A record stored before this replaced
     /// `IsMaterialized` reads its flag: true is `Materialized`, false
     /// `OnDemand`.
+    ///
+    /// # Changing a large view to `Materialized`
+    ///
+    /// Patching a view from `MaterializedPerPull` to `Materialized` builds the
+    /// tree peers sync from inside the patch: the patch takes longer and uses
+    /// more memory the more output the view holds, and fails, changing nothing,
+    /// if the tree is over the store's limit of 1 GiB per transaction. If the
+    /// view is too large for that, patch it to `OnDemand` and then to
+    /// `Materialized`, which rebuilds its output a page at a time. Until that
+    /// rebuild completes, queries of the view run live and it does not sync
+    /// with peers.
     #[serde(rename = "ViewStorage", alias = "IsMaterialized", default)]
     pub view_storage: ViewStorage,
 
