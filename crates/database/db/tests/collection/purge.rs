@@ -142,11 +142,36 @@ async fn interrupt_truncate(db: &Arc<DB>, fail_cleanup: &AtomicBool) {
     );
 }
 
+// Reproduce the old on-disk state without changing any postings, heads or
+// mappings: both completed deletes and interrupted truncates stored 0x01.
+async fn legacy_markers(db: &Arc<DB>, collection: &db::Collection, ids: &[&DocID]) {
+    let txn = db.new_txn(false).await.unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    let datastore = txn.datastore().unwrap();
+    for id in ids {
+        let doc = db::docid::map::get_doc_ref(&systemstore, &id.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        let key = storage::keys::deleted_doc_key(collection.collection_id(), doc.doc_short_id);
+        assert!(datastore.has(&key).await.unwrap());
+        datastore.set(&key, &[1]).await.unwrap();
+    }
+    drop(datastore);
+    drop(systemstore);
+    txn.commit().await.unwrap();
+}
+
 #[test]
 #[mantra_macros::req_test("defra.purge.fulltext")]
 fn purge_after_interrupted_truncate_removes_only_outstanding_entries() {
     workers::block_on(async {
-        for directive in ["", "@dagless"] {
+        for (directive, legacy) in [
+            ("", false),
+            ("@dagless", false),
+            ("", true),
+            ("@dagless", true),
+        ] {
             let sdl = format!("type Note {directive} {{ body: String @fulltext }}");
             let (db, fail_cleanup) = notes_with_interrupted_cleanup(&sdl).await;
             let collection = db.require_collection("Note").unwrap();
@@ -162,10 +187,14 @@ fn purge_after_interrupted_truncate_removes_only_outstanding_entries() {
             let marked = add("orchard").await;
             let stop_word = add("the").await;
 
-            // A retry must preserve both kinds of marker.
-            for _ in 0..2 {
-                interrupt_truncate(&db, &fail_cleanup).await;
+            interrupt_truncate(&db, &fail_cleanup).await;
+            if legacy {
+                let ids = [&marked, &stop_word, &deleted];
+                let count = if directive.is_empty() { 3 } else { 2 };
+                legacy_markers(&db, &collection, &ids[..count]).await;
             }
+            // Retrying after an upgrade must preserve both kinds of marker.
+            interrupt_truncate(&db, &fail_cleanup).await;
             add("harvest").await;
             let check = async |docs, orchards| {
                 let txn = db.new_txn(true).await.unwrap();
@@ -204,7 +233,7 @@ fn peer_writes_after_interrupted_truncate_do_not_lose_the_indexed_value() {
     use db::merge::merge_handler::DbMergeHandler;
     use defra_core::merge::{BlockMetadata, MergeHandler};
 
-    workers::block_on(async {
+    let run = async |legacy: bool| {
         let sdl = "type Note { body: String @fulltext }";
         let author = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         author
@@ -247,6 +276,9 @@ fn peer_writes_after_interrupted_truncate_do_not_lose_the_indexed_value() {
         let edited = add("orchard").await;
         let deleted = add("forest").await;
         interrupt_truncate(&peer, &fail_cleanup).await;
+        if legacy {
+            legacy_markers(&peer, &collection, &[&edited, &deleted]).await;
+        }
         add("harvest").await;
 
         let mut doc = Document::new(collection.schema_arc());
@@ -276,6 +308,10 @@ fn peer_writes_after_interrupted_truncate_do_not_lose_the_indexed_value() {
             2
         );
         check().await;
+    };
+    workers::block_on(async {
+        run(false).await;
+        run(true).await;
     })
     .unwrap()
 }

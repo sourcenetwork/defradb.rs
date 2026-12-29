@@ -1,9 +1,8 @@
 -- One document with nonempty text can leave search by delete or by purge.
 -- Its text survives delete for history, but its statistics must leave just once.
--- Models Collection::delete_with_indexes_checked in crates/database/db/src/collection/index.rs,
--- Collection::set_deletion_marker in the same file, DB::purge_rows in
--- crates/database/db/src/collection/ops/purge.rs and
--- FullTextIndex::delete in crates/engine/storage/src/index/fulltext.rs.
+-- Rust: crates/database/db/src/collection/index.rs delete_with_indexes_checked, set_deletion_marker, legacy_cleanup_pending, indexed_document.
+-- Rust: crates/database/db/src/collection/ops/purge.rs purge_rows.
+-- Rust: crates/engine/storage/src/index/fulltext.rs FullTextIndex::delete.
 namespace PurgeFulltext -- Keep this model separate from other index rules.
 
 structure Corpus where -- Totals are signed, just like the index deltas.
@@ -51,6 +50,17 @@ theorem purge_deleted (rest : Corpus) (n : Nat) : -- Start with both contributio
 theorem purge_marked (row : Row) (c : Corpus) : -- Cover live, deleted and missing targets.
     purge (mark (mark row), c) = purge (row, c) := by -- Neither marking pass changes totals.
   cases row <;> rfl -- The live and marked cases need the same subtraction.
+
+-- In an old store only a completed logical delete published a tombstone.
+def legacy (length : Nat) (tombstone : Bool) : Row := -- Decode the shared marker.
+  if tombstone then .deleted length else .marked length -- No posting lookup is needed.
+
+-- A stop-word-only value still contributes one document when its length is zero.
+theorem purge_legacy (rest : Corpus) (n : Nat) (deleted : Bool) : -- Include both histories.
+    purge (legacy n deleted, if deleted then rest else add rest n) = (.absent, rest) := by
+  cases deleted -- A truncate left the row counted; a delete did not.
+  · exact purge_live rest n -- Pay the outstanding contribution once.
+  · rfl -- Do not charge the already completed deletion.
 
 -- Repeating any purge has no further effect.
 theorem purge_again (state : Row × Corpus) : -- Start even with an unknown DocID.

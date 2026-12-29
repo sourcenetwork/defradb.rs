@@ -1,7 +1,7 @@
 use super::composite::{CompositeMergeContext, CompositeMergeState};
 use super::*;
 use crate::collection::value::same_register_field;
-use crate::collection::{DELETED_MARKER, TRUNCATE_MARKER};
+use crate::collection::{DELETED_MARKER, LEGACY_DELETED_MARKER, TRUNCATE_MARKER};
 use crate::merge::replica::ReplicaStep;
 
 impl DbMergeHandler {
@@ -267,7 +267,10 @@ impl DbMergeHandler {
             .await
             .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
         let doc_is_tombstoned = marker.is_some();
-        if matches!(marker.as_deref(), Some([TRUNCATE_MARKER])) {
+        if matches!(
+            marker.as_deref(),
+            Some([LEGACY_DELETED_MARKER | TRUNCATE_MARKER])
+        ) {
             self.handle_deletion(datastore, context, collection).await?;
         }
 

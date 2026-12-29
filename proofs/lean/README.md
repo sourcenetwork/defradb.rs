@@ -221,6 +221,8 @@ Field instantiations:
 - `MixedField.mixed_lww_component_dup_safe`: `[propext, Classical.choice, Quot.sound]`
 - `DocumentMaterialization.active_age_after_delete_keeps_deleted`: *(no axioms)*
 - `DocumentMaterialization.delete_active_age_converge`: *(no axioms)*
+- `PurgeFulltext.purge_live`, `PurgeFulltext.purge_deleted`, `PurgeFulltext.purge_legacy`: `[propext]`
+- `PurgeFulltext.purge_marked`, `PurgeFulltext.purge_again`, `PurgeFulltext.double_removal`: *(no axioms)*
 - `DiskAnnCodes.get_returns_inserted`: `[propext, Quot.sound]`
 - `DiskAnnCodes.get_in_bounds`: `[propext, Quot.sound]`
 - `DiskAnnCodes.insert_refuses_other_length`: `[propext]`

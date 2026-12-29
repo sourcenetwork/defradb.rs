@@ -223,6 +223,8 @@ With `harvest` and `orchard` in an `@fulltext` field, deleting `orchard` leaves 
 
 If full truncate stops after hiding the documents but before removing their values, purging a marked document by ID still removes its outstanding postings and corpus contribution. A document deleted before the truncate is not subtracted again. Retrying the truncate does not change which contributions remain to be removed. If a peer's edit or delete arrives first, it removes the old contribution without making the hidden document searchable again. A later purge leaves the remaining documents' scores unchanged.
 
+These rules hold when the interruption preceded an upgrade, including for a nonempty field made entirely of stop words. Its document counts toward corpus size even though it has no posting. An interrupted truncate of a `@dagless` collection also leaves cleanup due for the retained rows.
+
 # `defra.purge.mappings`: Purge removes every DocID alias of the document
 
 - **Parents:** ["defra.purge"]

@@ -125,12 +125,13 @@ fn document_prefix(collection_id: &str) -> Vec<u8> {
 /// Key prefix for per-document schema versions in datastore.
 pub(super) const VERSION_KEY_PREFIX: &[u8] = b"/v/";
 
-/// Marker byte indicating a document is deleted (matches Go's DeletedObjectMarker).
-pub(super) const DELETED_MARKER: u8 = 0x01;
-
-/// Full truncate hides the row before it removes the indexes. Readers still
-/// test marker presence; a DocID purge also needs to know who owes cleanup.
+/// Older stores used Go's DeletedObjectMarker for both kinds of deletion.
+pub(super) const LEGACY_DELETED_MARKER: u8 = 0x01;
+/// Truncate committed the marker but has not yet removed the indexes.
 pub(super) const TRUNCATE_MARKER: u8 = 0x02;
+/// Index cleanup committed, including a peer finishing a truncate without
+/// publishing a delete block. Visibility depends only on marker presence.
+pub(super) const DELETED_MARKER: u8 = 0x03;
 
 /// A collection of documents with a shared schema.
 #[derive(Debug, Clone)]

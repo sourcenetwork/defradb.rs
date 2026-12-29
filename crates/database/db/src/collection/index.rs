@@ -339,6 +339,39 @@ impl Collection {
         Ok(true)
     }
 
+    /// Before the marker distinguished the two operations, only a logical
+    /// delete published a composite tombstone. It ends this short ID's life
+    /// even alongside a concurrent edit. A truncate only hid the value.
+    async fn legacy_cleanup_pending(
+        &self,
+        datastore: &NamespaceView,
+        doc_short_id: u64,
+    ) -> Result<bool> {
+        use crate::block::heads::document;
+        use defra_core::block::{CrdtDelta, DocumentStatus};
+        use storage::namespace::Namespace;
+
+        if self.def.is_dagless {
+            // A dagless delete removed the value and mapping without a marker.
+            return Ok(true);
+        }
+        let heads = document::load(&datastore.sibling(Namespace::Headstore), doc_short_id).await?;
+        let blocks = datastore.sibling(Namespace::Blockstore);
+        for (name, _) in heads.live() {
+            let Some(("C", cid)) = document::parse_name(name) else {
+                continue;
+            };
+            let block = crate::block::cleanup::load_block(&blocks, &cid)
+                .await?
+                .ok_or(Error::PreviousBlockNotFound(cid))?;
+            if matches!(block.delta, CrdtDelta::Composite(delta) if delta.status == DocumentStatus::Deleted as u8)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Read the value that still owns index entries, including a row hidden
     /// by full truncate before its separate cleanup transaction ran.
     pub(crate) async fn indexed_document(
@@ -348,13 +381,19 @@ impl Collection {
         doc_id: &DocID,
         deleted_key: &[u8],
     ) -> Result<Option<Document>> {
-        match datastore.get(deleted_key).await?.as_deref() {
-            None | Some([TRUNCATE_MARKER]) => self
-                .get_with_datastore_include_deleted(datastore, doc_short_id, doc_id, false)
-                .await
-                .map(|value| value.map(|(doc, _)| doc)),
-            Some(_) => Ok(None),
+        let pending = match datastore.get(deleted_key).await?.as_deref() {
+            None | Some([TRUNCATE_MARKER]) => true,
+            Some([LEGACY_DELETED_MARKER]) => {
+                self.legacy_cleanup_pending(datastore, doc_short_id).await?
+            }
+            Some(_) => false,
+        };
+        if !pending {
+            return Ok(None);
         }
+        self.get_with_datastore_include_deleted(datastore, doc_short_id, doc_id, false)
+            .await
+            .map(|value| value.map(|(doc, _)| doc))
     }
 
     /// Hide the document for full truncate without reading its value. An
