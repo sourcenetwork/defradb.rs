@@ -101,8 +101,6 @@
 \*                                                  checks the slot protocol at the swap level.
 \*   crates/database/db/src/view/paged.rs            DB::paged_refresh (a build a page per
 \*                                                  transaction, then the switch)
-\*   crates/database/views/src/cache.rs              replace_cache_rows (a whole build in the
-\*                                                  caller's transaction; planned: position keys)
 \*   crates/database/db/src/txn/registry/views.rs    add_view_attempt, refresh_views_in_txn (a build
 \*                                                  starts after the commit, ViewTxnBuildStart)
 \*   crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version (activation)

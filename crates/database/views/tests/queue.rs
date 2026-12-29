@@ -51,13 +51,12 @@ fn the_queued_follow_up_stays_joinable_after_the_running_build_ends() {
 
 #[test]
 fn contended_requests_for_one_view_never_livelock() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     const ROUNDS: usize = 20_000;
     let queue = BuildQueue::new();
-    let finished = Arc::new(AtomicUsize::new(0));
+    let (finished, ended) = mpsc::channel();
     let workers: Vec<_> = (0..2)
         .map(|worker| {
             let queue = queue.clone();
@@ -71,17 +70,15 @@ fn contended_requests_for_one_view_never_livelock() {
                         entry => drop(entry),
                     }
                 }
-                finished.fetch_add(1, Ordering::SeqCst);
+                finished.send(()).expect("the test waits for every worker");
             })
         })
         .collect();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while finished.load(Ordering::SeqCst) < workers.len() {
-        assert!(
-            Instant::now() < deadline,
-            "two threads entering one view made no progress: enter livelocked"
-        );
-        std::thread::sleep(Duration::from_millis(10));
+    for _ in &workers {
+        ended
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("two threads entering one view made no progress: enter livelocked");
     }
     for worker in workers {
         worker.join().expect("a worker panicked");
