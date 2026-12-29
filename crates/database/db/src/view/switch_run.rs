@@ -366,7 +366,9 @@ impl DB {
     /// refresh on a view-only peer returns once its full pull completes
     /// (`defra.view.sync.view_only.refresh`). `marks` are the views' switches
     /// before the refresh: one that had ended then is not waited on, and one
-    /// that ended since returns its outcome at once.
+    /// that ended since returns its outcome at once. Nothing completes a
+    /// switch once the database closes, so that ends the wait too
+    /// (`proofs/tla/ViewSwitchWait.tla`).
     pub(crate) async fn wait_view_switches(
         &self,
         ids: &[String],
@@ -375,9 +377,14 @@ impl DB {
         self.settle_view_switches().await;
         for (id, mark) in ids.iter().zip(marks) {
             if let Some(wait) = self.view_switches.waited_on(id, *mark) {
-                wait.outcome()
-                    .await
-                    .map_err(|error| Error::Other(error.to_string()))?;
+                let ended = std::pin::pin!(wait.outcome());
+                let closing = std::pin::pin!(self.closing());
+                match futures::future::select(ended, closing).await {
+                    futures::future::Either::Left((outcome, _)) => {
+                        outcome.map_err(|error| Error::Other(error.to_string()))?;
+                    }
+                    futures::future::Either::Right(_) => return Err(Error::DatabaseClosed),
+                }
             }
         }
         Ok(())
