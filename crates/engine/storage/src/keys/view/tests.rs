@@ -38,7 +38,52 @@ fn collections() -> impl Strategy<Value = u32> {
     ]
 }
 
+/// `value` in a marker byte and `width` big-endian bytes, whether or not it
+/// needs that many.
+fn long_form(value: u64, width: usize) -> Vec<u8> {
+    let mut bytes = vec![0xF7 + width as u8];
+    bytes.extend_from_slice(&value.to_be_bytes()[8 - width..]);
+    bytes
+}
+
+#[test]
+fn a_number_in_more_bytes_than_it_needs_is_refused() {
+    let long = [
+        long_form(7, 1),
+        long_form(240, 1),
+        long_form(2287, 2),
+        long_form(2288, 3),
+        long_form(7, 8),
+    ];
+    for number in long {
+        let count = |view: &[u8], generation: &[u8]| {
+            [ViewEntryCountKey::START, view, b"/", generation].concat()
+        };
+        assert!(ViewEntryCountKey::parse(&count(&[7], &[3])).is_some());
+        assert_eq!(ViewEntryCountKey::parse(&count(&number, &[3])), None);
+        assert_eq!(ViewEntryCountKey::parse(&count(&[7], &number)), None);
+
+        let mut position = ViewPositionKey::group_prefix(7, 3, &SEPARATORS);
+        position.extend_from_slice(&number);
+        assert_eq!(ViewPositionKey::parse(&position), None);
+
+        let head = [ViewGroupHeadKey::START, &number, b"/", &[3], b"/", &[0; 32]].concat();
+        assert_eq!(ViewGroupHeadKey::parse(&head), None);
+    }
+}
+
 proptest! {
+    #[test]
+    fn a_key_that_reads_is_the_one_its_writer_writes(
+        view in proptest::collection::vec(any::<u8>(), 1..9),
+        generation in proptest::collection::vec(any::<u8>(), 1..9),
+    ) {
+        let bytes = [ViewEntryCountKey::START, &view, b"/", &generation].concat();
+        if let Some(key) = ViewEntryCountKey::parse(&bytes) {
+            prop_assert_eq!(key.bytes(), bytes);
+        }
+    }
+
     #[test]
     fn a_group_head_key_reads_back(
         view in collections(),
